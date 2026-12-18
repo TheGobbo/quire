@@ -19,6 +19,7 @@ import type {
   InspectorTabId,
   LeftPaneTab,
   PageDesignTarget,
+  PrintCheckReturn,
   RibbonTabId,
   RightToolPanel,
   SliceSet,
@@ -664,11 +665,12 @@ export function createUiSlice(
       if (closeModal('pagePaper')) flushDeferredImposeWork();
     },
 
-    setImposeOptionsOpen: (open: boolean, options?: { returnToPrintCheck?: boolean }) => {
+    setImposeOptionsOpen: (open: boolean, options?: PrintCheckReturn) => {
       if (open) {
+        const delivery = options?.delivery;
         set({
           activeModal: options?.returnToPrintCheck
-            ? { kind: 'imposeOptions', returnToPrintCheck: true }
+            ? { kind: 'imposeOptions', returnToPrintCheck: true, ...(delivery && { delivery }) }
             : { kind: 'imposeOptions' },
         });
         return;
@@ -679,17 +681,22 @@ export function createUiSlice(
       if (!closed) return;
       flushDeferredImposeWork();
       // The new request waits for the changed settings and renders the sheets they make.
-      if (closed.returnToPrintCheck) void get().requestExportPdf('imposed');
+      if (!closed.returnToPrintCheck) return;
+      const { delivery } = closed;
+      if (delivery?.type === 'signature') void get().downloadSignaturePdf(delivery.signatureIndex);
+      else if (delivery) void get().downloadAllSignaturesZip();
+      else void get().requestExportPdf('imposed');
     },
 
     setSignaturesDialogOpen: (open: boolean, options?: { returnToImposeOptions?: boolean }) => {
       if (open) {
         internals.flushImposition();
         const back = Boolean(options?.returnToImposeOptions);
-        const check = back && activeModalOf(get(), 'imposeOptions')?.returnToPrintCheck;
+        const from = back ? activeModalOf(get(), 'imposeOptions') : undefined;
+        const delivery = from?.delivery;
         set({
-          activeModal: check
-            ? { kind: 'signatures', returnToImposeOptions: back, returnToPrintCheck: true }
+          activeModal: from?.returnToPrintCheck
+            ? { kind: 'signatures', returnToImposeOptions: back, returnToPrintCheck: true, ...(delivery && { delivery }) }
             : { kind: 'signatures', returnToImposeOptions: back },
         });
         return;
@@ -698,7 +705,10 @@ export function createUiSlice(
       if (!closed) return;
       if (options?.returnToImposeOptions !== false && closed.returnToImposeOptions) {
         // Impose Options flushes any deferred preview refresh or re-impose when it closes itself.
-        get().setImposeOptionsOpen(true, { returnToPrintCheck: closed.returnToPrintCheck });
+        get().setImposeOptionsOpen(true, {
+          returnToPrintCheck: closed.returnToPrintCheck,
+          delivery: closed.delivery,
+        });
         return;
       }
       flushDeferredImposeWork();
