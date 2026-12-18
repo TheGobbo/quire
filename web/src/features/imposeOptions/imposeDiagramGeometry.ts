@@ -53,7 +53,10 @@ export function buildImposeScaleSpecs(bounds: ContractBounds['imposition']): Imp
     offset: {
       lo: DIAGRAM_PART_PX,
       hi: 16,
-      max: Math.max(bounds.back_offset_x_mm.max, bounds.back_offset_y_mm.max),
+      // The back's translation is its offset less the print correction.
+      max:
+        Math.max(bounds.back_offset_x_mm.max, bounds.back_offset_y_mm.max) +
+        Math.max(bounds.print_offset_x_mm.max, bounds.print_offset_y_mm.max),
       curve: 0.5,
     },
     creep: {
@@ -236,7 +239,10 @@ export function computeSheetDiagramGeo(
   specs: ImposeScaleSpecs,
   options: {
     rotated?: boolean;
-    /** Applies the side's PDF transform (180° turn and back offset). Off for the light table. */
+    /**
+     * Applies the side's PDF transform (180° turn and translation). Off for the light table,
+     * which draws each face's translation schematically (`computeSchematicDuplexShift`).
+     */
     applySheetRotate180?: boolean;
     fitBox?: DiagramStageBox;
   } = {},
@@ -267,7 +273,7 @@ export function computeSheetDiagramGeo(
   const paperX = axisX;
   const paperY = (y: number) => H - axisY(y);
 
-  // mirrors crates/quire-core/src/impose/render.rs (back-side CTM)
+  // mirrors crates/quire-core/src/impose/render.rs (side CTM)
   const rotate180 = Boolean(applyRot && model?.rotate_180);
   const offX = applyRot ? (model?.off_x ?? 0) : 0;
   const offY = applyRot ? (model?.off_y ?? 0) : 0;
@@ -557,47 +563,87 @@ export function computeSchematicSewingStations(
   };
 }
 
-export interface SchematicDuplexShift {
-  /** Horizontal shift in schematic drawing units (+ right, - left). */
+/** A face's shift on the light table in schematic drawing units (+ right, + down on screen). */
+export interface SchematicFaceShift {
   readonly dx: number;
-  /** Vertical shift in schematic drawing units (+ down, - up in CSS screen coords). */
   readonly dy: number;
-  /** Ratio `drawn / true` on the active offset axis (`1` when zero offset). */
+}
+
+export interface SchematicDuplexShift {
+  /** The front pages move by the print correction. */
+  readonly front: SchematicFaceShift;
+  /** The back pages, seen through the paper, move by the back's whole translation. */
+  readonly back: SchematicFaceShift;
+  /** Ratio `drawn / true` on the axis with the larger shift (`1` when nothing moves). */
   readonly k: number;
   readonly hasOffset: boolean;
 }
 
 /**
- * Maps back registration offsets (`back_offset_x_mm`, `back_offset_y_mm`) through the schematic
- * scale in the exact screen direction given by core's `LightTableGeometry` (`shift_per_offset_*`).
- * Each axis maps independently so stepping X never shifts Y.
+ * Maps each face's translation from core (`SheetGeometry.off_*` for the front, and
+ * `LightTableGeometry.back_off_*` in the direction of `shift_per_offset_*` for the back) through
+ * the schematic offset scale. Each axis maps independently so stepping X never shifts Y. Both
+ * faces share one factor per axis, so the gap between them stays the back offset's share and the
+ * faces stay together when only the print correction is set.
  */
 export function computeSchematicDuplexShift(
-  imp: Pick<ImpositionSpec, 'back_offset_x_mm' | 'back_offset_y_mm'>,
+  front: Pick<SheetGeometry, 'off_x' | 'off_y'> | null,
   lightTable: LightTableGeometry | null,
   sheetK: number,
   scale: DiagramScale,
   specs: ImposeScaleSpecs,
   maxShiftUnits?: number,
 ): SchematicDuplexShift {
-  const offX = imp.back_offset_x_mm ?? 0;
-  const offY = imp.back_offset_y_mm ?? 0;
-  const perX = lightTable?.shift_per_offset_x ?? -1;
-  const perY = lightTable?.shift_per_offset_y ?? 1;
+  // Light table view millimetres: + right, + up.
+  const frontX = front?.off_x ?? 0;
+  const frontY = front?.off_y ?? 0;
+  const backX = lightTable ? lightTable.back_off_x * lightTable.shift_per_offset_x : 0;
+  const backY = lightTable ? lightTable.back_off_y * lightTable.shift_per_offset_y : 0;
 
-  const magX = scale.scaled(specs.offset, Math.abs(offX), maxShiftUnits);
-  const magY = scale.scaled(specs.offset, Math.abs(offY), maxShiftUnits);
+  const axis = (a: number, b: number) => {
+    const most = Math.max(Math.abs(a), Math.abs(b));
+    const perMm = most > 0 ? scale.scaled(specs.offset, most, maxShiftUnits) / most : 0;
+    return { most, perMm };
+  };
+  const x = axis(frontX, backX);
+  const y = axis(frontY, backY);
+  // PDF Y grows upward; CSS top grows downward, so an upward shift is a negative dy. Adding
+  // zero turns a negative zero into zero.
+  const shift = (mmX: number, mmY: number): SchematicFaceShift => ({
+    dx: mmX * x.perMm + 0,
+    dy: -mmY * y.perMm + 0,
+  });
 
-  const dx = offX === 0 || perX === 0 ? 0 : Math.sign(offX * perX) * magX;
-  // PDF Y grows upward; CSS top grows downward, so positive PDF Y shift moves upward (negative dy).
-  const dy = offY === 0 || perY === 0 ? 0 : -Math.sign(offY * perY) * magY;
+  const lead = x.most >= y.most ? x : y;
+  const k = lead.most > 0 ? lead.perMm / sheetK : 1;
 
-  const maxOff = Math.max(Math.abs(offX), Math.abs(offY));
-  const maxDrawn = Math.max(Math.abs(dx), Math.abs(dy));
-  const trueUnits = maxOff * sheetK;
-  const k = trueUnits > 0 ? maxDrawn / trueUnits : 1;
+  return {
+    front: shift(frontX, frontY),
+    back: shift(backX, backY),
+    k,
+    hasOffset: lead.most > 0,
+  };
+}
 
-  return { dx, dy, k, hasOffset: maxOff > 0 };
+export const NO_SHIFT: SchematicFaceShift = { dx: 0, dy: 0 };
+
+/** The smallest rectangle holding every rectangle in `rects`. */
+export function unionRect(rects: readonly SheetRect[]): SheetRect {
+  const l = Math.min(...rects.map((r) => r.l));
+  const t = Math.min(...rects.map((r) => r.t));
+  const r = Math.max(...rects.map((r) => r.l + r.w));
+  const b = Math.max(...rects.map((r) => r.t + r.h));
+  return { l, t, w: r - l, h: b - t };
+}
+
+/** `rect` at every shift in `shifts`, as one rectangle padded by `pad` on each side. */
+export function shiftedBox(rect: SheetRect, shifts: readonly SchematicFaceShift[], pad: number): SheetRect {
+  return unionRect(shifts.map(({ dx, dy }) => ({
+    l: rect.l + dx - pad,
+    t: rect.t + dy - pad,
+    w: rect.w + 2 * pad,
+    h: rect.h + 2 * pad,
+  })));
 }
 
 /** Evenly spaced indices into `values`, at most `max`, always including the first and last. */

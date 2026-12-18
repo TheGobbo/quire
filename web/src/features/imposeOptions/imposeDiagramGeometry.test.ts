@@ -7,7 +7,6 @@ import type {
   ImpositionPreviewQuery,
   ImpositionPreviewResult,
   ImpositionSpec,
-  LightTableGeometry,
   SheetGeometry,
 } from '@/client/types';
 import { makeTestVolumeSettings, TEST_CONTRACT_BOUNDS } from '@/state/store/testFixtures';
@@ -207,6 +206,23 @@ describe('Impose schematic diagram geometry invariants', () => {
     expect(lightTable.printX(10)).toBeCloseTo(10 * k, 6);
   });
 
+  it('moves front pages by the print correction as the core prints them', () => {
+    const plain = baseImp({ sheet_width_mm: 297, sheet_height_mm: 210, sheet_margin_mm: 0 });
+    const shifted = { ...plain, print_offset_x_mm: 2, print_offset_y_mm: -1.5 };
+    const front = coreSheet(shifted);
+    expect([front.off_x, front.off_y]).toEqual([2, -1.5]);
+    const before = computeSheetDiagramGeo(plain, coreSheet(plain), DESKTOP_BOX, specs);
+    const after = computeSheetDiagramGeo(shifted, front, DESKTOP_BOX, specs);
+    expect(after.cells.length).toBeGreaterThan(0);
+    after.cells.forEach((cell, i) => {
+      expect(cell.rect.l - before.cells[i].rect.l).toBeCloseTo(2 * after.K, 6);
+      expect(cell.rect.t - before.cells[i].rect.t).toBeCloseTo(1.5 * after.K, 6);
+    });
+    // The back keeps its offset relative to the front, so it undoes the front's X correction.
+    const back = coreSheet(shifted, { is_back: true });
+    expect([back.off_x, back.off_y]).toEqual([-2, -1.5]);
+  });
+
   it('places every printed mark where the core prints it, for every format, direction, and sewing mode', () => {
     const modes = ['spine_outside', 'signature_center', 'all_folios'] as const;
     for (const format of FORMATS) {
@@ -315,83 +331,51 @@ describe('Impose schematic diagram geometry invariants', () => {
     });
   });
 
-  it('keeps duplex X and Y shifts strictly independent, zero at zero, and aligned to core shift signs', () => {
+  it('keeps duplex X and Y shifts independent, zero at zero, and aligned to the core translations', () => {
     const scale = createDiagramScale(DESKTOP_BOX, IMPOSE_SHEET_LONG, 210);
-    const lightTable: LightTableGeometry = {
-      front: {
-        sheet_w: 297,
-        sheet_h: 210,
-        cols: 2,
-        rows: 1,
-        margin: 0,
-        rotate_180: false,
-        off_x: 0,
-        off_y: 0,
-        vertical_folds: [148.5],
-        horizontal_folds: [],
-        cells: [],
-        marks: {
-          fold: [],
-          trim: [],
-          spine_bounds: [],
-          collation: [],
-          sewing_lines: [],
-          sewing_dots: [],
-        },
-      },
-      back: [],
-      back_off_x: 0,
-      back_off_y: 0,
-      shift_per_offset_x: -1,
-      shift_per_offset_y: 1,
+    const shiftOf = (offsets: Partial<ImpositionSpec>) => {
+      const imp = baseImp({ sheet_width_mm: 297, sheet_height_mm: 210, ...offsets });
+      const lightTable = corePreview(imp, { include_light_table: true }).light_table!;
+      return computeSchematicDuplexShift(lightTable.front, lightTable, 1, scale, specs, 20);
     };
 
-    const zero = computeSchematicDuplexShift(
-      baseImp({ back_offset_x_mm: 0, back_offset_y_mm: 0 }),
-      lightTable,
-      1,
-      scale,
-      specs,
-      20,
-    );
+    const zero = shiftOf({});
     expect(zero.hasOffset).toBe(false);
-    expect(zero.dx).toBe(0);
-    expect(zero.dy).toBe(0);
+    expect(zero.k).toBe(1);
+    expect([zero.front, zero.back]).toEqual([{ dx: 0, dy: 0 }, { dx: 0, dy: 0 }]);
 
-    // Stepping X only must never move Y, and must honor shift_per_offset_x = -1.
-    const xSmall = computeSchematicDuplexShift(
-      baseImp({ back_offset_x_mm: 0.25, back_offset_y_mm: 0 }),
-      lightTable,
-      1,
-      scale,
-      specs,
-      20,
-    );
-    const xLarge = computeSchematicDuplexShift(
-      baseImp({ back_offset_x_mm: 5, back_offset_y_mm: 0 }),
-      lightTable,
-      1,
-      scale,
-      specs,
-      20,
-    );
-    expect(xSmall.dy).toBe(0);
-    expect(xLarge.dy).toBe(0);
-    expect(xSmall.dx).toBeLessThan(0);
-    expect(xLarge.dx).toBeLessThan(xSmall.dx);
-    expect(Math.abs(xLarge.dx)).toBeLessThanOrEqual(20.001);
+    // A back offset moves only the back pages: +X to the left seen through the paper, +Y up.
+    const xSmall = shiftOf({ back_offset_x_mm: 0.25 });
+    const xLarge = shiftOf({ back_offset_x_mm: 5 });
+    for (const s of [xSmall, xLarge]) {
+      expect(s.front).toEqual({ dx: 0, dy: 0 });
+      expect(s.back.dy).toBe(0);
+    }
+    expect(xSmall.back.dx).toBeLessThan(0);
+    expect(xLarge.back.dx).toBeLessThan(xSmall.back.dx);
+    expect(Math.abs(xLarge.back.dx)).toBeLessThanOrEqual(20.001);
+    const yBack = shiftOf({ back_offset_y_mm: 2 });
+    expect(yBack.back.dx).toBe(0);
+    expect(yBack.back.dy).toBeLessThan(0);
 
-    // Stepping Y only must never move X, and positive shift_per_offset_y moves up (negative SVG Y).
-    const yPos = computeSchematicDuplexShift(
-      baseImp({ back_offset_x_mm: 0, back_offset_y_mm: 2 }),
-      lightTable,
-      1,
-      scale,
-      specs,
-      20,
-    );
-    expect(yPos.dx).toBe(0);
-    expect(yPos.dy).toBeLessThan(0);
+    // The print correction moves both faces together: right for +X, up for +Y.
+    for (const [x, y] of [[2, 0], [0, -1.5], [2, -1.5], [-5, 5]]) {
+      const s = shiftOf({ print_offset_x_mm: x, print_offset_y_mm: y });
+      expect(s.hasOffset).toBe(true);
+      expect(Math.sign(s.front.dx)).toBe(Math.sign(x));
+      expect(Math.sign(s.front.dy)).toBe(-Math.sign(y) + 0);
+      expect(s.back.dx).toBeCloseTo(s.front.dx, 9);
+      expect(s.back.dy).toBeCloseTo(s.front.dy, 9);
+    }
+
+    // With both set, each axis keeps one factor: the faces part by the back offset's share.
+    const both = shiftOf({ print_offset_x_mm: 2, print_offset_y_mm: -1.5, back_offset_x_mm: 1, back_offset_y_mm: 3 });
+    const perX = both.front.dx / 2;
+    const perY = -both.front.dy / -1.5;
+    expect(perX).toBeGreaterThan(0);
+    expect(perY).toBeGreaterThan(0);
+    expect(both.back.dx - both.front.dx).toBeCloseTo(-1 * perX, 9);
+    expect(both.back.dy - both.front.dy).toBeCloseTo(-3 * perY, 9);
   });
 
   it.each([
