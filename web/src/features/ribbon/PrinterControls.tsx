@@ -3,6 +3,7 @@ import studioStyles from '@/components/studio.module.css';
 import { DUPLEX_MODES, FLIP_EDGES } from '@/features/printSummary';
 import { useI18n } from '@/i18n';
 import { QSegmentedControl, QSelect, useToolbarContext } from '@/ui';
+import { BOOKLESS_IMPOSITION } from './booklessImposition';
 
 export interface PrinterControlsProps {
   /** Undefined while no book is open. */
@@ -26,7 +27,7 @@ export function PrinterControls({ imp, disabled = false, onPatch }: PrinterContr
         compact
         ariaLabel={t('impose.duplexMode')}
         title={t('impose.duplexModeHint')}
-        value={imp?.duplex_mode ?? 'duplex'}
+        value={(imp ?? BOOKLESS_IMPOSITION).duplex_mode}
         disabled={disabled}
         testId="select-duplex-mode"
         fitOptions
@@ -37,7 +38,7 @@ export function PrinterControls({ imp, disabled = false, onPatch }: PrinterContr
         label={inSheet ? t('impose.flipEdge') : undefined}
         ariaLabel={t('impose.flipEdge')}
         title={t('tip.flipEdge')}
-        value={imp?.flip_edge ?? 'long_edge'}
+        value={(imp ?? BOOKLESS_IMPOSITION).flip_edge}
         disabled={disabled}
         labels="show"
         testId="select-flip-edge"
