@@ -8,7 +8,7 @@ import { I18nProvider } from '@/i18n';
 import { createStudioStore } from '@/state/store/createStudioStore';
 import { createMockClient } from '@/state/store/testHarness';
 import { StudioStoreContext } from '@/state/studioStore';
-import { ChangeCuesContext, ChangeMarks } from './ChangeMarks';
+import { type ChangeCuesValue, ChangeCuesContext, ChangeMarks, NO_CHANGE_CUES, notePlace } from './ChangeMarks';
 import type { ChangeCue } from './steps';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -30,24 +30,86 @@ beforeEach(() => {
 afterEach(() => act(() => root.unmount()));
 
 const marks = () => [...host.querySelectorAll<HTMLElement>('[data-change-cue]')];
+const note = (key: string) => host.querySelector(`[data-change-cue="${key}"] [data-change-note]`)!;
+
+function show(cues: readonly ChangeCue[], page: number, dismiss = vi.fn()) {
+  const value: ChangeCuesValue = { cues, dismiss };
+  act(() => root.render(
+    <I18nProvider initialLocale="en">
+      <ChangeCuesContext.Provider value={value}><ChangeMarks page={page} /></ChangeCuesContext.Provider>
+    </I18nProvider>,
+  ));
+  return dismiss;
+}
 
 it('renders nothing outside a running tutorial or with no cue shown', () => {
   act(() => root.render(<ChangeMarks page={4} />));
   expect(host.innerHTML).toBe('');
-  act(() => root.render(<ChangeCuesContext.Provider value={[]}><ChangeMarks page={4} /></ChangeCuesContext.Provider>));
+  act(() => root.render(<ChangeCuesContext.Provider value={NO_CHANGE_CUES}><ChangeMarks page={4} /></ChangeCuesContext.Provider>));
   expect(host.innerHTML).toBe('');
 });
 
 it('marks only the cues printed on its own page, where the core measured them', () => {
-  act(() => root.render(<ChangeCuesContext.Provider value={CUES}><ChangeMarks page={4} /></ChangeCuesContext.Provider>));
+  show(CUES, 4);
   const [folio, widow] = marks();
   expect(marks().map((el) => el.dataset.changeCue)).toEqual(['folio', 'widow-4']);
   expect(folio.style).toMatchObject({ left: '25%', top: '50%', width: '12.5%', height: '6.25%' });
   expect(folio.dataset).toMatchObject({ changeKind: 'folio', changeMode: 'here' });
-  expect(folio.getAttribute('aria-hidden')).toBe('true');
+  expect(folio.dataset.changePage).toBeUndefined();
   // No measured box: the mark stands for the whole page.
   expect(widow.style.inset).toBe('0');
+  expect(widow.dataset.changePage).toBe('');
+});
+
+it('draws a change that is here now solid and one that was here dashed', () => {
+  show(CUES, 4);
+  const [folio, widow] = marks();
+  expect(folio.dataset.changeMode).toBe('here');
   expect(widow.dataset.changeMode).toBe('gone');
+});
+
+it('says what changed for each kind, with real plural forms and the reason on its Info tip', () => {
+  const at = (cue: Omit<ChangeCue, 'key' | 'anchor'>): ChangeCue => ({ key: cue.kind, anchor: { page: 9, bounds }, ...cue });
+  const cases: [ChangeCue, string, string | null][] = [
+    [at({ kind: 'folio', mode: 'here' }), 'Page number, now here.', 'Each page now shows its number. The title page and blank pages stay without one.'],
+    [at({ kind: 'widow', mode: 'gone' }), 'This line was alone at the top of the page. Now it’s with its paragraph.',
+      'A line left alone at the top of a page is called a widow. The guard keeps it with the rest of its paragraph.'],
+    [at({ kind: 'orphan', mode: 'gone' }), 'This line was alone at the bottom. Now it’s with its paragraph.',
+      'A paragraph’s first line left alone at the bottom of a page is called an orphan. The guard moves it to the next page with its paragraph.'],
+    [at({ kind: 'short_page', mode: 'here', facts: { lines: 1 } }), '1 line on p. 9', null],
+    [at({ kind: 'short_page', mode: 'here', facts: { lines: 3 } }), '3 lines on p. 9', null],
+    [at({ kind: 'ending_moved', mode: 'gone', facts: { lines: 1, from: 9, to: 8 } }), 'This page had only 1 line. It now fits on page 8.',
+      'The next chapter still starts on a right-hand page, so the page before it is left blank.'],
+    [at({ kind: 'ending_moved', mode: 'gone', facts: { lines: 3, from: 9, to: 8 } }), 'This page had only 3 lines. They now fit on page 8.',
+      'The next chapter still starts on a right-hand page, so the page before it is left blank.'],
+    [at({ kind: 'ending_moved', mode: 'here', facts: { lines: 3, from: 10, to: 9 }, chapter: 'Chapter II' }),
+      '“Chapter II” now ends on page 9.', null],
+  ];
+  for (const [cue, text, tip] of cases) {
+    show([cue], 9);
+    const shown = note(cue.key);
+    expect(shown.firstElementChild!.textContent, text).toBe(text);
+    const info = shown.querySelector('[data-q-tip]:not([aria-label="Hide this mark"])');
+    expect(info?.getAttribute('data-q-tip') ?? null, text).toBe(tip);
+  }
+});
+
+it('hides the mark it belongs to when the learner presses ×', () => {
+  const dismiss = show(CUES, 5);
+  const hide = note('orphan-5').querySelector<HTMLButtonElement>('button[aria-label="Hide this mark"]')!;
+  act(() => hide.click());
+  expect(dismiss).toHaveBeenCalledWith('orphan-5');
+});
+
+it('sets the note outside the page on its outer side when there is room, else under or over the mark', () => {
+  const room = { outside: 200, below: 300, above: 300, noteHeight: 60 };
+  expect(notePlace({ ...room, side: 'left' })).toBe('outside-left');
+  expect(notePlace({ ...room, side: 'right' })).toBe('outside-right');
+  // A phone page fills the stage: no room beside it.
+  expect(notePlace({ ...room, side: 'right', outside: 12 })).toBe('below');
+  // A folio at the foot of the page: no room above the canvas pill, so the note goes over it.
+  expect(notePlace({ side: 'right', outside: 12, below: 20, above: 500, noteHeight: 60 })).toBe('above');
+  expect(notePlace({ side: 'left', outside: 12, below: 80, above: 500, noteHeight: 60 })).toBe('below');
 });
 
 it('marks a page only once the page itself is painted', async () => {
@@ -69,7 +131,7 @@ it('marks a page only once the page itself is painted', async () => {
     await act(async () => root.render(
       <I18nProvider initialLocale="en">
         <StudioStoreContext.Provider value={handle.store}>
-          <ChangeCuesContext.Provider value={CUES}>
+          <ChangeCuesContext.Provider value={{ cues: CUES, dismiss: vi.fn() }}>
             <PdfPageCanvas doc={doc} pageNumber={5} scale={1} reload={vi.fn()} overlay={ChangeMarks} />
           </ChangeCuesContext.Provider>
         </StudioStoreContext.Provider>

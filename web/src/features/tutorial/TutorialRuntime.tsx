@@ -26,7 +26,7 @@ import { useParagraphPractice, type ParagraphPractice } from './useParagraphPrac
 import { SAMPLE_MANIFEST, sampleFor, type SampleManifest } from './manifest';
 import { settingsKey, StepCheckpoints } from './stepCheckpoints';
 import type { WidowOrphanIssue } from '@/client/types';
-import { ChangeCuesContext } from './ChangeMarks';
+import { ChangeCuesContext, NO_CHANGE_CUES } from './ChangeMarks';
 import { type EndingMove, movedEndings, pageToReveal, sameBreaks, shownCues } from './changeCues';
 import {
   breakExamples, type ChangeCue, changedEndings, checkRows, type Cue, curledPassage, firstChapterId, instructionFor, type RingEnv, type RingFind,
@@ -591,6 +591,10 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
     setArrival((prev) => prev?.key === arrivalKey && !prev.dismissed?.includes(key)
       ? { ...prev, dismissed: [...(prev.dismissed ?? []), key] } : prev);
   }, [arrivalKey]);
+  const changeMarks = useMemo(
+    () => changeCues.length ? { cues: changeCues, dismiss: dismissChangeCue } : NO_CHANGE_CUES,
+    [changeCues, dismissChangeCue],
+  );
   // Turn to each change once, as it arrives. The learner may turn away from it after that.
   const revealedCues = useRef(new Set<string>());
   useLayoutEffect(() => { revealedCues.current = new Set(); }, [arrivalKey]);
@@ -871,7 +875,7 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
 
   return (
     <TutorialContext.Provider value={value}>
-      <ChangeCuesContext.Provider value={changeCues}>{children}</ChangeCuesContext.Provider>
+      <ChangeCuesContext.Provider value={changeMarks}>{children}</ChangeCuesContext.Provider>
     </TutorialContext.Provider>
   );
 }

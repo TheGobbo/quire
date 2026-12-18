@@ -27,6 +27,11 @@
   transition: opacity 160ms ease;
 }
 
+/* A tutorial change note sits beside the page it marks. */
+.paperSlot:has([data-change-note]) {
+  overflow: visible;
+}
+
 .paperSlot svg,
 .paperSlot img {
   display: block;

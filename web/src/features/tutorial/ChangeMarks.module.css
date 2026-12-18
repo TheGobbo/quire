@@ -1,5 +1,138 @@
-/* Placement only: the mark's look comes with the chosen cue design. */
-.changeMark {
+/* A tutorial change cue: a still mark on the changed spot and a short note beside it. Solid:
+   the thing is now here. Dashed: it was here. */
+.mark {
   position: absolute;
+  z-index: 1;
+  box-sizing: border-box;
+  border: 2px solid var(--q-figure-accent);
+  border-radius: var(--q-radius-xs);
+  background: color-mix(in srgb, var(--q-figure-accent) 14%, transparent);
   pointer-events: none;
+}
+
+.mark[data-change-mode='gone'] {
+  border-style: dashed;
+  background: color-mix(in srgb, var(--q-figure-accent) 6%, transparent);
+}
+
+/* A mark for a whole page outlines it and leaves its text untinted. */
+.mark[data-change-page] {
+  background: none;
+}
+
+/* A mark around text whose changed glyphs carry their own highlight: a thin neutral frame
+   only, so the glyphs are the one coloured thing and Before and After read at a glance. */
+.mark[data-compare] {
+  border-width: 1px;
+  border-color: color-mix(in srgb, var(--q-paper-ink) 28%, transparent);
+  background: none;
+}
+
+.note {
+  position: absolute;
+  z-index: 2;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--q-space-1) var(--q-space-2);
+  align-items: center;
+  box-sizing: border-box;
+  width: max-content;
+  max-width: 180px;
+  padding: var(--q-space-1) var(--q-space-1) var(--q-space-1) var(--q-space-2);
+  border-left: 3px solid var(--q-figure-accent);
+  border-radius: var(--q-radius-sm);
+  background: var(--q-bg-surface);
+  box-shadow: var(--q-shadow-md);
+  font-size: var(--q-text-xs);
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--q-ink-primary);
+  text-align: start;
+  pointer-events: auto;
+  cursor: auto;
+}
+
+/* Widths and gaps match OUTSIDE_WIDTH and GAP in ChangeMarks.tsx. */
+.note[data-place='outside-right'] {
+  max-width: 150px;
+  left: calc(100% + 10px);
+  top: 50%;
+  translate: 0 -50%;
+}
+
+.note[data-place='outside-left'] {
+  max-width: 150px;
+  right: calc(100% + 10px);
+  top: 50%;
+  translate: 0 -50%;
+}
+
+.note[data-place='below'] {
+  top: calc(100% + 8px);
+}
+
+.note[data-place='above'] {
+  bottom: calc(100% + 8px);
+}
+
+/* Under or over the mark, the note lines up with the mark's outer edge. */
+.note[data-place='below'],
+.note[data-place='above'] {
+  right: 0;
+}
+
+:global([data-page-side='left']) .note[data-place='below'],
+:global([data-page-side='left']) .note[data-place='above'] {
+  right: auto;
+  left: 0;
+}
+
+.noteText {
+  flex: 1 1 120px;
+}
+
+.noteTools {
+  display: flex;
+  margin-inline-start: auto;
+}
+
+/* One pulse on arrival, the ring's own ping, then the mark stands still. */
+@media (prefers-reduced-motion: no-preference) {
+  .mark::after {
+    content: '';
+    position: absolute;
+    inset: -2px;
+    border: 2px solid var(--q-figure-accent);
+    border-radius: inherit;
+    animation: change-arrive 1.2s var(--q-ease) 0.3s both;
+  }
+
+  .note {
+    animation: change-note-in var(--q-dur-move) var(--q-ease) 0.3s both;
+  }
+}
+
+@keyframes change-arrive {
+  from { inset: -2px; opacity: 1; }
+  80%, to { inset: -26px; opacity: 0; }
+}
+
+@keyframes change-note-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+/* The changed glyphs: accent where they are now, danger where they were. */
+.glyph {
+  padding: 0 2px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--q-figure-accent) 30%, transparent);
+  box-shadow: inset 0 -2px 0 var(--q-figure-accent);
+  color: inherit;
+  font-weight: 700;
+}
+
+.glyph[data-before] {
+  background: color-mix(in srgb, var(--q-danger) 22%, transparent);
+  box-shadow: inset 0 -2px 0 var(--q-danger);
 }
