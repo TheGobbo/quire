@@ -14,6 +14,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 
 use crate::export::{ExportBlock, resolve_export_blocks};
+use crate::importer::postprocess::collapse_inline_ws;
 use crate::model::{
     Asset, AssetId, Block, Caption, ImageSpec, Inline, LiteraryNode, NodeId, NodeKind,
     OrderedListStyle, PageDirection, Project, SourceWritingMode, TextAlign, Work,
@@ -572,22 +573,28 @@ fn printed_blocks(blocks: &[Block]) -> Vec<Block> {
 
 /// Inline runs in one shape for every way of writing the same styled text: each piece of text,
 /// note or mark keeps only whether it is italic and whether it is bold, then runs of one style
-/// are grouped again with bold outside italic. Print sets the text alike in every such shape.
-fn canonical_inlines(inlines: &[Inline]) -> Vec<Inline> {
-    fn flatten(inlines: &[Inline], style: (bool, bool), out: &mut Vec<((bool, bool), Inline)>) {
+/// are grouped again with bold outside italic. In `prose`, each run of spaces is one space.
+/// Print sets the text alike in every such shape.
+fn canonical_inlines(inlines: &[Inline], prose: bool) -> Vec<Inline> {
+    fn flatten(
+        inlines: &[Inline],
+        style: (bool, bool),
+        prose: bool,
+        out: &mut Vec<((bool, bool), Inline)>,
+    ) {
         for inline in inlines {
             match inline {
-                Inline::Emphasis(children) => flatten(children, (true, style.1), out),
-                Inline::Strong(children) => flatten(children, (style.0, true), out),
+                Inline::Emphasis(children) => flatten(children, (true, style.1), prose, out),
+                Inline::Strong(children) => flatten(children, (style.0, true), prose, out),
                 Inline::Footnote(children) => {
-                    out.push((style, Inline::Footnote(canonical_inlines(children))));
+                    out.push((style, Inline::Footnote(canonical_inlines(children, prose))));
                 }
                 other => out.push((style, other.clone())),
             }
         }
     }
     let mut runs = Vec::new();
-    flatten(inlines, (false, false), &mut runs);
+    flatten(inlines, (false, false), prose, &mut runs);
     let mut out = Vec::new();
     let mut runs = runs.into_iter().peekable();
     while let Some((style, first)) = runs.next() {
@@ -595,7 +602,14 @@ fn canonical_inlines(inlines: &[Inline]) -> Vec<Inline> {
         while let Some((_, next)) = runs.next_if(|(s, _)| *s == style) {
             group.push(next);
         }
-        let group = normalize_inlines(group);
+        let mut group = normalize_inlines(group);
+        if prose {
+            for inline in &mut group {
+                if let Inline::Text(t) = inline {
+                    *t = collapse_inline_ws(t);
+                }
+            }
+        }
         match style {
             (false, false) => out.extend(group),
             (true, false) => out.push(Inline::Emphasis(group)),
@@ -679,7 +693,7 @@ pub fn manuscript_as_exported(project: &Project) -> Option<Work> {
 /// one style side by side are one run, and italic inside italic is italic. Two blocks with the
 /// same printed form look the same on the page.
 fn printed_form(block: &Block) -> Block {
-    let norm = |inlines: &Vec<Inline>| canonical_inlines(inlines);
+    let norm = |inlines: &Vec<Inline>| canonical_inlines(inlines, true);
     // Line breaks and blank text at the edges of a block are spacing, as the inventory counts.
     let trimmed = |inlines: &Vec<Inline>| {
         let is_edge = |i: &Inline| match i {
@@ -695,7 +709,7 @@ fn printed_form(block: &Block) -> Block {
             .iter()
             .rposition(|i| !is_edge(i))
             .map_or(start, |i| i + 1);
-        canonical_inlines(&inlines[start..end])
+        canonical_inlines(&inlines[start..end], true)
     };
     match block {
         Block::Paragraph { content, align } => Block::Paragraph {
@@ -728,7 +742,7 @@ fn printed_form(block: &Block) -> Block {
             rows: rows.iter().map(|r| r.iter().map(norm).collect()).collect(),
         },
         Block::Preformatted { content, language } => Block::Preformatted {
-            content: norm(content),
+            content: canonical_inlines(content, false),
             language: language.clone(),
         },
         Block::BlockQuote(inner) => Block::BlockQuote(inner.iter().map(printed_form).collect()),
@@ -978,6 +992,13 @@ mod tests {
             },
         );
         assert!(work_differences(&spaced, &plain).is_empty());
+        assert!(
+            work_differences(
+                &book(vec![text("two  spaces")]),
+                &book(vec![text("two spaces")])
+            )
+            .is_empty()
+        );
         let broken = book(vec![text("wo"), Inline::LineBreak, text("rds")]);
         assert_eq!(work_differences(&plain, &broken).len(), 2);
     }
