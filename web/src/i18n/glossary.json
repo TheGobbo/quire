@@ -76,6 +76,9 @@
         {
           "pattern": "(?<![0-9}])\"",
           "match": "regex",
+          "allowKeys": [
+            "tutorial.cue.quotesTip"
+          ],
           "reason": "Use Spanish «…» guillemets for quoted UI text (straight \" is reserved for inch dimensions like 6×9\").",
           "rejects": [
             "Abrir \"archivo\"",
@@ -129,6 +132,9 @@
         {
           "pattern": "(?<![0-9}])\"",
           "match": "regex",
+          "allowKeys": [
+            "tutorial.cue.quotesTip"
+          ],
           "reason": "Use French «\\u00a0…\\u00a0» guillemets for quoted UI text (straight \" is reserved for inch dimensions like 6×9\").",
           "rejects": [
             "Ouvrir \"fichier\"",
@@ -180,6 +186,9 @@
         {
           "pattern": "(?<![0-9}])\"",
           "match": "regex",
+          "allowKeys": [
+            "tutorial.cue.quotesTip"
+          ],
           "reason": "Use German „…“ quotation marks for quoted UI text (straight \" is reserved for inch dimensions like 6×9\").",
           "rejects": [
             "Öffne \"Datei\"",

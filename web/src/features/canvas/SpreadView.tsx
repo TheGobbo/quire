@@ -251,6 +251,7 @@ const SpreadBook = memo(function SpreadBook({
         style={{ width: pw, height: ph }}
         data-testid={pageTestId(p)}
         data-canvas-page={p}
+        data-page-side={side}
         onDoubleClick={onPageDoubleClick ? () => onPageDoubleClick(p) : undefined}
       >
         {scale > 0 && renderPage(p, scale)}
