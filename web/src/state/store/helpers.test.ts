@@ -293,4 +293,20 @@ describe('studioStore helpers', () => {
     expect(remapDeletedBlockKey('1:', 1, sortedDeleted, deletedSet)).toBeNull();
     expect(remapDeletedBlockKey('1:-1', 1, sortedDeleted, deletedSet)).toBeNull();
   });
+  it('keeps a page size pick and a typed trim apart when their writes coalesce', () => {
+    // The core refuses fit_sheet together with a trim, so the later pick must replace the earlier.
+    expect(
+      mergeTypographyPatch({ page_size: 'fit_sheet' }, { trim_width_mm: 148, trim_height_mm: 210 }),
+    ).toEqual({ trim_width_mm: 148, trim_height_mm: 210 });
+    expect(
+      mergeTypographyPatch({ trim_width_mm: 148, trim_height_mm: 210, margin_top_mm: 12 }, { page_size: 'fit_sheet' }),
+    ).toEqual({ margin_top_mm: 12, page_size: 'fit_sheet' });
+
+    const base = makeTestVolumeSettings();
+    const fitted = applyOptimisticTypography(base, { page_size: 'fit_sheet' });
+    expect(fitted.layout.page_size).toBe('fit_sheet');
+    expect(applyOptimisticTypography(fitted, { trim_width_mm: 148 }).layout.page_size).toBe('fixed');
+
+    expect(typographyNeedsStructureInspect({ page_size: 'fit_sheet' })).toBe(true);
+  });
 });
