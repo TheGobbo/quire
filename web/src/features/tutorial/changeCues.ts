@@ -33,6 +33,8 @@ export function sameBreaks(a: readonly WidowOrphanIssue[] | undefined, b: readon
 export interface EndingMove {
   nodeId: number;
   chapter: string;
+  /** Lines the short page held before the fix. */
+  lines: number;
   from: number;
   to: number;
   /** The old page is left blank so the next chapter still opens on a right-hand page. */
@@ -57,6 +59,7 @@ export function movedEndings(
     return was && now ? [{
       nodeId: id,
       chapter: now.title,
+      lines: was.trailing_lines,
       from: was.page,
       to: now.end_page,
       blank: recto && !!s.diagnostics?.blank_verso_pages.includes(was.page),

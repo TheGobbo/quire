@@ -256,10 +256,11 @@ function LessonResult({ state, compact = false, strip = false, actions }: {
           {endings ? <span><strong>{t('tutorial.endings.count', { before: endings.before, after: endings.after })}</strong></span>
             : <span>{summary}</span>}
           {endings && move && (
-            <span data-testid="tutorial-ending-move" data-q-tip={move.blank ? t('tutorial.endings.blankTip') : undefined}>
-              {t(move.blank ? 'tutorial.endings.movedBlank' : 'tutorial.endings.moved', {
-                chapter: t('tutorial.literal', { text: move.chapter }), to: move.to, from: move.from,
-              })}
+            <span
+              data-testid="tutorial-ending-move"
+              data-q-tip={move.blank ? t('tutorial.endings.blankTip', { from: move.from }) : undefined}
+            >
+              {tp('tutorial.endings.moved', move.lines, { to: move.to })}
             </span>
           )}
           {tuneChapter && <span>{t('tutorial.endings.tune', {
