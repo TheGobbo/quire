@@ -426,7 +426,6 @@
   "bookOpt.tocStyleHint": "Darstellung der Einträge im Inhaltsverzeichnis",
   "bookOpt.tocDepthHint": "Aufgenommene Überschriftenebenen",
   "bookOpt.resetDefaults": "Zurücksetzen",
-  "bookOpt.marginsKept": "Seitenränder beibehalten: Die Standardwerte passen nicht auf dieses Seitenformat.",
   "bookOpt.closeAria": "Buchoptionen schließen",
   "bookOpt.dropCapLines": "Zeilen",
   "bookOpt.dropCapGap": "Abstand",

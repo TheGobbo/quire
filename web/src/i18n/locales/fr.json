@@ -426,7 +426,6 @@
   "bookOpt.tocStyleHint": "Présentation des entrées de la table des matières",
   "bookOpt.tocDepthHint": "Niveaux de titres repris dans la table",
   "bookOpt.resetDefaults": "Réinitialiser",
-  "bookOpt.marginsKept": "Marges conservées : les valeurs par défaut ne tiennent pas dans ce format de page.",
   "bookOpt.closeAria": "Fermer Options du livre",
   "bookOpt.dropCapLines": "Lignes",
   "bookOpt.dropCapGap": "Écart",

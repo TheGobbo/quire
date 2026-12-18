@@ -186,7 +186,10 @@ export function isBookOptionsAtDefaults(
   return true;
 }
 
-/** Builds the full Reset Defaults patch combining enum defaults with core `ContractBounds`. */
+/**
+ * Builds the Reset Defaults patch from the enum defaults and core `ContractBounds`. It covers the
+ * fields Book Options shows; the page size and margins belong to Page & Paper's Reset.
+ */
 export function buildBookOptionsResetPatch(
   bounds: ContractBounds['layout'],
   bookHasGroups: boolean,
@@ -203,10 +206,6 @@ export function buildBookOptionsResetPatch(
     chapter_heading_ornament_height_mm: bounds.chapter_heading_ornament_height_mm.default,
     chapter_heading_ornament_opacity: bounds.chapter_heading_ornament_opacity.default,
     opening_lead_in_words: bounds.opening_lead_in_words.default,
-    margin_inner_mm: bounds.margin_inner_mm.default,
-    margin_outer_mm: bounds.margin_outer_mm.default,
-    margin_top_mm: bounds.margin_top_mm.default,
-    margin_bottom_mm: bounds.margin_bottom_mm.default,
     running_head_size_pt: bounds.running_head_size_pt.default,
     running_head_tracking_em: bounds.running_head_tracking_em.default,
     scene_break_height_mm: bounds.scene_break_height_mm.default,
@@ -215,18 +214,6 @@ export function buildBookOptionsResetPatch(
       depth: bookHasGroups ? Math.min(2, bounds.toc_depth.max) : bounds.toc_depth.default,
     },
   };
-}
-
-/** The same patch with the page margins left as they are. */
-export function withoutMargins(patch: TypographyPatch): TypographyPatch {
-  const {
-    margin_inner_mm: _inner,
-    margin_outer_mm: _outer,
-    margin_top_mm: _top,
-    margin_bottom_mm: _bottom,
-    ...rest
-  } = patch;
-  return rest;
 }
 
 /**

@@ -426,7 +426,6 @@
   "bookOpt.tocStyleHint": "Estilo visual das entradas do Sumário",
   "bookOpt.tocDepthHint": "Níveis de título listados no sumário",
   "bookOpt.resetDefaults": "Restaurar padrões",
-  "bookOpt.marginsKept": "Margens mantidas: os padrões não cabem neste tamanho de página.",
   "bookOpt.closeAria": "Fechar Opções do livro",
   "bookOpt.dropCapLines": "Linhas",
   "bookOpt.dropCapGap": "Espaço",
