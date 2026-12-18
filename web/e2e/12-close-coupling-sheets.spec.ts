@@ -163,7 +163,7 @@ test.describe('Close Book, ribbon/canvas coupling, Sheets impose card & Physical
     const card = page.getByTestId('imposed-empty-stage');
     await expect(card).toBeVisible();
     await settleEdit(page, 'The Close Book Test', () =>
-      page.getByTestId('select-flip-edge').getByRole('radio', { name: 'Long edge' }).click(),
+      page.getByTestId('select-flip-edge').getByRole('radio', { name: 'Short edge' }).click(),
     );
     await expect(card).toBeVisible();
     await expect(page.getByTestId('imposed-sheet-stage')).toHaveCount(0);
