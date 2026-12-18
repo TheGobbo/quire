@@ -538,6 +538,52 @@ fn a_compiled_fit_book_warns_of_a_narrow_column_exactly_below_the_measure_floor(
     assert!(narrow_cases.contains(&true) && narrow_cases.contains(&false));
 }
 
+/// The narrow column warning is about justified word gaps in a spaced script, so a ragged-right
+/// or Chinese, Japanese or Korean book does not raise it.
+#[test]
+fn a_narrow_column_warns_only_for_justified_text_in_a_spaced_script() {
+    let Some(mut session) =
+        common::make_session(MarkdownImporter.import(MANUSCRIPT).unwrap(), true)
+    else {
+        return;
+    };
+    fold(&mut session, ImpositionFormat::Sextodecimo).unwrap();
+    let mut warns = |patch: TypographyPatch| {
+        session.set_typography(1, patch).unwrap();
+        session
+            .compile_and_inspect(1)
+            .unwrap()
+            .structured_warnings
+            .iter()
+            .any(|w| w.code == WarningCode::NarrowTextColumn)
+    };
+    assert!(warns(TypographyPatch::default()), "justified");
+    assert!(
+        !warns(TypographyPatch {
+            justify: Some(false),
+            ..Default::default()
+        }),
+        "ragged right"
+    );
+    for lang in ["ja", "zh-Hant", "ko"] {
+        assert!(
+            !warns(TypographyPatch {
+                justify: Some(true),
+                language: Some(Some(lang.into())),
+                ..Default::default()
+            }),
+            "{lang}"
+        );
+    }
+    assert!(
+        warns(TypographyPatch {
+            language: Some(Some("en".into())),
+            ..Default::default()
+        }),
+        "justified again"
+    );
+}
+
 #[test]
 fn margins_held_for_the_text_block_are_reported_and_come_back_on_a_larger_page() {
     let Some(mut session) =
