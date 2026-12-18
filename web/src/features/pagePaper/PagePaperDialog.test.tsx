@@ -259,6 +259,7 @@ it('resets page and paper with one core command', async () => {
         margin_top_mm: bounds.margin_top_mm.default,
         margin_bottom_mm: bounds.margin_bottom_mm.default,
       },
+      page_paper_at_defaults: true,
       state_version: current.state_version + 1,
     };
   });
