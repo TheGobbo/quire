@@ -940,7 +940,27 @@ pub(super) fn parse_standalone_md_image(s: &str) -> Option<(String, String, Opti
     }
     let dest_raw = after_paren[..close_paren].trim();
     let (url, title) = split_dest_and_title(dest_raw);
-    Some((alt.to_string(), url, title))
+    Some((unescape_punctuation(alt), url, title))
+}
+
+/// Undoes CommonMark backslash escapes (`\` before ASCII punctuation) in image alt text and
+/// titles, which the parser otherwise keeps verbatim. Without it each Markdown round trip adds
+/// another backslash before every `\`, `[`, `]` and `"` the exporter escaped.
+fn unescape_punctuation(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\\'
+            && let Some(&next) = chars.peek()
+            && next.is_ascii_punctuation()
+        {
+            out.push(next);
+            chars.next();
+        } else {
+            out.push(ch);
+        }
+    }
+    out
 }
 
 struct ParsedInlineMdImage {
@@ -988,7 +1008,7 @@ fn parse_inline_md_image_memo(
     let (url, caption) = split_dest_and_title(dest_raw);
     let consumed = close_paren + 1 - start;
     Ok(Some(ParsedInlineMdImage {
-        alt: alt.to_string(),
+        alt: unescape_punctuation(alt),
         url,
         caption,
         consumed,
@@ -1312,7 +1332,7 @@ fn parse_quoted_title(s: &str) -> Option<String> {
             || (s.starts_with('(') && s.ends_with(')')))
     {
         let inner = s[1..s.len() - 1].trim();
-        (!inner.is_empty()).then(|| inner.to_string())
+        (!inner.is_empty()).then(|| unescape_punctuation(inner))
     } else {
         None
     }
