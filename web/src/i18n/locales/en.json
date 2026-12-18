@@ -426,7 +426,6 @@
   "bookOpt.tocStyleHint": "Visual style of Table of Contents entries",
   "bookOpt.tocDepthHint": "Heading levels listed in the contents",
   "bookOpt.resetDefaults": "Reset Defaults",
-  "bookOpt.marginsKept": "Margins kept: the defaults do not fit this page size.",
   "bookOpt.closeAria": "Close Book Options",
   "bookOpt.dropCapLines": "Lines",
   "bookOpt.dropCapGap": "Gap",

@@ -463,7 +463,7 @@ test.describe('Book Options chapter craft', () => {
     });
   }
 
-  test('Reset on a page too small for the default margins keeps them and resets everything else in one undo step', async ({
+  test('Reset leaves the margins to Page & Paper and resets everything else in one undo step', async ({
     page,
   }) => {
     await openStudio(page, { width: 1366, height: 768 });
@@ -477,9 +477,6 @@ test.describe('Book Options chapter craft', () => {
     await openPagePaper(page);
     await commit('input-margin-inner-dialog', '7');
     await commit('input-margin-outer-dialog', '6');
-    await page.getByTestId('select-trim-preset-dialog').click();
-    await page.getByRole('option', { name: 'Custom (mm)' }).click();
-    await commit('input-trim-width-dialog', '50');
     await page.getByTestId('page-paper-close').click();
 
     await page.getByTestId('btn-more-typeset-options').click();
@@ -488,9 +485,9 @@ test.describe('Book Options chapter craft', () => {
     await commit('input-chapter-top-space', '3');
     const reset = page.getByTestId('book-options-reset');
     await reset.click();
-    await expect(page.getByText('Margins kept: the defaults do not fit this page size.')).toBeVisible();
     await expect(topSpace).toHaveValue(before);
-    await expect(reset).toBeEnabled();
+    // The margins belong to Page & Paper, so they do not keep Book Options from its defaults.
+    await expect(reset).toBeDisabled();
     await expectAuditClean(page);
     await page.getByTestId('book-options-close').click();
     await openPagePaper(page);

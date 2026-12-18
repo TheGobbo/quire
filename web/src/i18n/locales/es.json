@@ -426,7 +426,6 @@
   "bookOpt.tocStyleHint": "Estilo visual de las entradas del índice",
   "bookOpt.tocDepthHint": "Niveles de título listados en el índice",
   "bookOpt.resetDefaults": "Restaurar valores",
-  "bookOpt.marginsKept": "Márgenes conservados: los predeterminados no caben en este tamaño de página.",
   "bookOpt.closeAria": "Cerrar Opciones del libro",
   "bookOpt.dropCapLines": "Líneas",
   "bookOpt.dropCapGap": "Separación",
