@@ -3,6 +3,7 @@ import {
   type KeyboardEvent,
   type ReactNode,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -107,6 +108,7 @@ export function ExportFormatCards({
     return EXPORT_CHOICES.map((id) => ({ id, ...byChoice[id] }));
   }, [t, bundleImages, canTypeset]);
 
+  const reasonIdPrefix = useId();
   const choosable = cards.filter((card) => isChoiceAvailable(card.id, canTypeset)).map((c) => c.id);
 
   const handleKeyDown = (id: ExportChoice, e: KeyboardEvent<HTMLButtonElement>) => {
@@ -131,6 +133,7 @@ export function ExportFormatCards({
       {cards.map((card) => {
         const selected = format === card.id;
         const off = !isChoiceAvailable(card.id, canTypeset);
+        const reasonId = `${reasonIdPrefix}-${card.id}-reason`;
         return (
           <button
             key={card.id}
@@ -141,8 +144,10 @@ export function ExportFormatCards({
             type="button"
             role="radio"
             aria-checked={selected}
-            // An unavailable choice stays hoverable and focusable for its reason tip.
+            // An unavailable choice takes no focus and the arrow keys skip it. A pointer reads its
+            // reason in the hover tip, assistive tech in its description.
             aria-disabled={off || undefined}
+            aria-describedby={off ? reasonId : undefined}
             data-q-tip={off ? card.offReason : undefined}
             tabIndex={selected ? 0 : -1}
             disabled={disabled}
@@ -161,6 +166,11 @@ export function ExportFormatCards({
               <QBadge tone={selected ? 'accent' : 'neutral'}>{card.ext}</QBadge>
             </span>
             <span className={styles.formatDesc}>{card.desc}</span>
+            {off && (
+              <span id={reasonId} hidden>
+                {card.offReason}
+              </span>
+            )}
           </button>
         );
       })}
