@@ -777,6 +777,7 @@ pub(crate) fn analyze_document_with_sources(
         structured_warnings.push(StructuredWarning::narrow_text_column(
             measure_em,
             crate::policy::NARROW_MEASURE_MIN_EM,
+            book.layout.font_size_pt,
         ));
     }
     if let Some((horizontal, vertical)) = book.layout.margins_held_for_text()
