@@ -213,10 +213,6 @@ export interface TutorialRuntime {
   ringEnv: RingEnv;
   /** The ring tells which control it found, so the guide names it. */
   onRingFound: (found: RingFind) => void;
-  /** The spots that show what the learner's change did on this visit, less those hidden. */
-  changeCues: readonly ChangeCue[];
-  /** Hides one change cue until the learner leaves the step. */
-  dismissChangeCue: (key: string) => void;
   orientation: Orientation;
   nextCue: boolean;
   locate: number;
@@ -591,6 +587,8 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
     setArrival((prev) => prev?.key === arrivalKey && !prev.dismissed?.includes(key)
       ? { ...prev, dismissed: [...(prev.dismissed ?? []), key] } : prev);
   }, [arrivalKey]);
+  // The spots that show what the learner's change did on this visit, less those hidden, for the
+  // canvas and the Text view; × hides one until the learner leaves the step.
   const changeMarks = useMemo(
     () => changeCues.length ? { cues: changeCues, dismiss: dismissChangeCue } : NO_CHANGE_CUES,
     [changeCues, dismissChangeCue],
@@ -839,8 +837,6 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
     cues,
     ringEnv,
     onRingFound,
-    changeCues,
-    dismissChangeCue,
     returnToSheet,
     spacingChapters: reviewingSpacing ? spacingChapters : undefined,
     onTuneOverride: reviewingSpacing ? onTuneOverride : undefined,
