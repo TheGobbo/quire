@@ -24,7 +24,7 @@ use crate::typeset::markup::GlyphSources;
 use crate::typeset::{FontRegistry, MissingGlyphTracker};
 
 pub use crate::warning_classify::{
-    ImportSplitRule, OverflowSide, PageRangeErrorKind, SignatureMargin, SourceBlock,
+    ClipSide, ImportSplitRule, OverflowSide, PageRangeErrorKind, SignatureMargin, SourceBlock,
     StructuredWarning, SystemFontSkipReason, TypstFontSkipReason, WarningCode, WarningDetail,
 };
 

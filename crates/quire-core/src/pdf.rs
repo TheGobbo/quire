@@ -645,6 +645,8 @@ pub struct LoadedPdf {
     pub(crate) page_sizes_mm: Vec<(f64, f64)>,
     /// Inner and outer margins, known only for books typeset in this session.
     pub(crate) facing_margins_mm: Option<(f64, f64)>,
+    /// Top and bottom margins, known only for books typeset in this session.
+    pub(crate) head_foot_margins_mm: Option<(f64, f64)>,
     /// Empty pages known from the original typeset frames, before imposition padding.
     pub(crate) blank_pages: Vec<usize>,
     pub(crate) page_damage: BTreeMap<usize, StructuredWarning>,
@@ -740,6 +742,7 @@ pub(crate) fn prepare_pdf_for_imposition(source_pdf: &[u8]) -> Result<LoadedPdf,
         dominant_page_size_pt,
         page_sizes_mm,
         facing_margins_mm: None,
+        head_foot_margins_mm: None,
         blank_pages: Vec::new(),
         page_damage: contents.damage,
         preserved: contents::PreservedStreams::default(),
