@@ -680,6 +680,7 @@
   "impose.foldMarks": "Fold",
   "impose.trimMarks": "Trim",
   "impose.collationMarks": "Collation",
+  "impose.spineTicks": "Spine ticks",
   "impose.collationMarksPlain": "signature order",
   "impose.calibrationSheet": "Download Calibration Sheet",
   "impose.calibrationNote": "Print the test sheet, fold it both ways and hold it to light, then add each reading to the value above.",

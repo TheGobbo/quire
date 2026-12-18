@@ -153,7 +153,7 @@ describe('inspectorWarnings', () => {
       warningActionsFor({
         code: 'back_marks_clipped',
         message: '',
-        detail: fields && { kind: 'back_marks_clipped', side: 'both', fold: true, trim: false, sewing: false, fields },
+        detail: fields && { kind: 'back_marks_clipped', side: 'both', fold: true, trim: false, sewing: false, spine_bounds: false, collation: false, fields },
       }, enI18n).actions.map((action) => action.selector);
     const page = (horizontal: boolean, vertical: boolean, fields: ImpositionShiftField[]) =>
       warningActionsFor({

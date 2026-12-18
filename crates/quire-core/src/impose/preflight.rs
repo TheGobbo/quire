@@ -16,7 +16,8 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::geometry::{
-    PAGE_SIZE_TOLERANCE_PT, PrintMarkVisibility, mark_overhang, placed_row_vertical_span,
+    MarkOverhang, PAGE_SIZE_TOLERANCE_PT, PrintMarkVisibility, mark_overhang,
+    placed_row_vertical_span,
 };
 use super::{ImpositionSpec, SewingLayout, SewingMarksMode, SheetCell};
 
@@ -114,14 +115,17 @@ pub(crate) fn mark_warnings(
         ));
     }
 
-    let [front, back] = [false, true].map(|is_back| mark_overhang(spec, is_back, w, h));
-    let any = |m: &super::geometry::MarkOverhang| m.fold || m.trim || m.sewing;
+    let [front, back] =
+        [false, true].map(|is_back| mark_overhang(spec, is_back, w, h, signatures, reprint));
+    let any = |m: &MarkOverhang| m.axes[0] || m.axes[1];
     if let Some(side) = ClipSide::of(any(&front), any(&back)) {
         warnings.push(StructuredWarning::back_marks_clipped(
             side,
             front.fold || back.fold,
             front.trim || back.trim,
             front.sewing || back.sewing,
+            front.spine_bounds || back.spine_bounds,
+            front.collation || back.collation,
             ImpositionShiftField::reducing(spec, front.axes, back.axes),
         ));
     }

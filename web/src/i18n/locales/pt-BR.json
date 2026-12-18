@@ -680,6 +680,7 @@
   "impose.foldMarks": "Dobra",
   "impose.trimMarks": "Corte",
   "impose.collationMarks": "Alceamento",
+  "impose.spineTicks": "Traços da lombada",
   "impose.collationMarksPlain": "ordem dos cadernos",
   "impose.calibrationSheet": "Baixar folha de calibração",
   "impose.calibrationNote": "Imprima a folha de teste, dobre-a nos dois sentidos e olhe-a contra a luz, depois some cada leitura ao valor acima.",

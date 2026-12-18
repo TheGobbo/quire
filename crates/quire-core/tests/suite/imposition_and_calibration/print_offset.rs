@@ -831,3 +831,70 @@ fn print_corrections_stay_as_stored_when_the_sheet_turns() {
         }
     }
 }
+
+/// The side and the front-only kinds a clipped-marks warning names, as
+/// `(side, spine_bounds, collation)`.
+fn clipped_front_marks(
+    spec: &ImpositionSpec,
+    query: &ImpositionPreviewQuery,
+) -> Option<(ClipSide, bool, bool)> {
+    preview_imposition(spec, query)
+        .unwrap()
+        .structured_warnings
+        .iter()
+        .find_map(|w| match w.detail {
+            Some(WarningDetail::BackMarksClipped {
+                side,
+                spine_bounds,
+                collation,
+                ..
+            }) => Some((side, spine_bounds, collation)),
+            _ => None,
+        })
+}
+
+/// Spine ticks and collation bars print only on the front. When the
+/// correction moves them past the paper edge, the clipped-marks warning names them.
+#[test]
+fn front_only_marks_warn_when_the_print_correction_moves_them_off_the_sheet() {
+    let spine = ImpositionSpec {
+        spine_bounds_marks: true,
+        collation_marks: false,
+        sheet_margin_mm: 4.5,
+        ..Default::default()
+    };
+    let query = ImpositionPreviewQuery {
+        logical_pages: Some(4),
+        ..Default::default()
+    };
+    let moved = |spec: &ImpositionSpec, y: f64| ImpositionSpec {
+        print_offset_y_mm: y,
+        ..spec.clone()
+    };
+    assert_eq!(clipped_front_marks(&spine, &query), None);
+    assert_eq!(
+        clipped_front_marks(&moved(&spine, -5.0), &query),
+        Some((ClipSide::Front, true, false)),
+        "spine tick"
+    );
+
+    // Five signatures step the bar down to 4 mm above the foot. The last
+    // signature's bar sits lowest on the spine.
+    let collation = ImpositionSpec {
+        sheet_width_mm: 100.0,
+        sheet_height_mm: 100.0,
+        format: ImpositionFormat::Sextodecimo,
+        sheets_per_signature: 1,
+        ..Default::default()
+    };
+    let query = ImpositionPreviewQuery {
+        logical_pages: Some(160),
+        ..Default::default()
+    };
+    assert_eq!(clipped_front_marks(&collation, &query), None);
+    assert_eq!(
+        clipped_front_marks(&moved(&collation, -5.0), &query),
+        Some((ClipSide::Front, false, true)),
+        "collation bar"
+    );
+}

@@ -680,6 +680,7 @@
   "impose.foldMarks": "Pli",
   "impose.trimMarks": "Coupe",
   "impose.collationMarks": "Collationnement",
+  "impose.spineTicks": "Repères du dos",
   "impose.collationMarksPlain": "ordre des cahiers",
   "impose.calibrationSheet": "Télécharger la feuille de calibration",
   "impose.calibrationNote": "Imprimez la feuille de test, pliez-la dans les deux sens et regardez-la à contre-jour, puis ajoutez chaque lecture à la valeur ci-dessus.",

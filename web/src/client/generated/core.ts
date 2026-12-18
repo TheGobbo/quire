@@ -1832,6 +1832,10 @@ export type WarningDetail = { "kind": "trim_marks_suppressed" } | { "kind": "mix
  */
 fields: Array<ImpositionShiftField>, } | { "kind": "creep_clips_page", loss_mm: number, hidden_signatures: Array<number>, } | { "kind": "creep_limited", required_mm: number, applied_mm: number, } | { "kind": "page_sides_swapped" } | { "kind": "sewing_tape_ignored" } | { "kind": "back_marks_clipped", side: ClipSide, fold: boolean, trim: boolean, sewing: boolean, 
 /**
+ * Spine ticks and collation bars print only on the outer front.
+ */
+spine_bounds: boolean, collation: boolean, 
+/**
  * The fields to move toward zero to shrink the clip. Older payloads leave it empty.
  */
 fields: Array<ImpositionShiftField>, } | { "kind": "sewing_marks_suppressed" } | { "kind": "pages_scaled_down", page_w_mm: number, page_h_mm: number, cell_w_mm: number, cell_h_mm: number, format?: ImpositionFormat | null, scale_percent?: number | null, } | { "kind": "inner_gutter_narrow", inner_mm: number, spine_mm: number, recommended_mm: number, } | { "kind": "printed_gutter_narrow", inner_mm: number, spine_mm: number, recommended_mm: number, signature_margins: Array<SignatureMargin>, } | { "kind": "outer_margins_narrow", outer_mm: number, top_mm: number, bottom_mm: number, min_mm: number, } | { "kind": "narrow_text_column", measure_em: number, min_em: number, 

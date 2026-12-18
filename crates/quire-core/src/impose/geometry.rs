@@ -1030,17 +1030,23 @@ pub(crate) struct MarkOverhang {
     pub fold: bool,
     pub trim: bool,
     pub sewing: bool,
+    pub spine_bounds: bool,
+    pub collation: bool,
     /// The marks cross a side edge (`[0]`) or the head or foot edge (`[1]`).
     pub axes: [bool; 2],
 }
 
 /// A side's translation is in its upright sheet coordinates. Turning the
 /// whole back by 180° preserves whether a stroke crosses the paper edge.
+/// The collation bar steps down the spine, one step per signature, so the
+/// first and last of `num_sigs` (or the one `reprint` signature) bound it.
 pub(crate) fn mark_overhang(
     spec: &ImpositionSpec,
     is_back: bool,
     placed_w_mm: f64,
     placed_h_mm: f64,
+    num_sigs: usize,
+    reprint: Option<usize>,
 ) -> MarkOverhang {
     let (dx, dy) = spec.side_offset_mm(is_back);
     if !spec.duplex_mode.prints_side(is_back) || (dx == 0.0 && dy == 0.0) {
@@ -1049,7 +1055,14 @@ pub(crate) fn mark_overhang(
 
     // A one-sheet signature is both the outer and the innermost sheet, so it
     // carries every guide either face can print. The rest repeat on each sheet.
-    let marks = compute_sheet_marks_mm(spec, is_back, 0, 0, 1, 1, placed_w_mm, placed_h_mm);
+    let num_sigs = num_sigs.max(1);
+    let [first, last] = reprint.map_or([0, num_sigs - 1], |n| [n.saturating_sub(1); 2]);
+    let side_marks =
+        |sig| compute_sheet_marks_mm(spec, is_back, sig, 0, 1, num_sigs, placed_w_mm, placed_h_mm);
+    let mut marks = side_marks(first);
+    if last != first {
+        marks.collation.extend(side_marks(last).collation);
+    }
     let outside = |x: f64, y: f64| {
         [
             x + dx < -MARK_PRECISION_MM || x + dx > spec.sheet_width_mm + MARK_PRECISION_MM,
@@ -1083,12 +1096,26 @@ pub(crate) fn mark_overhang(
                 .map(|b| either(outside(b.x, b.y), outside(b.x + b.w, b.y + b.h))),
         )
         .fold([false; 2], either);
+    let spine_bounds = marks
+        .spine_bounds
+        .iter()
+        .map(clipped)
+        .fold([false; 2], either);
+    let collation = marks
+        .collation
+        .iter()
+        .map(|b| either(outside(b.x, b.y), outside(b.x + b.w, b.y + b.h)))
+        .fold([false; 2], either);
     let crossed = |axes: [bool; 2]| axes[0] || axes[1];
     MarkOverhang {
         fold: crossed(fold),
         trim: crossed(trim),
         sewing: crossed(sewing),
-        axes: either(either(fold, trim), sewing),
+        spine_bounds: crossed(spine_bounds),
+        collation: crossed(collation),
+        axes: [fold, trim, sewing, spine_bounds, collation]
+            .into_iter()
+            .fold([false; 2], either),
     }
 }
 
