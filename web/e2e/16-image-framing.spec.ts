@@ -6,6 +6,7 @@ import {
   dismissVisibleNotices,
   importEpubFromWelcome,
   openOptionsSection,
+  openPagePaper,
   openStudio,
   readDownloadBuffer,
   startTutorialFromWelcome,
@@ -915,14 +916,16 @@ test.describe('Image framing, rotation, alignment, and full-page artwork fit', (
     );
     // Exercise the first character past a wrap on two differently sized text blocks.
     for (const [width, leading, lineLength, fit] of [[148, 11, 70, 'margins'], [112, 18, 48, 'cover']] as const) {
-      await id('ribbon-tab-typeset').click();
       if (fit === 'cover') {
-        await id('select-trim-preset').click();
+        await openPagePaper(page);
+        await id('select-trim-preset-dialog').click();
         await page.getByRole('option', { name: 'Custom (mm)' }).click();
-        await id('input-trim-width').fill(String(width));
-        await id('input-trim-width').press('Enter');
-        await expect(id('input-trim-width')).toHaveValue(String(width));
+        await id('input-trim-width-dialog').fill(String(width));
+        await id('input-trim-width-dialog').press('Enter');
+        await expect(id('input-trim-width-dialog')).toHaveValue(String(width));
+        await id('page-paper-close').click();
       }
+      await id('ribbon-tab-typeset').click();
       await id('input-leading').fill(String(leading));
       await id('input-leading').press('Enter');
       await expect(id('input-leading')).toHaveValue(String(leading));
