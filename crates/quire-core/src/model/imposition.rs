@@ -398,7 +398,8 @@ pub struct ImpositionSpec {
     #[cfg_attr(not(verus_keep_ghost), serde(default))]
     #[cfg_attr(feature = "schemars", schemars(range(min = -5.0, max = 5.0)))]
     pub print_offset_y_mm: f64,
-    /// Page inset from the sheet edge (mm) before back registration. Marks can print in it.
+    /// Page inset from the sheet edge (mm), applied before the print correction moves
+    /// either side. Marks can print in it.
     #[cfg_attr(not(verus_keep_ghost), serde(default))]
     #[cfg_attr(feature = "schemars", schemars(range(min = 0.0, max = 40.0)))]
     pub sheet_margin_mm: f64,
