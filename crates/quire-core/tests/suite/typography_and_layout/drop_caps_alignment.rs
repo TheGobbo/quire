@@ -494,7 +494,10 @@ fn drop_cap_preserves_line_breaks_and_nbsp_in_opening_paragraph() {
             ..Default::default()
         },
         layout: layout.clone(),
-        imposition: ImpositionSpec::default(),
+        imposition: ImpositionSpec {
+            printer_checked: true,
+            ..Default::default()
+        },
         paper_caliper_mm: DEFAULT_PAPER_CALIPER_MM,
     };
 

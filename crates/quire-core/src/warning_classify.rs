@@ -39,6 +39,8 @@ pub enum WarningCode {
     EmptySignaturePass,
     SheetOrientationMismatch,
     CalibrationSheetTurned,
+    /// The book's printer position was never checked with the calibration sheet.
+    PrinterNotChecked,
     SpineThick,
     CollationMarksDense,
     CollationMarksObscured,
@@ -473,6 +475,9 @@ pub enum WarningDetail {
     CalibrationSheetTurned {
         calibrated_portrait: bool,
     },
+    /// The printer position was never checked, so the print may land off the middle of the
+    /// paper and the back may not line up with the front.
+    PrinterNotChecked,
     SpineThick {
         spine_mm: f64,
         limit_mm: f64,
@@ -959,6 +964,7 @@ impl WarningDetail {
             | Self::BlankSignatureSelection { .. }
             | Self::SheetOrientationMismatch { .. }
             | Self::CalibrationSheetTurned { .. }
+            | Self::PrinterNotChecked
             | Self::SpineThick { .. }
             | Self::PrintedSpineThick { .. }
             | Self::CollationMarksDense { .. }
@@ -2851,6 +2857,14 @@ impl StructuredWarning {
         )
     }
 
+    pub(crate) fn printer_not_checked() -> Self {
+        Self::new(
+            WarningCode::PrinterNotChecked,
+            "The printer position is not checked. Print a calibration sheet, set the print offsets from its readings, then set printer_checked to true.".into(),
+            Some(WarningDetail::PrinterNotChecked),
+        )
+    }
+
     pub(crate) fn reading_spine_thick(spine_mm: f64, limit_mm: f64) -> Self {
         Self::new(
             WarningCode::SpineThick,
@@ -3773,6 +3787,7 @@ mod tests {
             ("narrow_text_column", false),
             ("margins_held_for_text", false),
             ("calibration_sheet_turned", false),
+            ("printer_not_checked", false),
             ("page_range_duplicates", false),
             ("page_range_selection", false),
             ("page_range_invalid", false),
@@ -3903,6 +3918,7 @@ mod tests {
         let dup_spec = ImpositionSpec {
             page_range: Some("1-4, 3-6".into()),
             custom_signatures: Some(vec![1]),
+            printer_checked: true,
             ..Default::default()
         };
         let plan = crate::impose::plan_signatures_for_document(20, &dup_spec);
@@ -4230,6 +4246,7 @@ mod tests {
         const NOT_STORED: &[&str] = &[
             "body_font_no_coverage",
             "calibration_sheet_turned",
+            "printer_not_checked",
             "margins_held_for_text",
             "narrow_text_column",
             "body_script_direction_mismatch",
