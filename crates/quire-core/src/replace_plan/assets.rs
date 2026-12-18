@@ -8,7 +8,7 @@ use crate::model::{
     SourceFormat, Work,
 };
 use crate::policy::{MAX_ARCHIVE_TOTAL_BYTES, MAX_REPLACE_REVIEW_ROWS};
-use crate::sha256::{sha256_bytes, sha256_hex};
+use crate::sha256::{Sha256Hasher, sha256_hex};
 
 use super::nodes::KeptAssets;
 use super::{
@@ -132,11 +132,12 @@ pub(super) fn pixels_digest(asset: &Asset) -> Option<[u8; 32]> {
     if (img.width(), img.height()) != (width_px, height_px) {
         return None;
     }
-    let mut buf = Vec::with_capacity(8 + img.as_bytes().len());
-    buf.extend_from_slice(&width_px.to_le_bytes());
-    buf.extend_from_slice(&height_px.to_le_bytes());
-    buf.extend_from_slice(img.into_rgba8().as_raw());
-    Some(sha256_bytes(&buf))
+    // Hashed where the pixels lie: a copy for the hash would hold a third picture in memory.
+    let mut hasher = Sha256Hasher::new();
+    hasher.update(&width_px.to_le_bytes());
+    hasher.update(&height_px.to_le_bytes());
+    hasher.update(img.into_rgba8().as_raw());
+    Some(hasher.finalize())
 }
 
 /// Pairs a still-unmatched WebP picture with an incoming PNG of the same decoded pixels: the Word
