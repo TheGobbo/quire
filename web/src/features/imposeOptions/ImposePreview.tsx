@@ -674,9 +674,10 @@ export function renderImposeOptionsPreview({
     const backCellsGeo = lightTable ? mapThroughCellsToDiagram(lightTable.back, g) : [];
 
     const minCellExtent = Math.min(g.cw, g.ch);
+    // A face that does not print neither moves on the figure nor sets its scale.
     const shift = computeSchematicDuplexShift(
-      frontModel,
-      lightTable,
+      showFronts ? frontModel : null,
+      showBacks ? lightTable : null,
       g.K,
       scale,
       specs,
@@ -773,13 +774,37 @@ export function renderImposeOptionsPreview({
           </div>
         )}
 
+        {!showBacks && (
+          <DiagramPart
+            part="printer"
+            l={g.mg}
+            t={g.mg}
+            w={g.W - 2 * g.mg}
+            h={g.H - 2 * g.mg}
+            linked={ctx.isLinked('printer')}
+            onClick={ctx.partClick('printer')}
+          />
+        )}
+
+        <DiagramPart
+          part="center"
+          {...shiftedBox(printBox, [NO_SHIFT, showFronts ? shift.front : shift.back], scale.u(4))}
+          linked={ctx.isLinked('center')}
+          testId="impose-preview-center"
+          dim="h"
+          dimPlacement="in"
+          dimAnchor="start"
+          dimValue={showCenter ? centerDim : undefined}
+          onClick={ctx.partClick('center')}
+        />
+
         {showBacks && (
           <>
             <div
               className={`${styles.dgLayer} ${styles.previewGlide}`}
               style={faceTransform(shift.back)}
               data-testid="impose-preview-back-blocks"
-              data-linked={ctx.isLinked('registration') ? '' : undefined}
+              data-linked={ctx.isLinked(showFronts ? 'registration' : ['registration', 'center']) ? '' : undefined}
             >
               {blocks(backCellsGeo, 'back')}
             </div>
@@ -820,19 +845,6 @@ export function renderImposeOptionsPreview({
               }}
               onClick={ctx.partClick('flip')}
             />
-            {showFronts && (
-              <DiagramPart
-                part="center"
-                {...shiftedBox(printBox, [NO_SHIFT, shift.front], scale.u(4))}
-                linked={ctx.isLinked('center')}
-                testId="impose-preview-center"
-                dim="h"
-                dimPlacement="in"
-                dimAnchor="start"
-                dimValue={showCenter ? centerDim : undefined}
-                onClick={ctx.partClick('center')}
-              />
-            )}
             <DiagramPart
               part="registration"
               {...shiftedBox(regBlock, [shift.front, shift.back], scale.u(4))}
@@ -846,17 +858,6 @@ export function renderImposeOptionsPreview({
           </>
         )}
 
-        {!showBacks && (
-          <DiagramPart
-            part="printer center"
-            l={g.mg}
-            t={g.mg}
-            w={g.W - 2 * g.mg}
-            h={g.H - 2 * g.mg}
-            linked={ctx.isLinked(['printer', 'center'])}
-            onClick={ctx.partClick('printer')}
-          />
-        )}
       </>
     );
 
