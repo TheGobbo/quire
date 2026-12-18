@@ -400,6 +400,16 @@ pub struct ImpositionPreviewQuery {
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     #[cfg_attr(feature = "schemars", schemars(range(min = 0.0)))]
     pub margin_outer_mm: Option<f64>,
+    /// Head and foot margins of the typeset page. With the side margins they bound the text
+    /// block that a print correction must keep on the sheet.
+    #[serde(default)]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    #[cfg_attr(feature = "schemars", schemars(range(min = 0.0)))]
+    pub margin_top_mm: Option<f64>,
+    #[serde(default)]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    #[cfg_attr(feature = "schemars", schemars(range(min = 0.0)))]
+    pub margin_bottom_mm: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sheet_target: Option<PreviewSheetTarget>,
 }
@@ -1026,27 +1036,28 @@ pub(super) fn compute_sheet_marks_mm(
 }
 
 #[derive(Default)]
-pub(crate) struct BackMarkOverhang {
+pub(crate) struct MarkOverhang {
     pub fold: bool,
     pub trim: bool,
     pub sewing: bool,
 }
 
-/// Back registration is in upright sheet coordinates. Turning the whole back
-/// by 180° preserves whether a stroke crosses the paper edge.
-pub(crate) fn back_mark_overhang(
+/// A side's translation is in its upright sheet coordinates. Turning the
+/// whole back by 180° preserves whether a stroke crosses the paper edge.
+pub(crate) fn mark_overhang(
     spec: &ImpositionSpec,
+    is_back: bool,
     placed_w_mm: f64,
     placed_h_mm: f64,
-) -> BackMarkOverhang {
-    let (dx, dy) = (spec.back_offset_x_mm, spec.back_offset_y_mm);
-    if !spec.duplex_mode.prints_side(true) || (dx == 0.0 && dy == 0.0) {
-        return BackMarkOverhang::default();
+) -> MarkOverhang {
+    let (dx, dy) = spec.side_offset_mm(is_back);
+    if !spec.duplex_mode.prints_side(is_back) || (dx == 0.0 && dy == 0.0) {
+        return MarkOverhang::default();
     }
 
-    // The innermost sheet includes the centerfold stations when sewn on the back.
-    // All other back guides repeat on every sheet.
-    let marks = compute_sheet_marks_mm(spec, true, 0, 0, 1, 1, placed_w_mm, placed_h_mm);
+    // A one-sheet signature is both the outer and the innermost sheet, so it
+    // carries every guide either face can print. The rest repeat on each sheet.
+    let marks = compute_sheet_marks_mm(spec, is_back, 0, 0, 1, 1, placed_w_mm, placed_h_mm);
     let outside = |x: f64, y: f64| {
         x + dx < -MARK_PRECISION_MM
             || x + dx > spec.sheet_width_mm + MARK_PRECISION_MM
@@ -1064,7 +1075,7 @@ pub(crate) fn back_mark_overhang(
         outside(line.x1.min(line.x2) - rx, line.y1.min(line.y2) - ry)
             || outside(line.x1.max(line.x2) + rx, line.y1.max(line.y2) + ry)
     };
-    BackMarkOverhang {
+    MarkOverhang {
         fold: marks.fold.iter().any(clipped),
         trim: marks.trim.iter().any(clipped),
         sewing: marks.sewing_lines.iter().any(clipped)
@@ -1103,6 +1114,7 @@ pub fn compute_sheet_geometry(
             nominal: source_page_mm,
             upright: upright_source,
             margins: None,
+            head_foot: None,
             sizes: &[],
             blank_pages: &[],
         },
@@ -1232,6 +1244,9 @@ pub fn preview_imposition(
         margins: query
             .margin_inner_mm
             .map(|inner| (inner, query.margin_outer_mm.unwrap_or(inner))),
+        head_foot: query
+            .margin_top_mm
+            .map(|top| (top, query.margin_bottom_mm.unwrap_or(top))),
         sizes: &[],
         blank_pages: &[],
     };
@@ -1297,6 +1312,8 @@ fn preview_with_source(
     for (name, margin) in [
         ("margin_inner_mm", query.margin_inner_mm),
         ("margin_outer_mm", query.margin_outer_mm),
+        ("margin_top_mm", query.margin_top_mm),
+        ("margin_bottom_mm", query.margin_bottom_mm),
     ] {
         if let Some(m) = margin
             && (!m.is_finite() || m < 0.0)

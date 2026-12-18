@@ -451,6 +451,7 @@ impl<'a> ImpositionJob<'a> {
                 .map(|(w, h)| (w / MM_TO_PT, h / MM_TO_PT)),
             upright: false,
             margins: loaded.facing_margins_mm,
+            head_foot: loaded.head_foot_margins_mm,
             sizes: &loaded.page_sizes_mm,
             blank_pages: &loaded.blank_pages,
         };
@@ -707,7 +708,7 @@ fn render_sheets(
             let (width_pt, height_pt) = f.source.size_pt();
             let source_mm = (width_pt / MM_TO_PT, height_pt / MM_TO_PT);
             let placed = grid.place(cell, side.sheet_in_sig, Some(source_mm), false);
-            checks.observe(spec, side, logical_idx, src_idx, &placed, &job.source);
+            checks.observe(spec, side, cell, logical_idx, src_idx, &placed, &job.source);
 
             let scale = placed.fit.scale;
             let w = placed.page_w * MM_TO_PT;

@@ -59,6 +59,36 @@ pub enum OverflowSide {
     Right,
 }
 
+/// The printed faces of a sheet a placement warning concerns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum ClipSide {
+    Front,
+    #[default]
+    Back,
+    Both,
+}
+
+impl ClipSide {
+    pub(crate) fn of(front: bool, back: bool) -> Option<Self> {
+        match (front, back) {
+            (true, true) => Some(Self::Both),
+            (true, false) => Some(Self::Front),
+            (false, true) => Some(Self::Back),
+            (false, false) => None,
+        }
+    }
+
+    fn words(self) -> &'static str {
+        match self {
+            Self::Front => "front",
+            Self::Back => "back",
+            Self::Both => "front and back",
+        }
+    }
+}
+
 /// Runtime page-range warning causes that can appear after syntax validation succeeds (for example
 /// when a saved range outgrows a newly compiled document's page count).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -136,6 +166,9 @@ pub enum WarningDetail {
         tail: bool,
     },
     BackPageClipped {
+        // Older payloads only described backs.
+        #[serde(default)]
+        side: ClipSide,
         horizontal: bool,
         vertical: bool,
         hidden_signatures: Vec<usize>,
@@ -151,6 +184,8 @@ pub enum WarningDetail {
     PageSidesSwapped,
     SewingTapeIgnored,
     BackMarksClipped {
+        #[serde(default)]
+        side: ClipSide,
         fold: bool,
         trim: bool,
         sewing: bool,
@@ -1142,7 +1177,7 @@ impl StructuredWarning {
         )
     }
 
-    pub(crate) fn back_marks_clipped(fold: bool, trim: bool, sewing: bool) -> Self {
+    pub(crate) fn back_marks_clipped(side: ClipSide, fold: bool, trim: bool, sewing: bool) -> Self {
         let marks = [(fold, "fold"), (trim, "trim"), (sewing, "sewing")]
             .into_iter()
             .filter_map(|(clipped, name)| clipped.then_some(name))
@@ -1150,12 +1185,21 @@ impl StructuredWarning {
             .join(", ");
         Self::new(
             WarningCode::BackMarksClipped,
-            format!("Back offset clips print marks ({marks}). Reduce the offset."),
-            Some(WarningDetail::BackMarksClipped { fold, trim, sewing }),
+            format!(
+                "Print offsets clip {} marks ({marks}). Reduce the offset.",
+                side.words()
+            ),
+            Some(WarningDetail::BackMarksClipped {
+                side,
+                fold,
+                trim,
+                sewing,
+            }),
         )
     }
 
     pub(crate) fn back_page_clipped(
+        side: ClipSide,
         horizontal: bool,
         vertical: bool,
         hidden_signatures: Vec<usize>,
@@ -1166,14 +1210,18 @@ impl StructuredWarning {
             _ => "Y",
         };
         let effect = if !hidden_signatures.is_empty() {
-            "hides an entire page"
+            "hide an entire page"
         } else {
-            "clips a page"
+            "clip a page"
         };
         Self::new(
             WarningCode::BackPageClipped,
-            format!("Back offset {effect}. Reduce the {axis} offset."),
+            format!(
+                "Print offsets {effect} on the {}. Reduce the {axis} offset.",
+                side.words()
+            ),
             Some(WarningDetail::BackPageClipped {
+                side,
                 horizontal,
                 vertical,
                 hidden_signatures,

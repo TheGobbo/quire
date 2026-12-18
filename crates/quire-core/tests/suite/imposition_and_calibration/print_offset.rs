@@ -5,6 +5,7 @@ use super::{
 };
 use lopdf::Document;
 use lopdf::content::Content;
+use quire_core::diagnostics::{ClipSide, StructuredWarning, WarningDetail};
 use quire_core::model::MM_TO_PT;
 
 const FORMATS: [ImpositionFormat; 4] = [
@@ -448,4 +449,157 @@ fn zero_print_correction_keeps_imposed_and_calibration_pdfs_byte_identical() {
             }
         }
     }
+}
+
+fn edge_warning(warnings: &[StructuredWarning]) -> Option<(ClipSide, bool, bool)> {
+    let mut found = warnings.iter().filter_map(|w| match w.detail {
+        Some(WarningDetail::BackPageClipped {
+            side,
+            horizontal,
+            vertical,
+            ..
+        }) => Some((side, horizontal, vertical)),
+        _ => None,
+    });
+    let first = found.next();
+    assert!(found.next().is_none(), "one edge warning per job");
+    first
+}
+
+/// An imported page may print to its edge, so any shift past the sheet edge
+/// warns, naming each face it happens on. The preview traverses every page a
+/// translated side moves, and agrees with the imposed PDF.
+#[test]
+fn imported_pages_warn_on_the_face_the_print_correction_pushes_past_the_edge() {
+    let pdf = synthetic_pdf(4, 148.5, 210.0);
+    let query = ImpositionPreviewQuery {
+        logical_pages: Some(4),
+        source_page_w_mm: Some(148.5),
+        source_page_h_mm: Some(210.0),
+        ..Default::default()
+    };
+    for (centre, back, expected) in [
+        ((0.0, 0.0), (0.0, 0.0), None),
+        // The back undoes the front's X correction, so only the front moves.
+        ((2.0, 0.0), (2.0, 0.0), Some((ClipSide::Front, true, false))),
+        ((-3.0, 0.0), (0.0, 0.0), Some((ClipSide::Both, true, false))),
+        (
+            (0.0, 1.0),
+            (0.0, -1.0),
+            Some((ClipSide::Front, false, true)),
+        ),
+        ((0.0, 0.0), (0.0, 1.5), Some((ClipSide::Back, false, true))),
+    ] {
+        let spec = ImpositionSpec {
+            sheets_per_signature: 1,
+            print_offset_x_mm: centre.0,
+            print_offset_y_mm: centre.1,
+            back_offset_x_mm: back.0,
+            back_offset_y_mm: back.1,
+            ..Default::default()
+        };
+        let preview = preview_imposition(&spec, &query).unwrap();
+        let imposed = impose_folio_pdf(&pdf, &spec).unwrap();
+        let ctx = format!("centre {centre:?} back {back:?}");
+        assert_eq!(
+            edge_warning(&preview.structured_warnings),
+            expected,
+            "{ctx}"
+        );
+        assert_eq!(
+            edge_warning(&imposed.structured_warnings),
+            expected,
+            "{ctx}"
+        );
+    }
+}
+
+/// A typeset page may lose blank margin to the shift. It warns exactly when
+/// the text block crosses the sheet edge. Head-to-head rows put the foot, not
+/// the head, at the sheet's top edge.
+#[test]
+fn typeset_pages_warn_only_when_the_text_block_leaves_the_sheet() {
+    let query = |format: ImpositionFormat, (top, bottom): (f64, f64), outer: f64| {
+        let (cols, rows) = format.grid_dims();
+        ImpositionPreviewQuery {
+            logical_pages: Some(format.pages_per_sheet()),
+            source_page_w_mm: Some(297.0 / cols as f64 - 0.5),
+            source_page_h_mm: Some(210.0 / rows as f64),
+            upright_source: true,
+            margin_inner_mm: Some(20.0),
+            margin_outer_mm: Some(outer),
+            margin_top_mm: Some(top),
+            margin_bottom_mm: Some(bottom),
+            ..Default::default()
+        }
+    };
+    let warns = |format, centre: (f64, f64), head_foot, outer| {
+        let spec = ImpositionSpec {
+            format,
+            sheets_per_signature: 1,
+            print_offset_x_mm: centre.0,
+            print_offset_y_mm: centre.1,
+            back_offset_x_mm: centre.0,
+            back_offset_y_mm: -centre.1,
+            ..Default::default()
+        };
+        edge_warning(
+            &preview_imposition(&spec, &query(format, head_foot, outer))
+                .unwrap()
+                .structured_warnings,
+        )
+    };
+    let folio = ImpositionFormat::Folio;
+    // The default book: A5 on A4 with ordinary margins and a small correction.
+    assert_eq!(warns(folio, (2.0, -2.0), (15.0, 18.0), 15.0), None);
+    // The left page's outer edge sits 0.5 mm in from the sheet edge.
+    assert_eq!(warns(folio, (-4.0, 0.0), (15.0, 15.0), 3.5), None);
+    assert_eq!(
+        warns(folio, (-4.0, 0.0), (15.0, 15.0), 3.4),
+        Some((ClipSide::Front, true, false))
+    );
+    assert_eq!(warns(folio, (0.0, 3.0), (3.0, 15.0), 15.0), None);
+    assert_eq!(
+        warns(folio, (0.0, 3.0), (2.9, 15.0), 15.0),
+        Some((ClipSide::Front, false, true))
+    );
+    // Quarto's sheet edges carry feet; the heads meet at the middle fold.
+    let quarto = ImpositionFormat::Quarto;
+    assert_eq!(warns(quarto, (0.0, 3.0), (1.0, 3.0), 15.0), None);
+    assert_eq!(
+        warns(quarto, (0.0, 3.0), (15.0, 2.9), 15.0),
+        Some((ClipSide::Front, false, true))
+    );
+}
+
+/// Marks near the edge clip on whichever face the correction moves outward.
+#[test]
+fn front_marks_warn_when_the_print_correction_moves_them_off_the_sheet() {
+    let query = ImpositionPreviewQuery {
+        logical_pages: Some(4),
+        source_page_w_mm: Some(140.0),
+        source_page_h_mm: Some(200.0),
+        ..Default::default()
+    };
+    let marks = |centre_y: f64, back_y: f64| {
+        let spec = ImpositionSpec {
+            sheets_per_signature: 1,
+            trim_marks: true,
+            print_offset_y_mm: centre_y,
+            back_offset_y_mm: back_y,
+            ..Default::default()
+        };
+        preview_imposition(&spec, &query)
+            .unwrap()
+            .structured_warnings
+            .iter()
+            .find_map(|w| match w.detail {
+                Some(WarningDetail::BackMarksClipped { side, trim, .. }) => Some((side, trim)),
+                _ => None,
+            })
+    };
+    assert_eq!(marks(0.0, 0.0), None);
+    assert_eq!(marks(-1.0, 1.0), Some((ClipSide::Front, true)));
+    assert_eq!(marks(0.0, -1.0), Some((ClipSide::Back, true)));
+    assert_eq!(marks(-1.0, 0.0), Some((ClipSide::Both, true)));
 }
