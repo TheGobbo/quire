@@ -783,6 +783,39 @@ fn http_security_hardening_loopback_origin_host_rebinding_session_id_and_body_ca
 }
 
 #[test]
+fn impose_preview_accepts_the_stored_spec_of_a_calibrated_turned_sheet() {
+    let (tmp_root, host) = temp_host("impose-preview-calibrated");
+    let state = Arc::new(
+        HttpAppState::new(
+            test_endpoints(),
+            false,
+            Arc::new(AtomicBool::new(false)),
+            host,
+        )
+        .unwrap(),
+    );
+    // What the core stores once a calibrated sheet turns, and the Studio sends back as is.
+    let spec = ImpositionSpec {
+        back_offset_x_mm: 1.5,
+        print_offset_y_mm: -0.5,
+        calibrated_portrait: Some(false),
+        ..ImpositionSpec::default()
+    };
+    let spec_json = serde_json::to_value(&spec).unwrap();
+    assert_eq!(spec_json["calibrated_portrait"], false);
+    let body = serde_json::json!({ "spec": spec_json }).to_string();
+    let resp = send_raw_http(
+        &state,
+        &format!(
+            "POST /api/impose/preview HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        ),
+    );
+    assert!(resp.starts_with("HTTP/1.1 200 OK"), "{resp}");
+    let _ = fs::remove_dir_all(tmp_root);
+}
+
+#[test]
 fn impose_preview_endpoint_returns_geometry_and_summary() {
     let (tmp_root, host) = temp_host("impose-preview");
     let state = Arc::new(
