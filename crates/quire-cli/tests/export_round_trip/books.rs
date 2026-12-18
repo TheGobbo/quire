@@ -182,7 +182,7 @@ pub fn every_feature() -> Project {
 
     let work = Work {
         metadata: WorkMetadata {
-            title: "Every Feature".into(),
+            title: "Every\u{a0}Feature, tome\u{202f}1".into(),
             authors: vec!["Ada Lovelace".into(), "Charles Babbage".into()],
             language: Some("en".into()),
             identifier: None,
