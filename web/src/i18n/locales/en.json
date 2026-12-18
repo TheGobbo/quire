@@ -1891,7 +1891,7 @@
   "tip.trimMarks": "Printed outer corner trim guides",
   "tip.collationMarks": "Stepped marks printed on the spine of each signature, so you can check their order",
   "tip.calibrationSheet": "Download a test sheet PDF to center the print and measure duplex shift",
-  "tip.printerTrue": "Marks the printer checked when the calibration sheet reads 0 for Paper middle X and Y and for Back X and Y. Any value you enter in those fields also marks it checked.",
+  "tip.printerTrue": "Marks the printer checked when the calibration sheet reads 0 for Paper middle X and Y and for Back X and Y. A reading other than 0 entered in those fields also marks it checked.",
   "tip.imposeView": "Place the pages onto printer sheets",
   "tip.imposeDownload": "Download sheets arranged for printing and folding",
   "tip.inspector": "Open the layout and print check report",
