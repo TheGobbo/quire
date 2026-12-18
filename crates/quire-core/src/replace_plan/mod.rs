@@ -821,6 +821,49 @@ mod tests {
     }
 
     #[test]
+    fn a_chapter_is_known_by_its_prose_whatever_its_picture_captions_say() {
+        let mut old_assets = AssetStore::default();
+        let svg = b"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 4 4'/>".to_vec();
+        old_assets.insert("map.svg", "image/svg+xml", svg.clone());
+        let blocks = |caption: Option<&str>| {
+            vec![
+                para("Before the map."),
+                Block::Image {
+                    asset_id: AssetId("map.svg".into()),
+                    alt: String::new(),
+                    caption: caption.map(str::to_string),
+                },
+                para("After the map."),
+            ]
+        };
+        let old_work = Work {
+            tree: vec![
+                leaf(1, "Opening", vec![para("The first chapter.")]),
+                leaf(2, "Maps", blocks(None)),
+            ],
+            assets: old_assets,
+            next_node_id: Some(3),
+            ..Default::default()
+        };
+        let proj = Project::from_work(old_work);
+        let mut inc_assets = AssetStore::default();
+        inc_assets.insert("map.svg", "image/svg+xml", svg);
+        // The export wrote a caption set in Quire, and the title came back changed.
+        let incoming = Work {
+            tree: vec![
+                leaf(10, "Opening", vec![para("The first chapter.")]),
+                leaf(11, "Part One / Maps", blocks(Some("A map drawn in Quire"))),
+            ],
+            assets: inc_assets,
+            ..Default::default()
+        };
+        let (_, report) = plan(&proj, incoming, ReplaceManuscriptStageOptions::default());
+        assert!(report.removed_chapters.is_empty(), "{report:?}");
+        assert!(report.added_chapters.is_empty(), "{report:?}");
+        assert_eq!(report.matched_chapters, 2);
+    }
+
+    #[test]
     fn pictures_kept_for_left_out_chapters_count_toward_the_archive_size() {
         let mut svg = b"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 4 4'>".to_vec();
         svg.extend(std::iter::repeat_n(b' ', 4096));
