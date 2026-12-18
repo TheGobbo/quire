@@ -1779,7 +1779,7 @@ fn preformatted_wrapping_preserves_styled_indent_deep_line_one_ellipses_medium_s
 #[test]
 fn printed_code_reports_missing_code_font_glyphs_and_non_fixed_pitch_monospace_pick() {
     use quire_core::diagnostics::WarningDetail;
-    use quire_core::session::{ImpositionPatch, TypographyPatch};
+    use quire_core::session::TypographyPatch;
 
     let work = one_chapter_work(vec![Block::Preformatted {
         // Contains Tibetan characters missing from Liberation Serif.
