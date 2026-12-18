@@ -13,12 +13,14 @@ use quire_core::importer::budget::{
     ImportContentBudget, ImportWarningLog, MAX_IMPORT_PATH_BYTES as MAX_EPUB_PATH_BYTES,
     format_bounded_display, short_path,
 };
-use quire_core::importer::postprocess::is_invisible_junk;
+use quire_core::importer::postprocess::{is_collapsible_ws, is_invisible_junk};
 use quire_core::importer::zip_io::{
     ZipBudget, ZipIndex, normalize_path, parent_dir, percent_decode, read_zip_into,
     read_zip_string, resolve_href,
 };
-use quire_core::model::{NodeKind, PageDirection, SourceWritingMode, WorkMetadata};
+use quire_core::model::{
+    NodeKind, PageDirection, SourceWritingMode, WorkMetadata, names_no_language,
+};
 use quire_core::policy::MAX_TOC_GROUP_LABELS;
 
 use crate::xhtml::push_entity_ref;
@@ -39,8 +41,9 @@ const MAX_META_TEXT_BYTES: usize = 16 * 1024;
 /// Maximum `dc:creator` entries retained from OPF metadata.
 const MAX_METADATA_AUTHORS: usize = 256;
 
-/// Appends `src` into `dst` while filtering invisible junk, collapsing repeated whitespace
-/// runs into a single ASCII space, suppressing leading whitespace, and capping output at
+/// Appends `src` into `dst` while filtering invisible junk, collapsing repeated prose whitespace
+/// runs into a single ASCII space (typographic spaces such as NBSP stay, as in
+/// [`is_collapsible_ws`]), suppressing leading whitespace of every kind, and capping output at
 /// `max_bytes`. Keeps OPF metadata and NCX/Nav `<text>` collection strictly O(n) with zero
 /// quadratic re-collapse scans even across alternating whitespace/content chunks.
 fn push_bounded_collapsed_ws(dst: &mut String, src: &str, max_bytes: usize) {
@@ -48,11 +51,11 @@ fn push_bounded_collapsed_ws(dst: &mut String, src: &str, max_bytes: usize) {
         return;
     }
     for ch in src.chars() {
-        if is_invisible_junk(ch) {
+        if is_invisible_junk(ch) || (dst.is_empty() && ch.is_whitespace()) {
             continue;
         }
-        if ch.is_whitespace() {
-            if !dst.is_empty() && !dst.ends_with(' ') {
+        if is_collapsible_ws(ch) {
+            if !dst.ends_with(' ') {
                 if dst.len() >= max_bytes {
                     return;
                 }
@@ -114,6 +117,23 @@ pub(crate) struct TocEntry {
     pub(crate) parent: Option<usize>,
     /// The kind a nav `epub:type` declares on the entry's `<a>` or `<span>`.
     pub(crate) nav_kind: Option<NodeKind>,
+    /// The entry is marked [`crate::UNTITLED_CLASS`]: its label is a display fallback such as
+    /// "Chapter 2", not the title of the node it starts.
+    pub(crate) untitled: bool,
+}
+
+impl TocEntry {
+    /// The title the entry gives the node it starts: empty for an entry marked untitled.
+    pub(crate) fn title(&self) -> &str {
+        if self.untitled { "" } else { &self.label }
+    }
+}
+
+/// What a nav entry's own `<a>` or `<span>` declares about the node it starts.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct NavMarks {
+    pub(crate) kind: Option<NodeKind>,
+    pub(crate) untitled: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -385,7 +405,7 @@ pub(crate) fn parse_opf(
                 if tag == "metadata" {
                     in_metadata = false;
                 } else if current_meta_tag.as_deref() == Some(tag) {
-                    let val = meta_text.trim_end();
+                    let val = meta_text.trim();
                     if !val.is_empty() {
                         match tag {
                             "title" if metadata.title.is_empty() => {
@@ -394,7 +414,10 @@ pub(crate) fn parse_opf(
                             "creator" if metadata.authors.len() < MAX_METADATA_AUTHORS => {
                                 metadata.authors.push(val.to_string());
                             }
-                            "language" if metadata.language.is_none() => {
+                            // EPUB requires a language, so a book without one says `und`.
+                            "language"
+                                if metadata.language.is_none() && !names_no_language(val) =>
+                            {
                                 metadata.language = Some(val.to_string());
                             }
                             "identifier" if metadata.identifier.is_none() => {
@@ -708,7 +731,15 @@ pub(crate) fn parse_ncx(
             return Ok(());
         };
         let parent = nav_points.parent();
-        let pushed = push_toc_link(entries, ncx_dir, label, &src, parent, None, content_budget)?;
+        let pushed = push_toc_link(
+            entries,
+            ncx_dir,
+            label,
+            &src,
+            parent,
+            NavMarks::default(),
+            content_budget,
+        )?;
         nav_points.record(pushed);
         Ok(())
     };
@@ -729,7 +760,7 @@ pub(crate) fn parse_ncx(
                         &e,
                         &mut entries,
                         &mut nav_points,
-                        cur_label.trim_end(),
+                        cur_label.trim(),
                         content_budget,
                     )?,
                     _ => {}
@@ -742,7 +773,7 @@ pub(crate) fn parse_ncx(
                         &e,
                         &mut entries,
                         &mut nav_points,
-                        cur_label.trim_end(),
+                        cur_label.trim(),
                         content_budget,
                     )?;
                 }
@@ -798,13 +829,13 @@ pub(crate) fn parse_epub3_nav(
 
     let mut in_toc_nav = false;
     let mut cur_href: Option<String> = None;
-    let mut cur_anchor_kind: Option<NodeKind> = None;
+    let mut cur_anchor = NavMarks::default();
     let mut cur_label = String::new();
     // One frame per open `<li>`: the entry it made.
     let mut li_stack = OpenItems::default();
     let mut li_overflow = 0usize;
     let mut span_depth = 0usize;
-    let mut span_kind: Option<NodeKind> = None;
+    let mut span_marks = NavMarks::default();
     let mut span_label = String::new();
 
     loop {
@@ -837,20 +868,30 @@ pub(crate) fn parse_epub3_nav(
                                 && let Some(kind) = parse_nav_container_kind(&e)
                             {
                                 span_depth = 1;
-                                span_kind = Some(kind);
+                                span_marks = NavMarks {
+                                    kind: Some(kind),
+                                    untitled: has_untitled_class(&e),
+                                };
                                 span_label.clear();
                             }
                         }
                         "a" if cur_href.is_none() => {
                             // A link inside a group label makes the item a link, and the
-                            // label's declared kind goes with it.
-                            let label_kind = (span_depth > 0).then(|| span_kind.take()).flatten();
+                            // label's declared kind and untitled mark go with it.
+                            let label = if span_depth > 0 {
+                                std::mem::take(&mut span_marks)
+                            } else {
+                                NavMarks::default()
+                            };
                             span_depth = 0;
                             cur_href = attr_value(&e, "href");
-                            cur_anchor_kind = if li_overflow == 0 {
-                                parse_nav_container_kind(&e).or(label_kind)
+                            cur_anchor = if li_overflow == 0 {
+                                NavMarks {
+                                    kind: parse_nav_container_kind(&e).or(label.kind),
+                                    untitled: has_untitled_class(&e) || label.untitled,
+                                }
                             } else {
-                                None
+                                NavMarks::default()
                             };
                             cur_label.clear();
                         }
@@ -901,14 +942,13 @@ pub(crate) fn parse_epub3_nav(
                     } else {
                         li_stack.innermost_entry()
                     };
-                    let nav_kind = cur_anchor_kind.take();
                     let pushed = push_toc_link(
                         &mut entries,
                         nav_dir,
-                        cur_label.trim_end(),
+                        cur_label.trim(),
                         &href,
                         parent,
-                        nav_kind,
+                        std::mem::take(&mut cur_anchor),
                         content_budget,
                     )?;
                     if li_overflow == 0 {
@@ -917,6 +957,7 @@ pub(crate) fn parse_epub3_nav(
                 } else if tag == "span" && span_depth > 0 {
                     span_depth -= 1;
                     if span_depth == 0 {
+                        let marks = std::mem::take(&mut span_marks);
                         let title = truncate_utf8_bytes(&span_label, MAX_CONTAINER_TITLE_BYTES);
                         let parent = li_stack.parent();
                         if !title.is_empty() && li_stack.awaits_entry() {
@@ -930,7 +971,8 @@ pub(crate) fn parse_epub3_nav(
                                     label: title.to_string(),
                                     link: None,
                                     parent,
-                                    nav_kind: span_kind.take(),
+                                    nav_kind: marks.kind,
+                                    untitled: marks.untitled,
                                 });
                             }
                         }
@@ -951,6 +993,11 @@ pub(crate) fn parse_epub3_nav(
         entries,
         labels_over_limit,
     })
+}
+
+/// Whether a nav `<a>` or `<span>` carries [`crate::UNTITLED_CLASS`].
+fn has_untitled_class(e: &BytesStart<'_>) -> bool {
+    attr_value(e, "class").is_some_and(|c| c.split_whitespace().any(|t| t == crate::UNTITLED_CLASS))
 }
 
 fn parse_nav_container_kind(e: &BytesStart<'_>) -> Option<NodeKind> {
@@ -976,7 +1023,7 @@ fn push_toc_link(
     collapsed_label: &str,
     raw_href: &str,
     parent: Option<usize>,
-    nav_kind: Option<NodeKind>,
+    nav: NavMarks,
     content_budget: &mut ImportContentBudget,
 ) -> Result<Option<usize>, ImportError> {
     // Charge every TOC target unconditionally (including `base_dir` and fragment-only `#` at
@@ -1008,7 +1055,8 @@ fn push_toc_link(
             fragment: frag.map(str::to_string),
         }),
         parent,
-        nav_kind,
+        nav_kind: nav.kind,
+        untitled: nav.untitled,
     });
     Ok(Some(entries.len() - 1))
 }

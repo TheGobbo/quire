@@ -2147,6 +2147,42 @@ mod tests {
     }
 
     #[test]
+    fn a_title_that_differs_only_in_its_kind_of_space_is_no_rename() {
+        let reg = json_registry();
+        let work_v1 = Work {
+            metadata: WorkMetadata {
+                title: "Tomes".into(),
+                ..Default::default()
+            },
+            tree: vec![
+                chapter(1, "Tome 2", "Le premier chapitre."),
+                chapter(2, "Fin", "La fin."),
+            ],
+            next_node_id: Some(3),
+            ..Default::default()
+        };
+        let mut sess = QuireSession::new();
+        sess.replace_project(Project::from_work(work_v1.clone()), AssetStore::default());
+
+        // The same book, now with a no-break space where the stored title has a plain one.
+        let mut work_v2 = work_v1;
+        work_v2.tree[0].title = "Tome\u{a0}2".into();
+        let stage = sess
+            .stage_replace_manuscript(
+                &reg,
+                Some("tomes.md"),
+                encode_test_work(&work_v2),
+                ReplaceManuscriptStageOptions::default(),
+            )
+            .expect("stage");
+        assert!(
+            stage.lost_user_renames_or_exclusions.is_empty(),
+            "{:?}",
+            stage.lost_user_renames_or_exclusions
+        );
+    }
+
+    #[test]
     fn replace_source_single_volume_preserves_exclusions_and_manual_boilerplate_inclusions() {
         let reg = json_registry();
         let mut copyright = chapter(1, "Copyright", "All rights reserved.");

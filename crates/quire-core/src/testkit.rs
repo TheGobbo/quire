@@ -6,6 +6,8 @@
 //! - `QUIRE_FUZZ_ITERS=<n>` changes how many iterations `run_seeded` runs.
 //! - `QUIRE_FUZZ_SEED=<u64 or 0x hex>` runs only that seed, to reproduce a reported failure.
 
+pub mod book_diff;
+
 use std::fs;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::{Path, PathBuf};

@@ -105,6 +105,8 @@ pub(crate) struct ParsedSection {
     pub(crate) is_endnotes_section: bool,
     pub(crate) explicit_node_kind: Option<NodeKind>,
     pub(crate) has_quire_chapter_title: bool,
+    /// Quire exported the section as a node with no title of its own ([`crate::UNTITLED_CLASS`]).
+    pub(crate) untitled: bool,
     pub(crate) used_html_title_fallback: bool,
     pub(crate) matched_fragment: Option<String>,
     pub(crate) skipped_footnote_ids: Vec<String>,

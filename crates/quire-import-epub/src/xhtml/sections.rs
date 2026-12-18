@@ -90,6 +90,8 @@ pub(super) struct Sections {
     is_endnotes_section: bool,
     explicit_node_kind: Option<NodeKind>,
     has_quire_chapter_title: bool,
+    /// The section is marked as a node with no title of its own.
+    untitled: bool,
     matched_fragment: Option<String>,
     after_pg_header: bool,
     saw_pg_footer: bool,
@@ -129,6 +131,7 @@ impl Sections {
             is_endnotes_section: false,
             explicit_node_kind: None,
             has_quire_chapter_title: false,
+            untitled: false,
             matched_fragment: None,
             after_pg_header: false,
             saw_pg_footer: false,
@@ -155,6 +158,13 @@ impl Sections {
 
     pub(super) fn set_explicit_node_kind(&mut self, kind: NodeKind) {
         self.explicit_node_kind = Some(kind);
+    }
+
+    /// Marks the section as a node with no title of its own: the title the TOC or the HTML
+    /// `<title>` would give it is only a display fallback.
+    pub(super) fn mark_untitled(&mut self) {
+        self.untitled = true;
+        self.title.clear();
     }
 
     /// Marks the section as titled by a `quire-chapter-title` heading.
@@ -266,6 +276,7 @@ impl Sections {
             is_endnotes_section: std::mem::take(&mut self.is_endnotes_section),
             explicit_node_kind: self.explicit_node_kind.take(),
             has_quire_chapter_title: std::mem::take(&mut self.has_quire_chapter_title),
+            untitled: std::mem::take(&mut self.untitled),
             used_html_title_fallback: false,
             matched_fragment: self.matched_fragment.take(),
             skipped_footnote_ids: std::mem::take(&mut self.skipped_footnote_ids),
@@ -519,7 +530,9 @@ impl Sections {
             is_lightbox_wrapper,
         );
         if !self.blocks.is_empty()
-            || (!self.title.is_empty() && !self.after_pg_header && !self.discarded_notes_container)
+            || ((!self.title.is_empty() || self.untitled)
+                && !self.after_pg_header
+                && !self.discarded_notes_container)
         {
             sync_origins(&self.blocks, &mut self.origins);
             let section = ParsedSection {
@@ -532,6 +545,7 @@ impl Sections {
                 is_endnotes_section: self.is_endnotes_section,
                 explicit_node_kind: self.explicit_node_kind.take(),
                 has_quire_chapter_title: self.has_quire_chapter_title,
+                untitled: self.untitled,
                 used_html_title_fallback,
                 matched_fragment: self.matched_fragment.take(),
                 skipped_footnote_ids: std::mem::take(&mut self.skipped_footnote_ids),
@@ -581,6 +595,10 @@ impl Sections {
         mut is_cover_page: bool,
         is_lightbox_wrapper: bool,
     ) -> bool {
+        // A section marked untitled takes no title from a fallback: its `<title>` is one.
+        if self.untitled {
+            return false;
+        }
         let cleaned_html_title = collapse_ws(html_title);
         let trimmed_html_title =
             cleaned_html_title.trim_matches(|c: char| matches!(c, '"' | '\'' | '“' | '”'));

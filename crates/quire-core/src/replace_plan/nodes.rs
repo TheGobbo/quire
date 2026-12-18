@@ -1,10 +1,11 @@
 use std::cmp::Reverse;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::error::SessionError;
 use crate::importer::postprocess::{collapse_ws, normalize_heading_compare};
 use crate::model::{
-    AddedPagePosition, AssetId, Block, ImageSpec, LiteraryNode, NodeId, NodeKind, Project, Work,
+    AddedPagePosition, AssetId, Block, Caption, ImageSpec, LiteraryNode, NodeId, NodeKind, Project,
+    Work, image_source_caption,
 };
 use crate::policy::MAX_REPLACE_REVIEW_ROWS;
 use crate::sha256::{sha256_bytes, sha256_hex};
@@ -38,6 +39,15 @@ pub(crate) struct NodeMap {
     /// Unmatched monotonic positional leaf candidates (`old_leaf_id -> final_new_leaf_id`),
     /// used only to keep multi-volume boundaries stable when a boundary chapter is `Drop`ped.
     pub(crate) positional_boundary_anchors: HashMap<NodeId, NodeId>,
+    /// Old nodes left out of print that the incoming file does not carry, in old reading order:
+    /// leaves, and whole containers whose every leaf is such a leaf (the export drops a container
+    /// with nothing printed in it). They stay in the book, still left out, so their leaves count
+    /// as matched leaves and those containers as matched containers.
+    pub(crate) kept_left_out: Vec<NodeId>,
+    /// Matched containers whose own prose was left out of print: the default export writes them
+    /// without it, around their printed chapters, so the prose goes back into them, still left
+    /// out, and counts as a matched leaf.
+    pub(crate) kept_prose: Vec<NodeId>,
 }
 
 type AncestorEntry = (usize, NodeId, NodeKind, String);
@@ -87,10 +97,42 @@ fn non_empty_title(node: &LiteraryNode) -> Option<String> {
     (!norm.is_empty()).then_some(norm)
 }
 
-fn node_opening_text(node: &LiteraryNode, max_chars: usize) -> String {
+/// The prose of each block, without picture captions: a picture's own caption, and the short
+/// paragraph under a picture that print shows as its caption. Quire's own export writes a caption
+/// set in Quire into the file in their place, so caption text differs between a book and its own
+/// export; the prose around the pictures does not. Fingerprints read this, one block at a time
+/// from either end, so they stop once they have what they need.
+fn prose_without_captions(blocks: &[Block]) -> impl DoubleEndedIterator<Item = String> + '_ {
+    (0..blocks.len()).map(move |i| match &blocks[i] {
+        Block::Image { .. } => String::new(),
+        Block::Paragraph { .. }
+            if i > 0
+                && matches!(
+                    image_source_caption(blocks, i - 1),
+                    Some(Caption::Paired(_))
+                ) =>
+        {
+            String::new()
+        }
+        Block::BlockQuote(inner) => prose_without_captions(inner)
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(" "),
+        other => block_prose_text(other),
+    })
+}
+
+/// The opening text of a leaf, up to `max_chars`. Fingerprints leave captions out; review rows
+/// keep them, so two plates under review still show what they are.
+fn node_opening_text(node: &LiteraryNode, max_chars: usize, captions: bool) -> String {
+    let pieces: Box<dyn Iterator<Item = String>> = if captions {
+        Box::new(node.blocks.iter().map(block_prose_text))
+    } else {
+        Box::new(prose_without_captions(&node.blocks))
+    };
     let mut out = String::new();
-    for block in &node.blocks {
-        let piece = collapse_ws(&block_prose_text(block));
+    for piece in pieces {
+        let piece = collapse_ws(&piece);
         if piece.is_empty() {
             continue;
         }
@@ -112,8 +154,8 @@ fn node_opening_text(node: &LiteraryNode, max_chars: usize) -> String {
 fn node_closing_text(node: &LiteraryNode, max_chars: usize) -> String {
     let mut parts: Vec<String> = Vec::new();
     let mut total = 0usize;
-    for block in node.blocks.iter().rev() {
-        let piece = collapse_ws(&block_prose_text(block));
+    for piece in prose_without_captions(&node.blocks).rev() {
+        let piece = collapse_ws(&piece);
         if piece.is_empty() {
             continue;
         }
@@ -148,7 +190,39 @@ fn img_hex_digest(
     Some(d)
 }
 
-/// Opening prose digest (falling back to image byte digests for image-only leaves).
+/// The digest of a picture as its manuscript carries it. A picture replaced in Quire keeps the
+/// digest of the bytes it replaced, so a picture-only leaf still matches its own source. The
+/// result stays out of `cache`, which the asset plan shares for current bytes.
+fn source_img_digest(
+    work: &Work,
+    aid: &AssetId,
+    cache: &mut HashMap<AssetId, String>,
+) -> Option<String> {
+    let source = work
+        .replaced_asset_source_hashes
+        .get(aid)
+        .filter(|_| work.replaced_asset_ids.contains(aid))
+        .map(|h| h.trim().to_ascii_lowercase())
+        .filter(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit()));
+    source.or_else(|| img_hex_digest(work, aid, cache))
+}
+
+/// Whether a leaf holds pictures and no prose besides their captions, counting the short
+/// paragraph under a picture that print shows as its caption. Such a leaf is known by its picture
+/// bytes alone (`DA-13` identity evidence): Quire's own export writes a caption set in Quire into
+/// the file in place of that paragraph, so the incoming copy's caption text differs.
+fn is_picture_only(blocks: &[Block]) -> bool {
+    fn has_picture(blocks: &[Block]) -> bool {
+        blocks.iter().any(|b| match b {
+            Block::Image { .. } => true,
+            Block::BlockQuote(inner) => has_picture(inner),
+            _ => false,
+        })
+    }
+    has_picture(blocks) && prose_without_captions(blocks).all(|p| collapse_ws(&p).is_empty())
+}
+
+/// Opening prose digest, or the picture byte digests of a picture-only leaf.
 fn opening_content_fingerprint(
     node: &LiteraryNode,
     work: &Work,
@@ -163,7 +237,7 @@ fn opening_content_fingerprint(
         for b in blocks {
             match b {
                 Block::Image { asset_id, .. } => {
-                    if let Some(d) = img_hex_digest(work, asset_id, cache) {
+                    if let Some(d) = source_img_digest(work, asset_id, cache) {
                         buf.extend_from_slice(d.as_bytes());
                     }
                 }
@@ -172,19 +246,103 @@ fn opening_content_fingerprint(
             }
         }
     }
-    let text = node_opening_text(node, MAX_FINGERPRINT_CHARS);
-    if !text.is_empty() {
-        let mut buf = vec![b'P'];
-        buf.extend_from_slice(text.to_lowercase().as_bytes());
-        return Some(sha256_bytes(&buf));
+    if !is_picture_only(&node.blocks) {
+        let text = node_opening_text(node, MAX_FINGERPRINT_CHARS, false);
+        if !text.is_empty() {
+            let mut buf = vec![b'P'];
+            buf.extend_from_slice(text.to_lowercase().as_bytes());
+            return Some(sha256_bytes(&buf));
+        }
     }
     let mut buf = vec![b'I'];
     push_imgs(&node.blocks, work, cache, &mut buf);
     (buf.len() > 1).then(|| sha256_bytes(&buf))
 }
 
-/// Closing prose digest so opening-sentence edits still corroborate renumbered chapters.
+fn picture_ids<'a>(blocks: &'a [Block], out: &mut Vec<&'a AssetId>) {
+    for b in blocks {
+        match b {
+            Block::Image { asset_id, .. } => out.push(asset_id),
+            Block::BlockQuote(inner) => picture_ids(inner, out),
+            _ => {}
+        }
+    }
+}
+
+/// Pairs still-unmatched picture-only leaves that show the same pixels: the Word export writes
+/// WebP pictures as PNG, so their bytes, and the opening digest of such a leaf, change. Only a
+/// leaf with a WebP picture on the old side and one with a PNG picture on the new side decode,
+/// and a pair needs a digest found once on each side.
+fn pair_picture_only_by_pixels(
+    bij: &mut Bijection,
+    (old_leaves, old_work): (&[&LiteraryNode], &Work),
+    (new_leaves, new_work): (&[&LiteraryNode], &Work),
+) {
+    fn candidates(
+        leaves: &[&LiteraryNode],
+        work: &Work,
+        mime: &str,
+        matched: impl Fn(usize) -> bool,
+    ) -> Vec<usize> {
+        (0..leaves.len())
+            .filter(|&i| !matched(i) && is_picture_only(&leaves[i].blocks))
+            .filter(|&i| {
+                let mut ids = Vec::new();
+                picture_ids(&leaves[i].blocks, &mut ids);
+                ids.iter().any(|id| {
+                    work.assets
+                        .get(id)
+                        .is_some_and(|a| a.mime.eq_ignore_ascii_case(mime))
+                })
+            })
+            .collect()
+    }
+    fn digests(leaves: &[&LiteraryNode], work: &Work, picked: &[usize]) -> Vec<Option<[u8; 32]>> {
+        let mut out = vec![None; leaves.len()];
+        for &i in picked {
+            let mut ids = Vec::new();
+            picture_ids(&leaves[i].blocks, &mut ids);
+            let mut buf = vec![b'X'];
+            for id in ids {
+                let Some(asset) = work.assets.get(id) else {
+                    continue;
+                };
+                let raster = ["image/webp", "image/png"]
+                    .iter()
+                    .any(|m| asset.mime.eq_ignore_ascii_case(m));
+                match raster
+                    .then(|| super::assets::pixels_digest(asset))
+                    .flatten()
+                {
+                    Some(d) => buf.extend_from_slice(&d),
+                    None => buf.extend_from_slice(&sha256_bytes(&asset.bytes)),
+                }
+            }
+            out[i] = Some(sha256_bytes(&buf));
+        }
+        out
+    }
+    let old_c = candidates(old_leaves, old_work, "image/webp", |i| {
+        bij.is_old_matched(i)
+    });
+    if old_c.is_empty() {
+        return;
+    }
+    let new_c = candidates(new_leaves, new_work, "image/png", |i| bij.is_new_matched(i));
+    if new_c.is_empty() {
+        return;
+    }
+    let old_d = digests(old_leaves, old_work, &old_c);
+    let new_d = digests(new_leaves, new_work, &new_c);
+    bij.pair_unique(&old_d, &new_d, |d| *d);
+}
+
+/// Closing prose digest so opening-sentence edits still corroborate renumbered chapters. A
+/// picture-only leaf has none, because its only text is captions.
 fn closing_content_fingerprint(node: &LiteraryNode) -> Option<[u8; 32]> {
+    if is_picture_only(&node.blocks) {
+        return None;
+    }
     let text = node_closing_text(node, MAX_FINGERPRINT_CHARS);
     if text.is_empty() {
         return None;
@@ -413,7 +571,8 @@ fn shared_prose_share(
     (2 * shared) as f64 / total as f64
 }
 
-/// Asset-ID-invariant SHA-256 digest of a leaf's normalized title and full block sequence.
+/// Asset-ID-invariant SHA-256 digest of a leaf's normalized title and full block sequence, leaving
+/// out the captions of a picture-only leaf.
 fn full_block_digest(
     node: &LiteraryNode,
     work: &Work,
@@ -421,6 +580,7 @@ fn full_block_digest(
 ) -> [u8; 32] {
     fn walk(
         blocks: &[Block],
+        with_captions: bool,
         work: &Work,
         cache: &mut HashMap<AssetId, String>,
         buf: &mut Vec<u8>,
@@ -434,14 +594,14 @@ fn full_block_digest(
                     if let Some(d) = img_hex_digest(work, asset_id, cache) {
                         buf.extend_from_slice(d.as_bytes());
                     }
-                    if let Some(cap) = caption {
+                    if let Some(cap) = caption.as_ref().filter(|_| with_captions) {
                         buf.push(0);
                         buf.extend_from_slice(normalize_heading_compare(cap).as_bytes());
                     }
                 }
                 Block::BlockQuote(inner) => {
                     buf.push(b'Q');
-                    walk(inner, work, cache, buf);
+                    walk(inner, with_captions, work, cache, buf);
                 }
                 Block::SceneBreak => buf.push(b'S'),
                 _ => {
@@ -458,7 +618,13 @@ fn full_block_digest(
     let title = normalize_heading_compare(&node.title);
     buf.extend_from_slice(&(title.len() as u64).to_le_bytes());
     buf.extend_from_slice(title.as_bytes());
-    walk(&node.blocks, work, cache, &mut buf);
+    walk(
+        &node.blocks,
+        !is_picture_only(&node.blocks),
+        work,
+        cache,
+        &mut buf,
+    );
     sha256_bytes(&buf)
 }
 
@@ -672,6 +838,8 @@ pub(crate) fn plan_nodes(
         matched_containers,
         positional_review_kept,
         raw_pos_cands,
+        kept_left_out,
+        kept_prose,
     ) = {
         let new_leaves = incoming.reading_order_nodes();
         let new_resolved = super::incoming_titles(project, incoming);
@@ -704,6 +872,11 @@ pub(crate) fn plan_nodes(
         });
         leaf_bij.pair_unique(&old_k, &new_k, |k| k.1.filter(|d| unique_open.contains(d)));
         leaf_bij.pair_unique(&old_k, &new_k, |k| k.2.filter(|d| unique_close.contains(d)));
+        pair_picture_only_by_pixels(
+            &mut leaf_bij,
+            (&old_leaves, old_work),
+            (&new_leaves, incoming),
+        );
 
         let old_leaf_titles: Vec<Option<&str>> = old_k.iter().map(|k| k.0.as_deref()).collect();
         let new_leaf_titles: Vec<Option<&str>> = new_k.iter().map(|k| k.0.as_deref()).collect();
@@ -785,8 +958,8 @@ pub(crate) fn plan_nodes(
                     label(old_resolved, old_leaf),
                     label(&new_resolved, new_leaf),
                 );
-                let old_snip = node_opening_text(old_leaf, REVIEW_SNIPPET_CHARS + 8);
-                let new_snip = node_opening_text(new_leaf, REVIEW_SNIPPET_CHARS + 8);
+                let old_snip = node_opening_text(old_leaf, REVIEW_SNIPPET_CHARS + 8, true);
+                let new_snip = node_opening_text(new_leaf, REVIEW_SNIPPET_CHARS + 8, true);
                 let tag = row_digest8(&[&old_label, &new_label, &old_snip, &new_snip]);
                 let row_id = format!("chapter:{}->{ni}:{tag}", old_leaf.id.0);
                 // Rows past MAX_REPLACE_REVIEW_ROWS are omitted from the report and stay Drop.
@@ -889,9 +1062,14 @@ pub(crate) fn plan_nodes(
                 );
             }
         }
+        // Old leaves the incoming file may still carry in another form: a reviewed, refused-title
+        // or positional candidate.
+        let mut had_candidate: HashSet<usize> = reviewed_old;
+        had_candidate.extend(anchor_old.iter().copied());
         // Still-unmatched refused title pairs act as boundary-only volume anchors only when
         // disjoint from and monotonic with both matched pairs and positional gap anchors.
         for (oi, ni) in title_contradicted.into_iter().chain(title_only_rewritten) {
+            had_candidate.insert(oi);
             if !leaf_bij.is_old_matched(oi)
                 && !leaf_bij.is_new_matched(ni)
                 && !anchor_old.contains(&oi)
@@ -915,15 +1093,35 @@ pub(crate) fn plan_nodes(
             matched_leaves.insert(oid);
         }
         report.matched_chapters = matched_leaves.len();
-        for (oi, n) in old_leaves.iter().enumerate() {
-            if !leaf_bij.is_old_matched(oi) {
-                push_capped(
-                    &mut report.removed_chapters,
-                    &mut report.removed_chapters_omitted,
-                    label(old_resolved, n),
-                );
-            }
-        }
+        // The default manuscript export leaves out chapters no printed volume holds, so a file
+        // without one says nothing about removing it: it stays in the book, still left out. A
+        // leaf with a candidate in the file is handled as any other unmatched leaf, so an edited
+        // copy never sits beside the old one.
+        let old_inc = project.included_leaf_set(old_work);
+        let unclaimed_left_out: Vec<&LiteraryNode> = old_leaves
+            .iter()
+            .enumerate()
+            .filter(|&(oi, n)| {
+                !leaf_bij.is_old_matched(oi)
+                    && !had_candidate.contains(&oi)
+                    && !old_inc.contains(&n.id)
+            })
+            .map(|(_, n)| *n)
+            .collect();
+        let kept_leaves: HashSet<NodeId> = unclaimed_left_out
+            .iter()
+            .filter(|n| n.children.is_empty())
+            .map(|n| n.id)
+            .collect();
+        // A part's own prose that the file lacks in the same way stays with the whole part, or,
+        // when the part comes back without prose, in it (`kept_prose`); decided below once the
+        // containers are matched.
+        let left_out_prose: HashSet<NodeId> = unclaimed_left_out
+            .iter()
+            .filter(|n| !n.children.is_empty())
+            .map(|n| n.id)
+            .collect();
+        matched_leaves.extend(kept_leaves.iter().copied());
 
         // Container matching: unique (title, matched leaves) -> unique (kind, matched leaves)
         // for renumbered containers -> uncontradicted unique title -> innermost-first descending
@@ -1051,6 +1249,54 @@ pub(crate) fn plan_nodes(
                 matched_containers.insert(oid);
             }
         }
+        // A container that holds only kept leaves, and whose prose (if any) was left out too, left
+        // the file with them, so it stays too. A container whose ID the incoming tree already
+        // uses (its prose came back as a chapter, or it paired by title) is never restored a
+        // second time.
+        let kept_containers: HashSet<NodeId> = old_cidx
+            .containers
+            .iter()
+            .map(|(cont, _)| *cont)
+            .filter(|cont| {
+                keepable_whole(cont, &kept_leaves, &left_out_prose, &|id| {
+                    used_final.contains(&id) || matched_containers.contains(&id)
+                })
+            })
+            .map(|cont| cont.id)
+            .collect();
+        matched_containers.extend(kept_containers.iter().copied());
+        let kept_prose: Vec<NodeId> = cont_bij
+            .pairs()
+            .filter_map(|(oi, ni)| {
+                let (old, new) = (old_cidx.containers[oi].0, new_cidx.containers[ni].0);
+                (left_out_prose.contains(&old.id)
+                    && !kept_containers.contains(&old.id)
+                    && matched_containers.contains(&old.id)
+                    && new.blocks.is_empty())
+                .then_some(old.id)
+            })
+            .collect();
+        let prose_kept = left_out_prose.intersection(&kept_containers).count() + kept_prose.len();
+        matched_leaves.extend(left_out_prose.intersection(&kept_containers).copied());
+        matched_leaves.extend(kept_prose.iter().copied());
+        report.after_chapters += kept_leaves.len() + prose_kept;
+        report.excluded_chapters_kept = kept_leaves.len() + prose_kept;
+        for n in &old_leaves {
+            if !matched_leaves.contains(&n.id) {
+                push_capped(
+                    &mut report.removed_chapters,
+                    &mut report.removed_chapters_omitted,
+                    label(old_resolved, n),
+                );
+            }
+        }
+        let mut kept_left_out = Vec::new();
+        kept_units(
+            &old_work.tree,
+            &kept_containers,
+            &kept_leaves,
+            &mut kept_left_out,
+        );
         for (cont, _) in &old_cidx.containers {
             if !matched_containers.contains(&cont.id) {
                 push_capped(
@@ -1067,6 +1313,8 @@ pub(crate) fn plan_nodes(
             matched_containers,
             positional_review_kept,
             raw_pos_cands,
+            kept_left_out,
+            kept_prose,
         )
     };
 
@@ -1100,5 +1348,240 @@ pub(crate) fn plan_nodes(
         matched_containers,
         positional_review_kept,
         positional_boundary_anchors,
+        kept_left_out,
+        kept_prose,
     })
+}
+
+/// Whether a container can go back whole: every leaf under it is a kept leaf, the prose of every
+/// container in it was left out of the file as well, and no container in it has an ID already in
+/// use.
+fn keepable_whole(
+    node: &LiteraryNode,
+    kept_leaves: &HashSet<NodeId>,
+    left_out_prose: &HashSet<NodeId>,
+    in_use: &dyn Fn(NodeId) -> bool,
+) -> bool {
+    if node.children.is_empty() {
+        return kept_leaves.contains(&node.id);
+    }
+    (node.blocks.is_empty() || left_out_prose.contains(&node.id))
+        && !in_use(node.id)
+        && node
+            .children
+            .iter()
+            .all(|child| keepable_whole(child, kept_leaves, left_out_prose, in_use))
+}
+
+/// The kept nodes to put back, in old reading order: each kept container whole, and each kept
+/// leaf outside one.
+fn kept_units(
+    nodes: &[LiteraryNode],
+    containers: &HashSet<NodeId>,
+    leaves: &HashSet<NodeId>,
+    out: &mut Vec<NodeId>,
+) {
+    for n in nodes {
+        if containers.contains(&n.id) || (n.children.is_empty() && leaves.contains(&n.id)) {
+            out.push(n.id);
+        } else {
+            kept_units(&n.children, containers, leaves, out);
+        }
+    }
+}
+
+/// Pictures that the kept left-out nodes show, so the asset plan keeps their bytes and IDs.
+#[derive(Default)]
+pub(crate) struct KeptAssets {
+    /// Every picture a kept node shows.
+    pub(crate) shown: BTreeSet<AssetId>,
+    /// The pictures that only kept nodes show. The new manuscript left those nodes out, so it
+    /// cannot carry these pictures, and no picture in it is ever taken for one of them.
+    pub(crate) only: BTreeSet<AssetId>,
+}
+
+pub(crate) fn kept_leaf_assets(old_work: &Work, kept: &[NodeId], prose: &[NodeId]) -> KeptAssets {
+    fn walk(blocks: &[Block], out: &mut BTreeSet<AssetId>) {
+        for b in blocks {
+            match b {
+                Block::Image { asset_id, .. } => {
+                    out.insert(asset_id.clone());
+                }
+                Block::BlockQuote(inner) => walk(inner, out),
+                _ => {}
+            }
+        }
+    }
+    fn walk_node(
+        node: &LiteraryNode,
+        (kept, prose): (&HashSet<NodeId>, &HashSet<NodeId>),
+        in_kept: bool,
+        shown: &mut BTreeSet<AssetId>,
+        elsewhere: &mut BTreeSet<AssetId>,
+    ) {
+        let in_kept = in_kept || kept.contains(&node.id);
+        walk(
+            &node.blocks,
+            if in_kept || prose.contains(&node.id) {
+                &mut *shown
+            } else {
+                &mut *elsewhere
+            },
+        );
+        for child in &node.children {
+            walk_node(child, (kept, prose), in_kept, shown, elsewhere);
+        }
+    }
+    if kept.is_empty() && prose.is_empty() {
+        return KeptAssets::default();
+    }
+    let kept: HashSet<NodeId> = kept.iter().copied().collect();
+    let prose: HashSet<NodeId> = prose.iter().copied().collect();
+    let (mut shown, mut elsewhere) = (BTreeSet::new(), BTreeSet::new());
+    for node in &old_work.tree {
+        walk_node(node, (&kept, &prose), false, &mut shown, &mut elsewhere);
+    }
+    let only = shown.difference(&elsewhere).cloned().collect();
+    KeptAssets { shown, only }
+}
+
+/// Puts the left-out prose of each matched container back into it.
+pub(crate) fn restore_kept_prose(old_work: &Work, incoming: &mut Work, ids: &[NodeId]) {
+    fn walk(
+        nodes: &mut [LiteraryNode],
+        old: &HashMap<NodeId, &LiteraryNode>,
+        ids: &HashSet<NodeId>,
+    ) {
+        for node in nodes {
+            if ids.contains(&node.id)
+                && node.blocks.is_empty()
+                && let Some(old_node) = old.get(&node.id)
+            {
+                node.blocks = old_node.blocks.clone();
+            }
+            walk(&mut node.children, old, ids);
+        }
+    }
+    if ids.is_empty() {
+        return;
+    }
+    let ids: HashSet<NodeId> = ids.iter().copied().collect();
+    walk(&mut incoming.tree, &old_work.node_map(), &ids);
+}
+
+/// Puts each kept left-out node back where it stood: inside its nearest old container that the
+/// incoming tree still has (else at the top level), right after the sibling there that came last
+/// before it in the old tree, or first when none did. Matched nodes already carry their old IDs,
+/// so old tree order ranks them, and earlier kept leaves rank the later ones.
+pub(crate) fn restore_kept_leaves(old_work: &Work, incoming: &mut Work, kept: &[NodeId]) {
+    fn rank_walk(nodes: &[LiteraryNode], rank: &mut HashMap<NodeId, usize>) {
+        for n in nodes {
+            let r = rank.len();
+            rank.insert(n.id, r);
+            rank_walk(&n.children, rank);
+        }
+    }
+    fn container_ids(nodes: &[LiteraryNode], out: &mut HashSet<NodeId>) {
+        for n in nodes {
+            if !n.children.is_empty() {
+                out.insert(n.id);
+                container_ids(&n.children, out);
+            }
+        }
+    }
+    fn place(
+        nodes: &mut [LiteraryNode],
+        groups: &mut HashMap<NodeId, Vec<(usize, LiteraryNode)>>,
+        rank: &HashMap<NodeId, usize>,
+    ) {
+        for n in nodes {
+            if n.children.is_empty() {
+                continue;
+            }
+            place(&mut n.children, groups, rank);
+            if let Some(leaves) = groups.remove(&n.id) {
+                insert_ranked(&mut n.children, leaves, |s| rank.get(&s.id).copied());
+            }
+        }
+    }
+
+    if kept.is_empty() {
+        return;
+    }
+    let mut rank = HashMap::new();
+    rank_walk(&old_work.tree, &mut rank);
+    let mut containers = HashSet::new();
+    container_ids(&incoming.tree, &mut containers);
+    let old_nodes = old_work.node_map();
+    let ancestors = old_work.ancestor_containers_map();
+    let mut top = Vec::new();
+    let mut groups: HashMap<NodeId, Vec<(usize, LiteraryNode)>> = HashMap::new();
+    for id in kept {
+        let (Some(node), Some(&r)) = (old_nodes.get(id), rank.get(id)) else {
+            continue;
+        };
+        let parent = ancestors
+            .get(id)
+            .into_iter()
+            .flatten()
+            .rev()
+            .map(|&(pid, _)| pid)
+            .find(|pid| containers.contains(pid));
+        let entry = (r, (*node).clone());
+        match parent {
+            Some(pid) => groups.entry(pid).or_default().push(entry),
+            None => top.push(entry),
+        }
+    }
+    place(&mut incoming.tree, &mut groups, &rank);
+    insert_ranked(&mut incoming.tree, top, |s| rank.get(&s.id).copied());
+}
+
+/// Puts each leaf right after the sibling, first or already put back, whose old rank is the
+/// highest below the leaf's own. A leaf with no such sibling goes first. Siblings without an
+/// old rank keep their places. One sort and one rebuild: O((N + K) log N) for N siblings and
+/// K leaves, where inserting one leaf at a time cost O(K·N).
+pub(super) fn insert_ranked<T>(
+    siblings: &mut Vec<T>,
+    mut leaves: Vec<(usize, T)>,
+    rank_of: impl Fn(&T) -> Option<usize>,
+) {
+    if leaves.is_empty() {
+        return;
+    }
+    leaves.sort_by_key(|&(r, _)| r);
+    let total = siblings.len() + leaves.len();
+    let mut ranked: Vec<(usize, usize)> = siblings
+        .iter()
+        .enumerate()
+        .filter_map(|(i, s)| rank_of(s).map(|r| (r, i)))
+        .collect();
+    ranked.sort_unstable();
+    // Slot 0 is the front; slot i + 1 follows sibling i.
+    let mut slots: Vec<Vec<T>> = (0..=siblings.len()).map(|_| Vec::new()).collect();
+    let mut previous: Option<(usize, usize)> = None;
+    for (r, leaf) in leaves {
+        let below = ranked
+            .partition_point(|&(sr, _)| sr < r)
+            .checked_sub(1)
+            .map(|j| ranked[j]);
+        // Leaves come in rank order, so the highest rank below this one is either the last
+        // leaf put back or the best first sibling, whichever ranks higher.
+        let slot = match (below, previous) {
+            (Some((sr, _)), Some((pr, ps))) if pr > sr => ps,
+            (None, Some((_, ps))) => ps,
+            (Some((_, i)), _) => i + 1,
+            (None, None) => 0,
+        };
+        slots[slot].push(leaf);
+        previous = Some((r, slot));
+    }
+    let mut slots = slots.into_iter();
+    let mut out = Vec::with_capacity(total);
+    out.extend(slots.next().into_iter().flatten());
+    for (sibling, after) in std::mem::take(siblings).into_iter().zip(slots) {
+        out.push(sibling);
+        out.extend(after);
+    }
+    *siblings = out;
 }

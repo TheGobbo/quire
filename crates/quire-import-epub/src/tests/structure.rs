@@ -1288,3 +1288,13 @@ fn toc_heading_dedup_strips_chapter_prefix_variants_and_counts_only_chapters() {
     );
     assert_eq!(decision.chapter_count, 3);
 }
+
+#[test]
+fn nav_group_labels_lose_edge_whitespace_of_every_kind_and_keep_inner_typographic_spaces() {
+    let nav = "<html xmlns=\"http://www.w3.org/1999/xhtml\" xmlns:epub=\"http://www.idpf.org/2007/ops\"><body><nav epub:type=\"toc\"><ol>\
+        <li><span epub:type=\"part\">&#160; Part\u{a0}I &#160;</span><ol><li><a href=\"c1.xhtml\">C1</a></li></ol></li>\
+        </ol></nav></body></html>";
+    let toc = crate::opf::parse_epub3_nav(nav, "OEBPS", &mut budget::ImportContentBudget::new())
+        .expect("nav parses");
+    assert_eq!(toc.entries[0].label, "Part\u{a0}I");
+}

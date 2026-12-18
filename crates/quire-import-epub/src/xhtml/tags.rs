@@ -468,6 +468,8 @@ pub(super) mod mark {
     pub(in super::super) const BACKLINK: u16 = 1 << 10;
     /// A `<p>` or `<li>` whose text is kept literally (`quire-literal-p`, `quire-literal-li`).
     pub(in super::super) const LITERAL: u16 = 1 << 11;
+    /// A `<section>` of a node with no title of its own ([`crate::UNTITLED_CLASS`]).
+    pub(in super::super) const UNTITLED: u16 = 1 << 12;
 }
 
 pub(super) fn element_marks(dom: &Dom, n: NodeId) -> u16 {
@@ -580,6 +582,10 @@ pub(super) fn element_marks(dom: &Dom, n: NodeId) -> u16 {
                 || has(&class, &["footnote-back", "footnote-backref"]),
         );
     }
+    set(
+        mark::UNTITLED,
+        tag == Tag::Section && has(&class, &[crate::UNTITLED_CLASS]),
+    );
     set(
         mark::LITERAL,
         (tag == Tag::P && has(&class, &["quire-literal-p"]))

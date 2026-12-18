@@ -249,7 +249,7 @@ pub(crate) fn plan_volumes(
             if matched
                 && let Some(new_node) = new_nodes.get(&node.id)
                 && !node.title.trim().is_empty()
-                && node.title.trim() != new_node.title.trim()
+                && !same_words(&node.title, &new_node.title)
                 && reported_lost.insert(node.id)
             {
                 push_capped(
@@ -280,4 +280,10 @@ pub(crate) fn plan_volumes(
         report,
     );
     planned
+}
+
+/// Whether two titles hold the same words: a no-break space where the other title has a plain one
+/// is not a rename. Punctuation still counts.
+fn same_words(a: &str, b: &str) -> bool {
+    a.split_whitespace().eq(b.split_whitespace())
 }

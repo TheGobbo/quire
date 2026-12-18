@@ -1012,6 +1012,14 @@ function formatWarningDetail(detail: WarningDetail, i18n: WarningI18n): string {
       });
     case 'export_markdown_images_omitted':
       return tp('warn.exportMarkdownImagesOmitted', detail.count, { count: fi(detail.count) });
+    case 'export_markdown_alignment_dropped':
+      return tp('warn.exportMarkdownAlignmentDropped', detail.count, { count: fi(detail.count) });
+    case 'export_markdown_list_numbering_dropped':
+      return tp('warn.exportMarkdownListNumberingDropped', detail.count, {
+        count: fi(detail.count),
+      });
+    case 'export_markdown_table_header_added':
+      return tp('warn.exportMarkdownTableHeaderAdded', detail.count, { count: fi(detail.count) });
     case 'typst_bundle_font_skipped':
       if (detail.reason === 'license_not_editable') {
         return t('warn.typstBundleFontSkippedLicense', { font: detail.family });
