@@ -680,11 +680,16 @@ fn fitting_a_page_ends_on_any_stored_anchor() {
     };
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let _ = layout.fit_to_sheet(&ImpositionSpec::default());
-        tx.send(()).unwrap();
+        let fitted = layout.fit_to_sheet(&ImpositionSpec::default());
+        tx.send((fitted, layout.margin_anchor)).unwrap();
     });
-    rx.recv_timeout(std::time::Duration::from_secs(20))
+    let (fitted, anchor) = rx
+        .recv_timeout(std::time::Duration::from_secs(20))
         .expect("fitting must finish");
+    // A library caller gets the damaged anchor refused by name, and the layout keeps it as it was.
+    let err = fitted.expect_err("a damaged anchor is refused");
+    assert!(err.to_string().contains("margin_anchor"), "{err}");
+    assert_eq!(anchor.map(|a| a.inner_mm), Some(-1e16));
 }
 
 /// `set_imposition` with its reset switch on, through the command the MCP tool and both Studio

@@ -1937,6 +1937,7 @@ impl LayoutSpec {
             }));
         }
         let anchor = self.margin_anchor.unwrap_or_else(|| self.current_margins());
+        anchor.validate()?;
         self.margin_anchor = Some(anchor);
         let (width, height) = (
             room_w.min(b.trim_width_mm.max),
