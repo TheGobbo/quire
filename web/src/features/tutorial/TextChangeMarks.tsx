@@ -18,7 +18,7 @@ const OUTSET = 4;
  * A note under a paragraph taller than half the visible Text view would start out of sight, so
  * it goes over the paragraph instead.
  */
-export function textNotePlace(paragraphHeight: number, viewHeight: number): NotePlace {
+function textNotePlace(paragraphHeight: number, viewHeight: number): NotePlace {
   return paragraphHeight > viewHeight / 2 ? 'above' : 'below';
 }
 
