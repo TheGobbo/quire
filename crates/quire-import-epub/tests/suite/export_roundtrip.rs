@@ -409,7 +409,7 @@ fn epub_export_round_trips_rich_corpus_hierarchy_heuristics_and_images() {
     let verse_inc = &reimported_inc.tree[1].children[0].children[0].children[1].blocks;
     assert_eq!(
         verse_inc.len(),
-        9,
+        10,
         "hidden image must be present when include_hidden_images=true"
     );
 }
