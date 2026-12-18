@@ -11,7 +11,7 @@ import { useDirtyGuard, useDirtyState } from '@/features/useDirtyGuard';
 import { useOptionDrafts } from '@/features/useOptionDrafts';
 import { useI18n } from '@/i18n';
 import { holdsOutputButtons, selectCurrentSheets, suspendedModalOf } from '@/state/store/helpers';
-import { useStudioSelector, useStudioShallow } from '@/state/studioStore';
+import { useStudioSelector, useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
 import { QOptionsDialog, type QDialogActions, useBlurCommitField } from '@/ui';
 import { RotateCcw } from '@/ui/icons';
 import {
@@ -159,10 +159,16 @@ export function ImposeOptionsDialog() {
     null,
   );
   // A new paper leaves the inner sheet: its pages may land elsewhere.
-  const sheetPicks = useSheetPicks(imp, (patch) => {
-    setInnerSheet(false);
-    void updateImposition(patch);
-  });
+  const storeApi = useStudioStoreApi();
+  const readSheet = useCallback(() => storeApi.getState().volumeSettings?.imposition, [storeApi]);
+  const sheetPicks = useSheetPicks(
+    imp,
+    (patch) => {
+      setInnerSheet(false);
+      void updateImposition(patch);
+    },
+    readSheet,
+  );
   const [resetNonce, setResetNonce] = useState(0);
 
   // Ruler calculator state for Paper caliper sub-settings (linked both ways to `caliperMm`).

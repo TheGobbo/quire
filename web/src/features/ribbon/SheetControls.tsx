@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react';
 import { matchedSheetPresetId, SHEET_PRESETS } from '@/client/sheetPresets';
-import { sheetPresetOptions } from '@/features/imposeOptions/sheetFields';
+import { sheetPresetOptions, turnSheet } from '@/features/imposeOptions/sheetFields';
 import type {
   ImpositionBounds,
   ImpositionFormat,
@@ -9,7 +9,7 @@ import type {
 } from '@/client/types';
 import studioStyles from '@/components/studio.module.css';
 import { useI18n } from '@/i18n';
-import { flushFocusedNumberInput, QNumberInput, QSegmentedControl, QSelect, useToolbarContext } from '@/ui';
+import { QNumberInput, QSegmentedControl, QSelect, useToolbarContext } from '@/ui';
 import { OrientLandscape, OrientPortrait } from '@/ui/icons';
 
 type Orientation = 'portrait' | 'landscape';
@@ -106,14 +106,12 @@ export function SheetControls({
       ]}
       onChange={(next) => {
         if (!imp) return;
+        // The props lag a size its field saves on the way out, so the turn reads what was sent.
         latestDimsRef.current = { w: imp.sheet_width_mm, h: imp.sheet_height_mm };
-        flushFocusedNumberInput(orientationWrapRef.current?.parentElement ?? null);
-        const { w, h } = latestDimsRef.current;
-        const short = Math.min(w, h);
-        const long = Math.max(w, h);
-        const nextW = next === 'portrait' ? short : long;
-        const nextH = next === 'portrait' ? long : short;
-        patch({ sheet_width_mm: nextW, sheet_height_mm: nextH });
+        patch(turnSheet(next, orientationWrapRef.current?.parentElement ?? null, () => ({
+          sheet_width_mm: latestDimsRef.current.w,
+          sheet_height_mm: latestDimsRef.current.h,
+        })));
       }}
     />
   );

@@ -315,3 +315,18 @@ it('shows Custom for a preset page size only while that size stays', async () =>
   await load({ trim_width_mm: 148, trim_height_mm: 210 });
   expect(customShown()).toBe(false);
 });
+
+it('keeps the typed sheet size when the orientation flips before the field is left', async () => {
+  const { store, byId } = await mount();
+  const settings = () => store.getState().volumeSettings!;
+  await act(async () => void store.getState().updateImposition({ sheet_width_mm: 300, sheet_height_mm: 200 }));
+  const width = byId<HTMLInputElement>('input-sheet-width-dialog')!;
+  // Some browsers leave focus in the field when a button is clicked, so no blur saves it first.
+  await act(async () => {
+    width.focus();
+    setInputValue(width, '320');
+  });
+  await act(async () => byId('sheet-orientation-portrait-dialog')!.click());
+  await vi.waitFor(() => expect(store.getState().impositionPending).toBe(false));
+  expect(settings().imposition).toMatchObject({ sheet_width_mm: 200, sheet_height_mm: 320 });
+});

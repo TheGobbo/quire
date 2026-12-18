@@ -13,7 +13,7 @@ import { useSheetPicks } from '@/features/imposeOptions/sheetFields';
 import { useImpositionPreview } from '@/features/imposeOptions/useImpositionPreview';
 import { useAssetObjectUrl } from '@/features/useAssetObjectUrl';
 import { useI18n } from '@/i18n';
-import { useStudioShallow } from '@/state/studioStore';
+import { useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
 import {
   normalizeLinkParts,
   type OptionsPreviewRenderContext,
@@ -122,7 +122,9 @@ export function PagePaperDialog() {
     (patch: ImpositionPatch) => void updateImposition(patch),
     [updateImposition],
   );
-  const sheetPicks = useSheetPicks(imp, patchImposition);
+  const storeApi = useStudioStoreApi();
+  const readSheet = useCallback(() => storeApi.getState().volumeSettings?.imposition, [storeApi]);
+  const sheetPicks = useSheetPicks(imp, patchImposition, readSheet);
   // Custom shows the width and height of a preset size while the page size stays the one it was
   // chosen at, in the same book: an undo or any other change of size ends it, as on the sheet.
   const [customTrim, setCustomTrim] = useState<{
