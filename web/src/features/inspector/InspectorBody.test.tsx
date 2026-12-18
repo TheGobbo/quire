@@ -202,11 +202,10 @@ const notice = (code: WarningCode, detail: WarningDetail, informational = false)
   ({ code, message: code, detail, informational });
 
 async function withWarnings(
-  { layout = [], imports = [], structure: report, offsetY = 0, pdf = false }: {
+  { layout = [], imports = [], structure: report, pdf = false }: {
     layout?: StructuredWarning[];
     imports?: StructuredWarning[];
     structure?: Partial<StructureReport>;
-    offsetY?: number;
     pdf?: boolean;
   },
   check: (host: HTMLElement, store: StudioStoreHandle['store']) => void,
@@ -219,7 +218,6 @@ async function withWarnings(
     const structure = makeEpubReport({ structured_import_warnings: imports, ...report });
     const capabilities = { ...structure.capabilities, ...(pdf && { can_typeset: false, can_edit_text: false }) };
     const volumeSettings = makeTestVolumeSettings();
-    volumeSettings.imposition.back_offset_y_mm = offsetY;
     volumeSettings.structured_warnings = layout;
     store.setState({
       structure: { ...structure, capabilities }, volumeSettings, capabilities, activeVolumeId: 1, selectedNodeId: 1,
@@ -287,8 +285,10 @@ it('opens Book Pages on the added page whose text runs into the margin', async (
 });
 
 it('names the offset that moved the back marks', async () => {
-  const layout = [notice('back_marks_clipped', { kind: 'back_marks_clipped', side: 'back', fold: true, trim: true, sewing: false })];
-  await withWarnings({ layout, offsetY: 9 }, (host) => {
+  const layout = [notice('back_marks_clipped', {
+    kind: 'back_marks_clipped', side: 'back', fold: true, trim: true, sewing: false, fields: ['back_offset_y_mm'],
+  })];
+  await withWarnings({ layout }, (host) => {
     expect(fixesOf(host)).toEqual({ title: 'Back ΔY', main: ['Back ΔY'], others: [] });
   });
 });

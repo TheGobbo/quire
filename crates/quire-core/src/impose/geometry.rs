@@ -1030,6 +1030,8 @@ pub(crate) struct MarkOverhang {
     pub fold: bool,
     pub trim: bool,
     pub sewing: bool,
+    /// The marks cross a side edge (`[0]`) or the head or foot edge (`[1]`).
+    pub axes: [bool; 2],
 }
 
 /// A side's translation is in its upright sheet coordinates. Turning the
@@ -1049,11 +1051,12 @@ pub(crate) fn mark_overhang(
     // carries every guide either face can print. The rest repeat on each sheet.
     let marks = compute_sheet_marks_mm(spec, is_back, 0, 0, 1, 1, placed_w_mm, placed_h_mm);
     let outside = |x: f64, y: f64| {
-        x + dx < -MARK_PRECISION_MM
-            || x + dx > spec.sheet_width_mm + MARK_PRECISION_MM
-            || y + dy < -MARK_PRECISION_MM
-            || y + dy > spec.sheet_height_mm + MARK_PRECISION_MM
+        [
+            x + dx < -MARK_PRECISION_MM || x + dx > spec.sheet_width_mm + MARK_PRECISION_MM,
+            y + dy < -MARK_PRECISION_MM || y + dy > spec.sheet_height_mm + MARK_PRECISION_MM,
+        ]
     };
+    let either = |a: [bool; 2], b: [bool; 2]| [a[0] || b[0], a[1] || b[1]];
     let clipped = |line: &MarkLine| {
         // PDF butt caps extend only across the stroke, never past its ends.
         let half = line.width_pt * 0.5 / MM_TO_PT;
@@ -1062,17 +1065,30 @@ pub(crate) fn mark_overhang(
         } else {
             (0., half)
         };
-        outside(line.x1.min(line.x2) - rx, line.y1.min(line.y2) - ry)
-            || outside(line.x1.max(line.x2) + rx, line.y1.max(line.y2) + ry)
+        either(
+            outside(line.x1.min(line.x2) - rx, line.y1.min(line.y2) - ry),
+            outside(line.x1.max(line.x2) + rx, line.y1.max(line.y2) + ry),
+        )
     };
-    MarkOverhang {
-        fold: marks.fold.iter().any(clipped),
-        trim: marks.trim.iter().any(clipped),
-        sewing: marks.sewing_lines.iter().any(clipped)
-            || marks
+    let fold = marks.fold.iter().map(clipped).fold([false; 2], either);
+    let trim = marks.trim.iter().map(clipped).fold([false; 2], either);
+    let sewing = marks
+        .sewing_lines
+        .iter()
+        .map(clipped)
+        .chain(
+            marks
                 .sewing_dots
                 .iter()
-                .any(|b| outside(b.x, b.y) || outside(b.x + b.w, b.y + b.h)),
+                .map(|b| either(outside(b.x, b.y), outside(b.x + b.w, b.y + b.h))),
+        )
+        .fold([false; 2], either);
+    let crossed = |axes: [bool; 2]| axes[0] || axes[1];
+    MarkOverhang {
+        fold: crossed(fold),
+        trim: crossed(trim),
+        sewing: crossed(sewing),
+        axes: either(either(fold, trim), sewing),
     }
 }
 

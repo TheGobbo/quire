@@ -4,7 +4,9 @@ use super::{
     impose_folio_pdf, impose_pdf_with_options, preview_imposition, synthetic_pdf,
     synthetic_pdf_with_sizes,
 };
-use quire_core::diagnostics::{ClipSide, StructuredWarning, WarningCode, WarningDetail};
+use quire_core::diagnostics::{
+    ClipSide, ImpositionShiftField, StructuredWarning, WarningCode, WarningDetail,
+};
 use quire_core::session::{ImpositionPatch, QuireSession};
 
 const FORMATS: [ImpositionFormat; 4] = [
@@ -72,6 +74,13 @@ fn registration_checks_only_occupied_back_rectangles_in_the_requested_pass() {
                             horizontal: dx != 0.,
                             vertical: dy != 0.,
                             hidden_signatures: vec![],
+                            fields: [
+                                (dx != 0.).then_some(ImpositionShiftField::BackOffsetX),
+                                (dy != 0.).then_some(ImpositionShiftField::BackOffsetY),
+                            ]
+                            .into_iter()
+                            .flatten()
+                            .collect(),
                         })
                     );
                 }

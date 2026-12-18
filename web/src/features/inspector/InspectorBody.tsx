@@ -566,7 +566,6 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
       activeVolumeId,
       creepAuto,
       customSignatures: Boolean(volumeSettings?.imposition.custom_signatures?.length),
-      offsets: volumeSettings?.imposition,
     });
     const settings = canTypeset
       ? actions

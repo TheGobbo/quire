@@ -484,7 +484,7 @@ impl<'a> ImpositionJob<'a> {
         for signature in 1..=self.signature_count() {
             let sheets = render_sheets(self, None, Some(signature), &mut checks)?;
             if checks.has_hidden_pages() {
-                ensure_pages_visible(&checks.warnings())?;
+                ensure_pages_visible(&checks.warnings(self.spec))?;
             }
             write(signature, sheets.pdf_bytes, sheets.page_warnings)?;
         }
@@ -570,7 +570,7 @@ impl<'a> ImpositionJob<'a> {
             self.signature_count(),
             signature_index,
         ));
-        warnings.extend(checks.warnings());
+        warnings.extend(checks.warnings(self.spec));
         warnings.extend(creep_limit_warning(
             self.spec,
             self.paper_caliper_mm,
