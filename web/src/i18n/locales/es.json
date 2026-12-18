@@ -785,8 +785,6 @@
   "impose.preview.captionDuplex": "Al trasluz · anverso (punteado) y reverso (sólido) · gira por el borde resaltado",
   "impose.preview.captionCreep": "Los pliegos internos se desplazan al lomo · exterior punteado, interior sólido",
   "impose.preview.legendFoldGuide": "Guía de pliegue",
-  "impose.preview.legendFront": "Anverso (base)",
-  "impose.preview.legendBack": "Reverso (desplazado)",
   "impose.preview.legendOuter": "Pliego exterior",
   "impose.preview.legendInner": "Pliego interior",
   "impose.preview.legendTurnEdge": "Borde de giro",

@@ -429,14 +429,14 @@ export function SheetFigureLegend({
               <rect x="0.5" y="0.5" width="15" height="11" rx="1.5" fill={PAPER} stroke={PAPER_RULE} strokeWidth="0.7" />
               <rect x="3" y="2.5" width="10" height="7" fill="none" stroke={PAGE_INK_2} strokeWidth="1.3" strokeDasharray="0.1 2.6" strokeLinecap="round" />
             </svg>
-            {t('impose.preview.legendFront')}
+            {t('impose.preview.front')}
           </span>
           <span className={styles.sheetLegendItem}>
             <svg width="16" height="12" viewBox="0 0 16 12" aria-hidden="true">
               <rect x="0.5" y="0.5" width="15" height="11" rx="1.5" fill={PAPER} stroke={PAPER_RULE} strokeWidth="0.7" />
               <rect x="3" y="2.5" width="10" height="7" fill="none" stroke={PAGE_INK} strokeWidth="1.1" />
             </svg>
-            {t('impose.preview.legendBack')}
+            {t('impose.preview.back')}
           </span>
           <span className={styles.sheetLegendItem}>
             <svg width="14" height="12" viewBox="0 0 14 12" aria-hidden="true">

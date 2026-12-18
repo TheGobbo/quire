@@ -785,8 +785,6 @@
   "impose.preview.captionDuplex": "Held to the light · front (dotted) vs back (solid) · flip along accent edge",
   "impose.preview.captionCreep": "Inner sheets shift toward the spine · dotted outer vs solid inner",
   "impose.preview.legendFoldGuide": "Fold guide",
-  "impose.preview.legendFront": "Front (baseline)",
-  "impose.preview.legendBack": "Back (shifted)",
   "impose.preview.legendOuter": "Outer sheet",
   "impose.preview.legendInner": "Inner sheet",
   "impose.preview.legendTurnEdge": "Flip edge",
