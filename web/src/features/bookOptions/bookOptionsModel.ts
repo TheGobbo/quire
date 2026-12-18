@@ -11,7 +11,10 @@ import type {
 
 export type BookPreviewTab = 'chapter' | 'body' | 'pages';
 
-/** The page margins, drawn as bands on the body spread with their measurements. */
+/**
+ * The page margins, drawn as bands on the body spread with their measurements. Page & Paper owns
+ * their fields, so Book Options draws the spread without them.
+ */
 export const MARGIN_LINKS = ['marginInner', 'marginOuter', 'marginTop', 'marginBottom'] as const;
 export type MarginLink = (typeof MARGIN_LINKS)[number];
 
@@ -45,6 +48,7 @@ export type BookPreviewLink =
   | 'tocDepth'
   | 'endPage';
 
+/** The parts Book Options has fields for. */
 export const BOOK_PREVIEW_LINKS: readonly BookPreviewLink[] = [
   'chapterStart',
   'chapterHeading',
@@ -67,10 +71,6 @@ export const BOOK_PREVIEW_LINKS: readonly BookPreviewLink[] = [
   'leadIn',
   'sceneBreak',
   'runningHeaders',
-  'marginInner',
-  'marginOuter',
-  'marginTop',
-  'marginBottom',
   'titlePage',
   'toc',
   'tocTitle',

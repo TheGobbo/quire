@@ -292,7 +292,7 @@ describe('BookOptionsPreview schematic diagram', () => {
     { w: 320, h: 220, phone: true },
     { w: 334, h: 138, phone: true },
     { w: 334, h: 116, phone: true },
-  ])('draws each page margin in place on both pages and states its true size once in $w x $h', (figure) => {
+  ])('draws each page margin in place on both pages and states its true size once in $w x $h, for Page & Paper only', (figure) => {
     const MARGINS = [
       ['marginInner', 'margin_inner_mm'],
       ['marginOuter', 'margin_outer_mm'],
@@ -303,12 +303,13 @@ describe('BookOptionsPreview schematic diagram', () => {
     const bandsOf = (
       values: BookOptionsFormValues,
       activePart: BookPreviewLink | null = null,
+      marginParts = true,
     ): Record<(typeof MARGINS)[number][0], Band[]> => {
       const html = renderHtml(
         renderBookOptionsPreview({
           ctx: {
             view: 'body',
-            sectionId: 'margins',
+            sectionId: 'page-paper',
             values,
             box: { w: figure.w, h: figure.h },
             phone: figure.phone,
@@ -329,7 +330,7 @@ describe('BookOptionsPreview schematic diagram', () => {
           headingAspect: null,
           sceneArtUrl: null,
           sceneAspect: null,
-          marginParts: true,
+          marginParts,
           t: fakeT,
           locale: 'en',
         }).figure,
@@ -363,6 +364,8 @@ describe('BookOptionsPreview schematic diagram', () => {
         };
         const where = `${page_direction} box=${figure.w}x${figure.h} heads=${running_headers}`;
         const bands = bandsOf(values);
+        // Book Options has no margin fields, so its spread draws no margin parts.
+        expect(Object.values(bandsOf(values, null, false)).flat(), where).toEqual([]);
         const [versoTop, rectoTop] = bands.marginTop;
         const spine = versoTop.w;
         const recto = page_direction === 'rtl' ? 0 : spine;
