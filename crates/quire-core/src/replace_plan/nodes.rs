@@ -93,26 +93,46 @@ fn non_empty_title(node: &LiteraryNode) -> Option<String> {
     (!norm.is_empty()).then_some(norm)
 }
 
-/// A block's prose without picture captions. Quire's own export writes a caption set in Quire
-/// into the file, so caption text differs between a book and its own export; the prose around
-/// the pictures does not.
-fn prose_without_captions(block: &Block) -> String {
-    match block {
-        Block::Image { .. } => String::new(),
-        Block::BlockQuote(inner) => inner
-            .iter()
-            .map(prose_without_captions)
-            .filter(|s| !s.is_empty())
-            .collect::<Vec<_>>()
-            .join(" "),
-        other => block_prose_text(other),
-    }
+/// The prose of each block, without picture captions: a picture's own caption, and the short
+/// paragraph under a picture that print shows as its caption. Quire's own export writes a caption
+/// set in Quire into the file in their place, so caption text differs between a book and its own
+/// export; the prose around the pictures does not. Fingerprints read this.
+fn prose_without_captions(blocks: &[Block]) -> Vec<String> {
+    blocks
+        .iter()
+        .enumerate()
+        .map(|(i, block)| match block {
+            Block::Image { .. } => String::new(),
+            Block::Paragraph { .. }
+                if i > 0
+                    && matches!(
+                        image_source_caption(blocks, i - 1),
+                        Some(Caption::Paired(_))
+                    ) =>
+            {
+                String::new()
+            }
+            Block::BlockQuote(inner) => prose_without_captions(inner)
+                .into_iter()
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join(" "),
+            other => block_prose_text(other),
+        })
+        .collect()
 }
 
-fn node_opening_text(node: &LiteraryNode, max_chars: usize) -> String {
+/// The opening text of a leaf, up to `max_chars`. Fingerprints leave captions out; review rows
+/// keep them, so two plates under review still show what they are.
+fn node_opening_text(node: &LiteraryNode, max_chars: usize, captions: bool) -> String {
+    let pieces: Vec<String> = if captions {
+        node.blocks.iter().map(block_prose_text).collect()
+    } else {
+        prose_without_captions(&node.blocks)
+    };
     let mut out = String::new();
-    for block in &node.blocks {
-        let piece = collapse_ws(&prose_without_captions(block));
+    for piece in &pieces {
+        let piece = collapse_ws(piece);
         if piece.is_empty() {
             continue;
         }
@@ -134,8 +154,8 @@ fn node_opening_text(node: &LiteraryNode, max_chars: usize) -> String {
 fn node_closing_text(node: &LiteraryNode, max_chars: usize) -> String {
     let mut parts: Vec<String> = Vec::new();
     let mut total = 0usize;
-    for block in node.blocks.iter().rev() {
-        let piece = collapse_ws(&prose_without_captions(block));
+    for piece in prose_without_captions(&node.blocks).iter().rev() {
+        let piece = collapse_ws(piece);
         if piece.is_empty() {
             continue;
         }
@@ -192,27 +212,17 @@ fn source_img_digest(
 /// bytes alone (`DA-13` identity evidence): Quire's own export writes a caption set in Quire into
 /// the file in place of that paragraph, so the incoming copy's caption text differs.
 fn is_picture_only(blocks: &[Block]) -> bool {
-    fn walk(blocks: &[Block], seen_picture: &mut bool) -> bool {
-        blocks.iter().enumerate().all(|(i, b)| match b {
-            Block::Image { .. } => {
-                *seen_picture = true;
-                true
-            }
-            Block::BlockQuote(inner) => walk(inner, seen_picture),
-            Block::Paragraph { .. }
-                if i > 0
-                    && matches!(
-                        image_source_caption(blocks, i - 1),
-                        Some(Caption::Paired(_))
-                    ) =>
-            {
-                true
-            }
-            other => collapse_ws(&block_prose_text(other)).is_empty(),
+    fn has_picture(blocks: &[Block]) -> bool {
+        blocks.iter().any(|b| match b {
+            Block::Image { .. } => true,
+            Block::BlockQuote(inner) => has_picture(inner),
+            _ => false,
         })
     }
-    let mut seen_picture = false;
-    walk(blocks, &mut seen_picture) && seen_picture
+    has_picture(blocks)
+        && prose_without_captions(blocks)
+            .iter()
+            .all(|p| collapse_ws(p).is_empty())
 }
 
 /// Opening prose digest, or the picture byte digests of a picture-only leaf.
@@ -240,7 +250,7 @@ fn opening_content_fingerprint(
         }
     }
     if !is_picture_only(&node.blocks) {
-        let text = node_opening_text(node, MAX_FINGERPRINT_CHARS);
+        let text = node_opening_text(node, MAX_FINGERPRINT_CHARS, false);
         if !text.is_empty() {
             let mut buf = vec![b'P'];
             buf.extend_from_slice(text.to_lowercase().as_bytes());
@@ -867,8 +877,8 @@ pub(crate) fn plan_nodes(
                     label(old_resolved, old_leaf),
                     label(&new_resolved, new_leaf),
                 );
-                let old_snip = node_opening_text(old_leaf, REVIEW_SNIPPET_CHARS + 8);
-                let new_snip = node_opening_text(new_leaf, REVIEW_SNIPPET_CHARS + 8);
+                let old_snip = node_opening_text(old_leaf, REVIEW_SNIPPET_CHARS + 8, true);
+                let new_snip = node_opening_text(new_leaf, REVIEW_SNIPPET_CHARS + 8, true);
                 let tag = row_digest8(&[&old_label, &new_label, &old_snip, &new_snip]);
                 let row_id = format!("chapter:{}->{ni}:{tag}", old_leaf.id.0);
                 // Rows past MAX_REPLACE_REVIEW_ROWS are omitted from the report and stay Drop.

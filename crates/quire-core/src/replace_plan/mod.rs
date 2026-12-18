@@ -864,6 +864,61 @@ mod tests {
     }
 
     #[test]
+    fn a_chapter_is_known_by_its_prose_when_an_override_replaced_its_caption_paragraph() {
+        let svg = b"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 4 4'/>".to_vec();
+        let picture = |caption: Option<&str>| Block::Image {
+            asset_id: AssetId("harbour.svg".into()),
+            alt: String::new(),
+            caption: caption.map(str::to_string),
+        };
+        let mut old_assets = AssetStore::default();
+        old_assets.insert("harbour.svg", "image/svg+xml", svg.clone());
+        let old_work = Work {
+            tree: vec![
+                leaf(1, "Opening", vec![para("The first chapter.")]),
+                leaf(
+                    2,
+                    "Harbour",
+                    vec![
+                        para("Before the harbour."),
+                        picture(None),
+                        para("Fig. 2. The harbour."),
+                        para("After the harbour."),
+                    ],
+                ),
+            ],
+            assets: old_assets,
+            next_node_id: Some(3),
+            ..Default::default()
+        };
+        let proj = Project::from_work(old_work);
+        let mut inc_assets = AssetStore::default();
+        inc_assets.insert("harbour.svg", "image/svg+xml", svg);
+        // The export wrote the caption override in place of the caption paragraph, and the title
+        // came back changed.
+        let incoming = Work {
+            tree: vec![
+                leaf(10, "Opening", vec![para("The first chapter.")]),
+                leaf(
+                    11,
+                    "Part One / Harbour",
+                    vec![
+                        para("Before the harbour."),
+                        picture(Some("The harbour at dawn")),
+                        para("After the harbour."),
+                    ],
+                ),
+            ],
+            assets: inc_assets,
+            ..Default::default()
+        };
+        let (_, report) = plan(&proj, incoming, ReplaceManuscriptStageOptions::default());
+        assert!(report.removed_chapters.is_empty(), "{report:?}");
+        assert!(report.added_chapters.is_empty(), "{report:?}");
+        assert_eq!(report.matched_chapters, 2);
+    }
+
+    #[test]
     fn an_untitled_plate_with_a_caption_paragraph_is_known_by_its_picture() {
         let svg = b"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 4 4'/>".to_vec();
         let picture = |caption: Option<&str>| Block::Image {
