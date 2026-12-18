@@ -45,6 +45,11 @@ const BookOptionsDialog = lazy(() =>
     default: m.BookOptionsDialog,
   })),
 );
+const PagePaperDialog = lazy(() =>
+  import('@/features/pagePaper/PagePaperDialog').then((m) => ({
+    default: m.PagePaperDialog,
+  })),
+);
 const ImposeOptionsDialog = lazy(() =>
   import('@/features/imposeOptions/ImposeOptionsDialog').then((m) => ({
     default: m.ImposeOptionsDialog,
@@ -88,6 +93,7 @@ export function Ribbon() {
     compileState,
     typographyPending,
     bookOptionsMounted,
+    pagePaperMounted,
     imposeOptionsMounted,
     loadedStructureFonts,
     loadedAssetFonts,
@@ -110,6 +116,7 @@ export function Ribbon() {
     typographyPending: s.typographyPending,
     bookOptionsMounted:
       s.activeModal?.kind === 'bookOptions' || suspendedModalOf(s) === 'bookOptions',
+    pagePaperMounted: s.activeModal?.kind === 'pagePaper',
     imposeOptionsMounted:
       s.activeModal?.kind === 'imposeOptions' || suspendedModalOf(s) === 'imposeOptions',
     loadedStructureFonts: s.structure?.loaded_font_families,
@@ -253,6 +260,16 @@ export function Ribbon() {
           onError={notifyLoadError}
         >
           <BookOptionsDialog fontFamilies={fontFamilies} />
+        </LazyDialogSlot>
+      )}
+      {pagePaperMounted && (
+        <LazyDialogSlot
+          resetKey={pagePaperMounted}
+          title={t('typeset.pagePaper')}
+          onClose={() => store.getState().setPagePaperOpen(false)}
+          onError={notifyLoadError}
+        >
+          <PagePaperDialog />
         </LazyDialogSlot>
       )}
       {imposeOptionsMounted && (

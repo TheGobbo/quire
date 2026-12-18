@@ -1,0 +1,183 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import type { ScalingMode, TrimPresetFit } from '@/client/types';
+import { pageFitLine } from '@/features/printSummary';
+import { createTranslator, defaultTranslator, type LocaleMessages } from '@/i18n';
+import { makeTestVolumeSettings, TEST_CONTRACT_BOUNDS } from '@/state/store/testFixtures';
+import {
+  extractCoreStructKeys,
+  verifyOptionsBounds,
+  verifyOptionsFields,
+  verifyOptionsHelp,
+  verifyOptionsParts,
+  verifyOptionsRevealSelectors,
+  verifyOptionsStructure,
+} from '@/ui/options/definitionContract';
+import { walkShownFields } from '@/ui/options/useOptionsState';
+import {
+  buildPagePaperSections,
+  PAGE_PAPER_PARTS,
+  type PagePaperField,
+  type PagePaperValues,
+  pageRoomNote,
+  trimFitWord,
+  trimPresetOptions,
+} from './pagePaper.options';
+
+const settings = makeTestVolumeSettings();
+const VALUES: PagePaperValues = {
+  ...settings.imposition,
+  ...settings.layout,
+};
+
+function build(overrides: Partial<Parameters<typeof buildPagePaperSections>[0]> = {}) {
+  const sections = buildPagePaperSections({
+    t: defaultTranslator.t,
+    formatNumber: defaultTranslator.formatNumber,
+    summary: settings.imposition_summary,
+    trimPresets: settings.trim_presets,
+    customTrimForced: false,
+    customSheetForced: false,
+    onSelectSheetPreset: () => {},
+    onSelectOrientation: () => {},
+    onSelectTrim: () => {},
+    ...overrides,
+  });
+  const fields = new Map<string, PagePaperField>();
+  walkShownFields(sections, VALUES, ({ field }) => fields.set(field.id, field));
+  return { sections, fields };
+}
+
+const optionLabels = (values: PagePaperValues, presets: readonly TrimPresetFit[], pageScale: number) =>
+  trimPresetOptions(defaultTranslator, presets, values, { page_scale: pageScale }).map((o) => String(o.label));
+
+describe('Page & Paper definition contract', () => {
+  it('reads paper, page and margins in that order over two drawings', () => {
+    const { sections } = build();
+    expect(verifyOptionsStructure(sections, VALUES)).toEqual([]);
+    expect(sections).toHaveLength(1);
+    expect(sections[0].items.map((item) => item.id)).toEqual(['paper', 'page', 'margins']);
+    const bounds = { ...TEST_CONTRACT_BOUNDS.imposition, ...TEST_CONTRACT_BOUNDS.layout };
+    expect(verifyOptionsBounds(sections, bounds).violations).toEqual([]);
+    const res = verifyOptionsParts(sections, VALUES, PAGE_PAPER_PARTS);
+    expect(res.violations).toEqual([]);
+    expect(res.seenParts.size).toBe(PAGE_PAPER_PARTS.length);
+    expect(verifyOptionsHelp(sections, VALUES, ['sheet_orientation'])).toEqual([]);
+  });
+
+  const catalogs = import.meta.glob<{ default: LocaleMessages }>('../../i18n/locales/*.json', { eager: true });
+  it.each(Object.entries(catalogs).map(([file, catalog]) => [file.split('/').at(-1)!.replace('.json', ''), catalog.default] as const))(
+    'keeps each select help free of its own option names in %s',
+    (locale, messages) => {
+      const translate = createTranslator(locale, messages);
+      const { sections } = build({ t: translate.t, formatNumber: translate.formatNumber });
+      expect(verifyOptionsHelp(sections, VALUES, ['sheet_orientation'])).toEqual([]);
+    },
+  );
+
+  it('edits only the imposition and the layout the other surfaces edit', () => {
+    const { sections } = build();
+    const coreTs = readFileSync(resolve(process.cwd(), 'src/client/generated/core.ts'), 'utf8');
+    const layoutKeys = extractCoreStructKeys(coreTs, 'LayoutSpec');
+    const impositionKeys = extractCoreStructKeys(coreTs, 'ImpositionSpec');
+    const picks = new Set(['sheet_preset', 'sheet_orientation', 'trim_preset']);
+    expect(
+      verifyOptionsFields(sections, (field) =>
+        picks.has(field.id) || layoutKeys.has(field.id) || impositionKeys.has(field.id)
+          ? null
+          : `unknown key ${field.id}`),
+    ).toEqual([]);
+  });
+
+  it('routes every spotlight selector to the drawing of its part', () => {
+    const { sections } = build({ customTrimForced: true });
+    expect(
+      verifyOptionsRevealSelectors(sections, VALUES, ['sheet', 'pages'], 'sheet', [
+        ['[data-testid="select-sheet-preset-dialog"]', 'page-paper', 'sheet'],
+        ['[data-testid="select-impose-format-dialog"]', 'page-paper', 'sheet'],
+        ['[data-testid="select-trim-preset-dialog"]', 'page-paper', 'sheet'],
+        ['[data-testid="input-trim-width-dialog"]', 'page-paper', 'sheet'],
+        ['[data-testid="input-margin-inner-dialog"]', 'page-paper', 'pages'],
+        ['[data-testid="input-margin-outer-dialog"]', 'page-paper', 'pages'],
+        ['[data-testid="input-margin-top-dialog"]', 'page-paper', 'pages'],
+        ['[data-testid="input-margin-bottom-dialog"]', 'page-paper', 'pages'],
+      ]),
+    ).toEqual([]);
+  });
+});
+
+describe('Page & Paper page sizes', () => {
+  const modes: ScalingMode[] = ['original', 'fit'];
+
+  it('labels the current size with the fit the fold line states, whatever the stored preset scale', () => {
+    const a5 = { ...VALUES, trim_width_mm: 148, trim_height_mm: 210 };
+    for (const scaling_mode of modes) {
+      for (const pageScale of [0.5, 0.94, 0.999, 1, 1.07]) {
+        const values = { ...a5, scaling_mode };
+        // The stored preset scale lags behind; the summary is the scale the sheets print at.
+        const stale = settings.trim_presets.map((p) => ({ ...p, page_scale: 0.3 }));
+        const label = optionLabels(values, stale, pageScale)[0];
+        expect(label.startsWith('A5 (148 × 210 mm) · ')).toBe(true);
+        const fit = label.split(' · ')[1];
+        expect(fit).toBe(trimFitWord(defaultTranslator, pageScale, scaling_mode));
+        // The fold's note names the same percentage, or none when the page fits.
+        const line = pageFitLine(defaultTranslator, values, { page_scale: pageScale }).text;
+        const pct = /(\d+)%/.exec(line)?.[1];
+        if (fit === 'fits') expect(pct).toBeUndefined();
+        else if (fit === 'too big') expect(pct).toBeDefined();
+        else expect(fit).toBe(`prints at ${pct}%`);
+      }
+    }
+  });
+
+  it('labels the other sizes with the core scale for their own page', () => {
+    const values = { ...VALUES, trim_width_mm: 120, trim_height_mm: 180 };
+    const presets: TrimPresetFit[] = [
+      { preset: 'a5', width_mm: 148, height_mm: 210, page_scale: 1 },
+      { preset: 'trade', width_mm: 152.4, height_mm: 228.6, page_scale: 0.875 },
+      { preset: 'pocket', width_mm: 110, height_mm: 178, page_scale: 1.1 },
+      { preset: 'royal', width_mm: 156, height_mm: 234, page_scale: 0.8549 },
+    ];
+    expect(optionLabels({ ...values, scaling_mode: 'original' }, presets, 0.2)).toEqual([
+      'A5 (148 × 210 mm) · fits',
+      'Trade 6×9" (152.4 × 228.6 mm) · too big',
+      'Pocket (110 × 178 mm) · prints at 110%',
+      'Royal (156 × 234 mm) · too big',
+      'Custom (mm)',
+    ]);
+    expect(optionLabels({ ...values, scaling_mode: 'fit' }, presets, 0.2).slice(1, 4)).toEqual([
+      'Trade 6×9" (152.4 × 228.6 mm) · prints at 87%',
+      'Pocket (110 × 178 mm) · prints at 110%',
+      'Royal (156 × 234 mm) · prints at 85%',
+    ]);
+  });
+
+  it('states the room the core gives one page, warning only when Original scaling would shrink it', () => {
+    const room = { page_room_width_mm: 143.5, page_room_height_mm: 69.25 };
+    for (const scaling_mode of modes) {
+      for (const page_scale of [0.9, 1]) {
+        const note = pageRoomNote(defaultTranslator, { scaling_mode }, { ...room, page_scale });
+        expect(note.text).toBe('This paper and fold give pages up to 143.5 × 69.25 mm.');
+        expect(note.tone).toBe(scaling_mode === 'original' && page_scale < 1 ? 'warn' : 'muted');
+      }
+    }
+    const { fields } = build();
+    expect(fields.get('trim_preset')!.note!(VALUES)).toEqual(
+      pageRoomNote(defaultTranslator, VALUES, settings.imposition_summary),
+    );
+  });
+
+  it('shows width and height for a custom or turned page size only', () => {
+    for (const [w, h, custom] of [[148, 210, false], [210, 148, true], [148.5, 210, true]] as const) {
+      const values = { ...VALUES, trim_width_mm: w, trim_height_mm: h };
+      const ids: string[] = [];
+      const { sections } = build();
+      walkShownFields(sections, values, ({ field, shown }) => {
+        if (shown) ids.push(field.id);
+      });
+      expect(ids.includes('trim_width_mm'), `${w}×${h}`).toBe(custom);
+      expect(build().fields.get('trim_preset')!.get!(values)).toBe(custom ? 'custom' : 'a5');
+    }
+  });
+});

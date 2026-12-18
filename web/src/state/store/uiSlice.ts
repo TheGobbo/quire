@@ -72,6 +72,7 @@ export type UiSliceActions = Pick<
   | 'setAssetsOpen'
   | 'setImagesModalOpen'
   | 'setBookOptionsOpen'
+  | 'setPagePaperOpen'
   | 'setImposeOptionsOpen'
   | 'setSignaturesDialogOpen'
   | 'setPageDesignTarget'
@@ -335,9 +336,13 @@ export function createUiSlice(
       if (tab === 'typeset' && !state.capabilities.can_typeset) return;
       if (tab === 'impose' && !state.capabilities.can_impose) return;
 
-      // Close Book Options cleanly (flushing any deferred preview refresh) when leaving Typeset.
+      // Close Book Options and Page & Paper cleanly (flushing any deferred preview refresh) when
+      // leaving Typeset.
       if (tab !== 'typeset' && state.activeModal?.kind === 'bookOptions') {
         get().setBookOptionsOpen(false);
+      }
+      if (tab !== 'typeset' && state.activeModal?.kind === 'pagePaper') {
+        get().setPagePaperOpen(false);
       }
       // Close Impose Options cleanly (flushing any deferred preview or re-impose) when leaving Impose.
       if (tab !== 'impose' && state.activeModal?.kind === 'imposeOptions') {
@@ -648,6 +653,15 @@ export function createUiSlice(
         return;
       }
       if (closeModal('bookOptions')) flushDeferredPreview();
+    },
+
+    setPagePaperOpen: (open: boolean) => {
+      if (open) {
+        if (!get().capabilities.can_typeset) return;
+        set({ activeModal: { kind: 'pagePaper' } });
+        return;
+      }
+      if (closeModal('pagePaper')) flushDeferredPreview();
     },
 
     setImposeOptionsOpen: (open: boolean, options?: { returnToPrintCheck?: boolean }) => {

@@ -1393,6 +1393,7 @@ function renderMarginParts(
 
 interface RenderBodyArgs {
   ctx: OptionsPreviewRenderContext<BookOptionsFormValues, BookPreviewLink, BookPreviewTab>;
+  marginParts: boolean;
   bounds: ContractBounds['layout'];
   specs: BookScaleSpecs;
   texts: BookPreviewTexts;
@@ -1407,6 +1408,7 @@ interface RenderBodyArgs {
 /** Body spread diagram (`Body Spread` view): margins, running heads, folios, and scene break. */
 function renderBodyDiagram({
   ctx,
+  marginParts,
   bounds,
   specs,
   texts,
@@ -1553,7 +1555,7 @@ function renderBodyDiagram({
       {renderFolio('body-verso-folio', layout, g, 'verso', VX, 24, false)}
       {renderFolio('body-recto-folio', layout, g, 'recto', RX, 25, false)}
 
-      {renderMarginParts(ctx, scale, g, unitMm, locale)}
+      {marginParts && renderMarginParts(ctx, scale, g, unitMm, locale)}
       {layout.running_headers && (
         <>
           <DiagramPart
@@ -1903,6 +1905,8 @@ export interface BookOptionsPreviewRendererInput {
   headingAspect: number | null;
   sceneArtUrl: string | null;
   sceneAspect: number | null;
+  /** The body spread draws the margins as linked, measured parts (Page & Paper owns them). */
+  marginParts?: boolean;
   t: Translate;
   locale: Locale;
 }
@@ -1923,6 +1927,7 @@ export function renderBookOptionsPreview({
   headingAspect,
   sceneArtUrl,
   sceneAspect,
+  marginParts = false,
   t,
   locale,
 }: BookOptionsPreviewRendererInput): OptionsPreviewRenderResult {
@@ -1993,6 +1998,7 @@ export function renderBookOptionsPreview({
       {ctx.view === 'body'
         ? renderBodyDiagram({
             ctx,
+            marginParts,
             bounds,
             specs,
             texts,

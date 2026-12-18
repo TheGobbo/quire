@@ -262,6 +262,8 @@ export type {
   TocPatch,
   TocPreviewEntry,
   TocStyle,
+  TrimPreset,
+  TrimPresetFit,
   TypographyCleanReport,
   TypographyDiffSample,
   TypographyPatch,
