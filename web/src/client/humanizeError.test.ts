@@ -25,6 +25,7 @@ import {
   QuireError,
   type ClipSide,
   type ErrorReason,
+  type ImpositionShiftField,
   type MarkupErrorDetail,
   type RangeViolation,
   type RoomShortfall,
@@ -707,6 +708,33 @@ describe('humanizeError', () => {
         expect(new Set(texts).size, code).toBe(3);
       }
     }
+  });
+
+  it('tells the binder to move the fields the core names toward 0, in every locale', () => {
+    // Center ΔX 3 with Back ΔX 2 moves the back by -1 mm: only Center ΔX shrinks that clip.
+    const fields: ImpositionShiftField[] = ['print_offset_x_mm'];
+    const details: WarningDetail[] = [
+      { kind: 'back_page_clipped', side: 'back', horizontal: true, vertical: false, hidden_signatures: [], fields },
+      { kind: 'back_page_clipped', side: 'back', horizontal: true, vertical: false, hidden_signatures: [1], fields },
+      {
+        kind: 'back_marks_clipped', side: 'back', fold: true, trim: false, sewing: false,
+        spine_bounds: false, collation: false, fields,
+      },
+    ];
+    for (const { code, tr } of ALL) {
+      for (const detail of details) {
+        const text = formatStructuredWarning({ code: detail.kind as 'back_page_clipped', message: '', detail }, tr);
+        expect(text, code).toContain(tr.t('impose.printOffsetX'));
+        expect(text, code).not.toContain(tr.t('impose.offsetX'));
+      }
+    }
+    const both: WarningDetail = {
+      kind: 'back_page_clipped', side: 'both', horizontal: true, vertical: true, hidden_signatures: [],
+      fields: ['print_offset_y_mm', 'back_offset_x_mm'],
+    };
+    const text = formatStructuredWarning({ code: 'back_page_clipped', message: '', detail: both }, en);
+    expect(text).toContain('Center ΔY');
+    expect(text).toContain('Back ΔX');
   });
 
   it('names every kind of clipped mark, front-only ones included, in every locale', () => {
