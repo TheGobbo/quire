@@ -397,6 +397,11 @@ describe('the printer check in Printer & duplex', () => {
     }
   });
 
+  it('never overrides a printer check the patch already states', () => {
+    const reset = { print_offset_x_mm: 0, back_offset_y_mm: 0, printer_checked: false };
+    expect(markPrinterChecked(reset)).toEqual(reset);
+  });
+
   it('Reset Defaults leaves the printer unchecked, so a checked book is not at defaults', () => {
     expect(resetPatch().printer_checked).toBe(false);
     const caliper = bounds.paper_caliper_mm.default;
