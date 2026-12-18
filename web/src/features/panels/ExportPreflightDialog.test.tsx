@@ -383,6 +383,15 @@ describe('the check before a Signatures Map download', () => {
     expect(book.read()).toBeNull();
   });
 
+  it('reopens the Signatures Map when the signature asked for no longer exists', async () => {
+    // Checking the printer can also change the fold, leaving fewer signatures than before.
+    const book = await openBook(NONE);
+    await book.request((s) => s.downloadSignaturePdf(BASE_SIGNATURE_PLAN.sheets_per_sig.length + 1));
+    expect(book.triggerDownload).not.toHaveBeenCalled();
+    expect(book.read()).toBeNull();
+    expect(book.store.getState().activeModal).toMatchObject({ kind: 'signatures' });
+  });
+
   it('still downloads at once when there is nothing to show', async () => {
     const book = await openBook(NONE);
     await book.request((s) => s.downloadSignaturePdf(1));
