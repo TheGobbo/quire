@@ -1113,8 +1113,9 @@ pub(crate) fn plan_nodes(
             .filter(|n| n.children.is_empty())
             .map(|n| n.id)
             .collect();
-        // A part's own prose that the file lacks in the same way stays only with the whole part,
-        // decided once the containers are matched below.
+        // A part's own prose that the file lacks in the same way stays with the whole part, or,
+        // when the part comes back without prose, in it (`kept_prose`); decided below once the
+        // containers are matched.
         let left_out_prose: HashSet<NodeId> = unclaimed_left_out
             .iter()
             .filter(|n| !n.children.is_empty())
