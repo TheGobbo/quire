@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { I18nProvider } from '@/i18n';
 import { ChangeCuesContext } from './ChangeMarks';
 import type { ChangeCue } from './steps';
-import { TextChangeMarks } from './TextChangeMarks';
+import { TextChangeMarks, textNotePlace } from './TextChangeMarks';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -88,4 +88,10 @@ it('hides the mark when the learner presses ×', () => {
   const dismiss = show(7);
   act(() => host.querySelector<HTMLButtonElement>('button[aria-label="Hide this mark"]')!.click());
   expect(dismiss).toHaveBeenCalledWith('quotes');
+});
+
+it('puts the note over a paragraph taller than half the visible Text view, else under it', () => {
+  expect(textNotePlace(400, 600)).toBe('above');
+  expect(textNotePlace(300, 600)).toBe('below');
+  expect(textNotePlace(120, 600)).toBe('below');
 });
