@@ -92,10 +92,26 @@ fn non_empty_title(node: &LiteraryNode) -> Option<String> {
     (!norm.is_empty()).then_some(norm)
 }
 
+/// A block's prose without picture captions. Quire's own export writes a caption set in Quire
+/// into the file, so caption text differs between a book and its own export; the prose around
+/// the pictures does not.
+fn prose_without_captions(block: &Block) -> String {
+    match block {
+        Block::Image { .. } => String::new(),
+        Block::BlockQuote(inner) => inner
+            .iter()
+            .map(prose_without_captions)
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(" "),
+        other => block_prose_text(other),
+    }
+}
+
 fn node_opening_text(node: &LiteraryNode, max_chars: usize) -> String {
     let mut out = String::new();
     for block in &node.blocks {
-        let piece = collapse_ws(&block_prose_text(block));
+        let piece = collapse_ws(&prose_without_captions(block));
         if piece.is_empty() {
             continue;
         }
@@ -118,7 +134,7 @@ fn node_closing_text(node: &LiteraryNode, max_chars: usize) -> String {
     let mut parts: Vec<String> = Vec::new();
     let mut total = 0usize;
     for block in node.blocks.iter().rev() {
-        let piece = collapse_ws(&block_prose_text(block));
+        let piece = collapse_ws(&prose_without_captions(block));
         if piece.is_empty() {
             continue;
         }
