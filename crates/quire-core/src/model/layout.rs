@@ -13,11 +13,11 @@ use super::bounds::{
     MAX_ADDED_PAGE_NAME_CHARS, MAX_ADDED_PAGE_SOURCE_CHARS, MAX_ADDED_PAGE_TEXT_CHARS,
     MAX_ADDED_PAGES, MAX_PAGE_SUBTITLE_CHARS, MAX_PAGE_TITLE_CHARS, NumericBound,
     OPENING_LEAD_IN_WORDS_DEFAULT, RUNNING_HEAD_SIZE_DEFAULT_PT, SCENE_BREAK_HEIGHT_DEFAULT_MM,
-    TOC_DEPTH_DEFAULT, TRIM_HEIGHT_DEFAULT_MM, TRIM_WIDTH_DEFAULT_MM,
+    TEXT_BLOCK_MIN_MM, TOC_DEPTH_DEFAULT, TRIM_HEIGHT_DEFAULT_MM, TRIM_WIDTH_DEFAULT_MM,
 };
 use super::language::{normalize_language_tag, primary_lang_subtag};
 use super::work::{AssetId, AssetStore, Block, Caption, NodeId, image_source_caption};
-use crate::error::{RangeUnit, SpecError};
+use crate::error::{MarginAxis, RangeUnit, RoomShortfall, SpecError};
 
 /// Default bundled serif family name shipped with Quire.
 pub const BUNDLED_DEFAULT_FONT: &str = "Liberation Serif";
@@ -1799,6 +1799,43 @@ impl LayoutSpec {
         ids
     }
 
+    /// The first pair of opposite margins that leaves less than the text block floor on the trim.
+    pub fn margin_room(&self) -> Option<RoomShortfall> {
+        self.margin_room_from(self.trim_width_mm, self.trim_height_mm)
+    }
+
+    /// [`Self::margin_room`], with the margins taken as set on a page `from_w` by `from_h` mm,
+    /// so `fit_margins_mm` carries them to the trim the way a Fit page does.
+    pub(crate) fn margin_room_from(&self, from_w: f64, from_h: f64) -> Option<RoomShortfall> {
+        [
+            (
+                MarginAxis::Horizontal,
+                ["margin_inner_mm", "margin_outer_mm", "trim_width_mm"],
+                [self.margin_inner_mm, self.margin_outer_mm],
+                self.trim_width_mm,
+                from_w,
+            ),
+            (
+                MarginAxis::Vertical,
+                ["margin_top_mm", "margin_bottom_mm", "trim_height_mm"],
+                [self.margin_top_mm, self.margin_bottom_mm],
+                self.trim_height_mm,
+                from_h,
+            ),
+        ]
+        .into_iter()
+        .find_map(|(axis, fields, margins, trim, from)| {
+            (margins[0] + margins[1] > trim - TEXT_BLOCK_MIN_MM).then(|| RoomShortfall::Margins {
+                fields: fields.map(String::from).to_vec(),
+                axis,
+                margins_mm: margins,
+                trim_mm: trim,
+                min_trim_mm: margins[0] + margins[1] + TEXT_BLOCK_MIN_MM,
+                fit_margins_mm: carry_margins(margins, from, trim).0,
+            })
+        })
+    }
+
     pub fn validate(
         &self,
         work_assets: Option<&AssetStore>,
@@ -1832,21 +1869,8 @@ impl LayoutSpec {
             .check("margin_top_mm", self.margin_top_mm, mm)?;
         b.margin_bottom_mm
             .check("margin_bottom_mm", self.margin_bottom_mm, mm)?;
-        if self.margin_inner_mm + self.margin_outer_mm > self.trim_width_mm - 20.0 {
-            return Err(SpecError::Settings(format!(
-                "horizontal margins ({} + {} mm) leave less than 20 mm text width on {} mm trim",
-                format_f64_compact(self.margin_inner_mm),
-                format_f64_compact(self.margin_outer_mm),
-                format_f64_compact(self.trim_width_mm)
-            )));
-        }
-        if self.margin_top_mm + self.margin_bottom_mm > self.trim_height_mm - 20.0 {
-            return Err(SpecError::Settings(format!(
-                "vertical margins ({} + {} mm) leave less than 20 mm text height on {} mm trim",
-                format_f64_compact(self.margin_top_mm),
-                format_f64_compact(self.margin_bottom_mm),
-                format_f64_compact(self.trim_height_mm)
-            )));
+        if let Some(room) = self.margin_room() {
+            return Err(SpecError::Room(room));
         }
         b.font_size_pt
             .check("font_size_pt", self.font_size_pt, Some(RangeUnit::Pt))?;
@@ -2085,6 +2109,35 @@ impl LayoutSpec {
         }
         Ok(())
     }
+}
+
+/// Carries two opposite margins set on a page `from_mm` long to a page `to_mm` long: scaled with
+/// the page and rounded to 0.1 mm, or kept exactly when the page is the same. When they would
+/// leave less than the text block floor, both shrink in proportion and round down to leave it;
+/// the flag reports that they were held back.
+pub(crate) fn carry_margins(margins: [f64; 2], from_mm: f64, to_mm: f64) -> ([f64; 2], bool) {
+    let ratio = if (to_mm - from_mm).abs() < 1e-9 {
+        1.0
+    } else {
+        to_mm / from_mm
+    };
+    let scaled = margins.map(|m| m * ratio);
+    let shown = if ratio == 1.0 {
+        scaled
+    } else {
+        scaled.map(|m| (m * 10.0).round() / 10.0)
+    };
+    let room = (to_mm - TEXT_BLOCK_MIN_MM).max(0.0);
+    if shown[0] + shown[1] <= room {
+        return (shown, false);
+    }
+    let k = room / (scaled[0] + scaled[1]);
+    let mut held = scaled.map(|m| (m * k * 10.0 + 1e-9).floor() / 10.0);
+    while held[0] + held[1] > room {
+        let wider = usize::from(held[1] > held[0]);
+        held[wider] = ((held[wider] * 10.0).round() - 1.0).max(0.0) / 10.0;
+    }
+    (held, true)
 }
 
 impl Default for LayoutSpec {

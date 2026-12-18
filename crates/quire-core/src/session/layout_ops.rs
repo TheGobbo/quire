@@ -4,7 +4,7 @@ use crate::diagnostics::{
     BookDiagnostics, StructuredWarning, analyze_pdf_document, refresh_imposition_diagnostics,
 };
 use crate::error::RangeUnit;
-use crate::error::{ErrorReason, SessionError};
+use crate::error::{ErrorReason, SessionError, SpecError};
 use crate::impose::{plan::checked_page_range, plan_signatures_for_document};
 use crate::model::bounds::{BOUNDS, IntBound, MAX_PAGE_SUBTITLE_CHARS, MAX_PAGE_TITLE_CHARS};
 use crate::model::{
@@ -440,7 +440,14 @@ fn apply_typography_patch(
     next.toc = next.toc.with_patch(patch.include_toc, patch.toc)?;
     next.layout
         .validate(Some(&work.assets), Some(&project.custom_assets))
-        .map_err(SessionError::from)?;
+        .map_err(|err| match err {
+            // Suggest the margins as set on the page they were typed on.
+            SpecError::Room(_) => next
+                .layout
+                .margin_room_from(vol.layout.trim_width_mm, vol.layout.trim_height_mm)
+                .map_or(err, SpecError::Room),
+            other => other,
+        })?;
 
     let will_change = next != *vol;
     Ok((next, will_change))
