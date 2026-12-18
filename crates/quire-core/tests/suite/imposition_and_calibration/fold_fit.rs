@@ -4,7 +4,9 @@ use quire_core::error::{RoomShortfall, StructuredError};
 use quire_core::importer::{Importer, MarkdownImporter};
 use quire_core::impose::plan::SHEET_PRESETS;
 use quire_core::model::bounds::{TEXT_BLOCK_MIN_MM, TRIM_HEIGHT_MIN_MM, TRIM_WIDTH_MIN_MM};
-use quire_core::model::{ImpositionFormat, ImpositionSpec, LayoutSpec, MM_TO_PT, PageSizeMode};
+use quire_core::model::{
+    ImpositionFormat, ImpositionSpec, LayoutSpec, MM_TO_PT, MarginAnchor, PageSizeMode,
+};
 use quire_core::policy::{LETTERS_PER_EM, NARROW_MEASURE_MIN_EM};
 use quire_core::session::{
     ImpositionPatch, MarginsHeld, QuireSession, TypographyPatch, VolumeSettingsView,
@@ -573,6 +575,25 @@ fn margins_held_for_the_text_block_are_reported_and_come_back_on_a_larger_page()
     assert_eq!(margins_of(&back.layout), [62.0; 4]);
     assert_eq!(back.layout.margins_held_for_text(), Some((false, false)));
     assert_eq!(back.margins_held, None);
+}
+
+#[test]
+fn fitting_a_page_ends_on_any_stored_anchor() {
+    let mut layout = LayoutSpec {
+        margin_anchor: Some(MarginAnchor {
+            inner_mm: -1e16,
+            outer_mm: 1e16 + 250.0,
+            ..LayoutSpec::default().current_margins()
+        }),
+        ..LayoutSpec::default()
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = layout.fit_to_sheet(&ImpositionSpec::default());
+        tx.send(()).unwrap();
+    });
+    rx.recv_timeout(std::time::Duration::from_secs(20))
+        .expect("fitting must finish");
 }
 
 /// `set_imposition` with its reset switch on, through the command the MCP tool and both Studio
