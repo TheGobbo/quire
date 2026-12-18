@@ -250,6 +250,7 @@ describe('L7 dialog dirty-guard and window/document keydown modal-guard contract
     'features/panels/SettingsDialog.tsx': 'Instant-apply preferences and MCP snippet dialog',
     'features/panels/SignaturesMapDialog.tsx': 'Instant-apply signature layout inspection dialog',
     'features/bookOptions/BookOptionsDialog.tsx': 'Instant-apply commit-on-blur typography dialog (flushes on close)',
+    'features/pagePaper/PagePaperDialog.tsx': 'Instant-apply page and paper dialog. Its number fields commit on blur and QDialog flushes the focused one on close.',
     'features/illustrations/IllustrationsDialog.tsx': 'Instant-apply commit-on-blur illustrations dialog (flushes caption on close)',
     'features/illustrations/ReplaceAllDialog.tsx': 'Staged batch replacement preview dialog (apply or discard without local form draft)',
     'features/bookPages/BookPagesDialog.tsx': 'Instant-apply commit-on-blur book pages dialog (flushes text on close) plus overwrite alert',
