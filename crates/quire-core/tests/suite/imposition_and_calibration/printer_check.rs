@@ -208,6 +208,29 @@ fn an_archive_keeps_its_saved_printer_check_and_an_older_one_counts_any_offset()
 }
 
 #[test]
+fn undo_and_redo_bring_the_printer_check_and_its_warning_back() {
+    let mut session = pdf_book();
+    let warned = |session: &mut QuireSession| {
+        printer_warnings(&session.get_volume_settings(1).unwrap().structured_warnings)
+    };
+    assert_eq!(warned(&mut session), 1);
+    patch(
+        &mut session,
+        ImpositionPatch {
+            printer_checked: Some(true),
+            ..Default::default()
+        },
+    );
+    assert_eq!(warned(&mut session), 0);
+    session.undo().unwrap();
+    assert!(!checked(&session));
+    assert_eq!(warned(&mut session), 1, "undo");
+    session.redo().unwrap();
+    assert!(checked(&session));
+    assert_eq!(warned(&mut session), 0, "redo");
+}
+
+#[test]
 fn every_sheet_delivery_warns_once_while_the_printer_is_unchecked() {
     let mut session = pdf_book();
     for duplex_mode in DUPLEX_MODES {
