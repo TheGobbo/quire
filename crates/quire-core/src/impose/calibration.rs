@@ -89,12 +89,13 @@ pub fn generate_calibration_sheet_pdf(spec: &ImpositionSpec) -> Result<Vec<u8>, 
 // without embedding, and `pdf_escape_literal` replaces anything but ASCII.
 const FRONT_WEDGE_LABEL: &str = "FRONT TOP-LEFT";
 const BACK_WEDGE_LABEL: &str = "BACK: MUST OVERLAP FRONT WEDGE";
-const FRONT_HINTS: [&str; 3] = [
+const FRONT_HINTS: &[&str] = &[
+    "Print at 100% (actual size).",
     "1 Fold both ways, read the creases: Center X, Y.",
     "2 Hold to light: Back X, Y.",
     "Add each reading to the value you have.",
 ];
-const BACK_HINTS: [&str; 3] = [
+const BACK_HINTS: &[&str] = &[
     "Hold to light with the back upright.",
     "Read the residual offset in 0.5 mm ticks.",
     "ADD it to your current X and Y offsets.",
@@ -383,6 +384,15 @@ fn side_ops(
         let per_line = ((inner_w / (size * 0.53) + 1.0) / (longest + 1.0)).floor() as usize;
         (size, per_line.max(1))
     };
+    // The hint lines of either face print from the bottom up and end here.
+    let hint_top = [FRONT_HINTS, BACK_HINTS]
+        .map(|hints| {
+            let (size, per_line) = hint_layout(hints);
+            let rows = hints.len().div_ceil(per_line);
+            bottom + 3.0 * MM + (rows - 1) as f64 * size * 1.25 + CAP_HEIGHT * size
+        })
+        .into_iter()
+        .fold(bottom, f64::max);
     let landscape = sheet_w >= sheet_h;
     let x_caption = fold_caption(true, landscape);
     let y_caption = fold_caption(false, landscape);
@@ -407,8 +417,11 @@ fn side_ops(
     let x2 = right - 18.0 * MM;
     let y1 = bottom + 22.0 * MM;
     let y2 = top - 26.0 * MM;
-    // On short stock leave a gap between arms without shortening the 5 mm scales.
-    let corner_arm_mm = ((y2 - y1) * 0.5 / MM - 1.0).min(10.0);
+    // On short stock leave a gap between arms without shortening the 5 mm scales,
+    // and stop the lower arms above the hint lines.
+    let corner_arm_mm = ((y2 - y1) * 0.5 / MM - 1.0)
+        .min(10.0)
+        .min((y1 - hint_top - CLEARANCE) / MM);
     let corner_arm = corner_arm_mm * MM;
     // Keep all four auxiliary targets clear of the fold, the central ruler
     // labels and the fold rulers. A ruler that meets a top corner first
@@ -547,7 +560,7 @@ fn side_ops(
     let _ = writeln!(
         ops,
         "{mid_x:.3} {:.3} m {mid_x:.3} {:.3} l S [] 0 d",
-        bottom + 12.0 * MM,
+        hint_top + CLEARANCE,
         x_ruler.bottom() - RULER_GAP
     );
 
@@ -713,7 +726,7 @@ fn side_ops(
     let title_fs = (inner_w / (side_title.len() as f64 * 0.61)).min(9.5);
     text_line(&side_title, title_fs, top - 14.0 * MM);
     let hints = if is_back { BACK_HINTS } else { FRONT_HINTS };
-    let (hint_fs, per_line) = hint_layout(&hints);
+    let (hint_fs, per_line) = hint_layout(hints);
     for (i, line) in hints.chunks(per_line).rev().enumerate() {
         let y = bottom + 3.0 * MM + i as f64 * hint_fs * 1.25;
         text_line(&line.join(" "), hint_fs, y);
@@ -1048,6 +1061,41 @@ mod tests {
             || (a[0] <= b[2] && b[0] <= a[2] && a[1] <= b[3] && b[1] <= a[3])
                 && (a[0] == a[2] || a[1] == a[3])
                 && (b[0] == b[2] || b[1] == b[3])
+    }
+
+    /// Every hint prints whole and keeps clear of every line on its face.
+    #[test]
+    fn hints_keep_clear_of_the_targets_and_rulers() {
+        for (w, h) in SHEETS {
+            for centre in [(0., 0.), (5., 5.), (-5., -5.)] {
+                for back in [(0., 0.), (15., 15.), (-15., -15.)] {
+                    let spec = spec(w, h, centre, back);
+                    for is_back in [false, true] {
+                        let ctx = format!("{w} x {h}, centre {centre:?}, back {back:?}");
+                        let (lines, texts) =
+                            face(&side_ops(&spec, is_back, w * MM, h * MM, !is_back));
+                        let hints = if is_back { BACK_HINTS } else { FRONT_HINTS };
+                        // Hint lines print from the bottom up.
+                        let printed: Vec<_> = texts
+                            .iter()
+                            .filter(|t| hints.iter().any(|hint| t.text.contains(hint)))
+                            .rev()
+                            .collect();
+                        let joined: Vec<_> = printed.iter().map(|t| t.text.as_str()).collect();
+                        assert_eq!(joined.join(" "), hints.join(" "), "{ctx}");
+                        for t in printed {
+                            for line in &lines {
+                                assert!(
+                                    !overlap(t.bounds(), *line),
+                                    "{ctx}: {:?} meets {line:?}",
+                                    t.text
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// On 100 mm stock a back offset past 15 mm leaves the two rulers no room
