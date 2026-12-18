@@ -56,6 +56,40 @@ pub(crate) use drop_cap::{opening_letter, printed_initial};
 /// Label of the metadata that records the innermost container a recto running head names.
 const PART_TITLE_LABEL: &str = "quire-part-title";
 
+// Typst bottom-aligns the header in the top margin less this share of it, and
+// top-aligns the footer in the bottom margin less `FOOTER_DESCENT_PCT`.
+const HEADER_ASCENT_PCT: f64 = 28.0;
+const FOOTER_DESCENT_PCT: f64 = 32.0;
+/// A folio set on its own line, in the footer or in a head without running text.
+const FOLIO_SIZE_PT: f64 = 8.5;
+
+/// How far the running-head and folio lines stay from the trim's top and bottom
+/// edges, as `(top, bottom)` in mm. Each line box is 1 em tall: the book's text
+/// edges sit 0.72 em above and 0.28 em below the baseline. Without a head line
+/// the whole top margin is blank.
+pub(crate) fn marginal_clearance_mm(l: &LayoutSpec) -> (f64, f64) {
+    let folio_head = l.page_number_position == PageNumberPosition::TopOuter;
+    let head_pt = if l.running_headers {
+        let size = l
+            .running_head_size_pt
+            .clamp(RUNNING_HEAD_SIZE_MIN_PT, RUNNING_HEAD_SIZE_MAX_PT);
+        // A part introduction keeps the folio at its own size.
+        Some(if folio_head {
+            size.max(FOLIO_SIZE_PT)
+        } else {
+            size
+        })
+    } else {
+        folio_head.then_some(FOLIO_SIZE_PT)
+    };
+    let top = head_pt.map_or(l.margin_top_mm, |pt| {
+        l.margin_top_mm * (1.0 - HEADER_ASCENT_PCT / 100.0) - pt / MM_TO_PT
+    });
+    // Every position prints a folio in the footer of some page.
+    let bottom = l.margin_bottom_mm * (1.0 - FOOTER_DESCENT_PCT / 100.0) - FOLIO_SIZE_PT / MM_TO_PT;
+    (top.max(0.0), bottom.max(0.0))
+}
+
 /// Resolved lines printed on the auto-generated title page.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
@@ -614,8 +648,8 @@ pub(crate) fn generate_typst_source_with_options(
   height: {h}mm,
   binding: {binding},
   margin: (inside: {mi}mm, outside: {mo}mm, top: {mt}mm, bottom: {mb}mm),
-  header-ascent: 28%,
-  footer-descent: 32%,
+  header-ascent: {HEADER_ASCENT_PCT}%,
+  footer-descent: {FOOTER_DESCENT_PCT}%,
   header: context {{
     let p = counter(page).get().first()
     let pg = here().page()
@@ -1460,7 +1494,7 @@ fn build_header_snippet(
     if !l.running_headers {
         return if l.page_number_position == PageNumberPosition::TopOuter {
             format!(
-                "set text(size: 8.5pt)\n    if calc.even(p) {{ align({even_outer})[#quire-folio(p)] }} else {{ align({odd_outer})[#quire-folio(p)] }}"
+                "set text(size: {FOLIO_SIZE_PT}pt)\n    if calc.even(p) {{ align({even_outer})[#quire-folio(p)] }} else {{ align({odd_outer})[#quire-folio(p)] }}"
             )
         } else {
             String::new()
@@ -1505,7 +1539,7 @@ fn build_header_snippet(
     let suppress_part_intro_guard = if l.running_head_recto != RunningHeadRecto::Book {
         if l.page_number_position == PageNumberPosition::TopOuter {
             format!(
-                "if quire-is-part-intro-page(pg) {{ set text(size: 8.5pt); if calc.even(p) {{ align({even_outer})[#quire-folio(p)] }} else {{ align({odd_outer})[#quire-folio(p)] }}; return }}\n    "
+                "if quire-is-part-intro-page(pg) {{ set text(size: {FOLIO_SIZE_PT}pt); if calc.even(p) {{ align({even_outer})[#quire-folio(p)] }} else {{ align({odd_outer})[#quire-folio(p)] }}; return }}\n    "
             )
         } else {
             "if quire-is-part-intro-page(pg) { return }\n    ".to_string()
@@ -1558,14 +1592,15 @@ pub(super) fn build_footer_snippet(l: &LayoutSpec) -> String {
     };
     match l.page_number_position {
         PageNumberPosition::BottomCenter => {
-            "set text(size: 8.5pt)\n    align(center)[#quire-folio(p)]".to_string()
+            format!("set text(size: {FOLIO_SIZE_PT}pt)\n    align(center)[#quire-folio(p)]")
         }
         PageNumberPosition::BottomOuter => format!(
-            "set text(size: 8.5pt)\n    if calc.even(p) {{ align({even_outer})[#quire-folio(p)] }} else {{ align({odd_outer})[#quire-folio(p)] }}"
+            "set text(size: {FOLIO_SIZE_PT}pt)\n    if calc.even(p) {{ align({even_outer})[#quire-folio(p)] }} else {{ align({odd_outer})[#quire-folio(p)] }}"
         ),
         PageNumberPosition::TopOuter => {
-            "if not quire-footer-only-page(pg) { return }\n    set text(size: 8.5pt)\n    align(center)[#quire-folio(p)]"
-                .to_string()
+            format!(
+                "if not quire-footer-only-page(pg) {{ return }}\n    set text(size: {FOLIO_SIZE_PT}pt)\n    align(center)[#quire-folio(p)]"
+            )
         }
     }
 }

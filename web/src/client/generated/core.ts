@@ -763,12 +763,7 @@ margin_inner_mm?: number | null,
  * Adds `light_table` to the result: the queried sheet's front face with the other side seen
  * through the paper.
  */
-include_light_table?: boolean, margin_outer_mm?: number | null, 
-/**
- * Head and foot margins of the typeset page. With the side margins they bound the text
- * block that a print correction must keep on the sheet.
- */
-margin_top_mm?: number | null, margin_bottom_mm?: number | null, sheet_target?: PreviewSheetTarget | null, };
+include_light_table?: boolean, margin_outer_mm?: number | null, sheet_target?: PreviewSheetTarget | null, };
 
 export type ThroughCellGeometry = { 
 /**
@@ -2078,7 +2073,12 @@ max_mm: number, sheet_width_mm: number, sheet_height_mm: number, } | { "kind": "
 
 export type MarginAxis = "horizontal" | "vertical";
 
-export type BookDiagnostics = { total_pages: number, blank_verso_pages: Array<number>, estimated_spine_mm: number, chapters: Array<ChapterMetrics>, 
+export type BookDiagnostics = { total_pages: number, blank_verso_pages: Array<number>, 
+/**
+ * Pages whose artwork reaches past the text block, as a full-bleed plate does. Their ink can
+ * print up to the trim.
+ */
+edge_art_pages?: Array<number>, estimated_spine_mm: number, chapters: Array<ChapterMetrics>, 
 /**
  * Auto-generated / customizable book chrome pages (Title page, Book/Part dividers, End page).
  */

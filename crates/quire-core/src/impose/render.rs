@@ -20,7 +20,7 @@ use super::geometry::{MarkLine, SourceFit, compute_sheet_marks_mm};
 use super::placement::PlacementGrid;
 use super::plan::{checked_signature_plan, imposition_plan_structured_warnings};
 use super::preflight::{
-    PageSource, PlacementChecks, PrintGuides, creep_limit_warning, print_guides,
+    PageSource, PlacementChecks, PrintGuides, TypesetInk, creep_limit_warning, print_guides,
 };
 use super::{MM_TO_PT, mark_warnings};
 
@@ -451,7 +451,10 @@ impl<'a> ImpositionJob<'a> {
                 .map(|(w, h)| (w / MM_TO_PT, h / MM_TO_PT)),
             upright: false,
             margins: loaded.facing_margins_mm,
-            head_foot: loaded.head_foot_margins_mm,
+            ink: loaded.head_foot_clear_mm.map(|head_foot| TypesetInk {
+                head_foot,
+                art_pages: &loaded.edge_art_pages,
+            }),
             sizes: &loaded.page_sizes_mm,
             blank_pages: &loaded.blank_pages,
         };

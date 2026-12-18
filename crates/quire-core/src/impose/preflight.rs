@@ -132,11 +132,30 @@ pub(crate) struct PageSource<'a> {
     pub nominal: Option<(f64, f64)>,
     pub upright: bool,
     pub margins: Option<(f64, f64)>,
-    /// Head and foot margins of the typeset page as `(top, bottom)`.
-    pub head_foot: Option<(f64, f64)>,
+    /// Where a compiled typeset page can print. Without it any part of a page can.
+    pub ink: Option<TypesetInk<'a>>,
     pub sizes: &'a [(f64, f64)],
     /// Ascending, one-based page numbers from the typeset document.
     pub blank_pages: &'a [usize],
+}
+
+/// What a compile knows about the ink of its pages.
+#[derive(Clone, Copy)]
+pub(crate) struct TypesetInk<'a> {
+    /// Blank strips at the trim's head and foot, outside the running-head and
+    /// folio lines, as `(top, bottom)` in mm.
+    pub head_foot: (f64, f64),
+    /// Ascending, one-based pages whose artwork can print up to the trim.
+    pub art_pages: &'a [usize],
+}
+
+impl<'a> TypesetInk<'a> {
+    pub fn new(layout: &LayoutSpec, art_pages: &'a [usize]) -> Self {
+        Self {
+            head_foot: crate::typeset::markup::marginal_clearance_mm(layout),
+            art_pages,
+        }
+    }
 }
 
 impl<'a> PageSource<'a> {
@@ -145,18 +164,23 @@ impl<'a> PageSource<'a> {
             nominal: Some((pdf.page_width_mm, pdf.page_height_mm)),
             upright: false,
             margins: None,
-            head_foot: None,
+            ink: None,
             sizes: &pdf.page_sizes_mm,
             blank_pages: &[],
         }
     }
 
-    pub fn for_manuscript(layout: &LayoutSpec, blank_pages: &'a [usize]) -> Self {
+    /// `art_pages` comes from a compile, which also knows the blank pages.
+    pub fn for_manuscript(
+        layout: &LayoutSpec,
+        blank_pages: &'a [usize],
+        art_pages: Option<&'a [usize]>,
+    ) -> Self {
         Self {
             nominal: Some((layout.trim_width_mm, layout.trim_height_mm)),
             upright: true,
             margins: Some((layout.margin_inner_mm, layout.margin_outer_mm)),
-            head_foot: Some((layout.margin_top_mm, layout.margin_bottom_mm)),
+            ink: art_pages.map(|art| TypesetInk::new(layout, art)),
             sizes: &[],
             blank_pages,
         }
@@ -401,19 +425,24 @@ const GUTTER_RESERVE_MM: f64 = 2.0;
 const EDGE_EPSILON: f64 = 0.001 / super::MM_TO_PT;
 
 /// The part of a placed page that can hold ink, clipped to its cell, as
-/// `[x0, y0, x1, y1]` in the side's upright frame. A typeset page keeps its
-/// text block inside the margins. An imported page can print to its edge.
+/// `[x0, y0, x1, y1]` in the side's upright frame. A compiled typeset page
+/// keeps its text, running head and folio inside the side margins and the
+/// blank head and foot strips. A page with edge artwork or from an imported
+/// PDF can print to its edge.
 fn ink_box(
     placed: &PlacedPage,
     cell: &SheetCell,
+    page: usize,
     margins: Option<(f64, f64)>,
-    head_foot: Option<(f64, f64)>,
+    ink: Option<TypesetInk<'_>>,
 ) -> Option<[f64; 4]> {
     let s = placed.fit.scale;
     let (mut x0, mut x1) = (placed.page_x, placed.page_x + placed.page_w);
     let (mut y0, mut y1) = (placed.page_y, placed.page_y + placed.page_h);
-    // An even column meets its fold with its right edge, whatever the row's turn.
-    if let Some((fold, open)) = margins {
+    if let (Some((fold, open)), Some(ink)) = (margins, ink)
+        && ink.art_pages.binary_search(&page).is_err()
+    {
+        // An even column meets its fold with its right edge, whatever the row's turn.
         let (left, right) = if cell.col.is_multiple_of(2) {
             (open, fold)
         } else {
@@ -421,8 +450,7 @@ fn ink_box(
         };
         x0 += left * s;
         x1 -= right * s;
-    }
-    if let Some((top, bottom)) = head_foot {
+        let (top, bottom) = ink.head_foot;
         let (low, high) = if cell.rotate_180 {
             (top, bottom)
         } else {
@@ -561,7 +589,7 @@ impl PlacementChecks {
             }
         }
         if placed.w > EDGE_EPSILON && placed.h > EDGE_EPSILON {
-            let ink = ink_box(placed, cell, margins, source.head_foot);
+            let ink = ink_box(placed, cell, page, margins, source.ink);
             self.check_edge(spec, side.is_back, signature, page, placed, ink);
         }
     }

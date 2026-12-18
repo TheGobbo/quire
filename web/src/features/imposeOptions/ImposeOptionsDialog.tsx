@@ -33,7 +33,6 @@ import {
   faceForImposeLink,
   isImposeOptionsAtDefaults,
   markLinkOfField,
-  pageMarginsQuery,
   parseCustomSigDraft,
   PRESET_PERFECT_SHEETS,
   PRESET_STANDARD_SHEETS,
@@ -220,6 +219,7 @@ export function ImposeOptionsDialog() {
   const layout = volumeSettings?.layout;
   const sourcePage = pdf ? null : layout;
   const uprightSource = !pdf;
+  const marginInnerMm = capabilities.can_typeset && layout ? layout.margin_inner_mm : null;
   const compiledTotalPages = diagnostics?.total_pages ?? structure?.pdf_source?.page_count ?? null;
 
   const vol = structure?.volumes.find((v) => v.volume_id === activeVolumeId);
@@ -307,7 +307,8 @@ export function ImposeOptionsDialog() {
     source_page_h_mm: sourcePage?.trim_height_mm ?? null,
     upright_source: uprightSource,
     caliper_mm: caliperMm,
-    ...pageMarginsQuery(capabilities.can_typeset ? layout : null),
+    margin_inner_mm: marginInnerMm,
+    margin_outer_mm: capabilities.can_typeset && layout ? layout.margin_outer_mm : null,
     ...(isCreep
       ? { is_back: false, sheet_target: 'innermost_of_largest' }
       : // Only Sheet layout has the sheet switch, so only it draws the inner sheet.

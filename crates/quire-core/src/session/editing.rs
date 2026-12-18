@@ -428,6 +428,7 @@ impl QuireSession {
                     PageSource::for_manuscript(
                         &vol.layout,
                         compiled.map_or(&[][..], |c| &c.diagnostics.blank_verso_pages),
+                        compiled.map(|c| &c.diagnostics.edge_art_pages[..]),
                     ),
                     artwork_diagnostics,
                     toc_preview,

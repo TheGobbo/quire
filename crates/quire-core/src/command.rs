@@ -716,7 +716,11 @@ impl QuireSession {
         } else if let Some(diag) = self.compiled_diagnostics(id) {
             (
                 diag.total_pages,
-                PageSource::for_manuscript(&volume.layout, &diag.blank_verso_pages),
+                PageSource::for_manuscript(
+                    &volume.layout,
+                    &diag.blank_verso_pages,
+                    Some(&diag.edge_art_pages),
+                ),
             )
         } else {
             // An intervening edit may have invalidated the compile.
