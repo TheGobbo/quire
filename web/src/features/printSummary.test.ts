@@ -3,7 +3,7 @@ import { createTranslator, defaultTranslator } from '@/i18n';
 import { BASE_SIGNATURE_PLAN, makeTestVolumeSettings } from '@/state/store/testFixtures';
 import type { ExportPreflightState } from '@/state/store/types';
 import {
-  exportFileLine, pageFit, pageFitLine, printMm, printPaper, printSides, printSize, trimClearanceLabels,
+  exportFileLine, pageFit, pageFitLine, printMm, printPaper, printPrinter, printSides, printSize, trimClearanceLabels,
 } from './printSummary';
 
 describe('the check before a download names the requested file and the print choices', () => {
@@ -47,6 +47,14 @@ describe('the check before a download names the requested file and the print cho
       .toBe('A4 portrait (210\u00a0×\u00a0297\u00a0mm)');
     expect(printPaper(defaultTranslator, { ...imposition, sheet_width_mm: 300, sheet_height_mm: 200 }))
       .toBe('300\u00a0×\u00a0200\u00a0mm');
+  });
+
+  it('reads the printer offsets with their signs, X before Y, Paper middle before Back', () => {
+    const { imposition } = makeTestVolumeSettings();
+    const offsets = { print_offset_x_mm: 0, print_offset_y_mm: 1, back_offset_x_mm: 0.5, back_offset_y_mm: -0.25 };
+    expect(printPrinter(defaultTranslator, { ...imposition, ...offsets }))
+      .toBe('Paper middle 0 / +1.0 mm · Back +0.5 / \u22120.25 mm');
+    expect(printPrinter(defaultTranslator, imposition)).toBe('Paper middle 0 / 0 mm · Back 0 / 0 mm');
   });
 });
 
