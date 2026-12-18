@@ -168,53 +168,84 @@ describe('moving focus on from a hidden note', () => {
   });
 });
 
-it('says each note once per visit through one live region, not from the notes themselves', () => {
-  const say = (cues: readonly ChangeCue[], visit: string) => act(() => root.render(
+/** Holds animation frames until the test runs them. */
+function holdFrames() {
+  const queue = new Map<number, FrameRequestCallback>();
+  let last = 0;
+  vi.spyOn(window, 'requestAnimationFrame').mockImplementation((callback) => {
+    queue.set(++last, callback);
+    return last;
+  });
+  vi.spyOn(window, 'cancelAnimationFrame').mockImplementation((id) => {
+    queue.delete(id);
+  });
+  return () => act(() => {
+    const due = [...queue.values()];
+    queue.clear();
+    for (const callback of due) callback(0);
+  });
+}
+
+describe('the live region for change notes', () => {
+  afterEach(() => vi.restoreAllMocks());
+  const say = (cues: readonly ChangeCue[], visit: string, withMarks = false) => act(() => root.render(
     <I18nProvider initialLocale="en">
       <ChangeCuesContext.Provider value={{ cues, dismiss: vi.fn() }}>
-        <ChangeMarks page={4} />
+        {withMarks && <ChangeMarks page={4} />}
         <ChangeAnnouncer visit={visit} />
       </ChangeCuesContext.Provider>
     </I18nProvider>,
   ));
   const region = () => host.querySelector('[data-testid="tutorial-change-announcer"]')!;
   const folio = CUES.filter((cue) => cue.key === 'folio');
-  say(folio, 'v1');
-  expect(region().getAttribute('aria-live')).toBe('polite');
-  expect(region().textContent).toBe('Page number, now here.');
-  expect(host.querySelectorAll('[aria-live], [role="status"]')).toHaveLength(1);
-  // A recompile that hides and brings back the same cue says nothing new.
-  say([], 'v1');
-  say(folio, 'v1');
-  expect(region().textContent).toBe('Page number, now here.');
-  say(CUES.slice(0, 2), 'v1');
-  expect(region().textContent).toBe('This line was alone at the top of the page. Now it’s with its paragraph.');
-  // A new visit says it again.
-  say([], 'v2');
-  say(folio, 'v2');
-  expect(region().textContent).toBe('Page number, now here.');
-});
 
-it('says the same note again on a new visit, even with no visit between that showed none', () => {
-  const say = (visit: string) => act(() => root.render(
-    <I18nProvider initialLocale="en">
-      <ChangeCuesContext.Provider value={{ cues: CUES.filter((cue) => cue.key === 'folio'), dismiss: vi.fn() }}>
-        <ChangeAnnouncer visit={visit} />
-      </ChangeCuesContext.Provider>
-    </I18nProvider>,
-  ));
-  say('v1');
-  const region = host.querySelector('[data-testid="tutorial-change-announcer"]')!;
-  expect(region.textContent).toBe('Page number, now here.');
-  // A live region speaks when its content changes: the text must leave and come back.
-  const seen: string[] = [];
-  const watch = new MutationObserver(() => seen.push(region.textContent ?? ''));
-  watch.observe(region, { childList: true, characterData: true, subtree: true });
-  say('v2');
-  seen.push(...watch.takeRecords().map(() => region.textContent ?? ''));
-  watch.disconnect();
-  expect(seen.length).toBeGreaterThan(0);
-  expect(region.textContent).toBe('Page number, now here.');
+  it('says each note once per visit, not from the notes themselves', () => {
+    const frame = holdFrames();
+    say(folio, 'v1', true);
+    frame();
+    expect(region().getAttribute('aria-live')).toBe('polite');
+    expect(region().textContent).toBe('Page number, now here.');
+    expect(host.querySelectorAll('[aria-live], [role="status"]')).toHaveLength(1);
+    // A recompile that hides and brings back the same cue says nothing new.
+    say([], 'v1', true);
+    say(folio, 'v1', true);
+    frame();
+    expect(region().textContent).toBe('Page number, now here.');
+    say(CUES.slice(0, 2), 'v1', true);
+    frame();
+    expect(region().textContent).toBe('This line was alone at the top of the page. Now it’s with its paragraph.');
+  });
+
+  it('empties the region, then says the same note again a frame later on a new visit', () => {
+    const frame = holdFrames();
+    say(folio, 'v1');
+    frame();
+    expect(region().textContent).toBe('Page number, now here.');
+    // Screen readers merge an empty and a refill made in one task, so the refill waits a frame.
+    say(folio, 'v2');
+    expect(region().textContent).toBe('');
+    frame();
+    expect(region().textContent).toBe('Page number, now here.');
+  });
+
+  it('keeps no words from the last visit while a new visit has no note yet', () => {
+    const frame = holdFrames();
+    say(folio, 'v1');
+    frame();
+    say([], 'v2');
+    frame();
+    expect(region().textContent).toBe('');
+  });
+
+  it('drops a pending note when the region unmounts', () => {
+    const frame = holdFrames();
+    say(folio, 'v1');
+    const stale = region();
+    act(() => root.unmount());
+    frame();
+    expect(stale.textContent).toBe('');
+    root = createRoot(host);
+  });
 });
 
 it('sets the note outside the page on its outer side when there is room, else under or over the mark', () => {
