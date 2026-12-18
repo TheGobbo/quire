@@ -17,8 +17,8 @@ use serde_json::{Value, json};
 
 use quire_core::command::{CoreCommand, CoreOutput};
 use quire_core::error::{
-    ErrorCode, ErrorReason, MarkupErrorDetail, OversizeErrorDetails, RangeViolation, SessionError,
-    StructuredError,
+    ErrorCode, ErrorReason, MarkupErrorDetail, OversizeErrorDetails, RangeViolation, RoomShortfall,
+    SessionError, StructuredError,
 };
 use quire_core::model::QUIRE_VERSION;
 use quire_core::session::QuireSession;
@@ -120,6 +120,8 @@ pub(crate) struct McpStructuredError {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub markup: Option<MarkupErrorDetail>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub room: Option<RoomShortfall>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub font_admission_code: Option<FontAdmissionErrorCode>,
 }
 
@@ -148,6 +150,7 @@ impl McpToolError {
                 volume_id: se.volume_id,
                 page: se.page,
                 markup: se.markup,
+                room: se.room,
                 font_admission_code: None,
             }),
         }
@@ -166,6 +169,7 @@ impl McpToolError {
                 volume_id: None,
                 page: None,
                 markup: None,
+                room: None,
                 font_admission_code: None,
             }),
         }

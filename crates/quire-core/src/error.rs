@@ -271,12 +271,124 @@ impl std::fmt::Display for RangeViolation {
     }
 }
 
+/// The pair of opposite margins a [`RoomShortfall::Margins`] refusal is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum MarginAxis {
+    /// Inner and outer margins across the page width.
+    Horizontal,
+    /// Top and bottom margins across the page height.
+    Vertical,
+}
+
+/// A setting refused because the page or the sheet has no room for it. `fields` names every
+/// setting that makes up this room, so an adapter can point at the one the person changed.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum RoomShortfall {
+    /// Two opposite margins leave less than the text block floor on the page.
+    Margins {
+        fields: Vec<String>,
+        axis: MarginAxis,
+        margins_mm: [f64; 2],
+        trim_mm: f64,
+        /// The smallest page these margins allow: their sum plus the text block floor.
+        min_trim_mm: f64,
+        /// Margins that fit this page, carried from the page they were set on.
+        fit_margins_mm: [f64; 2],
+    },
+    /// The sheet margin leaves too little room in a page cell.
+    SheetMargin {
+        fields: Vec<String>,
+        value_mm: f64,
+        /// The largest sheet margin this sheet and fold allow, in tenths of a millimetre.
+        max_mm: f64,
+        sheet_width_mm: f64,
+        sheet_height_mm: f64,
+    },
+    /// A page that fits the sheet would be smaller than the smallest page.
+    FitPage {
+        fields: Vec<String>,
+        room_width_mm: f64,
+        room_height_mm: f64,
+        floor_mm: f64,
+        format: crate::model::ImpositionFormat,
+        sheet_width_mm: f64,
+        sheet_height_mm: f64,
+    },
+}
+
+impl RoomShortfall {
+    /// The settings that make up the room this refusal is about.
+    pub fn fields(&self) -> &[String] {
+        match self {
+            Self::Margins { fields, .. }
+            | Self::SheetMargin { fields, .. }
+            | Self::FitPage { fields, .. } => fields,
+        }
+    }
+}
+
+impl std::fmt::Display for RoomShortfall {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        use crate::model::format_f64_compact as num;
+        match self {
+            Self::Margins {
+                axis,
+                margins_mm: [a, b],
+                trim_mm,
+                ..
+            } => {
+                let (side, extent) = match axis {
+                    MarginAxis::Horizontal => ("horizontal", "width"),
+                    MarginAxis::Vertical => ("vertical", "height"),
+                };
+                write!(
+                    f,
+                    "{side} margins ({} + {} mm) leave less than {} mm text {extent} on {} mm trim",
+                    num(*a),
+                    num(*b),
+                    num(crate::model::bounds::TEXT_BLOCK_MIN_MM),
+                    num(*trim_mm)
+                )
+            }
+            Self::SheetMargin {
+                value_mm,
+                sheet_width_mm,
+                sheet_height_mm,
+                ..
+            } => write!(
+                f,
+                "sheet_margin_mm ({value_mm:.1} mm) leaves too little printable cell space on a {sheet_width_mm:.1}×{sheet_height_mm:.1} mm sheet"
+            ),
+            Self::FitPage {
+                room_width_mm,
+                room_height_mm,
+                floor_mm,
+                sheet_width_mm,
+                sheet_height_mm,
+                ..
+            } => write!(
+                f,
+                "a page that fits this fold on a {sheet_width_mm:.1}×{sheet_height_mm:.1} mm sheet would be {room_width_mm:.1}×{room_height_mm:.1} mm, below the {} mm smallest page",
+                num(*floor_mm)
+            ),
+        }
+    }
+}
+
 /// A rejected setting or project invariant, kept typed so adapters can tell a value out of range
 /// from a broken reference without reading the English text.
 #[derive(Debug, Clone, PartialEq, Error)]
 pub enum SpecError {
     #[error("{0}")]
     Range(RangeViolation),
+    #[error("{0}")]
+    Room(RoomShortfall),
     #[error("{0}")]
     Settings(String),
     #[error("{0}")]
@@ -296,7 +408,7 @@ pub enum SpecError {
 impl SpecError {
     pub const fn reason(&self) -> ErrorReason {
         match self {
-            Self::Range(_) | Self::Settings(_) => ErrorReason::InvalidSettings,
+            Self::Range(_) | Self::Room(_) | Self::Settings(_) => ErrorReason::InvalidSettings,
             Self::InvalidPageRange(_) => ErrorReason::InvalidPageRange,
             Self::TooManySelectedPages(_) => ErrorReason::TooManySelectedPages,
             Self::Structure(_) => ErrorReason::InvalidStructure,
@@ -324,6 +436,7 @@ impl From<SpecError> for SessionError {
     fn from(err: SpecError) -> Self {
         match err {
             SpecError::Range(range) => Self::OutOfRange(range),
+            SpecError::Room(room) => Self::OutOfRoom(room),
             SpecError::MissingBookTitle(id) => Self::MissingBookTitle(id),
             other => Self::Rejected {
                 reason: other.reason(),
@@ -365,6 +478,9 @@ pub struct StructuredError {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-rs", ts(optional))]
     pub markup: Option<MarkupErrorDetail>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional))]
+    pub room: Option<RoomShortfall>,
 }
 
 impl StructuredError {
@@ -381,6 +497,7 @@ impl StructuredError {
             volume_id: None,
             page: None,
             markup: None,
+            room: None,
         }
     }
 }
@@ -438,6 +555,8 @@ pub enum SessionError {
     InvalidInput(String),
     #[error("{0}")]
     OutOfRange(RangeViolation),
+    #[error("{0}")]
+    OutOfRoom(RoomShortfall),
     /// Invalid input whose cause adapters phrase on their own.
     #[error("{message}")]
     Rejected {
@@ -488,6 +607,7 @@ impl SessionError {
             Self::InvalidInput(_)
             | Self::MissingBookTitle(_)
             | Self::OutOfRange(_)
+            | Self::OutOfRoom(_)
             | Self::Rejected { .. }
             | Self::InvalidMarkup(_) => ErrorCode::InvalidInput,
             Self::PlainNewlineUnsupported => ErrorCode::PlainNewlineUnsupported,
@@ -506,7 +626,7 @@ impl SessionError {
     pub fn reason(&self) -> Option<ErrorReason> {
         match self {
             Self::Rejected { reason, .. } => Some(*reason),
-            Self::OutOfRange(_) => Some(ErrorReason::InvalidSettings),
+            Self::OutOfRange(_) | Self::OutOfRoom(_) => Some(ErrorReason::InvalidSettings),
             Self::MissingBookTitle(_) => Some(ErrorReason::MissingBookTitle),
             Self::InvalidMarkup(_) => Some(ErrorReason::InvalidInlineMarkup),
             Self::Import(err) => err.reason(),
@@ -572,6 +692,7 @@ impl SessionError {
             }
             Self::ProjectArchiveFull { max_mib } => out.limit = Some(max_mib as u64 * 1024 * 1024),
             Self::OutOfRange(ref range) => out.range = Some(range.clone()),
+            Self::OutOfRoom(ref room) => out.room = Some(room.clone()),
             Self::InvalidMarkup(ref err) => out.markup = Some(err.to_detail()),
             Self::Impose(ImposeError::PageContentLimit { page }) => out.page = Some(page),
             _ => {}

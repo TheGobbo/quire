@@ -12,7 +12,7 @@ use super::bounds::{BOUNDS, SHEET_HEIGHT_DEFAULT_MM, SHEET_WIDTH_DEFAULT_MM};
 #[cfg(not(verus_keep_ghost))]
 use super::page_range::PageRangeSegment;
 #[cfg(not(verus_keep_ghost))]
-use crate::error::{RangeUnit, SpecError};
+use crate::error::{RangeUnit, RoomShortfall, SpecError};
 
 pub const MAX_SHEETS_PER_SIGNATURE: usize = 64;
 pub const MAX_CUSTOM_SIGNATURES: usize = 512;
@@ -518,11 +518,15 @@ impl ImpositionSpec {
         } else {
             self.sheet_height_mm / rows as f64
         };
-        if self.sheet_margin_mm >= min_cell_w.min(min_cell_h) - 5.0 {
-            return Err(SpecError::Settings(format!(
-                "sheet_margin_mm ({:.1} mm) leaves too little printable cell space on a {:.1}×{:.1} mm sheet",
-                self.sheet_margin_mm, self.sheet_width_mm, self.sheet_height_mm
-            )));
+        let margin_limit = min_cell_w.min(min_cell_h) - 5.0;
+        if self.sheet_margin_mm >= margin_limit {
+            return Err(SpecError::Room(RoomShortfall::SheetMargin {
+                fields: vec!["sheet_margin_mm".into()],
+                value_mm: self.sheet_margin_mm,
+                max_mm: (((margin_limit * 10.0).ceil() - 1.0) / 10.0).max(0.0),
+                sheet_width_mm: self.sheet_width_mm,
+                sheet_height_mm: self.sheet_height_mm,
+            }));
         }
         self.sewing_marks.validate()?;
         b.front_flyleaves
