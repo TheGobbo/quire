@@ -1291,10 +1291,14 @@ test.describe('Image framing, rotation, alignment, and full-page artwork fit', (
     // Default Fit page (contain): 800px across 148.5mm -> 136.8, floored to 136 DPI.
     const dpiBadge = page.getByTestId('page-design-artwork-dpi');
     await expect(dpiBadge).toHaveText('136 DPI', { timeout: 15_000 });
+    // The wide artwork spans the page's width, so there is no room to pan across.
+    const offsetX = page.getByTestId('page-design-offset-x-input');
+    await expect(offsetX).toBeDisabled();
 
     // Switch to Fill page (cover): 400px stretches across 210mm -> ~48 DPI, and X pan unlocks.
     await page.getByTestId('page-design-fit-control').getByRole('radio', { name: 'Fill page' }).click();
     await expect(dpiBadge).toHaveText('48 DPI', { timeout: 15_000 });
+    await expect(offsetX).toBeEnabled();
     await expect(page.getByTestId('page-design-reset-framing')).toBeEnabled();
 
     // Rotate 90° clockwise: 400x800 portrait across 148.5mm -> ~68 DPI.
