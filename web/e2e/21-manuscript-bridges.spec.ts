@@ -106,6 +106,7 @@ test.describe('Style & Imposition Presets and Staged Replace Manuscript Source',
     await openStudio(page, { width: 1024, height: 768 });
     const title = 'Press proof';
     await importPdfFromWelcome(page, 'press.pdf', buildSamplePdf({ title, pages: 16 }), title);
+    await markPrinterChecked(page);
     const id = (name: string) => page.getByTestId(name);
     await id('ribbon-tab-file').click();
     await id('ribbon-style-presets').click();
@@ -121,8 +122,10 @@ test.describe('Style & Imposition Presets and Staged Replace Manuscript Source',
     await expect(summary).toContainText('Quarto');
     await expect(summary).toContainText(/Sheet .+ mm/);
     await expect(summary).toContainText('Both sides');
-    // Printer offsets belong to the book's own printer: the summary never offers them.
+    // Printer offsets belong to the book's own printer: the summary never offers them, and the
+    // book says it keeps its own.
     await expect(summary).not.toContainText('Back ΔX');
+    await expect(id('preset-kept')).toContainText('Printer check: Paper middle and Back');
     await expect(id('preset-apply-dropzone')).toContainText('defaults');
     await expect(apply).toBeEnabled();
 
@@ -148,6 +151,7 @@ test.describe('Style & Imposition Presets and Staged Replace Manuscript Source',
     });
     await expect(summary).toContainText('Fronts only');
     await expect(summary).not.toContainText('Back ΔX');
+    await expect(id('preset-kept')).toContainText('Printer check: Paper middle and Back');
     await expect(summary).toContainText('unknown_edge');
     await expect(summary).not.toContainText('Ignored typeface');
     await release.evaluate((finish) => finish());
