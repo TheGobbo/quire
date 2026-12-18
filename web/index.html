@@ -143,12 +143,6 @@
           U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
       }
 
-      @property --wipe {
-        syntax: '<percentage>';
-        inherits: true;
-        initial-value: 50%;
-      }
-
       /* Palette and semantic tokens are injected at build/dev time from web/src/styles/tokens.css
          by quireHtmlPalettePlugin (vite.config.ts). Colors use light-dark() and resolve by
          color-scheme; gradients and shadows switch with data-theme and the no-JS fallback. */
@@ -184,11 +178,6 @@
         );
 
         --q-bg-paper: %QUIRE_TOKEN_LIGHT:--q-bg-paper%;
-        --q-paper-rule: %QUIRE_TOKEN_LIGHT:--q-paper-rule%;
-        --q-paper-spine: %QUIRE_TOKEN_LIGHT:--q-paper-spine%;
-        --q-paper-ink: %QUIRE_TOKEN_LIGHT:--q-paper-ink%;
-        --q-paper-ink-secondary: %QUIRE_TOKEN_LIGHT:--q-paper-ink-secondary%;
-        --q-paper-ink-muted: %QUIRE_TOKEN_LIGHT:--q-paper-ink-muted%;
 
         --q-font-ui: %QUIRE_TOKEN_LIGHT:--q-font-ui%;
         --q-font-display: %QUIRE_TOKEN_LIGHT:--q-font-display%;
@@ -205,17 +194,12 @@
         --q-focus-w: %QUIRE_TOKEN_LIGHT:--q-focus-w%;
         --q-focus-offset: %QUIRE_TOKEN_LIGHT:--q-focus-offset%;
         --q-focus-offset-inset: %QUIRE_TOKEN_LIGHT:--q-focus-offset-inset%;
-        --q-focus-offset-mark: %QUIRE_TOKEN_LIGHT:--q-focus-offset-mark%;
         --q-focus-offset-link: %QUIRE_TOKEN_LIGHT:--q-focus-offset-link%;
         --q-icon-stroke: %QUIRE_TOKEN_LIGHT:--q-icon-stroke%;
         --q-dur-press: %QUIRE_TOKEN_LIGHT:--q-dur-press%;
         --q-dur-out: %QUIRE_TOKEN_LIGHT:--q-dur-out%;
         --q-dur-in: %QUIRE_TOKEN_LIGHT:--q-dur-in%;
-        --q-dur-move: %QUIRE_TOKEN_LIGHT:--q-dur-move%;
         --q-ease: %QUIRE_TOKEN_LIGHT:--q-ease%;
-        --q-space-6: %QUIRE_TOKEN_LIGHT:--q-space-6%;
-        --q-space-8: %QUIRE_TOKEN_LIGHT:--q-space-8%;
-        --q-hit-min: %QUIRE_TOKEN_LIGHT:--q-hit-min%;
 
         /* Landing type ramp (rem on the browser's 16px root). */
         --q-land-text-small: 0.875rem;
@@ -256,12 +240,6 @@
         --q-focus-shadow-inset: %QUIRE_TOKEN_LIGHT:--q-focus-shadow-inset%;
         --moon: block;
         --sun: none;
-      }
-
-      @media (pointer: coarse) {
-        :root {
-          --q-hit-min: 44px;
-        }
       }
 
       /* theme-init.js sets data-theme before paint; :not([data-theme]) is the no-JS fallback. */
@@ -347,7 +325,7 @@
         margin: 0;
       }
 
-      /* Keyboard focus: the accent ring on every interactive control except the tilted seam strip. */
+      /* Keyboard focus: the accent ring on every interactive control. */
       a:focus-visible,
       summary:focus-visible {
         outline: var(--q-focus-w) solid var(--q-focus-ring);
@@ -659,31 +637,35 @@
         background-image: var(--q-grad-bench);
       }
 
-      /* Hero stage: flat paper on --q-bg-paper, hard tilted seam, click-and-drag slider only. */
-      .wp-stage {
-        --x-tilt: 10deg;
+      /* Hero stage: two flat cream plates stacked like physical sheets on the bench. */
+      .plate-stack {
         position: relative;
         width: 100%;
-        transition: --wipe var(--q-dur-move) var(--q-ease);
+        max-width: 410px;
+        aspect-ratio: 912 / 882.5;
       }
-      .wp-stage.is-dragging {
-        transition: none;
-      }
-      .wp-paper {
-        container-type: inline-size;
-        position: relative;
-        width: 100%;
+      .plate {
+        position: absolute;
+        margin: 0;
+        width: 76.75%;
         aspect-ratio: 296 / 210;
         background-color: var(--q-bg-paper);
         border-radius: var(--q-radius-paper);
         box-shadow: var(--q-shadow-paper-bench);
-      }
-      .wp-layer {
-        position: absolute;
-        inset: 0;
-        margin: 0;
         overflow: hidden;
-        background-color: var(--q-bg-paper);
+        isolation: isolate;
+      }
+      .plate.shot-frame {
+        left: 0;
+        top: 0;
+        z-index: 2;
+        transform: rotate(-2.4deg);
+      }
+      .plate.sheet-frame {
+        right: 0;
+        bottom: 0;
+        z-index: 1;
+        transform: rotate(2.2deg);
       }
       /* Both 1520x1065 plates share a 1480x1050 (296:210) paper box starting at (20, 5), so
          cropping to that box removes baked fore-edges and multiplies both cleanly onto cream. */
@@ -696,79 +678,6 @@
         height: auto;
         display: block;
         mix-blend-mode: multiply;
-      }
-      .wp-top {
-        --x-run: calc(tan(var(--x-tilt)) * 105 / 296 * 100%);
-        clip-path: polygon(
-          calc(var(--wipe) + var(--x-run)) 0,
-          100% 0,
-          100% 100%,
-          calc(var(--wipe) - var(--x-run)) 100%
-        );
-      }
-
-      /* Seam slider: tilted hit strip carrying the 1px cut line and upright circular grip.
-         Uses physical left coordinates to stay aligned with clip-path polygon() and clientX drag. */
-      .seam-hit {
-        position: absolute;
-        left: var(--wipe);
-        top: 50%;
-        z-index: 1;
-        display: grid;
-        place-items: center;
-        width: max(var(--q-space-6), var(--q-hit-min));
-        height: calc(100% / cos(var(--x-tilt)));
-        transform: translate(-50%, -50%) rotate(var(--x-tilt));
-        cursor: ew-resize;
-        touch-action: pan-y;
-        user-select: none;
-        -webkit-user-select: none;
-      }
-      .seam-hit:focus,
-      .seam-hit:focus-visible {
-        outline: none;
-        box-shadow: none;
-      }
-      .seam-line {
-        position: absolute;
-        inset-block: 0;
-        left: 50%;
-        width: var(--q-border-w);
-        background-color: var(--q-paper-spine);
-        transform: translateX(-50%);
-        pointer-events: none;
-      }
-      .seam-grip {
-        position: relative;
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        width: var(--q-space-8);
-        height: var(--q-space-8);
-        border: var(--q-border-w) solid var(--q-paper-spine);
-        border-radius: var(--q-radius-round);
-        background-color: var(--q-bg-paper);
-        color: var(--q-paper-ink-secondary);
-        transform: rotate(calc(-1 * var(--x-tilt)));
-        pointer-events: none;
-        transition-property: border-color, color, background-color;
-        transition-duration: var(--q-dur-out);
-        transition-timing-function: var(--q-ease);
-      }
-      .seam-hit:hover > .seam-grip {
-        border-color: var(--q-paper-ink-muted);
-        color: var(--q-paper-ink);
-        transition-duration: var(--q-dur-in);
-      }
-      .wp-stage.is-dragging .seam-grip {
-        border-color: var(--q-paper-ink);
-        color: var(--q-paper-ink);
-        transition-duration: var(--q-dur-press);
-      }
-      /* Keyboard-only focus ring around the grip in paper ink (pointer focus sets .is-pointer). */
-      .seam-hit:focus-visible:not(.is-pointer) > .seam-grip {
-        outline: var(--q-focus-w) solid var(--q-paper-ink);
-        outline-offset: var(--q-focus-offset-mark);
       }
 
       /* Questions: no top hairline (the bench band ends the hero). */
@@ -869,6 +778,9 @@
         .hero-band {
           padding-block: calc(48px - 48 * var(--x-squeeze));
         }
+        .plate-stack {
+          max-width: 392px;
+        }
       }
       @media (max-width: 900px) {
         :root {
@@ -889,6 +801,9 @@
         .hero-band {
           grid-column: 1 / -1;
           padding: 24px;
+        }
+        .plate-stack {
+          max-width: 342px;
         }
         .sec {
           grid-template-columns: minmax(0, 1fr);
@@ -985,32 +900,13 @@
           <p class="note" data-i18n="hero.note"></p>
         </div>
         <div class="hero-band q-ground-endpaper">
-          <div class="wp-stage" data-wipe>
-            <div class="wp-paper" data-wipe-frame>
-              <figure class="wp-layer shot-frame">
-                <img class="wp-shot" src="/screenshots/typeset-spread.webp?v=3" data-paper data-i18n-attr="alt:hero.spreadAlt" width="1520" height="1065" fetchpriority="high" />
-              </figure>
-              <figure class="wp-layer wp-top sheet-frame">
-                <img class="wp-shot" src="/screenshots/octavo-sheet.webp" data-paper data-i18n-attr="alt:hero.sheetAlt" width="1520" height="1065" />
-              </figure>
-              <div
-                class="seam-hit"
-                data-wipe-handle
-                role="slider"
-                tabindex="0"
-                aria-orientation="horizontal"
-                data-i18n-attr="aria-label:hero.seam; title:hero.seamTip"
-                aria-valuemin="10"
-                aria-valuemax="90"
-                aria-valuenow="50"
-              >
-                <span class="seam-line" aria-hidden="true"></span>
-                <span class="seam-grip" aria-hidden="true">
-                  <svg class="q-icon" viewBox="0 0 24 24" width="12" height="12" aria-hidden="true" focusable="false"><path d="m15 18-6-6 6-6" /></svg>
-                  <svg class="q-icon" viewBox="0 0 24 24" width="12" height="12" aria-hidden="true" focusable="false"><path d="m9 18 6-6-6-6" /></svg>
-                </span>
-              </div>
-            </div>
+          <div class="plate-stack" data-hero-stage>
+            <figure class="plate shot-frame">
+              <img class="wp-shot" src="/screenshots/typeset-spread.webp?v=3" data-paper data-i18n-attr="alt:hero.spreadAlt" width="1520" height="1065" fetchpriority="high" />
+            </figure>
+            <figure class="plate sheet-frame">
+              <img class="wp-shot" src="/screenshots/octavo-sheet.webp" data-paper data-i18n-attr="alt:hero.sheetAlt" width="1520" height="1065" />
+            </figure>
           </div>
         </div>
       </div>
@@ -1072,6 +968,5 @@
         <a href="https://www.slopmanifesto.com/" target="_blank" rel="noopener noreferrer" data-i18n="footer.manifesto"></a>
       </nav>
     </footer>
-    <script src="/landing-wipe.js"></script>
   </body>
 </html>
