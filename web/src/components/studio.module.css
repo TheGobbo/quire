@@ -854,32 +854,6 @@
   gap: 6px;
 }
 
-[data-q-slot='ribbon-toolbar'] .ribbonTrimPair {
-  justify-content: space-between;
-}
-
-/* The full row needs about 1220px, or 1450px with touch targets and 16px fields. */
-@media (max-width: 1240px), (pointer: coarse) and (max-width: 1460px) {
-  /* Let the numeric fields size two columns, independent of the selected family name. */
-  [data-q-slot='ribbon-toolbar'] .ribbonTypeFields {
-    display: grid;
-    grid-template-columns: repeat(2, max-content);
-  }
-
-  [data-q-slot='ribbon-toolbar'] .ribbonTypeFields > .ribbonRow {
-    display: contents;
-  }
-
-  [data-q-slot='ribbon-toolbar'] .ribbonTypeFields > [data-q-slot='select'] {
-    contain: inline-size;
-  }
-
-  [data-q-slot='ribbon-toolbar'] .ribbonTypeFields [data-q-user-text] {
-    padding-inline: 3px 1px;
-    gap: 1px;
-  }
-}
-
 /* Two rows of ribbon fields whose first column shares one width: the selects in that column
    stretch to the widest of them, extra controls sit beside the first row. */
 .ribbonGrid {

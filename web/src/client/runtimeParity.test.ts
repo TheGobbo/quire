@@ -212,7 +212,7 @@ describe('L4 can_typeset: false PDF capability gating parity', () => {
     },
   );
 
-  it('gates every Book Options, Typeset, and Structure command in CommandPalette by capability', () => {
+  it('gates every Book Options, Page & Paper, Typeset, and Structure command in CommandPalette by capability', () => {
     const src = readFileSync(path.join(SRC_DIR, 'features/panels/CommandPalette.tsx'), 'utf8');
     const items = src.split(/\n\s*\{\s*\n\s*id:\s*'/).slice(1);
     expect(items.length).toBeGreaterThanOrEqual(30);
@@ -222,9 +222,9 @@ describe('L4 can_typeset: false PDF capability gating parity', () => {
       const id = /^([^']+)'/.exec(block)?.[1] ?? '<unknown>';
       // `direction` intentionally branches on `canTypeset` between Book Options and Impose Options.
       if (id === 'direction') continue;
-      if (/\bgoBookOpt\(|goTab\('typeset'/.test(block)) {
+      if (/\bgoBookOpt\(|\bgoPagePaper\(|\bsetPagePaperOpen\(|goTab\('typeset'/.test(block)) {
         if (!/requiresCapability:\s*'can_typeset'/.test(block)) {
-          ungated.push(`${id}: targets Book Options / Typeset without requiresCapability: 'can_typeset'`);
+          ungated.push(`${id}: targets Book Options / Page & Paper / Typeset without requiresCapability: 'can_typeset'`);
         }
       }
       if (/goTab\('structure'/.test(block)) {

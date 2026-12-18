@@ -203,7 +203,8 @@
   align-content: center;
   width: 100%;
   min-height: 2lh;
-  white-space: normal;
+  /* A label may carry a chosen line break (`ribbonLabels.ts`). */
+  white-space: pre-line;
   text-align: center;
   text-wrap: balance;
   hyphens: manual;

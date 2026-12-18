@@ -1,7 +1,6 @@
-import { Play, SlidersHorizontal } from '@/ui/icons';
+import { FileText, Play, SlidersHorizontal } from '@/ui/icons';
 import { useEffect, useRef, useState } from 'react';
 import { DEFAULT_FONT_FAMILY } from '@/client/fontSummary';
-import { inchesFromMm } from '@/client/sheetPresets';
 import type { NumericBound } from '@/client/types';
 import styles from '@/components/studio.module.css';
 import { useI18n } from '@/i18n';
@@ -20,12 +19,6 @@ import {
 import { ribbonCmdProps } from './ribbonLabels';
 
 const TYPE_STEP_PT = 0.5;
-const TRIM_PRESETS = [
-  { id: 'a5', labelKey: 'typeset.trimA5', w: 148, h: 210 },
-  { id: 'trade', labelKey: 'typeset.trimTrade', w: 152.4, h: 228.6 },
-  { id: 'pocket', labelKey: 'typeset.trimPocket', w: 110, h: 178 },
-  { id: 'royal', labelKey: 'typeset.trimRoyal', w: 156, h: 234 },
-] as const;
 
 function leadingRange(size: number, ratio: NumericBound) {
   return { min: size * ratio.min, max: size * ratio.max };
@@ -44,6 +37,7 @@ export function TypesetTab({ fontFamilies }: { fontFamilies: string[] }) {
     compileCurrent,
     structuralBusy,
     setBookOptionsOpen,
+    setPagePaperOpen,
     updateTypography,
     compileActiveVolume,
   } = useStudioShallow((s) => ({
@@ -56,10 +50,10 @@ export function TypesetTab({ fontFamilies }: { fontFamilies: string[] }) {
     compileCurrent: isCompileCurrent(s),
     structuralBusy: s.structuralBusy,
     setBookOptionsOpen: s.setBookOptionsOpen,
+    setPagePaperOpen: s.setPagePaperOpen,
     updateTypography: s.updateTypography,
     compileActiveVolume: s.compileActiveVolume,
   }));
-  const [customTrim, setCustomTrim] = useState<{ projectGen: number; volumeId: number } | null>(null);
 
   const store = useStudioStoreApi();
   const adjustmentSeq = useRef(0);
@@ -112,16 +106,13 @@ export function TypesetTab({ fontFamilies }: { fontFamilies: string[] }) {
 
   const disabled = !layout;
 
-  const matchedTrimPreset = !layout
-    ? 'a5'
-    : (TRIM_PRESETS.find(
-        (p) => p.w === layout.trim_width_mm && p.h === layout.trim_height_mm,
-      )?.id ?? 'custom');
-  // Unloaded layout always reads as A5, so the idle ribbon never shows Custom W/H inputs.
-  const currentTrimPreset =
-    layout && customTrim?.projectGen === projectGen && customTrim.volumeId === volumeId
-      ? 'custom'
-      : matchedTrimPreset;
+  // The page size no longer shows on the ribbon, so its button names it.
+  const pagePaperTip = layout
+    ? `${t('tip.pagePaper')} · ${t('pane.pdfSize', {
+        w: formatNumber(layout.trim_width_mm),
+        h: formatNumber(layout.trim_height_mm),
+      })}`
+    : t('tip.pagePaper');
 
   return (
     <QToolbar
@@ -130,130 +121,8 @@ export function TypesetTab({ fontFamilies }: { fontFamilies: string[] }) {
       scrollLeftLabel={t('ribbon.scrollLeft')}
       scrollRightLabel={t('ribbon.scrollRight')}
     >
-        <QToolbarGroup label={t('typeset.group.page')} disabled={disabled}>
-          <div className={styles.ribbonCol}>
-            <QSelect
-              compact
-              ariaLabel={t('typeset.trimPreset')}
-              title={t('tip.trimPreset')}
-              value={currentTrimPreset}
-              disabled={disabled}
-              testId="select-trim-preset"
-              fitOptions
-              options={[
-                ...TRIM_PRESETS.map(({ id, labelKey, w, h }) => ({
-                  value: id,
-                  label: t(labelKey, {
-                    w: formatNumber(w),
-                    h: formatNumber(h),
-                    inchW: formatNumber(inchesFromMm(w), 2),
-                    inchH: formatNumber(inchesFromMm(h), 2),
-                  }),
-                })),
-                { value: 'custom', label: t('common.customMm') },
-              ]}
-              onChange={(id) => {
-                if (id === 'custom') {
-                  setCustomTrim({ projectGen, volumeId });
-                  return;
-                }
-                setCustomTrim(null);
-                const p = TRIM_PRESETS.find((x) => x.id === id);
-                if (p) {
-                  void updateTypography({ trim_width_mm: p.w, trim_height_mm: p.h });
-                }
-              }}
-            />
-            {currentTrimPreset === 'custom' && (
-              <div className={`${styles.ribbonRow} ${styles.ribbonTrimPair}`}>
-                <QNumberInput
-                  ariaLabel={t('common.width')}
-                  title={t('tip.trimWidth')}
-                  value={layout?.trim_width_mm ?? 148}
-                  min={bounds?.trim_width_mm.min}
-                  max={bounds?.trim_width_mm.max}
-                  step={1}
-                  unit={t('unit.width')}
-                  disabled={disabled}
-                  testId="input-trim-width"
-                  onChange={(v) => void updateTypography({ trim_width_mm: v })}
-                />
-                <QNumberInput
-                  ariaLabel={t('typeset.trimHeight')}
-                  title={t('tip.trimHeight')}
-                  value={layout?.trim_height_mm ?? 210}
-                  min={bounds?.trim_height_mm.min}
-                  max={bounds?.trim_height_mm.max}
-                  step={1}
-                  unit={t('unit.height')}
-                  disabled={disabled}
-                  testId="input-trim-height"
-                  onChange={(v) => void updateTypography({ trim_height_mm: v })}
-                />
-              </div>
-            )}
-          </div>
-
-          <div className={styles.ribbonCol}>
-            <div className={styles.ribbonRow}>
-              <QNumberInput
-                ariaLabel={t('typeset.marginInner')}
-                title={t('tip.marginInner')}
-                value={layout?.margin_inner_mm ?? 18}
-                min={bounds?.margin_inner_mm.min}
-                max={bounds?.margin_inner_mm.max}
-                step={0.5}
-                unit={t('unit.inner')}
-                disabled={disabled}
-                testId="input-margin-inner"
-                onChange={(v) => void updateTypography({ margin_inner_mm: v })}
-              />
-              <QNumberInput
-                ariaLabel={t('typeset.marginOuter')}
-                title={t('tip.marginOuter')}
-                value={layout?.margin_outer_mm ?? 14}
-                min={bounds?.margin_outer_mm.min}
-                max={bounds?.margin_outer_mm.max}
-                step={0.5}
-                unit={t('unit.outer')}
-                disabled={disabled}
-                testId="input-margin-outer"
-                onChange={(v) => void updateTypography({ margin_outer_mm: v })}
-              />
-            </div>
-            <div className={styles.ribbonRow}>
-              <QNumberInput
-                ariaLabel={t('typeset.marginTop')}
-                title={t('tip.marginTop')}
-                value={layout?.margin_top_mm ?? 16}
-                min={bounds?.margin_top_mm.min}
-                max={bounds?.margin_top_mm.max}
-                step={0.5}
-                unit={t('unit.top')}
-                disabled={disabled}
-                testId="input-margin-top"
-                onChange={(v) => void updateTypography({ margin_top_mm: v })}
-              />
-              <QNumberInput
-                ariaLabel={t('typeset.marginBottom')}
-                title={t('tip.marginBottom')}
-                value={layout?.margin_bottom_mm ?? 18}
-                min={bounds?.margin_bottom_mm.min}
-                max={bounds?.margin_bottom_mm.max}
-                step={0.5}
-                unit={t('unit.bottom')}
-                disabled={disabled}
-                testId="input-margin-bottom"
-                onChange={(v) => void updateTypography({ margin_bottom_mm: v })}
-              />
-            </div>
-          </div>
-        </QToolbarGroup>
-
-        <QToolbarSeparator />
-
         <QToolbarGroup label={t('typeset.group.type')} disabled={disabled}>
-          <div className={`${styles.ribbonCol} ${styles.ribbonTypeFields}`}>
+          <div className={styles.ribbonCol}>
             <QSelect
               compact
               userText
@@ -345,6 +214,15 @@ export function TypesetTab({ fontFamilies }: { fontFamilies: string[] }) {
               onChange={(widow_orphan_control) => void updateTypography({ widow_orphan_control })}
             />
           </div>
+          <QButton
+            variant="ribbon"
+            icon={<FileText />}
+            title={pagePaperTip}
+            disabled={disabled}
+            testId="ribbon-page-paper"
+            onClick={() => setPagePaperOpen(true)}
+            {...cmdLabel(t('typeset.pagePaper'))}
+          />
           <QButton
             variant="ribbon"
             icon={<SlidersHorizontal />}

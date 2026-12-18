@@ -197,12 +197,7 @@ export function warningActionsFor(
       return {
         text: formatStructuredWarning(warn, i18n),
         actions: [
-          {
-            label: t('inspector.actTrimSize'),
-            tab: 'typeset',
-            selector: '[data-testid="select-trim-preset"]',
-            beaconLabel: t('inspector.beaconAdjustTrim'),
-          },
+          pagePaper(t('inspector.actTrimSize'), 'select-trim-preset-dialog', t('inspector.beaconAdjustTrim')),
           {
             label: t('inspector.actSheetSize'),
             tab: 'impose',

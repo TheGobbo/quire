@@ -310,6 +310,19 @@ export function CommandPalette() {
         ),
       },
       {
+        id: 'page-paper',
+        label: t('typeset.pagePaper'),
+        group: gPagePaper,
+        hint: t('tip.pagePaper'),
+        keywords: 'page paper trim size page size margins sheet size paper size fold dialog',
+        requiresBook: true,
+        requiresCapability: 'can_typeset',
+        run: () => {
+          setRibbonTab('typeset');
+          storeApi.getState().setPagePaperOpen(true);
+        },
+      },
+      {
         id: 'margin-inner',
         label: t('palette.cmd.marginInner.label'),
         group: gPagePaper,
@@ -356,12 +369,12 @@ export function CommandPalette() {
       {
         id: 'trim',
         label: t('palette.cmd.trim.label'),
-        group: gTypeset,
+        group: gPagePaper,
         hint: t('palette.cmd.trim.hint'),
-        keywords: 'trim size a5 trade pocket royal custom mm width height page dimensions',
+        keywords: 'trim size page size a5 trade pocket royal custom mm width height page dimensions',
         requiresBook: true,
         requiresCapability: 'can_typeset',
-        run: () => goTab('typeset', '[data-testid="select-trim-preset"]', t('palette.cmd.trim.beacon')),
+        run: () => goPagePaper('[data-testid="select-trim-preset-dialog"]', t('palette.cmd.trim.beacon')),
       },
       setting('typeset', '[data-testid="select-font-family"]', {
         id: 'font',
