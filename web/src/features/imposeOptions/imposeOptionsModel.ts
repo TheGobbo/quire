@@ -4,6 +4,7 @@ import type {
   ImpositionPreviewQuery,
   ImpositionSpec,
   IntBound,
+  LayoutSpec,
   SourceRotation,
 } from '@/client/types';
 import type { I18nContextValue, MessageKey } from '@/i18n';
@@ -313,6 +314,21 @@ const MARK_FIELD_LINKS: Partial<Record<string, ImposePreviewLink>> = {
 /** The link of a spec field or a sheet field id (`sewing_marks.stations`) whose marks sit on one face. */
 export function markLinkOfField(field: string): ImposePreviewLink | null {
   return MARK_FIELD_LINKS[field.split('.')[0]] ?? null;
+}
+
+/**
+ * The typeset page margins a preview needs to judge whether a shift pushes the text block off the
+ * sheet, as compile reads them from the book's layout. A PDF page passes `null` and reports none.
+ */
+export function pageMarginsQuery(
+  layout: Pick<LayoutSpec, 'margin_inner_mm' | 'margin_outer_mm' | 'margin_top_mm' | 'margin_bottom_mm'> | null | undefined,
+): Pick<ImpositionPreviewQuery, 'margin_inner_mm' | 'margin_outer_mm' | 'margin_top_mm' | 'margin_bottom_mm'> {
+  return {
+    margin_inner_mm: layout?.margin_inner_mm ?? null,
+    margin_outer_mm: layout?.margin_outer_mm ?? null,
+    margin_top_mm: layout?.margin_top_mm ?? null,
+    margin_bottom_mm: layout?.margin_bottom_mm ?? null,
+  };
 }
 
 /** The part of a preview query that picks the face the Sheet layout and Duplex figures draw. */
