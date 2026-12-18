@@ -577,7 +577,8 @@ creep_mm: number,
  */
 creep_mode: CreepMode, 
 /**
- * Back-side registration calibration offsets (mm).
+ * Back-side registration offsets (mm), relative to the front. The back
+ * also moves by the print correction: see `side_offset_mm`.
  */
 back_offset_x_mm: number, back_offset_y_mm: number, 
 /**

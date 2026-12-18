@@ -246,8 +246,9 @@ impl CutConflicts {
         if placed.w <= EDGE_EPSILON || placed.h <= EDGE_EPSILON {
             return;
         }
-        // Registration moves a back's marks and page together. Check them
-        // in their common upright frame, after clipping creep to the cell.
+        // A side's offset moves its marks and page together, on either face.
+        // Check them in their common upright frame, after clipping creep to
+        // the cell.
         let inset = if cell.col.is_multiple_of(2) {
             placed.x - placed.clip_x
         } else {

@@ -16,11 +16,13 @@ pub enum WarningCode {
     TrimMarksSuppressed,
     MixedSizeMarksSuppressed,
     SpineBoundsSuppressed,
+    /// The print offsets push marks past the sheet edge on the front, the back or both.
     BackMarksClipped,
     SewingTapeIgnored,
     PageSidesSwapped,
     CreepLimited,
     CreepClipsPage,
+    /// The print offsets push a page past the sheet edge on the front, the back or both.
     BackPageClipped,
     SewingMarksSuppressed,
     PagesScaledDown,

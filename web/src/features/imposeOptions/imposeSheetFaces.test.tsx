@@ -394,7 +394,8 @@ describe('The Light table draws only the faces that print', () => {
     expect(fronts.moved('front')).toBe('translate(0.00px, 0.00px)');
     expect(fronts.moved('back')).toBeNull();
 
-    // The front's large back offset does not squash the drawn paper middle shift.
+    // Printing fronts alone, the hidden back's large offset does not squash the drawn paper
+    // middle shift.
     const center = { ...base, print_offset_x_mm: 2 };
     const alone = lightTable({ ...center, duplex_mode: 'fronts_only' }, null);
     const hidden = lightTable({ ...center, duplex_mode: 'fronts_only', back_offset_x_mm: 25 }, null);

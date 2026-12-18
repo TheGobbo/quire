@@ -386,7 +386,8 @@ pub struct ImpositionSpec {
     /// `manual` applies `creep_mm`; `auto` derives the total from the paper caliper and the plan.
     #[cfg_attr(not(verus_keep_ghost), serde(default))]
     pub creep_mode: CreepMode,
-    /// Back-side registration calibration offsets (mm).
+    /// Back-side registration offsets (mm), relative to the front. The back
+    /// also moves by the print correction: see `side_offset_mm`.
     #[cfg_attr(feature = "schemars", schemars(range(min = -25.0, max = 25.0)))]
     pub back_offset_x_mm: f64,
     #[cfg_attr(feature = "schemars", schemars(range(min = -25.0, max = 25.0)))]
