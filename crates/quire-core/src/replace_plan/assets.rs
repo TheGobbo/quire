@@ -114,10 +114,12 @@ fn pair_hash_buckets(
     matched
 }
 
-/// Pairs still-unmatched raster pictures whose decoded pixels are the same, such as a WebP picture
-/// that the Word export wrote as a lossless PNG. Headers come first, so a picture decodes only when
-/// a picture of the same size waits on the other side and it fits the print pixel limit. Each
-/// decode is reduced to a digest of its RGBA pixels before the next one starts.
+/// Pairs a still-unmatched WebP picture with an incoming PNG of the same decoded pixels: the Word
+/// export writes WebP as a lossless PNG, the only format change an export makes. Other pairs are
+/// never decoded, since no export changes them without changing the bytes or the name. Headers
+/// come first, so a picture decodes only when a picture of the same size waits on the other side
+/// and it fits the print pixel limit. Each decode is reduced to a digest of its RGBA pixels before
+/// the next one starts.
 fn pair_identical_pixels(
     bij: &mut Bijection,
     old_ids: &[AssetId],
@@ -128,12 +130,14 @@ fn pair_identical_pixels(
     fn by_size(
         ids: &[AssetId],
         assets: &BTreeMap<AssetId, Asset>,
+        mime: &str,
         matched: impl Fn(usize) -> bool,
     ) -> BTreeMap<(u32, u32), Vec<usize>> {
         let mut out: BTreeMap<(u32, u32), Vec<usize>> = BTreeMap::new();
         for (i, id) in ids.iter().enumerate() {
             let asset = &assets[id];
             if !matched(i)
+                && asset.mime.trim().eq_ignore_ascii_case(mime)
                 && let Ok(
                     dims @ ImageIntrinsicDims::Raster {
                         width_px,
@@ -149,14 +153,14 @@ fn pair_identical_pixels(
     }
     fn pixels(asset: &Asset, (w, h): (u32, u32)) -> Option<[u8; 32]> {
         let img = image::load_from_memory(&asset.bytes).ok()?;
-        ((img.width(), img.height()) == (w, h)).then(|| sha256_bytes(img.to_rgba8().as_raw()))
+        ((img.width(), img.height()) == (w, h)).then(|| sha256_bytes(img.into_rgba8().as_raw()))
     }
 
-    let old_sizes = by_size(old_ids, old_assets, |i| bij.is_old_matched(i));
+    let old_sizes = by_size(old_ids, old_assets, "image/webp", |i| bij.is_old_matched(i));
     if old_sizes.is_empty() {
         return Vec::new();
     }
-    let inc_sizes = by_size(inc_ids, inc_assets, |i| bij.is_new_matched(i));
+    let inc_sizes = by_size(inc_ids, inc_assets, "image/png", |i| bij.is_new_matched(i));
     let mut matched = Vec::new();
     for (size, ois) in old_sizes {
         let Some(nis) = inc_sizes.get(&size) else {
