@@ -1906,6 +1906,14 @@ impl LayoutSpec {
         Ok(())
     }
 
+    /// The smallest page the current margins leave the text block floor on: `(width, height)`.
+    pub fn page_floor_mm(&self) -> (f64, f64) {
+        (
+            self.margin_inner_mm + self.margin_outer_mm + TEXT_BLOCK_MIN_MM,
+            self.margin_top_mm + self.margin_bottom_mm + TEXT_BLOCK_MIN_MM,
+        )
+    }
+
     /// For a Fit page, which axes keep margins below the anchored ones to leave the text block
     /// floor: `(horizontal, vertical)`. `None` when the page is fixed or has no anchor.
     pub fn margins_held_for_text(&self) -> Option<(bool, bool)> {

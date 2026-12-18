@@ -219,6 +219,15 @@ pub struct VolumeSettingsView {
     /// Authoritative numeric validation ranges and defaults (`ContractBounds`).
     #[serde(default)]
     pub bounds: ContractBounds,
+    /// The imposition a new book starts with, for the Studio's reset controls.
+    #[serde(default)]
+    pub imposition_defaults: ImpositionSpec,
+    /// The smallest page width the current margins allow: inner + outer + the 20 mm text block.
+    #[serde(default)]
+    pub page_floor_width_mm: f64,
+    /// The smallest page height the current margins allow: top + bottom + the 20 mm text block.
+    #[serde(default)]
+    pub page_floor_height_mm: f64,
     /// Effective vertical gap (mm) emitted between same-page chapters after applying the core floor.
     #[serde(default)]
     pub effective_chapter_break_space_mm: f64,

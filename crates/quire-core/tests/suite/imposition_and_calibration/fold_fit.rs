@@ -1,3 +1,4 @@
+use quire_core::command::{CoreCommand, CoreOutput, ResetPagePaperArgs};
 use quire_core::diagnostics::{WarningCode, WarningDetail};
 use quire_core::error::{RoomShortfall, StructuredError};
 use quire_core::importer::{Importer, MarkdownImporter};
@@ -542,4 +543,106 @@ fn margins_held_for_the_text_block_are_reported_and_come_back_on_a_larger_page()
     let back = fold(&mut session, ImpositionFormat::Folio).unwrap();
     assert_eq!(margins_of(&back.layout), [62.0; 4]);
     assert_eq!(back.layout.margins_held_for_text(), Some((false, false)));
+}
+
+fn reset_page_paper(session: &mut QuireSession) -> VolumeSettingsView {
+    match session
+        .execute(CoreCommand::ResetPagePaper(ResetPagePaperArgs {
+            volume_id: 1,
+        }))
+        .unwrap()
+    {
+        CoreOutput::VolumeSettings(settings) => *settings,
+        _ => panic!("reset_page_paper returns the volume settings"),
+    }
+}
+
+#[test]
+fn page_and_paper_reset_returns_a_new_books_sheet_and_page_in_one_undo_step() {
+    let fresh = view(&new_book());
+    let mut session = new_book();
+    session.set_typography(1, margins(30.0)).unwrap();
+    session
+        .set_typography(
+            1,
+            TypographyPatch {
+                trim_width_mm: Some(120.0),
+                trim_height_mm: Some(190.0),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let changed = session
+        .set_imposition(
+            1,
+            ImpositionPatch {
+                sheet_width_mm: Some(279.4),
+                sheet_height_mm: Some(215.9),
+                format: Some(ImpositionFormat::Octavo),
+                sheet_margin_mm: Some(8.0),
+                creep_mm: Some(0.4),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(changed.layout.page_size, PageSizeMode::Fixed);
+
+    let depth = session.undo_depth();
+    let reset = reset_page_paper(&mut session);
+    assert_eq!(session.undo_depth(), depth + 1, "one undo step");
+    let defaults = &reset.imposition_defaults;
+    assert_eq!(*defaults, ImpositionSpec::default());
+    assert_eq!(
+        (
+            reset.imposition.sheet_width_mm,
+            reset.imposition.sheet_height_mm,
+            reset.imposition.format,
+            reset.imposition.sheet_margin_mm,
+        ),
+        (
+            defaults.sheet_width_mm,
+            defaults.sheet_height_mm,
+            defaults.format,
+            defaults.sheet_margin_mm,
+        )
+    );
+    assert_eq!(reset.imposition.creep_mm, 0.4, "other sheet settings stay");
+    assert_eq!(
+        reset.layout.margin_anchor,
+        Some(LayoutSpec::default().current_margins()),
+        "the default margins are anchored on the default page"
+    );
+    assert_eq!(margins_of(&reset.layout), margins_of(&fresh.layout));
+    assert_eq!(
+        (reset.layout.trim_width_mm, reset.layout.trim_height_mm),
+        (fresh.layout.trim_width_mm, fresh.layout.trim_height_mm)
+    );
+    assert_fits("reset", &reset);
+
+    session.undo().unwrap();
+    let undone = view(&session);
+    assert_eq!(
+        undone.imposition, changed.imposition,
+        "undo restores the sheet"
+    );
+    assert_eq!(undone.layout, changed.layout, "undo restores the page");
+
+    session.redo().unwrap();
+    let depth = session.undo_depth();
+    reset_page_paper(&mut session);
+    assert_eq!(
+        session.undo_depth(),
+        depth,
+        "a second reset changes nothing"
+    );
+}
+
+#[test]
+fn the_settings_name_the_smallest_page_the_margins_allow() {
+    let mut session = new_book();
+    let settings = session.set_typography(1, margins(25.0)).unwrap();
+    assert_eq!(
+        (settings.page_floor_width_mm, settings.page_floor_height_mm),
+        (50.0 + TEXT_BLOCK_MIN_MM, 50.0 + TEXT_BLOCK_MIN_MM)
+    );
 }

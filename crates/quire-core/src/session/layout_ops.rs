@@ -66,6 +66,23 @@ fn turned_for_page(imposition: ImpositionSpec, layout: &LayoutSpec) -> Impositio
     if better { turned } else { imposition }
 }
 
+/// Fits a manuscript's Fit page to `candidate`'s sheet. Returns whether the page or its margins
+/// now differ from `vol`'s, so the book needs a new layout. A PDF page is the source's and never
+/// changes.
+fn resolve_page(
+    project: &Project,
+    vol: &PhysicalBook,
+    candidate: &mut PhysicalBook,
+) -> Result<bool, SessionError> {
+    if project.is_pdf() {
+        return Ok(false);
+    }
+    candidate.layout.fit_to_sheet(&candidate.imposition)?;
+    Ok(candidate.layout.trim_width_mm != vol.layout.trim_width_mm
+        || candidate.layout.trim_height_mm != vol.layout.trim_height_mm
+        || candidate.layout.current_margins() != vol.layout.current_margins())
+}
+
 /// How far a cell's shape is from a page's: whether their orientations differ, then how far
 /// apart their proportions are.
 fn shape_distance((w, h): (f64, f64), (page_w, page_h): (f64, f64)) -> (bool, f64) {
@@ -922,39 +939,10 @@ impl QuireSession {
                 }
                 candidate.imposition = next_imp;
                 candidate.paper_caliper_mm = next_caliper;
-                if !project.is_pdf() {
-                    candidate.layout.fit_to_sheet(&candidate.imposition)?;
-                }
-                let relayout = !project.is_pdf()
-                    && (dir_sync
-                        || candidate.layout.trim_width_mm != vol.layout.trim_width_mm
-                        || candidate.layout.trim_height_mm != vol.layout.trim_height_mm
-                        || candidate.layout.current_margins() != vol.layout.current_margins());
+                let relayout = resolve_page(project, vol, &mut candidate)? || dir_sync;
                 (candidate, relayout)
             };
-            self.commit_book(
-                "set_imposition",
-                candidate,
-                if relayout {
-                    Self::invalidate_compiled_volume
-                } else {
-                    Self::invalidate_nudge_volume
-                },
-            )?;
-            if !relayout
-                && let Some(cached) = self.compiled_cache.get_mut(&volume_id)
-                && let Some(project) = self.project.as_ref()
-                && let Some(vol) = project.volume(volume_id)
-            {
-                refresh_imposition_diagnostics(
-                    &mut cached.diagnostics,
-                    &vol.layout,
-                    project.pdf_source(),
-                    &vol.imposition,
-                    vol.paper_caliper_mm,
-                );
-            }
-            self.get_volume_settings(volume_id)
+            self.commit_page_and_paper("set_imposition", candidate, relayout)
         })();
         self.record_result("set_imposition", &sw, res, |v| {
             let mode = match v.imposition.creep_mode {
@@ -969,6 +957,92 @@ impl QuireSession {
                 mode
             )
         })
+    }
+
+    /// Puts the sheet size and orientation, fold and sheet margin back to their defaults, and a
+    /// manuscript's page back to the room its sheet gives one page, with default margins. One undo
+    /// step. A PDF project keeps its page, which is the source's.
+    pub fn reset_page_paper(&mut self, volume_id: u32) -> Result<VolumeSettingsView, SessionError> {
+        let sw = Stopwatch::start();
+        let res = (|| {
+            let (candidate, relayout) = {
+                let project = self.project()?;
+                let vol = project
+                    .volume(volume_id)
+                    .ok_or(SessionError::VolumeNotFound(volume_id))?;
+                let defaults = ImpositionSpec::default();
+                let mut candidate = vol.clone();
+                let imp = &mut candidate.imposition;
+                imp.sheet_width_mm = defaults.sheet_width_mm;
+                imp.sheet_height_mm = defaults.sheet_height_mm;
+                imp.format = defaults.format;
+                imp.sheet_margin_mm = defaults.sheet_margin_mm;
+                imp.record_calibration(&vol.imposition, false);
+                imp.validate()?;
+                if !project.is_pdf() {
+                    let layout_defaults = LayoutSpec::default();
+                    let layout = &mut candidate.layout;
+                    layout.page_size = PageSizeMode::FitSheet;
+                    // The default margins belong to the default page: anchor them there.
+                    layout.trim_width_mm = layout_defaults.trim_width_mm;
+                    layout.trim_height_mm = layout_defaults.trim_height_mm;
+                    layout.margin_inner_mm = layout_defaults.margin_inner_mm;
+                    layout.margin_outer_mm = layout_defaults.margin_outer_mm;
+                    layout.margin_top_mm = layout_defaults.margin_top_mm;
+                    layout.margin_bottom_mm = layout_defaults.margin_bottom_mm;
+                    layout.margin_anchor = None;
+                }
+                let relayout = resolve_page(project, vol, &mut candidate)?;
+                if candidate == *vol {
+                    return self.get_volume_settings(volume_id);
+                }
+                (candidate, relayout)
+            };
+            self.commit_page_and_paper("reset_page_paper", candidate, relayout)
+        })();
+        self.record_result("reset_page_paper", &sw, res, |v| {
+            format!(
+                "vol={} sheet={}x{}mm",
+                v.volume_id,
+                format_f64_compact(v.imposition.sheet_width_mm),
+                format_f64_compact(v.imposition.sheet_height_mm)
+            )
+        })
+    }
+
+    /// Commits a sheet or page change as one undo step. `relayout` says the page or its margins
+    /// changed, so the compiled book is stale; otherwise only the imposition diagnostics of the
+    /// compiled book are refreshed.
+    fn commit_page_and_paper(
+        &mut self,
+        action: &'static str,
+        candidate: PhysicalBook,
+        relayout: bool,
+    ) -> Result<VolumeSettingsView, SessionError> {
+        let volume_id = candidate.id;
+        self.commit_book(
+            action,
+            candidate,
+            if relayout {
+                Self::invalidate_compiled_volume
+            } else {
+                Self::invalidate_nudge_volume
+            },
+        )?;
+        if !relayout
+            && let Some(cached) = self.compiled_cache.get_mut(&volume_id)
+            && let Some(project) = self.project.as_ref()
+            && let Some(vol) = project.volume(volume_id)
+        {
+            refresh_imposition_diagnostics(
+                &mut cached.diagnostics,
+                &vol.layout,
+                project.pdf_source(),
+                &vol.imposition,
+                vol.paper_caliper_mm,
+            );
+        }
+        self.get_volume_settings(volume_id)
     }
 
     /// Fast single-chapter preview (default 1st chapter of `volume_id`, up to `max_pages` pages)

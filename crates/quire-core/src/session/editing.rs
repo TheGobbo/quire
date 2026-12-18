@@ -23,7 +23,7 @@ use crate::images::{
     inspect_layout_artwork, measure_batch_dpi, resolve_asset, validate_and_decode_image_asset,
 };
 use crate::impose::{
-    PageSource, book_print_preflight, page_fit_fixes, plan_signatures_for_document,
+    ImpositionSpec, PageSource, book_print_preflight, page_fit_fixes, plan_signatures_for_document,
     upright_page_scale,
 };
 use crate::model::{
@@ -524,6 +524,7 @@ impl QuireSession {
                 }
             }
         }
+        let (page_floor_width_mm, page_floor_height_mm) = vol.layout.page_floor_mm();
         let mut layout = vol.layout.clone();
         // Show the same assignment as the typesetter without rewriting an older project.
         for item in layout.chapter_overrides.values_mut() {
@@ -553,6 +554,9 @@ impl QuireSession {
             artwork_diagnostics,
             toc_preview,
             bounds: ContractBounds::current(),
+            imposition_defaults: ImpositionSpec::default(),
+            page_floor_width_mm,
+            page_floor_height_mm,
             effective_chapter_break_space_mm: effective_chapter_break_space_mm(&vol.layout),
             title_page_lines,
             end_page_lines,
