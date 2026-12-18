@@ -18,9 +18,10 @@ use crate::model::{
     ChapterHeadingStyle, ChapterLabelMode, ChapterStart, CreepMode, DEFAULT_PAPER_CALIPER_MM,
     DropCapStyle, DuplexMode, FlipEdge, ImageRotation, ImpositionFormat, ImpositionSpec,
     LayoutSpec, MarkLineStyle, MarkTone, OpeningLeadIn, OpeningLeadInStyle, PageArtworkFit,
-    PageArtworkFraming, PageDirection, PageNumberPosition, PagePositioning, PhysicalBook, Project,
-    QUIRE_VERSION, RunningHeadRecto, ScalingMode, SewingMarksSpec, SourceRotation, TextCase,
-    TextDirection, TocConfig, TocStyle, normalize_hex_color, validate_text_field,
+    PageArtworkFraming, PageDirection, PageNumberPosition, PagePositioning, PageSizeMode,
+    PhysicalBook, Project, QUIRE_VERSION, RunningHeadRecto, ScalingMode, SewingMarksSpec,
+    SourceRotation, TextCase, TextDirection, TocConfig, TocStyle, normalize_hex_color,
+    validate_text_field,
 };
 use crate::sha256::sha256_hex;
 
@@ -111,6 +112,13 @@ where
     D: serde::Deserializer<'de>,
 {
     deserialize_lenient_enum_with(deserializer, "imposition.flip_edge", default_flip_edge)
+}
+
+fn de_page_size<'de, D>(deserializer: D) -> Result<PageSizeMode, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    deserialize_lenient_enum_with(deserializer, "layout.page_size", || PageSizeMode::Fixed)
 }
 
 macro_rules! lenient_enum_de {
@@ -493,6 +501,10 @@ pub struct PresetLayoutSpec {
     pub margin_outer_mm: f64,
     pub margin_top_mm: f64,
     pub margin_bottom_mm: f64,
+    /// `fit_sheet` fits the page to the preset's sheet and fold, keeping these margins'
+    /// proportions to this trim.
+    #[serde(deserialize_with = "de_page_size")]
+    pub page_size: PageSizeMode,
     pub font_family: String,
     pub font_size_pt: f64,
     pub leading_pt: f64,
@@ -580,6 +592,8 @@ impl Default for PresetLayoutSpec {
             margin_outer_mm: d.margin_outer_mm,
             margin_top_mm: d.margin_top_mm,
             margin_bottom_mm: d.margin_bottom_mm,
+            // Presets saved before the mode existed carry a typed trim.
+            page_size: PageSizeMode::Fixed,
             font_family: d.font_family,
             font_size_pt: d.font_size_pt,
             leading_pt: d.leading_pt,
@@ -1036,6 +1050,7 @@ pub(crate) fn build_craft_preset(
         margin_outer_mm: layout.margin_outer_mm,
         margin_top_mm: layout.margin_top_mm,
         margin_bottom_mm: layout.margin_bottom_mm,
+        page_size: layout.page_size,
         font_family: layout.font_family.clone(),
         font_size_pt: layout.font_size_pt,
         leading_pt: layout.leading_pt,
@@ -1216,6 +1231,7 @@ fn resolve_preset_asset_ref(
 
 fn apply_imposition_from_preset(target: &mut ImpositionSpec, preset_imp: &PresetImpositionSpec) {
     // Leave the book's page range, custom signatures and source rotation untouched.
+    let before = target.clone();
     target.sheet_width_mm = preset_imp.sheet_width_mm;
     target.sheet_height_mm = preset_imp.sheet_height_mm;
     target.format = preset_imp.format;
@@ -1242,6 +1258,8 @@ fn apply_imposition_from_preset(target: &mut ImpositionSpec, preset_imp: &Preset
     target.blank_placement = preset_imp.blank_placement;
     target.front_flyleaves = preset_imp.front_flyleaves;
     target.back_flyleaves = preset_imp.back_flyleaves;
+    // A preset's offsets were measured on its own sheet.
+    target.record_calibration(&before, true);
 }
 
 fn trimmed(value: &Option<String>) -> Option<String> {
@@ -1314,6 +1332,8 @@ fn apply_layout_from_preset(l: &mut LayoutSpec, preset: &PresetLayoutSpec) {
     l.margin_outer_mm = preset.margin_outer_mm;
     l.margin_top_mm = preset.margin_top_mm;
     l.margin_bottom_mm = preset.margin_bottom_mm;
+    l.page_size = preset.page_size;
+    l.margin_anchor = None;
     l.font_family = preset.font_family.clone();
     l.font_size_pt = preset.font_size_pt;
     l.leading_pt = preset.leading_pt;
@@ -1695,6 +1715,11 @@ pub(crate) fn prepare_preset_application(
             .validate(work_assets, Some(&project.custom_assets))
             .map_err(SessionError::from)?;
         vol.imposition.validate().map_err(SessionError::from)?;
+        if !is_pdf {
+            vol.layout
+                .fit_to_sheet(&vol.imposition)
+                .map_err(SessionError::from)?;
+        }
     }
 
     if omitted_warnings > 0 {

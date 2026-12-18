@@ -14,7 +14,8 @@ use super::layout::MAX_IMAGE_CAPTION_CHARS;
 // ---- Layout & Book Options bounds ----
 pub const TRIM_WIDTH_MIN_MM: f64 = 50.0;
 pub const TRIM_WIDTH_MAX_MM: f64 = 500.0;
-pub const TRIM_WIDTH_DEFAULT_MM: f64 = 148.0;
+/// Half the width of the default A4 landscape sheet: the page a new book's Folio fits.
+pub const TRIM_WIDTH_DEFAULT_MM: f64 = 148.5;
 
 pub const TRIM_HEIGHT_MIN_MM: f64 = 50.0;
 pub const TRIM_HEIGHT_MAX_MM: f64 = 600.0;
