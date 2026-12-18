@@ -381,7 +381,10 @@ test('reopened fractional values fit each ribbon and survive leaving the fields'
   const { entries, manifest } = await exportBook();
   const project = JSON.parse(manifest.data.toString());
   const volume = project.volumes[0];
+  // A typed page, which keeps no margin anchor: a new book's Fit page would refit to the paper.
+  delete volume.layout.margin_anchor;
   Object.assign(volume.layout, {
+    page_size: 'fixed',
     trim_width_mm: 130.37525, trim_height_mm: 202.375, margin_inner_mm: 18.375,
     font_size_pt: 11.25, leading_pt: 13.75, indent_em: 1.125,
   });
