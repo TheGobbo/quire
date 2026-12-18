@@ -18,7 +18,7 @@ use crate::model::{
     DropCapStyle, LayoutSpec, NodeId, NodeKind, OpeningLeadIn, OpeningLeadInStyle,
     PageArtworkFramingPatch, PageDirection, PageNumberPosition, PdfSourceInfo, ProjectCapabilities,
     RunningHeadRecto, SourceFormat, SourceKind, SourceWritingMode, TextCase, TextDirection,
-    TocConfig,
+    TocConfig, TrimPreset,
 };
 use crate::structure::{BookPageEntry, TocPreviewEntry, VolumeEstimate};
 use crate::typeset::{EndPageLines, TitlePageLines};
@@ -143,6 +143,17 @@ pub struct StructureReport {
     pub bounds: ContractBounds,
 }
 
+/// How a named page size lands on the volume's sheet and fold.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+pub struct TrimPresetFit {
+    pub preset: TrimPreset,
+    pub width_mm: f64,
+    pub height_mm: f64,
+    /// `ImpositionSummary::page_scale` for this volume with this page size.
+    pub page_scale: f64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 pub struct VolumeSettingsView {
@@ -164,6 +175,10 @@ pub struct VolumeSettingsView {
     pub structured_warnings: Vec<StructuredWarning>,
     /// Precomputed imposition geometry summary so UI controls read engine truth directly.
     pub imposition_summary: ImpositionSummary,
+    /// Every `TrimPreset` with the scale it would print at on this sheet and fold. Empty for PDF
+    /// projects, whose page size is the source's.
+    #[serde(default)]
+    pub trim_presets: Vec<TrimPresetFit>,
     /// Signature plan of the compiled book under the current imposition, from the compiled page
     /// count. A PDF project always has one (its source page count is exact); an EPUB volume has
     /// `None` until it is compiled, and callers then fall back to the estimate.

@@ -325,6 +325,10 @@ pub struct ImpositionSummary {
     /// Scale the imposer applies to the book's pages on this sheet and fold, as the PDF prints
     /// them: `1.0` when they keep their own size. With mixed page sizes, the page that shrinks most.
     pub page_scale: f64,
+    /// Room for one page in its cell on this sheet and fold (`ImpositionSpec::cell_available_mm`):
+    /// a page up to this size keeps its own size in Original scaling.
+    pub page_room_width_mm: f64,
+    pub page_room_height_mm: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub source_turn_suggestion: Option<SourceTurnSuggestion>,
@@ -599,6 +603,7 @@ pub fn compute_imposition_summary(
     };
 
     let total_creep = effective_creep_mm(spec, caliper_mm, max_sheets_in_sig);
+    let (page_room_width_mm, page_room_height_mm) = spec.cell_available_mm();
     ImpositionSummary {
         pages_per_sheet: layout.pages_per_sheet,
         spine_fold_layers: layout.spine_fold_layers,
@@ -616,8 +621,16 @@ pub fn compute_imposition_summary(
         effective_creep_mm: total_creep,
         creep_step_mm: creep_step(total_creep, max_sheets_in_sig, spec.format),
         page_scale: fit.scale,
+        page_room_width_mm,
+        page_room_height_mm,
         source_turn_suggestion,
     }
+}
+
+/// The scale an upright page of this size prints at on the sheet: `page_scale` for a manuscript
+/// with this trim.
+pub fn upright_page_scale(spec: &ImpositionSpec, width_mm: f64, height_mm: f64) -> f64 {
+    SourceFit::new(spec, Some((width_mm, height_mm)), true).scale
 }
 
 // PDF mark coordinates use thousandths of a point. A smaller round-trip

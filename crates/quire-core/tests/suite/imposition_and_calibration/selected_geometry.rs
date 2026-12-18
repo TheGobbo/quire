@@ -456,3 +456,103 @@ fn a_page_that_fits_its_cell_keeps_scale_one_unless_fit_mode_resizes_it() {
     assert!(grown > 1.0);
     near(grown, ratio);
 }
+
+#[test]
+fn each_trim_preset_reports_the_scale_its_page_would_print_at() {
+    use quire_core::model::TrimPreset;
+    use quire_core::session::TypographyPatch;
+    let mut session = QuireSession::new();
+    session
+        .import_source(&quire_core::importer::MarkdownImporter, b"# One\n\nA")
+        .unwrap();
+    // Folio and quarto on A4 put A5 on both sides of its cell; the larger sheets leave room.
+    for (sheet_w, sheet_h) in [(210., 297.), (297., 210.), (305., 457.)] {
+        for format in [ImpositionFormat::Folio, ImpositionFormat::Quarto] {
+            for scaling_mode in [ScalingMode::Original, ScalingMode::Fit] {
+                let settings = session
+                    .set_imposition(
+                        1,
+                        ImpositionPatch {
+                            sheet_width_mm: Some(sheet_w),
+                            sheet_height_mm: Some(sheet_h),
+                            format: Some(format),
+                            scaling_mode: Some(scaling_mode),
+                            ..Default::default()
+                        },
+                    )
+                    .unwrap();
+                let presets = settings.trim_presets.clone();
+                assert_eq!(
+                    presets.iter().map(|fit| fit.preset).collect::<Vec<_>>(),
+                    TrimPreset::ALL
+                );
+                for fit in &presets {
+                    assert_eq!((fit.width_mm, fit.height_mm), fit.preset.size_mm());
+                    let picked = session
+                        .set_typography(
+                            1,
+                            TypographyPatch {
+                                trim_width_mm: Some(fit.width_mm),
+                                trim_height_mm: Some(fit.height_mm),
+                                ..Default::default()
+                            },
+                        )
+                        .unwrap();
+                    // The page size the user picks prints at the scale its preset promised.
+                    near(picked.imposition_summary.page_scale, fit.page_scale);
+                    // The other presets do not depend on the current page size.
+                    assert_eq!(picked.trim_presets, presets);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_pdf_book_offers_no_trim_presets() {
+    let pdf = synthetic_pdf_with_sizes(4, |_| (140., 200.));
+    let mut session = QuireSession::new();
+    session.import_pdf(Some("book.pdf"), pdf).unwrap();
+    assert!(
+        session
+            .get_volume_settings(1)
+            .unwrap()
+            .trim_presets
+            .is_empty()
+    );
+}
+
+#[test]
+fn the_page_room_is_the_largest_page_that_keeps_its_size() {
+    for format in [
+        ImpositionFormat::Folio,
+        ImpositionFormat::Quarto,
+        ImpositionFormat::Octavo,
+    ] {
+        for sheet_margin_mm in [0.0, 5.0] {
+            let spec = ImpositionSpec {
+                format,
+                sheet_margin_mm,
+                ..Default::default()
+            };
+            let scale = |w: f64, h: f64| {
+                let query = ImpositionPreviewQuery {
+                    source_page_w_mm: Some(w),
+                    source_page_h_mm: Some(h),
+                    upright_source: true,
+                    ..Default::default()
+                };
+                preview_imposition(&spec, &query).unwrap().summary
+            };
+            let (room_w, room_h) = spec.cell_available_mm();
+            let summary = scale(room_w, room_h);
+            assert_eq!(
+                (summary.page_room_width_mm, summary.page_room_height_mm),
+                (room_w, room_h)
+            );
+            assert_eq!(summary.page_scale, 1.0);
+            assert!(scale(room_w + 1.0, room_h).page_scale < 1.0);
+            assert!(scale(room_w, room_h + 1.0).page_scale < 1.0);
+        }
+    }
+}

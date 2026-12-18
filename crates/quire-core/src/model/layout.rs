@@ -1504,6 +1504,31 @@ impl AddedPage {
     }
 }
 
+/// Page sizes offered by name. The core holds them so it can say how each one lands on the sheet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+pub enum TrimPreset {
+    A5,
+    Trade,
+    Pocket,
+    Royal,
+}
+
+impl TrimPreset {
+    pub const ALL: [Self; 4] = [Self::A5, Self::Trade, Self::Pocket, Self::Royal];
+
+    /// `(width_mm, height_mm)`; Trade is 6 × 9 in.
+    pub const fn size_mm(self) -> (f64, f64) {
+        match self {
+            Self::A5 => (148.0, 210.0),
+            Self::Trade => (152.4, 228.6),
+            Self::Pocket => (110.0, 178.0),
+            Self::Royal => (156.0, 234.0),
+        }
+    }
+}
+
 /// Craft-first physical typography specification (defaults to A5 trim for A4 folio binding).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
