@@ -340,6 +340,8 @@ describe('Impose schematic diagram geometry invariants', () => {
         },
       },
       back: [],
+      back_off_x: 0,
+      back_off_y: 0,
       shift_per_offset_x: -1,
       shift_per_offset_y: 1,
     };
