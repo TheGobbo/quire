@@ -572,7 +572,14 @@ impl ImpositionSpec {
         let margin_limit = min_cell_w.min(min_cell_h) - 5.0;
         if self.sheet_margin_mm >= margin_limit {
             return Err(SpecError::Room(RoomShortfall::SheetMargin {
-                fields: vec!["sheet_margin_mm".into()],
+                fields: [
+                    "sheet_margin_mm",
+                    "format",
+                    "sheet_width_mm",
+                    "sheet_height_mm",
+                ]
+                .map(String::from)
+                .to_vec(),
                 value_mm: self.sheet_margin_mm,
                 max_mm: (((margin_limit * 10.0).ceil() - 1.0) / 10.0).max(0.0),
                 sheet_width_mm: self.sheet_width_mm,
