@@ -49,6 +49,8 @@ pub struct Replaced {
     /// Questions about the book's containers (parts, volumes): lost, or renamed. A format that
     /// flattens nesting changes them.
     pub container_questions: Vec<String>,
+    /// Chapters left out of print that the file lacked and the replacement kept.
+    pub excluded_chapters_kept: usize,
     /// Settings, framing and captions that differ after the replacement.
     pub settings_lost: Vec<String>,
     pub changes: Vec<Change>,
@@ -222,6 +224,7 @@ fn replace_with_own_export(
         chapters,
         questions,
         container_questions,
+        excluded_chapters_kept: report.excluded_chapters_kept,
         settings_lost: settings_lost(project, &after),
         changes: before.changes_to(&Inventory::of_project(&after)),
     }
