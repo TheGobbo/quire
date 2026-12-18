@@ -32,6 +32,7 @@ unicode-normalization.workspace = true
 mimalloc = { version = "0.1.52", features = ["v2", "no_thp"] }
 
 [dev-dependencies]
+image.workspace = true
 quire-core = { workspace = true, features = ["testkit"] }
 zip.workspace = true
 

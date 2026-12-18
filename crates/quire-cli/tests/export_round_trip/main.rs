@@ -1,0 +1,80 @@
+//! A book that leaves Quire as a file and comes back loses nothing without saying so.
+//!
+//! Every format a book can leave as and return from (`.quire`, EPUB, Word, Markdown) is checked
+//! on made-up books that hold every feature, against four rules: one trip loses only what the
+//! format cannot hold (and says so), a second trip changes nothing, a chain of formats loses no
+//! more than its weakest hop, and replacing the manuscript with Quire's own export keeps the
+//! book. Typst source is export only, and an imported PDF is fixed pages, so neither comes back.
+//! `corpus_books_keep_the_round_trip_guarantee` runs the same rules over a local corpus.
+
+mod audit;
+mod books;
+mod corpus;
+mod invariants;
+mod limits;
+mod trip;
+
+use std::sync::OnceLock;
+
+use audit::Audit;
+
+/// Audits run once and are shared, because each one exports and imports a book many times.
+fn audits() -> &'static [(&'static str, Audit)] {
+    static AUDITS: OnceLock<Vec<(&'static str, Audit)>> = OnceLock::new();
+    AUDITS.get_or_init(|| {
+        books::all()
+            .into_iter()
+            .map(|(name, book)| (name, audit::audit(&book)))
+            .collect()
+    })
+}
+
+#[track_caller]
+fn assert_none(rule: fn(&Audit) -> Vec<String>) {
+    let mut found = Vec::new();
+    for (name, audit) in audits() {
+        found.extend(
+            invariants::failures(audit)
+                .into_iter()
+                .map(|v| format!("{name}: {v}")),
+        );
+        found.extend(rule(audit).into_iter().map(|v| format!("{name}: {v}")));
+    }
+    assert!(found.is_empty(), "{}", found.join("\n"));
+}
+
+#[test]
+fn one_trip_loses_only_what_the_format_cannot_hold() {
+    assert_none(invariants::one_trip_loses_only_what_the_format_cannot_hold);
+}
+
+#[test]
+fn second_trip_changes_nothing() {
+    assert_none(invariants::second_trip_changes_nothing);
+}
+
+#[test]
+fn chains_lose_no_more_than_their_weakest_hop() {
+    assert_none(invariants::chains_lose_no_more_than_their_weakest_hop);
+}
+
+#[test]
+fn replacing_with_own_export_keeps_the_book() {
+    assert_none(invariants::replacing_with_own_export_keeps_the_book);
+}
+
+#[test]
+fn every_declared_limit_still_happens() {
+    let (_, audit) = audits()
+        .iter()
+        .find(|(name, _)| *name == books::EVERY_FEATURE)
+        .expect("every-feature book");
+    let found = invariants::every_limit_still_happens(audit);
+    assert!(found.is_empty(), "{}", found.join("\n"));
+}
+
+#[test]
+#[ignore = "needs the local corpus: set QUIRE_CORPUS_DIR"]
+fn corpus_books_keep_the_round_trip_guarantee() {
+    corpus::run();
+}

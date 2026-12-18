@@ -1,0 +1,165 @@
+//! The four parts of the round-trip guarantee, checked on one audited book. Each check returns
+//! the violations it found, so a corpus run can list every book before failing.
+
+use std::collections::BTreeSet;
+
+use quire_core::testkit::book_diff::{Change, Feature};
+
+use crate::audit::{Audit, warning_name};
+use crate::limits::{Allowance, limits};
+use crate::trip::{Chapters, Format};
+
+/// One trip keeps everything the format holds, and names what it cannot hold.
+pub fn one_trip_loses_only_what_the_format_cannot_hold(audit: &Audit) -> Vec<String> {
+    let mut out = Vec::new();
+    for trip in &audit.trips {
+        let shown: BTreeSet<String> = trip.warnings.iter().map(warning_name).collect();
+        let allowed = limits(trip.format);
+        for change in &trip.changes {
+            match allowed.iter().find(|l| l.feature == change.feature) {
+                None => out.push(format!(
+                    "{}: {change} is not something the format drops",
+                    trip.format.name()
+                )),
+                Some(l) => {
+                    if let Allowance::Warned(kind) = l.allowance
+                        && !shown.contains(kind)
+                    {
+                        out.push(format!(
+                            "{}: {change} without the {kind} warning",
+                            trip.format.name()
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// A second trip through the same format changes nothing.
+pub fn second_trip_changes_nothing(audit: &Audit) -> Vec<String> {
+    audit
+        .trips
+        .iter()
+        .flat_map(|t| {
+            t.drift
+                .iter()
+                .take(5)
+                .map(move |d| format!("{} second trip: {d}", t.format.name()))
+        })
+        .collect()
+}
+
+/// A chain of formats loses no more than its weakest hop: each feature ends between the lowest
+/// and highest count any one hop of the chain gives on its own.
+pub fn chains_lose_no_more_than_their_weakest_hop(audit: &Audit) -> Vec<String> {
+    let mut out = Vec::new();
+    for chain in &audit.chains {
+        let hops: Vec<_> = audit
+            .trips
+            .iter()
+            .filter(|t| chain.formats.contains(&t.format))
+            .collect();
+        if hops.len() != distinct(chain.formats) {
+            continue;
+        }
+        for change in &chain.changes {
+            let singles = hops.iter().map(|t| t.after.count(change.feature));
+            let (low, high) = singles.fold((usize::MAX, 0), |(lo, hi), n| (lo.min(n), hi.max(n)));
+            if change.after < low || change.after > high {
+                out.push(format!(
+                    "chain {}: {change}, single trips give {low}..={high}",
+                    chain_name(chain.formats)
+                ));
+            }
+        }
+    }
+    out
+}
+
+/// Replacing the manuscript with Quire's own full export keeps settings, pictures and captions,
+/// changes only what one trip through that format changes, and asks nothing unless that trip
+/// warned it dropped part of the book's structure.
+pub fn replacing_with_own_export_keeps_the_book(audit: &Audit) -> Vec<String> {
+    let mut out = Vec::new();
+    for r in audit
+        .replaced
+        .iter()
+        .filter(|r| r.chapters == Chapters::All)
+    {
+        let name = r.format.name();
+        let warned_drop = audit.trips.iter().any(|t| {
+            t.format == r.format
+                && t.changes.iter().any(|c| {
+                    limits(r.format).iter().any(|l| {
+                        l.feature == c.feature && matches!(l.allowance, Allowance::Warned(_))
+                    })
+                })
+        });
+        if !warned_drop {
+            for q in &r.questions {
+                out.push(format!("replace {name}: asks {q}"));
+            }
+        }
+        for s in &r.settings_lost {
+            out.push(format!("replace {name}: loses {s}"));
+        }
+        let trip: Vec<&Change> = audit
+            .trips
+            .iter()
+            .filter(|t| t.format == r.format)
+            .flat_map(|t| &t.changes)
+            .collect();
+        let settings: BTreeSet<Feature> = limits(r.format)
+            .iter()
+            .filter(|l| l.allowance == Allowance::QuireSetting)
+            .map(|l| l.feature)
+            .collect();
+        for change in &r.changes {
+            if settings.contains(&change.feature) || !trip.contains(&change) {
+                out.push(format!("replace {name}: {change}"));
+            }
+        }
+    }
+    out
+}
+
+/// Every declared limit still happens on a book that holds every feature.
+pub fn every_limit_still_happens(audit: &Audit) -> Vec<String> {
+    let mut out = Vec::new();
+    for trip in &audit.trips {
+        for l in limits(trip.format) {
+            if !trip.changes.iter().any(|c| c.feature == l.feature) {
+                out.push(format!(
+                    "{}: {} is listed as dropped but came through",
+                    trip.format.name(),
+                    l.feature
+                ));
+            }
+        }
+    }
+    out
+}
+
+pub fn failures(audit: &Audit) -> Vec<String> {
+    audit.failures.clone()
+}
+
+fn distinct(formats: &[Format]) -> usize {
+    let mut seen: Vec<Format> = Vec::new();
+    for f in formats {
+        if !seen.contains(f) {
+            seen.push(*f);
+        }
+    }
+    seen.len()
+}
+
+pub fn chain_name(formats: &[Format]) -> String {
+    formats
+        .iter()
+        .map(|f| f.name())
+        .collect::<Vec<_>>()
+        .join(">")
+}
