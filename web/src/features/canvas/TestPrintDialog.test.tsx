@@ -26,6 +26,11 @@ it('names a Fit page by its printed size alone', async () => {
   });
   const host = document.body.appendChild(document.createElement('div'));
   const root = createRoot(host);
+  cleanups.push(() => {
+    act(() => root.unmount());
+    handle.dispose();
+    document.body.innerHTML = '';
+  });
   await act(async () => root.render(
     <I18nProvider initialLocale="en">
       <StudioStoreContext.Provider value={store}>
@@ -33,12 +38,7 @@ it('names a Fit page by its printed size alone', async () => {
       </StudioStoreContext.Provider>
     </I18nProvider>,
   ));
-  cleanups.push(() => {
-    act(() => root.unmount());
-    handle.dispose();
-    document.body.innerHTML = '';
-  });
   const dialog = document.querySelector('[data-testid="test-print-dialog"]')!;
-  expect(dialog.textContent).toContain('148.5 × 210 mm');
+  expect(dialog.textContent).toContain('148.5\u00a0×\u00a0210\u00a0mm');
   expect(dialog.textContent).not.toContain('Fit');
 });

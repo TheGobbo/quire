@@ -800,7 +800,8 @@ fn impose_preview_accepts_the_stored_spec_of_a_calibrated_turned_sheet() {
         print_offset_y_mm: -0.5,
         calibrated_portrait: Some(false),
         ..ImpositionSpec::default()
-    };
+    }
+    .turned();
     let spec_json = serde_json::to_value(&spec).unwrap();
     assert_eq!(spec_json["calibrated_portrait"], false);
     let body = serde_json::json!({ "spec": spec_json }).to_string();
@@ -812,6 +813,16 @@ fn impose_preview_accepts_the_stored_spec_of_a_calibrated_turned_sheet() {
         ),
     );
     assert!(resp.starts_with("HTTP/1.1 200 OK"), "{resp}");
+    // The preview reads the field: the sheet was calibrated landscape and now prints portrait.
+    let json_body = resp.split("\r\n\r\n").nth(1).unwrap_or("");
+    let parsed: serde_json::Value = serde_json::from_str(json_body).unwrap();
+    let codes: Vec<&str> = parsed["structured_warnings"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|w| w["code"].as_str())
+        .collect();
+    assert!(codes.contains(&"calibration_sheet_turned"), "{codes:?}");
     let _ = fs::remove_dir_all(tmp_root);
 }
 
