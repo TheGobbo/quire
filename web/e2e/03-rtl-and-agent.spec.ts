@@ -120,7 +120,7 @@ test.describe('RTL Isolation & @ui-sdk/react/agent Bridge', () => {
     );
   });
 
-  test('@ui-sdk/react/agent drives closed selects, batched Typeset act, Typeset Full Book, unique dialog Close, and confirm gate', async ({
+  test('@ui-sdk/react/agent drives a closed select in a dialog, batched Typeset act, Typeset Full Book, unique dialog Close, and confirm gate', async ({
     page,
   }, testInfo) => {
     await page.goto('/studio');
@@ -133,32 +133,53 @@ test.describe('RTL Isolation & @ui-sdk/react/agent Bridge', () => {
     });
     await expect(page.getByTestId('preview-svg-page-1')).toBeVisible();
 
-    // 1. visibleSnapshot filters out offPage noise, and closed Select query returns all Trim presets.
-    const check = await page.evaluate(async () => {
+    // 1. visibleSnapshot filters out offPage noise.
+    const check = await page.evaluate(() => {
       const api = (window as unknown as { __quireAgent: AgentBridge }).__quireAgent;
       const full = api.snapshot();
       const visible = api.visibleSnapshot();
-      const presets = (await api.query({ within: 'Trim preset' })) as Array<{
-        items?: Array<{ value: string; label: string }>;
-      }>;
       return {
         fullCount: full.length,
         visibleCount: visible.length,
         hasOffPageInVisible: visible.some((c) => c.offPage),
-        presetValues: presets?.[0]?.items?.map((i) => i.value) ?? [],
       };
     });
     expect(check.visibleCount).toBeGreaterThan(10);
     expect(check.visibleCount).toBeLessThanOrEqual(check.fullCount);
     expect(check.hasOffPageInVisible).toBe(false);
-    expect(check.presetValues).toContain('trade');
 
-    // 2. Single batched act(): switch Trim preset, set Font size = 11, disable Hyphenate, press unique "Typeset Full Book".
+    // 2. A closed select in a dialog lists all its items to a query, and act() picks one: the page
+    // size in Page & Paper.
+    await page.getByTestId('ribbon-page-paper').click();
+    await expect(page.getByTestId('page-paper-dialog')).toBeVisible();
+    const pageSize = await page.evaluate(async () => {
+      const api = (window as unknown as { __quireAgent: AgentBridge }).__quireAgent;
+      const presets = (await api.query({ within: 'Page size' })) as Array<{
+        items?: Array<{ value: string; label: string }>;
+      }>;
+      const picked = await api.act({
+        steps: [
+          { ref: 'Page size', action: 'setValue', args: ['trade'] },
+          { ref: 'Close', action: 'press' },
+        ],
+      });
+      return { presetValues: presets?.[0]?.items?.map((i) => i.value) ?? [], picked };
+    });
+    expect(pageSize.presetValues).toContain('trade');
+    expect(pageSize.picked.error).toBeUndefined();
+    expect(pageSize.picked.ok).toBe(true);
+    await expect(page.getByTestId('page-paper-dialog')).toBeHidden();
+    await page.getByTestId('ribbon-page-paper').click();
+    await expect(page.getByTestId('select-trim-preset-dialog')).toContainText('Trade');
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('page-paper-dialog')).toBeHidden();
+
+    // 3. Single batched act() on the ribbon: set Font size = 11, disable Hyphenate, press unique
+    // "Typeset Full Book".
     const batched = await page.evaluate(async () => {
       const api = (window as unknown as { __quireAgent: AgentBridge }).__quireAgent;
       const actRes = await api.act({
         steps: [
-          { ref: 'Trim preset', action: 'setValue', args: ['trade'] },
           { ref: 'Size (pt)', action: 'setValue', args: [11] },
           { ref: 'Hyphenate', action: 'setChecked', args: [false] },
           { ref: 'Typeset Full Book', action: 'press' },
@@ -173,7 +194,7 @@ test.describe('RTL Isolation & @ui-sdk/react/agent Bridge', () => {
     expect(typeof batched.telemetry.pages).toBe('number');
     expect(batched.telemetry.pages!).toBeGreaterThanOrEqual(4);
 
-    // 3. Unique dialog "Close" button works directly by plain label (no duplicate collision with Dismiss X).
+    // 4. Unique dialog "Close" button works directly by plain label (no duplicate collision with Dismiss X).
     const dialogClose = await page.evaluate(async () => {
       const api = (window as unknown as { __quireAgent: AgentBridge }).__quireAgent;
       const opened = await api.act({ steps: [{ ref: 'Settings', action: 'press' }] });
@@ -185,7 +206,7 @@ test.describe('RTL Isolation & @ui-sdk/react/agent Bridge', () => {
     expect(dialogClose.closed.ok).toBe(true);
     await expect(page.getByTestId('settings-dialog')).toBeHidden();
 
-    // 4. Destructive Quit Local Quire button is blocked by data-agent-confirm in Native Mode.
+    // 5. Destructive Quit Local Quire button is blocked by data-agent-confirm in Native Mode.
     if (testInfo.project.name === 'local-native') {
       const quitAttempt = await page.evaluate(async () => {
         const api = (window as unknown as { __quireAgent: AgentBridge }).__quireAgent;
