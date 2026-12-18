@@ -1,12 +1,13 @@
 import { isCompileCurrent, isImposedViewCurrent, selectCurrentSheets } from '@/state/store/helpers';
 import { encodeOutputSide, spreadStart } from '@/features/canvas/spreadMath';
-import type { ChapterView } from '@/client/types';
+import type { ChapterView, LineBounds, WidowOrphanIssue } from '@/client/types';
 import type { MessageKey } from '@/i18n';
 import type { RibbonTabId, StudioStore } from '@/state/studioStore';
 import { draftLostTarget } from '@/state/store/textWrites';
 import { PAGE_NUMBER_POSITIONS } from '@/features/bookOptions/bookOptions.options';
 import { SEWING_MODES } from '@/features/imposeOptions/imposeOptions.options';
-import { hasTypographicQuotes } from './editEvidence';
+import { movedEndings } from './changeCues';
+import { hasTypographicQuotes, quoteExample } from './editEvidence';
 import { SAMPLE_MANIFEST, type SampleManifest } from './manifest';
 
 /** Ideas the tutorial teaches, in order. The ledger proves no step names one before it is taught. */
@@ -181,6 +182,42 @@ export interface TutorialRow {
   completesStep?: true;
 }
 
+/** Where a change shows: a box on a page of the spread, or a paragraph in Text view. */
+export type ChangeAnchor =
+  | { page: number; bounds?: LineBounds }
+  | { nodeId: number; block: number };
+
+/** What changed, as the guide names it. The wording belongs to the view. */
+export type ChangeKind = 'quotes' | 'folio' | 'widow' | 'orphan' | 'short_page' | 'ending_moved';
+
+/**
+ * One spot the learner should look at after a change. `here`: the thing is now here. `gone`: the
+ * thing was here and is not any more. The tutorial holds a cue until the learner leaves the step
+ * or dismisses it by `key`.
+ */
+export interface ChangeCue {
+  /** Unique among the cues one step returns, and stable while the change holds. */
+  key: string;
+  kind: ChangeKind;
+  mode: 'here' | 'gone';
+  anchor: ChangeAnchor;
+  /** Numbers the note can quote: a line count, a page. */
+  facts?: Readonly<Record<string, number>>;
+  /** The title of the chapter the note names. */
+  chapter?: string;
+  /** The changed text as it read before, for the note's Before view. */
+  before?: string;
+}
+
+export interface CueContext extends CheckContext {
+  /** Rows of the step that passed, so a cue can follow the row that made the change. */
+  latched: number;
+  /** Every row passed. */
+  done: boolean;
+  /** Isolated lines the learner saw on this visit before turning the guard on. */
+  seenBreaks: readonly WidowOrphanIssue[];
+}
+
 export interface TutorialStep {
   id: StepId;
   title: MessageKey;
@@ -201,6 +238,11 @@ export interface TutorialStep {
    * learner left the step or another book opened meanwhile.
    */
   starter: (get: () => StudioStore, m: SampleManifest, isCurrent: () => boolean) => Promise<void>;
+  /**
+   * The spots that show what the learner's change did, from the store alone. A step that
+   * changes the book has one unless its result already sits where the learner looks.
+   */
+  changeCues?: (s: TutorialSlice, ctx: CueContext) => readonly ChangeCue[];
 }
 
 export function firstChapterId(s: Pick<StudioStore, 'structure'>): number | null {
@@ -471,6 +513,55 @@ function sheetsRequested(s: TutorialSlice, { starter }: CheckContext): boolean {
     s.exportedImposedPdfCount > starter.exportedImposedPdfCount;
 }
 
+/** The paragraph whose quotes the `quotes` step compares, once Smart Typography curled them. */
+function quoteCues(s: TutorialSlice, { starter, latched, manifest }: CueContext): readonly ChangeCue[] {
+  const first = firstChapterId(s);
+  if (latched < 1 || first === null || !quoteExample(starter.activeChapter, s.activeChapter, true)) return [];
+  const block = manifest.targets.markerBlock + 1;
+  const before = starter.activeChapter?.blocks.find((b) => b.index === block)?.text;
+  return [{ key: 'quotes', kind: 'quotes', mode: 'here', anchor: { nodeId: first, block }, ...(before ? { before } : {}) }];
+}
+
+/** The first printed page number, once the book is typeset with the numbers set. */
+function folioCues(s: TutorialSlice, { done }: CueContext): readonly ChangeCue[] {
+  const folio = s.diagnostics?.first_folio;
+  if (!done || !folio || !isCompileCurrent(s)) return [];
+  return [{ key: 'folio', kind: 'folio', mode: 'here', anchor: { page: folio.page, bounds: folio.bounds } }];
+}
+
+/** Where each isolated line the learner saw printed, once the guard has put it back. */
+function breakCues(s: TutorialSlice, { seenBreaks }: CueContext): readonly ChangeCue[] {
+  const issues = s.diagnostics?.widows_and_orphans;
+  if (!s.volumeSettings?.layout.widow_orphan_control || !issues || !isCompileCurrent(s)) return [];
+  const remaining = new Set(issues.map((line) => `${line.kind}-${line.page}`));
+  const pages = s.diagnostics?.total_pages ?? 0;
+  // A page past the guarded book's end no longer prints, so no mark has a page to sit on.
+  return seenBreaks.flatMap(({ kind, page, bounds }) => {
+    const key = `${kind}-${page}`;
+    return bounds && page <= pages && !remaining.has(key) ? [{ key, kind, mode: 'gone' as const, anchor: { page, bounds } }] : [];
+  });
+}
+
+/**
+ * Before Tighten, the short pages and their lines. After it, where each fixed chapter's lines
+ * went: an old page left blank keeps a mark on the lines that are gone; otherwise the old page
+ * now shows other text, so the mark moves to the page the chapter now ends on.
+ */
+function endingCues(s: TutorialSlice, { starter, latched }: CueContext): readonly ChangeCue[] {
+  const fixed = changedEndings(starter, s);
+  if (fixed) {
+    return movedEndings(starter, s, fixed).map(({ nodeId, chapter, from, to, blank, lines, bounds }): ChangeCue => {
+      const facts = { lines, from, to };
+      return blank
+        ? { key: `ending-${nodeId}`, kind: 'ending_moved', mode: 'gone', anchor: { page: from, ...(bounds ? { bounds } : {}) }, facts }
+        : { key: `ending-${nodeId}`, kind: 'ending_moved', mode: 'here', anchor: { page: to }, facts, chapter };
+    });
+  }
+  if (latched < 2 || !isCompileCurrent(s)) return [];
+  return (s.diagnostics?.short_trailing_pages ?? []).flatMap(({ node_id: id, page, bounds, trailing_lines: lines }) =>
+    bounds ? [{ key: `short-${id}`, kind: 'short_page' as const, mode: 'here' as const, anchor: { page, bounds }, facts: { lines } }] : []);
+}
+
 export const STEPS: readonly TutorialStep[] = [
   {
     id: 'spreads',
@@ -501,6 +592,7 @@ export const STEPS: readonly TutorialStep[] = [
   {
     id: 'edit',
     changesBook: true,
+    // No change cue: the learner edits the paragraph in place, and the result quotes the removed word.
     title: 'tutorial.step.edit.title',
     body: 'tutorial.step.edit.body',
     teaches: ['paragraph_edit'],
@@ -556,6 +648,7 @@ export const STEPS: readonly TutorialStep[] = [
     body: 'tutorial.step.quotes.body',
     teaches: ['ribbon_tab', 'smart_typography'],
     requires: ['text_view'],
+    changeCues: quoteCues,
     // The quotation to compare sits in the first chapter, in whichever view the reader is in.
     starter: async (get) => {
       const first = firstChapterId(get());
@@ -595,6 +688,7 @@ export const STEPS: readonly TutorialStep[] = [
     body: 'tutorial.step.typeset.body',
     teaches: ['book_options', 'running_head', 'compile'],
     requires: ['ribbon_tab'],
+    changeCues: folioCues,
     // Undo and Redo drop the compile. Back to a step whose page numbers are set shows its result.
     starter: async (get, m) => {
       if (get().volumeSettings?.layout.page_number_position === m.expected.pageNumberPosition) await ensureCompiled(get);
@@ -639,6 +733,7 @@ export const STEPS: readonly TutorialStep[] = [
     body: 'tutorial.step.inspect.body',
     teaches: ['craft_inspector', 'widows_orphans'],
     requires: ['compile'],
+    changeCues: breakCues,
     starter: async (get) => {
       closeInspector(get);
       // Keep findings collapsed on first open so the learner can locate each section.
@@ -696,6 +791,7 @@ export const STEPS: readonly TutorialStep[] = [
     body: 'tutorial.step.endings.body',
     teaches: ['short_trailing_page', 'tighten_spacing'],
     requires: ['compile', 'craft_inspector'],
+    changeCues: endingCues,
     starter: async (get) => {
       if (get().canvasView !== 'spread') get().switchCanvasView('spread');
       await ensureCompiled(get);
@@ -746,6 +842,7 @@ export const STEPS: readonly TutorialStep[] = [
   {
     id: 'impose',
     changesBook: true,
+    // No change cue: the result turns the sheet showing the sewing marks into view and draws its fold guides.
     title: 'tutorial.step.impose.title',
     body: 'tutorial.step.impose.body',
     teaches: ['signature', 'sewing_marks', 'imposition'],

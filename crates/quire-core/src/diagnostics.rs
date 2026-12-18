@@ -54,6 +54,10 @@ pub struct ShortTrailingPage {
     pub page: usize,
     pub trailing_lines: usize,
     pub trailing_fill_ratio: f64,
+    /// Union of the trailing lines on `page`, as fractions of the page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub bounds: Option<LineBounds>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -74,6 +78,14 @@ pub struct LineBounds {
     pub top: f64,
     pub width: f64,
     pub height: f64,
+}
+
+/// A printed page number: its 1-based page and its extent as fractions of that page.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+pub struct FolioMark {
+    pub page: usize,
+    pub bounds: LineBounds,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -161,6 +173,10 @@ pub struct BookDiagnostics {
     /// Auto-generated / customizable book chrome pages (Title page, Book/Part dividers, End page).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub special_pages: Vec<SpecialPageMarker>,
+    /// The first page that prints a page number, and where the number prints.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub first_folio: Option<FolioMark>,
     /// Multi-page chapters whose final page has 1..=4 trailing lines.
     pub short_trailing_pages: Vec<ShortTrailingPage>,
     /// Genuine single-line widows and orphans verified across page boundaries.
@@ -561,7 +577,7 @@ pub(crate) fn analyze_document_with_sources(
                 .is_some_and(|next_start| next_start.page.get() == end_page);
 
         let end_page_idx = end_page.saturating_sub(1);
-        let (trailing_lines, trailing_fill_ratio) =
+        let (trailing_lines, trailing_fill_ratio, trailing_bounds) =
             if let Some(summary) = page_summaries.get(end_page_idx) {
                 let min_y_pt = if start_page == end_page {
                     start_pos.point.y.to_pt() - 1.0
@@ -574,10 +590,10 @@ pub(crate) fn analyze_document_with_sources(
                 } else if let Some(page) = document.pages().get(end_page_idx) {
                     measure_page_body_lines(&page.frame, &book.layout, min_y_pt, max_y_pt)
                 } else {
-                    (0, 0.0)
+                    (0, 0.0, None)
                 }
             } else {
-                (0, 0.0)
+                (0, 0.0, None)
             };
 
         let title = titles_by_id
@@ -600,6 +616,7 @@ pub(crate) fn analyze_document_with_sources(
                 page: end_page,
                 trailing_lines,
                 trailing_fill_ratio,
+                bounds: trailing_bounds,
             });
         }
 
@@ -779,6 +796,7 @@ pub(crate) fn analyze_document_with_sources(
         .iter()
         .map(|w| w.message.clone())
         .collect();
+    let first_folio = locate_first_folio(document, &book.layout);
 
     BookDiagnostics {
         total_pages,
@@ -786,6 +804,7 @@ pub(crate) fn analyze_document_with_sources(
         estimated_spine_mm,
         chapters,
         special_pages,
+        first_folio,
         short_trailing_pages,
         widows_and_orphans,
         image_warnings,
@@ -835,6 +854,7 @@ pub fn analyze_pdf_document(
         estimated_spine_mm,
         chapters: Vec::new(),
         special_pages: Vec::new(),
+        first_folio: None,
         short_trailing_pages: Vec::new(),
         widows_and_orphans: Vec::new(),
         image_warnings: Vec::new(),
@@ -1132,7 +1152,7 @@ struct LineBox<'a> {
     text: String,
 }
 
-impl LineBox<'_> {
+impl<'a> LineBox<'a> {
     fn source(&self, sources: &GlyphSources<'_>) -> Option<SourceBlock> {
         // Only candidate breaks need a lookup. A styled line can have several runs,
         // but a body paragraph cannot share a line with a different paragraph.
@@ -1147,10 +1167,55 @@ impl LineBox<'_> {
 
     /// `None` when the line prints entirely outside the page.
     fn bounds(&self, page_w: f64, page_h: f64) -> Option<LineBounds> {
-        let left = (self.min_x / page_w).clamp(0.0, 1.0);
-        let top = (self.top / page_h).clamp(0.0, 1.0);
-        let width = (self.max_x / page_w).clamp(0.0, 1.0) - left;
-        let height = (self.bottom / page_h).clamp(0.0, 1.0) - top;
+        LineBounds::from_points(
+            self.min_x,
+            self.top,
+            self.max_x,
+            self.bottom,
+            page_w,
+            page_h,
+        )
+    }
+
+    /// A line of one run. `y` is its baseline; its height is the run font's ascender to descender.
+    fn of_span(span: BodySpan<'a>) -> Self {
+        let BodySpan {
+            y,
+            x0,
+            x1,
+            run,
+            clipped,
+        } = span;
+        let metrics = run.font.metrics();
+        LineBox {
+            run,
+            y,
+            top: y - metrics.ascender.at(run.size).to_pt(),
+            bottom: y - metrics.descender.at(run.size).to_pt(),
+            min_x: x0,
+            max_x: x1,
+            left_clipped: clipped,
+            right_clipped: clipped,
+            text: run.text.to_string(),
+        }
+    }
+}
+
+impl LineBounds {
+    /// Converts a box in page points to page fractions. `None` when it prints entirely
+    /// outside the page.
+    fn from_points(
+        min_x: f64,
+        top: f64,
+        max_x: f64,
+        bottom: f64,
+        page_w: f64,
+        page_h: f64,
+    ) -> Option<Self> {
+        let left = (min_x / page_w).clamp(0.0, 1.0);
+        let top = (top / page_h).clamp(0.0, 1.0);
+        let width = (max_x / page_w).clamp(0.0, 1.0) - left;
+        let height = (bottom / page_h).clamp(0.0, 1.0) - top;
         (width > 0.0 && height > 0.0).then_some(LineBounds {
             left,
             top,
@@ -1423,47 +1488,27 @@ fn group_spans_into_lines(mut spans: Vec<BodySpan<'_>>) -> Vec<LineBox<'_>> {
     spans.sort_by(|a, b| a.y.total_cmp(&b.y).then_with(|| a.x0.total_cmp(&b.x0)));
 
     let mut lines: Vec<LineBox<'_>> = Vec::new();
-    for BodySpan {
-        y,
-        x0,
-        x1,
-        run,
-        clipped,
-    } in spans
-    {
-        let text = run.text.as_str();
-        let metrics = run.font.metrics();
-        let top = y - metrics.ascender.at(run.size).to_pt();
-        let bottom = y - metrics.descender.at(run.size).to_pt();
+    for span in spans {
+        let next = LineBox::of_span(span);
         if let Some(prev) = lines.last_mut()
-            && (y - prev.y).abs() <= 2.5
+            && (next.y - prev.y).abs() <= 2.5
         {
-            prev.top = prev.top.min(top);
-            prev.bottom = prev.bottom.max(bottom);
-            if x0 < prev.min_x {
-                prev.min_x = x0;
-                prev.left_clipped = clipped;
+            prev.top = prev.top.min(next.top);
+            prev.bottom = prev.bottom.max(next.bottom);
+            if next.min_x < prev.min_x {
+                prev.min_x = next.min_x;
+                prev.left_clipped = next.left_clipped;
             }
-            if x1 > prev.max_x {
-                prev.max_x = x1;
-                prev.right_clipped = clipped;
+            if next.max_x > prev.max_x {
+                prev.max_x = next.max_x;
+                prev.right_clipped = next.right_clipped;
             }
-            if !prev.text.is_empty() && !prev.text.ends_with(' ') && !text.starts_with(' ') {
+            if !prev.text.is_empty() && !prev.text.ends_with(' ') && !next.text.starts_with(' ') {
                 prev.text.push(' ');
             }
-            prev.text.push_str(text);
+            prev.text.push_str(&next.text);
         } else {
-            lines.push(LineBox {
-                run,
-                y,
-                top,
-                bottom,
-                min_x: x0,
-                max_x: x1,
-                left_clipped: clipped,
-                right_clipped: clipped,
-                text: text.to_string(),
-            });
+            lines.push(next);
         }
     }
     lines
@@ -1495,29 +1540,49 @@ fn extract_page_summary<'a>(
     }
 }
 
+/// Counts the lines with a baseline in `min_y_pt..=max_y_pt`, the fill down to the last
+/// of them, and the union of their boxes as page fractions.
 fn measure_lines_in_range(
     lines: &[LineBox<'_>],
     layout: &LayoutSpec,
     min_y_pt: f64,
     max_y_pt: f64,
-) -> (usize, f64) {
+) -> (usize, f64, Option<LineBounds>) {
     let mut count = 0usize;
     let mut last_y = None;
+    let (mut min_x, mut top, mut max_x, mut bottom) = (
+        f64::INFINITY,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::NEG_INFINITY,
+    );
     for line in lines {
         if line.y >= min_y_pt && line.y <= max_y_pt {
             count += 1;
             last_y = Some(line.y);
+            min_x = min_x.min(line.min_x);
+            top = top.min(line.top);
+            max_x = max_x.max(line.max_x);
+            bottom = bottom.max(line.bottom);
         }
     }
     if count == 0 {
-        return (0, 0.0);
+        return (0, 0.0, None);
     }
     let body_top = layout.margin_top_mm * MM_TO_PT;
     let body_height = ((layout.trim_height_mm - layout.margin_top_mm - layout.margin_bottom_mm)
         * MM_TO_PT)
         .max(1.0);
     let fill = ((last_y.unwrap_or(body_top) - body_top) / body_height).clamp(0.0, 1.0);
-    (count, fill)
+    let bounds = LineBounds::from_points(
+        min_x,
+        top,
+        max_x,
+        bottom,
+        layout.trim_width_mm * MM_TO_PT,
+        layout.trim_height_mm * MM_TO_PT,
+    );
+    (count, fill, bounds)
 }
 
 fn measure_page_body_lines(
@@ -1525,9 +1590,58 @@ fn measure_page_body_lines(
     layout: &LayoutSpec,
     min_y_pt: f64,
     max_y_pt: f64,
-) -> (usize, f64) {
+) -> (usize, f64, Option<LineBounds>) {
     let summary = extract_page_summary(frame, min_y_pt, max_y_pt, &mut |_, _| false);
     measure_lines_in_range(&summary.body_lines, layout, min_y_pt, max_y_pt)
+}
+
+/// Finds the printed folio on the lowest page that carries a `<quire-folio>` record. Folios
+/// print in the header and footer bands, and a top folio shares its baseline with the running
+/// head, so this matches single runs rather than grouped lines. `None` when no run on that page
+/// prints the recorded number.
+fn locate_first_folio(document: &PagedDocument, layout: &LayoutSpec) -> Option<FolioMark> {
+    let label =
+        Label::new(typst::utils::PicoStr::constant("quire-folio")).expect("valid static label");
+    let introspector = document.introspector();
+    let (number, pos) = introspector
+        .elements()
+        .query(&Selector::Label(label))
+        .iter()
+        .filter_map(|elem| {
+            let meta = elem.to_packed::<MetadataElem>()?;
+            let Value::Str(number) = &meta.value else {
+                return None;
+            };
+            let pos = introspector.position(elem.location()?)?;
+            Some((number.as_str().to_owned(), pos))
+        })
+        .min_by_key(|(_, pos)| pos.page)?;
+    let frame = &document.pages().get(pos.page.get() - 1)?.frame;
+    let mut spans = Vec::new();
+    collect_page_summary_items(
+        frame,
+        Transform::identity(),
+        f64::NEG_INFINITY,
+        f64::INFINITY,
+        &mut false,
+        &mut false,
+        &mut spans,
+        &mut |_, _| false,
+    );
+    let (mx, my) = (pos.point.x.to_pt(), pos.point.y.to_pt());
+    let distance = |span: &BodySpan<'_>| (span.x0 - mx).hypot(span.y - my);
+    let folio = spans
+        .into_iter()
+        .filter(|span| span.run.text.trim() == number)
+        .min_by(|a, b| distance(a).total_cmp(&distance(b)))?;
+    let bounds = LineBox::of_span(folio).bounds(
+        layout.trim_width_mm * MM_TO_PT,
+        layout.trim_height_mm * MM_TO_PT,
+    )?;
+    Some(FolioMark {
+        page: pos.page.get(),
+        bounds,
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1846,6 +1960,7 @@ mod tests {
             estimated_spine_mm: spine,
             chapters: Vec::new(),
             special_pages: Vec::new(),
+            first_folio: None,
             short_trailing_pages: Vec::new(),
             widows_and_orphans: Vec::new(),
             image_warnings: Vec::new(),
