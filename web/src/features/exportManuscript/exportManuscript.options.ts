@@ -3,7 +3,11 @@ import type { VolumeEstimate } from '@/client/types';
 import type { useI18n } from '@/i18n';
 import type { OptionsSectionDef } from '@/ui';
 import { ExportFormatCards, ExportTypstScope } from './ExportManuscriptControls';
-import { type ExportManuscriptFormState, resolveEffectiveScope } from './exportManuscriptModel';
+import {
+  type ExportManuscriptFormState,
+  isManuscriptFormat,
+  resolveEffectiveScope,
+} from './exportManuscriptModel';
 
 type I18n = ReturnType<typeof useI18n>;
 
@@ -15,6 +19,8 @@ export interface ExportManuscriptBuilderContext {
   excludedCount: number;
   /** Typst system-font bundling reads the host's font licenses: Local Native only. */
   showSystemFontsOption: boolean;
+  /** False for an imported PDF, which can only be exported as a `.quire` file. */
+  canTypeset: boolean;
   /** True while an export runs: every control is off without a reason. */
   submitting: boolean;
   /** Format note, unsaved-draft notice and the last export report, under the options. */
@@ -24,15 +30,20 @@ export interface ExportManuscriptBuilderContext {
 export type ExportManuscriptSection = OptionsSectionDef<ExportManuscriptFormState>;
 
 const isTypst = (v: ExportManuscriptFormState) => v.format === 'typst_bundle';
+const isManuscript = (v: ExportManuscriptFormState) => isManuscriptFormat(v.format);
+/** The scope the payload sends, or null for the `.quire` file and the Reading PDF. */
+const scopeOf = (v: ExportManuscriptFormState) =>
+  isManuscriptFormat(v.format) ? resolveEffectiveScope(v.format, v.scope) : null;
 
 /**
- * Export Manuscript as an options dialog without a preview: one section, so no rail. Scope and
- * the options follow the format, and a switch shows only while its payload field is sent.
+ * Export as an options dialog without a preview: one section, so no rail. Scope and the options
+ * follow the manuscript format, and a switch shows only while its payload field is sent. The
+ * `.quire` file and the Reading PDF have no options.
  */
 export function buildExportManuscriptSections(
   ctx: ExportManuscriptBuilderContext,
 ): ExportManuscriptSection[] {
-  const { t, tp, formatNumber, volumes, excludedCount, showSystemFontsOption } = ctx;
+  const { t, tp, formatNumber, volumes, excludedCount, showSystemFontsOption, canTypeset } = ctx;
   const multiVolume = volumes.length > 1;
   const off = () => ctx.submitting;
   const volumeScopeLabel = multiVolume
@@ -42,7 +53,7 @@ export function buildExportManuscriptSections(
   return [
     {
       id: 'export',
-      label: t('exportManuscript.title'),
+      label: t('file.export'),
       items: [
         {
           id: 'format',
@@ -55,6 +66,7 @@ export function buildExportManuscriptSections(
               format: values.format,
               bundleImages: values.bundleImages,
               disabled,
+              canTypeset,
               onSelect: (format) => onChange({ format }),
             }),
         },
@@ -63,7 +75,7 @@ export function buildExportManuscriptSections(
           label: t('exportManuscript.scopeHeading'),
           control: 'segment',
           testId: 'export-scope-control',
-          show: (v) => !isTypst(v),
+          show: (v) => isManuscript(v) && !isTypst(v),
           off,
           options: [
             { value: 'work', label: t('exportManuscript.scope.work'), testId: 'export-scope-work' },
@@ -87,7 +99,7 @@ export function buildExportManuscriptSections(
           label: t('exportManuscript.volumeLabel'),
           control: 'select',
           testId: 'export-volume-select',
-          show: (v) => multiVolume && resolveEffectiveScope(v.format, v.scope) === 'volume',
+          show: (v) => multiVolume && scopeOf(v) === 'volume',
           off,
           get: (v) => String(v.volumeId),
           set: (next) => ({ volumeId: Number(next) }),
@@ -101,6 +113,7 @@ export function buildExportManuscriptSections(
           kind: 'group',
           id: 'options',
           label: t('exportManuscript.optionsHeading'),
+          show: isManuscript,
           off,
           fields: [
             {
@@ -113,14 +126,14 @@ export function buildExportManuscriptSections(
                   : t('exportManuscript.includeExcluded'),
               control: 'switch',
               testId: 'export-opt-include-excluded',
-              show: (v) => resolveEffectiveScope(v.format, v.scope) === 'work',
+              show: (v) => scopeOf(v) === 'work',
             },
             {
               id: 'includeHiddenImages',
               label: t('exportManuscript.includeHiddenImages'),
               control: 'switch',
               testId: 'export-opt-include-hidden',
-              show: (v) => !isTypst(v),
+              show: (v) => isManuscript(v) && !isTypst(v),
             },
             {
               id: 'bundleImages',

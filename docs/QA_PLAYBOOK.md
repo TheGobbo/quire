@@ -178,16 +178,22 @@ const controls = await page.evaluate(() => window.__quireAgent.visibleSnapshot()
 // returns a promise. With `closed: true` it clicks through tabs and selects, so run it with no
 // modal open: the bridge rejects it while one is.
 const all = await page.evaluate(() => window.__quireAgent.query({ closed: true }));
-// `within` returns that one component with all its `items`, read without opening it.
-const trims = await page.evaluate(() => window.__quireAgent.query({ within: 'Trim preset' }));
 const sizes = await page.evaluate(() => window.__quireAgent.query({ text: 'size', kind: 'number-input' }));
 
 // Many steps in one call. Check `ok` and `error.step`. A pressed button's step waits for its
 // work, so after `Typeset Full Book`, the book layout has settled.
 const result = await page.evaluate(() => window.__quireAgent.act({ steps: [
-  { ref: 'Trim preset', action: 'setValue', args: ['trade'] },
   { ref: 'Size (pt)', action: 'setValue', args: [11] },
   { ref: 'Typeset Full Book', action: 'press' },
+] }));
+
+// A select in a dialog. `within` returns that one component with all its `items`, read without
+// opening it, and `act()` picks one and closes the dialog.
+await page.getByTestId('ribbon-page-paper').click();
+const pageSizes = await page.evaluate(() => window.__quireAgent.query({ within: 'Page size' }));
+await page.evaluate(() => window.__quireAgent.act({ steps: [
+  { ref: 'Page size', action: 'setValue', args: ['trade'] },
+  { ref: 'Close', action: 'press' },
 ] }));
 
 // Record every change while you probe. Each change has `ref`, `component`, `label`, `key`
@@ -279,8 +285,8 @@ example top bar tabs over the title at narrow widths. Look at the screenshot for
 | `welcome-format-guide` | landing (first visit) | `welcome-format-guide-toggle` |
 | `replace-source-dialog` | File | `ribbon-replace-source` |
 | `preset-dialog` (Style & Imposition Presets) | File | `ribbon-style-presets` |
-| `export-manuscript-dialog` | File | `ribbon-export-manuscript` |
-| `export-preflight-dialog` | File, Impose | `ribbon-impose-download` (always), `ribbon-export-reading-pdf` (when warnings exist) |
+| `export-manuscript-dialog` (Export) | File | `ribbon-export` |
+| `export-preflight-dialog` | File, Impose | `ribbon-impose-download` (always), `export-format-reading_pdf` then `export-manuscript-submit` (when warnings exist) |
 | `split-books-dialog` (Split into Books) | Structure | `ribbon-split-books` |
 | `group-nodes-dialog` | Structure | `ribbon-group-nodes` |
 | `rename-node-dialog` | Structure | `ribbon-rename-node` |
@@ -425,7 +431,7 @@ previews, and anything a bookbinder would not trust.
    clear of the target control and any live preview (`overlayOverlaps` with `target: "watch"`).
 3. **Illustrated captioned book and the Print Round-Trip Rule.** Import `illustrated.epub`.
    Open Images, read the figure caption, edit it, and save. Check the new caption in the Spread
-   preview and in the Text view. Then export the Reading PDF (File > Reading PDF) and run
+   preview and in the Text view. Then export the Reading PDF (File > Export > Reading PDF) and run
    `pdftotext "$QA/reading.pdf" -` on it: the exported text must match what the UI shows, with
    no duplicated or stale text. For font, artwork, or PDF-preservation changes, also compare
    rendered page images (plain `pdftotext` misses substituted font shapes) and confirm original

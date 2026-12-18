@@ -265,7 +265,7 @@ export function renderCreepDiagram({
             alwaysShowDim={hasCreep}
             dim={hasCreep ? 'h' : undefined}
             dimValue={hasCreep ? creepDimValue : undefined}
-            onClick={() => ctx.onPartClick('creep')}
+            onClick={ctx.partClick('creep')}
           >
             <div
               className={styles.edgeGuideHit}
@@ -462,7 +462,7 @@ export function renderCreepDiagram({
             linked={creepLinked}
             dim={hasCreep ? 'h' : undefined}
             dimValue={hasCreep ? creepDimValue : undefined}
-            onClick={() => ctx.onPartClick('creep')}
+            onClick={ctx.partClick('creep')}
           />
         </DiagramBook>
       </ImposeFigure>
@@ -571,7 +571,7 @@ export function renderCreepDiagram({
         linked={creepLinked}
         dim={hasCreep ? 'h' : undefined}
         {...sheetDimension(g, creepDimValue, { top: partT, center: partL + partW / 2 })}
-        onClick={() => ctx.onPartClick('creep')}
+        onClick={ctx.partClick('creep')}
       />
     </>
   );

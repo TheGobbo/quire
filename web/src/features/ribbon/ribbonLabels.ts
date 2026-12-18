@@ -1,11 +1,13 @@
 /**
  * Two-line ribbon command label typography (soft hyphens at German compound seams, non-breaking
- * spaces for short function words). Locale catalogs remain plain text so tooltips, aria-labels, search,
- * and `locales.test.ts` always see unmodified words.
+ * spaces for short function words, line breaks chosen per label). Locale catalogs remain plain
+ * text so tooltips, aria-labels, search, and `locales.test.ts` always see unmodified words.
  */
 
 const SOFT_HYPHEN = '\u00AD';
 const NBSP = '\u00A0';
+/** Rendered as a break by the ribbon label's `white-space: pre-line`; a space anywhere else. */
+const LINE_BREAK = '\n';
 
 /**
  * Compound-seam soft hyphens only for single words wider than the 82px ribbon label box at 13px
@@ -25,19 +27,31 @@ const SHY_WORDS: Record<string, Readonly<Record<string, string>>> = {
  * space so they move down together instead of dangling at the end of line 1.
  */
 const KEEP_PHRASES: Record<string, readonly string[]> = {
-  en: ['& Replace'],
-  de: ['& Ersetzen'],
-  es: ['de imposición', 'de lectura', 'y reemplazar', 'del libro'],
+  en: ['& Replace', '& Ornaments'],
+  de: ['& Ersetzen', '& Ornamente'],
+  es: ['de imposición', 'y reemplazar', 'y ornamentos', 'del libro'],
   fr: [
     'un fichier',
     'des cahiers',
-    'de lecture',
     'et remplacer',
+    'et fleurons',
     'le livre',
     'les livres',
     'du livre',
   ],
-  pt: ['de imposição', 'de cadernos', 'de leitura', 'e substituir', 'do livro'],
+  pt: ['de imposição', 'de cadernos', 'e substituir', 'e ornamentos', 'do livro'],
+};
+
+/**
+ * Short labels that still take two lines, broken before the phrase, so they read like their
+ * two-line neighbours ("Find / & Replace"). Each locale breaks before the same conjunction.
+ */
+const BREAK_BEFORE: Record<string, readonly string[]> = {
+  en: ['& Paper'],
+  de: ['& Papier'],
+  es: ['y papel'],
+  fr: ['et papier'],
+  pt: ['e papel'],
 };
 
 export interface FormattedRibbonLabel {
@@ -66,6 +80,23 @@ function bindPhraseAtWordBoundaries(text: string, phrase: string): string {
   return out.join(' ');
 }
 
+function breakBeforePhrase(text: string, phrase: string): string {
+  const [first, second] = phrase.split(' ');
+  if (!first || !second) return text;
+  const words = text.split(' ');
+  for (let i = 1; i < words.length - 1; i++) {
+    if (words[i] === first && words[i + 1] === second) {
+      const rest = words.slice(i + 2);
+      return [
+        words.slice(0, i).join(' '),
+        LINE_BREAK,
+        [`${first}${NBSP}${second}`, ...rest].join(' '),
+      ].join('');
+    }
+  }
+  return text;
+}
+
 export function formatRibbonLabel(label: string, locale: string): FormattedRibbonLabel {
   const lang = primaryLanguage(locale);
   const shyMap = SHY_WORDS[lang];
@@ -81,6 +112,9 @@ export function formatRibbonLabel(label: string, locale: string): FormattedRibbo
   for (const phrase of KEEP_PHRASES[lang] ?? []) {
     text = bindPhraseAtWordBoundaries(text, phrase);
   }
+  for (const phrase of BREAK_BEFORE[lang] ?? []) {
+    text = breakBeforePhrase(text, phrase);
+  }
 
   return {
     text,
@@ -90,7 +124,7 @@ export function formatRibbonLabel(label: string, locale: string): FormattedRibbo
 
 /** Strips formatting hints back to the plain catalog string. */
 export function stripRibbonLabelFormatting(text: string): string {
-  return text.replaceAll(SOFT_HYPHEN, '').replaceAll(NBSP, ' ');
+  return text.replaceAll(SOFT_HYPHEN, '').replaceAll(NBSP, ' ').replaceAll(LINE_BREAK, ' ');
 }
 
 export function ribbonCmdProps(

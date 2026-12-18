@@ -1,6 +1,7 @@
 import { expect, type Page, test } from './test';
 import { buildSampleEpub } from './fixtures';
 import {
+  chooseExport,
   closeTutorialGuide,
   failNextWorkerCallWithOom,
   importEpubFromWelcome,
@@ -335,9 +336,8 @@ test.describe('Unified Browser Shelf, Multi-Tab Locks & Full-Storage Recovery', 
     await changeSize(page, '13');
 
     // Exporting a backup must not cancel a pending shelf write.
-    await page.getByTestId('ribbon-tab-file').click();
     const download = page.waitForEvent('download');
-    await page.getByTestId('ribbon-export-archive').click();
+    await (await chooseExport(page, 'quire')).click();
     await download;
     await page.getByTestId('ribbon-open-bookshelf').click();
     const row = page.locator('[data-testid^="bookshelf-entry-"]', { hasText: FIRST_TITLE });
@@ -396,9 +396,8 @@ test.describe('Unified Browser Shelf, Multi-Tab Locks & Full-Storage Recovery', 
     // A genuine archive from the first book seeds 11 more entries: the shelf holds 12 of 12.
     await importEpubFromWelcome(page, 'first.epub', FIRST_EPUB, 'Bindery Shelf First Book');
     await waitForDraftSaved(page, 'Bindery Shelf First Book');
-    await page.getByTestId('ribbon-tab-file').click();
     const download = page.waitForEvent('download');
-    await page.getByTestId('ribbon-export-archive').click();
+    await (await chooseExport(page, 'quire')).click();
     const archive = await readDownloadBuffer(await download);
     await page.getByTestId('ribbon-close-book').click();
     await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
@@ -412,9 +411,8 @@ test.describe('Unified Browser Shelf, Multi-Tab Locks & Full-Storage Recovery', 
     const title = ((await opener.textContent()) ?? '').trim();
     await opener.click();
     await expect(page.getByTestId('project-title')).toHaveText(title, { timeout: 30_000 });
-    await page.getByTestId('ribbon-tab-file').click();
     await failNextWorkerCallWithOom(page, 'exportProjectArchive');
-    await page.getByTestId('ribbon-export-archive').click();
+    await (await chooseExport(page, 'quire')).click();
     await expect(page.getByTestId('welcome-dropzone')).toBeVisible({ timeout: 30_000 });
 
     // One bar names the book; the grid leaves it out, and the hidden count skips it too.

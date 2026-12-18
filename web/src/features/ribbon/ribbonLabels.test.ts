@@ -21,11 +21,9 @@ const CATALOGS: ReadonlyArray<readonly [string, Record<string, string>]> = [
 const RIBBON_KEYS = [
   'file.openFile',
   'file.tutorialBook',
-  'file.exportArchive',
+  'file.export',
   'file.replaceSource',
   'file.stylePresets',
-  'file.exportReadingPdf',
-  'file.exportManuscript',
   'file.closeBook',
   'file.bookshelfOpen',
   'file.manageAssets',
@@ -41,11 +39,11 @@ const RIBBON_KEYS = [
   'edit.openIllustrations',
   'pageDesign.dialogTitle',
   'typeset.bookOptions',
+  'typeset.pagePaper',
   'typeset.compileBook',
   'typeset.compiling',
   'impose.optionsButton',
   'impose.signaturesMap',
-  'impose.calibrationSheet',
   'impose.imposeAndView',
   'impose.downloadImposed',
 ] as const;
@@ -106,6 +104,21 @@ describe('ribbon two-line label formatting', () => {
     );
     // Function-word binding respects word boundaries ("e substituir" must not match inside "de substituir").
     expect(formatRibbonLabel('Modo de substituir', 'pt-BR').text).toBe('Modo de substituir');
+  });
+
+  it('breaks Page & Paper before its conjunction in every locale', () => {
+    const broken = CATALOGS.map(([locale, messages]) =>
+      formatRibbonLabel(messages['typeset.pagePaper'], locale).text);
+    expect(broken).toEqual([
+      'Page\n&\u00A0Paper',
+      'Seite\n&\u00A0Papier',
+      'Página\ny\u00A0papel',
+      'Page\net\u00A0papier',
+      'Página\ne\u00A0papel',
+    ]);
+    // The break needs a word before the phrase and matches whole words only.
+    expect(formatRibbonLabel('& Paper', 'en').text).toBe('& Paper');
+    expect(formatRibbonLabel('Page & Papers', 'en').text).toBe('Page & Papers');
   });
 
   it('preserves explicit ariaLabel overrides', () => {

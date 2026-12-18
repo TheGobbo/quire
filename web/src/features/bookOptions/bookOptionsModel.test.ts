@@ -21,6 +21,15 @@ import { packMeasuredText } from './previewType';
 
 const bounds = TEST_CONTRACT_BOUNDS.layout;
 const baseLayout = (): LayoutSpec => makeTestVolumeSettings().layout;
+/** The page size and margins Page & Paper shows and resets. */
+const PAGE_PAPER_LAYOUT_KEYS = [
+  'trim_width_mm',
+  'trim_height_mm',
+  'margin_inner_mm',
+  'margin_outer_mm',
+  'margin_top_mm',
+  'margin_bottom_mm',
+] as const;
 
 describe('Reset Defaults', () => {
   it('sets every numeric Book Options field to its ContractBounds default', () => {
@@ -38,10 +47,6 @@ describe('Reset Defaults', () => {
       'running_head_size_pt',
       'running_head_tracking_em',
       'scene_break_height_mm',
-      'margin_inner_mm',
-      'margin_outer_mm',
-      'margin_top_mm',
-      'margin_bottom_mm',
     ] as const;
     for (const field of numericFields) {
       expect(patch[field], field).toBe(bounds[field].default);
@@ -64,12 +69,11 @@ describe('Reset Defaults', () => {
     expect(patch.running_head_recto).toBe('chapter');
   });
 
-  it('resets every field the Book Options fixture layout carries besides trim, body type, and art', () => {
+  it('resets every field the Book Options fixture layout carries besides page, body type, and art', () => {
     const patch = buildBookOptionsResetPatch(bounds, false);
     const notReset = new Set([
-      // Trim size, body type, and paragraph settings live only on the Typeset tab.
-      'trim_width_mm',
-      'trim_height_mm',
+      ...PAGE_PAPER_LAYOUT_KEYS,
+      // Body type and paragraph settings live only on the Typeset tab.
       'font_family',
       'font_size_pt',
       'leading_pt',
@@ -157,6 +161,19 @@ describe('Reset Defaults', () => {
       }
       const mutatedLayout = { ...defLayout, [key]: mutateValue(key, defVal) } as LayoutSpec;
       expect(isBookOptionsAtDefaults(mutatedLayout, defToc, bounds, false), key).toBe(false);
+    }
+  });
+
+  it('leaves the page size and margins alone and at defaults with any of them', () => {
+    const patch = buildBookOptionsResetPatch(bounds, false);
+    const defLayout = { ...baseLayout(), ...patch } as LayoutSpec;
+    const defToc: TocConfig = { ...BOOK_OPTIONS_ENUM_DEFAULTS.toc, depth: bounds.toc_depth.default };
+    for (const key of PAGE_PAPER_LAYOUT_KEYS) {
+      expect(patch, key).not.toHaveProperty(key);
+      for (const value of [bounds[key].min, bounds[key].max]) {
+        const layout = { ...defLayout, [key]: value };
+        expect(isBookOptionsAtDefaults(layout, defToc, bounds, false), `${key} ${value}`).toBe(true);
+      }
     }
   });
 });

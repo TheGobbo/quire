@@ -14,8 +14,25 @@ export const EXPORT_FORMATS: readonly ExportManuscriptFormat[] = [
   'typst_bundle',
 ];
 
-export interface ExportManuscriptFormState {
-  format: ExportManuscriptFormat;
+/**
+ * Every choice in the Export dialog: the whole book as a `.quire` file, the Reading PDF, and the
+ * manuscript formats the core exports. The first two are store actions, not `ExportManuscriptInput`.
+ */
+export type ExportChoice = 'quire' | 'reading_pdf' | ExportManuscriptFormat;
+
+export const EXPORT_CHOICES: readonly ExportChoice[] = ['quire', 'reading_pdf', ...EXPORT_FORMATS];
+
+export function isManuscriptFormat(choice: ExportChoice): choice is ExportManuscriptFormat {
+  return choice !== 'quire' && choice !== 'reading_pdf';
+}
+
+/** An imported PDF has no typeset text: only the `.quire` file can be made from it. */
+export function isChoiceAvailable(choice: ExportChoice, canTypeset: boolean): boolean {
+  return canTypeset || choice === 'quire';
+}
+
+export interface ExportManuscriptFormState<F extends ExportChoice = ExportChoice> {
+  format: F;
   scope: ExportScope;
   volumeId: number;
   includeExcluded: boolean;
@@ -32,7 +49,7 @@ export function resolveEffectiveScope(
 }
 
 export function buildExportPayload(
-  state: ExportManuscriptFormState,
+  state: ExportManuscriptFormState<ExportManuscriptFormat>,
   showSystemFontsOption = true,
 ): ExportManuscriptInput {
   const effectiveScope = resolveEffectiveScope(state.format, state.scope);

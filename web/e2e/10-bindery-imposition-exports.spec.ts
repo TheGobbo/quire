@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { expect, type Locator, type Page, test } from './test';
 import { buildLayeredPdf, buildSampleEpub, buildSamplePdf, loadGrandChronicleEpub } from './fixtures';
 import {
+  chooseExport,
   closeTutorialGuide,
   confirmPrintCheck,
   dismissVisibleNotices,
@@ -10,7 +11,9 @@ import {
   expectValidSignaturesZip,
   importEpubFromWelcome,
   importPdfFromWelcome,
+  openImposeOptions,
   openOptionsSection,
+  openPagePaper,
   openStudio,
   readDownloadBuffer,
   startTutorialFromWelcome,
@@ -96,14 +99,9 @@ test.describe('Bindery Marks, Test Print, Signatures Map Dialog & Batch ZIP', ()
     expect(sheetDl.suggestedFilename()).toMatch(/-test-sheet-p6\.pdf$/);
     expectValidPdfBuffer(await readDownloadBuffer(sheetDl), 1000);
 
-    // 3. Impose tab: Fold marks default OFF; schematic only draws printed fold ticks when enabled
-    await page.getByTestId('ribbon-tab-impose').click();
-    await expect(page.getByTestId('switch-fold-marks')).toHaveAttribute('aria-checked', 'false');
-    await page.getByTestId('ribbon-impose-options').click();
-    const impDialog = page.getByTestId('impose-options-dialog');
-    await expect(impDialog).toBeVisible();
-
-    await openOptionsSection(page, 'marks', 'impose-options-dialog');
+    // 3. Impose Options: Fold marks default OFF; schematic only draws printed fold ticks when enabled
+    const impDialog = await openImposeOptions(page, 'marks');
+    await expect(page.getByTestId('switch-fold-marks-dialog')).toHaveAttribute('aria-checked', 'false');
     const ink = page.getByTestId('schematic-printed-ink');
     const block = ink.locator(':scope > div').first();
     await expect(block).toBeVisible();
@@ -639,7 +637,7 @@ test('trim guides protect the reverse side of the stack and return after excludi
   await expect(id('imposed-sheet-stage')).toBeVisible();
   await id('ribbon-impose-options').click();
   await openOptionsSection(page, 'duplex', 'impose-options-dialog');
-  await pickOption(page, 'select-duplex-mode', 'Fronts only');
+  await pickOption(page, 'select-duplex-mode-dialog', 'Fronts only');
   await openOptionsSection(page, 'signatures', 'impose-options-dialog');
   await setField(page, 'input-page-range', '1,6');
   const inspect = async () => {
@@ -793,7 +791,7 @@ test('a blank print pass warns only on the affected reprint and locates its sour
   await openOptionsSection(page, 'signatures', 'impose-options-dialog');
   await setField(page, 'input-custom-signatures', '2, 1');
   await openOptionsSection(page, 'duplex', 'impose-options-dialog');
-  await pickOption(page, 'select-duplex-mode', 'Backs only');
+  await pickOption(page, 'select-duplex-mode-dialog', 'Backs only');
   const message = 'Backs only prints no book content for signature 2';
   await expect(id('impose-options-warnings')).toContainText(message);
   await openOptionsSection(page, 'signatures', 'impose-options-dialog');
@@ -807,8 +805,8 @@ test('a blank print pass warns only on the affected reprint and locates its sour
   await expect(inspector).toContainText(message);
   await expect(inspector.getByTestId('inspector-warning-page')).toContainText('9');
   await inspector.getByRole('button', { name: 'Printer mode' }).click();
-  await expect(id('select-duplex-mode')).toBeInViewport({ ratio: 1 });
-  await pickOption(page, 'select-duplex-mode', 'Fronts only');
+  await expect(id('select-duplex-mode-dialog')).toBeInViewport({ ratio: 1 });
+  await pickOption(page, 'select-duplex-mode-dialog', 'Fronts only');
   await expect(id('impose-options-warnings')).toHaveCount(0);
   await id('impose-options-close').click();
   await expect(id('status-warnings')).toHaveCount(0);
@@ -843,7 +841,7 @@ test('changing the print pass during a download requires a fresh click', async (
   const choosePass = async (name: string) => {
     await id('ribbon-impose-options').click();
     await openOptionsSection(page, 'duplex', 'impose-options-dialog');
-    await pickOption(page, 'select-duplex-mode', name);
+    await pickOption(page, 'select-duplex-mode-dialog', name);
     await id('impose-options-dialog').getByRole('button', { name: 'Close' }).click();
     await expect(id('ribbon-impose-download')).toHaveAccessibleName(`Print Sheets PDF · ${name}`);
   };
@@ -885,7 +883,7 @@ test('Change on the print check comes back to it with the new choices, and Downl
   for (const [row, section, control] of [
     ['paper', 'layout', 'select-sheet-preset-dialog'],
     ['fold', 'layout', 'select-impose-format-dialog'],
-    ['sides', 'duplex', 'select-duplex-mode'],
+    ['sides', 'duplex', 'select-duplex-mode-dialog'],
   ]) {
     await id(`preflight-change-${row}`).click();
     await expect(id('export-preflight-dialog')).toHaveCount(0);
@@ -896,7 +894,7 @@ test('Change on the print check comes back to it with the new choices, and Downl
     await id('impose-options-close').click();
     await expect(id('preflight-choices')).toBeVisible({ timeout: 60_000 });
   }
-  await pickOption(page, 'select-duplex-mode', 'Fronts only');
+  await pickOption(page, 'select-duplex-mode-dialog', 'Fronts only');
   const download = page.waitForEvent('download');
   await id('impose-options-close').click();
   await expect(id('preflight-choices')).toContainText('Fronts only', { timeout: 60_000 });
@@ -913,12 +911,12 @@ test('the active print pass is visible before the first sheet or one-click expor
   const epub = buildSampleEpub({ title: 'Printer passes', chapters: 2, paragraphsPerChapter: 2 });
   await importEpubFromWelcome(page, 'passes.epub', epub, 'Printer passes');
   await id('ribbon-tab-impose').click();
-  for (const mode of ['Fronts only', 'Backs only', 'Manual duplex (fronts → backs)', 'Auto duplex (interleaved)']) {
+  for (const mode of ['Fronts only', 'Backs only', 'Both sides by hand', 'Both sides']) {
     await id('ribbon-impose-options').click();
     await openOptionsSection(page, 'duplex', 'impose-options-dialog');
-    await pickOption(page, 'select-duplex-mode', mode);
+    await pickOption(page, 'select-duplex-mode-dialog', mode);
     await id('impose-options-dialog').getByRole('button', { name: 'Close' }).click();
-    const auto = mode.startsWith('Auto');
+    const auto = mode === 'Both sides';
     await expect(id('imposed-empty-stage')).toContainText(auto ? 'print-ready duplex sheets' : mode);
     await expect(id('ribbon-impose-download')).toHaveAccessibleName(
       auto ? 'Print Sheets PDF' : `Print Sheets PDF · ${mode}`,
@@ -932,7 +930,9 @@ test('the active print pass is visible before the first sheet or one-click expor
       await page.setViewportSize({ width: 390, height: 844 });
       await expect(id('view-mode-imposed')).toHaveAttribute('data-q-tip', `Sheets · ${mode}`);
       await id('ribbon-tab-impose').click();
-      await expect(id('phone-ribbon-sheet').getByRole('heading', { name: `Sheet · ${mode}` })).toBeInViewport();
+      const printer = id('phone-ribbon-sheet').getByTestId('select-duplex-mode');
+      await expect(printer).toContainText(mode);
+      await expect(printer).toBeInViewport();
       await id('phone-ribbon-close').click();
       await expectBackLayerReleased(page);
       await page.setViewportSize({ width: 1366, height: 768 });
@@ -944,15 +944,15 @@ test('the last signature opens on the right sheet when the printer mode changes 
   await openStudio(page, { width: 1280, height: 800 });
   await importPdfFromWelcome(page, 'ten-signatures.pdf', BIG_PDF_160, 'Ten Signature Compendium');
   await expect(page.getByTestId('imposed-sheet-stage')).toBeVisible();
-  for (const mode of ['Fronts only', 'Backs only', 'Manual duplex (fronts → backs)', 'Auto duplex (interleaved)']) {
+  for (const mode of ['Fronts only', 'Backs only', 'Both sides by hand', 'Both sides']) {
     await page.getByTestId('ribbon-impose-options').click();
     await openOptionsSection(page, 'duplex', 'impose-options-dialog');
-    await pickOption(page, 'select-duplex-mode', mode);
+    await pickOption(page, 'select-duplex-mode-dialog', mode);
     await openOptionsSection(page, 'signatures', 'impose-options-dialog');
     await page.getByTestId('impose-options-open-signatures-map').click();
     await page.getByTestId('sig-dialog-jump-10').click();
     await expect(page.getByTestId('imposed-toolbar')).toContainText('Sig 10');
-    if (mode.startsWith('Manual')) {
+    if (mode === 'Both sides by hand') {
       await page.getByTestId('sheet-side-switch').click();
       await expect(page.getByTestId('imposed-toolbar')).toHaveAttribute('data-quire-sheet-side', 'back');
     }
@@ -960,7 +960,7 @@ test('the last signature opens on the right sheet when the printer mode changes 
     await page.getByTestId('status-open-signatures-map').click();
     await expect(page.getByTestId('sig-dialog-row-10')).toHaveAttribute('aria-current', 'true');
     const pass = page.getByTestId('sig-dialog-pass');
-    if (mode.startsWith('Auto')) {
+    if (mode === 'Both sides') {
       await expect(pass).toHaveCount(0);
     } else {
       await expect(pass).toHaveText(mode);
@@ -1827,9 +1827,9 @@ test.describe('Impose & Sewing Options figures', () => {
     await expect(table).toHaveAttribute('data-sheet-portrait', 'false');
     const edge = page.getByTestId('impose-preview-turn-edge');
     await expect(edge).toHaveAttribute('data-edge', 'left');
-    await page.getByTestId('flip-edge-long').click();
+    await page.getByTestId('flip-edge-long-dialog').click();
     await expect(edge).toHaveAttribute('data-edge', 'top');
-    await page.getByTestId('flip-edge-short').click();
+    await page.getByTestId('flip-edge-short-dialog').click();
     await expect(edge).toHaveAttribute('data-edge', 'left');
 
     // The core says which way each offset moves the back seen through the paper.
@@ -1858,7 +1858,7 @@ test.describe('Impose & Sewing Options figures', () => {
     await setField(page, 'input-offset-y', '0');
 
     // A click on the turn edge takes the user to Duplex flip, scrolled into view and focused.
-    const flip = page.getByTestId('select-flip-edge');
+    const flip = page.getByTestId('select-flip-edge-dialog');
     await flip.evaluate((el) => {
       let pane = el.parentElement;
       while (pane && getComputedStyle(pane).overflowY !== 'auto') pane = pane.parentElement;
@@ -1881,11 +1881,11 @@ test.describe('Impose & Sewing Options figures', () => {
     await expect(table.locator('[data-linked]')).toHaveCount(0);
 
     // Printer mode: Fronts only draws no back layer, Backs only no front blocks.
-    await pickOption(page, 'select-duplex-mode', 'Fronts only');
+    await pickOption(page, 'select-duplex-mode-dialog', 'Fronts only');
     await expect(table).toHaveAttribute('data-duplex-mode', 'fronts_only');
     await expect(page.getByTestId('impose-preview-back-blocks')).toHaveCount(0);
     await expect(edge).toHaveCount(0);
-    await pickOption(page, 'select-duplex-mode', 'Backs only');
+    await pickOption(page, 'select-duplex-mode-dialog', 'Backs only');
     await expect(table).toHaveAttribute('data-duplex-mode', 'backs_only');
     await expect(page.getByTestId('impose-preview-front-blocks')).toHaveCount(0);
     await expect(page.getByTestId('impose-preview-back-blocks')).toHaveCount(1);
@@ -2096,8 +2096,11 @@ const MISSING_GLYPH_EPUB = buildSampleEpub({
 
 test.describe('Export preflight decides from a compile of the current state', () => {
   const EXPORTS = {
-    reading: { tab: 'ribbon-tab-file', button: 'ribbon-export-reading-pdf' },
-    imposed: { tab: 'ribbon-tab-impose', button: 'ribbon-impose-download' },
+    reading: async (page: Page) => (await chooseExport(page, 'reading_pdf')).click(),
+    imposed: async (page: Page) => {
+      await page.getByTestId('ribbon-tab-impose').click();
+      await page.getByTestId('ribbon-impose-download').click();
+    },
   } as const;
 
   test('a chapter heading beyond the trim stops both exports and links to its page', async ({ page }) => {
@@ -2105,16 +2108,16 @@ test.describe('Export preflight decides from a compile of the current state', ()
     await openStudio(page, { width: 1366, height: 800 });
     const epub = buildSampleEpub({ title: 'Small Page', chapters: 1, paragraphsPerChapter: 2 });
     await importEpubFromWelcome(page, 'pocket.epub', epub, 'Small Page');
-    await id('ribbon-tab-typeset').click();
-    await pickOption(page, 'select-trim-preset', 'Custom (mm)');
-    await setField(page, 'input-trim-height', '105');
+    await openPagePaper(page);
+    await pickOption(page, 'select-trim-preset-dialog', 'Custom (mm)');
+    await setField(page, 'input-trim-height-dialog', '105');
+    await id('page-paper-close').click();
     await id('btn-more-typeset-options').click();
     await setField(page, 'input-chapter-top-space', '90');
     await page.keyboard.press('Escape');
     await expect(id('typeset-craft-dialog')).toBeHidden();
-    for (const [kind, { tab, button }] of Object.entries(EXPORTS)) {
-      await id(tab).click();
-      await id(button).click();
+    for (const [kind, requestExport] of Object.entries(EXPORTS)) {
+      await requestExport(page);
       await expect(id('export-preflight-dialog')).toContainText('Text would be cut off');
       await expect(id('export-preflight-dialog')).toContainText(/p\. \d+ · .+ crosses the trim edge/);
       await expect(id('preflight-download-anyway')).toHaveCount(0);
@@ -2136,10 +2139,7 @@ test.describe('Export preflight decides from a compile of the current state', ()
         downloads += 1;
       });
       const preflight = page.getByTestId('export-preflight-dialog');
-      const requestExport = async () => {
-        await page.getByTestId(EXPORTS[kind].tab).click();
-        await page.getByTestId(EXPORTS[kind].button).click();
-      };
+      const requestExport = () => EXPORTS[kind](page);
 
       // Cold: Compile was never pressed, so the export compiles before it decides.
       await expect
@@ -2220,8 +2220,7 @@ test.describe('Export preflight says an unsaved text draft is left out of the PD
     const preflight = page.getByTestId('export-preflight-dialog');
     const note = page.getByTestId('export-preflight-drafts-note');
     const requestReadingPdf = async () => {
-      await page.getByTestId('ribbon-tab-file').click();
-      await page.getByTestId('ribbon-export-reading-pdf').click();
+      await (await chooseExport(page, 'reading_pdf')).click();
       await expect(preflight).toBeVisible({ timeout: 60_000 });
     };
 

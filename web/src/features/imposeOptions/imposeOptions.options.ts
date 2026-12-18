@@ -1,11 +1,7 @@
 import { createElement } from 'react';
-import { inchesFromMm, matchedSheetPresetId, SHEET_PRESETS } from '@/client/sheetPresets';
 import type {
   ContractBounds,
   CreepMode,
-  DuplexMode,
-  FlipEdge,
-  ImpositionFormat,
   ImpositionSummary,
   MarkLineStyle,
   MarkTone,
@@ -16,7 +12,12 @@ import type {
   SewingMarksMode,
   SourceRotation,
 } from '@/client/types';
-import { printMmPrecision, trimClearanceLabels } from '@/features/printSummary';
+import {
+  DUPLEX_MODES,
+  FLIP_EDGES,
+  printMmPrecision,
+  trimClearanceLabels,
+} from '@/features/printSummary';
 import type { I18nContextValue, MessageKey } from '@/i18n';
 import type {
   OptionsFieldDef,
@@ -26,7 +27,7 @@ import type {
   QSegmentedOption,
   TextCommitField,
 } from '@/ui';
-import { Creep, CropMarks, Layers, Printer, SheetFold } from '@/ui/icons';
+import { Creep, CropMarks, Layers, Printer, Ruler, SheetFold } from '@/ui/icons';
 import {
   CreepMmInput,
   ImposeBlurCommitInput,
@@ -46,6 +47,7 @@ import {
   type SigPresetId,
   SOURCE_ROTATION_LABELS,
 } from './imposeOptionsModel';
+import { buildSheetFields } from './sheetFields';
 
 type Translate = I18nContextValue['t'];
 type FormatNumber = I18nContextValue['formatNumber'];
@@ -81,6 +83,9 @@ export interface ImposeOptionsBuilderContext {
   onCustomSigsDraftChange: (next: string) => void;
   /** Opens the Signatures Map, which replaces this dialog, through the dialog's guard. */
   onOpenSignaturesMap: (dialog: QDialogActions) => void;
+  /** True while another command holds the output buttons. */
+  outputHeld: boolean;
+  onDownloadCalibrationSheet: () => void;
 }
 
 export type ImposeOptionsSection = OptionsSectionDef<
@@ -124,6 +129,8 @@ export function buildImposeOptionsSections(
     onCaliperChange,
     onCustomSigsDraftChange,
     onOpenSignaturesMap,
+    outputHeld,
+    onDownloadCalibrationSheet,
   } = ctx;
 
   const stayOnSignaturesOrSheet = (
@@ -272,101 +279,15 @@ export function buildImposeOptionsSections(
     icon: createElement(SheetFold, { size: 15, 'aria-hidden': true }),
     view: 'sheet',
     items: [
-      {
-        id: 'sheet_preset',
-        label: t('impose.sheetPreset'),
-        title: t('tip.sheetPreset'),
-        control: 'select',
-        part: 'sheet',
-        partTarget: true,
-        testId: 'select-sheet-preset-dialog',
-        get: (v) => (customSheetForced ? 'custom' : matchedSheetPresetId(v)),
-        set: (next, v) => {
-          onSelectSheetPreset(String(next), v);
-          return {};
-        },
-        options: (v): readonly QSelectOption[] => {
-          const portrait = v.sheet_height_mm > v.sheet_width_mm;
-          return [
-            ...SHEET_PRESETS.map((p) => {
-              const w = portrait ? p.short : p.long;
-              const h = portrait ? p.long : p.short;
-              const inch = (mm: number) => formatNumber(inchesFromMm(mm), 2);
-              const size = p.inches
-                ? t('impose.sheetSizeIn', { w: inch(w), h: inch(h) })
-                : t('pane.pdfSize', { w: Math.round(w), h: Math.round(h) });
-              return { value: p.id, label: `${p.name} (${size})` };
-            }),
-            { value: 'custom', label: t('common.customMm') },
-          ];
-        },
-        sub: [
-          {
-            id: 'sheet_width_mm',
-            label: t('impose.sheetWidth'),
-            title: t('tip.sheetWidth'),
-            control: 'number',
-            boundKey: 'sheet_width_mm',
-            step: 1,
-            unit: t('unit.mm'),
-            part: 'sheet',
-            testId: 'input-sheet-width-dialog',
-            show: (v) => customSheetForced || matchedSheetPresetId(v) === 'custom',
-          },
-          {
-            id: 'sheet_height_mm',
-            label: t('impose.sheetHeight'),
-            title: t('tip.sheetHeight'),
-            control: 'number',
-            boundKey: 'sheet_height_mm',
-            step: 1,
-            unit: t('unit.mm'),
-            part: 'sheet',
-            testId: 'input-sheet-height-dialog',
-            show: (v) => customSheetForced || matchedSheetPresetId(v) === 'custom',
-          },
-        ],
-      },
-      {
-        id: 'sheet_orientation',
-        label: t('impose.orientation'),
-        control: 'segment',
-        part: 'sheet',
-        testId: 'sheet-orientation-control-dialog',
-        get: (v) => (v.sheet_height_mm > v.sheet_width_mm ? 'portrait' : 'landscape'),
-        set: (next, v) => {
-          onSelectOrientation(next as 'portrait' | 'landscape', v);
-          return {};
-        },
-        options: [
-          {
-            value: 'portrait',
-            label: t('impose.orientationPortrait'),
-            testId: 'sheet-orientation-portrait-dialog',
-          },
-          {
-            value: 'landscape',
-            label: t('impose.orientationLandscape'),
-            testId: 'sheet-orientation-landscape-dialog',
-          },
-        ] satisfies readonly QSegmentedOption[],
-      },
-      {
-        id: 'format',
-        label: t('impose.format'),
-        title: t('tip.imposeFormat'),
-        control: 'select',
-        part: 'format',
-        partTarget: true,
-        view: stayOnSignaturesOrSheet,
-        testId: 'select-impose-format-dialog',
-        options: [
-          { value: 'folio', label: t('impose.formatFolioShort') },
-          { value: 'quarto', label: t('impose.formatQuartoShort') },
-          { value: 'octavo', label: t('impose.formatOctavoShort') },
-          { value: 'sextodecimo', label: t('impose.formatSextodecimoShort') },
-        ] satisfies readonly QSelectOption<ImpositionFormat>[],
-      },
+      ...buildSheetFields({
+        t,
+        formatNumber,
+        summary,
+        customSheetForced,
+        onSelectSheetPreset,
+        onSelectOrientation,
+        formatView: stayOnSignaturesOrSheet,
+      }),
       {
         id: 'page_direction',
         label: t('impose.bindingDirection'),
@@ -446,13 +367,8 @@ export function buildImposeOptionsSections(
         control: 'select',
         part: 'printer',
         partTarget: true,
-        testId: 'select-duplex-mode',
-        options: [
-          { value: 'duplex', label: t('impose.duplexAuto') },
-          { value: 'manual_duplex', label: t('impose.duplexManual') },
-          { value: 'fronts_only', label: t('impose.duplexFronts') },
-          { value: 'backs_only', label: t('impose.duplexBacks') },
-        ] satisfies readonly QSelectOption<DuplexMode>[],
+        testId: 'select-duplex-mode-dialog',
+        options: DUPLEX_MODES.map(({ value, label }) => ({ value, label: t(label) })),
         sub: [
           {
             id: 'reverse_manual_backs',
@@ -472,11 +388,12 @@ export function buildImposeOptionsSections(
         control: 'segment',
         part: 'flip',
         partTarget: true,
-        testId: 'select-flip-edge',
-        options: [
-          { value: 'short_edge', label: t('impose.flipShort'), testId: 'flip-edge-short' },
-          { value: 'long_edge', label: t('impose.flipLong'), testId: 'flip-edge-long' },
-        ] satisfies readonly QSegmentedOption<FlipEdge>[],
+        testId: 'select-flip-edge-dialog',
+        options: FLIP_EDGES.map(({ value, label }) => ({
+          value,
+          label: t(label),
+          testId: `flip-edge-${value === 'short_edge' ? 'short' : 'long'}-dialog`,
+        })),
       },
       {
         id: 'back_offset_x_mm',
@@ -502,6 +419,19 @@ export function buildImposeOptionsSections(
         unit: t('unit.mm'),
         part: 'registration',
         testId: 'input-offset-y',
+      },
+      {
+        id: 'calibration_sheet',
+        label: t('impose.calibrationNote'),
+        title: t('tip.calibrationSheet'),
+        control: 'button',
+        wide: true,
+        buttonLabel: t('impose.calibrationSheet'),
+        buttonIcon: createElement(Ruler, { size: 12, 'aria-hidden': true }),
+        buttonHeld: () => outputHeld,
+        part: 'registration',
+        testId: 'impose-options-calibration',
+        onAction: onDownloadCalibrationSheet,
       },
     ],
   };

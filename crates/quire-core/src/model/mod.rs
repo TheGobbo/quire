@@ -40,7 +40,7 @@ pub use layout::{
     ImageSpecPatch, LayoutSpec, MAX_IMAGE_CAPTION_CHARS, MAX_OCCURRENCE_CAPTION_OVERRIDES,
     OpeningLeadIn, OpeningLeadInStyle, PageArtworkFit, PageArtworkFraming, PageArtworkFramingPatch,
     PageDirection, PageNumberPosition, RunningHeadRecto, SourceWritingMode, TextCase,
-    TextDirection, TocConfig, TocStyle, format_f64_compact, initial_asset_letter,
+    TextDirection, TocConfig, TocStyle, TrimPreset, format_f64_compact, initial_asset_letter,
     normalize_hex_color, validate_text_field,
 };
 pub(crate) use layout::{checked_language_tag, deserialize_double_option};

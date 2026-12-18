@@ -2,7 +2,7 @@ import { Search, X } from '@/ui/icons';
 import { useId, useMemo, useRef, useState } from 'react';
 import { hasInlineChapterGap } from '@/features/bookOptions/bookOptionsModel';
 import { resolveDefaultBookPagesTarget } from '@/features/bookPages/bookPagesModel';
-import { useImposeOptionsSpotlight, useRibbonSpotlight } from '@/features/ribbon/useRibbonSpotlight';
+import { useImposeOptionsSpotlight, usePagePaperSpotlight, useRibbonSpotlight } from '@/features/ribbon/useRibbonSpotlight';
 import { printPass } from '@/features/printSummary';
 import { useI18n } from '@/i18n';
 import { useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
@@ -59,6 +59,7 @@ export function CommandPalette() {
   const storeApi = useStudioStoreApi();
   const goTab = useRibbonSpotlight();
   const goImposeOpt = useImposeOptionsSpotlight();
+  const goPagePaper = usePagePaperSpotlight();
   const {
     commandPaletteOpen,
     savingProject,
@@ -158,6 +159,7 @@ export function CommandPalette() {
     };
 
     const gBookOptions = t('palette.group.bookOptions');
+    const gPagePaper = t('typeset.pagePaper');
     const gTypeset = t('palette.group.typeset');
     const gImpose = t('palette.group.impose');
     const gEdit = t('palette.group.edit');
@@ -310,56 +312,70 @@ export function CommandPalette() {
       {
         id: 'margin-inner',
         label: t('palette.cmd.marginInner.label'),
-        group: gBookOptions,
+        group: gPagePaper,
         hint: t('palette.cmd.marginInner.hint'),
         keywords: 'inside inner spine binding gutter margin margins mm page',
         requiresBook: true,
         requiresCapability: 'can_typeset',
         run: () =>
-          goBookOpt('[data-testid="input-margin-inner-dialog"]', t('palette.cmd.marginInner.beacon')),
+          goPagePaper('[data-testid="input-margin-inner-dialog"]', t('palette.cmd.marginInner.beacon')),
       },
       {
         id: 'margin-outer',
         label: t('palette.cmd.marginOuter.label'),
-        group: gBookOptions,
+        group: gPagePaper,
         hint: t('palette.cmd.marginOuter.hint'),
         keywords: 'outside outer fore-edge fore edge margin margins mm page',
         requiresBook: true,
         requiresCapability: 'can_typeset',
         run: () =>
-          goBookOpt('[data-testid="input-margin-outer-dialog"]', t('palette.cmd.marginOuter.beacon')),
+          goPagePaper('[data-testid="input-margin-outer-dialog"]', t('palette.cmd.marginOuter.beacon')),
       },
       {
         id: 'margin-top',
         label: t('palette.cmd.marginTop.label'),
-        group: gBookOptions,
+        group: gPagePaper,
         hint: t('palette.cmd.marginTop.hint'),
         keywords: 'top head upper header margin margins mm page',
         requiresBook: true,
         requiresCapability: 'can_typeset',
         run: () =>
-          goBookOpt('[data-testid="input-margin-top-dialog"]', t('palette.cmd.marginTop.beacon')),
+          goPagePaper('[data-testid="input-margin-top-dialog"]', t('palette.cmd.marginTop.beacon')),
       },
       {
         id: 'margin-bottom',
         label: t('palette.cmd.marginBottom.label'),
-        group: gBookOptions,
+        group: gPagePaper,
         hint: t('palette.cmd.marginBottom.hint'),
         keywords: 'bottom foot tail lower footer margin margins mm page',
         requiresBook: true,
         requiresCapability: 'can_typeset',
         run: () =>
-          goBookOpt('[data-testid="input-margin-bottom-dialog"]', t('palette.cmd.marginBottom.beacon')),
+          goPagePaper('[data-testid="input-margin-bottom-dialog"]', t('palette.cmd.marginBottom.beacon')),
       },
       {
         id: 'trim',
-        label: t('palette.cmd.trim.label'),
-        group: gTypeset,
+        label: t('pagePaper.pageSize'),
+        group: gPagePaper,
         hint: t('palette.cmd.trim.hint'),
-        keywords: 'trim size a5 trade pocket royal custom mm width height page dimensions',
+        keywords: 'trim size page size a5 trade pocket royal custom mm width height page dimensions',
         requiresBook: true,
         requiresCapability: 'can_typeset',
-        run: () => goTab('typeset', '[data-testid="select-trim-preset"]', t('palette.cmd.trim.beacon')),
+        run: () => goPagePaper('[data-testid="select-trim-preset-dialog"]', t('pagePaper.pageSize')),
+      },
+      // After the fields it opens, so a search for one of them ("page size") lands on that field.
+      {
+        id: 'page-paper',
+        label: t('typeset.pagePaper'),
+        group: gPagePaper,
+        hint: t('tip.pagePaper'),
+        keywords: 'page paper trim size page size margins sheet size paper size fold dialog',
+        requiresBook: true,
+        requiresCapability: 'can_typeset',
+        run: () => {
+          setRibbonTab('typeset');
+          storeApi.getState().setPagePaperOpen(true);
+        },
       },
       setting('typeset', '[data-testid="select-font-family"]', {
         id: 'font',
@@ -485,9 +501,9 @@ export function CommandPalette() {
         label: t('palette.cmd.duplex.label'),
         group: gImpose,
         hint: t('palette.cmd.duplex.hint'),
-        keywords: 'duplex flip short long edge alignment back',
+        keywords: 'duplex both sides printer flip short long edge alignment back',
         requiresBook: true,
-        run: () => goImposeOpt('[data-testid="select-flip-edge"]', t('palette.cmd.duplex.beacon')),
+        run: () => goImposeOpt('[data-testid="select-flip-edge-dialog"]', t('palette.cmd.duplex.beacon')),
       },
       setting('impose', '[data-testid="input-caliper"]', {
         id: 'paper-caliper',
@@ -559,9 +575,9 @@ export function CommandPalette() {
         label: t('palette.cmd.manualDuplex.label'),
         group: gImpose,
         hint: t('palette.cmd.manualDuplex.hint'),
-        keywords: 'manual duplex single sided fronts only backs only reverse stack simplex',
+        keywords: 'manual duplex both sides by hand printer mode single sided fronts only backs only reverse stack simplex',
         requiresBook: true,
-        run: () => goImposeOpt('[data-testid="select-duplex-mode"]', t('palette.cmd.manualDuplex.beacon')),
+        run: () => goImposeOpt('[data-testid="select-duplex-mode-dialog"]', t('palette.cmd.manualDuplex.beacon')),
       },
       {
         id: 'custom-signatures',
@@ -800,13 +816,13 @@ export function CommandPalette() {
         run: () => void requestExportPdf('reading'),
       },
       {
-        id: 'export-manuscript',
-        label: t('palette.cmd.exportManuscript.label'),
+        // An imported PDF opens it too, with the .quire file as its one choice.
+        id: 'export',
+        label: t('file.export'),
         group: gFile,
-        hint: t('palette.cmd.exportManuscript.hint'),
-        keywords: 'export manuscript epub docx word affinity markdown typst source zip download',
+        hint: t('tip.export'),
+        keywords: 'export manuscript source epub docx word affinity markdown typst zip download copy .quire backup archive reading pdf',
         requiresBook: true,
-        requiresCapability: 'can_typeset',
         run: () => setExportManuscriptOpen(true),
       },
       {
@@ -833,7 +849,7 @@ export function CommandPalette() {
         label: t('palette.cmd.assets.label'),
         group: gFile,
         hint: t('palette.cmd.assets.hint'),
-        keywords: 'fonts ornaments woodcut initials assets ttf otf fleuron bulk upload',
+        keywords: 'fonts ornaments woodcut initials assets library ttf otf fleuron bulk upload',
         run: () => setAssetsOpen(true),
       },
       {
@@ -869,7 +885,7 @@ export function CommandPalette() {
         label: t(isLocalBookshelf ? 'palette.cmd.bookshelf.label' : 'palette.cmd.browserShelf.label'),
         group: gFile,
         hint: t(isLocalBookshelf ? 'palette.cmd.bookshelf.hint' : 'palette.cmd.browserShelf.hint'),
-        keywords: 'bookshelf browser storage drafts save checkpoints restore project',
+        keywords: 'bookshelf library browser storage drafts save checkpoints restore project',
         run: () => setBookshelfOpen(true),
       },
       {
@@ -917,6 +933,7 @@ export function CommandPalette() {
     sewingEnabled,
     goTab,
     goImposeOpt,
+    goPagePaper,
     setRibbonTab,
     setBookOptionsOpen,
     setSignaturesDialogOpen,

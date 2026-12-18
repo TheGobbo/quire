@@ -390,3 +390,390 @@ fn mixed_size_examples_follow_the_printed_pages_across_passes_and_reprints() {
     };
     assert_eq!(mixed_page(&structured_warnings), Some(5));
 }
+
+#[test]
+fn the_summary_page_scale_is_the_scale_the_sheets_print_at() {
+    // The third page is the largest, so it sets the scale for every page.
+    let pdf = synthetic_pdf_with_sizes(8, |i| if i == 2 { (160., 230.) } else { (140., 200.) });
+    let mut session = QuireSession::new();
+    session.import_pdf(Some("mixed.pdf"), pdf).unwrap();
+    for format in [ImpositionFormat::Folio, ImpositionFormat::Quarto] {
+        for scaling_mode in [ScalingMode::Original, ScalingMode::Fit] {
+            let settings = session
+                .set_imposition(
+                    1,
+                    ImpositionPatch {
+                        format: Some(format),
+                        scaling_mode: Some(scaling_mode),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            let view = preview(
+                &mut session,
+                &settings.imposition,
+                ImpositionPreviewQuery::default(),
+            );
+            let out = session.impose_volume(1).unwrap();
+            near(settings.imposition_summary.page_scale, out.scale_factor);
+            near(view.summary.page_scale, out.scale_factor);
+        }
+    }
+}
+
+#[test]
+fn a_page_that_fits_its_cell_keeps_scale_one_unless_fit_mode_resizes_it() {
+    let scale = |format, scaling_mode, (w, h): (f64, f64)| {
+        let spec = ImpositionSpec {
+            format,
+            scaling_mode,
+            ..Default::default()
+        };
+        let query = ImpositionPreviewQuery {
+            source_page_w_mm: Some(w),
+            source_page_h_mm: Some(h),
+            upright_source: true,
+            ..Default::default()
+        };
+        let (cell_w, cell_h) = spec.cell_available_mm();
+        let summary = preview_imposition(&spec, &query).unwrap().summary;
+        (summary.page_scale, (cell_w / w).min(cell_h / h))
+    };
+    // An A5 page on an A4 folio fills its cell exactly; a smaller page keeps its size.
+    for page in [(148.5, 210.), (120., 180.)] {
+        let (kept, _) = scale(ImpositionFormat::Folio, ScalingMode::Original, page);
+        assert_eq!(kept, 1.0);
+    }
+    // Too big for the cell: both modes shrink to the tighter side.
+    let a5 = (148.5, 210.);
+    let (shrunk, ratio) = scale(ImpositionFormat::Quarto, ScalingMode::Original, a5);
+    assert!(shrunk < 1.0);
+    near(shrunk, ratio);
+    let (fit, ratio) = scale(ImpositionFormat::Quarto, ScalingMode::Fit, a5);
+    near(fit, ratio);
+    // Fit mode also enlarges a small page to its cell.
+    let (grown, ratio) = scale(ImpositionFormat::Folio, ScalingMode::Fit, (120., 180.));
+    assert!(grown > 1.0);
+    near(grown, ratio);
+}
+
+#[test]
+fn each_trim_preset_reports_the_scale_its_page_would_print_at() {
+    use quire_core::model::TrimPreset;
+    use quire_core::session::TypographyPatch;
+    let mut session = QuireSession::new();
+    session
+        .import_source(&quire_core::importer::MarkdownImporter, b"# One\n\nA")
+        .unwrap();
+    // Folio and quarto on A4 put A5 on both sides of its cell; the larger sheets leave room.
+    for (sheet_w, sheet_h) in [(210., 297.), (297., 210.), (305., 457.)] {
+        for format in [ImpositionFormat::Folio, ImpositionFormat::Quarto] {
+            for scaling_mode in [ScalingMode::Original, ScalingMode::Fit] {
+                let settings = session
+                    .set_imposition(
+                        1,
+                        ImpositionPatch {
+                            sheet_width_mm: Some(sheet_w),
+                            sheet_height_mm: Some(sheet_h),
+                            format: Some(format),
+                            scaling_mode: Some(scaling_mode),
+                            ..Default::default()
+                        },
+                    )
+                    .unwrap();
+                let presets = settings.trim_presets.clone();
+                assert_eq!(
+                    presets.iter().map(|fit| fit.preset).collect::<Vec<_>>(),
+                    TrimPreset::ALL
+                );
+                for fit in &presets {
+                    assert_eq!((fit.width_mm, fit.height_mm), fit.preset.size_mm());
+                    let picked = session
+                        .set_typography(
+                            1,
+                            TypographyPatch {
+                                trim_width_mm: Some(fit.width_mm),
+                                trim_height_mm: Some(fit.height_mm),
+                                ..Default::default()
+                            },
+                        )
+                        .unwrap();
+                    // The page size the user picks prints at the scale its preset promised.
+                    near(picked.imposition_summary.page_scale, fit.page_scale);
+                    // The other presets do not depend on the current page size.
+                    assert_eq!(picked.trim_presets, presets);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_pdf_book_offers_no_trim_presets() {
+    let pdf = synthetic_pdf_with_sizes(4, |_| (140., 200.));
+    let mut session = QuireSession::new();
+    session.import_pdf(Some("book.pdf"), pdf).unwrap();
+    assert!(
+        session
+            .get_volume_settings(1)
+            .unwrap()
+            .trim_presets
+            .is_empty()
+    );
+}
+
+#[test]
+fn the_page_room_is_the_largest_page_that_keeps_its_size() {
+    for format in [
+        ImpositionFormat::Folio,
+        ImpositionFormat::Quarto,
+        ImpositionFormat::Octavo,
+    ] {
+        for sheet_margin_mm in [0.0, 5.0] {
+            let spec = ImpositionSpec {
+                format,
+                sheet_margin_mm,
+                ..Default::default()
+            };
+            let scale = |w: f64, h: f64| {
+                let query = ImpositionPreviewQuery {
+                    source_page_w_mm: Some(w),
+                    source_page_h_mm: Some(h),
+                    upright_source: true,
+                    ..Default::default()
+                };
+                preview_imposition(&spec, &query).unwrap().summary
+            };
+            let (room_w, room_h) = spec.cell_available_mm();
+            let summary = scale(room_w, room_h);
+            assert_eq!(
+                (summary.page_room_width_mm, summary.page_room_height_mm),
+                (room_w, room_h)
+            );
+            assert_eq!(summary.page_scale, 1.0);
+            assert!(scale(room_w + 1.0, room_h).page_scale < 1.0);
+            assert!(scale(room_w, room_h + 1.0).page_scale < 1.0);
+        }
+    }
+}
+
+#[test]
+fn the_fit_fixes_name_the_largest_smaller_fold_and_the_smallest_paper_that_keep_the_page_size() {
+    use quire_core::impose::{page_fit_fixes, plan::SHEET_PRESETS};
+    use quire_core::model::TrimPreset;
+    const FOLDS: [ImpositionFormat; 4] = [
+        ImpositionFormat::Folio,
+        ImpositionFormat::Quarto,
+        ImpositionFormat::Octavo,
+        ImpositionFormat::Sextodecimo,
+    ];
+    let full_size = |spec: &ImpositionSpec, (w, h): (f64, f64)| {
+        let original = ImpositionSpec {
+            scaling_mode: ScalingMode::Original,
+            ..spec.clone()
+        };
+        let query = ImpositionPreviewQuery {
+            source_page_w_mm: Some(w),
+            source_page_h_mm: Some(h),
+            upright_source: true,
+            ..Default::default()
+        };
+        preview_imposition(&original, &query)
+            .unwrap()
+            .summary
+            .page_scale
+            >= 1.0
+    };
+    let pages = TrimPreset::ALL
+        .map(TrimPreset::size_mm)
+        .into_iter()
+        .chain([(74.0, 105.0), (210.0, 297.0)]);
+    let mut seen = [0; 4];
+    for page in pages {
+        for &(_, long, short, _) in SHEET_PRESETS {
+            for (sheet_width_mm, sheet_height_mm) in [(long, short), (short, long)] {
+                for format in FOLDS {
+                    for scaling_mode in [ScalingMode::Original, ScalingMode::Fit] {
+                        for sheet_margin_mm in [0.0, 5.0] {
+                            let spec = ImpositionSpec {
+                                sheet_width_mm,
+                                sheet_height_mm,
+                                format,
+                                scaling_mode,
+                                sheet_margin_mm,
+                                ..Default::default()
+                            };
+                            let at = format!(
+                                "{page:?} on {sheet_width_mm}x{sheet_height_mm} {format:?} {scaling_mode:?} {sheet_margin_mm}"
+                            );
+                            let fixes = page_fit_fixes(&spec, page.0, page.1);
+                            // A page that keeps its size needs no fix, in either scaling mode.
+                            assert_eq!(fixes.is_none(), full_size(&spec, page), "{at}");
+                            let Some(fixes) = fixes else {
+                                seen[0] += 1;
+                                continue;
+                            };
+
+                            let folds_fitting = |f: ImpositionFormat| {
+                                f.pages_per_sheet() < format.pages_per_sheet()
+                                    && full_size(
+                                        &ImpositionSpec {
+                                            format: f,
+                                            ..spec.clone()
+                                        },
+                                        page,
+                                    )
+                            };
+                            let fitting: Vec<_> =
+                                FOLDS.into_iter().filter(|&f| folds_fitting(f)).collect();
+                            assert_eq!(fixes.format, fitting.last().copied(), "{at}");
+
+                            let landscape = sheet_width_mm >= sheet_height_mm;
+                            let papers = SHEET_PRESETS.iter().map(|&(name, long, short, _)| {
+                                let (w, h) = if landscape {
+                                    (long, short)
+                                } else {
+                                    (short, long)
+                                };
+                                (name, w, h)
+                            });
+                            let paper_fits = |w: f64, h: f64| {
+                                full_size(
+                                    &ImpositionSpec {
+                                        sheet_width_mm: w,
+                                        sheet_height_mm: h,
+                                        ..spec.clone()
+                                    },
+                                    page,
+                                )
+                            };
+                            match &fixes.sheet {
+                                Some(paper) => {
+                                    assert!(
+                                        papers.clone().any(|p| p
+                                            == (
+                                                paper.name.as_str(),
+                                                paper.width_mm,
+                                                paper.height_mm
+                                            )),
+                                        "{at}"
+                                    );
+                                    assert!(paper_fits(paper.width_mm, paper.height_mm), "{at}");
+                                    let area = paper.width_mm * paper.height_mm;
+                                    assert!(
+                                        papers
+                                            .clone()
+                                            .filter(|&(_, w, h)| w * h < area)
+                                            .all(|(_, w, h)| !paper_fits(w, h)),
+                                        "{at}"
+                                    );
+                                }
+                                None => assert!(
+                                    papers.clone().all(|(_, w, h)| !paper_fits(w, h)),
+                                    "{at}"
+                                ),
+                            }
+                            seen[1
+                                + usize::from(fixes.format.is_some())
+                                + usize::from(fixes.sheet.is_some())] += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // Pages that fit, pages with no fix, one fix, and both.
+    assert!(seen.iter().all(|&n| n > 0), "{seen:?}");
+}
+
+#[test]
+fn a_manuscript_names_the_fixes_for_its_own_page_and_a_pdf_none() {
+    use quire_core::impose::{SheetPresetFit, page_fit_fixes};
+    use quire_core::session::TypographyPatch;
+    let mut session = QuireSession::new();
+    session
+        .import_source(&quire_core::importer::MarkdownImporter, b"# One\n\nA")
+        .unwrap();
+    // Pocket on A4 folded three times prints at 58%: folded once it keeps its size.
+    session
+        .set_typography(
+            1,
+            TypographyPatch {
+                trim_width_mm: Some(110.0),
+                trim_height_mm: Some(178.0),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let settings = session
+        .set_imposition(
+            1,
+            ImpositionPatch {
+                sheet_width_mm: Some(297.0),
+                sheet_height_mm: Some(210.0),
+                format: Some(ImpositionFormat::Octavo),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert!(settings.imposition_summary.page_scale < 1.0);
+    let fixes = settings.page_fit_fixes.clone().unwrap();
+    assert_eq!(fixes.format, Some(ImpositionFormat::Folio));
+    assert_eq!(fixes.sheet, None);
+    assert_eq!(
+        Some(fixes),
+        page_fit_fixes(&settings.imposition, 110.0, 178.0)
+    );
+
+    // A5 on A4 portrait folded twice: no fold of A4 portrait holds it, A3 folded twice does.
+    session
+        .set_typography(
+            1,
+            TypographyPatch {
+                trim_width_mm: Some(148.0),
+                trim_height_mm: Some(210.0),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let settings = session
+        .set_imposition(
+            1,
+            ImpositionPatch {
+                sheet_width_mm: Some(210.0),
+                sheet_height_mm: Some(297.0),
+                format: Some(ImpositionFormat::Quarto),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let fixes = settings.page_fit_fixes.unwrap();
+    assert_eq!(fixes.format, None);
+    assert_eq!(
+        fixes.sheet,
+        Some(SheetPresetFit {
+            name: "A3".into(),
+            width_mm: 297.0,
+            height_mm: 420.0
+        })
+    );
+
+    let settings = session
+        .set_imposition(
+            1,
+            ImpositionPatch {
+                sheet_width_mm: Some(297.0),
+                sheet_height_mm: Some(210.0),
+                format: Some(ImpositionFormat::Folio),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(settings.imposition_summary.page_scale, 1.0);
+    assert_eq!(settings.page_fit_fixes, None);
+
+    let pdf = synthetic_pdf_with_sizes(4, |_| (300., 400.));
+    let mut session = QuireSession::new();
+    session.import_pdf(Some("book.pdf"), pdf).unwrap();
+    assert_eq!(session.get_volume_settings(1).unwrap().page_fit_fixes, None);
+}

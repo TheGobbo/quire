@@ -1,23 +1,22 @@
-import { Download, Layers, Play, Ruler, SlidersHorizontal } from '@/ui/icons';
+import { Download, Layers, Play, SlidersHorizontal } from '@/ui/icons';
 import { printPass } from '@/features/printSummary';
 import { useI18n } from '@/i18n';
 import { holdsOutputButtons, isImposedViewCurrent } from '@/state/store/helpers';
 import { useStudioShallow } from '@/state/studioStore';
-import { QButton, QToolbar, QToolbarGroup, QToolbarSeparator, useToolbarContext } from '@/ui';
-import styles from '@/components/studio.module.css';
-import { MarkSwitches } from './MarkSwitches';
+import { QButton, QToolbar, QToolbarGroup, QToolbarSeparator } from '@/ui';
+import { PrinterControls } from './PrinterControls';
 import { ribbonCmdProps } from './ribbonLabels';
 import { SheetControls } from './SheetControls';
 
 /**
- * Impose ribbon: Sheet (paper size, orientation, fold), Marks & Signatures (mark switches and the
- * two dialogs), Print Output. The Sheet controls and the mark switches also appear in Impose &
- * Sewing Options through the shared `SheetControls` and `MarkSwitches`. Every other imposition setting has one home: gatherings in the
- * Signatures Map, the rest (sheets per signature among them) in Impose & Sewing Options.
+ * Impose ribbon: Sheet (paper size, orientation, fold), Printer (printer mode, flip edge),
+ * Signatures (Impose Options and the Signatures Map), Print Output. Sheet and Printer edit the
+ * same settings as their fields in Impose & Sewing Options. Every other imposition setting has one
+ * home: gatherings in the Signatures Map, the rest (marks and calibration among them) in Impose &
+ * Sewing Options.
  */
 export function ImpositionTab() {
   const { locale, t } = useI18n();
-  const { variant } = useToolbarContext();
   const cmdLabel = (label: string, ariaLabel?: string) => ribbonCmdProps(label, locale, ariaLabel);
   const {
     volumeSettings,
@@ -29,7 +28,6 @@ export function ImpositionTab() {
     updateImposition,
     imposeActiveVolume,
     requestExportPdf,
-    downloadCalibrationSheet,
   } = useStudioShallow((s) => ({
     volumeSettings: s.volumeSettings,
     sheetsCurrent: isImposedViewCurrent(s),
@@ -40,13 +38,11 @@ export function ImpositionTab() {
     updateImposition: s.updateImposition,
     imposeActiveVolume: s.imposeActiveVolume,
     requestExportPdf: s.requestExportPdf,
-    downloadCalibrationSheet: s.downloadCalibrationSheet,
   }));
   const imp = volumeSettings?.imposition;
   const disabled = !imp;
   const pass = printPass(t, imp?.duplex_mode);
   const download = t('impose.downloadImposed');
-  const sheet = t('impose.group.sheet');
 
   return (
     <QToolbar
@@ -55,9 +51,8 @@ export function ImpositionTab() {
       scrollLeftLabel={t('ribbon.scrollLeft')}
       scrollRightLabel={t('ribbon.scrollRight')}
     >
-        <QToolbarGroup label={variant === 'sheet' && pass ? `${sheet} · ${pass}` : sheet} disabled={disabled}>
+        <QToolbarGroup label={t('impose.group.sheet')} disabled={disabled}>
           <SheetControls
-            variant="ribbon"
             imp={imp}
             bounds={volumeSettings?.bounds.imposition}
             disabled={disabled}
@@ -67,16 +62,13 @@ export function ImpositionTab() {
 
         <QToolbarSeparator />
 
-        <QToolbarGroup label={t('impose.group.marks')} disabled={disabled}>
-          <div className={styles.ribbonStack}>
-            <MarkSwitches
-              variant="ribbon"
-              imp={imp}
-              summary={volumeSettings?.imposition_summary}
-              disabled={disabled}
-              onPatch={(p) => void updateImposition(p)}
-            />
-          </div>
+        <QToolbarGroup label={t('impose.group.printer')} disabled={disabled}>
+          <PrinterControls imp={imp} disabled={disabled} onPatch={(p) => void updateImposition(p)} />
+        </QToolbarGroup>
+
+        <QToolbarSeparator />
+
+        <QToolbarGroup label={t('impose.section.signatures')} disabled={disabled}>
           <QButton
             variant="ribbon"
             icon={<SlidersHorizontal />}
@@ -100,15 +92,6 @@ export function ImpositionTab() {
         <QToolbarSeparator />
 
         <QToolbarGroup label={t('impose.group.output')} pinned>
-          <QButton
-            variant="ribbon"
-            icon={<Ruler />}
-            title={t('tip.calibrationSheet')}
-            disabled={held}
-            testId="ribbon-calibration-btn"
-            onClick={downloadCalibrationSheet}
-            {...cmdLabel(t('impose.calibrationSheet'))}
-          />
           <QButton
             variant="ribbon"
             sheetFooter

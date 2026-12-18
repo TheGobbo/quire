@@ -632,12 +632,9 @@ test.describe('Locale: pt-BR Studio completeness and error framing', () => {
     await expect(page.getByTestId('project-title')).toHaveText('The Canterville Ghost');
     await closeTutorialGuide(page);
 
-    // Ribbon units (Int, Ext, Sup, Inf, ent, L, A) render without clipping at 1366px and 1024px,
-    // and QNumberInput steppers carry pt-BR aria-labels.
+    // Ribbon units (pt, Ent, Rec) render without clipping at 1366px and 1024px, and QNumberInput
+    // steppers carry pt-BR aria-labels.
     await page.getByTestId('ribbon-tab-typeset').click();
-    await page.getByTestId('select-trim-preset').click();
-    await page.getByRole('option', { name: pt['common.customMm'] }).click();
-    await expect(page.getByTestId('input-trim-width')).toBeVisible();
 
     for (const width of [1366, 1024]) {
       await page.setViewportSize({ width, height: 768 });
@@ -662,7 +659,7 @@ test.describe('Locale: pt-BR Studio completeness and error framing', () => {
         });
       });
       const texts = unitCheck.map((u) => u.text);
-      for (const expected of ['L', 'A', 'Int', 'Ext', 'Sup', 'Inf', 'Ent']) {
+      for (const expected of ['pt', 'Ent', 'Rec']) {
         expect(texts, `typeset ribbon at ${width}px includes unit "${expected}"`).toContain(expected);
       }
       for (const u of unitCheck) {
@@ -678,11 +675,11 @@ test.describe('Locale: pt-BR Studio completeness and error framing', () => {
     }
 
     await page.setViewportSize({ width: 1366, height: 768 });
-    const innerField = page
-      .getByTestId('input-margin-inner')
+    const sizeField = page
+      .getByTestId('input-font-size')
       .locator('xpath=ancestor::*[@data-q-slot="number-input"]');
-    await expect(innerField.getByRole('button', { name: 'Aumentar Interna' })).toBeVisible();
-    await expect(innerField.getByRole('button', { name: 'Diminuir Interna' })).toBeVisible();
+    await expect(sizeField.getByRole('button', { name: 'Aumentar Corpo (pt)' })).toBeVisible();
+    await expect(sizeField.getByRole('button', { name: 'Diminuir Corpo (pt)' })).toBeVisible();
 
     // Book Options: QDialog dismiss aria-label and translated TOC style ("Clássico", not "classic").
     await page.getByTestId('btn-more-typeset-options').click();

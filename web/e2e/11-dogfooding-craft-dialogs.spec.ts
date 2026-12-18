@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { expect, type Locator, type Page, test } from './test';
 import { buildSampleEpub, buildSamplePdf, buildSamplePng, loadGrandChronicleEpub } from './fixtures';
 import {
+  chooseExport,
   closeTutorialGuide,
   dismissVisibleNotices,
   importEpubFromWelcome,
@@ -525,8 +526,7 @@ test.describe('Craft Dialogs, Previews, Custom Pages & Perf Coalescing', () => {
     await expect(inspector).toContainText('16 DPI');
     await page.getByTestId('craft-inspector-close').click();
 
-    await page.getByTestId('ribbon-tab-file').click();
-    await page.getByTestId('ribbon-export-reading-pdf').click();
+    await (await chooseExport(page, 'reading_pdf')).click();
     const preflight = page.getByTestId('export-preflight-dialog');
     await expect(preflight).toBeVisible({ timeout: 10_000 });
     await expect(page.getByTestId('preflight-findings')).toContainText(/\d+\s*images? that may print blurry/);
@@ -646,8 +646,7 @@ test.describe('Craft Dialogs, Previews, Custom Pages & Perf Coalescing', () => {
     await expect(imgDialog).toBeHidden();
 
     // The Reading PDF check counts the same images as the Craft Inspector.
-    await page.getByTestId('ribbon-tab-file').click();
-    await page.getByTestId('ribbon-export-reading-pdf').click();
+    await (await chooseExport(page, 'reading_pdf')).click();
     const preflight = page.getByTestId('export-preflight-dialog');
     await expect(preflight).toBeVisible({ timeout: 10_000 });
     await expect(page.getByTestId('preflight-findings')).toContainText(
@@ -1320,7 +1319,7 @@ test.describe('Craft Dialogs, Previews, Custom Pages & Perf Coalescing', () => {
 
     // While a select's list floats open, neither its trigger nor another control shows a tip.
     await page.getByTestId('ribbon-tab-typeset').click();
-    const trim = page.getByTestId('select-trim-preset');
+    const trim = page.getByTestId('select-font-family');
     await trim.hover();
     await expect(tip).toBeVisible({ timeout: 2_000 });
     await trim.click();

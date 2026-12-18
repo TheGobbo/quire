@@ -636,7 +636,7 @@ export function DiagramPart({
       className={`${styles.dgBox} ${styles.dgPart} ${onClick ? styles.dgPartClickable : ''}`}
       style={boxVars(l, t, w, h, { '--x-z': z })}
       data-part={part}
-      data-link={primaryPart}
+      data-link={onClick ? primaryPart : undefined}
       data-linked={linked ? '' : undefined}
       data-testid={testId}
       onClick={onClick}

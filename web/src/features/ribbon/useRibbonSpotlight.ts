@@ -33,3 +33,17 @@ export function useImposeOptionsSpotlight() {
     [store],
   );
 }
+
+/** Opens Page & Paper on the field the selector names. */
+export function usePagePaperSpotlight() {
+  const store = useStudioStoreApi();
+  return useCallback(
+    (selector: string, label: string) => {
+      const studio = store.getState();
+      studio.setRibbonTab('typeset');
+      studio.setPagePaperOpen(true);
+      studio.pulseSpotlight(selector, label);
+    },
+    [store],
+  );
+}

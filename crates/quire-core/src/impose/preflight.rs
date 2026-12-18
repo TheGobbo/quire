@@ -331,6 +331,10 @@ pub(super) fn print_preflight<'a>(
     let mut warnings = Vec::new();
     let mut summary =
         compute_imposition_summary(spec, source.nominal, source.upright, caliper, max_sheets);
+    // Placement saw every printed page size; the PDF prints at the smallest of their scales.
+    if let Some(reduced) = &checks.scale {
+        summary.page_scale = reduced.fit.scale;
+    }
     if plan.logical_pages == 0 {
         // A schematic with no book still has a proposed trim.
         warnings.extend(super::sheet_orientation_mismatch_structured_warning(

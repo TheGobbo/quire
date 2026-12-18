@@ -1,6 +1,6 @@
 import { expect, test } from './test';
 import { buildOversizeEpub, buildSampleEpub, loadGrandChronicleEpub } from './fixtures';
-import { importEpubFromWelcome, openOptionsSection, openStudio } from './helpers';
+import { importEpubFromWelcome, openOptionsSection, openPagePaper, openStudio } from './helpers';
 
 const GRAND_CHRONICLE = loadGrandChronicleEpub();
 
@@ -393,10 +393,13 @@ for (const width of [390, 1366]) {
       mimeType: 'text/markdown',
       buffer: Buffer.from(['# Code', '', '```', 'A'.repeat(160), '```'].join('\n')),
     });
-    await id('ribbon-tab-typeset').click();
-    const bottom = id('input-margin-bottom');
+    const pagePaper = await openPagePaper(page);
+    const bottom = id('input-margin-bottom-dialog');
     await bottom.fill('4');
     await bottom.press('Enter');
+    await id('page-paper-close').click();
+    await expect(pagePaper).toBeHidden();
+    if (!(await id('ribbon-compile-book').isVisible())) await id('ribbon-tab-typeset').click();
     await id('ribbon-compile-book').click();
     await expect(id('spread-toolbar')).toBeVisible();
     await id('status-inspector-toggle').click();
@@ -410,7 +413,7 @@ for (const width of [390, 1366]) {
     await expect(id('input-margin-bottom-dialog')).toBeFocused();
     await expect(id('input-margin-bottom-dialog')).toBeInViewport();
     await page.keyboard.press('Escape');
-    await expect(id('typeset-craft-dialog')).toBeHidden();
+    await expect(pagePaper).toBeHidden();
     await warnings.getByRole('button', { name: 'Font size', exact: true }).click();
     await expect(id('input-font-size')).toBeFocused();
     await expect(id('input-font-size')).toBeInViewport();

@@ -98,7 +98,7 @@ it('names the first setting the project can change', () => {
     kind: 'pages_scaled_down', page_w_mm: 200, page_h_mm: 300, cell_w_mm: 148.5, cell_h_mm: 210, scale_percent: 70,
   }, 'pages_scaled_down');
   const { actions } = warningActionsFor(scaled, en);
-  expect(warningRowText(scaled, actions, en).title).toBe('Trim size');
+  expect(warningRowText(scaled, actions, en).title).toBe('Page size');
   expect(warningRowText(scaled, actions.filter((a) => a.tab !== 'typeset'), en).title).toBe('Sheet size');
 });
 
