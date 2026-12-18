@@ -1,5 +1,5 @@
 use crate::importer::ImportContext;
-use crate::importer::postprocess::collapse_ws;
+use crate::importer::postprocess::collapse_title_ws;
 use crate::warning_classify::StructuredWarning;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,7 +40,7 @@ struct ActiveBlockScalar {
 }
 
 fn finish_yaml_block_scalar(fm: &mut Frontmatter, scalar: ActiveBlockScalar) {
-    let joined = collapse_ws(&scalar.lines.join(" "));
+    let joined = collapse_title_ws(&scalar.lines.join(" "));
     if joined.is_empty() {
         return;
     }
@@ -340,13 +340,13 @@ fn unquote_yaml_scalar(raw: &str) -> String {
                 out.push(c);
             }
         }
-        return collapse_ws(&out);
+        return collapse_title_ws(&out);
     }
     if s.len() >= 2 && s.starts_with('\'') && s.ends_with('\'') {
         let inner = &s[1..s.len() - 1];
-        return collapse_ws(&inner.replace("''", "'"));
+        return collapse_title_ws(&inner.replace("''", "'"));
     }
-    collapse_ws(s)
+    collapse_title_ws(s)
 }
 
 fn split_yaml_inline_list(inner: &str) -> Vec<String> {
