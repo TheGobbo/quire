@@ -648,6 +648,8 @@ pub(crate) fn import_project_archive_with_metadata(
     }
     if project.work().is_some() {
         for vol in &mut project.volumes {
+            // Refuse a damaged stored page before fitting it, so the fit never hides it.
+            vol.layout.validate(None, None)?;
             vol.layout.fit_to_sheet(&vol.imposition)?;
         }
     }

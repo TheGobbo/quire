@@ -1326,6 +1326,7 @@ fn preset_drop_cap_style(
 }
 
 fn apply_layout_from_preset(l: &mut LayoutSpec, preset: &PresetLayoutSpec) {
+    let page_before = (l.page_size, l.current_margins());
     l.trim_width_mm = preset.trim_width_mm;
     l.trim_height_mm = preset.trim_height_mm;
     l.margin_inner_mm = preset.margin_inner_mm;
@@ -1333,7 +1334,10 @@ fn apply_layout_from_preset(l: &mut LayoutSpec, preset: &PresetLayoutSpec) {
     l.margin_top_mm = preset.margin_top_mm;
     l.margin_bottom_mm = preset.margin_bottom_mm;
     l.page_size = preset.page_size;
-    l.margin_anchor = None;
+    // The preset's margins anchor anew on the page they land on; an unchanged page keeps its anchor.
+    if (l.page_size, l.current_margins()) != page_before {
+        l.margin_anchor = None;
+    }
     l.font_family = preset.font_family.clone();
     l.font_size_pt = preset.font_size_pt;
     l.leading_pt = preset.leading_pt;

@@ -2284,7 +2284,15 @@ impl Default for LayoutSpec {
             margin_top_mm: MARGIN_TOP_DEFAULT_MM,
             margin_bottom_mm: MARGIN_BOTTOM_DEFAULT_MM,
             page_size: PageSizeMode::FitSheet,
-            margin_anchor: None,
+            // A new book's margins are anchored on its page, as resolving would anchor them.
+            margin_anchor: Some(MarginAnchor {
+                inner_mm: MARGIN_INNER_DEFAULT_MM,
+                outer_mm: MARGIN_OUTER_DEFAULT_MM,
+                top_mm: MARGIN_TOP_DEFAULT_MM,
+                bottom_mm: MARGIN_BOTTOM_DEFAULT_MM,
+                page_width_mm: TRIM_WIDTH_DEFAULT_MM,
+                page_height_mm: TRIM_HEIGHT_DEFAULT_MM,
+            }),
             font_family: BUNDLED_DEFAULT_FONT.to_string(),
             font_size_pt: FONT_SIZE_DEFAULT_PT,
             leading_pt: LEADING_DEFAULT_PT,
