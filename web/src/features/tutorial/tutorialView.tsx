@@ -255,7 +255,9 @@ function LessonResult({ state, compact = false, strip = false, actions }: {
         <>
           {endings ? <span><strong>{t('tutorial.endings.count', { before: endings.before, after: endings.after })}</strong></span>
             : <span>{summary}</span>}
-          {endings && move && (
+          {/* The strip shares a short window with the Inspector, and one more line there hides the
+              row to tune; the note on the page says the same next to its mark. */}
+          {endings && move && !strip && (
             <span data-testid="tutorial-ending-move" data-q-tip={move.blank ? t('tutorial.endings.blankTip') : undefined}>
               {t(move.blank ? 'tutorial.endings.movedBlank' : 'tutorial.endings.moved', {
                 chapter: t('tutorial.literal', { text: move.chapter }), to: move.to, from: move.from,
