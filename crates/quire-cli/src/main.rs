@@ -377,7 +377,7 @@ fn run_calibrate(args: &[String]) -> Result<(), String> {
             }
             "--help" | "-h" => {
                 println!(
-                    "Usage: quire calibrate [--out FILE] [--flip short|long] [--offset-x MM] [--offset-y MM] [--center-x MM] [--center-y MM]\n\nOptions:\n  --out, -o FILE   Output PDF path (default: quire-calibration-a4.pdf)\n  --flip MODE      Duplex flip edge: short or long (default: short)\n  --offset-x MM    Back-side horizontal shift in mm\n  --offset-y MM    Back-side vertical shift in mm\n  --center-x MM    Paper middle X: whole-print horizontal shift in mm\n  --center-y MM    Paper middle Y: whole-print vertical shift in mm"
+                    "Usage: quire calibrate [--out FILE] [--flip short|long] [--offset-x MM] [--offset-y MM] [--center-x MM] [--center-y MM]\n\nOptions:\n  --out, -o FILE   Output PDF path (default: quire-calibration-a4.pdf)\n  --flip MODE      Duplex flip edge: short or long (default: long)\n  --offset-x MM    Back-side horizontal shift in mm\n  --offset-y MM    Back-side vertical shift in mm\n  --center-x MM    Paper middle X: whole-print horizontal shift in mm\n  --center-y MM    Paper middle Y: whole-print vertical shift in mm"
                 );
                 return Ok(());
             }
@@ -409,7 +409,7 @@ fn run_stress(args: &[String]) -> Result<(), String> {
     let mut chapter_range: Option<(usize, usize)> = None;
     let mut out_dir: Option<PathBuf> = None;
     let mut creep_mm: f64 = 0.8;
-    let mut flip_edge = FlipEdge::ShortEdge;
+    let mut flip_edge = ImpositionSpec::default().flip_edge;
     let mut demo_woodcut = false;
     let mut chapter_start = ChapterStart::Recto;
     let mut inspect_only = false;
@@ -465,7 +465,7 @@ fn run_stress(args: &[String]) -> Result<(), String> {
             "--inspect-only" => inspect_only = true,
             "--help" | "-h" => {
                 println!(
-                    "Usage: quire stress <epub-path> [OPTIONS]\n\nOptions:\n  --chapters START..END   1-based inclusive chapter range (default: 1..20)\n  --font PATH             Additional TTF/OTF font file (repeatable)\n  --font-family NAME      Primary font family (default: Liberation Serif)\n  --creep MM              Signature creep in mm (default: 0.8)\n  --flip short|long       Duplex flip edge (default: short)\n  --out-dir DIR           Write typeset/imposed PDFs and diagnostics JSON\n  --demo-woodcut          Use generated woodcut drop caps\n  --no-recto              Start chapters on next page instead of recto\n  --inspect-only          Only run ingestion and print stats"
+                    "Usage: quire stress <epub-path> [OPTIONS]\n\nOptions:\n  --chapters START..END   1-based inclusive chapter range (default: 1..20)\n  --font PATH             Additional TTF/OTF font file (repeatable)\n  --font-family NAME      Primary font family (default: Liberation Serif)\n  --creep MM              Signature creep in mm (default: 0.8)\n  --flip short|long       Duplex flip edge (default: long)\n  --out-dir DIR           Write typeset/imposed PDFs and diagnostics JSON\n  --demo-woodcut          Use generated woodcut drop caps\n  --no-recto              Start chapters on next page instead of recto\n  --inspect-only          Only run ingestion and print stats"
                 );
                 return Ok(());
             }
