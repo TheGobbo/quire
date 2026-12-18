@@ -306,7 +306,7 @@ fn has_any_leaf(nodes: &[ExportNode<'_>]) -> bool {
 }
 
 /// One resolved export block yielded by [`resolve_export_blocks`] after applying
-/// `ImagePlacement::Hidden` omission and `ImageSpec::resolve_caption` paired-caption consumption.
+/// `ImagePlacement::Hidden` omission and the caption overrides of `ImageSpec`.
 pub(crate) enum ExportBlock<'a> {
     Paragraph {
         content: &'a [Inline],
@@ -340,8 +340,12 @@ pub(crate) enum ExportBlock<'a> {
     },
 }
 
-/// Resolves a chapter's blocks through the shared manuscript export image & override policy
-/// (matching `typeset/fonts.rs` paired-caption consumption and hidden-image omission identically).
+/// Resolves a chapter's blocks through the shared manuscript export image and override policy.
+///
+/// A paired caption (the short paragraph under a picture that print uses as its caption) stays a
+/// paragraph after the image, so its styling and line breaks come back on import and print pairs
+/// it again. Only a caption override replaces it: the override becomes the image caption and the
+/// paragraph is left out, as in print. Hidden images are left out and counted.
 pub(crate) fn resolve_export_blocks<'a>(
     node_id: NodeId,
     blocks: &'a [Block],
@@ -443,7 +447,7 @@ fn resolve_export_blocks_inner<'a>(
                 let hidden = !include_hidden_images
                     && spec.is_some_and(|s| s.placement == ImagePlacement::Hidden);
                 let source = image_source_caption(blocks, idx);
-                let consumed_caption = !hidden && matches!(source, Some(Caption::Paired(_)));
+                let mut consumed_caption = false;
                 if hidden {
                     *hidden_images_omitted = hidden_images_omitted.saturating_add(1);
                 } else {
@@ -458,9 +462,16 @@ fn resolve_export_blocks_inner<'a>(
                         Some(s) => s.resolve_caption(source),
                         None => source,
                     };
-                    let caption = resolved
-                        .map(|c| c.plain_text().trim().to_string())
-                        .filter(|s| !s.is_empty());
+                    let caption = match resolved {
+                        // Unchanged: the paragraph is written next, as itself.
+                        Some(Caption::Paired(_)) => None,
+                        other => {
+                            consumed_caption = matches!(source, Some(Caption::Paired(_)));
+                            other
+                                .map(|c| c.plain_text().trim().to_string())
+                                .filter(|s| !s.is_empty())
+                        }
+                    };
                     out.push(ExportBlock::Image {
                         asset_id,
                         alt,

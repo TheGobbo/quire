@@ -42,6 +42,7 @@ pub fn every_feature() -> Project {
     let mut assets = AssetStore::default();
     let plate = assets.insert("plate.png", "image/png", png(16, 12, [10, 20, 30]));
     let map = assets.insert("map.png", "image/png", png(12, 12, [50, 90, 130]));
+    let sketch = assets.insert("sketch.png", "image/png", png(10, 14, [140, 60, 20]));
 
     let rich = vec![
         para(vec![
@@ -184,6 +185,19 @@ pub fn every_feature() -> Project {
                                     caption: None,
                                 },
                                 para(vec![text("After the map.")]),
+                                // A paired caption: print shows the paragraph as the caption.
+                                Block::Image {
+                                    asset_id: sketch,
+                                    alt: "A sketch".into(),
+                                    caption: None,
+                                },
+                                para(vec![
+                                    text("Fig. 3. A "),
+                                    Inline::Emphasis(vec![text("quick")]),
+                                    text(" sketch,"),
+                                    Inline::LineBreak,
+                                    text("drawn on site."),
+                                ]),
                             ],
                         )
                     },
