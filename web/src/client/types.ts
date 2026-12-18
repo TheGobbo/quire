@@ -157,6 +157,7 @@ export type {
   LayoutSpec,
   LeafSplitEstimate,
   LightTableGeometry,
+  LineBounds,
   LiteraryMergeReport,
   LiterarySplitReport,
   MarkBox,
