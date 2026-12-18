@@ -713,30 +713,26 @@ pub struct SewingMarksPatch {
     /// Total sewing stations along the spine (`2..=12`; outer 2 are kettle stitches).
     #[cfg_attr(
         feature = "schemars",
-        schemars(
-            range(min = 2, max = 12),
-            description = "Total stations incl. 2 kettle stitches."
-        )
+        schemars(range(min = 2, max = 12), description = "Incl. 2 kettle stitches.")
     )]
     pub stations: Option<usize>,
     /// Head and tail inset (mm) from the trimmed page edges to the outer kettle-stitch marks (`2..=60`).
     #[cfg_attr(
         feature = "schemars",
-        schemars(range(min = 2.0, max = 60.0), description = "Kettle-stitch inset.")
+        schemars(range(min = 2, max = 60), description = "Kettle-stitch inset.")
     )]
     pub margin_mm: Option<f64>,
     /// Linen sewing tape width (mm); `0` prints single holes, `>0` prints paired holes straddling each tape (`0..=25`).
     #[cfg_attr(
         feature = "schemars",
-        schemars(
-            range(min = 0.0, max = 25.0),
-            description = "Tape width mm (0 = single holes)."
-        )
+        schemars(range(min = 0, max = 25), description = "0 = single holes.")
     )]
     pub tape_width_mm: Option<f64>,
     pub style: Option<SewingMarkStyle>,
 }
 
+// Whole-number bounds here and in `SewingMarksPatch` are integer literals:
+// JSON Schema reads 5 and 5.0 alike, and `tools/list` has a byte budget.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS), ts(optional_fields))]
@@ -745,13 +741,13 @@ pub struct ImpositionPatch {
     /// Print sheet width in mm (A4 landscape default: 297).
     #[cfg_attr(
         feature = "schemars",
-        schemars(range(min = 100.0, max = 1000.0), description = "")
+        schemars(range(min = 100, max = 1000), description = "")
     )]
     pub sheet_width_mm: Option<f64>,
     /// Print sheet height in mm (A4 landscape default: 210).
     #[cfg_attr(
         feature = "schemars",
-        schemars(range(min = 100.0, max = 1000.0), description = "")
+        schemars(range(min = 100, max = 1000), description = "")
     )]
     pub sheet_height_mm: Option<f64>,
     /// Folding layout: folio (2-up, 4 pp/sheet), quarto (4-up, 8 pp/sheet), octavo (8-up, 16 pp/sheet), or sextodecimo (16-up, 32 pp/sheet).
@@ -788,13 +784,13 @@ pub struct ImpositionPatch {
     /// Reverse back-side order for `manual_duplex` / `backs_only` paper re-feeding.
     #[cfg_attr(
         feature = "schemars",
-        schemars(description = "Reverse backs for manual_duplex/backs_only.")
+        schemars(description = "For manual_duplex/backs_only.")
     )]
     pub reverse_manual_backs: Option<bool>,
     /// Total inward creep compensation (mm) from outermost to innermost bifolium (`0..=15`).
     #[cfg_attr(
         feature = "schemars",
-        schemars(range(min = 0.0, max = 15.0), description = "Total inward creep mm.")
+        schemars(range(min = 0, max = 15), description = "Total inward creep.")
     )]
     pub creep_mm: Option<f64>,
     /// `manual` applies `creep_mm`; `auto` derives the total creep from `paper_caliper_mm` and the largest signature.
@@ -806,32 +802,32 @@ pub struct ImpositionPatch {
     /// Duplex back-side horizontal registration offset (mm) measured upright on BACK (`-25..=25`).
     #[cfg_attr(
         feature = "schemars",
-        schemars(range(min = -25.0, max = 25.0), description = "")
+        schemars(range(min = -25, max = 25), description = "")
     )]
     pub back_offset_x_mm: Option<f64>,
     /// Duplex back-side vertical registration offset (mm) measured upright on BACK (`-25..=25`).
     #[cfg_attr(
         feature = "schemars",
-        schemars(range(min = -25.0, max = 25.0), description = "")
+        schemars(range(min = -25, max = 25), description = "")
     )]
     pub back_offset_y_mm: Option<f64>,
     /// Whole-print horizontal correction (mm), `+` moves right on the front (`-5..=5`).
     #[cfg_attr(
         feature = "schemars",
-        schemars(range(min = -5.0, max = 5.0), description = "")
+        schemars(range(min = -5, max = 5), description = "")
     )]
     pub print_offset_x_mm: Option<f64>,
     /// Whole-print vertical correction (mm), `+` moves up (`-5..=5`).
     #[cfg_attr(
         feature = "schemars",
-        schemars(range(min = -5.0, max = 5.0), description = "")
+        schemars(range(min = -5, max = 5), description = "")
     )]
     pub print_offset_y_mm: Option<f64>,
     /// Page inset from the sheet edge (mm) before back registration. Marks can print in it.
     #[cfg_attr(
         feature = "schemars",
         schemars(
-            range(min = 0.0, max = 40.0),
+            range(min = 0, max = 40),
             description = "Page inset mm. Marks may print here."
         )
     )]
@@ -893,10 +889,7 @@ pub struct ImpositionPatch {
     /// Single leaf thickness in mm (80gsm default: `0.105`; `0.04..=0.4`).
     #[cfg_attr(
         feature = "schemars",
-        schemars(
-            range(min = 0.04, max = 0.4),
-            description = "Single-leaf thickness in mm."
-        )
+        schemars(range(min = 0.04, max = 0.4), description = "Single-leaf thickness.")
     )]
     pub paper_caliper_mm: Option<f64>,
 }

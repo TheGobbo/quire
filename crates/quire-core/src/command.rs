@@ -480,7 +480,7 @@ pub struct SetSessionLimitsArgs {
         feature = "schemars",
         schemars(
             with = "Option<usize>",
-            description = "`null` = profile default, `0` = no cap."
+            description = "Page cap: `null` resets to the profile default, `0` disables."
         )
     )]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable, type = "number | null"))]

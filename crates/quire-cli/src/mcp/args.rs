@@ -229,7 +229,7 @@ fn default_target_pages() -> usize {
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct AutoSplitBooksMcpArgs {
-    /// Node or container IDs (default: printed chapters).
+    /// Node or container IDs to split (default: printed chapters).
     #[serde(default)]
     pub(super) node_ids: Option<Vec<NodeId>>,
     #[serde(default = "default_target_pages")]
@@ -436,7 +436,7 @@ pub(super) struct ReplaceBookAssetMcpArgs {
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct BatchFileMcpArg {
-    /// Matched to illustration export names or stems.
+    /// Name matched against illustration export names or stems.
     pub(super) filename: String,
     /// MIME hint (content sniffing wins).
     #[serde(default)]
@@ -448,7 +448,7 @@ pub(super) struct BatchFileMcpArg {
     pub(super) upload_id: Option<String>,
     #[serde(default)]
     pub(super) base64_data: Option<String>,
-    /// Size of an unsent oversize file (`> 64 MiB`).
+    /// Size of an oversize file (`> 64 MiB`) that was not sent.
     #[serde(default)]
     pub(super) declared_size_bytes: Option<usize>,
     #[serde(default)]
