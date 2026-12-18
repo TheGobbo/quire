@@ -135,10 +135,10 @@ function settingsOf(field: ImposeOptionsField, values: ImposeOptionsFormValues) 
   }));
 }
 
-/** The Sheet layout tools for `shown`, with the user pointing at `part`. */
-function sheetTools(spec: ImposeOptionsFormValues, shown: ImposeSheetFace, part: ImposePreviewLink | null) {
+/** The Sheet layout for `shown`, with the user pointing at `part`. */
+function renderSheet(spec: ImposeOptionsFormValues, shown: ImposeSheetFace, part: ImposePreviewLink | null) {
   const preview = corePreview(spec, sheetFaceQuery(shown));
-  const rendered = renderImposeOptionsPreview({
+  return renderImposeOptionsPreview({
     ctx: {
       view: 'sheet',
       sectionId: 'marks',
@@ -173,6 +173,11 @@ function sheetTools(spec: ImposeOptionsFormValues, shown: ImposeSheetFace, part:
     t: (key) => key,
     formatNumber: (n) => String(n),
   });
+}
+
+/** The Sheet layout tools for `shown`, with the user pointing at `part`. */
+function sheetTools(spec: ImposeOptionsFormValues, shown: ImposeSheetFace, part: ImposePreviewLink | null) {
+  const rendered = renderSheet(spec, shown, part);
   const host = document.createElement('div');
   host.innerHTML = renderToStaticMarkup(createElement(Fragment, null, rendered.tools));
   const marked = (testId: string) =>
@@ -249,5 +254,48 @@ describe('Sheet layout shows every face a printed mark is on', () => {
         expect(caption, `${format} ${face.inner ? 'inner' : 'outer'} ${face.side}`).toContain(name);
       }
     }
+  });
+});
+
+/** A drawn box from its `--x-*` style variables, in drawing units. */
+function boxOf(el: Element) {
+  const style = (el as HTMLElement).style;
+  const v = (name: string) => Number(style.getPropertyValue(`--x-${name}`));
+  return { l: v('l'), t: v('t'), w: v('w'), h: v('h') };
+}
+
+describe('The page size part of Sheet layout', () => {
+  it('lies on page 1, or on the lowest page a face prints when page 1 is elsewhere', () => {
+    let onPageOne = 0;
+    for (const format of FORMATS) {
+      for (const face of FACES) {
+        const where = `${format} ${face.inner ? 'inner' : 'outer'} ${face.side}`;
+        const host = document.createElement('div');
+        host.innerHTML = renderToStaticMarkup(
+          createElement(Fragment, null, renderSheet(bareSpec(format, 2), face, 'cells').figure),
+        );
+        const blocks = Array.from(host.querySelectorAll('[data-testid="impose-preview-page-block"]'));
+        const labelOf = (block: Element) =>
+          Number(block.querySelector('[data-page-label]')?.getAttribute('data-page-label') ?? NaN);
+        const labelled = blocks.filter((block) => !Number.isNaN(labelOf(block)));
+        const lowest = Math.min(...labelled.map(labelOf));
+        const lead = labelled.find((block) => labelOf(block) === lowest)!;
+        if (lowest === 1) onPageOne += 1;
+
+        const part = host.querySelector('[data-part="cells"]')!;
+        expect(part.hasAttribute('data-linked'), where).toBe(true);
+        const p = boxOf(part);
+        const cx = p.l + p.w / 2;
+        const cy = p.t + p.h / 2;
+        const under = blocks.filter((block) => {
+          const b = boxOf(block);
+          return cx >= b.l && cx <= b.l + b.w && cy >= b.t && cy <= b.t + b.h;
+        });
+        expect(under.map(labelOf), where).toEqual([lowest]);
+        expect(under[0], where).toBe(lead);
+      }
+    }
+    // The outer sheet of the first signature prints page 1 on one of its two faces.
+    expect(onPageOne).toBe(FORMATS.length);
   });
 });
