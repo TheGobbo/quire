@@ -700,9 +700,9 @@ export function renderImposeOptionsPreview({
       h: g.ch,
     };
     const regBlock = pageTextBlock(regCell);
-    // The whole print: every front page, which the print correction moves together.
+    // The whole print: every front page block, which the print correction moves together.
     const printBox = g.cells.length
-      ? unionRect(g.cells.map(({ rect }) => rect))
+      ? unionRect(g.cells.map(({ rect }) => pageTextBlock(rect)))
       : { l: g.mg, t: g.mg, w: g.W - 2 * g.mg, h: g.H - 2 * g.mg };
     const faceTransform = ({ dx, dy }: SchematicFaceShift) => ({
       transform: `translate(${(dx * scale.pz).toFixed(2)}px, ${(dy * scale.pz).toFixed(2)}px)`,
