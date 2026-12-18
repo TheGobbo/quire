@@ -86,7 +86,7 @@ function Mark({ kind, spec, onDismiss, before, setBefore }: {
   const { box } = spec;
   const style: CSSProperties = { left: `${box.l}%`, top: `${box.t}%`, width: `${box.w}%`, height: `${box.h}%` };
   return (
-    <div className="tccMark" data-mode={spec.mode} data-kind={kind} style={style}>
+    <div className="tccMark" data-mode={spec.mode} data-kind={kind} data-compare={spec.compare ? '' : undefined} style={style}>
       {kind === 'c' && <span className="tccDim" aria-hidden="true" />}
       {kind !== 'c' && (
         <div className="tccNote" data-place={spec.place} role="status">
