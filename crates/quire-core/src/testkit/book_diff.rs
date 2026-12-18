@@ -553,6 +553,23 @@ fn same_picture(expected: &Asset, actual: &Asset) -> bool {
     matches!((pixels(expected), pixels(actual)), (Some(e), Some(a)) if e == a)
 }
 
+/// The blocks of a node as print shows them: each in [`printed_form`], without paragraphs and
+/// tables that show no text, which print leaves as blank space or drops.
+fn printed_blocks(blocks: &[Block]) -> Vec<Block> {
+    blocks
+        .iter()
+        .filter(|b| match b {
+            Block::Paragraph { content, .. } => has_visible_text(content),
+            Block::Table { headers, rows } => {
+                headers.iter().any(|c| has_visible_text(c))
+                    || rows.iter().flatten().any(|c| has_visible_text(c))
+            }
+            _ => true,
+        })
+        .map(printed_form)
+        .collect()
+}
+
 /// Inline runs in one shape for every way of writing the same styled text: each piece of text,
 /// note or mark keeps only whether it is italic and whether it is bold, then runs of one style
 /// are grouped again with bold outside italic. Print sets the text alike in every such shape.
@@ -663,18 +680,36 @@ pub fn manuscript_as_exported(project: &Project) -> Option<Work> {
 /// same printed form look the same on the page.
 fn printed_form(block: &Block) -> Block {
     let norm = |inlines: &Vec<Inline>| canonical_inlines(inlines);
+    // Line breaks and blank text at the edges of a block are spacing, as the inventory counts.
+    let trimmed = |inlines: &Vec<Inline>| {
+        let is_edge = |i: &Inline| match i {
+            Inline::LineBreak => true,
+            Inline::Text(t) => t.trim().is_empty(),
+            _ => false,
+        };
+        let start = inlines
+            .iter()
+            .position(|i| !is_edge(i))
+            .unwrap_or(inlines.len());
+        let end = inlines
+            .iter()
+            .rposition(|i| !is_edge(i))
+            .map_or(start, |i| i + 1);
+        canonical_inlines(&inlines[start..end])
+    };
     match block {
         Block::Paragraph { content, align } => Block::Paragraph {
-            content: norm(content),
+            content: trimmed(content),
             align: *align,
         },
+        // The chapter title holds tier 1, so print draws headings of level 1 and 2 alike.
         Block::Heading {
             level,
             content,
             align,
         } => Block::Heading {
-            level: *level,
-            content: norm(content),
+            level: (*level).max(2),
+            content: trimmed(content),
             align: *align,
         },
         Block::List {
@@ -810,6 +845,7 @@ impl DiffContext<'_> {
     }
 
     fn blocks(&mut self, exp: &[Block], act: &[Block], path: &str) {
+        let (exp, act) = (&printed_blocks(exp)[..], &printed_blocks(act)[..]);
         if exp.len() != act.len() {
             self.out
                 .push(format!("{path}: {} block(s) -> {}", exp.len(), act.len()));
@@ -917,6 +953,33 @@ mod tests {
         assert!(work_differences(&bold_in_italic, &italic_in_bold).is_empty());
         let italic_only = book(vec![Inline::Emphasis(vec![text("italic both")])]);
         assert_eq!(work_differences(&bold_in_italic, &italic_only).len(), 1);
+
+        // Edge line breaks, blank paragraphs and a level-1 heading inside a chapter print as
+        // spacing, as nothing, and as a level-2 heading.
+        let mut spaced = book(vec![Inline::LineBreak, text("words"), Inline::LineBreak]);
+        spaced.tree[0].blocks.insert(
+            0,
+            Block::Heading {
+                level: 1,
+                content: vec![text("Inside")],
+                align: None,
+            },
+        );
+        spaced.tree[0]
+            .blocks
+            .push(Block::paragraph(vec![text(" "), Inline::LineBreak]));
+        let mut plain = book(vec![text("words")]);
+        plain.tree[0].blocks.insert(
+            0,
+            Block::Heading {
+                level: 2,
+                content: vec![text("Inside")],
+                align: None,
+            },
+        );
+        assert!(work_differences(&spaced, &plain).is_empty());
+        let broken = book(vec![text("wo"), Inline::LineBreak, text("rds")]);
+        assert_eq!(work_differences(&plain, &broken).len(), 2);
     }
 
     #[test]
