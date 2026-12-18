@@ -177,7 +177,9 @@ export interface NoteCompare {
 /** The guide's controls to land on, in order: its Next, its Skip, its title. */
 const GUIDE_FOCUS = ['[data-tutorial-target="next"]', '[data-tutorial-target="skip"]', '[data-tutorial-title]'];
 
-const reachable = (el: HTMLElement) => !el.closest('[inert], [hidden]');
+/** A control focus can land on: shown, and not turned off (the guide's Next is while the book changes). */
+const reachable = (el: HTMLElement) =>
+  !el.closest('[inert], [hidden]') && !el.matches(':disabled, [aria-disabled="true"]');
 
 /**
  * Hiding a note removes its focused control with it, so focus moves on first: to another note's
@@ -197,7 +199,7 @@ function focusAfterHide(tools: HTMLElement | null) {
   const place = tools.closest<HTMLElement>('[data-canvas-page]') ?? tools.closest<HTMLElement>('[data-change-layer]')?.parentElement;
   if (!place) return;
   if (!place.hasAttribute('tabindex')) place.tabIndex = -1;
-  place.focus();
+  place.focus({ preventScroll: true });
 }
 
 /**
