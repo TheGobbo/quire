@@ -236,12 +236,14 @@ fn apply_chrome_remapping(
     );
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn plan_assets(
     project: &Project,
     old_work: &Work,
     incoming: &mut Work,
     planned_volumes: &mut [PhysicalBook],
     hashes: &mut AssetHashCaches,
+    kept_leaf_assets: &BTreeSet<AssetId>,
     (referenced_font_bytes, max_undo_asset_bytes): (usize, usize),
     report: &mut ReplaceManuscriptStageReport,
 ) -> Result<AssetMigration, SessionError> {
@@ -436,10 +438,17 @@ pub(crate) fn plan_assets(
     }
     note_conflicts(kept_docx_pairs, false);
 
-    let claimed_existing_ids: BTreeSet<AssetId> = (0..old_ids.len())
-        .filter(|&oi| bij.is_old_matched(oi))
-        .map(|oi| old_ids[oi].clone())
-        .collect();
+    // Chapters kept left out of print still show their pictures, so an old picture only they
+    // use stays as it is even though the incoming file does not carry it.
+    let mut claimed_existing_ids = BTreeSet::new();
+    for (oi, id) in old_ids.iter().enumerate() {
+        if bij.is_old_matched(oi) {
+            claimed_existing_ids.insert(id.clone());
+        } else if kept_leaf_assets.contains(id) {
+            claimed_existing_ids.insert(id.clone());
+            preserved.insert(id.clone());
+        }
+    }
     let existing_custom_ids: BTreeSet<AssetId> =
         project.custom_assets.items.keys().cloned().collect();
     let mut taken_work_ids = claimed_existing_ids.clone();

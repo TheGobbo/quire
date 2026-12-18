@@ -78,17 +78,17 @@ pub fn chains_lose_no_more_than_their_weakest_hop(audit: &Audit) -> Vec<String> 
     out
 }
 
-/// Replacing the manuscript with Quire's own full export keeps settings, pictures and captions,
+/// Replacing the manuscript with Quire's own export keeps settings, pictures and captions,
 /// changes only what one trip through that format changes, and asks nothing unless that trip
-/// warned it dropped part of the book's structure.
+/// warned it dropped part of the book's structure. This holds for the default export too, which
+/// leaves out chapters left out of print: Replace keeps those chapters, still left out.
 pub fn replacing_with_own_export_keeps_the_book(audit: &Audit) -> Vec<String> {
     let mut out = Vec::new();
-    for r in audit
-        .replaced
-        .iter()
-        .filter(|r| r.chapters == Chapters::All)
-    {
-        let name = r.format.name();
+    for r in &audit.replaced {
+        let name = match r.chapters {
+            Chapters::All => r.format.name().to_string(),
+            Chapters::Printed => format!("{} printed only", r.format.name()),
+        };
         let warned_drop = audit.trips.iter().any(|t| {
             t.format == r.format
                 && t.changes.iter().any(|c| {

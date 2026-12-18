@@ -2836,6 +2836,8 @@
   "replaceSource.dividersDropped.other": "{count} dividers dropped",
   "replaceSource.addedPagesPreserved.one": "{count} added page kept",
   "replaceSource.addedPagesPreserved.other": "{count} added pages kept",
+  "replaceSource.excludedChaptersKept.one": "{count} excluded chapter kept",
+  "replaceSource.excludedChaptersKept.other": "{count} excluded chapters kept",
   "replaceSource.keepWithNextCleared.one": "{count} keep-with-next anchor cleared",
   "replaceSource.keepWithNextCleared.other": "{count} keep-with-next anchors cleared",
   "replaceSource.addedChaptersTitle.one": "Added chapter ({count})",

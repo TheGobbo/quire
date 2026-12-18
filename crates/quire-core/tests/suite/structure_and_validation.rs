@@ -7243,7 +7243,9 @@ mod replace_source_properties {
 
             // 4. Shared 240+ char boilerplate footer across every chapter must NOT become
             //    "unique" once sibling chapters match: deleting excluded Beta and adding Delta
-            //    must keep Beta removed (reporting lost exclusion) and Delta added (included).
+            //    must keep Beta apart from Delta. Beta stays, still excluded, because a file
+            //    without a chapter left out of print says nothing about removing it, and Delta
+            //    is added and included.
             let shared_footer = format!(
                 "Shared serial notice seed {seed:#x} repeated verbatim at the end of every chapter in the manuscript so the closing two hundred forty characters are identical across all chapters and must never be treated as a unique closing fingerprint for unmatched chapters."
             );
@@ -7299,17 +7301,31 @@ mod replace_source_properties {
                 .expect("stage shared footer replace");
             assert_eq!(boiler_stage.matched_chapters, 2);
             assert_eq!(boiler_stage.added_chapters, vec!["Delta".to_string()]);
-            assert_eq!(boiler_stage.removed_chapters, vec!["Beta".to_string()]);
-            assert_eq!(
-                boiler_stage.lost_user_renames_or_exclusions,
-                vec!["Beta".to_string()]
-            );
+            assert!(boiler_stage.removed_chapters.is_empty());
+            assert!(boiler_stage.lost_user_renames_or_exclusions.is_empty());
             assert!(boiler_stage.review_rows.is_empty());
             apply_stage(&mut boiler_sess, &boiler_stage);
+            let boiler_after = boiler_sess.project().unwrap();
+            let titles: Vec<&str> = boiler_after
+                .work()
+                .unwrap()
+                .reading_order_nodes()
+                .iter()
+                .map(|n| n.title.as_str())
+                .collect();
             assert_eq!(
-                boiler_sess.project().unwrap().volumes[0].node_ids.len(),
+                titles,
+                ["Alpha", "Beta", "Gamma", "Delta"],
+                "seed={seed:#x}"
+            );
+            assert_eq!(
+                boiler_after.volumes[0].node_ids.len(),
                 3,
                 "seed={seed:#x}: newly added Delta must remain included, never inherit Beta's exclusion"
+            );
+            assert!(
+                !boiler_after.included_leaf_ids().contains(&NodeId(2)),
+                "seed={seed:#x}: Beta stays left out"
             );
         });
     }

@@ -2836,6 +2836,8 @@
   "replaceSource.dividersDropped.other": "{count} Trennseiten verworfen",
   "replaceSource.addedPagesPreserved.one": "{count} eigene Seite erhalten",
   "replaceSource.addedPagesPreserved.other": "{count} eigene Seiten erhalten",
+  "replaceSource.excludedChaptersKept.one": "{count} ausgeschlossenes Kapitel erhalten",
+  "replaceSource.excludedChaptersKept.other": "{count} ausgeschlossene Kapitel erhalten",
   "replaceSource.keepWithNextCleared.one": "{count} Absatz-Zusammenhalt entfernt",
   "replaceSource.keepWithNextCleared.other": "{count} Absatz-Zusammenhalte entfernt",
   "replaceSource.addedChaptersTitle.one": "Neues Kapitel ({count})",
