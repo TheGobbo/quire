@@ -120,7 +120,8 @@ test.describe('Style & Imposition Presets and Staged Replace Manuscript Source',
     await expect(summary).toContainText('Quarto');
     await expect(summary).toContainText(/Sheet .+ mm/);
     await expect(summary).toContainText('Both sides');
-    await expect(summary).toContainText('Back ΔX 0 mm');
+    // Printer offsets belong to the book's own printer: the summary never offers them.
+    await expect(summary).not.toContainText('Back ΔX');
     await expect(id('preset-apply-dropzone')).toContainText('defaults');
     await expect(apply).toBeEnabled();
 
@@ -145,7 +146,7 @@ test.describe('Style & Imposition Presets and Staged Replace Manuscript Source',
       imposition: { duplex_mode: 'fronts_only', flip_edge: 'unknown_edge', back_offset_x_mm: 1.25 },
     });
     await expect(summary).toContainText('Fronts only');
-    await expect(summary).toContainText('Back ΔX 1.25 mm');
+    await expect(summary).not.toContainText('Back ΔX');
     await expect(summary).toContainText('unknown_edge');
     await expect(summary).not.toContainText('Ignored typeface');
     await release.evaluate((finish) => finish());

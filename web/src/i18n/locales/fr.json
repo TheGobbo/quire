@@ -2814,6 +2814,7 @@
   "preset.replaceHint": "Les réglages absents reprendront les valeurs par défaut de Quire.",
   "preset.keptHeading": "Conservé du livre",
   "preset.keptFraming": "Cadrage des visuels de page",
+  "preset.keptPrinter": "Contrôle de l’imprimante : Milieu du papier et Verso",
   "preset.targetScopeHeading": "Volumes cibles",
   "preset.applyScopeAll": "Tous les volumes",
   "preset.applyScopeVolume": "Un volume",

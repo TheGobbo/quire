@@ -2814,6 +2814,7 @@
   "preset.replaceHint": "Für fehlende Angaben gelten die Standardwerte von Quire.",
   "preset.keptHeading": "Aus dem Buch beibehalten",
   "preset.keptFraming": "Ausschnitt der Seitengrafiken",
+  "preset.keptPrinter": "Druckerprüfung: Papiermitte und Rückseite",
   "preset.targetScopeHeading": "Zielbände",
   "preset.applyScopeAll": "Alle Bände",
   "preset.applyScopeVolume": "Einzelner Band",
