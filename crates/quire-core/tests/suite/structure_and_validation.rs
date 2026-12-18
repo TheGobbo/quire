@@ -7738,7 +7738,7 @@ fn every_json_core_command_parses_from_its_wire_form_and_byte_commands_do_not() 
         r#"{"apply_replace_manuscript":{"stage_id":"s","expected_state_version":1,"source_digest":"d"}}"#,
         r#"{"discard_replace_manuscript":{"stage_id":"s"}}"#,
         r#"{"set_typography":{"volume_id":1,"patch":{},"dry_run":true,"expected_state_version":3}}"#,
-        r#"{"set_imposition":{"volume_id":1,"patch":{}}}"#,
+        r#"{"set_imposition":{"volume_id":1,"patch":{},"reset_page_paper":true}}"#,
         &preview_imposition,
         r#"{"nudge_trailing_pages":{"volume_id":1,"max_leading_delta_pt":0.5,"max_tracking_em":0.01,"dry_run":true}}"#,
         r#"{"preview_chapter":{"volume_id":1,"node_id":2,"max_pages":4,"page_offset":0,"allow_unassigned":false,"format":"svg","page_kind":"added_page","added_page_id":"x"}}"#,
@@ -8896,6 +8896,8 @@ fn compiled_structured_warnings_order_is_identical_after_imposition_refresh_and_
             TypographyPatch {
                 margin_inner_mm: Some(5.0),
                 margin_outer_mm: Some(4.0),
+                // A fixed page, so a fold change refreshes the warnings without a new layout.
+                page_size: Some(quire_core::model::PageSizeMode::Fixed),
                 ..Default::default()
             },
         )

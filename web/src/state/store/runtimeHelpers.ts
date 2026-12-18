@@ -91,7 +91,8 @@ export interface RuntimeHelpers extends ReturnType<typeof createWriteRecovery> {
   dismissToast: (id: number) => void;
   setToastsPaused: (paused: boolean) => void;
   reportProblem: (errOrRaw: unknown, context: string | null, shown?: NoticeContent, tone?: 'warn' | 'danger') => void;
-  reportFieldRefusal: (error: QuireError, onInvalid: FieldRefusal) => void;
+  /** `fix` replaces the toast's Details action with the change that makes the refused value fit. */
+  reportFieldRefusal: (error: QuireError, onInvalid: FieldRefusal, fix?: ToastNotice['action']) => void;
   syncDirtyFlag: (committedDirty?: boolean) => void;
   markUnsaved: () => void;
   markSaved: (revAtSave: number, undoDepthAtSave: number) => void;
@@ -295,6 +296,7 @@ export function createRuntimeHelpers(
     shown?: NoticeContent,
     requestedTone?: 'warn' | 'danger',
     onInvalid?: FieldRefusal,
+    fix?: ToastNotice['action'],
   ) => {
     const raw = errOrRaw instanceof Error ? errOrRaw.message : String(errOrRaw);
     const now = Date.now();
@@ -332,7 +334,7 @@ export function createRuntimeHelpers(
       return { ...status, problemLog: next };
     });
     if (inline) return;
-    pushToast(tone, content, {
+    pushToast(tone, content, fix ?? {
       label: deps.i18n.t('diagnostics.toastDetails'),
       onClick: () => get().openDiagnostics(),
     });
@@ -726,7 +728,7 @@ export function createRuntimeHelpers(
     dismissToast,
     setToastsPaused,
     reportProblem,
-    reportFieldRefusal: (error, onInvalid) => reportProblem(error, null, undefined, undefined, onInvalid),
+    reportFieldRefusal: (error, onInvalid, fix) => reportProblem(error, null, undefined, undefined, onInvalid, fix),
     syncDirtyFlag,
     markUnsaved,
     markSaved,

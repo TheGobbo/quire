@@ -2,7 +2,7 @@ use crate::common;
 use quire_core::images::{AssetBatchPayload, DpiSeverity, StagedBatchFileInput, inspect_image};
 use quire_core::model::{
     Asset, AssetId, Block, ImagePlacement, ImageSpec, ImageSpecPatch, Inline, LayoutSpec,
-    LiteraryNode, NodeId, NodeKind, Work, WorkMetadata,
+    LiteraryNode, NodeId, NodeKind, PageSizeMode, Work, WorkMetadata,
 };
 use quire_core::typeset::PreviewFormat;
 
@@ -172,12 +172,13 @@ fn threshold_notes_preserve_the_decimal_used_for_classification() {
         cap_to_natural_size: false,
         ..Default::default()
     };
-    let diag = inspect_image(
-        &AssetId("map.png".into()),
-        &asset,
-        &spec,
-        &LayoutSpec::default(),
-    );
+    // A typed A5 page, whose text width puts this image just under 200 DPI.
+    let layout = LayoutSpec {
+        trim_width_mm: 148.0,
+        page_size: PageSizeMode::Fixed,
+        ..Default::default()
+    };
+    let diag = inspect_image(&AssetId("map.png".into()), &asset, &spec, &layout);
     assert_eq!(diag.effective_dpi, Some(199.9));
     assert!(diag.note.unwrap().contains("199.9 DPI < 200"));
 }

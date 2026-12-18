@@ -1,3 +1,4 @@
+import { formatImpositionFormatName } from '@/client/humanizeError';
 import { matchedSheetPresetId, SHEET_PRESETS } from '@/client/sheetPresets';
 import type {
   BookDiagnostics,
@@ -68,6 +69,41 @@ export function printSize(
     w: printMm(formatNumber, width),
     h: printMm(formatNumber, height),
   }).replaceAll(' ', '\u00a0');
+}
+
+/** The book's page size as every surface names it: a Fit page says it follows the paper and fold. */
+export function pageSizeLabel(
+  i18n: NumberLabels,
+  layout: Pick<LayoutSpec, 'trim_width_mm' | 'trim_height_mm' | 'page_size'>,
+) {
+  const size = printSize(i18n, layout);
+  return layout.page_size === 'fit_sheet' ? i18n.t('pagePaper.fitSize', { size }) : size;
+}
+
+const MARGIN_FIELDS = ['margin_inner_mm', 'margin_outer_mm', 'margin_top_mm', 'margin_bottom_mm'] as const;
+
+/**
+ * What a paper or fold change did to a Fit page, for a status toast: its new size, the fold and
+ * paper that gave it, and whether the margins moved with it. Null when the page kept its size.
+ */
+export function fitPageNotice(
+  i18n: NumberLabels,
+  before: Pick<VolumeSettingsView, 'layout'>,
+  after: Pick<VolumeSettingsView, 'layout' | 'imposition'>,
+): string | null {
+  const { layout } = after;
+  if (
+    layout.page_size !== 'fit_sheet' ||
+    (layout.trim_width_mm === before.layout.trim_width_mm && layout.trim_height_mm === before.layout.trim_height_mm)
+  ) {
+    return null;
+  }
+  const page = i18n.t('toast.fitPage', {
+    size: printSize(i18n, layout),
+    fold: formatImpositionFormatName(after.imposition.format, i18n.t),
+    paper: sheetAndFold(i18n, after.imposition).sheet,
+  });
+  return MARGIN_FIELDS.some((k) => layout[k] !== before.layout[k]) ? `${page} ${i18n.t('toast.fitMargins')}` : page;
 }
 
 export function flipInstruction(t: Translate, imp: Pick<ImpositionSpec, 'flip_edge'>) {

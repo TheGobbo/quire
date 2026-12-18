@@ -319,6 +319,10 @@ pub struct SetImpositionArgs {
     pub volume_id: u32,
     #[serde(default)]
     pub patch: ImpositionPatch,
+    /// Puts the paper, fold, page size and margins back to their defaults before `patch`, in the
+    /// same undo step.
+    #[serde(default)]
+    pub reset_page_paper: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1024,7 +1028,7 @@ impl QuireSession {
             CoreCommand::SetImposition(args) => {
                 let vid = require_positive_volume_id(args.volume_id)?;
                 Ok(CoreOutput::VolumeSettings(Box::new(
-                    self.set_imposition(vid, args.patch)?,
+                    self.set_imposition_after_reset(vid, args.patch, args.reset_page_paper)?,
                 )))
             }
             CoreCommand::PreviewImposition(args) => Ok(CoreOutput::ImpositionPreview(Box::new(

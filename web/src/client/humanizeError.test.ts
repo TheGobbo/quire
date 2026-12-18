@@ -9,6 +9,7 @@ import ptBrMessages from '@/i18n/locales/pt-BR.json';
 import { formatSmartTypographyToast } from '@/state/store/editorSlice';
 import {
   countReportWarnings,
+  fitMarginsPatch,
   formatBookChanges,
   formatByteLimit,
   formatByteSize,
@@ -25,6 +26,7 @@ import {
   type ErrorReason,
   type MarkupErrorDetail,
   type RangeViolation,
+  type RoomShortfall,
   type StructuredWarning,
   type WarningDetail,
 } from './types';
@@ -1143,6 +1145,98 @@ describe('humanizeError', () => {
       );
       expect(both, code).toContain(tr.tp('warn.importPartsCount', 2, { count: '2' }));
       expect(both, code).toContain(tr.tp('warn.importChaptersCount', 2, { count: '2' }));
+    }
+  });
+});
+
+describe('refusals that name the setting short of room', () => {
+  const MARGINS: RoomShortfall = {
+    kind: 'margins', fields: ['margin_inner_mm', 'margin_outer_mm', 'trim_width_mm'], axis: 'horizontal',
+    margins_mm: [37, 37], trim_mm: 90, min_trim_mm: 94, fit_margins_mm: [35, 35],
+  };
+  const SHEET_MARGIN: RoomShortfall = {
+    kind: 'sheet_margin', fields: ['sheet_margin_mm'], value_mm: 120, max_mm: 104.5,
+    sheet_width_mm: 210, sheet_height_mm: 297,
+  };
+  const FIT_PAGE: RoomShortfall = {
+    kind: 'fit_page', fields: ['format'], room_width_mm: 52.5, room_height_mm: 74.25, floor_mm: 94,
+    format: 'sextodecimo', sheet_width_mm: 210, sheet_height_mm: 297,
+  };
+  /** The core's typed refusal, as the client parses it off the wire. */
+  const refused = (room: RoomShortfall) =>
+    new QuireError('raw core text', 'invalid_input', parseErrorDetail({ reason: 'invalid_settings', room }));
+
+  it('keeps the room through the wire parser and drops a shape it does not know', () => {
+    for (const room of [MARGINS, SHEET_MARGIN, FIT_PAGE]) {
+      expect(parseErrorDetail({ room }).room).toEqual(room);
+    }
+    expect(parseErrorDetail({ room: { kind: 'margins', margins_mm: [1] } }).room).toBeUndefined();
+    expect(parseErrorDetail({ room: { kind: 'tea' } }).room).toBeUndefined();
+  });
+
+  it('names the margins and the page they leave no text on', () => {
+    expect(humanizeError(refused(MARGINS), en.t).message).toBe(
+      'Margins (37 + 37 mm) leave no room for text on a 90 mm page.',
+    );
+    expectLocalized(refused(MARGINS), (t) => t('errors.roomMargins', { a: '37', b: '37', trim: '90' }));
+  });
+
+  it('names the outer sheet margin and the most that fits', () => {
+    expect(humanizeError(refused(SHEET_MARGIN), en.t).message).toBe(
+      'Outer sheet margin 120 mm leaves no room for pages. Up to 104.5 mm fits.',
+    );
+    expectLocalized(refused(SHEET_MARGIN), (t) => t('errors.roomSheetMargin', { value: '120', max: '104.5' }));
+  });
+
+  it('names the fold, the paper and the pages they give', () => {
+    const en16 = humanizeError(refused(FIT_PAGE), en.t).message;
+    expect(en16).toContain(' on A4 gives pages 52.5 × 74.25 mm. Pages need at least 94 mm');
+    for (const { code, tr } of ALL) {
+      const text = humanizeError(refused(FIT_PAGE), tr.t).message;
+      expect(text, code).not.toMatch(/[{}]/);
+      expect(text, code).toContain('52.5');
+      expect(text, code).toContain('94');
+      if (code !== 'en') expect(text, code).not.toBe(en16);
+    }
+  });
+
+  it('offers only the margins that fit, on the refused axis', () => {
+    expect(fitMarginsPatch(refused(MARGINS).detail)).toEqual({ margin_inner_mm: 35, margin_outer_mm: 35 });
+    expect(fitMarginsPatch(refused({ ...MARGINS, axis: 'vertical', fit_margins_mm: [30, 32] }).detail))
+      .toEqual({ margin_top_mm: 30, margin_bottom_mm: 32 });
+    expect(fitMarginsPatch(refused(SHEET_MARGIN).detail)).toBeNull();
+    expect(fitMarginsPatch(refused(FIT_PAGE).detail)).toBeNull();
+  });
+});
+
+describe('fold fit warnings', () => {
+  const warn = (detail: WarningDetail) =>
+    ({ code: detail.kind, message: 'raw core text', detail }) as StructuredWarning;
+  const NARROW = warn({ kind: 'narrow_text_column', measure_em: 9.4, min_em: 15, font_size_pt: 11, letters: 19 });
+  const HELD = warn({ kind: 'margins_held_for_text', horizontal: true, vertical: false, text_mm: 20 });
+  const TURNED = warn({ kind: 'calibration_sheet_turned', calibrated_portrait: false });
+
+  it('reads in English with the numbers the core worked out', () => {
+    expect(formatStructuredWarning(NARROW, en)).toBe(
+      'Narrow column: about 19 letters a line at 11 pt. Lines this short leave wide gaps between words.',
+    );
+    expect(formatStructuredWarning(HELD, en)).toBe('Side margins narrowed to keep 20 mm of text on this page.');
+    expect(formatStructuredWarning(warn({ kind: 'margins_held_for_text', horizontal: false, vertical: true, text_mm: 20 }), en))
+      .toBe('Top and bottom margins narrowed to keep 20 mm of text on this page.');
+    expect(formatStructuredWarning(TURNED, en)).toMatch(/^Printer check: .*landscape.* portrait now/);
+    expect(formatStructuredWarning(warn({ kind: 'calibration_sheet_turned', calibrated_portrait: true }), en))
+      .toMatch(/^Printer check: .*portrait.* landscape now/);
+  });
+
+  it('reads in every locale with no placeholder left and no English', () => {
+    for (const w of [NARROW, HELD, TURNED]) {
+      const english = formatStructuredWarning(w, en);
+      for (const { code, tr } of NON_ENGLISH) {
+        const text = formatStructuredWarning(w, tr);
+        expect(text, `${code}:${w.code}`).not.toMatch(/[{}]/);
+        expect(text, `${code}:${w.code}`).not.toBe(english);
+        expectCleanTranslated(code, text);
+      }
     }
   });
 });

@@ -5,6 +5,7 @@ import type { NumericBound } from '@/client/types';
 import styles from '@/components/studio.module.css';
 import { useI18n } from '@/i18n';
 import { languageName } from '@/i18n/languageName';
+import { pageSizeLabel } from '@/features/printSummary';
 import { isCompileCurrent } from '@/state/store/helpers';
 import { useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
 import {
@@ -108,10 +109,7 @@ export function TypesetTab({ fontFamilies }: { fontFamilies: string[] }) {
 
   // The page size no longer shows on the ribbon, so its button names it.
   const pagePaperTip = layout
-    ? `${t('tip.pagePaper')} · ${t('pane.pdfSize', {
-        w: formatNumber(layout.trim_width_mm),
-        h: formatNumber(layout.trim_height_mm),
-      })}`
+    ? `${t('tip.pagePaper')} · ${pageSizeLabel({ t, formatNumber }, layout)}`
     : t('tip.pagePaper');
 
   return (

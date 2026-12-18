@@ -23,14 +23,9 @@ import { accentPresetFor, customInkInput } from '@/features/bookOptions/bookOpti
 import { chapterLabelText, labelLineType, labelWordFor } from '@/features/bookOptions/previewType';
 import { makeTestVolumeSettings } from '@/state/store/testFixtures';
 import { getOptionsBound, walkSectionFields } from '@/ui';
-import {
-  buildDefaultSewing,
-  buildImposeDialogResetPatch,
-  buildImposeOptionsSections,
-} from '@/features/imposeOptions';
+import { buildDefaultSewing, buildImposeOptionsSections } from '@/features/imposeOptions';
 import { markDash, markInk } from '@/features/imposeOptions/ImposePreview';
 import { frameAt } from '@/features/imposeOptions/imposePreviewStage';
-import { buildSheetResetPatch } from '@/features/imposeOptions/sheetFields';
 import { buildSignaturesMapSettingsSections } from '@/features/panels/SignaturesMapDialog';
 import {
   DEFAULT_IMPORT_BOUNDS,
@@ -384,45 +379,6 @@ describe('quire-core mirror parity', () => {
     expect(sewingDefault).toContain(`margin_mm: ${defaultSewing.margin_mm}.0`);
     expect(sewingDefault).toContain(`tape_width_mm: ${defaultSewing.tape_width_mm}.0`);
     expect(sewingDefault).toContain('BOUNDS.imposition.default_sewing_style');
-
-    const imposeReset = buildImposeDialogResetPatch(TEST_CONTRACT_BOUNDS.imposition);
-    const imposeDefault = impositionRust.slice(
-      impositionRust.indexOf('impl Default for ImpositionSpec'),
-      impositionRust.indexOf('pub struct SignaturePlan'),
-    );
-    expect(imposeDefault).toContain(
-      `sheets_per_signature: ${imposeReset.sheets_per_signature}`,
-    );
-    expect(imposeDefault).toContain('custom_signatures: None');
-    expect(imposeDefault).toContain('page_range: None');
-    expect(imposeDefault).toContain('page_direction: PageDirection::Ltr');
-    expect(imposeDefault).toContain('duplex_mode: DuplexMode::Duplex');
-    expect(imposeDefault).toContain(
-      `reverse_manual_backs: ${imposeReset.reverse_manual_backs}`,
-    );
-    expect(imposeDefault).toContain('flip_edge: FlipEdge::ShortEdge');
-    expect(imposeDefault).toContain(
-      `back_offset_x_mm: ${imposeReset.back_offset_x_mm}.0`,
-    );
-    expect(imposeDefault).toContain(
-      `back_offset_y_mm: ${imposeReset.back_offset_y_mm}.0`,
-    );
-    expect(imposeDefault).toContain(`creep_mm: ${imposeReset.creep_mm}.0`);
-    expect(imposeReset.creep_mode).toBe('manual');
-    expect(imposeDefault).toContain('creep_mode: CreepMode::Manual');
-    expect(imposeDefault).toContain('scaling_mode: ScalingMode::Original');
-    expect(imposeDefault).toContain('page_positioning: PagePositioning::SpineAligned');
-    expect(imposeDefault).toContain(
-      `sheet_margin_mm: ${imposeReset.sheet_margin_mm}.0`,
-    );
-    expect(imposeDefault).toContain('source_rotation: SourceRotation::None');
-    for (const key of ['fold_marks', 'trim_marks', 'collation_marks', 'spine_bounds_marks'] as const) {
-      expect(imposeDefault).toContain(`${key}: ${imposeReset[key]}`);
-    }
-    expect(imposeDefault).toContain('mark_tone: MarkTone::Black');
-    expect(imposeDefault).toContain('mark_line_style: MarkLineStyle::Solid');
-    expect(buildSheetResetPatch(TEST_CONTRACT_BOUNDS.imposition).format).toBe('folio');
-    expect(imposeDefault).toContain('format: ImpositionFormat::Folio');
   });
 
   it('keeps release WASM stubs aligned with named imports in the worker and typechecked tests', () => {
@@ -513,6 +469,54 @@ describe('quire-core mirror parity', () => {
     } finally {
       s.free();
     }
+  });
+
+  it('resets page and paper through set_imposition as one undo step, the same call an MCP agent makes', () => {
+    initSync({ module: readFileSync(path.join(REPO_ROOT, 'web/src/wasm-pkg/quire_wasm_bg.wasm')) });
+    const fresh = new WasmQuireSession();
+    const s = new WasmQuireSession();
+    try {
+      const book = new TextEncoder().encode('# One\n\nPlain prose for the reset.\n');
+      fresh.import_source_named('book.md', book);
+      s.import_source_named('book.md', book);
+      const run = (session: WasmQuireSession, cmd: unknown) => JSON.parse(session.execute_command(JSON.stringify(cmd)));
+      const depth = (session: WasmQuireSession) =>
+        (run(session, { inspect_structure: { tree_offset: 0, tree_limit: 1 } }) as { undo_depth: number }).undo_depth;
+      // The fresh book, folded to quarto, is what a reset followed by the quarto patch gives.
+      const expected = run(fresh, {
+        set_imposition: { volume_id: 1, patch: { format: 'quarto' }, reset_page_paper: false },
+      }) as VolumeSettingsView;
+
+      run(s, {
+        set_imposition: {
+          volume_id: 1,
+          patch: { format: 'octavo', sheet_width_mm: 279.4, sheet_height_mm: 215.9, sheet_margin_mm: 8 },
+          reset_page_paper: false,
+        },
+      });
+      run(s, { set_typography: { volume_id: 1, patch: { margin_inner_mm: 12 } } });
+      const before = depth(s);
+      // The MCP tool's arguments, as the Local Native client sends them, run the same core command.
+      const reset = run(s, {
+        set_imposition: { volume_id: 1, patch: { format: 'quarto' }, reset_page_paper: true },
+      }) as VolumeSettingsView;
+      expect(depth(s)).toBe(before + 1);
+      expect(reset.imposition).toEqual(expected.imposition);
+      expect(reset.layout).toEqual(expected.layout);
+      expect(reset.layout.page_size).toBe('fit_sheet');
+      expect((run(s, 'undo') as { reverted_action: string }).reverted_action).toBe('reset_page_paper');
+      expect(depth(s)).toBe(before);
+    } finally {
+      fresh.free();
+      s.free();
+    }
+
+    // Both clients send that one call: the browser as a core command, Local Native as the MCP tool.
+    const wasmClientTs = readRust('web/src/client/wasmClient.ts');
+    const httpClientTs = readRust('web/src/client/httpClient.ts');
+    expect(wasmClientTs).toContain('set_imposition: { volume_id: volumeId, patch: {}, reset_page_paper: true }');
+    expect(httpClientTs).toContain("callTool<VolumeSettingsView>('set_imposition', { volume_id: volumeId, reset_page_paper: true })");
+    expect(readRust('crates/quire-cli/src/mcp/args.rs')).toMatch(/pub\(super\) reset_page_paper: bool,/);
   });
 
   it('withholds oversized rasters from WASM previews while retaining the original files', () => {

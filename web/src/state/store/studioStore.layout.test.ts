@@ -528,6 +528,190 @@ describe('Dialogs that change the sheets', () => {
   });
 });
 
+describe('A Fit page follows a fold change', () => {
+  /** A core stand-in for a Fit book: Quarto on A4 turns the sheet and halves the page and margins. */
+  async function openFitBook() {
+    let settings: VolumeSettingsView = {
+      ...makeTestVolumeSettings(),
+      layout: {
+        ...makeTestVolumeSettings().layout,
+        page_size: 'fit_sheet',
+        trim_width_mm: 148.5,
+        trim_height_mm: 210,
+        margin_inner_mm: 37,
+        margin_outer_mm: 37,
+        margin_top_mm: 37,
+        margin_bottom_mm: 37,
+      },
+    };
+    const client = createMockClient({
+      getVolumeSettings: vi.fn(async () => settings),
+      setImposition: vi.fn(async (_id, patch) => {
+        const next = applyOptimisticImposition(settings, patch);
+        const quarto = patch.format === 'quarto';
+        settings = {
+          ...next,
+          imposition: quarto ? { ...next.imposition, sheet_width_mm: 210, sheet_height_mm: 297 } : next.imposition,
+          layout: quarto
+            ? {
+                ...next.layout, trim_width_mm: 105, trim_height_mm: 148.5,
+                margin_inner_mm: 26.2, margin_outer_mm: 26.2, margin_top_mm: 26.2, margin_bottom_mm: 26.2,
+              }
+            : next.layout,
+          state_version: settings.state_version + 1,
+        };
+        return settings;
+      }),
+    });
+    const handle = createStudioStore({
+      createClient: async () => client,
+      localStorage: null,
+      sessionStorage: null,
+      triggerDownload: vi.fn(),
+    });
+    const state = handle.store.getState;
+    await state().connectClient();
+    await state().importManuscript(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
+    return { handle, client, state };
+  }
+  const fitToast = (state: () => { toasts: { message: string }[] }) =>
+    state().toasts.find((t) => t.message.startsWith('Page now'))?.message;
+
+  it('says the new page and that the margins kept their share after a ribbon fold change', async () => {
+    const { handle, state } = await openFitBook();
+    try {
+      expect(await state().updateImposition({ format: 'quarto' })).toBe(true);
+      expect(fitToast(state)).toBe(
+        'Page now 105\u00a0×\u00a0148.5\u00a0mm to fit Quarto (4-up) on A4. Margins keep their share.',
+      );
+      // A change that leaves the page alone says nothing.
+      state().dismissToast(state().toasts.find((t) => t.message.startsWith('Page now'))!.id);
+      expect(await state().updateImposition({ duplex_mode: 'backs_only' })).toBe(true);
+      expect(fitToast(state)).toBeUndefined();
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  it('stays quiet while Page & Paper shows the new page itself', async () => {
+    const { handle, state } = await openFitBook();
+    try {
+      state().setPagePaperOpen(true);
+      expect(await state().updateImposition({ format: 'quarto' })).toBe(true);
+      expect(fitToast(state)).toBeUndefined();
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  it('retires the typeset pages when the core refits the page', async () => {
+    const { handle, client, state } = await openFitBook();
+    try {
+      await state().compileActiveVolume();
+      expect(state().diagnostics).not.toBeNull();
+      const preview = vi.mocked(client.previewChapterSvg).mockClear();
+      expect(await state().updateImposition({ format: 'quarto' })).toBe(true);
+      expect(state().diagnostics).toBeNull();
+      expect(state().compileState).toBe('idle');
+      if (state().capabilities.can_preview_chapter) expect(preview).toHaveBeenCalled();
+    } finally {
+      handle.dispose();
+    }
+  });
+});
+
+describe('A refused margin offers the margins that fit', () => {
+  it('sends the requested page with the fitting margins as one change', async () => {
+    const { handle, client, state, calls } = await openTypographyQueue((patch) => patch.trim_width_mm === 90);
+    try {
+      calls.mockImplementationOnce(async () => {
+        throw new QuireError('margins leave no room', 'invalid_input', {
+          reason: 'invalid_settings',
+          room: {
+            kind: 'margins', fields: ['margin_inner_mm', 'margin_outer_mm', 'trim_width_mm'], axis: 'horizontal',
+            margins_mm: [37, 37], trim_mm: 90, min_trim_mm: 94, fit_margins_mm: [35, 35],
+          },
+        });
+      });
+      expect(await state().updateTypography({ trim_width_mm: 90 }, false)).toBe(false);
+      const toast = state().toasts.find((t) => t.message.startsWith('Margins (37 + 37 mm)'));
+      expect(toast?.message).toBe('Margins (37 + 37 mm) leave no room for text on a 90 mm page.');
+      expect(toast?.action?.label).toBe('Shrink margins to fit');
+      calls.mockClear();
+      vi.mocked(client.setTypography).mockImplementationOnce(async (_id, patch) => ({
+        ...applyOptimisticTypography(state().volumeSettings!, patch),
+        state_version: state().volumeSettings!.state_version + 1,
+      }));
+      toast!.action!.onClick();
+      await vi.waitFor(() => expect(state().typographyPending).toBe(false));
+      expect(calls).toHaveBeenCalledTimes(1);
+      expect(calls.mock.calls[0][1]).toEqual({ trim_width_mm: 90, margin_inner_mm: 35, margin_outer_mm: 35 });
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  it.each(['volume', 'project', 'second click'] as const)(
+    'does nothing after a %s change once the toast is up',
+    async (change) => {
+      const { handle, client, state, calls } = await openTypographyQueue((patch) => patch.trim_width_mm === 90);
+      try {
+        calls.mockImplementationOnce(async () => {
+          throw new QuireError('margins leave no room', 'invalid_input', {
+            reason: 'invalid_settings',
+            room: {
+              kind: 'margins', fields: ['margin_inner_mm', 'margin_outer_mm', 'trim_width_mm'], axis: 'horizontal',
+              margins_mm: [37, 37], trim_mm: 90, min_trim_mm: 94, fit_margins_mm: [35, 35],
+            },
+          });
+        });
+        expect(await state().updateTypography({ trim_width_mm: 90 }, false)).toBe(false);
+        const toast = state().toasts.find((t) => t.action?.label === 'Shrink margins to fit');
+        expect(toast).toBeDefined();
+        calls.mockClear();
+        vi.mocked(client.setTypography).mockImplementation(async (_id, patch) => ({
+          ...applyOptimisticTypography(state().volumeSettings!, patch),
+          state_version: state().volumeSettings!.state_version + 1,
+        }));
+        if (change === 'volume') handle.store.setState({ activeVolumeId: state().activeVolumeId + 1 });
+        else if (change === 'project') handle.store.setState({ projectGen: state().projectGen + 1 });
+        else {
+          toast!.action!.onClick();
+          await vi.waitFor(() => expect(state().typographyPending).toBe(false));
+        }
+        toast!.action!.onClick();
+        await vi.waitFor(() => expect(state().typographyPending).toBe(false));
+        expect(calls).toHaveBeenCalledTimes(change === 'second click' ? 1 : 0);
+      } finally {
+        handle.dispose();
+      }
+    },
+  );
+});
+
+describe('Page & Paper reset', () => {
+  it('does nothing when the volume changes while earlier edits land', async () => {
+    const { handle, client, state, calls } = await openTypographyQueue(() => false);
+    try {
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => { release = resolve; });
+      calls.mockImplementationOnce(async (_id, patch) => {
+        await held;
+        return { ...applyOptimisticTypography(state().volumeSettings!, patch), state_version: state().volumeSettings!.state_version + 1 };
+      });
+      const edit = state().updateTypography({ margin_inner_mm: 21 }, false);
+      const reset = state().resetPagePaper();
+      handle.store.setState({ activeVolumeId: state().activeVolumeId + 1 });
+      release();
+      await edit;
+      expect(await reset).toBe(false);
+      expect(client.resetPagePaper).not.toHaveBeenCalled();
+    } finally {
+      handle.dispose();
+    }
+  });
+});
+
 describe('Impose Options preview edits', () => {
   it('groups continuous adjustments into one undo step and leaves a saved book clean after Undo', async () => {
     const { handle, client, state } = await openImposeOptions();

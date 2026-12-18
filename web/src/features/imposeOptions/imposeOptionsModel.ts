@@ -12,7 +12,6 @@ import type {
   ImposePreviewTab,
   ImposeSheetFace,
 } from './imposePreviewStage';
-import { buildSheetResetPatch } from './sheetFields';
 
 export type {
   ImposePreviewLink,
@@ -65,48 +64,48 @@ export function buildDefaultSewing(bounds: ContractBounds['imposition']) {
   };
 }
 
-/**
- * Non-numeric defaults for Reset Defaults (numeric defaults come from `ContractBounds['imposition']`).
- * The fold, trim and collation mark switches live only here, so Reset covers them. The paper and
- * fold come from `buildSheetResetPatch`, which Page & Paper shares.
- */
-// mirrors crates/quire-core/src/model/imposition.rs (ImpositionSpec::default)
-export const IMPOSE_DIALOG_ENUM_DEFAULTS = {
-  custom_signatures: null,
-  page_range: null,
-  page_direction: 'ltr',
-  duplex_mode: 'duplex',
-  reverse_manual_backs: true,
-  flip_edge: 'short_edge',
-  creep_mode: 'manual',
-  scaling_mode: 'original',
-  page_positioning: 'spine_aligned',
-  source_rotation: 'none',
-  fold_marks: false,
-  trim_marks: false,
-  collation_marks: true,
-  spine_bounds_marks: false,
-  mark_tone: 'black',
-  mark_line_style: 'solid',
-} as const satisfies ImpositionPatch;
+/** Every setting Impose Options shows that its Reset Defaults puts back. Gathering switches and flyleaves belong to the Signatures Map. */
+const IMPOSE_RESET_FIELDS = [
+  'sheet_width_mm',
+  'sheet_height_mm',
+  'format',
+  'sheets_per_signature',
+  'custom_signatures',
+  'page_range',
+  'page_direction',
+  'duplex_mode',
+  'reverse_manual_backs',
+  'flip_edge',
+  'creep_mm',
+  'creep_mode',
+  'back_offset_x_mm',
+  'back_offset_y_mm',
+  'sheet_margin_mm',
+  'scaling_mode',
+  'page_positioning',
+  'source_rotation',
+  'fold_marks',
+  'trim_marks',
+  'collation_marks',
+  'spine_bounds_marks',
+  'mark_tone',
+  'mark_line_style',
+] as const satisfies readonly (keyof ImpositionPatch & keyof ImpositionSpec)[];
 
 /**
- * Builds the Reset Defaults patch for every field Impose Options shows, from the enum defaults and
- * core `ContractBounds`. Gathering switches and flyleaves belong to the Signatures Map.
+ * Builds the Reset Defaults patch for every field Impose Options shows from the imposition a new
+ * book starts with (`VolumeSettingsView.imposition_defaults`), plus the paper thickness default.
  */
 export function buildImposeDialogResetPatch(
+  defaults: ImpositionSpec,
   bounds: ContractBounds['imposition'],
 ): ImpositionPatch {
+  const patch: Record<string, unknown> = {};
+  for (const key of IMPOSE_RESET_FIELDS) patch[key] = defaults[key] ?? null;
   return {
-    ...buildSheetResetPatch(bounds),
-    ...IMPOSE_DIALOG_ENUM_DEFAULTS,
-    sheets_per_signature: bounds.sheets_per_signature.default,
-    back_offset_x_mm: bounds.back_offset_x_mm.default,
-    back_offset_y_mm: bounds.back_offset_y_mm.default,
-    creep_mm: bounds.creep_mm.default,
+    ...(patch as ImpositionPatch),
+    sewing_marks: { ...defaults.sewing_marks },
     paper_caliper_mm: bounds.paper_caliper_mm.default,
-    sheet_margin_mm: bounds.sheet_margin_mm.default,
-    sewing_marks: buildDefaultSewing(bounds),
   };
 }
 
@@ -140,15 +139,16 @@ function sameResetValue(actual: unknown, expected: unknown, key: string): boolea
 }
 
 /**
- * True while every Impose Options setting matches `buildImposeDialogResetPatch(bounds)` (disables
- * Reset Defaults). Derived directly from the reset patch so no key can drift out of sync.
+ * True while every Impose Options setting matches `buildImposeDialogResetPatch` (disables Reset
+ * Defaults). Derived directly from the reset patch so no key can drift out of sync.
  */
 export function isImposeOptionsAtDefaults(
   imp: ImpositionSpec,
   caliperMm: number,
+  defaults: ImpositionSpec,
   bounds: ContractBounds['imposition'],
 ): boolean {
-  const def = buildImposeDialogResetPatch(bounds);
+  const def = buildImposeDialogResetPatch(defaults, bounds);
   const current: Record<string, unknown> = {
     ...imp,
     paper_caliper_mm: caliperMm,

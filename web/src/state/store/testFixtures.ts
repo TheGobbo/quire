@@ -1,13 +1,14 @@
 import type {
   ContractBounds,
   ImageDiagnostic,
+  ImpositionSpec,
   SignaturePlan,
   VolumeSettingsView,
 } from '@/client/types';
 
 export const TEST_CONTRACT_BOUNDS: ContractBounds = {
   layout: {
-    trim_width_mm: { min: 50, max: 500, default: 148 },
+    trim_width_mm: { min: 50, max: 500, default: 148.5 },
     trim_height_mm: { min: 50, max: 600, default: 210 },
     margin_inner_mm: { min: 0, max: 480, default: 18 },
     margin_outer_mm: { min: 0, max: 480, default: 14 },
@@ -121,6 +122,40 @@ export const BASE_SIGNATURE_PLAN: SignaturePlan = {
   pages_per_sheet: 4,
 };
 
+/** `ImpositionSpec::default()` as the core reports it in `imposition_defaults`. */
+export const TEST_IMPOSITION_DEFAULTS: ImpositionSpec = {
+  sheet_width_mm: 297,
+  sheet_height_mm: 210,
+  format: 'folio',
+  sheets_per_signature: 4,
+  balance_signatures: true,
+  uniform_signatures: false,
+  custom_signatures: null,
+  flip_edge: 'short_edge',
+  duplex_mode: 'duplex',
+  reverse_manual_backs: true,
+  creep_mm: 0,
+  creep_mode: 'manual',
+  back_offset_x_mm: 0,
+  back_offset_y_mm: 0,
+  sheet_margin_mm: 0,
+  scaling_mode: 'original',
+  page_positioning: 'spine_aligned',
+  fold_marks: false,
+  trim_marks: false,
+  collation_marks: true,
+  spine_bounds_marks: false,
+  mark_tone: 'black',
+  mark_line_style: 'solid',
+  sewing_marks: { mode: 'none', stations: 5, margin_mm: 15, tape_width_mm: 0, style: 'ring' },
+  page_direction: 'ltr',
+  blank_placement: 'all_at_back',
+  front_flyleaves: 0,
+  back_flyleaves: 0,
+  page_range: null,
+  source_rotation: 'none',
+};
+
 export function makeTestVolumeSettings(): VolumeSettingsView {
   return {
     volume_id: 1,
@@ -160,6 +195,7 @@ export function makeTestVolumeSettings(): VolumeSettingsView {
     layout: {
       trim_width_mm: 140,
       trim_height_mm: 210,
+      page_size: 'fixed',
       margin_inner_mm: 18,
       margin_outer_mm: 15,
       margin_top_mm: 16,
@@ -245,6 +281,10 @@ export function makeTestVolumeSettings(): VolumeSettingsView {
       back_flyleaves: 0,
     },
     bounds: TEST_CONTRACT_BOUNDS,
+    imposition_defaults: TEST_IMPOSITION_DEFAULTS,
+    page_paper_at_defaults: false,
+    page_floor_width_mm: 18 + 15 + 20,
+    page_floor_height_mm: 16 + 20 + 20,
     effective_chapter_break_space_mm: 12,
     default_chapter_label: { before: 'Chapter ', after: '' },
     default_toc_title: 'Contents',

@@ -18,9 +18,10 @@ use crate::model::{
     ChapterHeadingStyle, ChapterLabelMode, ChapterStart, CreepMode, DEFAULT_PAPER_CALIPER_MM,
     DropCapStyle, DuplexMode, FlipEdge, ImageRotation, ImpositionFormat, ImpositionSpec,
     LayoutSpec, MarkLineStyle, MarkTone, OpeningLeadIn, OpeningLeadInStyle, PageArtworkFit,
-    PageArtworkFraming, PageDirection, PageNumberPosition, PagePositioning, PhysicalBook, Project,
-    QUIRE_VERSION, RunningHeadRecto, ScalingMode, SewingMarksSpec, SourceRotation, TextCase,
-    TextDirection, TocConfig, TocStyle, normalize_hex_color, validate_text_field,
+    PageArtworkFraming, PageDirection, PageNumberPosition, PagePositioning, PageSizeMode,
+    PhysicalBook, Project, QUIRE_VERSION, RunningHeadRecto, ScalingMode, SewingMarksSpec,
+    SourceRotation, TextCase, TextDirection, TocConfig, TocStyle, normalize_hex_color,
+    validate_text_field,
 };
 use crate::sha256::sha256_hex;
 
@@ -111,6 +112,13 @@ where
     D: serde::Deserializer<'de>,
 {
     deserialize_lenient_enum_with(deserializer, "imposition.flip_edge", default_flip_edge)
+}
+
+fn de_page_size<'de, D>(deserializer: D) -> Result<PageSizeMode, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    deserialize_lenient_enum_with(deserializer, "layout.page_size", || PageSizeMode::Fixed)
 }
 
 macro_rules! lenient_enum_de {
@@ -493,6 +501,10 @@ pub struct PresetLayoutSpec {
     pub margin_outer_mm: f64,
     pub margin_top_mm: f64,
     pub margin_bottom_mm: f64,
+    /// `fit_sheet` fits the page to the preset's sheet and fold, keeping these margins'
+    /// proportions to this trim.
+    #[serde(deserialize_with = "de_page_size")]
+    pub page_size: PageSizeMode,
     pub font_family: String,
     pub font_size_pt: f64,
     pub leading_pt: f64,
@@ -580,6 +592,8 @@ impl Default for PresetLayoutSpec {
             margin_outer_mm: d.margin_outer_mm,
             margin_top_mm: d.margin_top_mm,
             margin_bottom_mm: d.margin_bottom_mm,
+            // Presets saved before the mode existed carry a typed trim.
+            page_size: PageSizeMode::Fixed,
             font_family: d.font_family,
             font_size_pt: d.font_size_pt,
             leading_pt: d.leading_pt,
@@ -1032,10 +1046,13 @@ pub(crate) fn build_craft_preset(
     let preset_layout = PresetLayoutSpec {
         trim_width_mm: layout.trim_width_mm,
         trim_height_mm: layout.trim_height_mm,
+        // The margins the reader sees, even when held at the text floor: applying the preset on
+        // another fold anchors these values afresh.
         margin_inner_mm: layout.margin_inner_mm,
         margin_outer_mm: layout.margin_outer_mm,
         margin_top_mm: layout.margin_top_mm,
         margin_bottom_mm: layout.margin_bottom_mm,
+        page_size: layout.page_size,
         font_family: layout.font_family.clone(),
         font_size_pt: layout.font_size_pt,
         leading_pt: layout.leading_pt,
@@ -1216,6 +1233,7 @@ fn resolve_preset_asset_ref(
 
 fn apply_imposition_from_preset(target: &mut ImpositionSpec, preset_imp: &PresetImpositionSpec) {
     // Leave the book's page range, custom signatures and source rotation untouched.
+    let before = target.clone();
     target.sheet_width_mm = preset_imp.sheet_width_mm;
     target.sheet_height_mm = preset_imp.sheet_height_mm;
     target.format = preset_imp.format;
@@ -1242,6 +1260,8 @@ fn apply_imposition_from_preset(target: &mut ImpositionSpec, preset_imp: &Preset
     target.blank_placement = preset_imp.blank_placement;
     target.front_flyleaves = preset_imp.front_flyleaves;
     target.back_flyleaves = preset_imp.back_flyleaves;
+    // A preset's offsets were measured on its own sheet.
+    target.record_calibration(&before, true);
 }
 
 fn trimmed(value: &Option<String>) -> Option<String> {
@@ -1308,12 +1328,18 @@ fn preset_drop_cap_style(
 }
 
 fn apply_layout_from_preset(l: &mut LayoutSpec, preset: &PresetLayoutSpec) {
+    let page_before = (l.page_size, l.current_margins());
     l.trim_width_mm = preset.trim_width_mm;
     l.trim_height_mm = preset.trim_height_mm;
     l.margin_inner_mm = preset.margin_inner_mm;
     l.margin_outer_mm = preset.margin_outer_mm;
     l.margin_top_mm = preset.margin_top_mm;
     l.margin_bottom_mm = preset.margin_bottom_mm;
+    l.page_size = preset.page_size;
+    // The preset's margins anchor anew on the page they land on; an unchanged page keeps its anchor.
+    if (l.page_size, l.current_margins()) != page_before {
+        l.margin_anchor = None;
+    }
     l.font_family = preset.font_family.clone();
     l.font_size_pt = preset.font_size_pt;
     l.leading_pt = preset.leading_pt;
@@ -1513,7 +1539,9 @@ pub(crate) fn inspect_craft_preset(
     let mut inspection = decode_recipe(json, is_pdf)?;
     let preset = &mut inspection.preset;
     validate_preset_caliper(preset.paper_caliper_mm)?;
-    if !is_pdf {
+    let layout = if is_pdf {
+        None
+    } else {
         normalize_preset_layout(&mut preset.layout);
         TocConfig::from(&preset.toc).validate()?;
         let mut layout = LayoutSpec::default();
@@ -1522,10 +1550,14 @@ pub(crate) fn inspect_craft_preset(
             Some(asset.asset_id.clone())
         });
         layout.validate(None, None)?;
-    }
+        Some(layout)
+    };
     let mut imposition = ImpositionSpec::default();
     apply_imposition_from_preset(&mut imposition, &preset.imposition);
     imposition.validate()?;
+    if let Some(mut layout) = layout {
+        layout.fit_to_sheet(&imposition)?;
+    }
     Ok(inspection)
 }
 
@@ -1695,6 +1727,11 @@ pub(crate) fn prepare_preset_application(
             .validate(work_assets, Some(&project.custom_assets))
             .map_err(SessionError::from)?;
         vol.imposition.validate().map_err(SessionError::from)?;
+        if !is_pdf {
+            vol.layout
+                .fit_to_sheet(&vol.imposition)
+                .map_err(SessionError::from)?;
+        }
     }
 
     if omitted_warnings > 0 {
@@ -1824,6 +1861,7 @@ mod tests {
         vol.author_line = Some("Private Author".into());
         vol.paper_caliper_mm = 0.14;
         vol.layout.trim_width_mm = 135.0;
+        vol.layout.page_size = PageSizeMode::Fixed;
         vol.layout.trim_height_mm = 205.0;
         vol.layout.font_size_pt = 11.5;
         vol.layout.text_direction = TextDirection::Rtl;
@@ -2241,6 +2279,17 @@ mod tests {
                 ),
                 (json!({"toc":{"depth": 77}}), true),
                 (json!({"layout":{"trim_height_mm": 3}}), true),
+                (
+                    json!({
+                        "layout":{"page_size":"fit_sheet"},
+                        "imposition":{
+                            "format":"sextodecimo",
+                            "sheet_width_mm":100,
+                            "sheet_height_mm":100
+                        }
+                    }),
+                    true,
+                ),
                 (json!({"layout":{"font_size_pt":14, "leading_pt":8}}), true),
                 (json!({"layout":{"accent_color":"blue"}}), true),
                 (json!({"layout":{"title_page_framing":{"zoom":0}}}), true),
@@ -2516,6 +2565,7 @@ mod tests {
 
         let sv = &mut src_project.volumes[0];
         sv.layout.trim_width_mm = 140.0;
+        sv.layout.page_size = PageSizeMode::Fixed;
         sv.layout.font_family = "Uninstalled House Serif".into();
         sv.layout.font_size_pt = 11.2;
         sv.layout.scene_break_asset = Some(AssetId("ornaments/exact.svg".into()));
@@ -2650,7 +2700,10 @@ mod tests {
         assert_eq!(undone.reverted_action, "apply_preset");
         for vol_id in [1, 2] {
             let view = dst_session.get_volume_settings(vol_id).unwrap();
-            assert_eq!(view.layout.trim_width_mm, 148.0);
+            assert_eq!(
+                view.layout.trim_width_mm,
+                LayoutSpec::default().trim_width_mm
+            );
             assert_eq!(view.imposition.format, ImpositionFormat::Folio);
         }
 
@@ -2803,6 +2856,7 @@ mod tests {
             let mut project = make_two_volume_project();
             for vol in &mut project.volumes {
                 vol.layout.trim_width_mm = 140.0;
+                vol.layout.page_size = PageSizeMode::Fixed;
                 vol.layout.text_direction = TextDirection::Rtl;
                 vol.layout.page_direction = PageDirection::Rtl;
                 vol.imposition.page_direction = PageDirection::Rtl;
@@ -3080,6 +3134,7 @@ mod tests {
             serde_json::from_str(&exported.preset_json).expect("parse exported preset");
         val["schema_version"] = serde_json::json!(2);
         val["layout"]["trim_width_mm"] = serde_json::json!(140.0);
+        val["layout"]["page_size"] = serde_json::json!("fixed");
         val["layout"]["chapter_title_case"] = serde_json::json!("title_case_v2");
         val["layout"]["opening_lead_in"] = serde_json::json!("first_sentence");
         val["layout"]["running_head_recto"] = serde_json::json!("section_only");

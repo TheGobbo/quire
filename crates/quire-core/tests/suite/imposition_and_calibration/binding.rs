@@ -254,6 +254,9 @@ fn proof_margins_keep_the_requested_page_numbers_and_round_like_the_preview() {
         .set_typography(
             1,
             TypographyPatch {
+                // A typed A5 trim, so the centred page leaves a gap at the fold.
+                trim_width_mm: Some(148.),
+                trim_height_mm: Some(210.),
                 margin_inner_mm: Some(7.),
                 ..Default::default()
             },

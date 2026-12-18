@@ -3018,6 +3018,7 @@ fn whole_leaf_leading_blanks_and_landscape_quarto_structured_core_diagnostics() 
 }
 
 mod binding;
+mod fold_fit;
 mod marks;
 mod mixed_marks;
 mod placement;
