@@ -444,7 +444,7 @@ fn build_tool_definitions(transport: McpTransport) -> Value {
         tool_def::<InspectStructureArgs>(
             transport,
             "inspect_structure",
-            "Inspect tree, capabilities, splits, estimates, undo depth, fonts and boilerplate.",
+            "Read tree, capabilities, splits, estimates, undo depth, fonts, boilerplate.",
             false,
         ),
         tool_def::<GetVolumeSettingsArgs>(
@@ -649,7 +649,7 @@ fn build_tool_definitions(transport: McpTransport) -> Value {
         tool_def::<ApplyPresetMcpArgs>(
             transport,
             "apply_preset",
-            "Apply JSON or file. All volumes by default. PDF only changes imposition/caliper.",
+            "Apply JSON or file to all volumes by default. PDF: imposition/caliper only.",
             false,
         ),
         tool_def::<GenerateCalibrationSheetMcpArgs>(

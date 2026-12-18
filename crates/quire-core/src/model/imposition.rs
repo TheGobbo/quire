@@ -391,6 +391,13 @@ pub struct ImpositionSpec {
     pub back_offset_x_mm: f64,
     #[cfg_attr(feature = "schemars", schemars(range(min = -25.0, max = 25.0)))]
     pub back_offset_y_mm: f64,
+    /// Whole-print correction (mm) in the front's upright frame. Both sides move together.
+    #[cfg_attr(not(verus_keep_ghost), serde(default))]
+    #[cfg_attr(feature = "schemars", schemars(range(min = -5.0, max = 5.0)))]
+    pub print_offset_x_mm: f64,
+    #[cfg_attr(not(verus_keep_ghost), serde(default))]
+    #[cfg_attr(feature = "schemars", schemars(range(min = -5.0, max = 5.0)))]
+    pub print_offset_y_mm: f64,
     /// Page inset from the sheet edge (mm) before back registration. Marks can print in it.
     #[cfg_attr(not(verus_keep_ghost), serde(default))]
     #[cfg_attr(feature = "schemars", schemars(range(min = 0.0, max = 40.0)))]
@@ -523,6 +530,18 @@ impl ImpositionSpec {
         self.side_needs_180_rotation(true)
     }
 
+    /// Translation (mm) of one side in its upright reading frame. The book
+    /// turn mirrors X, so the back undoes the front's X correction to keep
+    /// `back_offset_*` relative to the front.
+    pub fn side_offset_mm(&self, is_back: bool) -> (f64, f64) {
+        let (cx, cy) = (self.print_offset_x_mm, self.print_offset_y_mm);
+        if is_back {
+            (self.back_offset_x_mm - cx, self.back_offset_y_mm + cy)
+        } else {
+            (cx, cy)
+        }
+    }
+
     pub(crate) fn side_needs_180_rotation(&self, is_back: bool) -> bool {
         self.flip_edge
             .turn_side(self.sheet_height_mm > self.sheet_width_mm, is_back)
@@ -560,6 +579,10 @@ impl ImpositionSpec {
             .check("back_offset_x_mm", self.back_offset_x_mm, mm)?;
         b.back_offset_y_mm
             .check("back_offset_y_mm", self.back_offset_y_mm, mm)?;
+        b.print_offset_x_mm
+            .check("print_offset_x_mm", self.print_offset_x_mm, mm)?;
+        b.print_offset_y_mm
+            .check("print_offset_y_mm", self.print_offset_y_mm, mm)?;
         b.sheet_margin_mm
             .check("sheet_margin_mm", self.sheet_margin_mm, mm)?;
         let (cols, rows) = self.format.grid_dims();
@@ -619,6 +642,8 @@ impl Default for ImpositionSpec {
             creep_mode: CreepMode::Manual,
             back_offset_x_mm: 0.0,
             back_offset_y_mm: 0.0,
+            print_offset_x_mm: 0.0,
+            print_offset_y_mm: 0.0,
             sheet_margin_mm: 0.0,
             scaling_mode: ScalingMode::Original,
             page_positioning: PagePositioning::SpineAligned,

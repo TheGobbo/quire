@@ -435,6 +435,8 @@ fn mcp_schema_parity_nullable_enums_enforced_required_fields_and_numeric_bounds(
         ("creep_mm", 0.0, 15.0),
         ("back_offset_x_mm", -25.0, 25.0),
         ("back_offset_y_mm", -25.0, 25.0),
+        ("print_offset_x_mm", -5.0, 5.0),
+        ("print_offset_y_mm", -5.0, 5.0),
         ("sheet_margin_mm", 0.0, 40.0),
         ("front_flyleaves", 0.0, 8.0),
         ("back_flyleaves", 0.0, 8.0),
@@ -714,6 +716,8 @@ fn mcp_schema_bounds_match_core_runtime_validation_at_edges() {
         ("creep_mm", 0.5, |s, v| s.creep_mm = v),
         ("back_offset_x_mm", 0.5, |s, v| s.back_offset_x_mm = v),
         ("back_offset_y_mm", 0.5, |s, v| s.back_offset_y_mm = v),
+        ("print_offset_x_mm", 0.5, |s, v| s.print_offset_x_mm = v),
+        ("print_offset_y_mm", 0.5, |s, v| s.print_offset_y_mm = v),
         ("sheet_margin_mm", 0.5, |s, v| s.sheet_margin_mm = v),
         ("front_flyleaves", 1.0, |s, v| {
             s.front_flyleaves = v.max(0.0) as usize
