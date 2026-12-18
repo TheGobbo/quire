@@ -668,19 +668,11 @@ fn render_sheets(
         let mut xobjects = Dictionary::new();
         let mut ops = String::with_capacity(512);
 
-        // Back-side registration offset always acts in the back side's upright reading frame
-        // (+X right, +Y up when viewing the BACK upright).
+        // Each side's translation acts in its own upright reading frame
+        // (+X right, +Y up when viewing that side upright).
         let rotate_180 = spec.side_needs_180_rotation(side.is_back);
-        let off_x = if side.is_back {
-            spec.back_offset_x_mm * MM_TO_PT
-        } else {
-            0.0
-        };
-        let off_y = if side.is_back {
-            spec.back_offset_y_mm * MM_TO_PT
-        } else {
-            0.0
-        };
+        let (off_x, off_y) = spec.side_offset_mm(side.is_back);
+        let (off_x, off_y) = (off_x * MM_TO_PT, off_y * MM_TO_PT);
 
         ops.push_str("q\n");
         if rotate_180 {

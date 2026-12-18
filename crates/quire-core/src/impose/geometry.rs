@@ -205,6 +205,7 @@ pub struct SheetGeometry {
     pub cells: Vec<PlacedCellGeometry>,
     /// Whole side is turned 180° in the PDF (`back_needs_180_rotation`).
     pub rotate_180: bool,
+    /// Side translation in its upright frame, from `ImpositionSpec::side_offset_mm`.
     pub off_x: f64,
     pub off_y: f64,
     pub vertical_folds: Vec<f64>,
@@ -238,24 +239,27 @@ pub struct ThroughCellGeometry {
 ///
 /// The back is always a left-to-right mirror of the back's upright frame, for both flip edges.
 /// `render.rs` draws back content in that upright frame, then applies the side matrix: a plain
-/// translation by `(off_x, off_y)` (`back_offset_x_mm`, `back_offset_y_mm`), or, when
+/// translation by the back's `(off_x, off_y)` (`side_offset_mm(true)`), or, when
 /// `back_needs_180_rotation`, `[-1 0 0 -1 W-off_x H-off_y]`. The printer then turns the sheet over
 /// its flip axis. With no 180° turn that axis is vertical (a book turn), so a PDF point `(X, Y)` lies
 /// behind front point `(W - X, Y)`: back point `(x, y)` shows at `(W - x - off_x, y + off_y)`. With
 /// the 180° turn the axis is horizontal (a calendar turn), so `(X, Y)` lies behind `(X, H - Y)`, and
 /// back point `(x, y)` reaches `(W - x - off_x, H - (H - y - off_y)) = (W - x - off_x, y + off_y)`.
 /// Both cases give the same map, so a back page moves `-1` mm right and `+1` mm up in this view
-/// per mm of offset.
+/// per mm of its translation. The front moves by its own `off_x`, `off_y`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 pub struct LightTableGeometry {
     /// Front face of the sheet.
     pub front: SheetGeometry,
-    /// The other side's pages at perfect registration (zero offsets).
+    /// The other side's pages with neither side translated.
     pub back: Vec<ThroughCellGeometry>,
-    /// Millimetres a back page moves right in this view per mm of `back_offset_x_mm`.
+    /// The back's translation in its upright frame (`side_offset_mm(true)`).
+    pub back_off_x: f64,
+    pub back_off_y: f64,
+    /// Millimetres a back page moves right in this view per mm of `back_off_x`.
     pub shift_per_offset_x: f64,
-    /// Millimetres a back page moves up in this view per mm of `back_offset_y_mm`.
+    /// Millimetres a back page moves up in this view per mm of `back_off_y`.
     pub shift_per_offset_y: f64,
 }
 
@@ -265,7 +269,7 @@ const LIGHT_TABLE_SHIFT_PER_OFFSET_X: f64 = -1.0;
 const LIGHT_TABLE_SHIFT_PER_OFFSET_Y: f64 = 1.0;
 
 fn light_table_geometry(front: SheetGeometry, back: &SheetGeometry) -> LightTableGeometry {
-    let sheet_w = back.sheet_w;
+    let (sheet_w, back_off_x, back_off_y) = (back.sheet_w, back.off_x, back.off_y);
     let back = back
         .cells
         .iter()
@@ -283,6 +287,8 @@ fn light_table_geometry(front: SheetGeometry, back: &SheetGeometry) -> LightTabl
     LightTableGeometry {
         front,
         back,
+        back_off_x,
+        back_off_y,
         shift_per_offset_x: LIGHT_TABLE_SHIFT_PER_OFFSET_X,
         shift_per_offset_y: LIGHT_TABLE_SHIFT_PER_OFFSET_Y,
     }
@@ -1205,8 +1211,8 @@ fn sheet_geometry(
         margin,
         cells,
         rotate_180: spec.side_needs_180_rotation(is_back),
-        off_x: if is_back { spec.back_offset_x_mm } else { 0.0 },
-        off_y: if is_back { spec.back_offset_y_mm } else { 0.0 },
+        off_x: spec.side_offset_mm(is_back).0,
+        off_y: spec.side_offset_mm(is_back).1,
         vertical_folds,
         horizontal_folds,
         marks,

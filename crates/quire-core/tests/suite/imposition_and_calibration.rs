@@ -2093,7 +2093,11 @@ fn light_table_back_matches_the_exported_pdf() {
         let pdf = synthetic_pdf(pages, page_w_mm, page_h_mm);
         for (sheet_w_mm, sheet_h_mm) in [(420.0, 297.0), (297.0, 420.0)] {
             for flip_edge in [FlipEdge::ShortEdge, FlipEdge::LongEdge] {
-                for (off_x, off_y) in [(1.5, -1.0), (-1.5, 1.0)] {
+                for (off_x, off_y, centre_x, centre_y) in [
+                    (1.5, -1.0, 0.0, 0.0),
+                    (-1.5, 1.0, 0.0, 0.0),
+                    (1.5, -1.0, 1.25, -0.75),
+                ] {
                     let spec = ImpositionSpec {
                         sheet_width_mm: sheet_w_mm,
                         sheet_height_mm: sheet_h_mm,
@@ -2106,10 +2110,12 @@ fn light_table_back_matches_the_exported_pdf() {
                         duplex_mode: DuplexMode::Duplex,
                         back_offset_x_mm: off_x,
                         back_offset_y_mm: off_y,
+                        print_offset_x_mm: centre_x,
+                        print_offset_y_mm: centre_y,
                         ..Default::default()
                     };
                     let ctx = format!(
-                        "{format:?} {sheet_w_mm}x{sheet_h_mm} {flip_edge:?} offset ({off_x}, {off_y})"
+                        "{format:?} {sheet_w_mm}x{sheet_h_mm} {flip_edge:?} offset ({off_x}, {off_y}) centre ({centre_x}, {centre_y})"
                     );
                     let preview = preview_imposition(
                         &spec,
@@ -2125,6 +2131,12 @@ fn light_table_back_matches_the_exported_pdf() {
                     .expect("preview");
                     let table = preview.light_table.expect("light table");
                     let turned = preview.summary.back_needs_180;
+                    assert_eq!((table.front.off_x, table.front.off_y), (centre_x, centre_y));
+                    assert_eq!(
+                        (table.back_off_x, table.back_off_y),
+                        spec.side_offset_mm(true),
+                        "{ctx}"
+                    );
 
                     let doc = Document::load_mem(&impose_folio_pdf(&pdf, &spec).unwrap().pdf_bytes)
                         .expect("parse");
@@ -2159,8 +2171,8 @@ fn light_table_back_matches_the_exported_pdf() {
                             (ay - by).abs() / MM_TO_PT,
                         ];
                         let want = [
-                            cell.x + off_x * table.shift_per_offset_x,
-                            cell.y + off_y * table.shift_per_offset_y,
+                            cell.x + table.back_off_x * table.shift_per_offset_x,
+                            cell.y + table.back_off_y * table.shift_per_offset_y,
                             cell.w,
                             cell.h,
                         ];
