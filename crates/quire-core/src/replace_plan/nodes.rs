@@ -100,43 +100,39 @@ fn non_empty_title(node: &LiteraryNode) -> Option<String> {
 /// The prose of each block, without picture captions: a picture's own caption, and the short
 /// paragraph under a picture that print shows as its caption. Quire's own export writes a caption
 /// set in Quire into the file in their place, so caption text differs between a book and its own
-/// export; the prose around the pictures does not. Fingerprints read this.
-fn prose_without_captions(blocks: &[Block]) -> Vec<String> {
-    blocks
-        .iter()
-        .enumerate()
-        .map(|(i, block)| match block {
-            Block::Image { .. } => String::new(),
-            Block::Paragraph { .. }
-                if i > 0
-                    && matches!(
-                        image_source_caption(blocks, i - 1),
-                        Some(Caption::Paired(_))
-                    ) =>
-            {
-                String::new()
-            }
-            Block::BlockQuote(inner) => prose_without_captions(inner)
-                .into_iter()
-                .filter(|s| !s.is_empty())
-                .collect::<Vec<_>>()
-                .join(" "),
-            other => block_prose_text(other),
-        })
-        .collect()
+/// export; the prose around the pictures does not. Fingerprints read this, one block at a time
+/// from either end, so they stop once they have what they need.
+fn prose_without_captions(blocks: &[Block]) -> impl DoubleEndedIterator<Item = String> + '_ {
+    (0..blocks.len()).map(move |i| match &blocks[i] {
+        Block::Image { .. } => String::new(),
+        Block::Paragraph { .. }
+            if i > 0
+                && matches!(
+                    image_source_caption(blocks, i - 1),
+                    Some(Caption::Paired(_))
+                ) =>
+        {
+            String::new()
+        }
+        Block::BlockQuote(inner) => prose_without_captions(inner)
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(" "),
+        other => block_prose_text(other),
+    })
 }
 
 /// The opening text of a leaf, up to `max_chars`. Fingerprints leave captions out; review rows
 /// keep them, so two plates under review still show what they are.
 fn node_opening_text(node: &LiteraryNode, max_chars: usize, captions: bool) -> String {
-    let pieces: Vec<String> = if captions {
-        node.blocks.iter().map(block_prose_text).collect()
+    let pieces: Box<dyn Iterator<Item = String>> = if captions {
+        Box::new(node.blocks.iter().map(block_prose_text))
     } else {
-        prose_without_captions(&node.blocks)
+        Box::new(prose_without_captions(&node.blocks))
     };
     let mut out = String::new();
-    for piece in &pieces {
-        let piece = collapse_ws(piece);
+    for piece in pieces {
+        let piece = collapse_ws(&piece);
         if piece.is_empty() {
             continue;
         }
@@ -158,8 +154,8 @@ fn node_opening_text(node: &LiteraryNode, max_chars: usize, captions: bool) -> S
 fn node_closing_text(node: &LiteraryNode, max_chars: usize) -> String {
     let mut parts: Vec<String> = Vec::new();
     let mut total = 0usize;
-    for piece in prose_without_captions(&node.blocks).iter().rev() {
-        let piece = collapse_ws(piece);
+    for piece in prose_without_captions(&node.blocks).rev() {
+        let piece = collapse_ws(&piece);
         if piece.is_empty() {
             continue;
         }
@@ -223,10 +219,7 @@ fn is_picture_only(blocks: &[Block]) -> bool {
             _ => false,
         })
     }
-    has_picture(blocks)
-        && prose_without_captions(blocks)
-            .iter()
-            .all(|p| collapse_ws(p).is_empty())
+    has_picture(blocks) && prose_without_captions(blocks).all(|p| collapse_ws(&p).is_empty())
 }
 
 /// Opening prose digest, or the picture byte digests of a picture-only leaf.
