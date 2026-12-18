@@ -42,10 +42,10 @@ use xhtml::{
     strip_duplicate_leading_headings, upgrade_lightbox_thumbnails,
 };
 
-/// The class Quire's EPUB export puts on the `<section>` and the contents entry of a node with no
-/// title of its own. That node's `<title>` and contents label hold a display fallback such as
-/// "Chapter 2", so the import keeps the node untitled (`DA-12`).
-const UNTITLED_CLASS: &str = "quire-untitled";
+// The class Quire's EPUB export puts on the `<section>` and the contents entry of a node with no
+// title of its own. That node's `<title>` and contents label hold a display fallback such as
+// "Chapter 2", so the import keeps the node untitled (`DA-12`).
+use quire_core::export::epub::UNTITLED_CLASS;
 
 /// v1 EPUB importer (supports EPUB 2 NCX and EPUB 3 Nav, per-file chapters and fragment-split multi-chapter XHTML).
 pub struct EpubImporter;
