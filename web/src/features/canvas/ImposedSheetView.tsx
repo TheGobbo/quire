@@ -2,7 +2,7 @@ import { ChevronLeft, ChevronRight, MoveHorizontal, Play, X } from '@/ui/icons';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { formatPrintScalePercent, formatStructuredWarning } from '@/client/humanizeError';
 import { FoldGuides } from '@/components/FoldGuides';
-import { useImposeOptionsSpotlight, useRibbonSpotlight } from '@/features/ribbon/useRibbonSpotlight';
+import { useImposeOptionsSpotlight, usePagePaperSpotlight } from '@/features/ribbon/useRibbonSpotlight';
 import { signatureOfSheet } from './signatureRuns';
 import { printPass } from '@/features/printSummary';
 import { useI18n } from '@/i18n';
@@ -70,7 +70,7 @@ export function ImposedSheetView({ sewingSide }: { sewingSide?: number | null })
   const i18n = useI18n();
   const { t, formatNumber } = i18n;
   const isPhone = usePhoneLayout();
-  const showRibbonControl = useRibbonSpotlight();
+  const showPagePaperControl = usePagePaperSpotlight();
   const showImposeControl = useImposeOptionsSpotlight();
   const {
     structure,
@@ -346,9 +346,8 @@ export function ImposedSheetView({ sewingSide }: { sewingSide?: number | null })
                     t('inspector.beaconScalingMode'),
                   );
                 } else {
-                  showRibbonControl(
-                    'typeset',
-                    '[data-testid="select-trim-preset"]',
+                  showPagePaperControl(
+                    '[data-testid="select-trim-preset-dialog"]',
                     t('inspector.beaconAdjustTrim'),
                   );
                 }

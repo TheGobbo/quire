@@ -101,7 +101,7 @@ describe('inspectorWarnings', () => {
       { code: 'collation_marks_dense', expectedTabs: ['impose'], dialog: 'imposeOptions' },
       { code: 'collation_marks_obscured', expectedTabs: ['impose', 'impose'], dialog: 'imposeOptions' },
       { code: 'sewing_marks_suppressed', expectedTabs: ['impose'], dialog: 'imposeOptions' },
-      { code: 'pages_scaled_down', expectedTabs: ['typeset', 'impose', 'impose'], dialog: 'imposeOptions' },
+      { code: 'pages_scaled_down', expectedTabs: ['typeset', 'impose', 'impose'], dialog: 'pagePaper' },
       { code: 'inner_gutter_narrow', expectedTabs: ['typeset'], dialog: 'pagePaper' },
       { code: 'outer_margins_narrow', expectedTabs: ['typeset', 'typeset', 'typeset'], dialog: 'pagePaper' },
       { code: 'mixed_page_sizes', expectedTabs: ['impose'], dialog: 'imposeOptions' },
