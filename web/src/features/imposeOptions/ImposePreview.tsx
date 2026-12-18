@@ -42,6 +42,7 @@ import {
   type DrawnMarkLine,
   formatDimMm,
   formatScaleNote,
+  leadPageCell,
   lineRect,
   mapMarkBoxes,
   mapMarkLines,
@@ -907,8 +908,8 @@ export function renderImposeOptionsPreview({
   const spineBoxes = spineLines.map(lineRect);
   const otherMarks = [...foldBoxes, ...spineBoxes, ...collationBoxes];
 
-  const firstCell = pageLabelFrame(
-    g.cells.slice().reverse().find((cell) => cell.label !== null)?.rect ?? { l: g.mg, t: g.mg, w: g.cw, h: g.ch },
+  const leadCell = pageLabelFrame(
+    leadPageCell(g.cells)?.rect ?? { l: g.mg, t: g.mg, w: g.cw, h: g.ch },
     g,
   );
 
@@ -1041,10 +1042,10 @@ export function renderImposeOptionsPreview({
         />
         <DiagramPart
           part="cells"
-          l={firstCell.l}
-          t={firstCell.t}
-          w={firstCell.w}
-          h={firstCell.h}
+          l={leadCell.l}
+          t={leadCell.t}
+          w={leadCell.w}
+          h={leadCell.h}
           linked={ctx.isLinked('cells')}
           onClick={ctx.partClick('cells')}
         />
