@@ -160,7 +160,12 @@ pub fn every_feature() -> Project {
             ),
             LiteraryNode {
                 children: vec![
-                    node(3, NodeKind::Chapter, "The First Chapter", rich),
+                    node(
+                        3,
+                        NodeKind::Chapter,
+                        "The First\u{a0}Chapter, tome\u{202f}1",
+                        rich,
+                    ),
                     LiteraryNode {
                         children: vec![node(
                             5,

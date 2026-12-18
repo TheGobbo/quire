@@ -13,7 +13,7 @@ use quire_core::importer::budget::{
     ImportContentBudget, ImportWarningLog, MAX_IMPORT_PATH_BYTES as MAX_EPUB_PATH_BYTES,
     format_bounded_display, short_path,
 };
-use quire_core::importer::postprocess::is_invisible_junk;
+use quire_core::importer::postprocess::{is_collapsible_ws, is_invisible_junk};
 use quire_core::importer::zip_io::{
     ZipBudget, ZipIndex, normalize_path, parent_dir, percent_decode, read_zip_into,
     read_zip_string, resolve_href,
@@ -39,8 +39,9 @@ const MAX_META_TEXT_BYTES: usize = 16 * 1024;
 /// Maximum `dc:creator` entries retained from OPF metadata.
 const MAX_METADATA_AUTHORS: usize = 256;
 
-/// Appends `src` into `dst` while filtering invisible junk, collapsing repeated whitespace
-/// runs into a single ASCII space, suppressing leading whitespace, and capping output at
+/// Appends `src` into `dst` while filtering invisible junk, collapsing repeated prose whitespace
+/// runs into a single ASCII space (typographic spaces such as NBSP stay, as in
+/// [`is_collapsible_ws`]), suppressing leading whitespace, and capping output at
 /// `max_bytes`. Keeps OPF metadata and NCX/Nav `<text>` collection strictly O(n) with zero
 /// quadratic re-collapse scans even across alternating whitespace/content chunks.
 fn push_bounded_collapsed_ws(dst: &mut String, src: &str, max_bytes: usize) {
@@ -51,7 +52,7 @@ fn push_bounded_collapsed_ws(dst: &mut String, src: &str, max_bytes: usize) {
         if is_invisible_junk(ch) {
             continue;
         }
-        if ch.is_whitespace() {
+        if is_collapsible_ws(ch) {
             if !dst.is_empty() && !dst.ends_with(' ') {
                 if dst.len() >= max_bytes {
                     return;
@@ -385,7 +386,7 @@ pub(crate) fn parse_opf(
                 if tag == "metadata" {
                     in_metadata = false;
                 } else if current_meta_tag.as_deref() == Some(tag) {
-                    let val = meta_text.trim_end();
+                    let val = meta_text.trim();
                     if !val.is_empty() {
                         match tag {
                             "title" if metadata.title.is_empty() => {
@@ -729,7 +730,7 @@ pub(crate) fn parse_ncx(
                         &e,
                         &mut entries,
                         &mut nav_points,
-                        cur_label.trim_end(),
+                        cur_label.trim(),
                         content_budget,
                     )?,
                     _ => {}
@@ -742,7 +743,7 @@ pub(crate) fn parse_ncx(
                         &e,
                         &mut entries,
                         &mut nav_points,
-                        cur_label.trim_end(),
+                        cur_label.trim(),
                         content_budget,
                     )?;
                 }
@@ -905,7 +906,7 @@ pub(crate) fn parse_epub3_nav(
                     let pushed = push_toc_link(
                         &mut entries,
                         nav_dir,
-                        cur_label.trim_end(),
+                        cur_label.trim(),
                         &href,
                         parent,
                         nav_kind,
