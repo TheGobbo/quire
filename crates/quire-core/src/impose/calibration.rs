@@ -174,21 +174,34 @@ fn registration_span(length: f64, front: f64, back: f64) -> (f64, f64) {
 
 const MM: f64 = MM_TO_PT;
 // Fold rulers: half-lengths of the half-millimetre, millimetre and zero
-// ticks, label and caption sizes, and the gaps between their parts. A
-// ruler spans the whole correction range, so any crease within the
-// bounds lands on it.
+// ticks, label and caption sizes, and the gaps between their parts.
 const TICK_HALF: [f64; 3] = [0.6 * MM, 1.1 * MM, 1.6 * MM];
-const RULER_REACH_MM: i32 = PRINT_OFFSET_MAX_MM as i32;
-const RULER_HALF_SPAN: f64 = PRINT_OFFSET_MAX_MM * MM;
+
+/// Whole millimetres a fold ruler reaches each way from the printed fold.
+/// The ruler moves with the current correction `correction_mm`, and the
+/// printer's own error may reach the correction bound the other way, so a
+/// crease can fall up to the bound plus the correction from the ruler's 0.
+fn ruler_reach_mm(correction_mm: f64) -> i32 {
+    (PRINT_OFFSET_MAX_MM + correction_mm.abs()).ceil() as i32
+}
+
+fn ruler_half_span(reach: i32) -> f64 {
+    f64::from(reach) * MM
+}
+
 // Every millimetre is numbered small; multiples of 5 are bold at full size.
-// Helvetica-Bold's digits, `+` and `-` share Helvetica's widths.
-const LABEL_SIZE: f64 = 4.5;
+// Helvetica-Bold's digits, `+` and `-` share Helvetica's widths. A bold
+// "+10" leaves room for the "+8" 2 mm beside it in the same row.
+const LABEL_SIZE: f64 = 4.0;
 const MINOR_LABEL_SIZE: f64 = 3.6;
 const CAPTION_SIZE: f64 = 5.0;
 const RULER_GAP: f64 = 0.4 * MM;
 const CLEARANCE: f64 = MM;
 const WEDGE_INSET: f64 = 3.0 * MM;
 const WEDGE_SIZE: f64 = 8.0 * MM;
+// The front wedge's label: its size, and its baseline below the wedge's top.
+const WEDGE_LABEL_SIZE: f64 = 7.0;
+const WEDGE_LABEL_DROP: f64 = 6.0;
 
 fn ruler_label(mm: i32) -> String {
     if mm > 0 {
@@ -210,14 +223,13 @@ fn label_width(mm: i32) -> f64 {
     text_width(&ruler_label(mm), label_font(mm).1)
 }
 
-fn widest_label() -> f64 {
-    (-RULER_REACH_MM..=RULER_REACH_MM)
-        .map(label_width)
-        .fold(0.0, f64::max)
+fn widest_label(reach: i32) -> f64 {
+    (-reach..=reach).map(label_width).fold(0.0, f64::max)
 }
 
 /// The horizontal Center X ruler crossing the vertical fold, in the front's frame.
 struct XRuler {
+    reach: i32,
     fold_x: f64,
     base_y: f64,
     caption_x: f64,
@@ -247,6 +259,7 @@ impl XRuler {
 /// The vertical Center Y ruler crossing the half-height line near the
 /// front's left edge, with its caption turned to read bottom to top.
 struct YRuler {
+    reach: i32,
     half_y: f64,
     caption_x: f64,
     caption_mid: f64,
@@ -258,7 +271,14 @@ struct YRuler {
 impl YRuler {
     /// `room` is the frame's usable height below the corner wedge. The
     /// caption stays centred on the ruler unless that would leave the room.
-    fn new(left: f64, half_y: f64, room: (f64, f64), caption: [&str; 2], wedge: bool) -> Self {
+    fn new(
+        reach: i32,
+        left: f64,
+        half_y: f64,
+        room: (f64, f64),
+        caption: [&str; 2],
+        wedge: bool,
+    ) -> Self {
         let unit_len = caption
             .iter()
             .map(|line| text_width(line, 1.0))
@@ -274,28 +294,30 @@ impl YRuler {
             labels_left = labels_left.max(left + WEDGE_INSET + WEDGE_SIZE + CLEARANCE);
         }
         Self {
+            reach,
             half_y,
             caption_x,
             caption_mid,
             caption_len,
             caption_size,
-            tick_x: labels_left + widest_label() + RULER_GAP + TICK_HALF[2],
+            tick_x: labels_left + widest_label(reach) + RULER_GAP + TICK_HALF[2],
         }
     }
 
     fn right(&self) -> f64 {
-        self.tick_x + TICK_HALF[1] + RULER_GAP + widest_label() + 2.0 * MM
+        self.tick_x + TICK_HALF[1] + RULER_GAP + widest_label(self.reach) + 2.0 * MM
     }
 
-    fn half_height() -> f64 {
-        RULER_HALF_SPAN + LABEL_SIZE * CAP_HEIGHT * 0.5
+    fn half_height(reach: i32) -> f64 {
+        ruler_half_span(reach) + LABEL_SIZE * CAP_HEIGHT * 0.5
     }
 
     /// The heights the ruler and its caption cover.
     fn span(&self) -> (f64, f64) {
+        let half = Self::half_height(self.reach);
         (
-            (self.caption_mid - self.caption_len * 0.5).min(self.half_y - Self::half_height()),
-            (self.caption_mid + self.caption_len * 0.5).max(self.half_y + Self::half_height()),
+            (self.caption_mid - self.caption_len * 0.5).min(self.half_y - half),
+            (self.caption_mid + self.caption_len * 0.5).max(self.half_y + half),
         )
     }
 }
@@ -365,45 +387,21 @@ fn side_ops(
     let x_caption = fold_caption(true, landscape);
     let y_caption = fold_caption(false, landscape);
 
-    // The Center Y ruler runs along the left edge inside the frame. Title
-    // and hint lines beside it make way, and it moves past the corner
-    // wedge when the half-height line comes near the top.
     let below_wedge = top - WEDGE_INSET - WEDGE_SIZE - CLEARANCE;
-    let y_ruler = YRuler::new(
-        front_left,
-        half_y,
-        (bottom + CLEARANCE, below_wedge),
-        y_caption,
-        half_y + YRuler::half_height() > below_wedge,
-    );
-    let (y_low, y_high) = y_ruler.span();
-
+    let wedge_label_bottom = top - WEDGE_INSET - WEDGE_LABEL_DROP - 0.21 * WEDGE_LABEL_SIZE;
     let x_caption_w = x_caption
         .iter()
         .map(|line| text_width(line, 1.0))
         .fold(0.0, f64::max);
-    let x_ruler_at = |base_y: f64| {
-        let caption_x = mid_x + RULER_HALF_SPAN + widest_label() * 0.5 + 1.5 * MM;
-        XRuler {
-            fold_x: mid_x,
-            base_y,
-            caption_x,
-            caption_size: CAPTION_SIZE
-                .min((front_right - 3.0 * MM - caption_x) / x_caption_w)
-                .max(0.0),
-        }
-    };
     let below_title = top - 16.0 * MM;
-    let mut x_ruler = x_ruler_at(below_title - TICK_HALF[2] - RULER_GAP - LABEL_SIZE * CAP_HEIGHT);
     let x_ruler_box = |r: &XRuler| {
         [
-            r.fold_x - RULER_HALF_SPAN - widest_label(),
+            r.fold_x - ruler_half_span(r.reach) - widest_label(r.reach),
             r.bottom(),
             r.right(x_caption),
             r.top(),
         ]
     };
-    let y_ruler_box = [front_left, y_low, y_ruler.right(), y_high];
 
     let x1 = left + 18.0 * MM;
     let x2 = right - 18.0 * MM;
@@ -428,28 +426,75 @@ fn side_ops(
         })
     };
     let min_centre_arm = 11.0 * MM;
-    let mut corners_fit = clear_x >= 1.0 && (clear_x >= 24.0 || clear_y >= 21.0);
-    if corners_fit && corner_hits(x_ruler_box(&x_ruler)) {
-        let lowered = x_ruler_at(
-            y2 - corner_arm - CLEARANCE - TICK_HALF[2] - RULER_GAP - LABEL_SIZE * CAP_HEIGHT,
-        );
-        if lowered.bottom() - CLEARANCE - cy >= min_centre_arm {
-            x_ruler = lowered;
-        } else {
-            corners_fit = false;
-        }
-    }
-    corners_fit &= !corner_hits(y_ruler_box);
 
-    // The centre target stops short of the Center X ruler, and of the
-    // Center Y ruler when its horizontal arm runs beside it.
-    let mut arm_mm = 20.0_f64
-        .min(room_x - 1.5)
-        .min(room_y - 17.0)
-        .min((x_ruler.bottom() - CLEARANCE - cy) / MM);
-    if cy > y_low - CLEARANCE && cy < y_high + CLEARANCE {
-        arm_mm = arm_mm.min((front_cx - y_ruler_box[2] - CLEARANCE) / MM);
-    }
+    // The Center Y ruler runs along the left edge inside the frame. Title
+    // and hint lines beside it make way, and it moves past the corner
+    // wedge when the half-height line comes near the top.
+    let layout = |x_reach: i32, y_reach: i32| {
+        let y_ruler = YRuler::new(
+            y_reach,
+            front_left,
+            half_y,
+            (bottom + CLEARANCE, below_wedge),
+            y_caption,
+            half_y + YRuler::half_height(y_reach) > below_wedge,
+        );
+        let (y_low, y_high) = y_ruler.span();
+        let y_box = [front_left, y_low, y_ruler.right(), y_high];
+        let x_ruler_at = |base_y: f64| {
+            let caption_x =
+                mid_x + ruler_half_span(x_reach) + widest_label(x_reach) * 0.5 + 1.5 * MM;
+            XRuler {
+                reach: x_reach,
+                fold_x: mid_x,
+                base_y,
+                caption_x,
+                caption_size: CAPTION_SIZE
+                    .min((front_right - 3.0 * MM - caption_x) / x_caption_w)
+                    .max(0.0),
+            }
+        };
+        let mut x_ruler =
+            x_ruler_at(below_title - TICK_HALF[2] - RULER_GAP - LABEL_SIZE * CAP_HEIGHT);
+        let mut corners_fit = clear_x >= 1.0 && (clear_x >= 24.0 || clear_y >= 21.0);
+        if corners_fit && corner_hits(x_ruler_box(&x_ruler)) {
+            let lowered = x_ruler_at(
+                y2 - corner_arm - CLEARANCE - TICK_HALF[2] - RULER_GAP - LABEL_SIZE * CAP_HEIGHT,
+            );
+            if lowered.bottom() - CLEARANCE - cy >= min_centre_arm {
+                x_ruler = lowered;
+            } else {
+                corners_fit = false;
+            }
+        }
+        corners_fit &= !corner_hits(y_box);
+
+        // The centre target stops short of the Center X ruler, and of the
+        // Center Y ruler when its horizontal arm runs beside it.
+        let mut arm_mm = 20.0_f64
+            .min(room_x - 1.5)
+            .min(room_y - 17.0)
+            .min((x_ruler.bottom() - CLEARANCE - cy) / MM);
+        if cy > y_low - CLEARANCE && cy < y_high + CLEARANCE {
+            arm_mm = arm_mm.min((front_cx - y_box[2] - CLEARANCE) / MM);
+        }
+        let crowded =
+            segments_cross(x_ruler_box(&x_ruler), y_box) || y_high + CLEARANCE > wedge_label_bottom;
+        (x_ruler, y_ruler, y_box, corners_fit, arm_mm, crowded)
+    };
+    // Each ruler spans the bound plus its correction. On small stock both
+    // shorten together, but never below the bound, until they keep clear of
+    // each other and of the wedge label and every target keeps the room it
+    // has beside rulers at the bound.
+    let bound = PRINT_OFFSET_MAX_MM as i32;
+    let wanted = [spec.print_offset_x_mm, spec.print_offset_y_mm].map(ruler_reach_mm);
+    let base = layout(bound, bound);
+    let (x_ruler, y_ruler, y_ruler_box, corners_fit, arm_mm, _) = (0..wanted[0].max(wanted[1])
+        - bound)
+        .map(|k| layout((wanted[0] - k).max(bound), (wanted[1] - k).max(bound)))
+        .find(|l| !l.5 && l.3 == base.3 && l.4 >= base.4)
+        .unwrap_or(base);
+    let (y_low, y_high) = (y_ruler_box[1], y_ruler_box[3]);
 
     // Draw in this face's frame.
     let (left, right, cx, x1, x2) = if is_back {
@@ -526,9 +571,9 @@ fn side_ops(
         );
         let _ = writeln!(
             ops,
-            "BT /F1 7 Tf {:.3} {:.3} Td ({FRONT_WEDGE_LABEL}) Tj ET",
+            "BT /F1 {WEDGE_LABEL_SIZE} Tf {:.3} {:.3} Td ({FRONT_WEDGE_LABEL}) Tj ET",
             x0 + tri + 4.0,
-            y0 - 6.0
+            y0 - WEDGE_LABEL_DROP
         );
     } else {
         let x0 = right - corner_inset;
@@ -680,8 +725,8 @@ fn side_ops(
 /// Tick `v` of a fold ruler sits `v` mm from the printed fold line, and its
 /// label reads `v`. The crease falls at the paper's middle, so it crosses
 /// the ruler at minus the printed image's error: the amount to add.
-fn ruler_ticks() -> impl Iterator<Item = (f64, Option<i32>, f64)> {
-    (-2 * RULER_REACH_MM..=2 * RULER_REACH_MM).map(|half_mm: i32| {
+fn ruler_ticks(reach: i32) -> impl Iterator<Item = (f64, Option<i32>, f64)> {
+    (-2 * reach..=2 * reach).map(|half_mm: i32| {
         let label = (half_mm % 2 == 0).then_some(half_mm / 2);
         let reach = match label {
             Some(0) => TICK_HALF[2],
@@ -697,10 +742,10 @@ fn draw_x_ruler(ops: &mut String, r: &XRuler, caption: [&str; 2]) {
     let _ = writeln!(
         ops,
         "0.3 w {:.3} {y:.3} m {:.3} {y:.3} l S",
-        x0 - RULER_HALF_SPAN,
-        x0 + RULER_HALF_SPAN
+        x0 - ruler_half_span(r.reach),
+        x0 + ruler_half_span(r.reach)
     );
-    for (dx, label, reach) in ruler_ticks() {
+    for (dx, label, reach) in ruler_ticks(r.reach) {
         let x = x0 + dx;
         let _ = writeln!(ops, "{x:.3} {:.3} m {x:.3} {:.3} l S", y - reach, y + reach);
         if let Some(mm) = label {
@@ -735,10 +780,10 @@ fn draw_y_ruler(ops: &mut String, r: &YRuler, caption: [&str; 2]) {
     let _ = writeln!(
         ops,
         "0.3 w {x:.3} {:.3} m {x:.3} {:.3} l S",
-        y0 - RULER_HALF_SPAN,
-        y0 + RULER_HALF_SPAN
+        y0 - ruler_half_span(r.reach),
+        y0 + ruler_half_span(r.reach)
     );
-    for (dy, label, reach) in ruler_ticks() {
+    for (dy, label, reach) in ruler_ticks(r.reach) {
         let y = y0 + dy;
         let _ = writeln!(ops, "{:.3} {y:.3} m {:.3} {y:.3} l S", x - reach, x + reach);
         if let Some(mm) = label {
@@ -974,6 +1019,30 @@ mod tests {
         )
     }
 
+    /// Whether a number is a Center X ruler label: those sit in rows across
+    /// the vertical crease, while Center Y labels sit in columns.
+    fn in_x_ruler(t: &Text, texts: &[Text]) -> bool {
+        let numbered = |o: &&Text| o.text.parse::<i32>().is_ok();
+        texts
+            .iter()
+            .filter(numbered)
+            .filter(|o| (o.y - t.y).abs() < 0.01)
+            .count()
+            > 2
+    }
+
+    /// The millimetres the Center X and Center Y rulers reach, read from their labels.
+    fn ruler_reaches(texts: &[Text]) -> [i32; 2] {
+        [true, false].map(|x_ruler| {
+            texts
+                .iter()
+                .filter(|t| t.text.parse::<i32>().is_ok() && in_x_ruler(t, texts) == x_ruler)
+                .map(|t| t.text.parse::<i32>().unwrap().abs())
+                .max()
+                .unwrap()
+        })
+    }
+
     fn overlap(a: [f64; 4], b: [f64; 4]) -> bool {
         a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3]
             || (a[0] <= b[2] && b[0] <= a[2] && a[1] <= b[3] && b[1] <= a[3])
@@ -982,7 +1051,9 @@ mod tests {
     }
 
     /// On 100 mm stock a back offset past 15 mm leaves the two rulers no room
-    /// beside each other for some corrections; there they may touch.
+    /// beside each other for some corrections; there they may touch. On small
+    /// stock (100 x 100, 100 x 210, and 148 x 105 with a large back offset) both
+    /// rulers shorten together to keep clear, never below the bound.
     #[test]
     fn fold_rulers_keep_clear_of_the_targets_wedge_title_and_hints() {
         for (w, h) in SHEETS {
@@ -1000,11 +1071,18 @@ mod tests {
                     let (other_texts, ruler_texts): (Vec<_>, Vec<_>) = texts
                         .iter()
                         .partition(|t| plain_texts.iter().any(|o| o.text == t.text));
-                    assert_eq!(
-                        ruler_texts.len(),
-                        2 * (2 * RULER_REACH_MM as usize + 1 + 2),
-                        "{ctx}"
-                    );
+                    // A ruler spans the bound plus the correction unless the
+                    // stock is too small, and never less than the bound.
+                    let reach = ruler_reaches(&texts);
+                    let labels = reach.iter().map(|r| 2 * *r as usize + 1).sum::<usize>();
+                    assert_eq!(ruler_texts.len(), labels + 2 * 2, "{ctx}");
+                    for (got, c) in reach.into_iter().zip([centre.0, centre.1]) {
+                        let wanted = ruler_reach_mm(c);
+                        assert!(
+                            (5..=wanted).contains(&got),
+                            "{ctx}: reach {got} of {wanted}"
+                        );
+                    }
                     for (i, t) in ruler_texts.iter().enumerate() {
                         let b = t.bounds();
                         for o in &others {
@@ -1052,7 +1130,12 @@ mod tests {
     fn the_label_under_each_crease_is_the_value_to_add() {
         for (w, h) in [(297., 210.), (210., 297.), (100., 100.), (279.4, 215.9)] {
             for centre in [(0., 0.), (1.5, -2.5), (-5., 5.), (2.5, 0.5)] {
-                for reading in -RULER_REACH_MM..=RULER_REACH_MM {
+                // A correction lengthens each ruler, past 5 mm for any but 0.
+                let spec0 = spec(w, h, centre, (0., 0.));
+                let reach = ruler_reaches(&face(&side_ops(&spec0, false, w * MM, h * MM, true)).1);
+                for reading in -reach[0].max(reach[1])..=reach[0].max(reach[1]) {
+                    let on_ruler =
+                        reach.map(|r| (reading.abs() <= r).then_some(f64::from(reading)));
                     let reading = f64::from(reading);
                     // The printed image lands `error` mm off on the paper.
                     let error = (-reading - centre.0, -reading - centre.1);
@@ -1066,14 +1149,7 @@ mod tests {
                         let [x0, y0, x1, y1] = t.bounds();
                         let mid = on_paper(((x0 + x1) * 0.5, (y0 + y1) * 0.5 + 0.105 * t.size));
                         let value: f64 = t.text.parse().unwrap();
-                        // Center X labels sit in rows across the vertical crease;
-                        // Center Y labels in columns along the horizontal one.
-                        let x_ruler = texts
-                            .iter()
-                            .filter(|o| o.text.parse::<i32>().is_ok() && (o.y - t.y).abs() < 0.01)
-                            .count()
-                            > 2;
-                        let (axis, at, crease) = if x_ruler {
+                        let (axis, at, crease) = if in_x_ruler(t, &texts) {
                             (0, mid.0, w * 0.5)
                         } else {
                             (
@@ -1099,7 +1175,7 @@ mod tests {
                         }
                     }
                     let ctx = format!("{w} x {h}, centre {centre:?}, error {error:?}");
-                    assert_eq!(found, [Some(reading), Some(reading)], "{ctx}");
+                    assert_eq!(found, on_ruler, "{ctx}");
                     assert_eq!(centre.0 + reading, -error.0, "{ctx}");
                     assert_eq!(centre.1 + reading, -error.1, "{ctx}");
                 }
