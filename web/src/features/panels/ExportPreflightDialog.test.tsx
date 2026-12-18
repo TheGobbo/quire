@@ -48,7 +48,7 @@ afterEach(() => {
 
 const UNCHECKED = {
   code: 'printer_not_checked',
-  message: 'The printer position is not checked.',
+  message: 'Printed sheets only: the printer position is not checked.',
   informational: false,
   detail: { kind: 'printer_not_checked' },
 } as StructuredWarning;

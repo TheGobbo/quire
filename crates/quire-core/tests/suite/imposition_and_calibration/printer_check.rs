@@ -302,3 +302,16 @@ fn the_test_print_and_the_calibration_sheet_never_ask_for_a_printer_check() {
         ));
     }
 }
+
+/// An agent that only wants the reading PDF can tell from the message that it does not apply.
+#[test]
+fn the_printer_warning_says_it_is_for_printed_sheets_only() {
+    let session = pdf_book();
+    let warnings = session.get_volume_settings(1).unwrap().structured_warnings;
+    let message = &warnings
+        .iter()
+        .find(|w| printer_warnings(std::slice::from_ref(w)) == 1)
+        .expect("printer warning")
+        .message;
+    assert!(message.starts_with("Printed sheets only: "), "{message}");
+}
