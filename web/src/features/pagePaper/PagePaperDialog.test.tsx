@@ -5,7 +5,7 @@ import { expect, it, onTestFinished, vi } from 'vitest';
 import type { TypographyPatch } from '@/client/types';
 import { I18nProvider } from '@/i18n';
 import { createStudioStore } from '@/state/store/createStudioStore';
-import { applyOptimisticImposition } from '@/state/store/helpers';
+import { applyOptimisticImposition, applyOptimisticTypography } from '@/state/store/helpers';
 import { createMockClient, makeFile, setInputValue } from '@/state/store/testHarness';
 import { StudioStoreContext } from '@/state/studioStore';
 import { PagePaperDialog } from './PagePaperDialog';
@@ -21,8 +21,13 @@ async function mount() {
     sessionStorage: null,
     triggerDownload: vi.fn(),
   });
+  // Both writes land on one book, as they do in the core.
   vi.mocked(client.setImposition).mockImplementation(async (_volume, patch) => {
     const saved = applyOptimisticImposition(store.getState().volumeSettings!, patch);
+    return { ...saved, state_version: saved.state_version + 1 };
+  });
+  vi.mocked(client.setTypography).mockImplementation(async (_volume, patch) => {
+    const saved = applyOptimisticTypography(store.getState().volumeSettings!, patch);
     return { ...saved, state_version: saved.state_version + 1 };
   });
   await store.getState().connectClient();
@@ -151,3 +156,39 @@ it('marks as clickable only the drawn parts that lead to a field in this dialog'
     }
   }
 });
+
+it('resets the paper, fold, page size and margins to the core defaults and nothing else', async () => {
+  const { store, byId, load } = await mount();
+  const settings = () => store.getState().volumeSettings!;
+  const { imposition: impBounds, layout: layoutBounds } = settings().bounds;
+  const fontSize = settings().layout.font_size_pt + 1;
+  await load({
+    trim_width_mm: 150, trim_height_mm: 200, font_size_pt: fontSize,
+    margin_inner_mm: 21, margin_outer_mm: 13.5, margin_top_mm: 17, margin_bottom_mm: 22.5,
+  });
+  await act(async () => void store.getState().updateImposition({
+    sheet_width_mm: 420, sheet_height_mm: 297, format: 'quarto', duplex_mode: 'manual_duplex',
+  }));
+  const reset = () => byId('page-paper-reset')!;
+  const resetDone = () => reset().getAttribute('aria-disabled') === 'true';
+  expect(resetDone()).toBe(false);
+
+  await act(async () => reset().click());
+  await vi.waitFor(() => {
+    expect(store.getState().typographyPending).toBe(false);
+    expect(settings().imposition.format).toBe('folio');
+  });
+  expect(settings().imposition).toMatchObject({
+    sheet_width_mm: impBounds.sheet_width_mm.default,
+    sheet_height_mm: impBounds.sheet_height_mm.default,
+    duplex_mode: 'manual_duplex',
+  });
+  for (const key of [
+    'trim_width_mm', 'trim_height_mm', 'margin_inner_mm', 'margin_outer_mm', 'margin_top_mm', 'margin_bottom_mm',
+  ] as const) {
+    expect(settings().layout[key], key).toBe(layoutBounds[key].default);
+  }
+  expect(settings().layout.font_size_pt).toBe(fontSize);
+  expect(resetDone()).toBe(true);
+});
+

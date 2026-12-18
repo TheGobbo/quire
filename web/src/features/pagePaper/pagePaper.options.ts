@@ -1,6 +1,7 @@
 import { createElement } from 'react';
 import { inchesFromMm } from '@/client/sheetPresets';
 import type {
+  ContractBounds,
   ImpositionSummary,
   LayoutSpec,
   ScalingMode,
@@ -10,6 +11,7 @@ import type {
 import { type MarginLink, MARGIN_LINKS } from '@/features/bookOptions/bookOptionsModel';
 import {
   buildSheetFields,
+  buildSheetResetPatch,
   type SheetFieldPart,
   type SheetFieldsContext,
   type SheetFieldValues,
@@ -36,6 +38,32 @@ export type PagePaperValues = SheetFieldValues &
     | 'margin_top_mm'
     | 'margin_bottom_mm'
   >;
+
+/** Reset Defaults for every field Page & Paper shows: the paper, its fold, the page size and the margins. */
+export function buildPagePaperResetPatch(bounds: ContractBounds): Partial<PagePaperValues> {
+  const { layout } = bounds;
+  return {
+    ...buildSheetResetPatch(bounds.imposition),
+    trim_width_mm: layout.trim_width_mm.default,
+    trim_height_mm: layout.trim_height_mm.default,
+    margin_inner_mm: layout.margin_inner_mm.default,
+    margin_outer_mm: layout.margin_outer_mm.default,
+    margin_top_mm: layout.margin_top_mm.default,
+    margin_bottom_mm: layout.margin_bottom_mm.default,
+  };
+}
+
+const NUM_EPS = 1e-6;
+
+/** True while every field Page & Paper resets is at its default (disables Reset Defaults). */
+export function isPagePaperAtDefaults(values: PagePaperValues, bounds: ContractBounds): boolean {
+  return Object.entries(buildPagePaperResetPatch(bounds)).every(([key, expected]) => {
+    const actual = values[key as keyof PagePaperValues];
+    return typeof expected === 'number' && typeof actual === 'number'
+      ? Math.abs(actual - expected) <= NUM_EPS
+      : actual === expected;
+  });
+}
 
 export type PagePaperField = OptionsFieldDef<PagePaperValues, PagePaperPart, PagePaperView>;
 

@@ -30,6 +30,7 @@ import {
 } from '@/features/imposeOptions';
 import { markDash, markInk } from '@/features/imposeOptions/ImposePreview';
 import { frameAt } from '@/features/imposeOptions/imposePreviewStage';
+import { buildSheetResetPatch } from '@/features/imposeOptions/sheetFields';
 import { buildSignaturesMapSettingsSections } from '@/features/panels/SignaturesMapDialog';
 import {
   DEFAULT_IMPORT_BOUNDS,
@@ -420,6 +421,8 @@ describe('quire-core mirror parity', () => {
     );
     expect(imposeDefault).toContain('mark_tone: MarkTone::Black');
     expect(imposeDefault).toContain('mark_line_style: MarkLineStyle::Solid');
+    expect(buildSheetResetPatch(TEST_CONTRACT_BOUNDS.imposition).format).toBe('folio');
+    expect(imposeDefault).toContain('format: ImpositionFormat::Folio');
   });
 
   it('keeps release WASM stubs aligned with named imports in the worker and typechecked tests', () => {
