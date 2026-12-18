@@ -157,6 +157,29 @@ it('marks as clickable only the drawn parts that lead to a field in this dialog'
   }
 });
 
+it('offers the fold guides on the sheet, off at each opening, and no other sheet tool', async () => {
+  const { store, byId } = await mount();
+  const guides = () => byId('page-paper-preview')!.querySelector('[data-testid="schematic-guides"]');
+  const toggle = () => byId('toggle-print-guides-dialog')!;
+  // Impose Options keeps its own guides setting; this sheet starts without them.
+  await act(async () => store.getState().setShowPrintGuides(true));
+  expect(toggle().getAttribute('aria-pressed')).toBe('false');
+  expect(guides()).toBeNull();
+  for (const tool of ['impose-preview-side', 'impose-preview-inner-sheet', 'btn-rotate-preview']) {
+    expect(byId(tool), tool).toBeNull();
+  }
+
+  await act(async () => toggle().click());
+  expect(toggle().getAttribute('aria-pressed')).toBe('true');
+  expect(guides()).not.toBeNull();
+  expect(store.getState().showPrintGuides).toBe(true);
+
+  await act(async () => store.getState().setPagePaperOpen(false));
+  await act(async () => store.getState().setPagePaperOpen(true));
+  expect(toggle().getAttribute('aria-pressed')).toBe('false');
+  expect(guides()).toBeNull();
+});
+
 it('resets the paper, fold, page size and margins to the core defaults and nothing else', async () => {
   const { store, byId, load } = await mount();
   const settings = () => store.getState().volumeSettings!;
