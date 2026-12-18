@@ -13,6 +13,18 @@ export function topModalDialog(): HTMLElement | null {
   return null;
 }
 
+/** True while any dialog, phone sheet, nav drawer, or phone ribbon sheet covers the canvas. */
+export function canvasCoveredByOverlay(): boolean {
+  const overlays = document.querySelectorAll<HTMLElement>(
+    '[role="dialog"], [role="alertdialog"], #phone-ribbon-sheet',
+  );
+  for (let i = overlays.length - 1; i >= 0; i -= 1) {
+    const rect = overlays[i].getBoundingClientRect();
+    if (rect.width > 0 && rect.height > 0) return true;
+  }
+  return false;
+}
+
 /** The guide can share the screen with a dialog, but must yield its controls to confirmations. */
 export function useGuideDialogs(watch: boolean) {
   const [shown, setShown] = useState(false);

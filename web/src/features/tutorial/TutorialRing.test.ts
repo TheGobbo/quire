@@ -7,7 +7,7 @@ import { createStudioStore, StudioStoreContext } from '@/state/studioStore';
 import { createMockClient, makeEpubReport } from '@/state/store/testHarness';
 import { LazyDialogSlot, QButton, QDialog, type TrackedBox } from '@/ui';
 import { SAMPLE_MANIFEST } from './manifest';
-import { STEPS, type TutorialSlice } from './steps';
+import { type ChangeCue, STEPS, type TutorialSlice } from './steps';
 import {
   chooseRing,
   commandRunning,
@@ -16,6 +16,7 @@ import {
   DIM_IDLE_MS,
   DIM_MS,
   ringRadius,
+  useChangeCueDim,
   useRingGlide,
   useStepDim,
 } from './TutorialRing';
@@ -425,6 +426,198 @@ describe('useStepDim', () => {
     still.show('run:0', 0);
     still.wait(DIM_IDLE_MS + 500);
     expect(still.seen.on).toBe(false);
+  });
+});
+
+describe('useChangeCueDim', () => {
+  const CUE: ChangeCue = { key: 'quotes', kind: 'quotes', mode: 'here', anchor: { nodeId: 1, block: 1 } };
+  const CUE_B: ChangeCue = { key: 'folio', kind: 'folio', mode: 'here', anchor: { page: 2 } };
+
+  function mountCueDom(
+    key: string,
+    markRect = new DOMRect(100, 200, 400, 120),
+    noteRect = new DOMRect(220, 328, 280, 40),
+  ) {
+    const mark = document.createElement('span');
+    mark.setAttribute('data-change-cue', key);
+    mark.getBoundingClientRect = () => markRect;
+    const note = document.createElement('div');
+    note.setAttribute('data-change-note', '');
+    note.getBoundingClientRect = () => noteRect;
+    mark.append(note);
+    document.body.append(mark);
+    onTestFinished(() => mark.remove());
+    return { mark, note };
+  }
+
+  function setup(reduced = false) {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'requestAnimationFrame', 'cancelAnimationFrame'] });
+    onTestFinished(() => { vi.useRealTimers(); });
+    vi.spyOn(window, 'matchMedia').mockImplementation((query: string) => ({
+      matches: reduced && query.includes('reduce'),
+      media: query,
+    }) as MediaQueryList);
+    const render = mount();
+    const seen = { on: false, holes: 0, count: 0 };
+    function Host({ visit, cues, enabled = true }: { visit: string; cues: readonly ChangeCue[]; enabled?: boolean }) {
+      const dim = useChangeCueDim(visit, cues, enabled);
+      seen.on = dim.on;
+      seen.holes = dim.holes.length;
+      seen.count = dim.count;
+      return null;
+    }
+    const show = (visit: string, cues: readonly ChangeCue[], enabled = true) =>
+      render(createElement(Host, { visit, cues, enabled }));
+    const wait = (ms: number) => act(() => vi.advanceTimersByTime(ms));
+    return { seen, show, wait };
+  }
+
+  it('spotlights a newly arrived change mark and its note for DIM_MS, ends on input, and skips reduced motion', () => {
+    mountCueDom(CUE.key);
+    const { seen, show, wait } = setup();
+    // Navigating from an earlier step with no cues to a step where a cue arrives must still dim.
+    show('run:0', []);
+    show('run:2', [CUE]);
+    wait(20);
+    expect(seen.on).toBe(true);
+    expect(seen.holes).toBe(2);
+    wait(DIM_MS - 20);
+    expect(seen.on).toBe(true);
+    wait(20);
+    expect(seen.on).toBe(false);
+
+    show('run:2:again', [CUE]);
+    wait(20);
+    expect(seen.on).toBe(true);
+    act(() => window.dispatchEvent(new Event('pointerdown')));
+    expect(seen.on).toBe(false);
+
+    const still = setup(true);
+    still.show('run:2:reduced', [CUE]);
+    still.wait(40);
+    expect(still.seen.on).toBe(false);
+  });
+
+  it('never dims or marks seen while a modal dialog covers the canvas, and dims once it closes', () => {
+    const dialog = document.createElement('div');
+    dialog.setAttribute('role', 'dialog');
+    dialog.getBoundingClientRect = () => new DOMRect(0, 0, 390, 844);
+    document.body.append(dialog);
+    onTestFinished(() => dialog.remove());
+    mountCueDom(CUE.key);
+
+    const { seen, show, wait } = setup();
+    show('run:modal', [CUE]);
+    wait(40);
+    expect(seen.on).toBe(false);
+    expect(seen.count).toBe(0);
+
+    // Closing the sheet reveals the unseen cue and starts its spotlight.
+    dialog.remove();
+    wait(40);
+    expect(seen.on).toBe(true);
+    expect(seen.holes).toBe(2);
+    expect(seen.count).toBe(1);
+  });
+
+  it('merges a second cue arriving during an active dim without dropping the first or restarting the fade', () => {
+    mountCueDom(CUE.key);
+    const { seen, show, wait } = setup();
+    show('run:spread', [CUE, CUE_B]);
+    wait(20);
+    expect(seen.on).toBe(true);
+    expect(seen.holes).toBe(2);
+    const firstCount = seen.count;
+
+    // Facing page paints on a later frame while the first dim is still live.
+    mountCueDom(CUE_B.key, new DOMRect(520, 200, 300, 120), new DOMRect(520, 328, 220, 40));
+    wait(40);
+    expect(seen.on).toBe(true);
+    expect(seen.holes).toBe(4);
+    expect(seen.count).toBe(firstCount);
+  });
+
+  it('permanently ends an active dim when interrupted without input instead of replaying it later', () => {
+    mountCueDom(CUE.key);
+    const { seen, show, wait } = setup();
+    show('run:interrupt', [CUE], true);
+    wait(20);
+    expect(seen.on).toBe(true);
+
+    // Another dim (e.g. step idle or agent-driven locate) disables the cue dim without input.
+    show('run:interrupt', [CUE], false);
+    expect(seen.on).toBe(false);
+
+    // When the interrupting dim finishes, the old cue dim must not replay.
+    show('run:interrupt', [CUE], true);
+    wait(40);
+    expect(seen.on).toBe(false);
+  });
+
+  it('skips dimming a cue that arrives off-screen or barely clipped and marks it seen so later scrolling does not dim', () => {
+    // Only a 4 px sliver of a 40 px note is inside the viewport on arrival.
+    const bottom = window.innerHeight;
+    let markRect = new DOMRect(100, bottom - 4, 400, 120);
+    let noteRect = new DOMRect(220, bottom - 4, 280, 40);
+    const mark = document.createElement('span');
+    mark.setAttribute('data-change-cue', CUE.key);
+    mark.getBoundingClientRect = () => markRect;
+    const note = document.createElement('div');
+    note.setAttribute('data-change-note', '');
+    note.getBoundingClientRect = () => noteRect;
+    mark.append(note);
+    document.body.append(mark);
+    onTestFinished(() => mark.remove());
+
+    const { seen, show, wait } = setup();
+    show('run:offscreen', [CUE]);
+    wait(40);
+    expect(seen.on).toBe(false);
+
+    // Learner pans the cue into full view later: it must stay quiet.
+    markRect = new DOMRect(100, 200, 400, 120);
+    noteRect = new DOMRect(220, 328, 280, 40);
+    act(() => window.dispatchEvent(new Event('scroll')));
+    wait(40);
+    expect(seen.on).toBe(false);
+  });
+
+  it('observes only childList while waiting for unseen cues and tracks layout transitions once active', () => {
+    const observe = vi.spyOn(MutationObserver.prototype, 'observe');
+    const { seen, show, wait } = setup();
+    // Waiting for a cue that has not mounted yet: childList-only observer, no attributes.
+    show('run:wait-only', [CUE]);
+    const waitCalls = observe.mock.calls.filter(([, opts]) => opts?.childList);
+    expect(waitCalls.length).toBeGreaterThan(0);
+    for (const [, opts] of waitCalls) expect(opts?.attributes).toBeFalsy();
+
+    // Once mounted, the dim turns on and updates its hole when the note reflows on transitionend.
+    let noteWidth = 280;
+    const mark = document.createElement('span');
+    mark.setAttribute('data-change-cue', CUE.key);
+    mark.getBoundingClientRect = () => new DOMRect(100, 200, 400, 120);
+    const note = document.createElement('div');
+    note.setAttribute('data-change-note', '');
+    note.getBoundingClientRect = () => new DOMRect(220, 328, noteWidth, 40);
+    mark.append(note);
+    document.body.append(mark);
+    onTestFinished(() => mark.remove());
+
+    const widths: number[] = [];
+    const render = mount();
+    function Capture() {
+      const dim = useChangeCueDim('run:reflow', [CUE], true);
+      if (dim.holes[1]) widths.push(dim.holes[1].width);
+      return null;
+    }
+    render(createElement(Capture));
+    wait(20);
+    expect(widths.at(-1)).toBe(280);
+    noteWidth = 340;
+    act(() => note.dispatchEvent(new Event('transitionend', { bubbles: true })));
+    wait(20);
+    expect(widths.at(-1)).toBe(340);
+    expect(seen.on).toBe(true);
   });
 });
 
