@@ -2312,9 +2312,10 @@ fn margin_shortfall(
 }
 
 /// Carries two opposite margins set on a page `from_mm` long to a page `to_mm` long: scaled with
-/// the page and rounded to 0.1 mm, or kept exactly when the page is the same. When they would
-/// leave less than the text block floor, both shrink in proportion and round down to leave it;
-/// the flag reports that they were held back.
+/// the page and rounded to 0.1 mm, or kept exactly when the page is the same. When rounding
+/// alone would leave less than the text block floor, the sides that rounded up round down
+/// instead. When the scaled margins would leave less than it, both shrink in proportion and round
+/// down to leave it; the flag reports that they were held back.
 pub(crate) fn carry_margins(margins: [f64; 2], from_mm: f64, to_mm: f64) -> ([f64; 2], bool) {
     let ratio = if (to_mm - from_mm).abs() < 1e-9 {
         1.0
@@ -2322,17 +2323,29 @@ pub(crate) fn carry_margins(margins: [f64; 2], from_mm: f64, to_mm: f64) -> ([f6
         to_mm / from_mm
     };
     let scaled = margins.map(|m| m * ratio);
-    let shown = if ratio == 1.0 {
-        scaled
-    } else {
-        scaled.map(|m| (m * 10.0).round() / 10.0)
-    };
+    let round_down = |m: f64| (m * 10.0 + 1e-9).floor() / 10.0;
     let room = (to_mm - TEXT_BLOCK_MIN_MM).max(0.0);
-    if shown[0] + shown[1] <= room {
-        return (shown, false);
+    if scaled[0] + scaled[1] <= room {
+        let mut shown = if ratio == 1.0 {
+            scaled
+        } else {
+            scaled.map(|m| (m * 10.0).round() / 10.0)
+        };
+        let mut most_rounded_up_first = [0, 1];
+        most_rounded_up_first
+            .sort_by(|&a, &b| (shown[b] - scaled[b]).total_cmp(&(shown[a] - scaled[a])));
+        for side in most_rounded_up_first {
+            if shown[0] + shown[1] <= room {
+                break;
+            }
+            shown[side] = round_down(scaled[side]);
+        }
+        if shown[0] + shown[1] <= room {
+            return (shown, false);
+        }
     }
-    let k = room / (scaled[0] + scaled[1]);
-    let mut held = scaled.map(|m| (m * k * 10.0 + 1e-9).floor() / 10.0);
+    let k = (room / (scaled[0] + scaled[1])).min(1.0);
+    let mut held = scaled.map(|m| round_down(m * k));
     // Each step strictly lowers one margin or stops, so the loop ends on any input.
     while held[0] + held[1] > room {
         let wider = usize::from(held[1] > held[0]);

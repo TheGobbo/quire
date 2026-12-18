@@ -577,6 +577,51 @@ fn margins_held_for_the_text_block_are_reported_and_come_back_on_a_larger_page()
     assert_eq!(back.margins_held, None);
 }
 
+/// Margins that fit the text block floor once scaled are not held, even when rounding them to
+/// 0.1 mm would overflow it: the side that rounded up steps down instead.
+#[test]
+fn margins_that_fit_before_rounding_are_carried_not_held() {
+    let anchored = [29.9, 30.1];
+    for sheet_width in [100.0, 100.08] {
+        let mut layout = LayoutSpec {
+            margin_anchor: Some(MarginAnchor {
+                inner_mm: anchored[0],
+                outer_mm: anchored[1],
+                page_width_mm: 100.0,
+                ..LayoutSpec::default().current_margins()
+            }),
+            ..LayoutSpec::default()
+        };
+        let sheet = ImpositionSpec {
+            sheet_width_mm: sheet_width,
+            sheet_height_mm: 210.0,
+            ..ImpositionSpec::default()
+        };
+        layout.fit_to_sheet(&sheet).unwrap();
+        let page = layout.trim_width_mm;
+        let carried = [layout.margin_inner_mm, layout.margin_outer_mm];
+        let case = format!("{page} mm page: {carried:?}");
+        assert_eq!(page, sheet_width / 2.0);
+        assert_eq!(
+            layout.margins_held_for_text(),
+            Some((false, false)),
+            "{case}"
+        );
+        assert!(
+            carried[0] + carried[1] <= page - TEXT_BLOCK_MIN_MM,
+            "{case}: leaves the text block floor"
+        );
+        for (m, a) in carried.into_iter().zip(anchored) {
+            let scaled = a * page / 100.0;
+            assert!((m - scaled).abs() < 0.1, "{case}: {m} carries {scaled}");
+            assert!(
+                ((m * 10.0).round() - m * 10.0).abs() < 1e-9,
+                "{case}: 0.1 mm steps"
+            );
+        }
+    }
+}
+
 #[test]
 fn fitting_a_page_ends_on_any_stored_anchor() {
     let mut layout = LayoutSpec {
