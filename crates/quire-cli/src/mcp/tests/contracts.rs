@@ -745,6 +745,14 @@ fn print_warnings_follow_the_exported_pages_and_repeat_once_per_bundle() {
         !codes(&sample).contains(&"printer_not_checked".to_owned()),
         "{sample}"
     );
+    // The calibration sheet is how the printer gets checked: it never asks for the check.
+    let calibration = srv
+        .dispatch_tool("generate_calibration_sheet", &json!({}), Some(&http))
+        .unwrap();
+    assert!(
+        !calibration.to_string().contains("printer_not_checked"),
+        "{calibration}"
+    );
     for (width, trim, expected) in [
         (
             25,

@@ -291,7 +291,8 @@ fn the_test_print_and_the_calibration_sheet_never_ask_for_a_printer_check() {
                 "{duplex_mode:?} test print imposed={imposed_sheet}"
             );
         }
-        // The calibration sheet returns bare bytes: it has no warning to carry.
+        // The calibration sheet returns bare bytes, with no field for a warning. The MCP reply that
+        // wraps them is checked in quire-cli `print_warnings_follow_the_exported_pages_...`.
         assert!(matches!(
             session
                 .execute(CoreCommand::GenerateCalibrationSheet(
