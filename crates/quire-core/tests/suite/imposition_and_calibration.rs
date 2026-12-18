@@ -341,6 +341,7 @@ fn calibration_labels_stay_inside_the_frame_and_clear_of_each_other() {
         (148., 105.),
         (210., 297.),
         (297., 210.),
+        (279.4, 215.9),
     ] {
         let sheet = generate_calibration_sheet_pdf(&ImpositionSpec {
             sheet_width_mm: w,
@@ -372,6 +373,11 @@ fn calibration_labels_stay_inside_the_frame_and_clear_of_each_other() {
                 })
                 .collect();
             assert!(!words.is_empty());
+            let front = words.iter().any(|w| w.4 == "TOP-LEFT");
+            for label in ["-3", "0", "+3", "TOGETHER:"] {
+                let count = words.iter().filter(|w| w.4 == label).count();
+                assert_eq!(count, if front { 2 } else { 0 }, "{w} x {h} mm: {label}");
+            }
             for (i, &(l, t, r, b, text)) in words.iter().enumerate() {
                 for &(x, y, x2, y2, other) in &words[i + 1..] {
                     assert!(
@@ -437,8 +443,8 @@ fn calibration_sheet_axes_flip_edges_and_corner_wedge() {
     );
     let long_front = decode_page_ops(&long_doc, 1);
     assert!(
-        long_front.contains("LONG-EDGE") && long_front.contains("like a book page"),
-        "LongEdge calibration sheet must instruct turning horizontally like a book page (since PDF back is pre-rotated 180 deg), got:\n{long_front}"
+        long_front.contains("LONG-EDGE") && long_front.contains("Fold both ways"),
+        "LongEdge calibration front must name its flip edge and the fold reading, got:\n{long_front}"
     );
     let long_back = decode_page_ops(&long_doc, 2);
     assert!(

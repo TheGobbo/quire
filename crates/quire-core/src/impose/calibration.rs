@@ -9,9 +9,10 @@ use super::MM_TO_PT;
 
 /// Generates a 1-sheet (2-page: Front + Back) duplex alignment calibration PDF.
 ///
-/// Print duplex with your normal settings, fold or hold up to a window/light source,
-/// and read the exact X/Y registration error in 0.5mm ticks to set `back_offset_x_mm`
-/// and `back_offset_y_mm`.
+/// Print duplex with your normal settings. Fold the sheet both ways and read where each
+/// crease crosses the front's fold rulers to correct `print_offset_x_mm` and
+/// `print_offset_y_mm`. Hold it to a light and read the back's 0.5 mm ticks to correct
+/// `back_offset_x_mm` and `back_offset_y_mm`.
 pub fn generate_calibration_sheet_pdf(spec: &ImpositionSpec) -> Result<Vec<u8>, ImposeError> {
     let mut doc = Document::with_version("1.5");
     let sheet_w = spec.sheet_width_mm * MM_TO_PT;
@@ -83,17 +84,212 @@ pub fn generate_calibration_sheet_pdf(spec: &ImpositionSpec) -> Result<Vec<u8>, 
     Ok(out)
 }
 
+// Every word the sheet prints. Helvetica here is a standard Type1 font
+// without embedding, and `pdf_escape_literal` replaces anything but ASCII.
+const FRONT_WEDGE_LABEL: &str = "FRONT TOP-LEFT";
+const BACK_WEDGE_LABEL: &str = "BACK: MUST OVERLAP FRONT WEDGE";
+const FRONT_HINTS: [&str; 3] = [
+    "1 Fold both ways, read the creases: Center X, Y.",
+    "2 Hold to light: Back X, Y.",
+    "Add each reading to the value you have.",
+];
+const BACK_HINTS: [&str; 3] = [
+    "Hold to light with the back upright.",
+    "Read the residual offset in 0.5 mm ticks.",
+    "ADD it to your current X and Y offsets.",
+];
+const BACK_SCALE_LABELS: [(&str, f64, f64); 8] = [
+    ("+5mm", 2.8, -4.6),
+    ("+10mm +X", 10.6, -4.6),
+    ("-5mm", -9.1, 3.0),
+    ("-10mm", -18.5, 3.0),
+    ("+5mm", 3.0, 4.2),
+    ("+10mm +Y", 3.0, 9.2),
+    ("-5mm", -9.1, -5.8),
+    ("-10mm", -10.5, -10.8),
+];
+
+fn side_title(spec: &ImpositionSpec, is_back: bool) -> String {
+    if is_back {
+        return format!(
+            "QUIRE {QUIRE_VERSION}  |  BACK  |  X {:+.2} mm   Y {:+.2} mm",
+            spec.back_offset_x_mm, spec.back_offset_y_mm
+        );
+    }
+    let flip = match spec.flip_edge {
+        FlipEdge::ShortEdge => "SHORT-EDGE DUPLEX",
+        FlipEdge::LongEdge => "LONG-EDGE DUPLEX",
+    };
+    format!(
+        "QUIRE {QUIRE_VERSION} CALIBRATION  |  {flip}  |  CENTER X {:+.2}   Y {:+.2} mm",
+        // Adding zero prints a negative zero as +0.00.
+        spec.print_offset_x_mm + 0.0,
+        spec.print_offset_y_mm + 0.0
+    )
+}
+
+/// The two caption lines of a fold ruler. Folding the side edges together
+/// creases the vertical middle, which the Center X ruler crosses.
+fn fold_caption(vertical_crease: bool, landscape: bool) -> [&'static str; 2] {
+    match (vertical_crease, vertical_crease == landscape) {
+        (true, true) => ["FOLD SHORT EDGES TOGETHER:", "CENTER X"],
+        (true, false) => ["FOLD LONG EDGES TOGETHER:", "CENTER X"],
+        (false, true) => ["FOLD SHORT EDGES TOGETHER:", "CENTER Y"],
+        (false, false) => ["FOLD LONG EDGES TOGETHER:", "CENTER Y"],
+    }
+}
+
+/// Advance widths of standard Helvetica for ASCII 32..=126, in 1/1000 em.
+const HELVETICA_WIDTHS: [u16; 95] = [
+    278, 278, 355, 556, 556, 889, 667, 222, 333, 333, 389, 584, 278, 333, 278, 278, 556, 556, 556,
+    556, 556, 556, 556, 556, 556, 556, 278, 278, 584, 584, 584, 556, 1015, 667, 667, 722, 722, 667,
+    611, 778, 722, 278, 500, 667, 556, 833, 722, 778, 667, 778, 722, 667, 611, 722, 667, 944, 667,
+    667, 611, 278, 278, 278, 469, 556, 222, 556, 556, 500, 556, 556, 278, 556, 556, 222, 222, 500,
+    222, 833, 556, 556, 556, 556, 333, 500, 278, 556, 500, 722, 500, 500, 500, 334, 260, 334, 584,
+];
+/// Helvetica's cap height, as a fraction of the font size.
+const CAP_HEIGHT: f64 = 0.718;
+
+fn text_width(text: &str, size: f64) -> f64 {
+    let units: u32 = text
+        .bytes()
+        .map(|b| u32::from(HELVETICA_WIDTHS[usize::from(b.clamp(32, 126) - 32)]))
+        .sum();
+    f64::from(units) * size / 1000.0
+}
+
 const RULER_CLEARANCE: f64 = 32.0 * MM_TO_PT;
 
-// Intersect the sheet with its translated back in upright coordinates. The
-// smallest overlap is 75 mm (100 mm stock, 25 mm offset). Keep a 64 mm
-// frame for the ruler and text bands, leaving at least 5.5 mm at each edge.
-fn registration_span(length: f64, offset: f64) -> (f64, f64) {
-    let margin = (15.0 * MM_TO_PT).min((length - offset.abs()) * 0.5 - RULER_CLEARANCE);
-    (
-        margin + (-offset).max(0.0),
-        length - margin - offset.max(0.0),
-    )
+// Intersect the visible parts of both faces in the back's upright frame,
+// where the front's drawing is shifted by `front` and the back's by `back`.
+// The faces overlap by the length less the back offset: at least 75 mm
+// (100 mm stock, 25 mm offset). Keep a 64 mm frame for the ruler and text
+// bands, leaving at least 5.5 mm at each edge of either face.
+fn registration_span(length: f64, front: f64, back: f64) -> (f64, f64) {
+    let overlap = length - (front - back).abs();
+    let margin = (15.0 * MM_TO_PT).min(overlap * 0.5 - RULER_CLEARANCE);
+    (margin - front.min(back), length - margin - front.max(back))
+}
+
+const MM: f64 = MM_TO_PT;
+// Fold rulers: half-lengths of the half-millimetre, millimetre and zero
+// ticks, label and caption sizes, and the gaps between their parts.
+const TICK_HALF: [f64; 3] = [0.6 * MM, 1.1 * MM, 1.6 * MM];
+const RULER_HALF_SPAN: f64 = 3.0 * MM;
+const LABEL_SIZE: f64 = 4.5;
+const CAPTION_SIZE: f64 = 5.0;
+const RULER_GAP: f64 = 0.4 * MM;
+const CLEARANCE: f64 = MM;
+const WEDGE_INSET: f64 = 3.0 * MM;
+const WEDGE_SIZE: f64 = 8.0 * MM;
+
+fn ruler_label(mm: i32) -> String {
+    if mm > 0 {
+        format!("+{mm}")
+    } else {
+        mm.to_string()
+    }
+}
+
+fn widest_label() -> f64 {
+    (-3..=3)
+        .map(|mm| text_width(&ruler_label(mm), LABEL_SIZE))
+        .fold(0.0, f64::max)
+}
+
+/// The horizontal Center X ruler crossing the vertical fold, in the front's frame.
+struct XRuler {
+    fold_x: f64,
+    base_y: f64,
+    caption_x: f64,
+    caption_size: f64,
+}
+
+impl XRuler {
+    // Labels of even millimetres sit above the ticks, so the fold line,
+    // which stops below the ruler, never crosses the 0.
+    fn top(&self) -> f64 {
+        self.base_y + TICK_HALF[2] + RULER_GAP + LABEL_SIZE * CAP_HEIGHT
+    }
+
+    fn bottom(&self) -> f64 {
+        self.base_y - TICK_HALF[1] - RULER_GAP - LABEL_SIZE * CAP_HEIGHT
+    }
+
+    fn right(&self, caption: [&str; 2]) -> f64 {
+        self.caption_x
+            + caption
+                .iter()
+                .map(|line| text_width(line, self.caption_size))
+                .fold(0.0, f64::max)
+    }
+}
+
+/// The vertical Center Y ruler crossing the half-height line near the
+/// front's left edge, with its caption turned to read bottom to top.
+struct YRuler {
+    half_y: f64,
+    caption_x: f64,
+    caption_mid: f64,
+    caption_len: f64,
+    caption_size: f64,
+    tick_x: f64,
+}
+
+impl YRuler {
+    /// `room` is the frame's usable height below the corner wedge. The
+    /// caption stays centred on the ruler unless that would leave the room.
+    fn new(left: f64, half_y: f64, room: (f64, f64), caption: [&str; 2], wedge: bool) -> Self {
+        let unit_len = caption
+            .iter()
+            .map(|line| text_width(line, 1.0))
+            .fold(0.0, f64::max);
+        let caption_size = CAPTION_SIZE.min((room.1 - room.0) / unit_len).max(0.0);
+        let caption_len = unit_len * caption_size;
+        let caption_mid = half_y
+            .min(room.1 - caption_len * 0.5)
+            .max(room.0 + caption_len * 0.5);
+        let caption_x = left + CLEARANCE + caption_size * CAP_HEIGHT;
+        let mut labels_left = caption_x + caption_size * 1.25 + caption_size * 0.25 + RULER_GAP;
+        if wedge {
+            labels_left = labels_left.max(left + WEDGE_INSET + WEDGE_SIZE + CLEARANCE);
+        }
+        Self {
+            half_y,
+            caption_x,
+            caption_mid,
+            caption_len,
+            caption_size,
+            tick_x: labels_left + widest_label() + RULER_GAP + TICK_HALF[2],
+        }
+    }
+
+    fn right(&self) -> f64 {
+        self.tick_x + TICK_HALF[1] + RULER_GAP + widest_label() + 2.0 * MM
+    }
+
+    fn half_height() -> f64 {
+        RULER_HALF_SPAN + LABEL_SIZE * CAP_HEIGHT * 0.5
+    }
+
+    /// The heights the ruler and its caption cover.
+    fn span(&self) -> (f64, f64) {
+        (
+            (self.caption_mid - self.caption_len * 0.5).min(self.half_y - Self::half_height()),
+            (self.caption_mid + self.caption_len * 0.5).max(self.half_y + Self::half_height()),
+        )
+    }
+}
+
+fn segments_cross(a: [f64; 4], b: [f64; 4]) -> bool {
+    a[0] <= b[2] + CLEARANCE
+        && b[0] <= a[2] + CLEARANCE
+        && a[1] <= b[3] + CLEARANCE
+        && b[1] <= a[3] + CLEARANCE
+}
+
+fn target_arms(x: f64, y: f64, arm: f64) -> [[f64; 4]; 2] {
+    [[x - arm, y, x + arm, y], [x, y - arm, x, y + arm]]
 }
 
 fn build_calibration_side_ops(
@@ -102,39 +298,168 @@ fn build_calibration_side_ops(
     sheet_w: f64,
     sheet_h: f64,
 ) -> String {
-    let mut ops = String::with_capacity(3072);
-    let off_x = spec.back_offset_x_mm * MM_TO_PT;
-    let off_y = spec.back_offset_y_mm * MM_TO_PT;
-    let (left, right) = registration_span(sheet_w, off_x);
-    let (bottom, top) = registration_span(sheet_h, off_y);
-    let cx = sheet_w * 0.5;
-    let cy = (sheet_h * 0.5)
+    side_ops(spec, is_back, sheet_w, sheet_h, !is_back)
+}
+
+fn side_ops(
+    spec: &ImpositionSpec,
+    is_back: bool,
+    sheet_w: f64,
+    sheet_h: f64,
+    rulers: bool,
+) -> String {
+    let mut ops = String::with_capacity(4096);
+    let (front_x, front_y) = spec.side_offset_mm(false);
+    let (back_x, back_y) = spec.side_offset_mm(true);
+    let (front_x, front_y) = (front_x * MM, front_y * MM);
+    let (back_x, back_y) = (back_x * MM, back_y * MM);
+    // The book turn mirrors the front's X, so its drawing moves by -X here.
+    let (left, right) = registration_span(sheet_w, -front_x, back_x);
+    let (bottom, top) = registration_span(sheet_h, front_y, back_y);
+    let mid_x = sheet_w * 0.5;
+    let half_y = sheet_h * 0.5;
+    let cx = mid_x
+        .max(left + RULER_CLEARANCE)
+        .min(right - RULER_CLEARANCE);
+    let cy = half_y
         .max(bottom + RULER_CLEARANCE)
         .min(top - RULER_CLEARANCE);
-    let room_x = (cx - left).min(right - cx) / MM_TO_PT;
-    let room_y = (cy - bottom).min(top - cy) / MM_TO_PT;
+    let room_x = (cx - left).min(right - cx) / MM;
+    let room_y = (cy - bottom).min(top - cy) / MM;
 
-    // A book turn mirrors X only. Move the matching front marks with the
-    // frame so the distance to their back counterparts is still the full offset.
-    let (left, right) = if is_back {
-        (left, right)
+    // Lay out in the front's frame, which mirrors X about the sheet middle.
+    // Move the matching front marks with the frame so the distance to their
+    // back counterparts is still the full offset.
+    let (front_left, front_right) = (sheet_w - right, sheet_w - left);
+    let front_cx = sheet_w - cx;
+    let inner_w = (right - left - 10.0 * MM).max(60.0 * MM);
+
+    // Wrap between instructions. On the minimum sheet each instruction fits
+    // on its own line in the space below the targets.
+    let hint_layout = |hints: &[&str]| {
+        let longest = hints.iter().map(|s| s.len()).max().unwrap_or(1) as f64;
+        let size = (inner_w / (longest * 0.53)).min(7.5);
+        let per_line = ((inner_w / (size * 0.53) + 1.0) / (longest + 1.0)).floor() as usize;
+        (size, per_line.max(1))
+    };
+    let landscape = sheet_w >= sheet_h;
+    let x_caption = fold_caption(true, landscape);
+    let y_caption = fold_caption(false, landscape);
+
+    // The Center Y ruler runs along the left edge inside the frame. Title
+    // and hint lines beside it make way, and it moves past the corner
+    // wedge when the half-height line comes near the top.
+    let below_wedge = top - WEDGE_INSET - WEDGE_SIZE - CLEARANCE;
+    let y_ruler = YRuler::new(
+        front_left,
+        half_y,
+        (bottom + CLEARANCE, below_wedge),
+        y_caption,
+        half_y + YRuler::half_height() > below_wedge,
+    );
+    let (y_low, y_high) = y_ruler.span();
+
+    let x_caption_w = x_caption
+        .iter()
+        .map(|line| text_width(line, 1.0))
+        .fold(0.0, f64::max);
+    let x_ruler_at = |base_y: f64| {
+        let caption_x = mid_x + RULER_HALF_SPAN + widest_label() * 0.5 + 1.5 * MM;
+        XRuler {
+            fold_x: mid_x,
+            base_y,
+            caption_x,
+            caption_size: CAPTION_SIZE
+                .min((front_right - 3.0 * MM - caption_x) / x_caption_w)
+                .max(0.0),
+        }
+    };
+    let below_title = top - 16.0 * MM;
+    let mut x_ruler = x_ruler_at(below_title - TICK_HALF[2] - RULER_GAP - LABEL_SIZE * CAP_HEIGHT);
+    let x_ruler_box = |r: &XRuler| {
+        [
+            r.fold_x - RULER_HALF_SPAN - widest_label(),
+            r.bottom(),
+            r.right(x_caption),
+            r.top(),
+        ]
+    };
+    let y_ruler_box = [front_left, y_low, y_ruler.right(), y_high];
+
+    let x1 = left + 18.0 * MM;
+    let x2 = right - 18.0 * MM;
+    let y1 = bottom + 22.0 * MM;
+    let y2 = top - 26.0 * MM;
+    // On short stock leave a gap between arms without shortening the 5 mm scales.
+    let corner_arm_mm = ((y2 - y1) * 0.5 / MM - 1.0).min(10.0);
+    let corner_arm = corner_arm_mm * MM;
+    // Keep all four auxiliary targets clear of the fold, the central ruler
+    // labels and the fold rulers. A ruler that meets a top corner first
+    // moves below the corners if the centre target keeps its scale.
+    let clear_x = room_x - 18.0 - corner_arm_mm;
+    let clear_y = (cy - y1).min(y2 - cy) / MM - corner_arm_mm;
+    let front_corners = [x1, x2].map(|x| sheet_w - x);
+    let corner_hits = |area: [f64; 4]| {
+        front_corners.iter().any(|&x| {
+            [y1, y2].iter().any(|&y| {
+                target_arms(x, y, corner_arm)
+                    .iter()
+                    .any(|&arm| segments_cross(arm, area))
+            })
+        })
+    };
+    let min_centre_arm = 11.0 * MM;
+    let mut corners_fit = clear_x >= 1.0 && (clear_x >= 24.0 || clear_y >= 21.0);
+    if corners_fit && corner_hits(x_ruler_box(&x_ruler)) {
+        let lowered = x_ruler_at(
+            y2 - corner_arm - CLEARANCE - TICK_HALF[2] - RULER_GAP - LABEL_SIZE * CAP_HEIGHT,
+        );
+        if lowered.bottom() - CLEARANCE - cy >= min_centre_arm {
+            x_ruler = lowered;
+        } else {
+            corners_fit = false;
+        }
+    }
+    corners_fit &= !corner_hits(y_ruler_box);
+
+    // The centre target stops short of the Center X ruler, and of the
+    // Center Y ruler when its horizontal arm runs beside it.
+    let mut arm_mm = 20.0_f64
+        .min(room_x - 1.5)
+        .min(room_y - 17.0)
+        .min((x_ruler.bottom() - CLEARANCE - cy) / MM);
+    if cy > y_low - CLEARANCE && cy < y_high + CLEARANCE {
+        arm_mm = arm_mm.min((front_cx - y_ruler_box[2] - CLEARANCE) / MM);
+    }
+
+    // Draw in this face's frame.
+    let (left, right, cx, x1, x2) = if is_back {
+        (left, right, cx, x1, x2)
     } else {
-        (sheet_w - right, sheet_w - left)
+        (
+            front_left,
+            front_right,
+            front_cx,
+            front_corners[1],
+            front_corners[0],
+        )
     };
 
     ops.push_str("q 0 0 0 RG 0 0 0 rg\n");
-
-    if is_back {
-        if spec.back_needs_180_rotation() {
-            let _ = writeln!(
-                ops,
-                "-1 0 0 -1 {:.4} {:.4} cm",
-                sheet_w - off_x,
-                sheet_h - off_y
-            );
-        } else if off_x.abs() > 1e-6 || off_y.abs() > 1e-6 {
-            let _ = writeln!(ops, "1 0 0 1 {:.4} {:.4} cm", off_x, off_y);
-        }
+    let (off_x, off_y) = if is_back {
+        (back_x, back_y)
+    } else {
+        (front_x, front_y)
+    };
+    if spec.side_needs_180_rotation(is_back) {
+        let _ = writeln!(
+            ops,
+            "-1 0 0 -1 {:.4} {:.4} cm",
+            sheet_w - off_x,
+            sheet_h - off_y
+        );
+    } else if off_x.abs() > 1e-6 || off_y.abs() > 1e-6 {
+        let _ = writeln!(ops, "1 0 0 1 {off_x:.4} {off_y:.4} cm");
     }
 
     // Outer registration frame + center fold line (broken cleanly around header & footer text bands).
@@ -146,24 +471,27 @@ fn build_calibration_side_ops(
         right - left,
         top - bottom
     );
-    let fold_start = (-off_y).max(0.0) + 5.5 * MM_TO_PT;
-    let fold_end = bottom - MM_TO_PT;
+    let fold_start = -front_y.min(back_y) + 5.5 * MM;
+    let fold_end = bottom - MM;
     ops.push_str("[3 3] 0 d ");
     if fold_start < fold_end {
-        let _ = write!(ops, "{cx:.3} {fold_start:.3} m {cx:.3} {fold_end:.3} l ");
+        let _ = write!(
+            ops,
+            "{mid_x:.3} {fold_start:.3} m {mid_x:.3} {fold_end:.3} l "
+        );
     }
     let _ = writeln!(
         ops,
-        "{cx:.3} {:.3} m {cx:.3} {:.3} l S [] 0 d",
-        bottom + 12.0 * MM_TO_PT,
-        top - 16.5 * MM_TO_PT
+        "{mid_x:.3} {:.3} m {mid_x:.3} {:.3} l S [] 0 d",
+        bottom + 12.0 * MM,
+        x_ruler.bottom() - RULER_GAP
     );
 
     // Asymmetric flip-edge verification corner triangle:
     // Front places a filled wedge in TOP-LEFT; Back places a hollow outline wedge in TOP-RIGHT
     // so when turned horizontally like a book page, both overlap in the exact same physical corner.
-    let corner_inset = 3.0 * MM_TO_PT;
-    let tri = 8.0 * MM_TO_PT;
+    let corner_inset = WEDGE_INSET;
+    let tri = WEDGE_SIZE;
     if !is_back {
         let x0 = left + corner_inset;
         let y0 = top - corner_inset;
@@ -179,7 +507,7 @@ fn build_calibration_side_ops(
         );
         let _ = writeln!(
             ops,
-            "BT /F1 7 Tf {:.3} {:.3} Td (FRONT TOP-LEFT) Tj ET",
+            "BT /F1 7 Tf {:.3} {:.3} Td ({FRONT_WEDGE_LABEL}) Tj ET",
             x0 + tri + 4.0,
             y0 - 6.0
         );
@@ -196,14 +524,13 @@ fn build_calibration_side_ops(
             x0,
             y0 - tri
         );
-        let back_label = "BACK: MUST OVERLAP FRONT WEDGE";
         let avail_w = (x0 - tri - left - 6.0).max(40.0);
-        let label_fs = (avail_w / (back_label.len() as f64 * 0.62)).clamp(4.0, 7.0);
-        let label_w = back_label.len() as f64 * label_fs * 0.62;
+        let label_fs = (avail_w / (BACK_WEDGE_LABEL.len() as f64 * 0.62)).clamp(4.0, 7.0);
+        let label_w = BACK_WEDGE_LABEL.len() as f64 * label_fs * 0.62;
         let label_x = (x0 - tri - label_w - 4.0).max(left + 3.0);
         let _ = writeln!(
             ops,
-            "BT /F1 {label_fs:.2} Tf {label_x:.3} {:.3} Td ({back_label}) Tj ET",
+            "BT /F1 {label_fs:.2} Tf {label_x:.3} {:.3} Td ({BACK_WEDGE_LABEL}) Tj ET",
             y0 - 6.0
         );
     }
@@ -211,13 +538,6 @@ fn build_calibration_side_ops(
     // Center & 4 corner crosshairs.
     // Graduated 0.5 mm / 1.0 mm ticks and +X/+Y arrows live on BACK (reading side) so there is
     // ZERO mental mirroring across the paper; FRONT draws the clean alignment square.
-    let arm_mm = 20.0_f64.min(room_x - 1.5).min(room_y - 17.0);
-    let x1 = left + 18.0 * MM_TO_PT;
-    let x2 = right - 18.0 * MM_TO_PT;
-    let y1 = bottom + 22.0 * MM_TO_PT;
-    let y2 = top - 26.0 * MM_TO_PT;
-    // On short stock leave a gap between arms without shortening the 5 mm scales.
-    let corner_arm_mm = ((y2 - y1) * 0.5 / MM_TO_PT - 1.0).min(10.0);
     let targets = [
         (cx, cy, arm_mm),
         (x1, y1, corner_arm_mm),
@@ -225,16 +545,11 @@ fn build_calibration_side_ops(
         (x1, y2, corner_arm_mm),
         (x2, y2, corner_arm_mm),
     ];
-
-    // Keep all four auxiliary targets clear of the fold and central ruler labels.
-    let clear_x = room_x - 18.0 - corner_arm_mm;
-    let clear_y = (cy - y1).min(y2 - cy) / MM_TO_PT - corner_arm_mm;
-    let corners_fit = clear_x >= 1.0 && (clear_x >= 24.0 || clear_y >= 21.0);
     for (t_idx, (tx, ty, arm_mm)) in targets.into_iter().enumerate() {
         if t_idx != 0 && !corners_fit {
             break;
         }
-        let arm = arm_mm * MM_TO_PT;
+        let arm = arm_mm * MM;
         let _ = writeln!(
             ops,
             "0.5 w {:.3} {:.3} m {:.3} {:.3} l {:.3} {:.3} m {:.3} {:.3} l S",
@@ -253,7 +568,7 @@ fn build_calibration_side_ops(
                 if step == 0 {
                     continue;
                 }
-                let d = (step as f64) * 0.5 * MM_TO_PT;
+                let d = (step as f64) * 0.5 * MM;
                 let five_mm = step % 10 == 0;
                 let major = step % 2 == 0;
                 let lw = if five_mm {
@@ -269,7 +584,7 @@ fn build_calibration_side_ops(
                     2.6
                 } else {
                     1.4
-                } * MM_TO_PT;
+                } * MM;
                 let _ = writeln!(
                     ops,
                     "{lw:.2} w {:.3} {:.3} m {:.3} {:.3} l {:.3} {:.3} m {:.3} {:.3} l S",
@@ -287,27 +602,18 @@ fn build_calibration_side_ops(
                 // Stagger the X and Y labels into separate quadrants so even the
                 // innermost pair can be read without covering a half-millimetre tick.
                 let label_scale = (room_x / 23.0).min(1.0);
-                for (label, x_mm, y_mm) in [
-                    ("+5mm", 2.8, -4.6),
-                    ("+10mm +X", 10.6, -4.6),
-                    ("-5mm", -9.1, 3.0),
-                    ("-10mm", -18.5, 3.0),
-                    ("+5mm", 3.0, 4.2),
-                    ("+10mm +Y", 3.0, 9.2),
-                    ("-5mm", -9.1, -5.8),
-                    ("-10mm", -10.5, -10.8),
-                ] {
+                for (label, x_mm, y_mm) in BACK_SCALE_LABELS {
                     let _ = writeln!(
                         ops,
                         "BT /F1 {:.2} Tf {:.3} {:.3} Td ({label}) Tj ET",
                         6.5 * label_scale,
-                        tx + x_mm * label_scale * MM_TO_PT,
-                        ty + y_mm * MM_TO_PT
+                        tx + x_mm * label_scale * MM,
+                        ty + y_mm * MM
                     );
                 }
             }
         } else {
-            let box_r = 2.0 * MM_TO_PT;
+            let box_r = 2.0 * MM;
             let _ = writeln!(
                 ops,
                 "0.75 w {:.3} {:.3} {:.3} {:.3} re S",
@@ -319,56 +625,134 @@ fn build_calibration_side_ops(
         }
     }
 
-    let flip_label = match spec.flip_edge {
-        FlipEdge::ShortEdge => "SHORT-EDGE DUPLEX",
-        FlipEdge::LongEdge => "LONG-EDGE DUPLEX",
-    };
-    let side_title = if is_back {
-        format!(
-            "QUIRE {QUIRE_VERSION}  |  BACK  |  X {:+.2} mm   Y {:+.2} mm",
-            spec.back_offset_x_mm, spec.back_offset_y_mm
-        )
-    } else {
-        format!("QUIRE {QUIRE_VERSION} CALIBRATION  |  {flip_label}")
-    };
-    let hints = if is_back {
-        [
-            "Hold to light with the back upright.",
-            "Read the residual offset in 0.5 mm ticks.",
-            "ADD it to your current X and Y offsets.",
-        ]
-    } else {
-        [
-            "Print both sides at 100% (actual size).",
-            "Turn the sheet like a book page.",
-            "If the back is upside down, change flip edge.",
-        ]
-    };
+    if rulers {
+        draw_x_ruler(&mut ops, &x_ruler, x_caption);
+        draw_y_ruler(&mut ops, &y_ruler, y_caption);
+    }
 
-    let inner_w = (right - left - 10.0 * MM_TO_PT).max(60.0 * MM_TO_PT);
-    let title_fs = (inner_w / (side_title.len() as f64 * 0.61)).min(9.5);
     let text_x = (left + right - inner_w) * 0.5;
-    let _ = writeln!(
-        ops,
-        "BT /F1 {title_fs:.2} Tf {text_x:.3} {:.3} Td ({}) Tj ET",
-        top - 14.0 * MM_TO_PT,
-        pdf_escape_literal(&side_title)
-    );
-    // Wrap between instructions. On the minimum sheet each instruction fits
-    // on its own line in the space below the targets.
-    let longest = hints.iter().map(|s| s.len()).max().unwrap_or(1) as f64;
-    let hint_fs = (inner_w / (longest * 0.53)).min(7.5);
-    let per_line = ((inner_w / (hint_fs * 0.53) + 1.0) / (longest + 1.0)).floor() as usize;
-    for (i, line) in hints.chunks(per_line.max(1)).rev().enumerate() {
-        let y = bottom + 3.0 * MM_TO_PT + i as f64 * hint_fs * 1.25;
-        let _ = writeln!(
-            ops,
-            "BT /F1 {hint_fs:.2} Tf {text_x:.3} {y:.3} Td ({}) Tj ET",
-            pdf_escape_literal(&line.join(" "))
-        );
+    // A line beside the Center Y ruler starts after it and shrinks to fit.
+    let mut text_line = |line: &str, size: f64, y: f64| {
+        let line = pdf_escape_literal(line);
+        let (x, size) = if rulers
+            && y + size * CAP_HEIGHT > y_low - CLEARANCE
+            && y - 0.21 * size < y_high + CLEARANCE
+        {
+            let x = text_x.max(y_ruler.right() + CLEARANCE);
+            (x, size.min((right - 5.0 * MM - x) / text_width(&line, 1.0)))
+        } else {
+            (text_x, size)
+        };
+        let _ = writeln!(ops, "BT /F1 {size:.2} Tf {x:.3} {y:.3} Td ({line}) Tj ET");
+    };
+    let side_title = side_title(spec, is_back);
+    let title_fs = (inner_w / (side_title.len() as f64 * 0.61)).min(9.5);
+    text_line(&side_title, title_fs, top - 14.0 * MM);
+    let hints = if is_back { BACK_HINTS } else { FRONT_HINTS };
+    let (hint_fs, per_line) = hint_layout(&hints);
+    for (i, line) in hints.chunks(per_line).rev().enumerate() {
+        let y = bottom + 3.0 * MM + i as f64 * hint_fs * 1.25;
+        text_line(&line.join(" "), hint_fs, y);
     }
     ops.push_str("Q\n");
     ops
+}
+
+/// Tick `v` of a fold ruler sits `v` mm from the printed fold line, and its
+/// label reads `v`. The crease falls at the paper's middle, so it crosses
+/// the ruler at minus the printed image's error: the amount to add.
+fn ruler_ticks() -> impl Iterator<Item = (f64, Option<i32>, f64)> {
+    (-6..=6).map(|half_mm: i32| {
+        let label = (half_mm % 2 == 0).then_some(half_mm / 2);
+        let reach = match label {
+            Some(0) => TICK_HALF[2],
+            Some(_) => TICK_HALF[1],
+            None => TICK_HALF[0],
+        };
+        (f64::from(half_mm) * 0.5 * MM, label, reach)
+    })
+}
+
+fn draw_x_ruler(ops: &mut String, r: &XRuler, caption: [&str; 2]) {
+    let (x0, y) = (r.fold_x, r.base_y);
+    let _ = writeln!(
+        ops,
+        "0.3 w {:.3} {y:.3} m {:.3} {y:.3} l S",
+        x0 - RULER_HALF_SPAN,
+        x0 + RULER_HALF_SPAN
+    );
+    for (dx, label, reach) in ruler_ticks() {
+        let x = x0 + dx;
+        let _ = writeln!(ops, "{x:.3} {:.3} m {x:.3} {:.3} l S", y - reach, y + reach);
+        if let Some(mm) = label {
+            let text = ruler_label(mm);
+            let base = if mm % 2 == 0 {
+                y + TICK_HALF[2] + RULER_GAP
+            } else {
+                r.bottom()
+            };
+            let _ = writeln!(
+                ops,
+                "BT /F1 {LABEL_SIZE} Tf {:.3} {base:.3} Td ({text}) Tj ET",
+                x - text_width(&text, LABEL_SIZE) * 0.5
+            );
+        }
+    }
+    let fs = r.caption_size;
+    let first = y + (fs * 1.25 + fs * CAP_HEIGHT) * 0.5 - fs * CAP_HEIGHT;
+    for (i, line) in caption.iter().enumerate() {
+        let _ = writeln!(
+            ops,
+            "BT /F1 {fs:.2} Tf {:.3} {:.3} Td ({line}) Tj ET",
+            r.caption_x,
+            first - i as f64 * fs * 1.25
+        );
+    }
+}
+
+fn draw_y_ruler(ops: &mut String, r: &YRuler, caption: [&str; 2]) {
+    let (x, y0) = (r.tick_x, r.half_y);
+    let _ = writeln!(
+        ops,
+        "0.3 w {x:.3} {:.3} m {x:.3} {:.3} l S",
+        y0 - RULER_HALF_SPAN,
+        y0 + RULER_HALF_SPAN
+    );
+    let label_mid = LABEL_SIZE * CAP_HEIGHT * 0.5;
+    for (dy, label, reach) in ruler_ticks() {
+        let y = y0 + dy;
+        let _ = writeln!(ops, "{:.3} {y:.3} m {:.3} {y:.3} l S", x - reach, x + reach);
+        if let Some(mm) = label {
+            let text = ruler_label(mm);
+            // Even labels, with the 0, sit outside the ruler; the half-height
+            // line runs inward between the odd ones.
+            let lx = if mm % 2 == 0 {
+                x - TICK_HALF[2] - RULER_GAP - text_width(&text, LABEL_SIZE)
+            } else {
+                x + TICK_HALF[1] + RULER_GAP
+            };
+            let _ = writeln!(
+                ops,
+                "BT /F1 {LABEL_SIZE} Tf {lx:.3} {:.3} Td ({text}) Tj ET",
+                y - label_mid
+            );
+        }
+    }
+    let _ = writeln!(
+        ops,
+        "[1.5 1] 0 d {:.3} {y0:.3} m {:.3} {y0:.3} l S [] 0 d",
+        x - TICK_HALF[2],
+        r.right()
+    );
+    let fs = r.caption_size;
+    for (i, line) in caption.iter().enumerate() {
+        let _ = writeln!(
+            ops,
+            "BT /F1 {fs:.2} Tf 0 1 -1 0 {:.3} {:.3} Tm ({line}) Tj ET",
+            r.caption_x + i as f64 * fs * 1.25,
+            r.caption_mid - text_width(line, fs) * 0.5
+        );
+    }
 }
 
 fn pdf_escape_literal(s: &str) -> String {
@@ -390,12 +774,33 @@ mod tests {
     use super::*;
     use lopdf::content::Content;
 
-    // Undo the printer's turn, keeping the registration translation. Check
-    // every path vertex and text origin in upright physical coordinates.
-    fn printed_marks(spec: &ImpositionSpec, back: bool) -> Vec<(f64, f64)> {
-        let w = spec.sheet_width_mm * MM_TO_PT;
-        let h = spec.sheet_height_mm * MM_TO_PT;
-        let ops = build_calibration_side_ops(spec, back, w, h);
+    const SHEETS: [(f64, f64); 6] = [
+        (100., 100.),
+        (100., 210.),
+        (210., 100.),
+        (148., 105.),
+        (210., 297.),
+        (279.4, 215.9),
+    ];
+
+    fn spec(w: f64, h: f64, centre: (f64, f64), back: (f64, f64)) -> ImpositionSpec {
+        ImpositionSpec {
+            sheet_width_mm: w,
+            sheet_height_mm: h,
+            print_offset_x_mm: centre.0,
+            print_offset_y_mm: centre.1,
+            back_offset_x_mm: back.0,
+            back_offset_y_mm: back.1,
+            ..Default::default()
+        }
+    }
+
+    // Undo the printer's turn, keeping each face's translation. Check every
+    // path vertex and text origin in upright physical coordinates.
+    fn printed_marks(spec: &ImpositionSpec, back: bool, rulers: bool) -> Vec<(f64, f64)> {
+        let w = spec.sheet_width_mm * MM;
+        let h = spec.sheet_height_mm * MM;
+        let ops = side_ops(spec, back, w, h, rulers);
         let (mut scale, mut dx, mut dy) = if back && spec.back_needs_180_rotation() {
             (-1.0, w, h)
         } else {
@@ -407,7 +812,7 @@ mod tests {
             let point = |x: f64, y: f64| {
                 let (x, y) = (scale * x + dx, scale * y + dy);
                 assert!(
-                    x.min(w - x).min(y).min(h - y) >= 5.0 * MM_TO_PT,
+                    x.min(w - x).min(y).min(h - y) >= 5.0 * MM,
                     "off sheet: {op:?}"
                 );
                 (x, y)
@@ -422,6 +827,9 @@ mod tests {
                 "Td" => {
                     point(n(0), n(1));
                 }
+                "Tm" => {
+                    point(n(4), n(5));
+                }
                 "re" => {
                     point(n(0), n(1));
                     point(n(0) + n(2), n(1) + n(3));
@@ -434,44 +842,252 @@ mod tests {
 
     #[test]
     fn calibration_marks_stay_visible_and_register_at_the_full_offset() {
-        for (w, h) in [
-            (100., 100.),
-            (100., 210.),
-            (210., 100.),
-            (210., 297.),
-            (279.4, 215.9),
-        ] {
+        for (w, h) in SHEETS {
             for flip_edge in [FlipEdge::ShortEdge, FlipEdge::LongEdge] {
-                for (dx, dy) in [
+                for back in [
                     (-25., -25.),
                     (-25., 25.),
                     (25., -25.),
                     (25., 25.),
                     (1.25, -0.75),
+                    (0., 0.),
                 ] {
-                    let spec = ImpositionSpec {
-                        sheet_width_mm: w,
-                        sheet_height_mm: h,
-                        flip_edge,
-                        back_offset_x_mm: dx,
-                        back_offset_y_mm: dy,
-                        ..Default::default()
-                    };
-                    let front = printed_marks(&spec, false);
-                    let back = printed_marks(&spec, true);
-                    assert!(!front.is_empty());
-                    for (x, y) in front {
-                        // The book turn mirrors the wedge, fold and every crosshair on X only.
-                        let expected_x = (w + dx) * MM_TO_PT - x;
-                        let expected_y = y + dy * MM_TO_PT;
-                        assert!(
-                            back.iter().any(|&(bx, by)| (bx - expected_x).abs() < 0.01
-                                && (by - expected_y).abs() < 0.01),
-                            "missing registration at {expected_x}, {expected_y} for {w} x {h}, {flip_edge:?}, {dx}, {dy}"
-                        );
+                    for centre in [(0., 0.), (5., 5.), (-5., -5.), (5., -5.), (-5., 5.)] {
+                        let spec = ImpositionSpec {
+                            flip_edge,
+                            ..spec(w, h, centre, back)
+                        };
+                        // Both faces, rulers included, keep a 5 mm border.
+                        printed_marks(&spec, false, true);
+                        let front = printed_marks(&spec, false, false);
+                        let back_marks = printed_marks(&spec, true, false);
+                        assert!(!front.is_empty());
+                        for (x, y) in front {
+                            // The book turn mirrors the wedge, fold and every crosshair on X only.
+                            let expected_x = (w + back.0) * MM - x;
+                            let expected_y = y + back.1 * MM;
+                            assert!(
+                                back_marks
+                                    .iter()
+                                    .any(|&(bx, by)| (bx - expected_x).abs() < 0.01
+                                        && (by - expected_y).abs() < 0.01),
+                                "missing registration at {expected_x}, {expected_y} for {w} x {h}, {flip_edge:?}, back {back:?}, centre {centre:?}"
+                            );
+                        }
                     }
                 }
             }
         }
+    }
+
+    /// A text item's origin, angle and string as drawn in the face's own frame.
+    struct Text {
+        x: f64,
+        y: f64,
+        size: f64,
+        turned: bool,
+        text: String,
+    }
+
+    impl Text {
+        // Helvetica glyphs stay within 0.21 em below and 0.72 em above the baseline.
+        fn bounds(&self) -> [f64; 4] {
+            let (len, up, down) = (
+                text_width(&self.text, self.size),
+                CAP_HEIGHT * self.size,
+                0.21 * self.size,
+            );
+            if self.turned {
+                [self.x - up, self.y, self.x + down, self.y + len]
+            } else {
+                [self.x, self.y - down, self.x + len, self.y + up]
+            }
+        }
+    }
+
+    fn face(ops: &str) -> (Vec<[f64; 4]>, Vec<Text>) {
+        let mut segments = Vec::new();
+        let mut texts = Vec::new();
+        let (mut at, mut size, mut turned, mut origin) = ((0.0, 0.0), 0.0, false, (0.0, 0.0));
+        for op in Content::decode(ops.as_bytes()).unwrap().operations {
+            let n = |i: usize| f64::from(op.operands[i].as_float().unwrap());
+            match op.operator.as_str() {
+                "m" => at = (n(0), n(1)),
+                "l" => {
+                    segments.push([at.0, at.1, n(0), n(1)]);
+                    at = (n(0), n(1));
+                }
+                "re" => {
+                    let (x, y, w, h) = (n(0), n(1), n(2), n(3));
+                    segments.extend([
+                        [x, y, x + w, y],
+                        [x, y + h, x + w, y + h],
+                        [x, y, x, y + h],
+                        [x + w, y, x + w, y + h],
+                    ]);
+                }
+                "Tf" => size = n(1),
+                "Td" => (turned, origin) = (false, (n(0), n(1))),
+                "Tm" => (turned, origin) = (n(1) > 0.5, (n(4), n(5))),
+                "Tj" => {
+                    let text = match &op.operands[0] {
+                        lopdf::Object::String(bytes, _) => String::from_utf8_lossy(bytes).into(),
+                        other => panic!("text operand {other:?}"),
+                    };
+                    texts.push(Text {
+                        x: origin.0,
+                        y: origin.1,
+                        size,
+                        turned,
+                        text,
+                    });
+                }
+                _ => {}
+            }
+        }
+        (
+            segments
+                .into_iter()
+                .map(|[x0, y0, x1, y1]| [x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)])
+                .collect(),
+            texts,
+        )
+    }
+
+    fn overlap(a: [f64; 4], b: [f64; 4]) -> bool {
+        a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3]
+            || (a[0] <= b[2] && b[0] <= a[2] && a[1] <= b[3] && b[1] <= a[3])
+                && (a[0] == a[2] || a[1] == a[3])
+                && (b[0] == b[2] || b[1] == b[3])
+    }
+
+    /// On 100 mm stock a back offset past 15 mm leaves the two rulers no room
+    /// beside each other for some corrections; there they may touch.
+    #[test]
+    fn fold_rulers_keep_clear_of_the_targets_wedge_title_and_hints() {
+        for (w, h) in SHEETS {
+            let reach = if w.min(h) < 105.0 { 15.0 } else { 25.0 };
+            for back in [(0., 0.), (1., 1.), (-1., -1.), (1., -1.), (-1., 1.)] {
+                let back = (back.0 * reach, back.1 * reach);
+                for centre in [(0., 0.), (5., 5.), (-5., -5.), (5., -5.), (-5., 5.)] {
+                    let spec = spec(w, h, centre, back);
+                    let ctx = format!("{w} x {h}, back {back:?}, centre {centre:?}");
+                    let (wm, hm) = (w * MM, h * MM);
+                    let (others, plain_texts) = face(&side_ops(&spec, false, wm, hm, false));
+                    let (all, texts) = face(&side_ops(&spec, false, wm, hm, true));
+                    let ruler_lines: Vec<_> = all.iter().filter(|s| !others.contains(s)).collect();
+                    // Title and hint lines may move aside for a ruler; match them by wording.
+                    let (other_texts, ruler_texts): (Vec<_>, Vec<_>) = texts
+                        .iter()
+                        .partition(|t| plain_texts.iter().any(|o| o.text == t.text));
+                    assert_eq!(ruler_texts.len(), 2 * (7 + 2), "{ctx}");
+                    for (i, t) in ruler_texts.iter().enumerate() {
+                        let b = t.bounds();
+                        for o in &others {
+                            assert!(!overlap(b, *o), "{ctx}: {:?} meets {o:?}", t.text);
+                        }
+                        for o in other_texts.iter() {
+                            assert!(
+                                !overlap(b, o.bounds()),
+                                "{ctx}: {:?} {b:?} meets {:?} {:?}",
+                                t.text,
+                                o.text,
+                                o.bounds()
+                            );
+                        }
+                        for u in &ruler_texts[i + 1..] {
+                            assert!(
+                                !overlap(b, u.bounds()),
+                                "{ctx}: {:?} meets {:?}",
+                                t.text,
+                                u.text
+                            );
+                        }
+                        for line in &ruler_lines {
+                            assert!(
+                                !overlap(b, **line),
+                                "{ctx}: {:?} meets ruler {line:?}",
+                                t.text
+                            );
+                        }
+                    }
+                    for line in &ruler_lines {
+                        for o in &others {
+                            assert!(!overlap(**line, *o), "{ctx}: ruler {line:?} meets {o:?}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Simulate a printer that shifts the front image by `error`. Folding the
+    /// paper creases its true middle, so the label under the crease, added to
+    /// the current correction, gives the correction that cancels the error.
+    #[test]
+    fn the_label_under_each_crease_is_the_value_to_add() {
+        for (w, h) in [(297., 210.), (210., 297.), (100., 100.), (279.4, 215.9)] {
+            for centre in [(0., 0.), (1.5, -2.5), (-5., 5.), (2.5, 0.5)] {
+                for reading in -3..=3 {
+                    let reading = f64::from(reading);
+                    // The printed image lands `error` mm off on the paper.
+                    let error = (-reading - centre.0, -reading - centre.1);
+                    let spec = spec(w, h, centre, (0., 0.));
+                    let (lines, texts) = face(&side_ops(&spec, false, w * MM, h * MM, true));
+                    let on_paper = |(x, y): (f64, f64)| {
+                        (x / MM + centre.0 + error.0, y / MM + centre.1 + error.1)
+                    };
+                    let mut found = [None, None];
+                    for t in texts.iter().filter(|t| t.text.parse::<i32>().is_ok()) {
+                        let [x0, y0, x1, y1] = t.bounds();
+                        let mid = on_paper(((x0 + x1) * 0.5, (y0 + y1) * 0.5 + 0.105 * t.size));
+                        let value: f64 = t.text.parse().unwrap();
+                        // Center X labels sit in rows across the vertical crease;
+                        // Center Y labels in columns along the horizontal one.
+                        let x_ruler = texts
+                            .iter()
+                            .filter(|o| o.text.parse::<i32>().is_ok() && (o.y - t.y).abs() < 0.01)
+                            .count()
+                            > 2;
+                        let (axis, at, crease) = if x_ruler {
+                            (0, mid.0, w * 0.5)
+                        } else {
+                            (
+                                1,
+                                on_paper((0.0, t.y + CAP_HEIGHT * t.size * 0.5)).1,
+                                h * 0.5,
+                            )
+                        };
+                        if (at - crease).abs() < 0.01 {
+                            assert!(found[axis].is_none(), "two labels under one crease");
+                            found[axis] = Some(value);
+                            // A major tick runs through the label's centre line.
+                            let tick = lines.iter().any(|&[a, b, c, d]| {
+                                let p = on_paper((a, b));
+                                let q = on_paper((c, d));
+                                if axis == 0 {
+                                    a == c && (p.0 - crease).abs() < 0.01 && (q.1 - p.1) >= 2.1
+                                } else {
+                                    b == d && (p.1 - crease).abs() < 0.01 && (q.0 - p.0) >= 2.1
+                                }
+                            });
+                            assert!(tick, "{w} x {h}: label {value} has no tick");
+                        }
+                    }
+                    let ctx = format!("{w} x {h}, centre {centre:?}, error {error:?}");
+                    assert_eq!(found, [Some(reading), Some(reading)], "{ctx}");
+                    assert_eq!(centre.0 + reading, -error.0, "{ctx}");
+                    assert_eq!(centre.1 + reading, -error.1, "{ctx}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn fold_captions_name_the_edges_that_meet() {
+        assert_eq!(fold_caption(true, true)[0], "FOLD SHORT EDGES TOGETHER:");
+        assert_eq!(fold_caption(false, true)[0], "FOLD LONG EDGES TOGETHER:");
+        assert_eq!(fold_caption(true, false)[0], "FOLD LONG EDGES TOGETHER:");
+        assert_eq!(fold_caption(false, false)[0], "FOLD SHORT EDGES TOGETHER:");
     }
 }
