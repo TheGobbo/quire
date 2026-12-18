@@ -263,45 +263,46 @@ export function StatusBar() {
                 {t('status.spine', { mm: formatNumber(spineMm, 1) })}
               </span>
             )}
-            {!isPhone && diagnostics && !isPdfProject && (shortEnds > 0 || widows > 0 || warningCount === 0) && (
-              <span
-                className={`${styles.statusSeg} ${shortEnds === 0 && widows === 0 && warningCount === 0 ? styles.statusSegClean : ''}`}
-                data-seg="layout"
-              >
-                {shortEnds === 0 && widows === 0 && warningCount === 0 ? (
-                  <span data-testid="status-layout-clean">{t('status.layoutClean')}</span>
-                ) : (
-                  <>
-                    {shortEnds > 0 && (
-                      <button
-                        type="button"
-                        className={`${styles.statusLink} ${styles.statusLinkWarn}`}
-                        onClick={() => openInspector({ sections: ['trailing'], reveal: 'trailing' })}
-                      >
-                        {tp('status.shortEnds', shortEnds)}
-                      </button>
-                    )}
-                    {shortEnds > 0 && widows > 0 && (
-                      <span className={styles.statusSep} aria-hidden="true">
-                        ·
-                      </span>
-                    )}
-                    {widows > 0 && (
-                      <button
-                        type="button"
-                        className={`${styles.statusLink} ${styles.statusLinkWarn}`}
-                        onClick={() => openInspector({ sections: ['widows'], reveal: 'widows' })}
-                      >
-                        {tp('status.widows', widows)}
-                      </button>
-                    )}
-                  </>
-                )}
-              </span>
-            )}
           </>
         )}
       </div>
+
+      {structure && diagnostics && !isPdfProject && (shortEnds > 0 || widows > 0 || warningCount === 0) && (
+        <span
+          className={`${styles.statusFindings} ${shortEnds === 0 && widows === 0 && warningCount === 0 ? styles.statusSegClean : ''}`}
+          data-seg="layout"
+        >
+          {shortEnds === 0 && widows === 0 && warningCount === 0 ? (
+            <span data-testid="status-layout-clean">{t('status.layoutClean')}</span>
+          ) : (
+            <>
+              {shortEnds > 0 && (
+                <button
+                  type="button"
+                  className={`${styles.statusLink} ${styles.statusLinkWarn}`}
+                  onClick={() => openInspector({ sections: ['trailing'], reveal: 'trailing' })}
+                >
+                  {tp('status.shortEnds', shortEnds)}
+                </button>
+              )}
+              {shortEnds > 0 && widows > 0 && (
+                <span className={styles.statusSep} aria-hidden="true">
+                  ·
+                </span>
+              )}
+              {widows > 0 && (
+                <button
+                  type="button"
+                  className={`${styles.statusLink} ${styles.statusLinkWarn}`}
+                  onClick={() => openInspector({ sections: ['widows'], reveal: 'widows' })}
+                >
+                  {tp('status.widows', widows)}
+                </button>
+              )}
+            </>
+          )}
+        </span>
+      )}
 
       <div className={styles.statusActions} data-q-sheet-inert-target="">
         {showDraftsPill && (

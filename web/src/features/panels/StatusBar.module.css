@@ -40,11 +40,25 @@
   align-items: center;
   gap: 8px;
   min-width: 0;
-  flex: 1 1 auto;
+  /* The heavy shrink weight cuts every readout before the findings beside it. */
+  flex: 1 1000 auto;
   overflow: hidden;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
   mask-image: linear-gradient(to right, black calc(100% - 24px), transparent);
+}
+
+/* Short endings and widows: the findings the warnings count leaves out, cut last. */
+.statusFindings {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  padding-inline: var(--q-space-1);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 
 /* One readout segment; the dot separator travels with it so hidden segments leave no stray dots. */
@@ -230,5 +244,9 @@
 
   .statusActions > button {
     padding-inline: var(--q-space-2);
+  }
+
+  .statusFindings .statusLink {
+    min-height: var(--q-statusbar-h);
   }
 }
