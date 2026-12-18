@@ -10,6 +10,7 @@ use crate::model::{
 use crate::policy::{MAX_ARCHIVE_TOTAL_BYTES, MAX_REPLACE_REVIEW_ROWS};
 use crate::sha256::{sha256_bytes, sha256_hex};
 
+use super::nodes::KeptAssets;
 use super::{
     AssetHashCaches, Bijection, ChromeAssetAction, ChromeAssetMigrationItem, ChromeAssetPolicy,
     ReplaceImageConflict, ReplaceImageConflictPolicy, ReplaceManuscriptStageReport,
@@ -126,6 +127,7 @@ fn pair_identical_pixels(
     inc_ids: &[AssetId],
     old_assets: &BTreeMap<AssetId, Asset>,
     inc_assets: &BTreeMap<AssetId, Asset>,
+    claimable: &dyn Fn(usize) -> bool,
 ) -> Vec<(usize, usize)> {
     fn by_size(
         ids: &[AssetId],
@@ -156,7 +158,9 @@ fn pair_identical_pixels(
         ((img.width(), img.height()) == (w, h)).then(|| sha256_bytes(img.into_rgba8().as_raw()))
     }
 
-    let old_sizes = by_size(old_ids, old_assets, "image/webp", |i| bij.is_old_matched(i));
+    let old_sizes = by_size(old_ids, old_assets, "image/webp", |i| {
+        bij.is_old_matched(i) || !claimable(i)
+    });
     if old_sizes.is_empty() {
         return Vec::new();
     }
@@ -316,7 +320,7 @@ pub(crate) fn plan_assets(
     incoming: &mut Work,
     planned_volumes: &mut [PhysicalBook],
     hashes: &mut AssetHashCaches,
-    kept_leaf_assets: &BTreeSet<AssetId>,
+    kept: &KeptAssets,
     (referenced_font_bytes, max_undo_asset_bytes): (usize, usize),
     report: &mut ReplaceManuscriptStageReport,
 ) -> Result<AssetMigration, SessionError> {
@@ -325,6 +329,9 @@ pub(crate) fn plan_assets(
     let inc_ids: Vec<AssetId> = incoming.assets.items.keys().cloned().collect();
     let old_idx: HashMap<&AssetId, usize> =
         old_ids.iter().enumerate().map(|(i, id)| (id, i)).collect();
+    // A picture only kept left-out chapters show is never a candidate: the file cannot carry it,
+    // so a match by bytes, pixels or name would hand its ID to another picture.
+    let claimable = |oi: usize| !kept.only.contains(&old_ids[oi]);
 
     let mut replaced_source_by_hash: BTreeMap<String, Vec<usize>> = BTreeMap::new();
     for (old_id, hex) in &old_work.replaced_asset_source_hashes {
@@ -382,7 +389,10 @@ pub(crate) fn plan_assets(
         &inc_by_hash,
         &old_ids,
         &inc_ids,
-        |oi, ni| old_assets[&old_ids[oi]].bytes == incoming.assets.items[&inc_ids[ni]].bytes,
+        |oi, ni| {
+            claimable(oi)
+                && old_assets[&old_ids[oi]].bytes == incoming.assets.items[&inc_ids[ni]].bytes
+        },
     ) {
         preserved.insert(old_ids[oi].clone());
     }
@@ -427,15 +437,31 @@ pub(crate) fn plan_assets(
             &inc_by_hash,
             &old_ids,
             &inc_ids,
-            |_, _| true,
+            |oi, _| claimable(oi),
         );
         note_conflicts(pairs, true);
     }
+
+    // Same pixels in another file format are the same picture: the old bytes stay, as for
+    // identical bytes. Pictures are matched by what they show before their names are compared,
+    // since the Word export renames every picture by order of appearance; this also runs before
+    // DOCX review rows, so a pixel match needs no question.
+    let pixel_pairs = pair_identical_pixels(
+        &mut bij,
+        &old_ids,
+        &inc_ids,
+        old_assets,
+        &incoming.assets.items,
+        &claimable,
+    );
     let mut deferred_docx_pairs: Vec<(usize, usize)> = Vec::new();
     let mut deferred_old: HashSet<usize> = HashSet::new();
     let mut deferred_new: HashSet<usize> = HashSet::new();
     for key_fn in KEY_LADDER {
         let pairs = bij.pair_by_key(&old_ids, &inc_ids, None, true, &key_fn, &mut |oi, ni| {
+            if !claimable(oi) {
+                return false;
+            }
             if is_docx_source
                 && is_docx_auto_media_id(&old_ids[oi])
                 && is_docx_auto_media_id(&inc_ids[ni])
@@ -453,16 +479,6 @@ pub(crate) fn plan_assets(
         });
         note_conflicts(pairs, false);
     }
-
-    // Same pixels in another file format are the same picture: the old bytes stay, as for
-    // identical bytes. This runs before DOCX review rows, so a pixel match needs no question.
-    let pixel_pairs = pair_identical_pixels(
-        &mut bij,
-        &old_ids,
-        &inc_ids,
-        old_assets,
-        &incoming.assets.items,
-    );
 
     // For DOCX sources, auto-numbered `word/media/imageN` pairs whose bytes differ never pair
     // silently: surface stateful candidates as content-bound review rows defaulting to Drop.
@@ -532,7 +548,7 @@ pub(crate) fn plan_assets(
     for (oi, id) in old_ids.iter().enumerate() {
         if bij.is_old_matched(oi) {
             claimed_existing_ids.insert(id.clone());
-        } else if kept_leaf_assets.contains(id) {
+        } else if kept.shown.contains(id) {
             claimed_existing_ids.insert(id.clone());
             preserved.insert(id.clone());
             kept_only_bytes =

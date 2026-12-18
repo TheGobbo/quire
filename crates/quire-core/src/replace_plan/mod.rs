@@ -1261,23 +1261,221 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_picture_in_another_format_keeps_its_framing_only_when_every_pixel_is_the_same() {
-        fn encode(img: &image::RgbaImage, format: image::ImageFormat) -> Vec<u8> {
-            let mut out = std::io::Cursor::new(Vec::new());
-            image::DynamicImage::ImageRgba8(img.clone())
-                .write_to(&mut out, format)
-                .expect("encode");
-            out.into_inner()
-        }
-        let sketch = image::RgbaImage::from_pixel(6, 4, image::Rgba([120, 60, 30, 200]));
-        let mut touched = sketch.clone();
-        touched.put_pixel(5, 3, image::Rgba([120, 60, 31, 200]));
-        let picture = |id: &str| Block::Image {
+    fn encode(img: &image::RgbaImage, format: image::ImageFormat) -> Vec<u8> {
+        let mut out = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(img.clone())
+            .write_to(&mut out, format)
+            .expect("encode");
+        out.into_inner()
+    }
+
+    fn picture(id: &str) -> Block {
+        Block::Image {
             asset_id: AssetId(id.into()),
             alt: String::new(),
             caption: None,
+        }
+    }
+
+    #[test]
+    fn a_picture_named_like_another_in_the_file_keeps_its_own_pixels_and_framing() {
+        // The Word export numbers pictures by order of appearance, so leaving out the chapter
+        // that showed `img-0001` gives the printed chapter's picture that name.
+        let plate = image::RgbaImage::from_pixel(6, 4, image::Rgba([200, 30, 30, 255]));
+        let sketch = image::RgbaImage::from_pixel(6, 4, image::Rgba([30, 30, 200, 255]));
+        let mut old_assets = AssetStore::default();
+        old_assets.insert(
+            "images/img-0001.webp",
+            "image/webp",
+            encode(&plate, image::ImageFormat::WebP),
+        );
+        old_assets.insert(
+            "images/img-0002.webp",
+            "image/webp",
+            encode(&sketch, image::ImageFormat::WebP),
+        );
+        let old_work = Work {
+            tree: vec![
+                leaf(
+                    1,
+                    "Plates",
+                    vec![para("A plate, left out."), picture("images/img-0001.webp")],
+                ),
+                leaf(
+                    2,
+                    "Sketches",
+                    vec![para("A sketch, printed."), picture("images/img-0002.webp")],
+                ),
+            ],
+            assets: old_assets.clone(),
+            next_node_id: Some(3),
+            ..Default::default()
         };
+        let mut proj = Project::from_work(old_work);
+        proj.volumes[0].node_ids = vec![NodeId(2)];
+        let plate_spec = ImageSpec {
+            grayscale: true,
+            ..Default::default()
+        };
+        let sketch_spec = ImageSpec {
+            width_percent: 40.0,
+            ..Default::default()
+        };
+        proj.image_overrides
+            .insert(AssetId("images/img-0001.webp".into()), plate_spec.clone());
+        proj.image_overrides
+            .insert(AssetId("images/img-0002.webp".into()), sketch_spec.clone());
+        let mut inc_assets = AssetStore::default();
+        inc_assets.insert(
+            "word/media/img-0001.png",
+            "image/png",
+            encode(&sketch, image::ImageFormat::Png),
+        );
+        let incoming = Work {
+            tree: vec![leaf(
+                10,
+                "Sketches",
+                vec![
+                    para("A sketch, printed."),
+                    picture("word/media/img-0001.png"),
+                ],
+            )],
+            assets: inc_assets,
+            source_format: Some(SourceFormat::Docx),
+            ..Default::default()
+        };
+        let (staged, report) = plan(&proj, incoming, ReplaceManuscriptStageOptions::default());
+        assert!(
+            staged.overwrite_assets.is_empty(),
+            "{:?}",
+            staged.overwrite_assets
+        );
+        assert!(staged.new_assets.is_empty(), "{:?}", staged.new_assets);
+        assert_eq!(report.images_dropped_overrides, 0, "{report:?}");
+        let spec = |id: &str| staged.planned_image_overrides.get(&AssetId(id.into()));
+        assert_eq!(spec("images/img-0001.webp"), Some(&plate_spec));
+        assert_eq!(spec("images/img-0002.webp"), Some(&sketch_spec));
+        let shown: Vec<(u32, &str)> = staged
+            .incoming_work
+            .tree
+            .iter()
+            .flat_map(|n| {
+                n.blocks.iter().filter_map(move |b| match b {
+                    Block::Image { asset_id, .. } => Some((n.id.0, asset_id.0.as_str())),
+                    _ => None,
+                })
+            })
+            .collect();
+        assert_eq!(
+            shown,
+            [(1, "images/img-0001.webp"), (2, "images/img-0002.webp")]
+        );
+    }
+
+    /// Every arrangement of three pictures, each stored as WebP or PNG in a chapter that prints
+    /// or is left out, replaced by the file the Word export writes: printed chapters only, each
+    /// picture renamed `img-NNNN` by order of appearance and WebP written as PNG.
+    #[test]
+    fn every_picture_keeps_its_own_bytes_and_framing_whatever_the_word_export_names_it() {
+        let colours = [[200, 30, 30, 255], [30, 200, 30, 255], [30, 30, 200, 255]];
+        for left_out in 0u8..7 {
+            for webp in 0u8..8 {
+                let case = format!("left out {left_out:03b}, webp {webp:03b}");
+                let format = |i: usize| {
+                    if webp & (1 << i) != 0 {
+                        (image::ImageFormat::WebP, "webp", "image/webp")
+                    } else {
+                        (image::ImageFormat::Png, "png", "image/png")
+                    }
+                };
+                let pixels = |i: usize| image::RgbaImage::from_pixel(6, 4, image::Rgba(colours[i]));
+                let old_id = |i: usize| format!("images/img-{:04}.{}", i + 1, format(i).1);
+                let mut old_assets = AssetStore::default();
+                let mut tree = Vec::new();
+                for i in 0..3 {
+                    let (fmt, _, mime) = format(i);
+                    old_assets.insert(old_id(i), mime, encode(&pixels(i), fmt));
+                    tree.push(leaf(
+                        i as u32 + 1,
+                        &format!("Chapter {}", i + 1),
+                        vec![
+                            para(&format!("Plate {} follows.", i + 1)),
+                            picture(&old_id(i)),
+                        ],
+                    ));
+                }
+                let mut proj = Project::from_work(Work {
+                    tree,
+                    assets: old_assets,
+                    next_node_id: Some(4),
+                    ..Default::default()
+                });
+                proj.volumes[0].node_ids = (0..3)
+                    .filter(|i| left_out & (1 << i) == 0)
+                    .map(|i| NodeId(i as u32 + 1))
+                    .collect();
+                for i in 0..3 {
+                    let spec = ImageSpec {
+                        width_percent: 30.0 + 10.0 * i as f64,
+                        ..Default::default()
+                    };
+                    proj.image_overrides.insert(AssetId(old_id(i)), spec);
+                }
+                let mut inc_assets = AssetStore::default();
+                let mut inc_tree = Vec::new();
+                for i in (0..3).filter(|i| left_out & (1 << i) == 0) {
+                    let name = format!("word/media/img-{:04}.png", inc_tree.len() + 1);
+                    let bytes = match format(i).0 {
+                        image::ImageFormat::WebP => encode(&pixels(i), image::ImageFormat::Png),
+                        _ => proj.work().unwrap().assets.items[&AssetId(old_id(i))]
+                            .bytes
+                            .clone(),
+                    };
+                    inc_assets.insert(name.as_str(), "image/png", bytes);
+                    inc_tree.push(leaf(
+                        i as u32 + 10,
+                        &format!("Chapter {}", i + 1),
+                        vec![para(&format!("Plate {} follows.", i + 1)), picture(&name)],
+                    ));
+                }
+                let incoming = Work {
+                    tree: inc_tree,
+                    assets: inc_assets,
+                    source_format: Some(SourceFormat::Docx),
+                    ..Default::default()
+                };
+                let (staged, report) =
+                    plan(&proj, incoming, ReplaceManuscriptStageOptions::default());
+                assert!(staged.overwrite_assets.is_empty(), "{case}");
+                assert!(staged.new_assets.is_empty(), "{case}");
+                assert_eq!(report.images_dropped_overrides, 0, "{case}");
+                assert_eq!(
+                    staged.planned_image_overrides, proj.image_overrides,
+                    "{case}"
+                );
+                let shown: Vec<(u32, String)> = staged
+                    .incoming_work
+                    .tree
+                    .iter()
+                    .flat_map(|n| {
+                        n.blocks.iter().filter_map(move |b| match b {
+                            Block::Image { asset_id, .. } => Some((n.id.0, asset_id.0.clone())),
+                            _ => None,
+                        })
+                    })
+                    .collect();
+                let expected: Vec<(u32, String)> =
+                    (0..3).map(|i| (i as u32 + 1, old_id(i))).collect();
+                assert_eq!(shown, expected, "{case}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_picture_in_another_format_keeps_its_framing_only_when_every_pixel_is_the_same() {
+        let sketch = image::RgbaImage::from_pixel(6, 4, image::Rgba([120, 60, 30, 200]));
+        let mut touched = sketch.clone();
+        touched.put_pixel(5, 3, image::Rgba([120, 60, 31, 200]));
         let mut old_assets = AssetStore::default();
         let webp = encode(&sketch, image::ImageFormat::WebP);
         old_assets.insert("sketch.webp", "image/webp", webp.clone());
