@@ -8,7 +8,7 @@ import type {
 
 export const TEST_CONTRACT_BOUNDS: ContractBounds = {
   layout: {
-    trim_width_mm: { min: 50, max: 500, default: 148 },
+    trim_width_mm: { min: 50, max: 500, default: 148.5 },
     trim_height_mm: { min: 50, max: 600, default: 210 },
     margin_inner_mm: { min: 0, max: 480, default: 18 },
     margin_outer_mm: { min: 0, max: 480, default: 14 },

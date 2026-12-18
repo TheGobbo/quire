@@ -362,7 +362,7 @@ export type ImagePreviewLayout = Pick<
   | 'leading_pt'
 >;
 
-/** The active layout, or A5 defaults while no volume settings are loaded. */
+/** The active layout, or the core default page while no volume settings are loaded. */
 // mirrors crates/quire-core/src/model/layout.rs (LayoutSpec::default)
 export function imagePreviewLayout(
   layout: ImagePreviewLayout | null | undefined,
