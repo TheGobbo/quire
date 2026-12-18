@@ -99,8 +99,8 @@ export function frameAt(model: SheetGeometry, s: number, ox: number, oy: number)
   // Sheet (paper) coordinates → SVG.
   const px = (x: number) => ox + x * s;
   const py = (y: number) => oy + (H - y) * s;
-  // Printed content passes through the side's PDF transform first (180° turn and back offset).
-  // mirrors crates/quire-core/src/impose/render.rs (back-side CTM)
+  // Printed content passes through the side's PDF transform first (180° turn and translation).
+  // mirrors crates/quire-core/src/impose/render.rs (side CTM)
   const cx = (x: number) => (model.rotate_180 ? W - model.off_x - x : x + model.off_x);
   const cy = (y: number) => (model.rotate_180 ? H - model.off_y - y : y + model.off_y);
   const box = (b: MarkBox) => {
