@@ -1562,6 +1562,54 @@ pub struct MarginAnchor {
     pub page_height_mm: f64,
 }
 
+impl MarginAnchor {
+    /// Refuses a page outside the trim bounds, a margin outside the margin bounds, or opposite
+    /// margins that leave less than the text block floor on the page they were set on.
+    fn validate(&self) -> Result<(), SpecError> {
+        let b = BOUNDS.layout;
+        let mm = Some(RangeUnit::Mm);
+        b.trim_width_mm
+            .check("margin_anchor.page_width_mm", self.page_width_mm, mm)?;
+        b.trim_height_mm
+            .check("margin_anchor.page_height_mm", self.page_height_mm, mm)?;
+        b.margin_inner_mm
+            .check("margin_anchor.inner_mm", self.inner_mm, mm)?;
+        b.margin_outer_mm
+            .check("margin_anchor.outer_mm", self.outer_mm, mm)?;
+        b.margin_top_mm
+            .check("margin_anchor.top_mm", self.top_mm, mm)?;
+        b.margin_bottom_mm
+            .check("margin_anchor.bottom_mm", self.bottom_mm, mm)?;
+        match margin_shortfall([
+            (
+                MarginAxis::Horizontal,
+                [
+                    "margin_anchor.inner_mm",
+                    "margin_anchor.outer_mm",
+                    "margin_anchor.page_width_mm",
+                ],
+                [self.inner_mm, self.outer_mm],
+                self.page_width_mm,
+                self.page_width_mm,
+            ),
+            (
+                MarginAxis::Vertical,
+                [
+                    "margin_anchor.top_mm",
+                    "margin_anchor.bottom_mm",
+                    "margin_anchor.page_height_mm",
+                ],
+                [self.top_mm, self.bottom_mm],
+                self.page_height_mm,
+                self.page_height_mm,
+            ),
+        ]) {
+            Some(room) => Err(SpecError::Room(room)),
+            None => Ok(()),
+        }
+    }
+}
+
 /// Craft-first physical typography specification. A new book's page fits its A4 folio sheet.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
@@ -1948,7 +1996,7 @@ impl LayoutSpec {
     /// [`Self::margin_room`], with the margins taken as set on a page `from_w` by `from_h` mm,
     /// so `fit_margins_mm` carries them to the trim the way a Fit page does.
     pub(crate) fn margin_room_from(&self, from_w: f64, from_h: f64) -> Option<RoomShortfall> {
-        [
+        margin_shortfall([
             (
                 MarginAxis::Horizontal,
                 ["margin_inner_mm", "margin_outer_mm", "trim_width_mm"],
@@ -1963,18 +2011,7 @@ impl LayoutSpec {
                 self.trim_height_mm,
                 from_h,
             ),
-        ]
-        .into_iter()
-        .find_map(|(axis, fields, margins, trim, from)| {
-            (margins[0] + margins[1] > trim - TEXT_BLOCK_MIN_MM).then(|| RoomShortfall::Margins {
-                fields: fields.map(String::from).to_vec(),
-                axis,
-                margins_mm: margins,
-                trim_mm: trim,
-                min_trim_mm: margins[0] + margins[1] + TEXT_BLOCK_MIN_MM,
-                fit_margins_mm: carry_margins(margins, from, trim).0,
-            })
-        })
+        ])
     }
 
     pub fn validate(
@@ -2012,6 +2049,9 @@ impl LayoutSpec {
             .check("margin_bottom_mm", self.margin_bottom_mm, mm)?;
         if let Some(room) = self.margin_room() {
             return Err(SpecError::Room(room));
+        }
+        if let Some(anchor) = &self.margin_anchor {
+            anchor.validate()?;
         }
         b.font_size_pt
             .check("font_size_pt", self.font_size_pt, Some(RangeUnit::Pt))?;
@@ -2252,6 +2292,25 @@ impl LayoutSpec {
     }
 }
 
+/// The first axis whose two opposite margins leave less than the text block floor on its trim.
+/// Each axis is `(axis, [first, second, trim] field names, margins, trim, page the margins were
+/// set on)`.
+fn margin_shortfall(
+    axes: [(MarginAxis, [&str; 3], [f64; 2], f64, f64); 2],
+) -> Option<RoomShortfall> {
+    axes.into_iter()
+        .find_map(|(axis, fields, margins, trim, from)| {
+            (margins[0] + margins[1] > trim - TEXT_BLOCK_MIN_MM).then(|| RoomShortfall::Margins {
+                fields: fields.map(String::from).to_vec(),
+                axis,
+                margins_mm: margins,
+                trim_mm: trim,
+                min_trim_mm: margins[0] + margins[1] + TEXT_BLOCK_MIN_MM,
+                fit_margins_mm: carry_margins(margins, from, trim).0,
+            })
+        })
+}
+
 /// Carries two opposite margins set on a page `from_mm` long to a page `to_mm` long: scaled with
 /// the page and rounded to 0.1 mm, or kept exactly when the page is the same. When they would
 /// leave less than the text block floor, both shrink in proportion and round down to leave it;
@@ -2274,9 +2333,14 @@ pub(crate) fn carry_margins(margins: [f64; 2], from_mm: f64, to_mm: f64) -> ([f6
     }
     let k = room / (scaled[0] + scaled[1]);
     let mut held = scaled.map(|m| (m * k * 10.0 + 1e-9).floor() / 10.0);
+    // Each step strictly lowers one margin or stops, so the loop ends on any input.
     while held[0] + held[1] > room {
         let wider = usize::from(held[1] > held[0]);
-        held[wider] = ((held[wider] * 10.0).round() - 1.0).max(0.0) / 10.0;
+        let lower = ((held[wider] * 10.0).round() - 1.0).max(0.0) / 10.0;
+        if lower >= held[wider] {
+            break;
+        }
+        held[wider] = lower;
     }
     (held, true)
 }

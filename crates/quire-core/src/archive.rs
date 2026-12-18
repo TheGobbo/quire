@@ -648,8 +648,9 @@ pub(crate) fn import_project_archive_with_metadata(
     }
     if project.work().is_some() {
         for vol in &mut project.volumes {
-            // Refuse a damaged stored page before fitting it, so the fit never hides it.
+            // Refuse a damaged stored page or sheet before fitting it, so the fit never hides it.
             vol.layout.validate(None, None)?;
+            vol.imposition.validate()?;
             vol.layout.fit_to_sheet(&vol.imposition)?;
         }
     }
@@ -1217,6 +1218,104 @@ mod tests {
                 "case {idx}: expected Json, got {err:?}"
             );
             assert_eq!(err.reason(), Some(ErrorReason::BadManifest), "case {idx}");
+        }
+    }
+
+    /// A stored page is checked before it is fitted to its sheet: a damaged margin anchor or
+    /// sheet is refused with the field it names, and never reaches the margin carry.
+    #[test]
+    fn a_damaged_margin_anchor_or_sheet_is_refused_by_name_before_the_page_is_fitted() {
+        use super::ArchiveError;
+        use crate::error::{RoomShortfall, SpecError};
+
+        let base = export_project_archive(&Project::from_work(Work {
+            metadata: WorkMetadata {
+                title: "Damaged page".into(),
+                ..Default::default()
+            },
+            tree: vec![LiteraryNode {
+                id: NodeId(1),
+                kind: NodeKind::Chapter,
+                title: "Ch 1".into(),
+                blocks: vec![Block::paragraph(vec![Inline::Text("Body.".into())])],
+                children: Vec::new(),
+            }],
+            ..Default::default()
+        }))
+        .unwrap();
+        let anchor = |inner: f64, outer: f64, page_width: f64| {
+            serde_json::json!({
+                "inner_mm": inner,
+                "outer_mm": outer,
+                "top_mm": 16.0,
+                "bottom_mm": 18.0,
+                "page_width_mm": page_width,
+                "page_height_mm": 210.0,
+            })
+        };
+        let range_cases = [
+            (
+                "margin_anchor.inner_mm",
+                with_manifest(&base, |m| {
+                    m["volumes"][0]["layout"]["margin_anchor"] = anchor(-1e16, 1e16 + 250.0, 148.5);
+                }),
+            ),
+            (
+                "margin_anchor.outer_mm",
+                with_manifest(&base, |m| {
+                    m["volumes"][0]["layout"]["margin_anchor"] = anchor(10.0, 1e16, 148.5);
+                }),
+            ),
+            (
+                "margin_anchor.page_width_mm",
+                with_manifest(&base, |m| {
+                    m["volumes"][0]["layout"]["margin_anchor"] = anchor(10.0, 10.0, 0.001);
+                }),
+            ),
+            (
+                "sheet_width_mm",
+                with_manifest(&base, |m| {
+                    m["volumes"][0]["imposition"]["sheet_width_mm"] = (-297.0).into();
+                }),
+            ),
+            (
+                "sheet_height_mm",
+                with_manifest(&base, |m| {
+                    m["volumes"][0]["imposition"]["sheet_height_mm"] = 0.0.into();
+                }),
+            ),
+        ];
+        let too_wide = with_manifest(&base, |m| {
+            m["volumes"][0]["layout"]["margin_anchor"] = anchor(70.0, 70.0, 148.5);
+        });
+        // A regression that loops in the margin carry fails here instead of hanging the suite.
+        let load = |zip: Vec<u8>| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            std::thread::spawn(move || tx.send(import_project_archive(&zip).map(drop)));
+            rx.recv_timeout(std::time::Duration::from_secs(20))
+                .expect("loading a damaged archive must finish")
+        };
+        for (field, zip) in range_cases {
+            match load(zip) {
+                Err(ArchiveError::InvalidProject(SpecError::Range(range))) => {
+                    assert_eq!(range.field, field);
+                }
+                other => panic!("{field}: expected a Range refusal, got {other:?}"),
+            }
+        }
+        match load(too_wide) {
+            Err(ArchiveError::InvalidProject(SpecError::Room(RoomShortfall::Margins {
+                fields,
+                ..
+            }))) => assert_eq!(
+                fields,
+                [
+                    "margin_anchor.inner_mm",
+                    "margin_anchor.outer_mm",
+                    "margin_anchor.page_width_mm"
+                ]
+            ),
+            other => panic!("expected the anchor's margins to be refused, got {other:?}"),
         }
     }
 
