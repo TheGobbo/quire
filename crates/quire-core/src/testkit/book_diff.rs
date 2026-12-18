@@ -10,7 +10,7 @@
 //! - [`work_differences`] walks two trees in step and lists every block that differs, for made-up
 //!   books where the trip must be exact.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 
 use crate::model::{
@@ -92,6 +92,15 @@ impl fmt::Display for Feature {
 }
 
 /// Feature key for a node kind. Exhaustive, so a new kind must be named here.
+/// Each node's title as the book prints it and as the Replace report names it: an untitled node
+/// gets its numbered fallback, in the language of the volume that prints it.
+pub fn printed_titles(project: &Project) -> HashMap<NodeId, String> {
+    project
+        .work()
+        .map(|work| work.resolved_titles_across(&project.volumes))
+        .unwrap_or_default()
+}
+
 pub fn node_kind_name(kind: NodeKind) -> &'static str {
     match kind {
         NodeKind::FrontMatter => "front",
