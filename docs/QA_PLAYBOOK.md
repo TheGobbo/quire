@@ -178,16 +178,22 @@ const controls = await page.evaluate(() => window.__quireAgent.visibleSnapshot()
 // returns a promise. With `closed: true` it clicks through tabs and selects, so run it with no
 // modal open: the bridge rejects it while one is.
 const all = await page.evaluate(() => window.__quireAgent.query({ closed: true }));
-// `within` returns that one component with all its `items`, read without opening it.
-const trims = await page.evaluate(() => window.__quireAgent.query({ within: 'Trim preset' }));
 const sizes = await page.evaluate(() => window.__quireAgent.query({ text: 'size', kind: 'number-input' }));
 
 // Many steps in one call. Check `ok` and `error.step`. A pressed button's step waits for its
 // work, so after `Typeset Full Book`, the book layout has settled.
 const result = await page.evaluate(() => window.__quireAgent.act({ steps: [
-  { ref: 'Trim preset', action: 'setValue', args: ['trade'] },
   { ref: 'Size (pt)', action: 'setValue', args: [11] },
   { ref: 'Typeset Full Book', action: 'press' },
+] }));
+
+// A select in a dialog. `within` returns that one component with all its `items`, read without
+// opening it, and `act()` picks one and closes the dialog.
+await page.getByTestId('ribbon-page-paper').click();
+const pageSizes = await page.evaluate(() => window.__quireAgent.query({ within: 'Page size' }));
+await page.evaluate(() => window.__quireAgent.act({ steps: [
+  { ref: 'Page size', action: 'setValue', args: ['trade'] },
+  { ref: 'Close', action: 'press' },
 ] }));
 
 // Record every change while you probe. Each change has `ref`, `component`, `label`, `key`
