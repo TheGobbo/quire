@@ -300,6 +300,50 @@ describe('keeping a note inside the stage', () => {
   it('keeps the start of a note wider or taller than the stage in view', () => {
     expect(at({ left: -50, top: -50, width: 500, height: 800 })).toMatchObject({ left: 4, top: 64 });
   });
+
+  it('follows a scrolled stage without subscribing again on each frame', () => {
+    const frame = holdFrames();
+    let observed = 0;
+    vi.stubGlobal('ResizeObserver', class {
+      observe() { observed++; }
+      disconnect() {}
+    });
+    const scrollSubscribed = vi.spyOn(document, 'addEventListener');
+    // The stage is the 1024 x 768 window. Each scroll moves the note 10px further past the pill.
+    let scrolled = 0;
+    const rect = (left: number, top: number, width: number, height: number) =>
+      ({ left, top, width, height, right: left + width, bottom: top + height, x: left, y: top, toJSON() {} }) as DOMRect;
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+      if (this.hasAttribute('data-page-side')) return rect(0, 0, 1024, 768);
+      if (this.hasAttribute('data-change-note')) {
+        const [, dx = '0', dy = '0'] = /translate\((-?\d+)px, (-?\d+)px\)/.exec((this as HTMLElement).style.transform) ?? [];
+        return rect(100 + Number(dx), 690 + scrolled * 10 + Number(dy), 180, 60);
+      }
+      return rect(100, 100, 50, 20);
+    });
+    const slot = document.createElement('div');
+    slot.dataset.pageSide = 'right';
+    slot.append(host);
+    document.body.append(slot);
+    try {
+      show(CUES.filter((cue) => cue.key === 'folio'), 4);
+      const shown = () => (note('folio') as HTMLElement).style.transform;
+      // Above the pill's band: 768 - 52 - 4 = 712, so a note from 690 to 750 moves up 38px.
+      expect(shown()).toBe('translate(0px, -38px)');
+      const subscribed = { observed, scroll: scrollSubscribed.mock.calls.filter(([type]) => type === 'scroll').length };
+      for (let i = 0; i < 3; i++) {
+        scrolled++;
+        act(() => document.dispatchEvent(new Event('scroll')));
+        frame();
+      }
+      expect(shown()).toBe('translate(0px, -68px)');
+      expect({ observed, scroll: scrollSubscribed.mock.calls.filter(([type]) => type === 'scroll').length }).toEqual(subscribed);
+    } finally {
+      document.body.replaceChildren();
+      vi.unstubAllGlobals();
+      vi.restoreAllMocks();
+    }
+  });
 });
 
 it('marks a page only once the page itself is painted', async () => {
