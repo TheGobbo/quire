@@ -39,7 +39,7 @@
   width: max-content;
   max-width: 180px;
   padding: var(--q-space-1) var(--q-space-1) var(--q-space-1) var(--q-space-2);
-  border-left: 3px solid var(--q-figure-accent);
+  border-left: 3px solid var(--q-accent);
   border-radius: var(--q-radius-sm);
   background: var(--q-bg-surface);
   box-shadow: var(--q-shadow-md);
@@ -149,6 +149,11 @@
   max-width: 320px;
 }
 
+/* The Text view sets its blocks in UI ink on the card, which is dark in Dark, not on paper. */
+.textLayer .mark[data-compare] {
+  border-color: color-mix(in srgb, var(--q-ink-primary) 28%, transparent);
+}
+
 /* The paragraph as it read before, laid over the live one in its own type. It takes the
    pointer, so the paragraph cannot be edited while Before shows. */
 .beforeText {
@@ -162,9 +167,9 @@
 }
 
 /* The Custom Highlight API cannot set the weight or an inset shadow, so the live glyphs get the
-   tint and an underline in the same colour. */
+   tint and an underline in the same colour: the UI accent, as they sit on the card. */
 ::highlight(quire-change-glyph) {
-  background-color: color-mix(in srgb, var(--q-figure-accent) 30%, transparent);
-  text-decoration: underline 2px var(--q-figure-accent);
+  background-color: color-mix(in srgb, var(--q-accent) 30%, transparent);
+  text-decoration: underline 2px var(--q-accent);
   text-underline-offset: 3px;
 }
