@@ -131,7 +131,7 @@ async function mount(dialog: (typeof dialogs)[number]) {
       ),
     };
   };
-  return { part, seen };
+  return { part, seen, store };
 }
 
 describe.each(dialogs)('a press on a drawn part of $name', (dialog) => {
@@ -169,4 +169,24 @@ describe.each(dialogs)('a press on a drawn part of $name', (dialog) => {
       }
     },
   );
+});
+
+describe('a press on a drawn part that leads to another section', () => {
+  it('keeps the number typed in the field it leaves', async () => {
+    const dialog = dialogs.find((d) => d.name === 'Book Options')!;
+    await mount(dialog);
+    const input = () => byId('input-chapter-top-space') as HTMLInputElement;
+    const typed = input().value === '5' ? '6' : '5';
+    await act(async () => {
+      input().focus();
+      input().value = typed;
+      input().dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    // The page number leads to the running heads section, which unmounts the field.
+    await press(byId(dialog.stage).querySelector('[data-link="pageNumbers"]')!);
+    expect(byId('options-section-heads').getAttribute('aria-selected')).toBe('true');
+    expect(document.querySelector('[data-testid="input-chapter-top-space"]')).toBeNull();
+    await press(byId('options-section-opener'));
+    expect(input().value).toBe(typed);
+  });
 });

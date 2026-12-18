@@ -3,7 +3,7 @@ import { isUsableFocusTarget } from '../dialogFocus';
 import { ChevronDown, ChevronUp } from '../icons';
 import { useUiLabels } from '../labels';
 import { QButton } from '../QButton';
-import { QDialog, QScrollCue } from '../QOverlays';
+import { flushFocusedNumberInput, QDialog, QScrollCue } from '../QOverlays';
 import { QPendingSpinner } from '../QPreviewStage';
 import { QBadge } from '../QPrimitives';
 import { QSegmentedControl } from '../QToggles';
@@ -20,7 +20,7 @@ import {
 import { createPressTracker, type PressTracker } from './QOptionsFieldNote';
 import { OptionsDialogActionsContext, OptionsLinkedFieldContext } from './QOptionsField';
 import { QOptionsSheet } from './QOptionsSheet';
-import { useOptionsState } from './useOptionsState';
+import { findPartOwner, useOptionsState } from './useOptionsState';
 import navStyles from '../navigation.module.css';
 import styles from './options.module.css';
 
@@ -314,12 +314,20 @@ export function QOptionsDialog<
 
   const handlePartClick = useCallback(
     (part: TPart) => {
+      // A number field commits typed text on blur, and a part that leads to another section
+      // unmounts it with no blur. Commit it first unless the part leads back to its own row, so a
+      // repeated press still leaves the field as it is.
+      const focusedRow = document.activeElement?.closest('[data-field]') ?? null;
+      const target = findPartOwner(state.visibleSections, values, part);
+      if (focusedRow && focusedRow.getAttribute('data-field') !== target?.field.id) {
+        flushFocusedNumberInput(scrollEl?.contains(focusedRow) ? focusedRow : null);
+      }
       const owner = state.locatePartOwner(part);
       if (!owner) return;
       setFocusRequest((prev) => ({ fieldId: owner.fieldId, seq: (prev?.seq ?? 0) + 1 }));
       setJump({ fieldId: owner.fieldId, sectionId: owner.sectionId });
     },
-    [state],
+    [state, values, scrollEl],
   );
 
   const isLinked = useCallback(
