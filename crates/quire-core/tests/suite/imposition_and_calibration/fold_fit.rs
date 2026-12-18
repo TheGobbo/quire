@@ -5,7 +5,7 @@ use quire_core::importer::{Importer, MarkdownImporter};
 use quire_core::impose::plan::SHEET_PRESETS;
 use quire_core::model::bounds::{TEXT_BLOCK_MIN_MM, TRIM_HEIGHT_MIN_MM, TRIM_WIDTH_MIN_MM};
 use quire_core::model::{ImpositionFormat, ImpositionSpec, LayoutSpec, MM_TO_PT, PageSizeMode};
-use quire_core::policy::NARROW_MEASURE_MIN_EM;
+use quire_core::policy::{LETTERS_PER_EM, NARROW_MEASURE_MIN_EM};
 use quire_core::session::{
     ImpositionPatch, MarginsHeld, QuireSession, TypographyPatch, VolumeSettingsView,
 };
@@ -507,10 +507,16 @@ fn a_compiled_fit_book_warns_of_a_narrow_column_exactly_below_the_measure_floor(
                 measure_em < NARROW_MEASURE_MIN_EM,
                 "{paper} {format:?}: {measure_em} em"
             );
-            if let Some(WarningDetail::NarrowTextColumn { min_em, .. }) =
-                narrow.and_then(|w| w.detail.clone())
+            if let Some(WarningDetail::NarrowTextColumn {
+                min_em,
+                font_size_pt,
+                letters,
+                ..
+            }) = narrow.and_then(|w| w.detail.clone())
             {
                 assert_eq!(min_em, NARROW_MEASURE_MIN_EM);
+                assert_eq!(font_size_pt, layout.font_size_pt);
+                assert_eq!(letters, (measure_em * LETTERS_PER_EM).round() as u32);
             }
             narrow_cases.push(narrow.is_some());
         }

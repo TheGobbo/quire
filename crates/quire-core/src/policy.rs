@@ -182,6 +182,12 @@ pub const SPINE_THICKNESS_WARNING_MM: f64 = 40.0;
 /// Sextodecimo page about 12 em, so the warning starts at the smallest fold.
 pub const NARROW_MEASURE_MIN_EM: f64 = 15.0;
 
+/// About how many letters of a book face one body em holds, to name a measure in letters a line.
+///
+/// Calibration: the average lowercase letter of a book face with its word space is about half
+/// an em wide, the rule of thumb behind `NARROW_MEASURE_MIN_EM`.
+pub const LETTERS_PER_EM: f64 = 2.0;
+
 /// Maximum number of faces permitted inside a single TrueType / OpenType Collection (`.ttc`).
 ///
 /// Calibration: CJK Super OTC bundles (such as Noto Serif/Sans CJK) contain up to 40 faces;

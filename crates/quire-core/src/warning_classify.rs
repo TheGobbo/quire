@@ -189,6 +189,10 @@ pub enum WarningDetail {
     NarrowTextColumn {
         measure_em: f64,
         min_em: f64,
+        /// The body size the measure is counted in.
+        font_size_pt: f64,
+        /// About how many letters a line holds, at `LETTERS_PER_EM`.
+        letters: u32,
     },
     /// A Fit page keeps these margins below the proportions they were set in, to leave the text
     /// block its smallest size.
@@ -2113,14 +2117,22 @@ impl StructuredWarning {
         )
     }
 
-    pub(crate) fn narrow_text_column(measure_em: f64, min_em: f64) -> Self {
+    pub(crate) fn narrow_text_column(measure_em: f64, min_em: f64, font_size_pt: f64) -> Self {
+        let letters = (measure_em * crate::policy::LETTERS_PER_EM)
+            .round()
+            .max(0.0) as u32;
         let measure_em = round1(measure_em);
         Self::new(
             WarningCode::NarrowTextColumn,
             format!(
                 "The text block is {measure_em:.1} em wide, below {min_em} em. Justified lines this short open wide word gaps."
             ),
-            Some(WarningDetail::NarrowTextColumn { measure_em, min_em }),
+            Some(WarningDetail::NarrowTextColumn {
+                measure_em,
+                min_em,
+                font_size_pt,
+                letters,
+            }),
         )
     }
 
