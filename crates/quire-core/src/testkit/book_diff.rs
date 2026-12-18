@@ -489,10 +489,17 @@ struct Style {
     in_caption: bool,
 }
 
-/// The same bytes, or the same pixels after a lossless conversion such as WebP to PNG for Word.
+/// The same bytes, or, for a WebP picture that came back as a PNG (the Word export's one lossless
+/// conversion), the same pixels. Any other change of bytes is a change of picture: an export that
+/// re-encoded pictures or dropped their colour profiles would alter print.
 fn same_picture(expected: &Asset, actual: &Asset) -> bool {
     if expected.mime == actual.mime && expected.bytes == actual.bytes {
         return true;
+    }
+    if !(expected.mime.eq_ignore_ascii_case("image/webp")
+        && actual.mime.eq_ignore_ascii_case("image/png"))
+    {
+        return false;
     }
     let pixels = |a: &Asset| image::load_from_memory(&a.bytes).ok().map(|i| i.to_rgba8());
     matches!((pixels(expected), pixels(actual)), (Some(e), Some(a)) if e == a)
