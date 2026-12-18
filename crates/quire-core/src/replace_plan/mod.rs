@@ -821,6 +821,62 @@ mod tests {
     }
 
     #[test]
+    fn pictures_kept_for_left_out_chapters_count_toward_the_archive_size() {
+        let mut svg = b"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 4 4'>".to_vec();
+        svg.extend(std::iter::repeat_n(b' ', 4096));
+        svg.extend(b"<rect width='4' height='4'/></svg>");
+        let mut old_assets = AssetStore::default();
+        old_assets.insert("plate.svg", "image/svg+xml", svg);
+        let old_work = Work {
+            tree: vec![
+                leaf(1, "One", vec![para("First chapter prose.")]),
+                leaf(
+                    2,
+                    "Plate",
+                    vec![Block::Image {
+                        asset_id: AssetId("plate.svg".into()),
+                        alt: String::new(),
+                        caption: None,
+                    }],
+                ),
+            ],
+            assets: old_assets,
+            next_node_id: Some(3),
+            ..Default::default()
+        };
+        let mut proj = Project::from_work(old_work);
+        proj.volumes[0].node_ids = vec![NodeId(1)];
+        let incoming = || Work {
+            tree: vec![leaf(10, "One", vec![para("First chapter prose.")])],
+            ..Default::default()
+        };
+        // Fonts fill the archive up to just below the kept picture's size.
+        let fonts =
+            |headroom: usize| crate::policy::MAX_ARCHIVE_TOTAL_BYTES - 4 * 1024 * 1024 - headroom;
+        let build = |headroom: usize| {
+            build_replace_plan(
+                &proj,
+                proj.work().expect("literary work"),
+                incoming(),
+                ReplacePlanRequest {
+                    stage_id: "stage-test".into(),
+                    state_version: 1,
+                    source_digest: "deadbeef".into(),
+                    options: ReplaceManuscriptStageOptions::default(),
+                    referenced_font_bytes: fonts(headroom),
+                    max_undo_asset_bytes: 64 * 1024 * 1024,
+                },
+            )
+        };
+        let (_, report) = build(64 * 1024).expect("room for the kept picture");
+        assert_eq!(report.excluded_chapters_kept, 1);
+        assert!(matches!(
+            build(1024),
+            Err(SessionError::ProjectArchiveFull { .. })
+        ));
+    }
+
+    #[test]
     fn chapters_left_out_of_print_and_missing_from_the_file_stay_in_place_and_left_out() {
         let svg = b"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 4 4'><rect width='4' height='4'/></svg>".to_vec();
         let mut old_assets = AssetStore::default();
