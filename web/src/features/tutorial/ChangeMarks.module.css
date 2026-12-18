@@ -93,7 +93,6 @@
 
 .noteTools {
   display: flex;
-  margin-inline-start: auto;
 }
 
 /* One pulse on arrival, the ring's own ping, then the mark stands still. */
@@ -135,4 +134,37 @@
 .glyph[data-before] {
   background: color-mix(in srgb, var(--q-danger) 22%, transparent);
   box-shadow: inset 0 -2px 0 var(--q-danger);
+}
+
+/* The Text view's layer over the manuscript column: it only holds marks, notes and the Before text. */
+.textLayer {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+}
+
+/* Under a paragraph the note has the room for its Before and After switch on one line. */
+.textLayer .note {
+  max-width: 320px;
+}
+
+/* The paragraph as it read before, laid over the live one in its own type. It takes the
+   pointer, so the paragraph cannot be edited while Before shows. */
+.beforeText {
+  position: absolute;
+  box-sizing: border-box;
+  margin: 0;
+  background: var(--q-bg-card);
+  color: var(--q-ink-primary);
+  overflow-wrap: break-word;
+  pointer-events: auto;
+}
+
+/* The Custom Highlight API cannot set the weight or an inset shadow, so the live glyphs get the
+   tint and an underline in the same colour. */
+::highlight(quire-change-glyph) {
+  background-color: color-mix(in srgb, var(--q-figure-accent) 30%, transparent);
+  text-decoration: underline 2px var(--q-figure-accent);
+  text-underline-offset: 3px;
 }

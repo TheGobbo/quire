@@ -53,7 +53,9 @@ it('marks only the cues printed on its own page, where the core measured them', 
   show(CUES, 4);
   const [folio, widow] = marks();
   expect(marks().map((el) => el.dataset.changeCue)).toEqual(['folio', 'widow-4']);
-  expect(folio.style).toMatchObject({ left: '25%', top: '50%', width: '12.5%', height: '6.25%' });
+  expect(folio.style).toMatchObject({
+    left: 'calc(25% - 3px)', top: 'calc(50% - 3px)', width: 'calc(12.5% + 6px)', height: 'calc(6.25% + 6px)',
+  });
   expect(folio.dataset).toMatchObject({ changeKind: 'folio', changeMode: 'here' });
   expect(folio.dataset.changePage).toBeUndefined();
   // No measured box: the mark stands for the whole page.
