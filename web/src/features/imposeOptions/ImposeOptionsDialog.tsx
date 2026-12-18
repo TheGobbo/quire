@@ -22,7 +22,6 @@ import {
   stackHeightForCaliper,
 } from './caliperStack';
 import { buildImposeOptionsSections } from './imposeOptions.options';
-import { useCenterWordingPolish } from './centerWordingPolish';
 import {
   buildImposeDialogResetPatch,
   canStageImposition,
@@ -90,8 +89,6 @@ function PreviewViewSync({
  * dimensions, 3D Signatures diagram, and blur/Enter commit text fields).
  */
 export function ImposeOptionsDialog() {
-  // polish candidate: center-wording (`centerWordingPolish.ts`). Re-renders on a switch.
-  useCenterWordingPolish();
   const i18n = useI18n();
   const { t, formatNumber } = i18n;
   const {

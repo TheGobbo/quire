@@ -48,7 +48,6 @@ import {
   SOURCE_ROTATION_LABELS,
 } from './imposeOptionsModel';
 import { buildSheetFields } from './sheetFields';
-import { centerWordingLabel } from './centerWordingPolish';
 
 type Translate = I18nContextValue['t'];
 type FormatNumber = I18nContextValue['formatNumber'];
@@ -398,8 +397,7 @@ export function buildImposeOptionsSections(
       },
       {
         id: 'print_offset_x_mm',
-        // polish candidate: center-wording (`centerWordingPolish.ts`).
-        label: centerWordingLabel('x', t('impose.printOffsetX')),
+        label: t('impose.printOffsetX'),
         title: t('tip.printOffsetX'),
         control: 'number',
         boundKey: 'print_offset_x_mm',
@@ -412,8 +410,7 @@ export function buildImposeOptionsSections(
       },
       {
         id: 'print_offset_y_mm',
-        // polish candidate: center-wording (`centerWordingPolish.ts`).
-        label: centerWordingLabel('y', t('impose.printOffsetY')),
+        label: t('impose.printOffsetY'),
         title: t('tip.printOffsetY'),
         control: 'number',
         boundKey: 'print_offset_y_mm',
