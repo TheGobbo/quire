@@ -2,7 +2,7 @@
 import type { PDFDocumentProxy } from 'pdfjs-dist';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PdfPageCanvas } from '@/features/canvas/PdfPageCanvas';
 import { I18nProvider } from '@/i18n';
 import { createStudioStore } from '@/state/store/createStudioStore';
@@ -105,14 +105,37 @@ it('hides the mark it belongs to when the learner presses ×', () => {
   expect(dismiss).toHaveBeenCalledWith('orphan-5');
 });
 
-it('moves focus on from a hidden note: to the next note, else to the guide', () => {
-  document.body.append(host);
-  try {
-    const next = document.createElement('button');
-    next.dataset.testid = 'tutorial-next';
-    document.body.append(next);
+describe('moving focus on from a hidden note', () => {
+  const hideOf = (key: string) => note(key).querySelector<HTMLButtonElement>('button[aria-label="Hide this mark"]')!;
+  /** The guide's controls, by the attributes the guide renders. */
+  function guide(...parts: ('next' | 'skip' | 'title')[]) {
+    const els = parts.map((part) => {
+      const el = document.createElement(part === 'title' ? 'h2' : 'button');
+      if (part === 'title') {
+        el.dataset.tutorialTitle = '';
+        el.tabIndex = -1;
+      } else el.dataset.tutorialTarget = part;
+      document.body.append(el);
+      return el;
+    });
+    return els;
+  }
+  /** The page slot the canvas mounts the marks in. */
+  function onPage(page: number) {
+    const slot = document.createElement('div');
+    slot.dataset.canvasPage = String(page);
+    slot.append(host);
+    document.body.append(slot);
+    return slot;
+  }
+  afterEach(() => {
+    document.body.replaceChildren();
+  });
+
+  it('goes to the next note, else to the guide\'s Next', () => {
+    const [next] = guide('next', 'title');
+    onPage(4);
     show(CUES, 4);
-    const hideOf = (key: string) => note(key).querySelector<HTMLButtonElement>('button[aria-label="Hide this mark"]')!;
     hideOf('folio').focus();
     act(() => hideOf('folio').click());
     expect(document.activeElement).toBe(hideOf('widow-4'));
@@ -120,10 +143,29 @@ it('moves focus on from a hidden note: to the next note, else to the guide', () 
     hideOf('widow-4').focus();
     act(() => hideOf('widow-4').click());
     expect(document.activeElement).toBe(next);
-    next.remove();
-  } finally {
-    host.remove();
-  }
+  });
+
+  it('goes to Skip, else the guide title, while the step has no Next', () => {
+    const [skip, title] = guide('skip', 'title');
+    onPage(4);
+    show(CUES.filter((cue) => cue.key === 'folio'), 4);
+    hideOf('folio').focus();
+    act(() => hideOf('folio').click());
+    expect(document.activeElement).toBe(skip);
+    skip.remove();
+    show(CUES.filter((cue) => cue.key === 'folio'), 4);
+    hideOf('folio').focus();
+    act(() => hideOf('folio').click());
+    expect(document.activeElement).toBe(title);
+  });
+
+  it('stays on the marked page when no guide control shows, never on the body', () => {
+    const slot = onPage(4);
+    show(CUES.filter((cue) => cue.key === 'folio'), 4);
+    hideOf('folio').focus();
+    act(() => hideOf('folio').click());
+    expect(document.activeElement).toBe(slot);
+  });
 });
 
 it('says each note once per visit through one live region, not from the notes themselves', () => {
