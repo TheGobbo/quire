@@ -30,7 +30,9 @@ use crate::model::{
     AddedPagePosition, Asset, AssetId, BookLanguage, ChapterLabelWord, ChapterNumbers,
     ContractBounds, ImageSpec, LayoutSpec, LiteraryNode, NodeId, NodeKind, PageDirection,
     PhysicalBook, ProjectSource, QUIRE_VERSION, SourceKind, SourceWritingMode, TextDirection,
-    TrimPreset, Work, bounds::BOUNDS, is_cjk_traditionally_vertical_language,
+    TrimPreset, Work,
+    bounds::{BOUNDS, TEXT_BLOCK_MIN_MM},
+    is_cjk_traditionally_vertical_language,
     layout::default_toc_title_for_language,
 };
 use crate::structure::{
@@ -564,6 +566,7 @@ impl QuireSession {
                 .map(|(horizontal, vertical)| MarginsHeld {
                     horizontal,
                     vertical,
+                    text_mm: TEXT_BLOCK_MIN_MM,
                 }),
             effective_chapter_break_space_mm: effective_chapter_break_space_mm(&vol.layout),
             title_page_lines,

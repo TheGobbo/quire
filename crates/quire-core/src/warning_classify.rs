@@ -199,6 +199,8 @@ pub enum WarningDetail {
     MarginsHeldForText {
         horizontal: bool,
         vertical: bool,
+        /// The text block size the held margins leave.
+        text_mm: f64,
     },
     MissingGlyphs {
         distinct_count: usize,
@@ -2150,6 +2152,7 @@ impl StructuredWarning {
             Some(WarningDetail::MarginsHeldForText {
                 horizontal,
                 vertical,
+                text_mm: crate::model::bounds::TEXT_BLOCK_MIN_MM,
             }),
         )
     }
