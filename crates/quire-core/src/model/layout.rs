@@ -2292,12 +2292,12 @@ impl LayoutSpec {
     }
 }
 
+/// One axis of opposite margins: `(axis, [first, second, trim] field names, margins, trim, page
+/// the margins were set on)`.
+type MarginAxisRoom<'a> = (MarginAxis, [&'a str; 3], [f64; 2], f64, f64);
+
 /// The first axis whose two opposite margins leave less than the text block floor on its trim.
-/// Each axis is `(axis, [first, second, trim] field names, margins, trim, page the margins were
-/// set on)`.
-fn margin_shortfall(
-    axes: [(MarginAxis, [&str; 3], [f64; 2], f64, f64); 2],
-) -> Option<RoomShortfall> {
+fn margin_shortfall(axes: [MarginAxisRoom<'_>; 2]) -> Option<RoomShortfall> {
     axes.into_iter()
         .find_map(|(axis, fields, margins, trim, from)| {
             (margins[0] + margins[1] > trim - TEXT_BLOCK_MIN_MM).then(|| RoomShortfall::Margins {
