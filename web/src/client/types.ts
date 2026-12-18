@@ -152,6 +152,7 @@ export type {
   ImpositionPatch,
   ImpositionPreviewQuery,
   ImpositionPreviewResult,
+  ImpositionShiftField,
   ImpositionSpec,
   ImpositionSummary,
   Inline,

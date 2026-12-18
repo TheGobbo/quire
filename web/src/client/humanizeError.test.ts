@@ -694,10 +694,11 @@ describe('humanizeError', () => {
     for (const { code, tr } of [{ code: 'en', tr: en }, ...NON_ENGLISH]) {
       for (const detail of [
         (side: ClipSide): WarningDetail =>
-          ({ kind: 'back_page_clipped', side, horizontal: true, vertical: false, hidden_signatures: [] }),
+          ({ kind: 'back_page_clipped', side, horizontal: true, vertical: false, hidden_signatures: [], fields: [] }),
         (side: ClipSide): WarningDetail =>
-          ({ kind: 'back_page_clipped', side, horizontal: false, vertical: true, hidden_signatures: [1] }),
-        (side: ClipSide): WarningDetail => ({ kind: 'back_marks_clipped', side, fold: true, trim: false, sewing: false }),
+          ({ kind: 'back_page_clipped', side, horizontal: false, vertical: true, hidden_signatures: [1], fields: [] }),
+        (side: ClipSide): WarningDetail =>
+          ({ kind: 'back_marks_clipped', side, fold: true, trim: false, sewing: false, fields: [] }),
       ]) {
         const texts = sides.map((side) => formatStructuredWarning({
           code: detail(side).kind as 'back_page_clipped' | 'back_marks_clipped', message: '', detail: detail(side),
@@ -721,13 +722,13 @@ describe('humanizeError', () => {
       { kind: 'creep_limited', required_mm: 17.2, applied_mm: 15 },
       { kind: 'creep_clips_page', loss_mm: 3, hidden_signatures: [] },
       { kind: 'creep_clips_page', loss_mm: 12, hidden_signatures: [1] },
-      { kind: 'back_page_clipped', side: 'back', horizontal: true, vertical: false, hidden_signatures: [1] },
-      { kind: 'back_page_clipped', side: 'back', horizontal: true, vertical: true, hidden_signatures: [] },
-      { kind: 'back_marks_clipped', side: 'back', fold: true, trim: false, sewing: true },
-      { kind: 'back_page_clipped', side: 'front', horizontal: false, vertical: true, hidden_signatures: [] },
-      { kind: 'back_page_clipped', side: 'both', horizontal: true, vertical: false, hidden_signatures: [2] },
-      { kind: 'back_marks_clipped', side: 'front', fold: false, trim: true, sewing: false },
-      { kind: 'back_marks_clipped', side: 'both', fold: true, trim: true, sewing: false },
+      { kind: 'back_page_clipped', side: 'back', horizontal: true, vertical: false, hidden_signatures: [1], fields: ['back_offset_x_mm'] },
+      { kind: 'back_page_clipped', side: 'back', horizontal: true, vertical: true, hidden_signatures: [], fields: ['back_offset_x_mm', 'back_offset_y_mm'] },
+      { kind: 'back_marks_clipped', side: 'back', fold: true, trim: false, sewing: true, fields: ['back_offset_y_mm'] },
+      { kind: 'back_page_clipped', side: 'front', horizontal: false, vertical: true, hidden_signatures: [], fields: ['print_offset_y_mm'] },
+      { kind: 'back_page_clipped', side: 'both', horizontal: true, vertical: false, hidden_signatures: [2], fields: ['print_offset_x_mm'] },
+      { kind: 'back_marks_clipped', side: 'front', fold: false, trim: true, sewing: false, fields: ['print_offset_x_mm'] },
+      { kind: 'back_marks_clipped', side: 'both', fold: true, trim: true, sewing: false, fields: ['print_offset_y_mm'] },
       { kind: 'spine_bounds_suppressed', head: true, tail: false },
       { kind: 'spine_bounds_suppressed', head: false, tail: true },
       { kind: 'spine_bounds_suppressed', head: true, tail: true },

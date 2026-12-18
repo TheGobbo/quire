@@ -5,7 +5,7 @@ use super::{
 };
 use lopdf::Document;
 use lopdf::content::Content;
-use quire_core::diagnostics::{ClipSide, StructuredWarning, WarningDetail};
+use quire_core::diagnostics::{ClipSide, ImpositionShiftField, StructuredWarning, WarningDetail};
 use quire_core::model::{
     AssetId, Block, ImagePlacement, ImageSpecPatch, Inline, LiteraryNode, MM_TO_PT, NodeId,
     NodeKind, PageArtworkFit, Work, WorkMetadata,
@@ -484,17 +484,48 @@ fn imported_pages_warn_on_the_face_the_print_correction_pushes_past_the_edge() {
         source_page_h_mm: Some(210.0),
         ..Default::default()
     };
-    for (centre, back, expected) in [
-        ((0.0, 0.0), (0.0, 0.0), None),
+    use ImpositionShiftField::{BackOffsetX, BackOffsetY, PrintOffsetX, PrintOffsetY};
+    for (centre, back, expected, fields) in [
+        ((0.0, 0.0), (0.0, 0.0), None, &[][..]),
         // The back undoes the front's X correction, so only the front moves.
-        ((2.0, 0.0), (2.0, 0.0), Some((ClipSide::Front, true, false))),
-        ((-3.0, 0.0), (0.0, 0.0), Some((ClipSide::Both, true, false))),
+        (
+            (2.0, 0.0),
+            (2.0, 0.0),
+            Some((ClipSide::Front, true, false)),
+            &[PrintOffsetX][..],
+        ),
+        (
+            (-3.0, 0.0),
+            (0.0, 0.0),
+            Some((ClipSide::Both, true, false)),
+            &[PrintOffsetX],
+        ),
         (
             (0.0, 1.0),
             (0.0, -1.0),
             Some((ClipSide::Front, false, true)),
+            &[PrintOffsetY],
         ),
-        ((0.0, 0.0), (0.0, 1.5), Some((ClipSide::Back, false, true))),
+        (
+            (0.0, 0.0),
+            (0.0, 1.5),
+            Some((ClipSide::Back, false, true)),
+            &[BackOffsetY],
+        ),
+        // The back moves by 2 + 3 = 5 mm: both fields push it.
+        (
+            (-3.0, 0.0),
+            (2.0, 0.0),
+            Some((ClipSide::Both, true, false)),
+            &[PrintOffsetX, BackOffsetX],
+        ),
+        // The back moves by 2 - 3 = -1 mm: reducing Back X would widen its clip.
+        (
+            (3.0, 0.0),
+            (2.0, 0.0),
+            Some((ClipSide::Both, true, false)),
+            &[PrintOffsetX],
+        ),
     ] {
         let spec = ImpositionSpec {
             sheets_per_signature: 1,
@@ -507,6 +538,13 @@ fn imported_pages_warn_on_the_face_the_print_correction_pushes_past_the_edge() {
         let preview = preview_imposition(&spec, &query).unwrap();
         let imposed = impose_folio_pdf(&pdf, &spec).unwrap();
         let ctx = format!("centre {centre:?} back {back:?}");
+        for warnings in [&preview.structured_warnings, &imposed.structured_warnings] {
+            let named = warnings.iter().find_map(|w| match &w.detail {
+                Some(WarningDetail::BackPageClipped { fields, .. }) => Some(fields.as_slice()),
+                _ => None,
+            });
+            assert_eq!(named.unwrap_or_default(), fields, "{ctx}");
+        }
         assert_eq!(
             edge_warning(&preview.structured_warnings),
             expected,

@@ -6,7 +6,9 @@ use super::geometry::{
 };
 use super::placement::{PlacedPage, PlacementGrid};
 use super::{CreepMode, PagePositioning, ScalingMode, SignaturePlan};
-use crate::diagnostics::{ClipSide, SignatureMargin, StructuredWarning, WarningDetail};
+use crate::diagnostics::{
+    ClipSide, ImpositionShiftField, SignatureMargin, StructuredWarning, WarningDetail,
+};
 use crate::model::{LayoutSpec, MAX_CREEP_MM, PdfSourceInfo};
 use crate::policy::SPINE_THICKNESS_WARNING_MM;
 use crate::structure::estimate_spine_thickness_mm;
@@ -120,6 +122,7 @@ pub(crate) fn mark_warnings(
             front.fold || back.fold,
             front.trim || back.trim,
             front.sewing || back.sewing,
+            ImpositionShiftField::reducing(spec, front.axes, back.axes),
         ));
     }
     warnings
@@ -392,7 +395,7 @@ pub(super) fn print_preflight<'a>(
         plan.sheets_per_sig.len(),
         None,
     ));
-    warnings.extend(checks.warnings());
+    warnings.extend(checks.warnings(spec));
     if !source.upright {
         warnings.extend(checks.scaling_warning(spec, false));
     }
@@ -492,10 +495,9 @@ struct PrintedSpine {
 
 struct EdgeClip {
     page: usize,
-    front: bool,
-    back: bool,
-    horizontal: bool,
-    vertical: bool,
+    /// The axes `[horizontal, vertical]` each face is clipped on.
+    front: [bool; 2],
+    back: [bool; 2],
     hidden: bool,
 }
 
@@ -681,16 +683,17 @@ impl PlacementChecks {
         }
         let clip = self.edge.get_or_insert(EdgeClip {
             page,
-            front: false,
-            back: false,
-            horizontal: false,
-            vertical: false,
+            front: [false; 2],
+            back: [false; 2],
             hidden,
         });
-        clip.front |= !is_back;
-        clip.back |= is_back;
-        clip.horizontal |= horizontal;
-        clip.vertical |= vertical;
+        let axes = if is_back {
+            &mut clip.back
+        } else {
+            &mut clip.front
+        };
+        axes[0] |= horizontal;
+        axes[1] |= vertical;
         if (hidden && !clip.hidden) || (hidden == clip.hidden && page < clip.page) {
             clip.page = page;
             clip.hidden = hidden;
@@ -719,18 +722,19 @@ impl PlacementChecks {
         !self.edge_hidden.is_empty() || !self.gutter_hidden.is_empty()
     }
 
-    pub fn warnings(&self) -> Vec<StructuredWarning> {
+    pub fn warnings(&self, spec: &ImpositionSpec) -> Vec<StructuredWarning> {
         let mut warnings = Vec::new();
         warnings.extend(self.sizes.warning());
         if let Some(e) = &self.edge
-            && let Some(side) = ClipSide::of(e.front, e.back)
+            && let Some(side) = ClipSide::of(e.front != [false; 2], e.back != [false; 2])
         {
             warnings.push(
                 StructuredWarning::back_page_clipped(
                     side,
-                    e.horizontal,
-                    e.vertical,
+                    e.front[0] || e.back[0],
+                    e.front[1] || e.back[1],
                     self.edge_hidden.iter().copied().collect(),
+                    ImpositionShiftField::reducing(spec, e.front, e.back),
                 )
                 .on_page(Some(e.page)),
             );

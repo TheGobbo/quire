@@ -417,6 +417,7 @@ fn registration_notices_identify_the_back_guides_crossing_the_paper_edge() {
                             fold,
                             trim,
                             sewing,
+                            ..
                         }) => Some((fold, trim, sewing)),
                         _ => None,
                     })

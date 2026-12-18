@@ -10,14 +10,13 @@ import {
 } from '@/client/humanizeError';
 import type {
   BookDiagnostics,
-  ClipSide,
   ChapterPreview,
   DpiSeverity,
   ImageDiagnostic,
   ImageHeldBy,
   ImageRole,
   ImposedOutput,
-  ImpositionSpec,
+  ImpositionShiftField,
   NudgeReport,
   PrintExport,
   PreambleDecision,
@@ -87,46 +86,25 @@ export function narrowMarginEdges(
   return narrow.length ? narrow : MARGIN_EDGES;
 }
 
-type PrintOffsets = Pick<
-  ImpositionSpec,
-  'print_offset_x_mm' | 'print_offset_y_mm' | 'back_offset_x_mm' | 'back_offset_y_mm'
->;
-
 const SHIFT_FIELDS = {
-  centerX: ['impose.printOffsetX', 'input-print-offset-x'],
-  centerY: ['impose.printOffsetY', 'input-print-offset-y'],
-  backX: ['impose.offsetX', 'input-offset-x'],
-  backY: ['impose.offsetY', 'input-offset-y'],
-} as const satisfies Record<string, readonly [MessageKey, string]>;
+  print_offset_x_mm: ['impose.printOffsetX', 'input-print-offset-x'],
+  print_offset_y_mm: ['impose.printOffsetY', 'input-print-offset-y'],
+  back_offset_x_mm: ['impose.offsetX', 'input-offset-x'],
+  back_offset_y_mm: ['impose.offsetY', 'input-offset-y'],
+} as const satisfies Record<ImpositionShiftField, readonly [MessageKey, string]>;
 
 /**
- * The offset fields that can undo a clip on `side`, Center first. A front moves by the print
- * correction alone. A back moves by its offset less that correction, so the Back field is the fix
- * unless it is zero and the correction moved it. `axes` is null when the report does not say
- * which way the side moved: then only an axis that is shifted can be the cause.
+ * The offset fields the core names for a clip. A report from before it named them described a
+ * back moved by its own offset, on the clipped axes when it says which.
  */
 function shiftFixes(
-  side: ClipSide,
-  axes: { x: boolean; y: boolean } | null,
-  offsets: Partial<PrintOffsets>,
-): (typeof SHIFT_FIELDS)[keyof typeof SHIFT_FIELDS][] {
-  const fields = new Set<keyof typeof SHIFT_FIELDS>();
-  const front = side !== 'back';
-  const back = side !== 'front';
-  const center = { x: offsets.print_offset_x_mm ?? 0, y: offsets.print_offset_y_mm ?? 0 };
-  const backOffset = { x: offsets.back_offset_x_mm ?? 0, y: offsets.back_offset_y_mm ?? 0 };
-  const shifted = (axis: 'x' | 'y') =>
-    (front && center[axis] !== 0) || (back && (center[axis] !== 0 || backOffset[axis] !== 0));
-  const clipped = axes ?? (shifted('x') || shifted('y') ? { x: shifted('x'), y: shifted('y') } : { x: true, y: true });
-  for (const axis of ['x', 'y'] as const) {
-    if (!clipped[axis]) continue;
-    const upper = axis === 'x' ? 'X' : 'Y';
-    if (front) fields.add(`center${upper}`);
-    if (back) fields.add(backOffset[axis] !== 0 || center[axis] === 0 ? `back${upper}` : `center${upper}`);
-  }
-  return (Object.keys(SHIFT_FIELDS) as (keyof typeof SHIFT_FIELDS)[])
-    .filter((field) => fields.has(field))
-    .map((field) => SHIFT_FIELDS[field]);
+  fields: readonly ImpositionShiftField[] | undefined,
+  axes: { x: boolean; y: boolean } = { x: true, y: true },
+): (typeof SHIFT_FIELDS)[ImpositionShiftField][] {
+  const named = fields?.length
+    ? fields
+    : ([axes.x && 'back_offset_x_mm', axes.y && 'back_offset_y_mm'] as const).filter((f) => f !== false);
+  return named.map((field) => SHIFT_FIELDS[field]);
 }
 
 export function warningActionsFor(
@@ -136,7 +114,6 @@ export function warningActionsFor(
     creepAuto?: boolean;
     customSignatures?: boolean;
     activeVolumeId?: number;
-    offsets?: Partial<PrintOffsets>;
   } = {},
 ): ParsedWarning {
   const { t } = i18n;
@@ -219,14 +196,12 @@ export function warningActionsFor(
       };
     case 'back_page_clipped': {
       const clip = warn.detail?.kind === 'back_page_clipped' ? warn.detail : null;
-      const axes = clip ? { x: clip.horizontal, y: clip.vertical } : null;
-      return guided(...shiftFixes(clip?.side ?? 'back', axes, opts.offsets ?? {}).map(([key, testId]) =>
-        imposeOption(t(key), testId)));
+      const axes = clip ? { x: clip.horizontal, y: clip.vertical } : undefined;
+      return guided(...shiftFixes(clip?.fields, axes).map(([key, testId]) => imposeOption(t(key), testId)));
     }
     case 'back_marks_clipped': {
       const clip = warn.detail?.kind === 'back_marks_clipped' ? warn.detail : null;
-      return guided(...shiftFixes(clip?.side ?? 'back', null, opts.offsets ?? {}).map(([key, testId]) =>
-        imposeOption(t(key), testId)));
+      return guided(...shiftFixes(clip?.fields).map(([key, testId]) => imposeOption(t(key), testId)));
     }
     case 'spine_bounds_suppressed':
       return {
