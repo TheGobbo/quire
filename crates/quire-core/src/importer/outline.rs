@@ -217,7 +217,10 @@ pub fn split_heading_title_and_footnotes(inlines: &[Inline]) -> (String, Vec<Inl
     let mut raw = String::new();
     let mut footnotes = Vec::new();
     walk(inlines, &mut raw, &mut footnotes);
-    (crate::importer::postprocess::collapse_ws(&raw), footnotes)
+    (
+        crate::importer::postprocess::collapse_title_ws(&raw),
+        footnotes,
+    )
 }
 
 /// Extracts `Inline::Footnote` nodes recursively from heading inlines without building a title string.

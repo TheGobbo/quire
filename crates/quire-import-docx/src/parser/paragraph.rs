@@ -7,7 +7,8 @@ use quick_xml::events::{BytesStart, Event};
 use quire_core::edit::normalize_inlines as merge_inlines;
 use quire_core::importer::budget::format_bounded_display;
 use quire_core::importer::postprocess::{
-    collapse_ws, is_text_scene_break, normalize_inlines as trim_inlines, strip_leading_list_bullet,
+    collapse_title_ws, collapse_ws, is_text_scene_break, normalize_inlines as trim_inlines,
+    strip_leading_list_bullet,
 };
 use quire_core::importer::{ImportError, ImportStructureReason};
 use quire_core::model::{Block, Inline, TAB_STOP_COLUMNS, TextAlign};
@@ -248,7 +249,7 @@ pub(super) fn parse_body_paragraph<R: Read + std::io::Seek>(
         }
         inlines = trim_inlines(inlines);
     }
-    let mut plain = collapse_ws(&inlines_plain_text_without_footnotes(&inlines));
+    let mut plain = collapse_title_ws(&inlines_plain_text_without_footnotes(&inlines));
 
     // Handle auto-numbered headings (`w:numPr` on heading paragraph or inherited from heading style).
     if is_structural_heading
@@ -270,7 +271,7 @@ pub(super) fn parse_body_paragraph<R: Read + std::io::Seek>(
             let mut prefixed = vec![Inline::Text(format!("{prefix} "))];
             prefixed.extend(inlines);
             inlines = trim_inlines(merge_inlines(prefixed));
-            plain = collapse_ws(&inlines_plain_text_without_footnotes(&inlines));
+            plain = collapse_title_ws(&inlines_plain_text_without_footnotes(&inlines));
         }
     }
 
@@ -327,7 +328,7 @@ pub(super) fn parse_body_paragraph<R: Read + std::io::Seek>(
         if let Some(ParsedItem::Image(Block::Image { caption, .. })) = items.last_mut()
             && caption.is_none()
         {
-            *caption = Some(collapse_ws(&inlines_plain_text(&inlines)));
+            *caption = Some(collapse_title_ws(&inlines_plain_text(&inlines)));
             return Ok(());
         }
     }
@@ -342,7 +343,7 @@ pub(super) fn parse_body_paragraph<R: Read + std::io::Seek>(
         ctx.stats.drop_caps_flattened = ctx.stats.drop_caps_flattened.saturating_add(1);
         dc.extend(inlines);
         inlines = trim_inlines(merge_inlines(dc));
-        plain = collapse_ws(&inlines_plain_text_without_footnotes(&inlines));
+        plain = collapse_title_ws(&inlines_plain_text_without_footnotes(&inlines));
     } else if ctx.pending_drop_cap.is_some() {
         flush_pending_drop_cap(ctx, items);
     }

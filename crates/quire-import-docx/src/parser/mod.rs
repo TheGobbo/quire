@@ -16,7 +16,7 @@ use quire_core::edit::normalize_inlines as merge_inlines;
 use quire_core::importer::budget::{
     ImportContentBudget, ImportWarningLog, format_bounded_display, short_path,
 };
-use quire_core::importer::postprocess::{collapse_ws, normalize_inlines as trim_inlines};
+use quire_core::importer::postprocess::{collapse_title_ws, normalize_inlines as trim_inlines};
 use quire_core::importer::zip_io::{ZipBudget, ZipIndex};
 use quire_core::importer::{ImportError, ImportStructureReason};
 use quire_core::model::{AssetStore, Block, Inline, TextAlign};
@@ -403,7 +403,7 @@ fn flush_pending_deleted_mark_para<R: Read + std::io::Seek>(
         return Ok(());
     };
     let inlines = trim_inlines(merge_inlines(pending.inlines));
-    let plain = collapse_ws(&inlines_plain_text_without_footnotes(&inlines));
+    let plain = collapse_title_ws(&inlines_plain_text_without_footnotes(&inlines));
     if !inlines.is_empty() {
         ctx.content_budget.add_blocks(1)?;
         ctx.content_budget
