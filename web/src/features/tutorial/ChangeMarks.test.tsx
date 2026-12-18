@@ -195,6 +195,28 @@ it('says each note once per visit through one live region, not from the notes th
   expect(region().textContent).toBe('Page number, now here.');
 });
 
+it('says the same note again on a new visit, even with no visit between that showed none', () => {
+  const say = (visit: string) => act(() => root.render(
+    <I18nProvider initialLocale="en">
+      <ChangeCuesContext.Provider value={{ cues: CUES.filter((cue) => cue.key === 'folio'), dismiss: vi.fn() }}>
+        <ChangeAnnouncer visit={visit} />
+      </ChangeCuesContext.Provider>
+    </I18nProvider>,
+  ));
+  say('v1');
+  const region = host.querySelector('[data-testid="tutorial-change-announcer"]')!;
+  expect(region.textContent).toBe('Page number, now here.');
+  // A live region speaks when its content changes: the text must leave and come back.
+  const seen: string[] = [];
+  const watch = new MutationObserver(() => seen.push(region.textContent ?? ''));
+  watch.observe(region, { childList: true, characterData: true, subtree: true });
+  say('v2');
+  seen.push(...watch.takeRecords().map(() => region.textContent ?? ''));
+  watch.disconnect();
+  expect(seen.length).toBeGreaterThan(0);
+  expect(region.textContent).toBe('Page number, now here.');
+});
+
 it('sets the note outside the page on its outer side when there is room, else under or over the mark', () => {
   const room = { outside: 200, below: 300, above: 300, noteHeight: 60 };
   expect(notePlace({ ...room, side: 'left' })).toBe('outside-left');
