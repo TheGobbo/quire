@@ -679,7 +679,8 @@ export function buildOversizeEpub(opts?: {
 
 /**
  * Builds a compact 10-chapter EPUB whose chapters step across 5..14 paragraphs so multiple
- * chapters land with 1-4 short trailing lines under default A5 typography while compiling fast.
+ * chapters land with 1-4 short trailing lines under a new book's default typography while compiling
+ * fast.
  */
 export function buildShortTrailingEpub(): Buffer {
   const title = 'Short Trailing Study';
