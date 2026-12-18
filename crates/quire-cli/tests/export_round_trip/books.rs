@@ -113,6 +113,12 @@ pub fn every_feature() -> Project {
             ]),
             text("."),
         ]),
+        // Runs of the two styles touching, with no space between.
+        para(vec![
+            Inline::Strong(vec![text("The river keeps what it")]),
+            Inline::Emphasis(vec![text("takes")]),
+            Inline::Strong(vec![text(".")]),
+        ]),
         Block::Heading {
             level: 2,
             content: vec![text("A subheading")],
