@@ -444,7 +444,7 @@ fn build_tool_definitions(transport: McpTransport) -> Value {
         tool_def::<InspectStructureArgs>(
             transport,
             "inspect_structure",
-            "Read tree, capabilities, splits, estimates, undo depth, fonts, boilerplate.",
+            "Inspect tree, capabilities, splits, estimates, undo depth, fonts and boilerplate.",
             false,
         ),
         tool_def::<GetVolumeSettingsArgs>(

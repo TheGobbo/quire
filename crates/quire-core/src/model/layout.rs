@@ -986,7 +986,7 @@ pub struct ImageSpecPatch {
         feature = "schemars",
         schemars(
             with = "Option<BTreeMap<String, Option<String>>>",
-            description = "Captions keyed by 'node_id:block_idx' (null clears)."
+            description = "Per-occurrence captions keyed by 'node_id:block_idx' (null clears)."
         )
     )]
     #[cfg_attr(
