@@ -498,7 +498,10 @@ impl ImpositionSpec {
     /// Whether the printer corrections differ from zero. The offsets stay as entered when the
     /// sheet turns, since printer drivers rotate landscape pages in different ways.
     pub fn is_calibrated(&self) -> bool {
-        self.back_offset_x_mm != 0.0 || self.back_offset_y_mm != 0.0
+        self.print_offset_x_mm != 0.0
+            || self.print_offset_y_mm != 0.0
+            || self.back_offset_x_mm != 0.0
+            || self.back_offset_y_mm != 0.0
     }
 
     /// Keeps `calibrated_portrait` on the orientation the offsets were measured on, after a

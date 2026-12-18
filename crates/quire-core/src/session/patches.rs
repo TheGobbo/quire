@@ -898,7 +898,10 @@ pub struct ImpositionPatch {
 impl ImpositionPatch {
     /// Whether the patch enters printer corrections, so the sheet counts as calibrated anew.
     pub(crate) fn sets_calibration(&self) -> bool {
-        self.back_offset_x_mm.is_some() || self.back_offset_y_mm.is_some()
+        self.print_offset_x_mm.is_some()
+            || self.print_offset_y_mm.is_some()
+            || self.back_offset_x_mm.is_some()
+            || self.back_offset_y_mm.is_some()
     }
 }
 
