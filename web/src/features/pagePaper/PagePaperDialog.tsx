@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import type {
   ImpositionPatch,
   ImpositionPreviewQuery,
@@ -15,6 +15,7 @@ import { useAssetObjectUrl } from '@/features/useAssetObjectUrl';
 import { useI18n } from '@/i18n';
 import { useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
 import {
+  flushFocusedNumberInput,
   normalizeLinkParts,
   type OptionsPreviewRenderContext,
   QOptionsDialog,
@@ -125,6 +126,7 @@ export function PagePaperDialog() {
   const storeApi = useStudioStoreApi();
   const readSheet = useCallback(() => storeApi.getState().volumeSettings?.imposition, [storeApi]);
   const sheetPicks = useSheetPicks(imp, patchImposition, readSheet);
+  const resetPending = useRef(false);
   // Custom shows the width and height of a preset size while the page size stays the one it was
   // chosen at, in the same book: an undo or any other change of size ends it, as on the sheet.
   const [customTrim, setCustomTrim] = useState<{
@@ -337,9 +339,19 @@ export function PagePaperDialog() {
           atDefaults: isPagePaperAtDefaults(volumeSettings),
           testId: 'page-paper-reset',
           onReset: async () => {
-            if (!(await resetPagePaper())) return;
-            sheetPicks.clearCustom();
-            setCustomTrim(null);
+            // One reset at a time. A size or margin still being typed is saved first: some
+            // browsers keep focus in the field when a button is pressed, and its later blur
+            // would write the typed value over the reset.
+            if (resetPending.current) return;
+            resetPending.current = true;
+            try {
+              flushFocusedNumberInput(document.activeElement?.closest('[role="dialog"]') ?? null);
+              if (!(await resetPagePaper())) return;
+              sheetPicks.clearCustom();
+              setCustomTrim(null);
+            } finally {
+              resetPending.current = false;
+            }
           },
         },
         closeLabel: t('common.close'),

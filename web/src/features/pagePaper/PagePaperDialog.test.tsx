@@ -289,6 +289,39 @@ it('resets page and paper with one core command', async () => {
   expect(client.resetPagePaper).toHaveBeenCalledTimes(2);
 });
 
+it('saves a margin still being typed before the reset, and resets once while one is pending', async () => {
+  const { store, client, byId, load } = await mount();
+  const settings = () => store.getState().volumeSettings!;
+  await load({ margin_inner_mm: 21 });
+  const waiting: (() => void)[] = [];
+  vi.mocked(client.resetPagePaper).mockImplementation(async () => {
+    await new Promise<void>((resolve) => waiting.push(resolve));
+    const current = store.getState().volumeSettings!;
+    const inner = current.bounds.layout.margin_inner_mm.default;
+    return { ...current, layout: { ...current.layout, margin_inner_mm: inner }, state_version: current.state_version + 1 };
+  });
+  vi.mocked(client.setTypography).mockClear();
+  const inner = byId<HTMLInputElement>('input-margin-inner-dialog')!;
+  // Some browsers leave focus in the field when a button is clicked, so no blur saves it first.
+  await act(async () => {
+    inner.focus();
+    setInputValue(inner, '30');
+  });
+  await act(async () => byId('page-paper-reset')!.click());
+  await act(async () => byId('page-paper-reset')!.click());
+  await vi.waitFor(() => expect(waiting.length).toBeGreaterThan(0));
+  expect(vi.mocked(client.setTypography).mock.calls.map((call) => call[1])).toEqual([{ margin_inner_mm: 30 }]);
+  await act(async () => {
+    for (const resolve of waiting) resolve();
+    await vi.waitFor(() => expect(settings().layout.margin_inner_mm).not.toBe(30));
+  });
+  await act(async () => inner.blur());
+  await vi.waitFor(() => expect(store.getState().typographyPending).toBe(false));
+  expect(client.resetPagePaper).toHaveBeenCalledTimes(1);
+  expect(client.setTypography).toHaveBeenCalledTimes(1);
+  expect(settings().layout.margin_inner_mm).toBe(settings().bounds.layout.margin_inner_mm.default);
+});
+
 it('shows Custom for a preset page size only while that size stays', async () => {
   const { byId, load } = await mount();
   const select = () => byId('select-trim-preset-dialog')!;
