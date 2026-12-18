@@ -534,9 +534,11 @@ function breakCues(s: TutorialSlice, { seenBreaks }: CueContext): readonly Chang
   const issues = s.diagnostics?.widows_and_orphans;
   if (!s.volumeSettings?.layout.widow_orphan_control || !issues || !isCompileCurrent(s)) return [];
   const remaining = new Set(issues.map((line) => `${line.kind}-${line.page}`));
+  const pages = s.diagnostics?.total_pages ?? 0;
+  // A page past the guarded book's end no longer prints, so no mark has a page to sit on.
   return seenBreaks.flatMap(({ kind, page, bounds }) => {
     const key = `${kind}-${page}`;
-    return bounds && !remaining.has(key) ? [{ key, kind, mode: 'gone' as const, anchor: { page, bounds } }] : [];
+    return bounds && page <= pages && !remaining.has(key) ? [{ key, kind, mode: 'gone' as const, anchor: { page, bounds } }] : [];
   });
 }
 

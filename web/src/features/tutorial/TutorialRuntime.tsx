@@ -573,7 +573,8 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
   // What the learner's change did, read like the ring's cues: as text, so an unrelated store
   // change renders nothing new.
   const changeText = useStudioSelector((s) => {
-    if (!step?.changeCues || !current || starting) return '';
+    // Another book opened meanwhile: its layout is not this visit's change.
+    if (!step?.changeCues || !current || starting || !sameVisit(s, current.starter)) return '';
     const done = current.latched === step.rows.length;
     const found = step.changeCues(s, { ...evidence(current), latched: current.latched, done, seenBreaks: seenBreaks ?? NO_BREAKS });
     return found.length ? JSON.stringify(found) : '';
@@ -600,11 +601,11 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
   useLayoutEffect(() => {
     if (!onSpread || !changeCues.length) return;
     const s = store.getState();
-    if (s.tutorialStep !== index || s.tutorialRunId !== tutorialRunId || !s.diagnostics) return;
+    if (!starter || !sameVisit(s, starter) || !s.diagnostics) return;
     const page = pageToReveal(changeCues, revealedCues.current, s.activeSpreadPage, s.diagnostics.total_pages);
     for (const cue of changeCues) if ('page' in cue.anchor) revealedCues.current.add(cue.key);
     if (page !== null) s.setActiveSpreadPage(page);
-  }, [changeCues, onSpread, store, index, tutorialRunId]);
+  }, [changeCues, onSpread, store, starter]);
   const endingMove = useMemo<EndingMove | undefined>(
     () => endings && starter && layout ? movedEndings(starter, layout, endings)[0] : undefined,
     [endings, starter, layout],
