@@ -161,10 +161,10 @@ describe('inspectorWarnings', () => {
         message: '',
         detail: { kind: 'back_page_clipped', side: 'back', horizontal, vertical, hidden_signatures: [], fields },
       }, enI18n).actions.map((action) => action.label);
-    // Center ΔX 3 with Back ΔX 2 moves the back by -1 mm: the core names Center ΔX alone.
-    expect(page(true, false, ['print_offset_x_mm'])).toEqual(['Center ΔX']);
+    // Paper middle ΔX 3 with Back ΔX 2 moves the back by -1 mm: the core names Paper middle ΔX alone.
+    expect(page(true, false, ['print_offset_x_mm'])).toEqual(['Paper middle ΔX']);
     expect(page(true, true, ['print_offset_x_mm', 'print_offset_y_mm', 'back_offset_x_mm', 'back_offset_y_mm']))
-      .toEqual(['Center ΔX', 'Center ΔY', 'Back ΔX', 'Back ΔY']);
+      .toEqual(['Paper middle ΔX', 'Paper middle ΔY', 'Back ΔX', 'Back ΔY']);
     expect(marks(['print_offset_y_mm', 'back_offset_x_mm'])).toEqual([centerY, backX]);
     // A report from before the core named fields described a back moved by its own offset.
     expect(page(false, true, [])).toEqual(['Back ΔY']);

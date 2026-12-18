@@ -394,7 +394,7 @@ describe('The Light table draws only the faces that print', () => {
     expect(fronts.moved('front')).toBe('translate(0.00px, 0.00px)');
     expect(fronts.moved('back')).toBeNull();
 
-    // The front's large back offset does not squash the drawn Center shift.
+    // The front's large back offset does not squash the drawn paper middle shift.
     const center = { ...base, print_offset_x_mm: 2 };
     const alone = lightTable({ ...center, duplex_mode: 'fronts_only' }, null);
     const hidden = lightTable({ ...center, duplex_mode: 'fronts_only', back_offset_x_mm: 25 }, null);
@@ -402,7 +402,7 @@ describe('The Light table draws only the faces that print', () => {
     expect(hidden.shiftDrawn).toBe(alone.shiftDrawn);
 
     // Printing backs alone, the hidden fronts' move does not set the scale either. Both
-    // jobs move the back 2 mm (Back ΔX less Center ΔX); only the second moves the front.
+    // jobs move the back 2 mm (Back ΔX less Paper middle ΔX); only the second moves the front.
     const backs = lightTable({ ...base, duplex_mode: 'backs_only', back_offset_x_mm: 2 }, null);
     const backsHiddenFront = lightTable(
       { ...base, duplex_mode: 'backs_only', back_offset_x_mm: 5, print_offset_x_mm: 3 }, null,
@@ -412,7 +412,7 @@ describe('The Light table draws only the faces that print', () => {
     expect(backsHiddenFront.shiftDrawn).toBe(backs.shiftDrawn);
   });
 
-  it('links Center to the pages that print, whichever faces they are', () => {
+  it('links Paper middle to the pages that print, whichever faces they are', () => {
     const base = bareSpec('quarto', 2);
     const fronts = lightTable({ ...base, duplex_mode: 'fronts_only' }, 'center');
     expect(fronts.center?.hasAttribute('data-linked')).toBe(true);
