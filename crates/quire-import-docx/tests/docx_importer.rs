@@ -2203,72 +2203,6 @@ fn docx_export_round_trips_rich_corpus_hierarchy_styles_svg_and_webp() {
     assert_eq!(reimported.metadata.title, work.metadata.title);
     assert_eq!(reimported.metadata.authors, work.metadata.authors);
 
-    fn cmp_blocks(
-        exp_blocks: &[Block],
-        act_blocks: &[Block],
-        exp_w: &Work,
-        act_w: &Work,
-        ctx: &str,
-    ) {
-        assert_eq!(
-            act_blocks.len(),
-            exp_blocks.len(),
-            "{ctx}: block count mismatch\nactual: {act_blocks:#?}\nexpected: {exp_blocks:#?}"
-        );
-        for (i, (eb, ab)) in exp_blocks.iter().zip(act_blocks.iter()).enumerate() {
-            match (eb, ab) {
-                (
-                    Block::Image {
-                        asset_id: ea,
-                        alt: ealt,
-                        caption: ecap,
-                    },
-                    Block::Image {
-                        asset_id: aa,
-                        alt: aalt,
-                        caption: acap,
-                    },
-                ) => {
-                    assert_eq!(aalt, ealt, "{ctx} block[{i}] alt");
-                    assert_eq!(acap, ecap, "{ctx} block[{i}] caption");
-                    let e_asset = exp_w.assets.get(ea).unwrap();
-                    let a_asset = act_w.assets.get(aa).unwrap();
-                    if e_asset.mime == "image/webp" {
-                        // Documented DOCX exception: WebP transcoded to lossless PNG.
-                        assert_eq!(a_asset.mime, "image/png", "{ctx} block[{i}] webp->png mime");
-                        let exp_img = image::load_from_memory(&e_asset.bytes).unwrap().to_rgba8();
-                        let act_img = image::load_from_memory(&a_asset.bytes).unwrap().to_rgba8();
-                        assert_eq!(act_img, exp_img, "{ctx} block[{i}] lossless pixels");
-                    } else {
-                        assert_eq!(a_asset.mime, e_asset.mime, "{ctx} block[{i}] mime");
-                        assert_eq!(a_asset.bytes, e_asset.bytes, "{ctx} block[{i}] bytes");
-                    }
-                }
-                (Block::BlockQuote(ei), Block::BlockQuote(ai)) => {
-                    cmp_blocks(ei, ai, exp_w, act_w, &format!("{ctx} block[{i}]/quote"));
-                }
-                _ => assert_eq!(ab, eb, "{ctx} block[{i}]"),
-            }
-        }
-    }
-
-    fn cmp_nodes(
-        exp_nodes: &[LiteraryNode],
-        act_nodes: &[LiteraryNode],
-        exp_w: &Work,
-        act_w: &Work,
-        path: &str,
-    ) {
-        assert_eq!(act_nodes.len(), exp_nodes.len(), "{path} node count");
-        for (i, (en, an)) in exp_nodes.iter().zip(act_nodes.iter()).enumerate() {
-            let here = format!("{path}/{i}:{}", en.title);
-            assert_eq!(an.kind, en.kind, "{here} kind");
-            assert_eq!(an.title, en.title, "{here} title");
-            cmp_blocks(&en.blocks, &an.blocks, exp_w, act_w, &here);
-            cmp_nodes(&en.children, &an.children, exp_w, act_w, &here);
-        }
-    }
-
     let mut expected = work.clone();
     let media_blocks = &mut expected.tree[1].children[0].children[0].children[1].blocks;
     if let Block::Image { caption, .. } = &mut media_blocks[5] {
@@ -2276,13 +2210,7 @@ fn docx_export_round_trips_rich_corpus_hierarchy_styles_svg_and_webp() {
     }
     media_blocks.remove(8); // hidden image omitted
 
-    cmp_nodes(
-        &expected.tree,
-        &reimported.tree,
-        &expected,
-        &reimported,
-        "root",
-    );
+    quire_core::testkit::book_diff::assert_same_book(&expected, &reimported);
 
     // Verify ExportScope::Volume filters DOCX export to only the selected volume.
     session
