@@ -359,9 +359,25 @@ fn run_calibrate(args: &[String]) -> Result<(), String> {
                     .parse()
                     .map_err(|_| "invalid offset-y")?;
             }
+            "--center-x" => {
+                i += 1;
+                spec.print_offset_x_mm = args
+                    .get(i)
+                    .ok_or("--center-x requires mm")?
+                    .parse()
+                    .map_err(|_| "invalid center-x")?;
+            }
+            "--center-y" => {
+                i += 1;
+                spec.print_offset_y_mm = args
+                    .get(i)
+                    .ok_or("--center-y requires mm")?
+                    .parse()
+                    .map_err(|_| "invalid center-y")?;
+            }
             "--help" | "-h" => {
                 println!(
-                    "Usage: quire calibrate [--out FILE] [--flip short|long] [--offset-x MM] [--offset-y MM]\n\nOptions:\n  --out, -o FILE   Output PDF path (default: quire-calibration-a4.pdf)\n  --flip MODE      Duplex flip edge: short or long (default: short)\n  --offset-x MM    Back-side horizontal shift in mm\n  --offset-y MM    Back-side vertical shift in mm"
+                    "Usage: quire calibrate [--out FILE] [--flip short|long] [--offset-x MM] [--offset-y MM] [--center-x MM] [--center-y MM]\n\nOptions:\n  --out, -o FILE   Output PDF path (default: quire-calibration-a4.pdf)\n  --flip MODE      Duplex flip edge: short or long (default: short)\n  --offset-x MM    Back-side horizontal shift in mm\n  --offset-y MM    Back-side vertical shift in mm\n  --center-x MM    Whole-print horizontal shift in mm\n  --center-y MM    Whole-print vertical shift in mm"
                 );
                 return Ok(());
             }
@@ -686,7 +702,7 @@ Usage:
   quire mcp [--verbose]                            Start local MCP server over stdio
   quire mcp-config [--port PORT]
                                                    Print ready-to-paste MCP client setup snippets
-  quire calibrate [--out FILE] [--flip short|long] [--offset-x MM] [--offset-y MM]
+  quire calibrate [--out FILE] [--flip short|long] [--offset-x MM] [--offset-y MM] [--center-x MM] [--center-y MM]
                                                    Generate 1-sheet A4 duplex alignment calibration PDF
   quire stress <epub-path> [OPTIONS]               Benchmark ingest, typesetting, diagnostics, and imposition
   quire --version                                  Print CalVer version
