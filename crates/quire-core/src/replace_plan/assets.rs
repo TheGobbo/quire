@@ -2,12 +2,13 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::diagnostics::StructuredWarning;
 use crate::error::SessionError;
+use crate::images::{ImageIntrinsicDims, probe_image_intrinsic_dims};
 use crate::model::{
     Asset, AssetId, Block, DropCapStyle, LiteraryNode, PageArtworkFraming, PhysicalBook, Project,
     SourceFormat, Work,
 };
 use crate::policy::{MAX_ARCHIVE_TOTAL_BYTES, MAX_REPLACE_REVIEW_ROWS};
-use crate::sha256::sha256_hex;
+use crate::sha256::{sha256_bytes, sha256_hex};
 
 use super::{
     AssetHashCaches, Bijection, ChromeAssetAction, ChromeAssetMigrationItem, ChromeAssetPolicy,
@@ -104,6 +105,74 @@ fn pair_hash_buckets(
                 && let Some(&oi) = old_b
                     .iter()
                     .find(|&&oi| !bij.is_old_matched(oi) && accept(oi, ni))
+                && bij.pair(oi, ni)
+            {
+                matched.push((oi, ni));
+            }
+        }
+    }
+    matched
+}
+
+/// Pairs still-unmatched raster pictures whose decoded pixels are the same, such as a WebP picture
+/// that the Word export wrote as a lossless PNG. Headers come first, so a picture decodes only when
+/// a picture of the same size waits on the other side and it fits the print pixel limit. Each
+/// decode is reduced to a digest of its RGBA pixels before the next one starts.
+fn pair_identical_pixels(
+    bij: &mut Bijection,
+    old_ids: &[AssetId],
+    inc_ids: &[AssetId],
+    old_assets: &BTreeMap<AssetId, Asset>,
+    inc_assets: &BTreeMap<AssetId, Asset>,
+) -> Vec<(usize, usize)> {
+    fn by_size(
+        ids: &[AssetId],
+        assets: &BTreeMap<AssetId, Asset>,
+        matched: impl Fn(usize) -> bool,
+    ) -> BTreeMap<(u32, u32), Vec<usize>> {
+        let mut out: BTreeMap<(u32, u32), Vec<usize>> = BTreeMap::new();
+        for (i, id) in ids.iter().enumerate() {
+            let asset = &assets[id];
+            if !matched(i)
+                && let Ok(
+                    dims @ ImageIntrinsicDims::Raster {
+                        width_px,
+                        height_px,
+                    },
+                ) = probe_image_intrinsic_dims(&asset.mime, &asset.bytes)
+                && dims.check_pixels().is_ok()
+            {
+                out.entry((width_px, height_px)).or_default().push(i);
+            }
+        }
+        out
+    }
+    fn pixels(asset: &Asset, (w, h): (u32, u32)) -> Option<[u8; 32]> {
+        let img = image::load_from_memory(&asset.bytes).ok()?;
+        ((img.width(), img.height()) == (w, h)).then(|| sha256_bytes(img.to_rgba8().as_raw()))
+    }
+
+    let old_sizes = by_size(old_ids, old_assets, |i| bij.is_old_matched(i));
+    if old_sizes.is_empty() {
+        return Vec::new();
+    }
+    let inc_sizes = by_size(inc_ids, inc_assets, |i| bij.is_new_matched(i));
+    let mut matched = Vec::new();
+    for (size, ois) in old_sizes {
+        let Some(nis) = inc_sizes.get(&size) else {
+            continue;
+        };
+        let mut inc_by_pixels: BTreeMap<[u8; 32], Vec<usize>> = BTreeMap::new();
+        for &ni in nis {
+            if let Some(d) = pixels(&inc_assets[&inc_ids[ni]], size) {
+                inc_by_pixels.entry(d).or_default().push(ni);
+            }
+        }
+        for oi in ois {
+            if let Some(d) = pixels(&old_assets[&old_ids[oi]], size)
+                && let Some(&ni) = inc_by_pixels
+                    .get(&d)
+                    .and_then(|nis| nis.iter().find(|&&ni| !bij.is_new_matched(ni)))
                 && bij.pair(oi, ni)
             {
                 matched.push((oi, ni));
@@ -381,6 +450,16 @@ pub(crate) fn plan_assets(
         note_conflicts(pairs, false);
     }
 
+    // Same pixels in another file format are the same picture: the old bytes stay, as for
+    // identical bytes. This runs before DOCX review rows, so a pixel match needs no question.
+    let pixel_pairs = pair_identical_pixels(
+        &mut bij,
+        &old_ids,
+        &inc_ids,
+        old_assets,
+        &incoming.assets.items,
+    );
+
     // For DOCX sources, auto-numbered `word/media/imageN` pairs whose bytes differ never pair
     // silently: surface stateful candidates as content-bound review rows defaulting to Drop.
     let mut kept_docx_pairs = Vec::new();
@@ -437,6 +516,9 @@ pub(crate) fn plan_assets(
         }
     }
     note_conflicts(kept_docx_pairs, false);
+    for (oi, _) in pixel_pairs {
+        preserved.insert(old_ids[oi].clone());
+    }
 
     // Chapters kept left out of print still show their pictures, so an old picture only they
     // use stays as it is even though the incoming file does not carry it.

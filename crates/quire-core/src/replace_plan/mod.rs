@@ -973,6 +973,74 @@ mod tests {
     }
 
     #[test]
+    fn a_picture_in_another_format_keeps_its_framing_only_when_every_pixel_is_the_same() {
+        fn encode(img: &image::RgbaImage, format: image::ImageFormat) -> Vec<u8> {
+            let mut out = std::io::Cursor::new(Vec::new());
+            image::DynamicImage::ImageRgba8(img.clone())
+                .write_to(&mut out, format)
+                .expect("encode");
+            out.into_inner()
+        }
+        let sketch = image::RgbaImage::from_pixel(6, 4, image::Rgba([120, 60, 30, 200]));
+        let mut touched = sketch.clone();
+        touched.put_pixel(5, 3, image::Rgba([120, 60, 31, 200]));
+        let picture = |id: &str| Block::Image {
+            asset_id: AssetId(id.into()),
+            alt: String::new(),
+            caption: None,
+        };
+        let mut old_assets = AssetStore::default();
+        let webp = encode(&sketch, image::ImageFormat::WebP);
+        old_assets.insert("sketch.webp", "image/webp", webp.clone());
+        let old_work = Work {
+            tree: vec![leaf(
+                1,
+                "Sketches",
+                vec![para("A sketch follows."), picture("sketch.webp")],
+            )],
+            assets: old_assets,
+            next_node_id: Some(2),
+            ..Default::default()
+        };
+        let mut proj = Project::from_work(old_work);
+        proj.image_overrides.insert(
+            AssetId("sketch.webp".into()),
+            ImageSpec {
+                grayscale: true,
+                ..Default::default()
+            },
+        );
+        for (img, same) in [(&sketch, true), (&touched, false)] {
+            let mut inc_assets = AssetStore::default();
+            inc_assets.insert(
+                "img-0001.png",
+                "image/png",
+                encode(img, image::ImageFormat::Png),
+            );
+            let incoming = Work {
+                tree: vec![leaf(
+                    10,
+                    "Sketches",
+                    vec![para("A sketch follows."), picture("img-0001.png")],
+                )],
+                assets: inc_assets,
+                ..Default::default()
+            };
+            let (staged, report) = plan(&proj, incoming, ReplaceManuscriptStageOptions::default());
+            assert_eq!(
+                staged
+                    .planned_image_overrides
+                    .contains_key(&AssetId("sketch.webp".into())),
+                same,
+                "same pixels: {same}"
+            );
+            assert_eq!(report.images_dropped_overrides, usize::from(!same));
+            assert_eq!(staged.new_assets.is_empty(), same);
+            assert!(staged.overwrite_assets.is_empty());
+        }
+    }
+
+    #[test]
     fn lost_user_chapter_and_part_renames_are_reported_on_reimport() {
         let old_work = Work {
             metadata: WorkMetadata {

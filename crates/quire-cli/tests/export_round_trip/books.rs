@@ -17,6 +17,16 @@ fn png(w: u32, h: u32, rgb: [u8; 3]) -> Vec<u8> {
     out.into_inner()
 }
 
+/// A lossless WebP picture with an alpha channel, which the Word export writes as a PNG.
+fn webp(w: u32, h: u32, rgba: [u8; 4]) -> Vec<u8> {
+    let img = image::RgbaImage::from_pixel(w, h, image::Rgba(rgba));
+    let mut out = Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgba8(img)
+        .write_to(&mut out, image::ImageFormat::WebP)
+        .expect("encode webp");
+    out.into_inner()
+}
+
 fn text(s: &str) -> Inline {
     Inline::Text(s.into())
 }
@@ -37,12 +47,13 @@ fn node(id: u32, kind: NodeKind, title: &str, blocks: Vec<Block>) -> LiteraryNod
 
 /// A left-to-right book with front and back matter, a part holding a chapter and a nested part
 /// with its own prose, untitled front matter, chapter and part, every block and inline kind,
-/// framed and captioned pictures, and one chapter left out of print.
+/// framed and captioned pictures (one of them a WebP), and one chapter left out of print.
 pub fn every_feature() -> Project {
     let mut assets = AssetStore::default();
     let plate = assets.insert("plate.png", "image/png", png(16, 12, [10, 20, 30]));
     let map = assets.insert("map.png", "image/png", png(12, 12, [50, 90, 130]));
     let sketch = assets.insert("sketch.png", "image/png", png(10, 14, [140, 60, 20]));
+    let study = assets.insert("study.webp", "image/webp", webp(14, 10, [120, 60, 30, 200]));
 
     let rich = vec![
         para(vec![
@@ -185,7 +196,14 @@ pub fn every_feature() -> Project {
                             5,
                             NodeKind::Chapter,
                             "A Section",
-                            vec![para(vec![text("Section prose.")])],
+                            vec![
+                                para(vec![text("Section prose.")]),
+                                Block::Image {
+                                    asset_id: study.clone(),
+                                    alt: "A study".into(),
+                                    caption: None,
+                                },
+                            ],
                         )],
                         ..node(
                             4,
@@ -271,6 +289,14 @@ pub fn every_feature() -> Project {
             placement: ImagePlacement::FullPagePlate,
             rotation: ImageRotation::Deg90,
             width_percent: 60.0,
+            ..ImageSpec::default()
+        },
+    );
+    project.image_overrides.insert(
+        study,
+        ImageSpec {
+            width_percent: 40.0,
+            grayscale: true,
             ..ImageSpec::default()
         },
     );
