@@ -650,6 +650,43 @@ describe('A refused margin offers the margins that fit', () => {
       handle.dispose();
     }
   });
+
+  it.each(['volume', 'project', 'second click'] as const)(
+    'does nothing after a %s change once the toast is up',
+    async (change) => {
+      const { handle, client, state, calls } = await openTypographyQueue((patch) => patch.trim_width_mm === 90);
+      try {
+        calls.mockImplementationOnce(async () => {
+          throw new QuireError('margins leave no room', 'invalid_input', {
+            reason: 'invalid_settings',
+            room: {
+              kind: 'margins', fields: ['margin_inner_mm', 'margin_outer_mm', 'trim_width_mm'], axis: 'horizontal',
+              margins_mm: [37, 37], trim_mm: 90, min_trim_mm: 94, fit_margins_mm: [35, 35],
+            },
+          });
+        });
+        expect(await state().updateTypography({ trim_width_mm: 90 }, false)).toBe(false);
+        const toast = state().toasts.find((t) => t.action?.label === 'Shrink margins to fit');
+        expect(toast).toBeDefined();
+        calls.mockClear();
+        vi.mocked(client.setTypography).mockImplementation(async (_id, patch) => ({
+          ...applyOptimisticTypography(state().volumeSettings!, patch),
+          state_version: state().volumeSettings!.state_version + 1,
+        }));
+        if (change === 'volume') handle.store.setState({ activeVolumeId: state().activeVolumeId + 1 });
+        else if (change === 'project') handle.store.setState({ projectGen: state().projectGen + 1 });
+        else {
+          toast!.action!.onClick();
+          await vi.waitFor(() => expect(state().typographyPending).toBe(false));
+        }
+        toast!.action!.onClick();
+        await vi.waitFor(() => expect(state().typographyPending).toBe(false));
+        expect(calls).toHaveBeenCalledTimes(change === 'second click' ? 1 : 0);
+      } finally {
+        handle.dispose();
+      }
+    },
+  );
 });
 
 describe('Impose Options preview edits', () => {
