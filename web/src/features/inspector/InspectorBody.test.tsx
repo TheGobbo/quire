@@ -287,7 +287,7 @@ it('opens Book Pages on the added page whose text runs into the margin', async (
 });
 
 it('names the offset that moved the back marks', async () => {
-  const layout = [notice('back_marks_clipped', { kind: 'back_marks_clipped', fold: true, trim: true, sewing: false })];
+  const layout = [notice('back_marks_clipped', { kind: 'back_marks_clipped', side: 'back', fold: true, trim: true, sewing: false })];
   await withWarnings({ layout, offsetY: 9 }, (host) => {
     expect(fixesOf(host)).toEqual({ title: 'Back ΔY', main: ['Back ΔY'], others: [] });
   });
