@@ -389,4 +389,11 @@ describe('the check before a Reading PDF', () => {
     expect(book.read()).toBeNull();
     expect(book.triggerDownload).toHaveBeenCalledTimes(1);
   });
+
+  it('does not open for an unchecked printer: the Reading PDF is not printed on sheets', async () => {
+    const book = await openBook({ ...NONE, structured_warnings: [UNCHECKED] }, { printer_checked: false });
+    await book.request((s) => s.requestExportPdf('reading'));
+    expect(book.read()).toBeNull();
+    expect(book.triggerDownload).toHaveBeenCalledTimes(1);
+  });
 });
