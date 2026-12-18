@@ -80,7 +80,7 @@ async function openBook(
     // The core reports a signature's sheet findings, an unchecked printer among them, in its file.
     imposePdf: async (volId, signature) => {
       const out = await base.imposePdf(volId, signature);
-      const sheet = findings.structured_warnings.filter((w) => w.code === 'printer_not_checked');
+      const sheet = (findings.structured_warnings ?? []).filter((w) => w.code === 'printer_not_checked');
       return { ...out, structured_warnings: [...(out.structured_warnings ?? []), ...sheet] };
     },
   });
