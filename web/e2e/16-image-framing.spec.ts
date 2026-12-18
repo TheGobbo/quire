@@ -412,6 +412,13 @@ test('page artwork uses the printed SVG ratio for fields, frame and drag at ever
   const id = (name: string) => page.getByTestId(name);
   await openStudio(page);
   await importEpubFromWelcome(page, 'plates.epub', buildSampleEpub(), 'The Bindery Chronicles');
+  // The artwork below is drawn to an A5 page, so the book types one: a new book's Fit page is
+  // half an A4 sheet, 148.5 mm wide, and a 148 mm drawing would no longer fill it.
+  await openPagePaper(page);
+  await id('select-trim-preset-dialog').click();
+  await page.getByRole('option', { name: /^A5/ }).click();
+  await expect(id('select-trim-preset-dialog')).toContainText(/^A5/);
+  await id('page-paper-close').click();
   await id('ribbon-tab-edit').click();
   await id('ribbon-book-pages').click();
   await id('book-pages-tab-artwork').click();
