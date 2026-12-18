@@ -18,7 +18,7 @@ export interface SampleManifest {
     pageNumberPosition: PageNumberPosition;
     /** Short trailing pages after the first compile; Tighten spacing in the `endings` step resolves all of them. */
     shortTrailing: number;
-    /** The pair the `inspect` step shows: the sample opens with the guard off, so these hold after every earlier step. */
+    /** The facing pair the `inspect` step shows: the sample opens with the guard off, so these hold after every earlier step. Other isolated lines can come before it. */
     widowPage: number;
     orphanPage: number;
     /** Sewing station marks mode the `impose` step sets (the core default is `none`). */
