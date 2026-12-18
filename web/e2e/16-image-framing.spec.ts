@@ -921,17 +921,22 @@ test.describe('Image framing, rotation, alignment, and full-page artwork fit', (
     const height = () => id('image-page-preview').locator('img').evaluate(
       (image) => image.parentElement!.getBoundingClientRect().height,
     );
-    // Exercise the first character past a wrap on two differently sized text blocks.
+    // Exercise the first character past a wrap on two differently sized text blocks. Both widths are
+    // typed: a new book's Fit page follows the paper, and the line lengths are measured for these.
     for (const [width, leading, lineLength, fit] of [[148, 11, 70, 'margins'], [112, 18, 48, 'cover']] as const) {
-      if (fit === 'cover') {
-        await openPagePaper(page);
-        await id('select-trim-preset-dialog').click();
+      await openPagePaper(page);
+      await id('select-trim-preset-dialog').click();
+      if (width === 148) {
+        // 148 x 210 is A5, which the select names, with no custom field.
+        await page.getByRole('option', { name: /^A5/ }).click();
+        await expect(id('select-trim-preset-dialog')).toContainText(/^A5/);
+      } else {
         await page.getByRole('option', { name: 'Custom (mm)' }).click();
         await id('input-trim-width-dialog').fill(String(width));
         await id('input-trim-width-dialog').press('Enter');
         await expect(id('input-trim-width-dialog')).toHaveValue(String(width));
-        await id('page-paper-close').click();
       }
+      await id('page-paper-close').click();
       await id('ribbon-tab-typeset').click();
       await id('input-leading').fill(String(leading));
       await id('input-leading').press('Enter');
