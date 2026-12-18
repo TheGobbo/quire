@@ -381,6 +381,12 @@ function lightTable(spec: ImposeOptionsFormValues, part: ImposePreviewLink | nul
     moved: (face: 'front' | 'back') => (blocks(face) as HTMLElement | null)?.style.transform ?? null,
     linked: (face: 'front' | 'back') => blocks(face)?.hasAttribute('data-linked') ?? null,
     center: host.querySelector('[data-testid="impose-preview-center"]'),
+    legendTurned: renderToStaticMarkup(createElement(Fragment, null, rendered.legend)).includes(
+      'impose.preview.legendTurned',
+    ),
+    turnedNumbers: [...host.querySelectorAll<HTMLElement>('[data-page-label]')].filter(
+      (n) => n.style.transform === 'rotate(180deg)',
+    ).length,
   };
 }
 
@@ -412,6 +418,19 @@ describe('The Light table draws only the faces that print', () => {
     expect(backs.moved('front')).toBeNull();
     expect(backsHiddenFront.moved('back')).toBe(backs.moved('back'));
     expect(backsHiddenFront.shiftDrawn).toBe(backs.shiftDrawn);
+  });
+
+  it('lists Turned 180° only while it draws a page number turned 180°', () => {
+    for (const format of FORMATS) {
+      for (const flip_edge of ['short_edge', 'long_edge'] as const) {
+        for (const [sheet_width_mm, sheet_height_mm] of [[297, 210], [210, 297]]) {
+          const spec = { ...bareSpec(format, 1), flip_edge, sheet_width_mm, sheet_height_mm };
+          const drawn = lightTable(spec, null);
+          const where = `${format} ${flip_edge} ${sheet_width_mm}x${sheet_height_mm}`;
+          expect(drawn.legendTurned, where).toBe(drawn.turnedNumbers > 0);
+        }
+      }
+    }
   });
 
   it('links Paper middle to the pages that print, whichever faces they are', () => {
