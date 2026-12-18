@@ -586,6 +586,11 @@ back_offset_x_mm: number, back_offset_y_mm: number,
  */
 print_offset_x_mm: number, print_offset_y_mm: number, 
 /**
+ * Whether the printer position was checked with the calibration sheet. Only an explicit
+ * patch sets it; offsets alone never do.
+ */
+printer_checked: boolean, 
+/**
  * Page inset from the sheet edge (mm), applied before the print correction moves
  * either side. Marks can print in it.
  */
@@ -1574,6 +1579,10 @@ print_offset_x_mm?: number,
  * Whole-print vertical correction (mm), `+` moves up (`-5..=5`).
  */
 print_offset_y_mm?: number, 
+/**
+ * Marks the printer position checked. Setting offsets alone never does.
+ */
+printer_checked?: boolean, 
 /**
  * Page inset from the sheet edge (mm), applied before the print correction moves
  * either side. Marks can print in it.
