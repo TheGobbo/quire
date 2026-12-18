@@ -9,6 +9,7 @@ use quire_core::model::{AssetId, Block, ImageSpec, LiteraryNode, NodeId, Project
 use quire_core::session::ApplyReplaceManuscriptArgs;
 use quire_core::testkit::book_diff::{Change, Inventory, printed_titles, work_differences};
 
+use crate::limits::limits;
 use crate::trip::{Chapters, Format, Trip, chain, export, open, registry};
 
 /// The chains the guarantee covers: every manuscript format feeds every other one.
@@ -30,7 +31,9 @@ pub struct OneTrip {
     pub warnings: Vec<StructuredWarning>,
     /// Differences between the first and second trip: a fixed point has none.
     pub drift: Vec<String>,
-    pub after: Inventory,
+    /// Differences between the book and its first trip through a manuscript format that declares
+    /// no limits: such a format holds the whole manuscript, so it comes back exactly.
+    pub exact: Vec<String>,
 }
 
 pub struct ChainTrip {
@@ -153,13 +156,20 @@ fn one_trip(project: &Project, before: &Inventory, format: Format) -> OneTrip {
             second.project.work().expect("literary"),
         )
     };
-    let after = Inventory::of_project(&first.project);
+    let exact = if format != Format::Quire && limits(format).is_empty() {
+        work_differences(
+            project.work().expect("literary"),
+            first.project.work().expect("literary"),
+        )
+    } else {
+        Vec::new()
+    };
     OneTrip {
         format,
-        changes: before.changes_to(&after),
+        changes: before.changes_to(&Inventory::of_project(&first.project)),
         warnings: first.warnings,
         drift,
-        after,
+        exact,
     }
 }
 

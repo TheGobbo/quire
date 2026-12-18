@@ -13,6 +13,9 @@ use crate::trip::{Chapters, Format};
 pub fn one_trip_loses_only_what_the_format_cannot_hold(audit: &Audit) -> Vec<String> {
     let mut out = Vec::new();
     for trip in &audit.trips {
+        for d in trip.exact.iter().take(5) {
+            out.push(format!("{} first trip: {d}", trip.format.name()));
+        }
         let shown: BTreeSet<String> = trip.warnings.iter().map(warning_name).collect();
         let allowed = limits(trip.format);
         for change in &trip.changes {
@@ -65,7 +68,13 @@ pub fn chains_lose_no_more_than_their_weakest_hop(audit: &Audit) -> Vec<String> 
             continue;
         }
         for change in &chain.changes {
-            let singles = hops.iter().map(|t| t.after.count(change.feature));
+            // Each hop's own change, so a feature counted by value is measured as kept values.
+            let singles = hops.iter().map(|t| {
+                t.changes
+                    .iter()
+                    .find(|c| c.feature == change.feature)
+                    .map_or(change.before, |c| c.after)
+            });
             let (low, high) = singles.fold((usize::MAX, 0), |(lo, hi), n| (lo.min(n), hi.max(n)));
             if change.after < low || change.after > high {
                 out.push(format!(
