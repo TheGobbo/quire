@@ -10,7 +10,6 @@ const endpaperCss = readFileSync(path.join(WEB_ROOT, 'src/styles/endpaper.css'),
 const indexHtml = readFileSync(path.join(WEB_ROOT, 'index.html'), 'utf8');
 const studioHtml = readFileSync(path.join(WEB_ROOT, 'studio.html'), 'utf8');
 const notFoundHtml = readFileSync(path.join(WEB_ROOT, 'public/404.html'), 'utf8');
-const landingWipeJs = readFileSync(path.join(WEB_ROOT, 'public/landing-wipe.js'), 'utf8');
 const landingEn = JSON.parse(
   readFileSync(path.join(WEB_ROOT, 'src/i18n/landing/en.json'), 'utf8'),
 ) as Record<string, string>;
@@ -190,7 +189,7 @@ describe('public landing and 404 contracts', () => {
     expect(unused, 'Unused keys in web/src/i18n/landing/en.json').toEqual([]);
   });
 
-  it('enforces two hero actions, still flat seam slider, and keyboard-only pointer focus tracking', () => {
+  it('enforces two hero actions and static stacked hero plates without slider chrome', () => {
     const ctaBlock = /<div class="cta-row">([\s\S]*?)<\/div>/.exec(indexHtml)?.[1] ?? '';
     expect(ctaBlock).toContain('data-testid="landing-open-studio"');
     expect(ctaBlock).toContain('data-testid="landing-download-app"');
@@ -204,15 +203,12 @@ describe('public landing and 404 contracts', () => {
 
     expect(indexHtml).not.toContain('@keyframes');
     expect(indexHtml).not.toContain('backdrop-filter');
-    expect(indexHtml).not.toContain('data-wipe-status');
-    expect(indexHtml).toContain('data-wipe-handle');
-    expect(indexHtml).toContain('role="slider"');
-    expect(indexHtml).toContain(':focus-visible:not(.is-pointer)');
-
-    expect(landingWipeJs).not.toContain('is-idle');
-    expect(landingWipeJs).not.toContain('data-wipe-status');
-    expect(landingWipeJs).toContain('setPointerCapture');
-    expect(landingWipeJs).toContain('is-pointer');
+    expect(indexHtml).not.toContain('landing-wipe.js');
+    expect(indexHtml).not.toContain('role="slider"');
+    expect(indexHtml).toContain('data-hero-stage');
+    expect(indexHtml).toContain('typeset-spread.webp');
+    expect(indexHtml).toContain('octavo-sheet.webp');
+    expect(existsSync(path.join(WEB_ROOT, 'public/landing-wipe.js'))).toBe(false);
   });
 
   it('keeps 404.html locale hooks and shared landing masthead controls', () => {

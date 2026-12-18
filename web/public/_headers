@@ -35,9 +35,6 @@
 /landing-locale.js
   Cache-Control: no-cache
 
-/landing-wipe.js
-  Cache-Control: no-cache
-
 /404-locale.js
   Cache-Control: no-cache
 
