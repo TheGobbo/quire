@@ -1,0 +1,27 @@
+/* Layout of the center-wording specimen: the Printer & duplex rows at the dialog's width. */
+
+.cw-specimen {
+  display: flex;
+  flex-direction: column;
+  gap: var(--q-space-2);
+  padding: var(--q-space-3);
+  color: var(--q-ink-primary);
+}
+
+.cw-settings {
+  display: flex;
+  flex-direction: column;
+  gap: var(--q-space-3);
+  max-width: 360px;
+  padding: var(--q-space-3);
+  border: var(--q-border-w) solid var(--q-border-subtle);
+  border-radius: var(--q-radius-md);
+  background: var(--q-bg-surface);
+}
+
+.cw-caption {
+  margin: 0;
+  max-width: 60ch;
+  font-size: var(--q-text-xs);
+  color: var(--q-ink-muted);
+}
