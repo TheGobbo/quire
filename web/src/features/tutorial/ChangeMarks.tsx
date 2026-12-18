@@ -232,15 +232,23 @@ export function ChangeAnnouncer({ visit }: { visit: string }) {
     const fresh = cues.filter((cue) => !said.current.keys.has(cue.key));
     if (!fresh.length) return;
     // The region speaks when its content changes. Screen readers merge an empty and a refill
-    // made in one task, so the region is emptied now and filled a frame later: the same words
-    // on a new visit are said again.
+    // that land in one rendering frame, and an update that starts from a click or a microtask can
+    // share its first frame with the empty. So the region is emptied now and filled in the frame
+    // after the next one: the same words on a new visit are said again. A cue counts as said
+    // only once its words are in the region.
     el.textContent = '';
     const text = fresh.map((cue) => noteText(cue, i18n).text).join(' ');
-    const frame = requestAnimationFrame(() => {
-      for (const cue of fresh) said.current.keys.add(cue.key);
-      el.textContent = text;
+    let inner = 0;
+    const outer = requestAnimationFrame(() => {
+      inner = requestAnimationFrame(() => {
+        for (const cue of fresh) said.current.keys.add(cue.key);
+        el.textContent = text;
+      });
     });
-    return () => cancelAnimationFrame(frame);
+    return () => {
+      cancelAnimationFrame(outer);
+      cancelAnimationFrame(inner);
+    };
   }, [cues, visit, i18n]);
   return <div ref={region} className="q-sr-only" aria-live="polite" data-testid="tutorial-change-announcer" />;
 }
