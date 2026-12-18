@@ -36,8 +36,8 @@ fn node(id: u32, kind: NodeKind, title: &str, blocks: Vec<Block>) -> LiteraryNod
 }
 
 /// A left-to-right book with front and back matter, a part holding a chapter and a nested part
-/// with its own prose, every block and inline kind, framed and captioned pictures, and one chapter left out
-/// of print.
+/// with its own prose, untitled front matter, chapter and part, every block and inline kind,
+/// framed and captioned pictures, and one chapter left out of print.
 pub fn every_feature() -> Project {
     let mut assets = AssetStore::default();
     let plate = assets.insert("plate.png", "image/png", png(16, 12, [10, 20, 30]));
@@ -166,6 +166,12 @@ pub fn every_feature() -> Project {
                     Some(TextAlign::Center),
                 )],
             ),
+            node(
+                8,
+                NodeKind::FrontMatter,
+                "",
+                vec![para(vec![text("An epigraph with no title.")])],
+            ),
             LiteraryNode {
                 children: vec![
                     node(
@@ -223,6 +229,21 @@ pub fn every_feature() -> Project {
                 )
             },
             node(
+                9,
+                NodeKind::Chapter,
+                "",
+                vec![para(vec![text("A chapter with no title.")])],
+            ),
+            LiteraryNode {
+                children: vec![node(
+                    11,
+                    NodeKind::Chapter,
+                    "Inside an Untitled Part",
+                    vec![para(vec![text("Prose in a part with no title.")])],
+                )],
+                ..node(10, NodeKind::Part, "", Vec::new())
+            },
+            node(
                 6,
                 NodeKind::Chapter,
                 "Notes to Self",
@@ -238,7 +259,7 @@ pub fn every_feature() -> Project {
         assets,
         source_page_direction: Some(PageDirection::Ltr),
         source_writing_mode: Some(SourceWritingMode::HorizontalLtr),
-        next_node_id: Some(8),
+        next_node_id: Some(12),
         ..Work::default()
     };
 

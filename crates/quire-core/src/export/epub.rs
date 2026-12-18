@@ -32,18 +32,27 @@ struct ExportedChapter {
     xhtml: String,
 }
 
+/// A contents entry. `untitled` marks a node with no title of its own, whose `title` is only the
+/// display fallback that e-readers show.
 enum NavItem {
     Leaf {
         title: String,
         href: String,
+        untitled: bool,
     },
     Container {
         kind: NodeKind,
         title: String,
         href: Option<String>,
         children: Vec<NavItem>,
+        untitled: bool,
     },
 }
+
+/// The class on the `<section>` and the contents entry of a node with no title of its own. Its
+/// `<title>` and contents label hold a display fallback such as "Chapter 2", which an import
+/// must not take as the node's title (`DA-12`).
+const UNTITLED_CLASS: &str = "quire-untitled";
 
 struct EpubBuildCtx<'a> {
     work: &'a Work,
@@ -117,6 +126,8 @@ impl<'a> EpubBuildCtx<'a> {
                 .map(non_empty_node_title)
                 .unwrap_or_else(|| non_empty_node_title(node.title))
                 .to_string();
+            let heading_title = (!node.title.trim().is_empty()).then_some(node.title);
+            let untitled = heading_title.is_none();
             if !node.children.is_empty() {
                 let intro_href = if !node.blocks.is_empty() {
                     let seq = self.chapters.len() + 1;
@@ -129,7 +140,6 @@ impl<'a> EpubBuildCtx<'a> {
                         self.include_hidden_images,
                         &mut self.hidden_images_omitted,
                     );
-                    let heading_title = (!node.title.trim().is_empty()).then_some(node.title);
                     let xhtml = self.render_chapter_xhtml(
                         node.kind,
                         &display_title,
@@ -152,11 +162,13 @@ impl<'a> EpubBuildCtx<'a> {
                         title: display_title,
                         href: intro_href,
                         children,
+                        untitled,
                     });
                 } else if let Some(href) = intro_href {
                     items.push(NavItem::Leaf {
                         title: display_title,
                         href,
+                        untitled,
                     });
                 }
             } else {
@@ -170,7 +182,6 @@ impl<'a> EpubBuildCtx<'a> {
                     self.include_hidden_images,
                     &mut self.hidden_images_omitted,
                 );
-                let heading_title = (!node.title.trim().is_empty()).then_some(node.title);
                 let xhtml =
                     self.render_chapter_xhtml(node.kind, &display_title, heading_title, &resolved)?;
                 self.chapters.push(ExportedChapter {
@@ -181,6 +192,7 @@ impl<'a> EpubBuildCtx<'a> {
                 items.push(NavItem::Leaf {
                     title: display_title,
                     href: rel_href,
+                    untitled,
                 });
             }
         }
@@ -218,11 +230,17 @@ impl<'a> EpubBuildCtx<'a> {
         out.push_str("  <link rel=\"stylesheet\" type=\"text/css\" href=\"../style.css\"/>\n");
         out.push_str("</head>\n");
         let _ = writeln!(out, "<body epub:type=\"{kind_type}\">");
-        let _ = writeln!(out, "<section epub:type=\"{kind_type}\">");
         // Only write a visible `<h1>` heading when the canonical node carries a real title;
-        // untitled chapters keep their display fallback strictly in `<title>` / `nav.xhtml` so a
-        // round-trip does not bake synthetic `"Chapter N"` headings into the manuscript.
-        if let Some(real_heading) = heading_title.filter(|t| !t.trim().is_empty()) {
+        // untitled chapters keep their display fallback strictly in `<title>` / `nav.xhtml`, and
+        // their section says so, so a round-trip does not bake synthetic `"Chapter N"` titles
+        // into the manuscript.
+        let real_heading = heading_title.filter(|t| !t.trim().is_empty());
+        let _ = write!(out, "<section epub:type=\"{kind_type}\"");
+        if real_heading.is_none() {
+            let _ = write!(out, " class=\"{UNTITLED_CLASS}\"");
+        }
+        out.push_str(">\n");
+        if let Some(real_heading) = real_heading {
             let esc_heading = escape_xml_text(real_heading);
             let _ = writeln!(
                 out,
@@ -752,15 +770,27 @@ fn deterministic_identifier(title: &str, work: &Work, chapters: &[ExportedChapte
 }
 
 fn render_nav_items(out: &mut String, items: &[NavItem], indent: usize) {
+    fn class_attr(untitled: bool) -> String {
+        if untitled {
+            format!(" class=\"{UNTITLED_CLASS}\"")
+        } else {
+            String::new()
+        }
+    }
     let pad = " ".repeat(indent);
     let _ = writeln!(out, "{pad}<ol>");
     for item in items {
         match item {
-            NavItem::Leaf { title, href } => {
+            NavItem::Leaf {
+                title,
+                href,
+                untitled,
+            } => {
                 let _ = writeln!(
                     out,
-                    "{pad}  <li><a href=\"{}\">{}</a></li>",
+                    "{pad}  <li><a href=\"{}\"{}>{}</a></li>",
                     escape_xml_attr(href),
+                    class_attr(*untitled),
                     escape_xml_text(title)
                 );
             }
@@ -769,20 +799,23 @@ fn render_nav_items(out: &mut String, items: &[NavItem], indent: usize) {
                 title,
                 href,
                 children,
+                untitled,
             } => {
                 if let Some(target) = href {
                     let _ = writeln!(
                         out,
-                        "{pad}  <li><a href=\"{}\" epub:type=\"{}\">{}</a>",
+                        "{pad}  <li><a href=\"{}\" epub:type=\"{}\"{}>{}</a>",
                         escape_xml_attr(target),
                         container_epub_type(*kind),
+                        class_attr(*untitled),
                         escape_xml_text(title)
                     );
                 } else {
                     let _ = writeln!(
                         out,
-                        "{pad}  <li><span epub:type=\"{}\">{}</span>",
+                        "{pad}  <li><span epub:type=\"{}\"{}>{}</span>",
                         container_epub_type(*kind),
+                        class_attr(*untitled),
                         escape_xml_text(title)
                     );
                 }
@@ -1239,9 +1272,10 @@ mod tests {
             nav.contains("<a href=\"text/node-0001.xhtml\" epub:type=\"part\">Part I</a>"),
             "expected linked container intro in nav.xhtml: {nav}"
         );
-        // Untitled chapter derives localized fallback label (`第1章` for `lang="ja"`).
+        // Untitled chapter derives localized fallback label (`第1章` for `lang="ja"`), marked as
+        // a fallback so an import keeps the chapter untitled.
         assert!(
-            nav.contains("<a href=\"text/node-0002.xhtml\">第1章</a>"),
+            nav.contains("<a href=\"text/node-0002.xhtml\" class=\"quire-untitled\">第1章</a>"),
             "expected localized fallback title in nav.xhtml: {nav}"
         );
 
@@ -1249,6 +1283,10 @@ mod tests {
         assert!(part_xhtml.contains("Part epigraph."));
         let ch_xhtml = read_zip_text(&exported.bytes, "OEBPS/text/node-0002.xhtml");
         assert!(ch_xhtml.contains("<title>第1章</title>"));
+        assert!(
+            ch_xhtml
+                .contains("<section epub:type=\"bodymatter chapter\" class=\"quire-untitled\">")
+        );
         assert!(
             !ch_xhtml.contains("<h1 class=\"quire-chapter-title\">"),
             "untitled chapter must not bake display fallback into real <h1>: {ch_xhtml}"

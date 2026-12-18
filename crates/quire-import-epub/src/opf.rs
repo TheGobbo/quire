@@ -115,6 +115,23 @@ pub(crate) struct TocEntry {
     pub(crate) parent: Option<usize>,
     /// The kind a nav `epub:type` declares on the entry's `<a>` or `<span>`.
     pub(crate) nav_kind: Option<NodeKind>,
+    /// The entry is marked [`crate::UNTITLED_CLASS`]: its label is a display fallback such as
+    /// "Chapter 2", not the title of the node it starts.
+    pub(crate) untitled: bool,
+}
+
+impl TocEntry {
+    /// The title the entry gives the node it starts: empty for an entry marked untitled.
+    pub(crate) fn title(&self) -> &str {
+        if self.untitled { "" } else { &self.label }
+    }
+}
+
+/// What a nav entry's own `<a>` or `<span>` declares about the node it starts.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct NavMarks {
+    pub(crate) kind: Option<NodeKind>,
+    pub(crate) untitled: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -709,7 +726,15 @@ pub(crate) fn parse_ncx(
             return Ok(());
         };
         let parent = nav_points.parent();
-        let pushed = push_toc_link(entries, ncx_dir, label, &src, parent, None, content_budget)?;
+        let pushed = push_toc_link(
+            entries,
+            ncx_dir,
+            label,
+            &src,
+            parent,
+            NavMarks::default(),
+            content_budget,
+        )?;
         nav_points.record(pushed);
         Ok(())
     };
@@ -799,13 +824,13 @@ pub(crate) fn parse_epub3_nav(
 
     let mut in_toc_nav = false;
     let mut cur_href: Option<String> = None;
-    let mut cur_anchor_kind: Option<NodeKind> = None;
+    let mut cur_anchor = NavMarks::default();
     let mut cur_label = String::new();
     // One frame per open `<li>`: the entry it made.
     let mut li_stack = OpenItems::default();
     let mut li_overflow = 0usize;
     let mut span_depth = 0usize;
-    let mut span_kind: Option<NodeKind> = None;
+    let mut span_marks = NavMarks::default();
     let mut span_label = String::new();
 
     loop {
@@ -838,20 +863,30 @@ pub(crate) fn parse_epub3_nav(
                                 && let Some(kind) = parse_nav_container_kind(&e)
                             {
                                 span_depth = 1;
-                                span_kind = Some(kind);
+                                span_marks = NavMarks {
+                                    kind: Some(kind),
+                                    untitled: has_untitled_class(&e),
+                                };
                                 span_label.clear();
                             }
                         }
                         "a" if cur_href.is_none() => {
                             // A link inside a group label makes the item a link, and the
-                            // label's declared kind goes with it.
-                            let label_kind = (span_depth > 0).then(|| span_kind.take()).flatten();
+                            // label's declared kind and untitled mark go with it.
+                            let label = if span_depth > 0 {
+                                std::mem::take(&mut span_marks)
+                            } else {
+                                NavMarks::default()
+                            };
                             span_depth = 0;
                             cur_href = attr_value(&e, "href");
-                            cur_anchor_kind = if li_overflow == 0 {
-                                parse_nav_container_kind(&e).or(label_kind)
+                            cur_anchor = if li_overflow == 0 {
+                                NavMarks {
+                                    kind: parse_nav_container_kind(&e).or(label.kind),
+                                    untitled: has_untitled_class(&e) || label.untitled,
+                                }
                             } else {
-                                None
+                                NavMarks::default()
                             };
                             cur_label.clear();
                         }
@@ -902,14 +937,13 @@ pub(crate) fn parse_epub3_nav(
                     } else {
                         li_stack.innermost_entry()
                     };
-                    let nav_kind = cur_anchor_kind.take();
                     let pushed = push_toc_link(
                         &mut entries,
                         nav_dir,
                         cur_label.trim(),
                         &href,
                         parent,
-                        nav_kind,
+                        std::mem::take(&mut cur_anchor),
                         content_budget,
                     )?;
                     if li_overflow == 0 {
@@ -918,6 +952,7 @@ pub(crate) fn parse_epub3_nav(
                 } else if tag == "span" && span_depth > 0 {
                     span_depth -= 1;
                     if span_depth == 0 {
+                        let marks = std::mem::take(&mut span_marks);
                         let title = truncate_utf8_bytes(&span_label, MAX_CONTAINER_TITLE_BYTES);
                         let parent = li_stack.parent();
                         if !title.is_empty() && li_stack.awaits_entry() {
@@ -931,7 +966,8 @@ pub(crate) fn parse_epub3_nav(
                                     label: title.to_string(),
                                     link: None,
                                     parent,
-                                    nav_kind: span_kind.take(),
+                                    nav_kind: marks.kind,
+                                    untitled: marks.untitled,
                                 });
                             }
                         }
@@ -952,6 +988,11 @@ pub(crate) fn parse_epub3_nav(
         entries,
         labels_over_limit,
     })
+}
+
+/// Whether a nav `<a>` or `<span>` carries [`crate::UNTITLED_CLASS`].
+fn has_untitled_class(e: &BytesStart<'_>) -> bool {
+    attr_value(e, "class").is_some_and(|c| c.split_whitespace().any(|t| t == crate::UNTITLED_CLASS))
 }
 
 fn parse_nav_container_kind(e: &BytesStart<'_>) -> Option<NodeKind> {
@@ -977,7 +1018,7 @@ fn push_toc_link(
     collapsed_label: &str,
     raw_href: &str,
     parent: Option<usize>,
-    nav_kind: Option<NodeKind>,
+    nav: NavMarks,
     content_budget: &mut ImportContentBudget,
 ) -> Result<Option<usize>, ImportError> {
     // Charge every TOC target unconditionally (including `base_dir` and fragment-only `#` at
@@ -1009,7 +1050,8 @@ fn push_toc_link(
             fragment: frag.map(str::to_string),
         }),
         parent,
-        nav_kind,
+        nav_kind: nav.kind,
+        untitled: nav.untitled,
     });
     Ok(Some(entries.len() - 1))
 }
