@@ -133,7 +133,7 @@ export const TEST_IMPOSITION_DEFAULTS: ImpositionSpec = {
   balance_signatures: true,
   uniform_signatures: false,
   custom_signatures: null,
-  flip_edge: 'short_edge',
+  flip_edge: 'long_edge',
   duplex_mode: 'duplex',
   reverse_manual_backs: true,
   creep_mm: 0,
