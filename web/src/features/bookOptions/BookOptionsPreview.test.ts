@@ -164,6 +164,7 @@ describe('BookOptionsPreview schematic diagram', () => {
             activePart !== null &&
             (Array.isArray(part) ? part.includes(activePart) : part === activePart),
           onPartClick: () => {},
+          partClick: () => () => {},
           linkPartProps: (part) => ({
             'data-part': part,
             'data-link': part,
@@ -262,6 +263,7 @@ describe('BookOptionsPreview schematic diagram', () => {
               activePart: 'leadIn',
               isLinked: (part) => (Array.isArray(part) ? part.includes('leadIn') : part === 'leadIn'),
               onPartClick: () => {},
+              partClick: () => () => {},
               linkPartProps: (part) => ({ 'data-part': part, 'data-link': part, onClick: () => {} }),
             },
             bounds,
@@ -318,6 +320,7 @@ describe('BookOptionsPreview schematic diagram', () => {
               activePart !== null &&
               (Array.isArray(part) ? part.includes(activePart) : part === activePart),
             onPartClick: () => {},
+            partClick: () => () => {},
             linkPartProps: (part) => ({ 'data-part': part, 'data-link': part, onClick: () => {} }),
           },
           bounds,
@@ -417,6 +420,7 @@ describe('BookOptionsPreview schematic diagram', () => {
         activePart: null,
         isLinked: () => false,
         onPartClick: () => {},
+        partClick: () => () => {},
         linkPartProps: (part) => ({
           'data-part': part,
           'data-link': part,

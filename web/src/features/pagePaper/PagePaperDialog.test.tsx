@@ -9,6 +9,7 @@ import { applyOptimisticImposition } from '@/state/store/helpers';
 import { createMockClient, makeFile, setInputValue } from '@/state/store/testHarness';
 import { StudioStoreContext } from '@/state/studioStore';
 import { PagePaperDialog } from './PagePaperDialog';
+import { PAGE_PAPER_PARTS } from './pagePaper.options';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -91,7 +92,7 @@ it('keeps nearby and turned page sizes editable and recognizes only the preset s
   }
 });
 
-it('accepts both ends of each core range for the page size and margins', async () => {
+it('accepts both ends of each core range for the page size and margins, and nothing past them', async () => {
   const { store, byId, load, type } = await mount();
   const settings = () => store.getState().volumeSettings!;
   const bounds = settings().bounds.layout;
@@ -112,6 +113,11 @@ it('accepts both ends of each core range for the page size and margins', async (
       expect(byId<HTMLInputElement>(id)!.value).toBe(String(value));
       await type(id, value);
       expect(settings().layout, id).toEqual(before);
+      const outside = edge === 'min' ? value - 0.25 : value + 0.25;
+      if (outside >= 0) {
+        await type(id, outside);
+        expect(settings().layout, id).toEqual(before);
+      }
     }
   }
 });
@@ -129,4 +135,19 @@ it('says how the current page fits under the page size and the fold', async () =
   expect(byId('select-trim-preset-dialog')!.textContent).toContain('A5 (148 × 210 mm) · too big');
   expect(byId('page-room-note')!.textContent).toBe('This paper and fold give pages up to 143.5 × 200 mm.');
   expect(byId('page-fit-line')!.textContent).toContain('95%');
+});
+
+it('marks as clickable only the drawn parts that lead to a field in this dialog', async () => {
+  const { byId } = await mount();
+  for (const view of ['page-paper-preview-sheet', 'page-paper-preview-pages']) {
+    await act(async () => byId(view)!.click());
+    const parts = Array.from(byId('page-paper-preview')!.querySelectorAll<HTMLElement>('[data-part]'));
+    const own = (el: HTMLElement) =>
+      el.dataset.part!.split(' ').some((p) => (PAGE_PAPER_PARTS as readonly string[]).includes(p));
+    // The reused drawings also draw heads, folios and marks that belong to other dialogs.
+    expect(parts.filter((el) => !own(el)).length, view).toBeGreaterThan(0);
+    for (const el of parts) {
+      expect(el.hasAttribute('data-link'), `${view} ${el.dataset.part}`).toBe(own(el));
+    }
+  }
 });

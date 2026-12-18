@@ -148,6 +148,7 @@ function sheetTools(spec: ImposeOptionsFormValues, shown: ImposeSheetFace, part:
       activePart: part,
       isLinked: (p) => part !== null && normalizeLinkParts(p).includes(part),
       onPartClick: () => {},
+      partClick: () => () => {},
       linkPartProps: (p) => ({ 'data-part': p, 'data-link': p, onClick: () => {} }),
     },
     imp: spec,

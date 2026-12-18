@@ -162,7 +162,7 @@ function MarkParts({
           h={r.h}
           linked={ctx.isLinked(part)}
           testId={i === 0 ? testId : undefined}
-          onClick={() => ctx.onPartClick(part)}
+          onClick={ctx.partClick(part)}
         />
       ))}
     </>
@@ -794,7 +794,7 @@ export function renderImposeOptionsPreview({
                 'data-q-tip': flipLine,
                 'data-q-tip-place': 'pointer',
               }}
-              onClick={() => ctx.onPartClick('flip')}
+              onClick={ctx.partClick('flip')}
             />
             <DiagramPart
               part="registration"
@@ -807,7 +807,7 @@ export function renderImposeOptionsPreview({
               dimPlacement="in"
               dimAnchor="end"
               dimValue={showOffsets ? regDim : undefined}
-              onClick={() => ctx.onPartClick('registration')}
+              onClick={ctx.partClick('registration')}
             />
           </>
         )}
@@ -820,7 +820,7 @@ export function renderImposeOptionsPreview({
             w={g.W - 2 * g.mg}
             h={g.H - 2 * g.mg}
             linked={ctx.isLinked('printer')}
-            onClick={() => ctx.onPartClick('printer')}
+            onClick={ctx.partClick('printer')}
           />
         )}
       </>
@@ -949,7 +949,7 @@ export function renderImposeOptionsPreview({
             dim="h"
             dimAnchor="start"
             {...sheetDimension(g, formatDimMm(g.realMargin, mmUnit, formatNumber), { top: marginTop })}
-            onClick={() => ctx.onPartClick('sheetMargin')}
+            onClick={ctx.partClick('sheetMargin')}
           />
         </>
       )}
@@ -1025,7 +1025,7 @@ export function renderImposeOptionsPreview({
           linked={ctx.isLinked('sheet')}
           dim="h"
           {...sheetDimension(g, sheetDim)}
-          onClick={() => ctx.onPartClick('sheet')}
+          onClick={ctx.partClick('sheet')}
         />
         <DiagramPart
           part="format"
@@ -1034,7 +1034,7 @@ export function renderImposeOptionsPreview({
           w={scale.u(12)}
           h={Math.max(scale.u(20), g.H - scale.u(52))}
           linked={ctx.isLinked('format')}
-          onClick={() => ctx.onPartClick('format')}
+          onClick={ctx.partClick('format')}
         />
         <DiagramPart
           part="cells"
@@ -1043,7 +1043,7 @@ export function renderImposeOptionsPreview({
           w={firstCell.w}
           h={firstCell.h}
           linked={ctx.isLinked('cells')}
-          onClick={() => ctx.onPartClick('cells')}
+          onClick={ctx.partClick('cells')}
         />
       </div>
     </>

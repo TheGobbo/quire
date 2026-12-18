@@ -402,6 +402,7 @@ export function QOptionsDialog<
         activePart: state.activePart,
         isLinked,
         onPartClick: handlePartClick,
+        partClick: (part: TPart) => () => handlePartClick(part),
         linkPartProps,
       })
     : null;
