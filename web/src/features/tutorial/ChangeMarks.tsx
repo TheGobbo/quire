@@ -210,14 +210,25 @@ export function ChangeAnnouncer({ visit }: { visit: string }) {
   const said = useRef({ visit, keys: new Set<string>() });
   const region = useRef<HTMLDivElement | null>(null);
   useLayoutEffect(() => {
-    if (said.current.visit !== visit) said.current = { visit, keys: new Set() };
+    const el = region.current;
+    if (!el) return;
+    // A new visit empties the region at once, so no words from the last visit stay in it.
+    if (said.current.visit !== visit) {
+      said.current = { visit, keys: new Set() };
+      el.textContent = '';
+    }
     const fresh = cues.filter((cue) => !said.current.keys.has(cue.key));
-    if (!fresh.length || !region.current) return;
-    for (const cue of fresh) said.current.keys.add(cue.key);
-    // The region speaks when its content changes, so it is emptied first: the same words on a
-    // new visit are said again.
-    region.current.textContent = '';
-    region.current.textContent = fresh.map((cue) => noteText(cue, i18n).text).join(' ');
+    if (!fresh.length) return;
+    // The region speaks when its content changes. Screen readers merge an empty and a refill
+    // made in one task, so the region is emptied now and filled a frame later: the same words
+    // on a new visit are said again.
+    el.textContent = '';
+    const text = fresh.map((cue) => noteText(cue, i18n).text).join(' ');
+    const frame = requestAnimationFrame(() => {
+      for (const cue of fresh) said.current.keys.add(cue.key);
+      el.textContent = text;
+    });
+    return () => cancelAnimationFrame(frame);
   }, [cues, visit, i18n]);
   return <div ref={region} className="q-sr-only" aria-live="polite" data-testid="tutorial-change-announcer" />;
 }
