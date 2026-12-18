@@ -49,7 +49,7 @@ fn margins_of(layout: &LayoutSpec) -> [f64; 4] {
 fn fold(
     session: &mut QuireSession,
     format: ImpositionFormat,
-) -> Result<VolumeSettingsView, StructuredError> {
+) -> Result<VolumeSettingsView, Box<StructuredError>> {
     session
         .set_imposition(
             1,
@@ -58,7 +58,7 @@ fn fold(
                 ..Default::default()
             },
         )
-        .map_err(|err| err.to_structured())
+        .map_err(|err| Box::new(err.to_structured()))
 }
 
 /// A Fit page is the room one page has on the sheet, prints at its own size and keeps the text

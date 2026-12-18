@@ -13,25 +13,31 @@ fn new_book() -> QuireSession {
     common::make_session(work, false).unwrap()
 }
 
-fn typography(session: &mut QuireSession, patch: Value) -> Option<Result<(), StructuredError>> {
+fn typography(
+    session: &mut QuireSession,
+    patch: Value,
+) -> Option<Result<(), Box<StructuredError>>> {
     let patch: TypographyPatch = serde_json::from_value(patch).ok()?;
     Some(settled(session.set_typography(1, patch)))
 }
 
-fn imposition(session: &mut QuireSession, patch: Value) -> Option<Result<(), StructuredError>> {
+fn imposition(
+    session: &mut QuireSession,
+    patch: Value,
+) -> Option<Result<(), Box<StructuredError>>> {
     let patch: ImpositionPatch = serde_json::from_value(patch).ok()?;
     Some(settled(session.set_imposition(1, patch)))
 }
 
 fn settled(
     res: Result<VolumeSettingsView, quire_core::error::SessionError>,
-) -> Result<(), StructuredError> {
-    res.map(drop).map_err(|err| err.to_structured())
+) -> Result<(), Box<StructuredError>> {
+    res.map(drop).map_err(|err| Box::new(err.to_structured()))
 }
 
 /// The refusal is typed and points at `field` through its range or its room, never only through
 /// English text.
-fn assert_names(case: &str, field: &str, res: Option<Result<(), StructuredError>>) {
+fn assert_names(case: &str, field: &str, res: Option<Result<(), Box<StructuredError>>>) {
     let Some(res) = res else {
         panic!("{case}: the patch must parse");
     };
@@ -70,7 +76,7 @@ fn every_numeric_setting_past_its_bounds_is_refused_by_name() {
     for (group, apply) in [
         (
             "layout",
-            typography as fn(&mut QuireSession, Value) -> Option<Result<(), StructuredError>>,
+            typography as fn(&mut QuireSession, Value) -> Option<Result<(), Box<StructuredError>>>,
         ),
         ("imposition", imposition),
     ] {

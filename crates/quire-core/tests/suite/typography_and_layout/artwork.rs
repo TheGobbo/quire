@@ -228,6 +228,9 @@ fn layout_artwork_dpi_warnings_cover_every_role_before_and_after_compile() {
         .set_typography(
             1,
             TypographyPatch {
+                // A typed A5 trim: the pixel advice below is worked out for it.
+                trim_width_mm: Some(148.0),
+                trim_height_mm: Some(210.0),
                 include_title_page: Some(true),
                 title_page_asset: Some(Some(aid("page-lowres"))),
                 include_end_page: Some(true),
@@ -650,8 +653,9 @@ fn rotated_overflowing_artwork_covers_full_page_in_pdf_across_all_quarter_turns(
     assert!(session.ensure_custom_asset("tall", "image/png", tall_png));
     assert!(session.ensure_custom_asset("wide", "image/png", wide_png));
 
-    let page_w_pt = 148.0 * 72.0 / 25.4;
-    let page_h_pt = 210.0 * 72.0 / 25.4;
+    let page = session.get_volume_settings(1).unwrap().layout;
+    let page_w_pt = page.trim_width_mm * 72.0 / 25.4;
+    let page_h_pt = page.trim_height_mm * 72.0 / 25.4;
 
     let cases = [
         ("tall", ImageRotation::Deg90, 1.0, 0.0, 0.0),

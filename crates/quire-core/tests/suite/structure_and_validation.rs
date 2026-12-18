@@ -8898,6 +8898,8 @@ fn compiled_structured_warnings_order_is_identical_after_imposition_refresh_and_
             TypographyPatch {
                 margin_inner_mm: Some(5.0),
                 margin_outer_mm: Some(4.0),
+                // A fixed page, so a fold change refreshes the warnings without a new layout.
+                page_size: Some(quire_core::model::PageSizeMode::Fixed),
                 ..Default::default()
             },
         )
