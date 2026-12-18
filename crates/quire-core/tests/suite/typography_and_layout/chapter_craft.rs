@@ -951,6 +951,57 @@ fn imported_pdf_diagnostics_report_no_printed_positions() {
     let book = Project::from_work(work).volumes[0].clone();
     let diag = analyze_pdf_document(&info, &book, &book.imposition, &[]);
     assert!(diag.first_folio.is_none());
+    assert!(diag.short_trailing_pages.iter().all(|t| t.bounds.is_none()));
+}
+
+#[test]
+fn short_trailing_page_bounds_enclose_exactly_the_trailing_lines() {
+    use quire_core::model::ChapterStart;
+
+    let chapters = (1..=10)
+        .map(|id| chapter(id, &format!("Part {id}"), id as usize + 2))
+        .collect();
+    let work = work_of(chapters, AssetStore::default());
+    let Some((doc, diag, layout)) = compile_with_diagnostics(&work, |b| {
+        b.toc.enabled = false;
+        b.layout.trim_width_mm = 105.0;
+        b.layout.trim_height_mm = 148.0;
+        b.layout.chapter_start = ChapterStart::NextPage;
+    }) else {
+        return;
+    };
+    let p = printed(&doc);
+    let h = layout.trim_height_mm * MM;
+    let top = layout.margin_top_mm * MM;
+    let bottom = (layout.trim_height_mm - layout.margin_bottom_mm) * MM;
+    let mut heights: Vec<(usize, f64)> = Vec::new();
+    for tail in &diag.short_trailing_pages {
+        let b = tail.bounds.expect("trailing bounds");
+        let lines = p.body_lines(tail.page - 1, layout.font_size_pt, top - 1.5);
+        let lines: Vec<_> = lines.iter().filter(|l| l.0 <= bottom + 3.0).collect();
+        assert_eq!(lines.len(), tail.trailing_lines, "{tail:?}");
+        for run in lines.iter().flat_map(|l| &l.2) {
+            assert!(
+                contains(&b, &layout, run.x, run.y, 1.0)
+                    && contains(&b, &layout, run.x + run.width, run.y, 1.0),
+                "{run:?} outside {b:?}"
+            );
+        }
+        // The box starts at the first line's ascender, which may rise above the text block's
+        // top edge by less than one body size.
+        assert!(b.top * h >= top - layout.font_size_pt, "{b:?}");
+        heights.push((tail.trailing_lines, b.height));
+    }
+    heights.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+    assert!(
+        heights.first().map(|f| f.0) != heights.last().map(|l| l.0),
+        "exercise short endings of different lengths: {heights:?}"
+    );
+    for pair in heights.windows(2) {
+        if pair[0].0 < pair[1].0 {
+            assert!(pair[0].1 < pair[1].1, "{heights:?}");
+        }
+    }
 }
 
 #[test]

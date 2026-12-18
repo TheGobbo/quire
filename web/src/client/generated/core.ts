@@ -1700,7 +1700,11 @@ trailing_fill_ratio: number,
  */
 opening_letter?: string | null, };
 
-export type ShortTrailingPage = { node_id: NodeId, title: string, page: number, trailing_lines: number, trailing_fill_ratio: number, };
+export type ShortTrailingPage = { node_id: NodeId, title: string, page: number, trailing_lines: number, trailing_fill_ratio: number, 
+/**
+ * Union of the trailing lines on `page`, as fractions of the page.
+ */
+bounds?: LineBounds | null, };
 
 export type BreakIssueKind = "widow" | "orphan";
 
