@@ -62,12 +62,16 @@ pub fn limits(format: Format) -> Vec<Limit> {
             for align in [TextAlign::Left, TextAlign::Center, TextAlign::Right] {
                 out.push(limit(
                     Feature::Aligned(align_name(align)),
-                    Allowance::SilentGap("Markdown has no alignment"),
+                    Allowance::Warned("export_markdown_alignment_dropped"),
                 ));
             }
             out.push(limit(
                 Feature::ListNumbering,
-                Allowance::SilentGap("Markdown numbers lists only with digits"),
+                Allowance::Warned("export_markdown_list_numbering_dropped"),
+            ));
+            out.push(limit(
+                Feature::TableHeader,
+                Allowance::Warned("export_markdown_table_header_added"),
             ));
         }
     }

@@ -571,6 +571,15 @@ impl Compound for WarningDetail {
             Some("export_markdown_preformatted_flattened") => {
                 count.map(|count| WarningDetail::ExportMarkdownPreformattedFlattened { count })
             }
+            Some("export_markdown_alignment_dropped") => {
+                count.map(|count| WarningDetail::ExportMarkdownAlignmentDropped { count })
+            }
+            Some("export_markdown_list_numbering_dropped") => {
+                count.map(|count| WarningDetail::ExportMarkdownListNumberingDropped { count })
+            }
+            Some("export_markdown_table_header_added") => {
+                count.map(|count| WarningDetail::ExportMarkdownTableHeaderAdded { count })
+            }
             Some("export_image_omitted") => {
                 asset_id.map(|asset_id| WarningDetail::ExportImageOmitted { asset_id })
             }

@@ -8,7 +8,7 @@ use crate::diagnostics::StructuredWarning;
 use crate::error::SessionError;
 use crate::importer::postprocess::classify_node;
 use crate::model::{
-    AssetId, Inline, NodeKind, PageDirection, Project, SourceWritingMode, Work,
+    AssetId, Inline, NodeKind, OrderedListStyle, PageDirection, Project, SourceWritingMode, Work,
     is_cjk_traditionally_vertical_language, normalize_inlines, split_inline_lines,
 };
 
@@ -43,6 +43,12 @@ struct MdBuildCtx<'a> {
     images_omitted_unbundled: usize,
     containers_flattened: usize,
     preformatted_flattened: usize,
+    /// Paragraphs and headings whose alignment Markdown cannot hold.
+    alignment_dropped: usize,
+    /// Ordered lists numbered with letters or Roman numerals, which Markdown writes as digits.
+    list_numbering_dropped: usize,
+    /// Tables with no header row, whose first row becomes the header that GFM requires.
+    table_header_added: usize,
 }
 
 impl<'a> MdBuildCtx<'a> {
@@ -186,7 +192,10 @@ impl<'a> MdBuildCtx<'a> {
         quote_prefix: &str,
     ) -> Result<(), SessionError> {
         match blk {
-            ExportBlock::Paragraph { content, .. } => {
+            ExportBlock::Paragraph { content, align } => {
+                if align.is_some() {
+                    self.alignment_dropped = self.alignment_dropped.saturating_add(1);
+                }
                 let before = self.out.len();
                 let rendered = render_inlines(content, &mut self.footnotes, false);
                 for line in rendered.split('\n') {
@@ -196,7 +205,14 @@ impl<'a> MdBuildCtx<'a> {
                 let _ = writeln!(self.out, "{quote_prefix}");
                 self.check_out_growth(before)?;
             }
-            ExportBlock::Heading { level, content, .. } => {
+            ExportBlock::Heading {
+                level,
+                content,
+                align,
+            } => {
+                if align.is_some() {
+                    self.alignment_dropped = self.alignment_dropped.saturating_add(1);
+                }
                 let before = self.out.len();
                 let raw_lvl = if self.containerized {
                     usize::from((*level).clamp(2, 6)).saturating_add(1).min(6)
@@ -253,8 +269,11 @@ impl<'a> MdBuildCtx<'a> {
                 ordered,
                 items,
                 start,
-                ..
+                list_style,
             } => {
+                if *ordered && list_style.is_some_and(|s| s != OrderedListStyle::Decimal) {
+                    self.list_numbering_dropped = self.list_numbering_dropped.saturating_add(1);
+                }
                 let base_start = start.unwrap_or(1);
                 for (idx, item) in items.iter().enumerate() {
                     let before = self.out.len();
@@ -292,6 +311,7 @@ impl<'a> MdBuildCtx<'a> {
                     } else if let Some((first, rest)) = rows.split_first() {
                         // GFM pipe tables require a header row before the delimiter line;
                         // promote the first body row instead of fabricating an empty header row.
+                        self.table_header_added = self.table_header_added.saturating_add(1);
                         (first.as_slice(), rest)
                     } else {
                         return Ok(());
@@ -795,6 +815,9 @@ fn export_markdown_with_budget(
         images_omitted_unbundled: 0,
         containers_flattened: 0,
         preformatted_flattened: 0,
+        alignment_dropped: 0,
+        list_numbering_dropped: 0,
+        table_header_added: 0,
     };
 
     ctx.emit_nodes(&selection.nodes, &[])?;
@@ -816,6 +839,21 @@ fn export_markdown_with_budget(
     if ctx.hidden_images_omitted > 0 {
         structured_warnings.push(StructuredWarning::export_hidden_images_omitted(
             ctx.hidden_images_omitted,
+        ));
+    }
+    if ctx.alignment_dropped > 0 {
+        structured_warnings.push(StructuredWarning::export_markdown_alignment_dropped(
+            ctx.alignment_dropped,
+        ));
+    }
+    if ctx.list_numbering_dropped > 0 {
+        structured_warnings.push(StructuredWarning::export_markdown_list_numbering_dropped(
+            ctx.list_numbering_dropped,
+        ));
+    }
+    if ctx.table_header_added > 0 {
+        structured_warnings.push(StructuredWarning::export_markdown_table_header_added(
+            ctx.table_header_added,
         ));
     }
     if ctx.preformatted_flattened > 0 {
@@ -1721,5 +1759,10 @@ mod tests {
                 ]],
             }
         );
+        // The promoted header is a loss, so the export says so.
+        assert!(exported.structured_warnings.iter().any(|w| matches!(
+            w.detail,
+            Some(WarningDetail::ExportMarkdownTableHeaderAdded { count: 1 })
+        )));
     }
 }
