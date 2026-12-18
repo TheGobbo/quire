@@ -220,6 +220,13 @@ function canPinOutput(toolbar: HTMLElement, output: HTMLElement) {
  */
 function scrollStep(track: HTMLElement, rightward: boolean): number {
   const view = track.getBoundingClientRect();
+  // Leaving the far end brings the end arrow back, and it takes its width from the track's right
+  // edge: aim that much short of the edge so the control still ends wholly in view.
+  const atEnd = track.scrollLeft + track.clientWidth >= track.scrollWidth - 1;
+  const endArrow = !rightward && atEnd
+    ? parseFloat(getComputedStyle(track).getPropertyValue('--q-ribbon-scroll-w')) || 0
+    : 0;
+  const right = view.right - endArrow;
   let step = Infinity;
   for (const el of track.querySelectorAll(STEP_TARGETS)) {
     const box = el.getBoundingClientRect();
@@ -228,7 +235,7 @@ function scrollStep(track: HTMLElement, rightward: boolean): number {
     // to the view's right edge. A cut control already past that edge is wider than the view, so
     // the controls inside it guide the step.
     const cut = rightward ? box.right > view.right + 1 : box.left < view.left - 1;
-    const distance = rightward ? box.left - view.left : view.right - box.right;
+    const distance = rightward ? box.left - view.left : right - box.right;
     if (cut && distance > 1) step = Math.min(step, distance);
   }
   return Math.min(step, track.clientWidth * (step === Infinity ? SCROLL_STEP : 1));
