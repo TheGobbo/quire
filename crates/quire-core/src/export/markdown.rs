@@ -637,9 +637,14 @@ fn render_inlines(inlines: &[Inline], footnotes: &mut Vec<Vec<Inline>>, in_table
     out
 }
 
+/// Writes an italic or bold run as `marker`-wrapped Markdown. A run that starts or ends with a
+/// run of the other style would put three markers side by side (`***fluent* adjective**`), which
+/// Markdown readers do not split back reliably, so such a run is written with its HTML tag
+/// (`<strong>*fluent* adjective</strong>`) instead.
 fn emit_wrapped_emphasis(
     out: &mut String,
     marker: &str,
+    tag: &str,
     children: &[Inline],
     footnotes: Option<&mut Vec<Vec<Inline>>>,
     in_table: bool,
@@ -655,9 +660,13 @@ fn emit_wrapped_emphasis(
         return;
     }
     out.push_str(&inner[..lead_len]);
-    out.push_str(marker);
-    out.push_str(trimmed);
-    out.push_str(marker);
+    if trimmed.starts_with('*') || trimmed.ends_with('*') {
+        let _ = write!(out, "<{tag}>{trimmed}</{tag}>");
+    } else {
+        out.push_str(marker);
+        out.push_str(trimmed);
+        out.push_str(marker);
+    }
     out.push_str(&inner[trail_start..]);
 }
 
@@ -671,10 +680,17 @@ fn render_inlines_into(
         match inl {
             Inline::Text(s) => out.push_str(&escape_md_text(s, in_table)),
             Inline::Emphasis(children) => {
-                emit_wrapped_emphasis(out, "*", children, footnotes.as_deref_mut(), in_table);
+                emit_wrapped_emphasis(out, "*", "em", children, footnotes.as_deref_mut(), in_table);
             }
             Inline::Strong(children) => {
-                emit_wrapped_emphasis(out, "**", children, footnotes.as_deref_mut(), in_table);
+                emit_wrapped_emphasis(
+                    out,
+                    "**",
+                    "strong",
+                    children,
+                    footnotes.as_deref_mut(),
+                    in_table,
+                );
             }
             Inline::Superscript(s) => {
                 out.push_str("<sup>");

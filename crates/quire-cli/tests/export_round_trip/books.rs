@@ -100,6 +100,19 @@ pub fn every_feature() -> Project {
                 Inline::Emphasis(vec![text("title")]),
             ]),
         ]),
+        // Runs that start or end with a run of the other style, as a dictionary entry does.
+        para(vec![
+            Inline::Strong(vec![
+                Inline::Emphasis(vec![text("fluent")]),
+                text(" adjective: able to speak easily"),
+            ]),
+            text(", and "),
+            Inline::Emphasis(vec![
+                text("a word set "),
+                Inline::Strong(vec![text("hard")]),
+            ]),
+            text("."),
+        ]),
         Block::Heading {
             level: 2,
             content: vec![text("A subheading")],
