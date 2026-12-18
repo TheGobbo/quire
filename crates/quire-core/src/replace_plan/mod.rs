@@ -1905,4 +1905,66 @@ mod tests {
             keep_plan.planned_image_overrides[&AssetId("word/media/image1.svg".into())].grayscale
         );
     }
+
+    /// Restoring left-out chapters puts them back in one pass. It must place every leaf
+    /// where inserting them one at a time did, for any sibling order, with siblings the old
+    /// book never had, and with leaves handed over in any order.
+    #[test]
+    fn putting_left_out_chapters_back_in_one_pass_matches_one_at_a_time() {
+        fn one_at_a_time(siblings: &mut Vec<Option<usize>>, leaves: &[usize]) {
+            for &r in leaves {
+                let at = siblings
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, s)| s.filter(|&sr| sr < r).map(|sr| (sr, i)))
+                    .max()
+                    .map_or(0, |(_, i)| i + 1);
+                siblings.insert(at, Some(r));
+            }
+        }
+        let mut seed = 0x9e37_79b9_u32;
+        let mut next = move |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed as usize % n
+        };
+        const RANKS: u32 = 7;
+        let mut cases = 0;
+        // Each rank is a sibling, a leaf to put back, or absent: every split, four shuffles.
+        for split in 0..3_usize.pow(RANKS) {
+            let (mut first, mut leaves) = (Vec::new(), Vec::new());
+            for r in 0..RANKS as usize {
+                match split / 3_usize.pow(r as u32) % 3 {
+                    0 => first.push(Some(r)),
+                    1 => leaves.push(r),
+                    _ => {}
+                }
+            }
+            for _ in 0..4 {
+                let mut siblings = first.clone();
+                for _ in 0..next(3) {
+                    siblings.insert(next(siblings.len() + 1), None);
+                }
+                for i in (1..siblings.len()).rev() {
+                    siblings.swap(i, next(i + 1));
+                }
+                let mut handed = leaves.clone();
+                for i in (1..handed.len()).rev() {
+                    handed.swap(i, next(i + 1));
+                }
+                let mut want = siblings.clone();
+                one_at_a_time(&mut want, &handed);
+                let mut got = siblings.clone();
+                nodes::insert_ranked(
+                    &mut got,
+                    handed.iter().map(|&r| (r, Some(r))).collect(),
+                    |s| *s,
+                );
+                assert_eq!(got, want, "siblings {siblings:?}, leaves {handed:?}");
+                cases += 1;
+            }
+        }
+        assert!(cases > 8000);
+    }
 }

@@ -1488,21 +1488,6 @@ pub(crate) fn restore_kept_leaves(old_work: &Work, incoming: &mut Work, kept: &[
             }
         }
     }
-    fn insert_ranked(
-        siblings: &mut Vec<LiteraryNode>,
-        leaves: Vec<(usize, LiteraryNode)>,
-        rank: &HashMap<NodeId, usize>,
-    ) {
-        for (r, leaf) in leaves {
-            let at = siblings
-                .iter()
-                .enumerate()
-                .filter_map(|(i, s)| rank.get(&s.id).filter(|&&sr| sr < r).map(|&sr| (sr, i)))
-                .max()
-                .map_or(0, |(_, i)| i + 1);
-            siblings.insert(at, leaf);
-        }
-    }
     fn place(
         nodes: &mut [LiteraryNode],
         groups: &mut HashMap<NodeId, Vec<(usize, LiteraryNode)>>,
@@ -1514,7 +1499,7 @@ pub(crate) fn restore_kept_leaves(old_work: &Work, incoming: &mut Work, kept: &[
             }
             place(&mut n.children, groups, rank);
             if let Some(leaves) = groups.remove(&n.id) {
-                insert_ranked(&mut n.children, leaves, rank);
+                insert_ranked(&mut n.children, leaves, |s| rank.get(&s.id).copied());
             }
         }
     }
@@ -1548,5 +1533,54 @@ pub(crate) fn restore_kept_leaves(old_work: &Work, incoming: &mut Work, kept: &[
         }
     }
     place(&mut incoming.tree, &mut groups, &rank);
-    insert_ranked(&mut incoming.tree, top, &rank);
+    insert_ranked(&mut incoming.tree, top, |s| rank.get(&s.id).copied());
+}
+
+/// Puts each leaf right after the sibling, first or already put back, whose old rank is the
+/// highest below the leaf's own. A leaf with no such sibling goes first. Siblings without an
+/// old rank keep their places. One sort and one rebuild: O((N + K) log N) for N siblings and
+/// K leaves, where inserting one leaf at a time cost O(K·N).
+pub(super) fn insert_ranked<T>(
+    siblings: &mut Vec<T>,
+    mut leaves: Vec<(usize, T)>,
+    rank_of: impl Fn(&T) -> Option<usize>,
+) {
+    if leaves.is_empty() {
+        return;
+    }
+    leaves.sort_by_key(|&(r, _)| r);
+    let total = siblings.len() + leaves.len();
+    let mut ranked: Vec<(usize, usize)> = siblings
+        .iter()
+        .enumerate()
+        .filter_map(|(i, s)| rank_of(s).map(|r| (r, i)))
+        .collect();
+    ranked.sort_unstable();
+    // Slot 0 is the front; slot i + 1 follows sibling i.
+    let mut slots: Vec<Vec<T>> = (0..=siblings.len()).map(|_| Vec::new()).collect();
+    let mut previous: Option<(usize, usize)> = None;
+    for (r, leaf) in leaves {
+        let below = ranked
+            .partition_point(|&(sr, _)| sr < r)
+            .checked_sub(1)
+            .map(|j| ranked[j]);
+        // Leaves come in rank order, so the highest rank below this one is either the last
+        // leaf put back or the best first sibling, whichever ranks higher.
+        let slot = match (below, previous) {
+            (Some((sr, _)), Some((pr, ps))) if pr > sr => ps,
+            (None, Some((_, ps))) => ps,
+            (Some((_, i)), _) => i + 1,
+            (None, None) => 0,
+        };
+        slots[slot].push(leaf);
+        previous = Some((r, slot));
+    }
+    let mut slots = slots.into_iter();
+    let mut out = Vec::with_capacity(total);
+    out.extend(slots.next().into_iter().flatten());
+    for (sibling, after) in std::mem::take(siblings).into_iter().zip(slots) {
+        out.push(sibling);
+        out.extend(after);
+    }
+    *siblings = out;
 }
