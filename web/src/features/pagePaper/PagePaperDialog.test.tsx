@@ -237,3 +237,30 @@ it('resets the paper, fold, page size and margins to the core defaults and nothi
   expect(resetDone()).toBe(true);
 });
 
+
+it('shows Custom for a preset page size only while that size stays', async () => {
+  const { byId, load } = await mount();
+  const select = () => byId('select-trim-preset-dialog')!;
+  const customShown = () => byId('input-trim-width-dialog') !== null;
+  const chooseCustom = async () => {
+    await act(async () => select().click());
+    const custom = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find((o) =>
+      o.textContent?.startsWith('Custom'),
+    );
+    await act(async () => custom!.click());
+  };
+  await load({ trim_width_mm: 148, trim_height_mm: 210 });
+  expect(customShown()).toBe(false);
+  await chooseCustom();
+  expect(customShown()).toBe(true);
+  // Another setting changes: the size is the one Custom was chosen at.
+  await load({ margin_inner_mm: 21 });
+  expect(customShown()).toBe(true);
+  // An undo or any other outside change brings back another preset size.
+  await load({ trim_width_mm: 152.4, trim_height_mm: 228.6 });
+  expect(customShown()).toBe(false);
+  expect(select().textContent).toContain('Trade');
+  // And back to the first size: Custom was for the earlier visit.
+  await load({ trim_width_mm: 148, trim_height_mm: 210 });
+  expect(customShown()).toBe(false);
+});

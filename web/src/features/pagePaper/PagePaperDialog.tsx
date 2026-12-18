@@ -24,6 +24,7 @@ import {
   buildPagePaperResetPatch,
   buildPagePaperSections,
   isPagePaperAtDefaults,
+  matchedTrimPreset,
   PAGE_PAPER_PARTS,
   type PagePaperPart,
   type PagePaperValues,
@@ -118,9 +119,21 @@ export function PagePaperDialog() {
     [updateImposition],
   );
   const sheetPicks = useSheetPicks(imp, patchImposition);
-  // Custom shows the width and height of a preset size until the page size changes.
-  const [customTrim, setCustomTrim] = useState<{ projectGen: number; volumeId: number } | null>(null);
-  const customTrimForced = customTrim?.projectGen === projectGen && customTrim.volumeId === activeVolumeId;
+  // Custom shows the width and height of a preset size while the page size stays the one it was
+  // chosen at, in the same book: an undo or any other change of size ends it, as on the sheet.
+  const [customTrim, setCustomTrim] = useState<{
+    projectGen: number;
+    volumeId: number;
+    preset: TrimPreset | null;
+  } | null>(null);
+  const trimPreset = layout && volumeSettings ? matchedTrimPreset(volumeSettings.trim_presets, layout) : null;
+  if (
+    customTrim &&
+    (customTrim.projectGen !== projectGen || customTrim.volumeId !== activeVolumeId || customTrim.preset !== trimPreset)
+  ) {
+    setCustomTrim(null);
+  }
+  const customTrimForced = customTrim !== null;
 
   const caliperMm = volumeSettings?.paper_caliper_mm ?? 0;
   const vol = structure?.volumes.find((v) => v.volume_id === activeVolumeId);
@@ -161,7 +174,7 @@ export function PagePaperDialog() {
     onSelectOrientation: sheetPicks.onSelectOrientation,
     onSelectTrim: (preset: TrimPreset | 'custom') => {
       if (preset === 'custom') {
-        setCustomTrim({ projectGen, volumeId: activeVolumeId });
+        setCustomTrim({ projectGen, volumeId: activeVolumeId, preset: trimPreset });
         return;
       }
       setCustomTrim(null);
