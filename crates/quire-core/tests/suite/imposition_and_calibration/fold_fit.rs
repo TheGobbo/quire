@@ -6,7 +6,9 @@ use quire_core::impose::plan::SHEET_PRESETS;
 use quire_core::model::bounds::{TEXT_BLOCK_MIN_MM, TRIM_HEIGHT_MIN_MM, TRIM_WIDTH_MIN_MM};
 use quire_core::model::{ImpositionFormat, ImpositionSpec, LayoutSpec, MM_TO_PT, PageSizeMode};
 use quire_core::policy::NARROW_MEASURE_MIN_EM;
-use quire_core::session::{ImpositionPatch, QuireSession, TypographyPatch, VolumeSettingsView};
+use quire_core::session::{
+    ImpositionPatch, MarginsHeld, QuireSession, TypographyPatch, VolumeSettingsView,
+};
 
 use crate::common;
 
@@ -527,6 +529,13 @@ fn margins_held_for_the_text_block_are_reported_and_come_back_on_a_larger_page()
     let held = fold(&mut session, ImpositionFormat::Quarto).unwrap();
     assert_fits("held", &held);
     assert_eq!(held.layout.margins_held_for_text(), Some((true, false)));
+    assert_eq!(
+        held.margins_held,
+        Some(MarginsHeld {
+            horizontal: true,
+            vertical: false,
+        })
+    );
     let diagnostics = session.compile_and_inspect(1).unwrap();
     let detail = diagnostics
         .structured_warnings
@@ -543,6 +552,7 @@ fn margins_held_for_the_text_block_are_reported_and_come_back_on_a_larger_page()
     let back = fold(&mut session, ImpositionFormat::Folio).unwrap();
     assert_eq!(margins_of(&back.layout), [62.0; 4]);
     assert_eq!(back.layout.margins_held_for_text(), Some((false, false)));
+    assert_eq!(back.margins_held, None);
 }
 
 fn reset_page_paper(session: &mut QuireSession) -> VolumeSettingsView {

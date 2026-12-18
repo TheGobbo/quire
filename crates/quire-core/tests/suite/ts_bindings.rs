@@ -276,6 +276,7 @@ fn render_core_ts() -> String {
     export_decl::<SewingMarksPatch>(&cfg, &mut out);
     export_decl::<ImpositionPatch>(&cfg, &mut out);
     export_decl::<TrimPresetFit>(&cfg, &mut out);
+    export_decl::<quire_core::session::MarginsHeld>(&cfg, &mut out);
     export_decl::<VolumeSettingsView>(&cfg, &mut out);
     export_decl::<TypographyPreviewReport>(&cfg, &mut out);
     export_decl::<NudgeAction>(&cfg, &mut out);

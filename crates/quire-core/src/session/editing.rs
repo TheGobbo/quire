@@ -50,8 +50,8 @@ use crate::typeset::{
 };
 
 use super::{
-    HistoryScope, LiteraryMergeReport, LiterarySplitReport, MAX_READ_CHAPTER_BLOCKS, QuireSession,
-    StructureReport, TreeSnapshot, TrimPresetFit, VolumeSettingsView,
+    HistoryScope, LiteraryMergeReport, LiterarySplitReport, MAX_READ_CHAPTER_BLOCKS, MarginsHeld,
+    QuireSession, StructureReport, TreeSnapshot, TrimPresetFit, VolumeSettingsView,
     prune_occurrence_caption_overrides_for_node, remap_keep_with_next_after_delete,
     remap_occurrence_caption_overrides_after_delete, summarize_siblings,
 };
@@ -557,6 +557,14 @@ impl QuireSession {
             imposition_defaults: ImpositionSpec::default(),
             page_floor_width_mm,
             page_floor_height_mm,
+            margins_held: vol
+                .layout
+                .margins_held_for_text()
+                .filter(|&(h, v)| h || v)
+                .map(|(horizontal, vertical)| MarginsHeld {
+                    horizontal,
+                    vertical,
+                }),
             effective_chapter_break_space_mm: effective_chapter_break_space_mm(&vol.layout),
             title_page_lines,
             end_page_lines,
