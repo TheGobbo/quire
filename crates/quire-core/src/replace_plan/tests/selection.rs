@@ -10,7 +10,6 @@ fn selected_books() -> Project {
     let first = &mut project.volumes[0];
     first.id = 4;
     first.imposition.back_offset_x_mm = 2.;
-    first.imposition.printer_checked = true;
     first.imposition.page_range = Some("1".into());
     let mut second = first.clone();
     second.id = 9;

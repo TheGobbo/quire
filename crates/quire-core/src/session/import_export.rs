@@ -654,8 +654,6 @@ impl QuireSession {
             let mut project = imported.project;
             for vol in &mut project.volumes {
                 vol.layout.drop_cap.normalize_keys();
-                // Books saved before the printer check counted any offset as a checked printer.
-                vol.imposition.printer_checked |= vol.imposition.is_calibrated();
             }
             let repaired_pdf = if let ProjectSource::PreTypesetPdf(ref mut pdf) = project.source {
                 // Older projects may contain only the repaired copy. Preserve
