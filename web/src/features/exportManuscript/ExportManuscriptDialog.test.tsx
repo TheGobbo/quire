@@ -78,6 +78,28 @@ describe('Export dialog', () => {
     expect(card('quire').getAttribute('aria-checked')).toBe('true');
   });
 
+  it('gives each unavailable choice its reason as its description, out of its name', async () => {
+    const { card } = await openExport('pdf');
+    const description = (el: HTMLElement) =>
+      (el.getAttribute('aria-describedby') ?? '')
+        .split(/\s+/)
+        .filter(Boolean)
+        .map((id) => document.getElementById(id)?.textContent ?? '')
+        .join(' ');
+    for (const choice of EXPORT_CHOICES) {
+      const el = card(choice);
+      if (choice === 'quire') {
+        expect(el.hasAttribute('aria-describedby')).toBe(false);
+        continue;
+      }
+      expect(description(el), choice).toBe(el.dataset.qTip);
+      // Hidden, so it adds nothing to the card's name or to what is drawn.
+      const reason = document.getElementById(el.getAttribute('aria-describedby')!)!;
+      expect(reason.hidden, choice).toBe(true);
+      expect(el.contains(reason), choice).toBe(true);
+    }
+  });
+
   it('moves the choice with the arrow keys through every choice of a manuscript', async () => {
     const { card } = await openExport('manuscript');
     const seen: string[] = [];
