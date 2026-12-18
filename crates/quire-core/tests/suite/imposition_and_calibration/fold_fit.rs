@@ -540,6 +540,7 @@ fn margins_held_for_the_text_block_are_reported_and_come_back_on_a_larger_page()
         Some(MarginsHeld {
             horizontal: true,
             vertical: false,
+            text_mm: TEXT_BLOCK_MIN_MM,
         })
     );
     let diagnostics = session.compile_and_inspect(1).unwrap();
@@ -553,6 +554,7 @@ fn margins_held_for_the_text_block_are_reported_and_come_back_on_a_larger_page()
         Some(WarningDetail::MarginsHeldForText {
             horizontal: true,
             vertical: false,
+            text_mm: TEXT_BLOCK_MIN_MM,
         })
     );
     let back = fold(&mut session, ImpositionFormat::Folio).unwrap();

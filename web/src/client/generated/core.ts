@@ -1623,7 +1623,11 @@ horizontal: boolean,
 /**
  * Top and bottom.
  */
-vertical: boolean, };
+vertical: boolean, 
+/**
+ * The text block size the held margins leave.
+ */
+text_mm: number, };
 
 export type VolumeSettingsView = { volume_id: number, title: string, subtitle?: string | null, author_line?: string | null, chapter_count: number, node_count: number, toc: TocConfig, layout: LayoutSpec, imposition: ImpositionSpec, paper_caliper_mm: number, warnings?: Array<string>, structured_warnings?: Array<StructuredWarning>, 
 /**
@@ -1799,7 +1803,11 @@ font_size_pt: number,
 /**
  * About how many letters a line holds, at `LETTERS_PER_EM`.
  */
-letters: number, } | { "kind": "margins_held_for_text", horizontal: boolean, vertical: boolean, } | { "kind": "missing_glyphs", distinct_count: number, samples: string, } | { "kind": "fallback_font_used", family: string, sample: string, } | { "kind": "font_fallback", requested_font: string, loaded_fonts: string, } | { "kind": "body_font_no_coverage", font_family: string, } | { "kind": "chapter_heading_font_fallback", requested_font: string, } | { "kind": "chapter_heading_font_missing_glyphs", font_family: string, count: number, samples: string, } | { "kind": "drop_cap_font_fallback", requested_font: string, } | { "kind": "monospace_font_fallback", requested_font: string, } | { "kind": "monospace_font_missing_glyphs", font_family: string, count: number, samples: string, } | { "kind": "monospace_font_not_fixed_pitch", font_family: string, } | { "kind": "preformatted_without_monospace_font" } | { "kind": "preformatted_lines_exceed_measure", count: number, widest_mm: number, measure_mm: number, 
+letters: number, } | { "kind": "margins_held_for_text", horizontal: boolean, vertical: boolean, 
+/**
+ * The text block size the held margins leave.
+ */
+text_mm: number, } | { "kind": "missing_glyphs", distinct_count: number, samples: string, } | { "kind": "fallback_font_used", family: string, sample: string, } | { "kind": "font_fallback", requested_font: string, loaded_fonts: string, } | { "kind": "body_font_no_coverage", font_family: string, } | { "kind": "chapter_heading_font_fallback", requested_font: string, } | { "kind": "chapter_heading_font_missing_glyphs", font_family: string, count: number, samples: string, } | { "kind": "drop_cap_font_fallback", requested_font: string, } | { "kind": "monospace_font_fallback", requested_font: string, } | { "kind": "monospace_font_missing_glyphs", font_family: string, count: number, samples: string, } | { "kind": "monospace_font_not_fixed_pitch", font_family: string, } | { "kind": "preformatted_without_monospace_font" } | { "kind": "preformatted_lines_exceed_measure", count: number, widest_mm: number, measure_mm: number, 
 /**
  * Text from the widest affected line on the reported page.
  */

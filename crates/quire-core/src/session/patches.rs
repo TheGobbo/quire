@@ -155,13 +155,15 @@ pub struct TrimPresetFit {
 }
 
 /// The pairs of a Fit page's margins held below their share for the text block.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 pub struct MarginsHeld {
     /// Inner and outer.
     pub horizontal: bool,
     /// Top and bottom.
     pub vertical: bool,
+    /// The text block size the held margins leave.
+    pub text_mm: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
