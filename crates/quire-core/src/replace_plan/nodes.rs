@@ -1157,17 +1157,17 @@ pub(crate) fn plan_nodes(
                 matched_containers.insert(oid);
             }
         }
-        // A container holding only kept leaves left the file with them, so it stays too.
+        // A container with no prose of its own that holds only kept leaves left the file with
+        // them, so it stays too. A container whose ID the incoming tree already uses (its prose
+        // came back as a chapter, or it paired by title) is never restored a second time.
         let kept_containers: HashSet<NodeId> = old_cidx
             .containers
             .iter()
             .map(|(cont, _)| *cont)
             .filter(|cont| {
-                !matched_containers.contains(&cont.id) && {
-                    let mut leaves = Vec::new();
-                    collect_leaf_ids(&cont.children, &mut leaves);
-                    !leaves.is_empty() && leaves.iter().all(|id| kept_leaves.contains(id))
-                }
+                keepable_whole(cont, &kept_leaves, &|id| {
+                    used_final.contains(&id) || matched_containers.contains(&id)
+                })
             })
             .map(|cont| cont.id)
             .collect();
@@ -1233,14 +1233,22 @@ pub(crate) fn plan_nodes(
     })
 }
 
-fn collect_leaf_ids(nodes: &[LiteraryNode], out: &mut Vec<NodeId>) {
-    for n in nodes {
-        if n.children.is_empty() {
-            out.push(n.id);
-        } else {
-            collect_leaf_ids(&n.children, out);
-        }
+/// Whether a container can go back whole: every leaf under it is a kept leaf, and no container in
+/// it has prose of its own or an ID already in use.
+fn keepable_whole(
+    node: &LiteraryNode,
+    kept_leaves: &HashSet<NodeId>,
+    in_use: &dyn Fn(NodeId) -> bool,
+) -> bool {
+    if node.children.is_empty() {
+        return kept_leaves.contains(&node.id);
     }
+    node.blocks.is_empty()
+        && !in_use(node.id)
+        && node
+            .children
+            .iter()
+            .all(|child| keepable_whole(child, kept_leaves, in_use))
 }
 
 /// The kept nodes to put back, in old reading order: each kept container whole, and each kept

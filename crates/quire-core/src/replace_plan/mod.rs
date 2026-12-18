@@ -903,6 +903,54 @@ mod tests {
     }
 
     #[test]
+    fn a_printed_part_whose_chapters_are_all_left_out_keeps_one_copy() {
+        let old_work = Work {
+            tree: vec![
+                leaf(1, "Opening", vec![para("The first chapter of the book.")]),
+                LiteraryNode {
+                    id: NodeId(2),
+                    kind: NodeKind::Part,
+                    title: "Letters".into(),
+                    blocks: vec![para("An introduction to the letters, printed.")],
+                    children: vec![
+                        leaf(3, "First Letter", vec![para("Dear reader, left out.")]),
+                        leaf(4, "Second Letter", vec![para("Dear editor, left out.")]),
+                    ],
+                },
+            ],
+            next_node_id: Some(5),
+            ..Default::default()
+        };
+        let mut proj = Project::from_work(old_work);
+        proj.volumes[0].node_ids = vec![NodeId(1), NodeId(2)];
+        // The default export keeps the part's own prose and drops its chapters, so the part
+        // comes back as a plain chapter.
+        let incoming = Work {
+            tree: vec![
+                leaf(10, "Opening", vec![para("The first chapter of the book.")]),
+                leaf(
+                    11,
+                    "Letters",
+                    vec![para("An introduction to the letters, printed.")],
+                ),
+            ],
+            ..Default::default()
+        };
+        let (staged, report) = plan(&proj, incoming, ReplaceManuscriptStageOptions::default());
+        fn ids(nodes: &[LiteraryNode], out: &mut Vec<u32>) {
+            for n in nodes {
+                out.push(n.id.0);
+                ids(&n.children, out);
+            }
+        }
+        let mut all = Vec::new();
+        ids(&staged.incoming_work.tree, &mut all);
+        all.sort_unstable();
+        assert_eq!(all, [1, 2, 3, 4], "{:?}", staged.incoming_work.tree);
+        assert_eq!(report.excluded_chapters_kept, 2);
+    }
+
+    #[test]
     fn pictures_kept_for_left_out_chapters_count_toward_the_archive_size() {
         let mut svg = b"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 4 4'>".to_vec();
         svg.extend(std::iter::repeat_n(b' ', 4096));
