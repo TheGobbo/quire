@@ -104,6 +104,7 @@ export type {
   ChromeAssetAction,
   ChromeAssetMigrationItem,
   ChromeAssetPolicy,
+  ClipSide,
   CombineMode,
   CombineOptions,
   ContractBounds,

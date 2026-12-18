@@ -1,6 +1,7 @@
 import {
   QuireError,
   type AddedPageKind,
+  type ClipSide,
   type ErrorReason,
   type ImageRole,
   type ImportSplitRule,
@@ -596,6 +597,12 @@ export function marginsHeldText(
   return t(held.horizontal ? 'pagePaper.marginsHeldSides' : 'pagePaper.marginsHeldEnds', { text });
 }
 
+const CLIP_SIDE_KEYS = {
+  front: 'warn.clipSide.front',
+  back: 'warn.clipSide.back',
+  both: 'warn.clipSide.both',
+} as const satisfies Record<ClipSide, MessageKey>;
+
 function formatWarningDetail(detail: WarningDetail, i18n: WarningI18n): string {
   const { t, tp } = i18n;
   const fmt = i18n.formatNumber ?? defaultTranslator.formatNumber;
@@ -610,7 +617,8 @@ function formatWarningDetail(detail: WarningDetail, i18n: WarningI18n): string {
       return detail.spine ? t('warn.cutSpineOmitted') : t('warn.cutTrimOmitted');
     case 'back_page_clipped': {
       const axis = [detail.horizontal && 'ΔX', detail.vertical && 'ΔY'].filter(Boolean).join(' / ');
-      return t(detail.hidden_signatures.length ? 'warn.backPageHidden' : 'warn.backPageClipped', { axis });
+      const side = t(CLIP_SIDE_KEYS[detail.side]);
+      return t(detail.hidden_signatures.length ? 'warn.shiftHidesPage' : 'warn.shiftClipsPage', { axis, side });
     }
     case 'creep_clips_page':
       return detail.hidden_signatures.length ? t('warn.creepHidesPage') : t('warn.creepClipsPage', { loss: fmt(detail.loss_mm, 4) });
@@ -626,7 +634,7 @@ function formatWarningDetail(detail: WarningDetail, i18n: WarningI18n): string {
         detail.trim && t('impose.trimMarks'),
         detail.sewing && t('impose.sewingMarks'),
       ].filter(Boolean);
-      return t('warn.backMarksClipped', { marks: marks.join(', ') });
+      return t('warn.shiftClipsMarks', { marks: marks.join(', '), side: t(CLIP_SIDE_KEYS[detail.side]) });
     }
     case 'spine_bounds_suppressed':
       if (detail.head && detail.tail) return t('impose.spineBoundsSuppressed');

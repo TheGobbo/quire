@@ -23,6 +23,7 @@ import {
 import {
   parseErrorDetail,
   QuireError,
+  type ClipSide,
   type ErrorReason,
   type MarkupErrorDetail,
   type RangeViolation,
@@ -688,6 +689,25 @@ describe('humanizeError', () => {
     }
   });
 
+  it('names the clipped side in every placement warning, in every locale', () => {
+    const sides = ['front', 'back', 'both'] as const;
+    for (const { code, tr } of [{ code: 'en', tr: en }, ...NON_ENGLISH]) {
+      for (const detail of [
+        (side: ClipSide): WarningDetail =>
+          ({ kind: 'back_page_clipped', side, horizontal: true, vertical: false, hidden_signatures: [] }),
+        (side: ClipSide): WarningDetail =>
+          ({ kind: 'back_page_clipped', side, horizontal: false, vertical: true, hidden_signatures: [1] }),
+        (side: ClipSide): WarningDetail => ({ kind: 'back_marks_clipped', side, fold: true, trim: false, sewing: false }),
+      ]) {
+        const texts = sides.map((side) => formatStructuredWarning({
+          code: detail(side).kind as 'back_page_clipped' | 'back_marks_clipped', message: '', detail: detail(side),
+        }, tr));
+        sides.forEach((side, i) => expect(texts[i], `${code} ${side}`).toContain(tr.t(`warn.clipSide.${side}`)));
+        expect(new Set(texts).size, code).toBe(3);
+      }
+    }
+  });
+
   it('localizes every WarningDetail kind via formatStructuredWarning across all 5 locales', () => {
     const details: WarningDetail[] = [
       { kind: 'fallback_fonts_not_embedded' },
@@ -704,6 +724,10 @@ describe('humanizeError', () => {
       { kind: 'back_page_clipped', side: 'back', horizontal: true, vertical: false, hidden_signatures: [1] },
       { kind: 'back_page_clipped', side: 'back', horizontal: true, vertical: true, hidden_signatures: [] },
       { kind: 'back_marks_clipped', side: 'back', fold: true, trim: false, sewing: true },
+      { kind: 'back_page_clipped', side: 'front', horizontal: false, vertical: true, hidden_signatures: [] },
+      { kind: 'back_page_clipped', side: 'both', horizontal: true, vertical: false, hidden_signatures: [2] },
+      { kind: 'back_marks_clipped', side: 'front', fold: false, trim: true, sewing: false },
+      { kind: 'back_marks_clipped', side: 'both', fold: true, trim: true, sewing: false },
       { kind: 'spine_bounds_suppressed', head: true, tail: false },
       { kind: 'spine_bounds_suppressed', head: false, tail: true },
       { kind: 'spine_bounds_suppressed', head: true, tail: true },
