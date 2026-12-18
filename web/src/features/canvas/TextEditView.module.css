@@ -32,6 +32,11 @@
   gap: 8px;
 }
 
+/* Holds the tutorial's change marks over the blocks. */
+.manuscriptColumn {
+  position: relative;
+}
+
 .editorHeader {
   display: flex;
   align-items: center;
