@@ -1,5 +1,5 @@
 use std::cmp::Reverse;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::error::SessionError;
 use crate::importer::postprocess::{collapse_ws, normalize_heading_compare};
@@ -38,6 +38,9 @@ pub(crate) struct NodeMap {
     /// Unmatched monotonic positional leaf candidates (`old_leaf_id -> final_new_leaf_id`),
     /// used only to keep multi-volume boundaries stable when a boundary chapter is `Drop`ped.
     pub(crate) positional_boundary_anchors: HashMap<NodeId, NodeId>,
+    /// Old leaves left out of print that the incoming file does not carry, in old reading order.
+    /// They stay in the book, still left out, so they also count as matched leaves.
+    pub(crate) kept_left_out: Vec<NodeId>,
 }
 
 type AncestorEntry = (usize, NodeId, NodeKind, String);
@@ -672,6 +675,7 @@ pub(crate) fn plan_nodes(
         matched_containers,
         positional_review_kept,
         raw_pos_cands,
+        kept_left_out,
     ) = {
         let new_leaves = incoming.reading_order_nodes();
         let new_resolved = super::incoming_titles(project, incoming);
@@ -889,9 +893,14 @@ pub(crate) fn plan_nodes(
                 );
             }
         }
+        // Old leaves the incoming file may still carry in another form: a reviewed, refused-title
+        // or positional candidate.
+        let mut had_candidate: HashSet<usize> = reviewed_old;
+        had_candidate.extend(anchor_old.iter().copied());
         // Still-unmatched refused title pairs act as boundary-only volume anchors only when
         // disjoint from and monotonic with both matched pairs and positional gap anchors.
         for (oi, ni) in title_contradicted.into_iter().chain(title_only_rewritten) {
+            had_candidate.insert(oi);
             if !leaf_bij.is_old_matched(oi)
                 && !leaf_bij.is_new_matched(ni)
                 && !anchor_old.contains(&oi)
@@ -915,8 +924,27 @@ pub(crate) fn plan_nodes(
             matched_leaves.insert(oid);
         }
         report.matched_chapters = matched_leaves.len();
-        for (oi, n) in old_leaves.iter().enumerate() {
-            if !leaf_bij.is_old_matched(oi) {
+        // The default manuscript export leaves out chapters no printed volume holds, so a file
+        // without one says nothing about removing it: it stays in the book, still left out. A
+        // leaf with a candidate in the file is handled as any other unmatched leaf, so an edited
+        // copy never sits beside the old one.
+        let old_inc = project.included_leaf_set(old_work);
+        let kept_left_out: Vec<NodeId> = old_leaves
+            .iter()
+            .enumerate()
+            .filter(|&(oi, n)| {
+                !leaf_bij.is_old_matched(oi)
+                    && !had_candidate.contains(&oi)
+                    && n.children.is_empty()
+                    && !old_inc.contains(&n.id)
+            })
+            .map(|(_, n)| n.id)
+            .collect();
+        matched_leaves.extend(kept_left_out.iter().copied());
+        report.after_chapters += kept_left_out.len();
+        report.excluded_chapters_kept = kept_left_out.len();
+        for n in &old_leaves {
+            if !matched_leaves.contains(&n.id) {
                 push_capped(
                     &mut report.removed_chapters,
                     &mut report.removed_chapters_omitted,
@@ -1067,6 +1095,7 @@ pub(crate) fn plan_nodes(
             matched_containers,
             positional_review_kept,
             raw_pos_cands,
+            kept_left_out,
         )
     };
 
@@ -1100,5 +1129,115 @@ pub(crate) fn plan_nodes(
         matched_containers,
         positional_review_kept,
         positional_boundary_anchors,
+        kept_left_out,
     })
+}
+
+/// Pictures that the kept left-out leaves show, so the asset plan keeps their bytes and IDs.
+pub(crate) fn kept_leaf_assets(old_work: &Work, kept: &[NodeId]) -> BTreeSet<AssetId> {
+    fn walk(blocks: &[Block], out: &mut BTreeSet<AssetId>) {
+        for b in blocks {
+            match b {
+                Block::Image { asset_id, .. } => {
+                    out.insert(asset_id.clone());
+                }
+                Block::BlockQuote(inner) => walk(inner, out),
+                _ => {}
+            }
+        }
+    }
+    let mut out = BTreeSet::new();
+    if kept.is_empty() {
+        return out;
+    }
+    let nodes = old_work.node_map();
+    for id in kept {
+        if let Some(node) = nodes.get(id) {
+            walk(&node.blocks, &mut out);
+        }
+    }
+    out
+}
+
+/// Puts each kept left-out leaf back where it stood: inside its nearest old container that the
+/// incoming tree still has (else at the top level), right after the sibling there that came last
+/// before it in the old tree, or first when none did. Matched nodes already carry their old IDs,
+/// so old tree order ranks them, and earlier kept leaves rank the later ones.
+pub(crate) fn restore_kept_leaves(old_work: &Work, incoming: &mut Work, kept: &[NodeId]) {
+    fn rank_walk(nodes: &[LiteraryNode], rank: &mut HashMap<NodeId, usize>) {
+        for n in nodes {
+            let r = rank.len();
+            rank.insert(n.id, r);
+            rank_walk(&n.children, rank);
+        }
+    }
+    fn container_ids(nodes: &[LiteraryNode], out: &mut HashSet<NodeId>) {
+        for n in nodes {
+            if !n.children.is_empty() {
+                out.insert(n.id);
+                container_ids(&n.children, out);
+            }
+        }
+    }
+    fn insert_ranked(
+        siblings: &mut Vec<LiteraryNode>,
+        leaves: Vec<(usize, LiteraryNode)>,
+        rank: &HashMap<NodeId, usize>,
+    ) {
+        for (r, leaf) in leaves {
+            let at = siblings
+                .iter()
+                .enumerate()
+                .filter_map(|(i, s)| rank.get(&s.id).filter(|&&sr| sr < r).map(|&sr| (sr, i)))
+                .max()
+                .map_or(0, |(_, i)| i + 1);
+            siblings.insert(at, leaf);
+        }
+    }
+    fn place(
+        nodes: &mut [LiteraryNode],
+        groups: &mut HashMap<NodeId, Vec<(usize, LiteraryNode)>>,
+        rank: &HashMap<NodeId, usize>,
+    ) {
+        for n in nodes {
+            if n.children.is_empty() {
+                continue;
+            }
+            place(&mut n.children, groups, rank);
+            if let Some(leaves) = groups.remove(&n.id) {
+                insert_ranked(&mut n.children, leaves, rank);
+            }
+        }
+    }
+
+    if kept.is_empty() {
+        return;
+    }
+    let mut rank = HashMap::new();
+    rank_walk(&old_work.tree, &mut rank);
+    let mut containers = HashSet::new();
+    container_ids(&incoming.tree, &mut containers);
+    let old_nodes = old_work.node_map();
+    let ancestors = old_work.ancestor_containers_map();
+    let mut top = Vec::new();
+    let mut groups: HashMap<NodeId, Vec<(usize, LiteraryNode)>> = HashMap::new();
+    for id in kept {
+        let (Some(node), Some(&r)) = (old_nodes.get(id), rank.get(id)) else {
+            continue;
+        };
+        let parent = ancestors
+            .get(id)
+            .into_iter()
+            .flatten()
+            .rev()
+            .map(|&(pid, _)| pid)
+            .find(|pid| containers.contains(pid));
+        let entry = (r, (*node).clone());
+        match parent {
+            Some(pid) => groups.entry(pid).or_default().push(entry),
+            None => top.push(entry),
+        }
+    }
+    place(&mut incoming.tree, &mut groups, &rank);
+    insert_ranked(&mut incoming.tree, top, &rank);
 }

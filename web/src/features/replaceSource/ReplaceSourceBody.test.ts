@@ -46,6 +46,7 @@ function makeEmptyReport(): ReplaceManuscriptStageReport {
     added_pages_dropped: [],
     added_pages_dropped_omitted: 0,
     keep_with_next_cleared: 0,
+    excluded_chapters_kept: 0,
     review_rows: [],
     review_rows_omitted: 0,
     undo_available: true,
@@ -186,6 +187,7 @@ describe('ReplaceSourceBody helpers', () => {
       added_pages_dropped: [],
       added_pages_dropped_omitted: 0,
       keep_with_next_cleared: 0,
+      excluded_chapters_kept: 0,
       review_rows: [],
       review_rows_omitted: 0,
       undo_available: true,
@@ -221,6 +223,39 @@ describe('ReplaceSourceBody helpers', () => {
       const notice = i18n.t('replaceSource.stalePreviewRefreshed');
       expect(notice).not.toContain('replaceSource.');
       expect(notice).not.toContain('—');
+    }
+  });
+
+  it('names excluded chapters the replacement keeps, and only when there are some', () => {
+    const render = (kept: number) =>
+      renderToStaticMarkup(
+        createElement(I18nProvider, {
+          initialLocale: 'en',
+          children: createElement(ReplaceSourceBody, {
+            selectedFileName: 'book.epub',
+            selectedFileBytes: 1200,
+            textDraftCount: 0,
+            options: DEFAULT_REPLACE_STAGE_OPTIONS,
+            onOptionsChange: () => {},
+            onSelectFile: () => {},
+            report: { ...makeEmptyReport(), excluded_chapters_kept: kept },
+            staging: false,
+            staleRefreshedNotice: false,
+          }),
+        }),
+      );
+    expect(render(0)).not.toContain('replace-preview-excluded-kept');
+    const html = render(3);
+    expect(html).toContain('data-testid="replace-preview-excluded-kept"');
+    expect(html).toContain('3 excluded chapters kept');
+
+    for (const { i18n } of testCatalogs) {
+      for (const count of [1, 3]) {
+        const line = i18n.tp('replaceSource.excludedChaptersKept', count, { count: String(count) });
+        expect(line).toContain(String(count));
+        expect(line).not.toContain('replaceSource.');
+        expect(line).not.toContain('—');
+      }
     }
   });
 

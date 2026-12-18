@@ -223,6 +223,9 @@ pub struct ReplaceManuscriptStageReport {
     pub added_pages_dropped: Vec<String>,
     pub added_pages_dropped_omitted: usize,
     pub keep_with_next_cleared: usize,
+    /// Chapters left out of print that the incoming file does not carry. They stay in the book,
+    /// still left out, with no question asked.
+    pub excluded_chapters_kept: usize,
     pub review_rows: Vec<ReplaceMatchReviewRow>,
     pub review_rows_omitted: usize,
     pub undo_available: bool,
@@ -330,9 +333,13 @@ pub(crate) fn build_replace_plan(
         &mut incoming,
         &mut planned_volumes,
         &mut hashes,
+        &nodes::kept_leaf_assets(old_work, &node_map.kept_left_out),
         (req.referenced_font_bytes, req.max_undo_asset_bytes),
         &mut report,
     )?;
+    // Kept leaves go back after the asset plan, so its renames of incoming pictures never touch
+    // the old pictures they show.
+    nodes::restore_kept_leaves(old_work, &mut incoming, &node_map.kept_left_out);
     let mut selection_warnings = selection::reset_changed_selections(
         old_work,
         &project.volumes,
@@ -811,6 +818,86 @@ mod tests {
             rew_rep.review_rows[0].evidence,
             ReplaceMatchEvidence::TitleOnly
         );
+    }
+
+    #[test]
+    fn chapters_left_out_of_print_and_missing_from_the_file_stay_in_place_and_left_out() {
+        let svg = b"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 4 4'><rect width='4' height='4'/></svg>".to_vec();
+        let mut old_assets = AssetStore::default();
+        old_assets.insert("cover.svg", "image/svg+xml", svg);
+        let part = |id: u32, children: Vec<LiteraryNode>| LiteraryNode {
+            id: NodeId(id),
+            kind: NodeKind::Part,
+            title: "Part".into(),
+            blocks: Vec::new(),
+            children,
+        };
+        let old_work = Work {
+            tree: vec![
+                leaf(
+                    1,
+                    "",
+                    vec![Block::Image {
+                        asset_id: AssetId("cover.svg".into()),
+                        alt: String::new(),
+                        caption: None,
+                    }],
+                ),
+                part(
+                    2,
+                    vec![
+                        leaf(3, "One", vec![para("First chapter prose.")]),
+                        leaf(4, "Notes", vec![para("Left out by hand.")]),
+                        leaf(5, "Two", vec![para("Second chapter prose.")]),
+                    ],
+                ),
+                leaf(6, "End", vec![para("Closing prose.")]),
+            ],
+            assets: old_assets,
+            next_node_id: Some(7),
+            ..Default::default()
+        };
+        let mut proj = Project::from_work(old_work);
+        proj.volumes[0].node_ids = vec![NodeId(3), NodeId(5), NodeId(6)];
+        proj.image_overrides.insert(
+            AssetId("cover.svg".into()),
+            ImageSpec {
+                grayscale: true,
+                ..Default::default()
+            },
+        );
+        let incoming = Work {
+            tree: vec![
+                part(
+                    20,
+                    vec![
+                        leaf(21, "One", vec![para("First chapter prose.")]),
+                        leaf(22, "Two", vec![para("Second chapter prose.")]),
+                    ],
+                ),
+                leaf(23, "End", vec![para("Closing prose.")]),
+            ],
+            ..Default::default()
+        };
+        let (staged, report) = plan(&proj, incoming, ReplaceManuscriptStageOptions::default());
+        let ids = |nodes: &[LiteraryNode]| nodes.iter().map(|n| n.id.0).collect::<Vec<_>>();
+        let tree = &staged.incoming_work.tree;
+        assert_eq!(ids(tree), [1, 2, 6]);
+        assert_eq!(ids(&tree[1].children), [3, 4, 5]);
+        assert!(report.removed_chapters.is_empty(), "{report:?}");
+        assert!(report.added_chapters.is_empty(), "{report:?}");
+        assert!(
+            report.lost_user_renames_or_exclusions.is_empty(),
+            "{report:?}"
+        );
+        assert_eq!(report.after_chapters, report.before_chapters);
+        assert_eq!(report.excluded_chapters_kept, 2);
+        assert_eq!(
+            staged.planned_volumes[0].node_ids,
+            [NodeId(3), NodeId(5), NodeId(6)]
+        );
+        assert!(staged.removed_old_asset_ids.is_empty());
+        assert!(staged.planned_image_overrides[&AssetId("cover.svg".into())].grayscale);
     }
 
     #[test]

@@ -2836,6 +2836,8 @@
   "replaceSource.dividersDropped.other": "{count} pages de partie ignorées",
   "replaceSource.addedPagesPreserved.one": "{count} page ajoutée conservée",
   "replaceSource.addedPagesPreserved.other": "{count} pages ajoutées conservées",
+  "replaceSource.excludedChaptersKept.one": "{count} chapitre exclu conservé",
+  "replaceSource.excludedChaptersKept.other": "{count} chapitres exclus conservés",
   "replaceSource.keepWithNextCleared.one": "{count} ancre solidaire effacée",
   "replaceSource.keepWithNextCleared.other": "{count} ancres solidaires effacées",
   "replaceSource.addedChaptersTitle.one": "Chapitre ajouté ({count})",

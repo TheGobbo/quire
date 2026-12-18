@@ -2836,6 +2836,8 @@
   "replaceSource.dividersDropped.other": "{count} divisoras descartadas",
   "replaceSource.addedPagesPreserved.one": "{count} página añadida conservada",
   "replaceSource.addedPagesPreserved.other": "{count} páginas añadidas conservadas",
+  "replaceSource.excludedChaptersKept.one": "{count} capítulo excluido conservado",
+  "replaceSource.excludedChaptersKept.other": "{count} capítulos excluidos conservados",
   "replaceSource.keepWithNextCleared.one": "{count} ancla mantener-con-siguiente limpiada",
   "replaceSource.keepWithNextCleared.other": "{count} anclas mantener-con-siguiente limpiadas",
   "replaceSource.addedChaptersTitle.one": "Capítulo añadido ({count})",
