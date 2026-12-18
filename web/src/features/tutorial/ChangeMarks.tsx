@@ -92,7 +92,7 @@ function useNoteText(cue: ChangeCue): { text: string; tip?: string } {
   const lines = cue.facts?.lines ?? 0;
   switch (cue.kind) {
     case 'short_page':
-      return { text: tp('inspector.trailingLines', lines, { lines, page: 'page' in cue.anchor ? cue.anchor.page : 0 }) };
+      return { text: tp('tutorial.cue.shortPage', lines), tip: t('tutorial.cue.shortPageTip') };
     case 'ending_moved':
       // A blank old page keeps the mark on the lines that left it; the tip says why it stays blank.
       return cue.mode === 'gone'
