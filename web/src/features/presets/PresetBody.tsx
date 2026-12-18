@@ -429,6 +429,12 @@ export function PresetBody({
                     {t('impose.caliper')} {mm(summary.paper_caliper_mm)} {t('unit.mm')}
                   </QBadge>
                   <QBadge>
+                    {t('impose.printOffsetX')} {mm(summary.imposition.print_offset_x_mm)} {t('unit.mm')}
+                  </QBadge>
+                  <QBadge>
+                    {t('impose.printOffsetY')} {mm(summary.imposition.print_offset_y_mm)} {t('unit.mm')}
+                  </QBadge>
+                  <QBadge>
                     {t('impose.offsetX')} {mm(summary.imposition.back_offset_x_mm)} {t('unit.mm')}
                   </QBadge>
                   <QBadge>

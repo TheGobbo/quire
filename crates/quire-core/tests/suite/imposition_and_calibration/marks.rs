@@ -3,7 +3,7 @@ use super::{
     PageDirection, ScalingMode, SourceRotation, decode_page_ops, impose_folio_pdf,
     preview_imposition, synthetic_pdf,
 };
-use quire_core::diagnostics::{WarningCode, WarningDetail};
+use quire_core::diagnostics::{ClipSide, WarningCode, WarningDetail};
 use quire_core::session::{ImpositionPatch, QuireSession};
 
 #[test]
@@ -412,9 +412,13 @@ fn registration_notices_identify_the_back_guides_crossing_the_paper_edge() {
                 let actual = warnings
                     .iter()
                     .filter_map(|w| match w.detail {
-                        Some(WarningDetail::BackMarksClipped { fold, trim, sewing }) => {
-                            Some((fold, trim, sewing))
-                        }
+                        Some(WarningDetail::BackMarksClipped {
+                            side: ClipSide::Back,
+                            fold,
+                            trim,
+                            sewing,
+                            ..
+                        }) => Some((fold, trim, sewing)),
                         _ => None,
                     })
                     .collect::<Vec<_>>();

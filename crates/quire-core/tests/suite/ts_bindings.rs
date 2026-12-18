@@ -12,10 +12,10 @@ use quire_core::command::{
     SetSessionLimitsArgs, SetTypographyArgs,
 };
 use quire_core::diagnostics::{
-    BookDiagnostics, BreakIssueKind, ChapterMetrics, FolioMark, ImportSplitRule, LineBounds,
-    OverflowSide, PageRangeErrorKind, ShortTrailingPage, SignatureMargin, SourceBlock,
-    SpecialPageKind, SpecialPageMarker, StructuredWarning, SystemFontSkipReason,
-    TypstFontSkipReason, WarningCode, WarningDetail, WidowOrphanIssue,
+    BookDiagnostics, BreakIssueKind, ChapterMetrics, ClipSide, FolioMark, ImportSplitRule,
+    ImpositionShiftField, LineBounds, OverflowSide, PageRangeErrorKind, ShortTrailingPage,
+    SignatureMargin, SourceBlock, SpecialPageKind, SpecialPageMarker, StructuredWarning,
+    SystemFontSkipReason, TypstFontSkipReason, WarningCode, WarningDetail, WidowOrphanIssue,
 };
 use quire_core::edit::{
     BlockAlignPatch, BoilerplateCandidate, ChangeOccurrence, ChapterView, DiffMark, DiffSegment,
@@ -293,6 +293,8 @@ fn render_core_ts() -> String {
     export_decl::<SpecialPageMarker>(&cfg, &mut out);
     export_decl::<WarningCode>(&cfg, &mut out);
     export_decl::<OverflowSide>(&cfg, &mut out);
+    export_decl::<ClipSide>(&cfg, &mut out);
+    export_decl::<ImpositionShiftField>(&cfg, &mut out);
     export_decl::<PageRangeErrorKind>(&cfg, &mut out);
     export_decl::<SystemFontSkipReason>(&cfg, &mut out);
     export_decl::<TypstFontSkipReason>(&cfg, &mut out);

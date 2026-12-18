@@ -709,7 +709,7 @@ describe('quire-core mirror parity', () => {
     expect(workerSrc).not.toContain(".normalize('NFC')");
   });
 
-  it('matches ImposePreview marks, back-side CTM, and BookOptionsPreview declared mirrors against quire-core', () => {
+  it('matches ImposePreview marks, side CTM, and BookOptionsPreview declared mirrors against quire-core', () => {
     const markupRust = readRust('crates/quire-core/src/typeset/markup/mod.rs');
     const bookPreviewSrc = [
       'web/src/features/bookOptions/BookOptionsPreview.tsx',
@@ -844,6 +844,47 @@ describe('quire-core mirror parity', () => {
     const flipped = frameAt({ ...baseModel, rotate_180: true }, 1, 0, 0);
     expect(flipped.cx(10)).toBeCloseTo(297 - 3.5 - 10, 6);
     expect(flipped.cy(20)).toBeCloseTo(210 - -2.0 - 20, 6);
+
+    // Both sides take their translation from `side_offset_mm`: a print correction moves the
+    // front by itself, and the back by its offset less the correction's X.
+    expect(renderRust).toContain('let (off_x, off_y) = spec.side_offset_mm(side.is_back);');
+    initSync({ module: readFileSync(path.join(REPO_ROOT, 'web/src/wasm-pkg/quire_wasm_bg.wasm')) });
+    const session = new WasmQuireSession();
+    try {
+      const sideOf = (is_back: boolean, flip_edge: 'short_edge' | 'long_edge') => {
+        const result: ImpositionPreviewResult = JSON.parse(session.execute_command(JSON.stringify({
+          preview_imposition: {
+            spec: {
+              ...makeTestVolumeSettings().imposition,
+              sheet_width_mm: 297,
+              sheet_height_mm: 210,
+              flip_edge,
+              print_offset_x_mm: 2,
+              print_offset_y_mm: -1.5,
+              back_offset_x_mm: 0.5,
+              back_offset_y_mm: 1,
+            },
+            query: { logical_pages: 8, is_back },
+          },
+        })));
+        return result.sheet;
+      };
+      for (const flip of ['short_edge', 'long_edge'] as const) {
+        const front = sideOf(false, flip);
+        expect([front.off_x, front.off_y], flip).toEqual([2, -1.5]);
+        expect(front.rotate_180, flip).toBe(false);
+        const frontFrame = frameAt(front, 1, 0, 0);
+        expect(frontFrame.cx(10)).toBeCloseTo(12, 6);
+        expect(frontFrame.cy(20)).toBeCloseTo(18.5, 6);
+        const back = sideOf(true, flip);
+        expect([back.off_x, back.off_y], flip).toEqual([0.5 - 2, 1 + -1.5]);
+        const backFrame = frameAt(back, 1, 0, 0);
+        expect(backFrame.cx(10)).toBeCloseTo(back.rotate_180 ? 297 - -1.5 - 10 : 10 - 1.5, 6);
+        expect(backFrame.cy(20)).toBeCloseTo(back.rotate_180 ? 210 - -0.5 - 20 : 20 - 0.5, 6);
+      }
+    } finally {
+      session.free();
+    }
   });
 
   it('keeps the layout ranges exercised by the Studio controls equal to the engine contract', () => {
@@ -1055,6 +1096,8 @@ describe('quire-core mirror parity', () => {
         'sheet_width_mm',
         'sheet_height_mm',
         'sheet_margin_mm',
+        'print_offset_x_mm',
+        'print_offset_y_mm',
         'back_offset_x_mm',
         'back_offset_y_mm',
         'paper_caliper_mm',

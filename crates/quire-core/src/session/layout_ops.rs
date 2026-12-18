@@ -911,6 +911,12 @@ impl QuireSession {
                 if let Some(v) = patch.back_offset_y_mm {
                     next_imp.back_offset_y_mm = v;
                 }
+                if let Some(v) = patch.print_offset_x_mm {
+                    next_imp.print_offset_x_mm = v;
+                }
+                if let Some(v) = patch.print_offset_y_mm {
+                    next_imp.print_offset_y_mm = v;
+                }
                 if let Some(v) = patch.sheet_margin_mm {
                     next_imp.sheet_margin_mm = v;
                 }

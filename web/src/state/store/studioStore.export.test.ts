@@ -1340,7 +1340,7 @@ describe('export retries, signature preflight, and no-op preset application', ()
       const warning: StructuredWarning = {
         code, message: 'Hidden page', page: 20, informational: false,
         detail: code === 'back_page_clipped'
-          ? { kind: code, horizontal: true, vertical: false, hidden_signatures: [2] }
+          ? { kind: code, side: 'back', horizontal: true, vertical: false, hidden_signatures: [2], fields: ['back_offset_x_mm'] }
           : code === 'creep_clips_page'
             ? { kind: code, loss_mm: 10, hidden_signatures: [2] }
             : { kind: code, sample: 'Title', signatures: [2] },

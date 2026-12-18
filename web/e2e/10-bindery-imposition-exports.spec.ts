@@ -774,7 +774,7 @@ test('inspect keeps the reprint page when the book clips a different page', asyn
   await id('preflight-inspect').click();
   const inspector = id('craft-inspector-body');
   await expect(inspector).toContainText('Signature 3 PDF');
-  await expect(inspector).toContainText('Back offset clips a page');
+  await expect(inspector).toContainText('The print shift clips a page on the back');
   const links = inspector.getByTestId('inspector-warning-page');
   await expect(links.filter({ hasText: /\b2$/ }).first()).toBeVisible();
   await links.filter({ hasText: /\b10$/ }).first().click();
@@ -1251,7 +1251,7 @@ test.describe('Impose & Sewing Options figures', () => {
     const table = id('impose-preview-light-table');
     await expect(table.locator('[data-part="registration"]')).toHaveAttribute('data-linked', '');
     await setField(page, 'input-offset-y', '9');
-    await expect(warning).toContainText(/Back offset clips marks.*fold.*trim/i);
+    await expect(warning).toContainText(/The print shift clips marks \(.*fold.*trim.*\) on the back/i);
     // A live notice must not put another stepper or preview link under a stationary pointer.
     expect(await offset.boundingBox()).toEqual(resting);
     await expect(table.locator('[data-linked]')).toHaveCount(0);
@@ -1260,14 +1260,14 @@ test.describe('Impose & Sewing Options figures', () => {
     await expect(id('preflight-findings')).toContainText(/1\s*layout or binding warning/);
     await id('preflight-inspect').click();
     const inspector = id('craft-inspector-body');
-    await expect(inspector).toContainText('Back offset clips marks');
+    await expect(inspector).toContainText('The print shift clips marks');
     await inspector.getByRole('button', { name: 'Back ΔY' }).click();
     await expect(id('input-offset-y')).toBeInViewport({ ratio: 1 });
     await setField(page, 'input-offset-y', '0');
     await expect(warning).toHaveCount(0);
     await id('impose-options-close').click();
     await expect(inspector).toBeVisible();
-    await expect(inspector).not.toContainText('Back offset clips marks');
+    await expect(inspector).not.toContainText('The print shift clips marks');
   });
 
   test('repairing a hidden page releases reprints even before the canvas redraws', async ({ page }) => {
@@ -1890,6 +1890,53 @@ test.describe('Impose & Sewing Options figures', () => {
     await expect(page.getByTestId('impose-preview-front-blocks')).toHaveCount(0);
     await expect(page.getByTestId('impose-preview-back-blocks')).toHaveCount(1);
     await expect(edge).toHaveCount(1);
+  });
+
+  test('light table: Paper middle moves the front and back pages together, Back moves the back alone', async ({ page }) => {
+    await openTutorialImpose(page, { width: 1366, height: 800 });
+    await openOptionsSection(page, 'duplex', 'impose-options-dialog');
+    await page.getByTestId('impose-preview-duplex').click();
+    const table = page.getByTestId('impose-preview-light-table');
+    await expect(table).toBeVisible();
+    // Reduced motion drops the glide, so the computed transform is the drawn one at once.
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    const front = () => translateOf(page, 'impose-preview-front-blocks');
+    const back = () => translateOf(page, 'impose-preview-back-blocks');
+    expect(await front()).toEqual({ x: 0, y: 0 });
+
+    // An agent sets the correction by the fields' labels, as a person reads them.
+    type Agent = { act(input: { steps: unknown[] }): Promise<{ ok: boolean; error?: unknown }> };
+    const typed = await page.evaluate(() =>
+      (window as unknown as { __quireAgent: Agent }).__quireAgent.act({
+        steps: [
+          { ref: 'Paper middle ΔX', action: 'setValue', args: [2] },
+          { ref: 'Paper middle ΔY', action: 'setValue', args: [-1.5] },
+        ],
+      }),
+    );
+    expect(typed.error).toBeUndefined();
+    expect(typed.ok).toBe(true);
+    await expect(page.getByTestId('input-print-offset-x')).toHaveValue('2');
+    await expect(page.getByTestId('input-print-offset-y')).toHaveValue('-1.5');
+    // + X moves the print right and - Y moves it down; the back stays behind its front.
+    await expect.poll(async () => (await front()).x).toBeGreaterThan(0);
+    await expect.poll(async () => (await front()).y).toBeGreaterThan(0);
+    expect(await back()).toEqual(await front());
+    await expect(page.getByTestId('impose-preview-not-to-scale')).toBeVisible();
+
+    const moved = await front();
+    await setField(page, 'input-offset-x', '1');
+    await expect.poll(async () => (await back()).x).toBeLessThan(moved.x);
+    expect(await front()).toEqual(moved);
+
+    // Hovering Paper middle accents the front pages and the part around the whole print.
+    await page.getByTestId('input-print-offset-x').hover();
+    await expect(page.getByTestId('impose-preview-front-blocks')).toHaveAttribute('data-linked', '');
+    await expect(page.getByTestId('impose-preview-center')).toHaveAttribute('data-linked', '');
+    await expect(page.getByTestId('impose-preview-back-blocks')).not.toHaveAttribute('data-linked', '');
+
+    for (const id of ['input-print-offset-x', 'input-print-offset-y', 'input-offset-x']) await setField(page, id, '0');
+    await expect.poll(front).toEqual({ x: 0, y: 0 });
   });
 
   test('Signatures and Front / Back figures take the user to the setting each part shows', async ({ page }) => {

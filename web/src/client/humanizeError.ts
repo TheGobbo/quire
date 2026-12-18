@@ -1,10 +1,12 @@
 import {
   QuireError,
   type AddedPageKind,
+  type ClipSide,
   type ErrorReason,
   type ImageRole,
   type ImportSplitRule,
   type ImpositionFormat,
+  type ImpositionShiftField,
   type MarkupErrorDetail,
   type OversizeErrorDetails,
   type QuireErrorCode,
@@ -223,6 +225,8 @@ const FIELD_LABELS: Record<string, MessageKey> = {
   trim_height_mm: 'errors.field.trimHeight',
   sheet_width_mm: 'impose.sheetWidth',
   sheet_height_mm: 'impose.sheetHeight',
+  print_offset_x_mm: 'impose.printOffsetX',
+  print_offset_y_mm: 'impose.printOffsetY',
   back_offset_x_mm: 'impose.offsetX',
   back_offset_y_mm: 'impose.offsetY',
   custom_signatures: 'impose.customSigs',
@@ -594,6 +598,21 @@ export function marginsHeldText(
   return t(held.horizontal ? 'pagePaper.marginsHeldSides' : 'pagePaper.marginsHeldEnds', { text });
 }
 
+const CLIP_SIDE_KEYS = {
+  front: 'warn.clipSide.front',
+  back: 'warn.clipSide.back',
+  both: 'warn.clipSide.both',
+} as const satisfies Record<ClipSide, MessageKey>;
+
+/**
+ * The advice for a print shift clip: move the fields the core names toward 0. A report from
+ * before the core named them gets `undefined`, so the caller keeps its older wording.
+ */
+function shiftFix(fields: readonly ImpositionShiftField[] | undefined, t: Translate): string | undefined {
+  if (!fields?.length) return undefined;
+  return t('warn.shiftFixFields', { fields: fields.map((field) => t(FIELD_LABELS[field])).join(' / ') });
+}
+
 function formatWarningDetail(detail: WarningDetail, i18n: WarningI18n): string {
   const { t, tp } = i18n;
   const fmt = i18n.formatNumber ?? defaultTranslator.formatNumber;
@@ -608,7 +627,9 @@ function formatWarningDetail(detail: WarningDetail, i18n: WarningI18n): string {
       return detail.spine ? t('warn.cutSpineOmitted') : t('warn.cutTrimOmitted');
     case 'back_page_clipped': {
       const axis = [detail.horizontal && 'ΔX', detail.vertical && 'ΔY'].filter(Boolean).join(' / ');
-      return t(detail.hidden_signatures.length ? 'warn.backPageHidden' : 'warn.backPageClipped', { axis });
+      const fix = shiftFix(detail.fields, t) ?? t('warn.shiftFixAxis', { axis });
+      const side = t(CLIP_SIDE_KEYS[detail.side]);
+      return t(detail.hidden_signatures.length ? 'warn.shiftHidesPage' : 'warn.shiftClipsPage', { fix, side });
     }
     case 'creep_clips_page':
       return detail.hidden_signatures.length ? t('warn.creepHidesPage') : t('warn.creepClipsPage', { loss: fmt(detail.loss_mm, 4) });
@@ -623,8 +644,11 @@ function formatWarningDetail(detail: WarningDetail, i18n: WarningI18n): string {
         detail.fold && t('impose.foldMarks'),
         detail.trim && t('impose.trimMarks'),
         detail.sewing && t('impose.sewingMarks'),
+        detail.spine_bounds && t('impose.spineTicks'),
+        detail.collation && t('impose.collationMarks'),
       ].filter(Boolean);
-      return t('warn.backMarksClipped', { marks: marks.join(', ') });
+      const fix = shiftFix(detail.fields, t) ?? t('warn.shiftFixAny');
+      return t('warn.shiftClipsMarks', { marks: marks.join(', '), side: t(CLIP_SIDE_KEYS[detail.side]), fix });
     }
     case 'spine_bounds_suppressed':
       if (detail.head && detail.tail) return t('impose.spineBoundsSuppressed');

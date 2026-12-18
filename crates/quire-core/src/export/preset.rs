@@ -666,6 +666,8 @@ pub struct PresetImpositionSpec {
     pub creep_mode: CreepMode,
     pub back_offset_x_mm: f64,
     pub back_offset_y_mm: f64,
+    pub print_offset_x_mm: f64,
+    pub print_offset_y_mm: f64,
     pub sheet_margin_mm: f64,
     #[serde(deserialize_with = "de_scaling_mode")]
     pub scaling_mode: ScalingMode,
@@ -704,6 +706,8 @@ impl Default for PresetImpositionSpec {
             creep_mode: d.creep_mode,
             back_offset_x_mm: d.back_offset_x_mm,
             back_offset_y_mm: d.back_offset_y_mm,
+            print_offset_x_mm: d.print_offset_x_mm,
+            print_offset_y_mm: d.print_offset_y_mm,
             sheet_margin_mm: d.sheet_margin_mm,
             scaling_mode: d.scaling_mode,
             page_positioning: d.page_positioning,
@@ -737,6 +741,8 @@ impl From<&ImpositionSpec> for PresetImpositionSpec {
             creep_mode: imp.creep_mode,
             back_offset_x_mm: imp.back_offset_x_mm,
             back_offset_y_mm: imp.back_offset_y_mm,
+            print_offset_x_mm: imp.print_offset_x_mm,
+            print_offset_y_mm: imp.print_offset_y_mm,
             sheet_margin_mm: imp.sheet_margin_mm,
             scaling_mode: imp.scaling_mode,
             page_positioning: imp.page_positioning,
@@ -1247,6 +1253,8 @@ fn apply_imposition_from_preset(target: &mut ImpositionSpec, preset_imp: &Preset
     target.creep_mode = preset_imp.creep_mode;
     target.back_offset_x_mm = preset_imp.back_offset_x_mm;
     target.back_offset_y_mm = preset_imp.back_offset_y_mm;
+    target.print_offset_x_mm = preset_imp.print_offset_x_mm;
+    target.print_offset_y_mm = preset_imp.print_offset_y_mm;
     target.sheet_margin_mm = preset_imp.sheet_margin_mm;
     target.scaling_mode = preset_imp.scaling_mode;
     target.page_positioning = preset_imp.page_positioning;
@@ -2273,6 +2281,7 @@ mod tests {
                 (json!({"paper_caliper_mm": 3.0}), false),
                 (json!({"imposition":{"sheet_width_mm": 1}}), false),
                 (json!({"imposition":{"back_offset_x_mm": -26}}), false),
+                (json!({"imposition":{"print_offset_y_mm": 5.5}}), false),
                 (
                     json!({"imposition":{"sewing_marks":{"stations": 0}}}),
                     false,
@@ -3196,5 +3205,30 @@ mod tests {
             })
             .expect_err("non-string enum value must be rejected");
         assert!(matches!(err, SessionError::InvalidInput(_)));
+    }
+
+    #[test]
+    fn print_correction_travels_with_presets_and_older_presets_load_without_it() {
+        let source = ImpositionSpec {
+            print_offset_x_mm: 1.5,
+            print_offset_y_mm: -0.5,
+            back_offset_x_mm: 0.75,
+            ..Default::default()
+        };
+        let mut json = serde_json::to_value(PresetImpositionSpec::from(&source)).unwrap();
+        let mut target = ImpositionSpec::default();
+        apply_imposition_from_preset(&mut target, &serde_json::from_value(json.clone()).unwrap());
+        assert_eq!(target.side_offset_mm(false), (1.5, -0.5));
+        assert_eq!(target.side_offset_mm(true), source.side_offset_mm(true));
+
+        for key in ["print_offset_x_mm", "print_offset_y_mm"] {
+            json.as_object_mut().unwrap().remove(key);
+        }
+        let older: PresetImpositionSpec = serde_json::from_value(json).unwrap();
+        assert_eq!(
+            (older.print_offset_x_mm, older.print_offset_y_mm),
+            (0.0, 0.0)
+        );
+        assert_eq!(older.back_offset_x_mm, 0.75);
     }
 }

@@ -77,6 +77,8 @@ const INITIAL_IMP: ImpositionSpec = {
   creep_mode: 'manual',
   back_offset_x_mm: 0,
   back_offset_y_mm: 0,
+  print_offset_x_mm: 0,
+  print_offset_y_mm: 0,
   sheet_margin_mm: 5,
   scaling_mode: 'fit',
   page_positioning: 'spine_aligned',

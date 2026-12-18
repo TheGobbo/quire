@@ -23,7 +23,9 @@ import {
 import {
   parseErrorDetail,
   QuireError,
+  type ClipSide,
   type ErrorReason,
+  type ImpositionShiftField,
   type MarkupErrorDetail,
   type RangeViolation,
   type RoomShortfall,
@@ -688,6 +690,76 @@ describe('humanizeError', () => {
     }
   });
 
+  it('names the clipped side in every placement warning, in every locale', () => {
+    const sides = ['front', 'back', 'both'] as const;
+    for (const { code, tr } of [{ code: 'en', tr: en }, ...NON_ENGLISH]) {
+      for (const detail of [
+        (side: ClipSide): WarningDetail =>
+          ({ kind: 'back_page_clipped', side, horizontal: true, vertical: false, hidden_signatures: [], fields: [] }),
+        (side: ClipSide): WarningDetail =>
+          ({ kind: 'back_page_clipped', side, horizontal: false, vertical: true, hidden_signatures: [1], fields: [] }),
+        (side: ClipSide): WarningDetail =>
+          ({ kind: 'back_marks_clipped', side, fold: true, trim: false, sewing: false, spine_bounds: false, collation: false, fields: [] }),
+      ]) {
+        const texts = sides.map((side) => formatStructuredWarning({
+          code: detail(side).kind as 'back_page_clipped' | 'back_marks_clipped', message: '', detail: detail(side),
+        }, tr));
+        sides.forEach((side, i) => expect(texts[i], `${code} ${side}`).toContain(tr.t(`warn.clipSide.${side}`)));
+        expect(new Set(texts).size, code).toBe(3);
+      }
+    }
+  });
+
+  it('tells the binder to move the fields the core names toward 0, in every locale', () => {
+    // Paper middle ΔX 3 with Back ΔX 2 moves the back by -1 mm: only Paper middle ΔX shrinks that clip.
+    const fields: ImpositionShiftField[] = ['print_offset_x_mm'];
+    const details: WarningDetail[] = [
+      { kind: 'back_page_clipped', side: 'back', horizontal: true, vertical: false, hidden_signatures: [], fields },
+      { kind: 'back_page_clipped', side: 'back', horizontal: true, vertical: false, hidden_signatures: [1], fields },
+      {
+        kind: 'back_marks_clipped', side: 'back', fold: true, trim: false, sewing: false,
+        spine_bounds: false, collation: false, fields,
+      },
+    ];
+    for (const { code, tr } of ALL) {
+      for (const detail of details) {
+        const text = formatStructuredWarning({ code: detail.kind as 'back_page_clipped', message: '', detail }, tr);
+        expect(text, code).toContain(tr.t('impose.printOffsetX'));
+        expect(text, code).not.toContain(tr.t('impose.offsetX'));
+      }
+    }
+    const both: WarningDetail = {
+      kind: 'back_page_clipped', side: 'both', horizontal: true, vertical: true, hidden_signatures: [],
+      fields: ['print_offset_y_mm', 'back_offset_x_mm'],
+    };
+    const text = formatStructuredWarning({ code: 'back_page_clipped', message: '', detail: both }, en);
+    expect(text).toContain('Paper middle ΔY');
+    expect(text).toContain('Back ΔX');
+  });
+
+  it('keeps the axis advice for a shift clip report that names no fields', () => {
+    // Reports from before the core named the fields carry no list at all.
+    const detail = {
+      kind: 'back_page_clipped', side: 'back', horizontal: true, vertical: false, hidden_signatures: [],
+    } as unknown as WarningDetail;
+    const text = formatStructuredWarning({ code: 'back_page_clipped', message: '', detail }, en);
+    expect(text).toMatch(/Reduce .*ΔX\.$/);
+  });
+
+  it('names every kind of clipped mark, front-only ones included, in every locale', () => {
+    for (const { code, tr } of ALL) {
+      const text = formatStructuredWarning({
+        code: 'back_marks_clipped', message: '',
+        detail: {
+          kind: 'back_marks_clipped', side: 'front', fold: false, trim: false, sewing: false,
+          spine_bounds: true, collation: true, fields: ['print_offset_y_mm'],
+        },
+      }, tr);
+      expect(text, code).toContain(tr.t('impose.spineTicks'));
+      expect(text, code).toContain(tr.t('impose.collationMarks'));
+    }
+  });
+
   it('localizes every WarningDetail kind via formatStructuredWarning across all 5 locales', () => {
     const details: WarningDetail[] = [
       { kind: 'fallback_fonts_not_embedded' },
@@ -701,9 +773,13 @@ describe('humanizeError', () => {
       { kind: 'creep_limited', required_mm: 17.2, applied_mm: 15 },
       { kind: 'creep_clips_page', loss_mm: 3, hidden_signatures: [] },
       { kind: 'creep_clips_page', loss_mm: 12, hidden_signatures: [1] },
-      { kind: 'back_page_clipped', horizontal: true, vertical: false, hidden_signatures: [1] },
-      { kind: 'back_page_clipped', horizontal: true, vertical: true, hidden_signatures: [] },
-      { kind: 'back_marks_clipped', fold: true, trim: false, sewing: true },
+      { kind: 'back_page_clipped', side: 'back', horizontal: true, vertical: false, hidden_signatures: [1], fields: ['back_offset_x_mm'] },
+      { kind: 'back_page_clipped', side: 'back', horizontal: true, vertical: true, hidden_signatures: [], fields: ['back_offset_x_mm', 'back_offset_y_mm'] },
+      { kind: 'back_marks_clipped', side: 'back', fold: true, trim: false, sewing: true, spine_bounds: false, collation: false, fields: ['back_offset_y_mm'] },
+      { kind: 'back_page_clipped', side: 'front', horizontal: false, vertical: true, hidden_signatures: [], fields: ['print_offset_y_mm'] },
+      { kind: 'back_page_clipped', side: 'both', horizontal: true, vertical: false, hidden_signatures: [2], fields: ['print_offset_x_mm'] },
+      { kind: 'back_marks_clipped', side: 'front', fold: false, trim: true, sewing: false, spine_bounds: false, collation: false, fields: ['print_offset_x_mm'] },
+      { kind: 'back_marks_clipped', side: 'both', fold: true, trim: true, sewing: false, spine_bounds: false, collation: false, fields: ['print_offset_y_mm'] },
       { kind: 'spine_bounds_suppressed', head: true, tail: false },
       { kind: 'spine_bounds_suppressed', head: false, tail: true },
       { kind: 'spine_bounds_suppressed', head: true, tail: true },

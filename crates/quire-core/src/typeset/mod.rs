@@ -26,7 +26,7 @@ use typst_svg::SvgOptions;
 
 use crate::diagnostics::{
     BookDiagnostics, StructuredWarning, WarningCode, WarningDetail, analyze_document_with_sources,
-    detect_preview_warnings,
+    detect_preview_warnings, edge_art_pages,
 };
 use crate::impose::ImpositionSpec;
 use crate::model::{
@@ -545,6 +545,10 @@ pub struct ChapterPreview {
     pub image_pages: BTreeMap<String, usize>,
     #[serde(skip)]
     pub pdf_bytes: Option<Vec<u8>>,
+    /// Rendered pages, one-based from `page_offset`, whose artwork prints
+    /// outside the text block, as `BookDiagnostics::edge_art_pages`.
+    #[serde(skip)]
+    pub edge_art_pages: Vec<usize>,
     pub warnings: Vec<String>,
     /// Machine-readable counterpart to `warnings` with stable `WarningCode` tags.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -962,10 +966,11 @@ pub(crate) fn preview_chapter_window_with_cache(
             blocks: &source.blocks,
             block_base: slice_start_idx,
         },
-        window,
+        window.clone(),
         approx_page_base,
         &mut structured_warnings,
     );
+    let edge_art_pages = edge_art_pages(&document, &preview_book.layout, window);
 
     let res = match format {
         PreviewFormat::Svg => {
@@ -1024,6 +1029,7 @@ pub(crate) fn preview_chapter_window_with_cache(
         image_pages,
         svgs,
         pdf_bytes,
+        edge_art_pages,
         warnings,
         structured_warnings,
     })
@@ -1490,6 +1496,7 @@ fn render_named_preview(
 ) -> Result<ChapterPreview, TypesetError> {
     let total_chapter_pages = document.pages().len();
     let rendered_pages = total_chapter_pages.min(max_pages);
+    let edge_art_pages = edge_art_pages(&document, layout, 0..rendered_pages);
     text_bounds::check_text_bounds(
         &document,
         layout,
@@ -1550,6 +1557,7 @@ fn render_named_preview(
         image_pages: BTreeMap::new(),
         svgs,
         pdf_bytes,
+        edge_art_pages,
         warnings,
         structured_warnings,
     })
@@ -2752,6 +2760,80 @@ mod tests {
         assert_eq!(remapped, BTreeSet::from([5]));
     }
 
+    /// Typst numbers a sliced preview's pages from 1, whatever book page the
+    /// window starts at, so each page's text block follows that number. A figure
+    /// as wide as the text block then never counts as edge art.
+    #[test]
+    fn sliced_preview_reads_each_page_text_block_from_its_own_page_number() {
+        let regular = load_bundled_test_font("LiberationSerif-Regular.ttf");
+        let mut fonts = FontRegistry::new();
+        assert!(fonts.add_font_bytes(regular) > 0);
+        let library = new_library();
+
+        let figure = br#"<svg xmlns="http://www.w3.org/2000/svg" width="3000" height="600"><rect width="3000" height="600" fill="black"/></svg>"#;
+        let mut work = Work::default();
+        let asset_id = work
+            .assets
+            .insert("figure", "image/svg+xml", figure.to_vec());
+        let filler =
+            "Bookbinding typography aligns baseline grids across recto and verso spreads. "
+                .repeat(3);
+        // Over `MAX_PREVIEW_BLOCKS` blocks, so a later window is a slice.
+        let blocks = (0..550)
+            .map(|i| {
+                if i % 6 == 0 {
+                    Block::Image {
+                        asset_id: asset_id.clone(),
+                        alt: "Figure".into(),
+                        caption: None,
+                    }
+                } else {
+                    Block::paragraph(vec![Inline::Text(format!("Block {i:03}: {filler}"))])
+                }
+            })
+            .collect();
+        work.tree = vec![LiteraryNode {
+            id: NodeId(1),
+            kind: crate::model::NodeKind::Chapter,
+            title: "Long Chapter".into(),
+            blocks,
+            children: Vec::new(),
+        }];
+        let mut book = crate::model::Project::from_work(work.clone()).volumes[0].clone();
+        book.layout.margin_inner_mm = 30.0;
+        book.layout.margin_outer_mm = 10.0;
+        let preview = |page_offset| {
+            preview_chapter_window(
+                &work,
+                &book,
+                &work.tree[0],
+                &fonts,
+                &library,
+                &AssetStore::default(),
+                &BTreeMap::new(),
+                4,
+                page_offset,
+                PreviewFormat::Svg,
+                MemoryProfile::Balanced,
+            )
+            .expect("sliced preview")
+        };
+        // Neighbouring offsets start their slices on book pages of both parities.
+        for page_offset in [20, 21, 22, 23] {
+            let window = preview(page_offset);
+            assert!(window.truncated, "offset {page_offset} must slice");
+            assert!(
+                !window.image_pages.is_empty(),
+                "offset {page_offset} shows figures"
+            );
+            assert_eq!(
+                window.edge_art_pages,
+                Vec::<usize>::new(),
+                "offset {page_offset}"
+            );
+        }
+    }
+
     #[test]
     fn volume_zero_heading_tracking_scopes_to_volume_and_matches_preview_markup() {
         use crate::model::{LayoutSpec, NodeKind, WorkMetadata};
@@ -2986,6 +3068,110 @@ mod tests {
                 None => trailing_number(until_bracket(line.split_once(")[").expect("title").1)),
             })
             .collect()
+    }
+
+    /// The print-correction edge check reads a page's head and foot strips as
+    /// blank. Every glyph a running head or folio prints stays out of them.
+    #[test]
+    fn running_heads_and_folios_print_inside_their_clearance() {
+        use crate::model::{NodeKind, PageNumberPosition, Project};
+        use typst::layout::{Frame, FrameItem, Transform};
+        let mut fonts = FontRegistry::new();
+        fonts.add_font_bytes(load_bundled_test_font("LiberationSerif-Regular.ttf"));
+        let paragraph = "Quietly, the tide filled the harbour's deep channels by nightfall.";
+        let chapter = |id: u32, title: &str| LiteraryNode {
+            id: NodeId(id),
+            kind: NodeKind::Chapter,
+            title: title.into(),
+            blocks: vec![Block::paragraph(vec![Inline::Text(paragraph.repeat(40))]); 4],
+            children: Vec::new(),
+        };
+        let work = Work {
+            metadata: crate::model::WorkMetadata {
+                title: "Lights of Bygone Days".into(),
+                ..Default::default()
+            },
+            // Each chapter runs to a recto past its opening, so each title
+            // prints as a running head. An accented capital rises past the cap height.
+            tree: vec![
+                chapter(1, "Fjord"),
+                chapter(2, "Gypsy Moth"),
+                chapter(3, "Écluse"),
+            ],
+            ..Default::default()
+        };
+        let library = new_library();
+        for (size, position) in [
+            (8.0, PageNumberPosition::BottomCenter),
+            (11.0, PageNumberPosition::TopOuter),
+        ] {
+            let mut book = Project::from_work(work.clone()).volumes.remove(0);
+            book.layout.running_head_size_pt = size;
+            book.layout.page_number_position = position;
+            let (doc, _, _) = compile_document_with_library(
+                &work,
+                &book,
+                &fonts,
+                &library,
+                &AssetStore::default(),
+                &BTreeMap::new(),
+                &book.imposition,
+            )
+            .expect("compile");
+            let l = &book.layout;
+            let (top, bottom) = markup::marginal_clearance_mm(l);
+            let (head_edge, foot_edge) = (top * MM_TO_PT, (l.trim_height_mm - bottom) * MM_TO_PT);
+            // The highest and lowest ink in each margin, in pt from the trim's top.
+            let (mut head, mut foot) = (f64::INFINITY, f64::NEG_INFINITY);
+            fn walk(frame: &Frame, ts: Transform, ink: &mut impl FnMut(f64, f64)) {
+                for (pos, item) in frame.items() {
+                    let local = ts.pre_concat(Transform::translate(pos.x, pos.y));
+                    match item {
+                        FrameItem::Group(g) => walk(&g.frame, local.pre_concat(g.transform), ink),
+                        FrameItem::Text(run) => {
+                            let unit = run.size.to_pt() / run.font.units_per_em();
+                            for glyph in &run.glyphs {
+                                if let Some(b) = run
+                                    .font
+                                    .ttf()
+                                    .glyph_bounding_box(ttf_parser::GlyphId(glyph.id))
+                                {
+                                    let baseline = local.ty.to_pt();
+                                    ink(
+                                        baseline - f64::from(b.y_max) * unit,
+                                        baseline - f64::from(b.y_min) * unit,
+                                    );
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            let (margin_top, margin_bottom) = (
+                l.margin_top_mm * MM_TO_PT,
+                (l.trim_height_mm - l.margin_bottom_mm) * MM_TO_PT,
+            );
+            for page in doc.pages() {
+                walk(&page.frame, Transform::identity(), &mut |y0, y1| {
+                    if y1 <= margin_top {
+                        head = head.min(y0);
+                    } else if y0 >= margin_bottom {
+                        foot = foot.max(y1);
+                    }
+                });
+            }
+            let ctx = format!("{size} pt heads, {position:?}");
+            assert!(head.is_finite() && foot.is_finite(), "{ctx}");
+            assert!(
+                head >= head_edge,
+                "{ctx}: head ink at {head} pt, edge {head_edge} pt"
+            );
+            assert!(
+                foot <= foot_edge,
+                "{ctx}: folio ink at {foot} pt, edge {foot_edge} pt"
+            );
+        }
     }
 
     #[test]

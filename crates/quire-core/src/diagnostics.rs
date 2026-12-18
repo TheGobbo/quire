@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use serde::{Deserialize, Serialize};
 use typst::foundations::{Dict, Label, Selector, Value};
 use typst::introspection::{MetadataElem, PagedPosition};
-use typst::layout::{Frame, FrameItem, Transform};
+use typst::layout::{Frame, FrameItem, Point, Transform};
 use typst_layout::PagedDocument;
 
 use crate::images::{
@@ -24,8 +24,9 @@ use crate::typeset::markup::GlyphSources;
 use crate::typeset::{FontRegistry, MissingGlyphTracker};
 
 pub use crate::warning_classify::{
-    ImportSplitRule, OverflowSide, PageRangeErrorKind, SignatureMargin, SourceBlock,
-    StructuredWarning, SystemFontSkipReason, TypstFontSkipReason, WarningCode, WarningDetail,
+    ClipSide, ImportSplitRule, ImpositionShiftField, OverflowSide, PageRangeErrorKind,
+    SignatureMargin, SourceBlock, StructuredWarning, SystemFontSkipReason, TypstFontSkipReason,
+    WarningCode, WarningDetail,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -169,6 +170,11 @@ fn is_imposition_dependent_warning(code: WarningCode) -> bool {
 pub struct BookDiagnostics {
     pub total_pages: usize,
     pub blank_verso_pages: Vec<usize>,
+    /// Pages whose artwork reaches past the text block, as a full-bleed plate does. Their ink can
+    /// print up to the trim.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "ts-rs", ts(as = "Option<_>", optional))]
+    pub edge_art_pages: Vec<usize>,
     pub estimated_spine_mm: f64,
     pub chapters: Vec<ChapterMetrics>,
     /// Auto-generated / customizable book chrome pages (Title page, Book/Part dividers, End page).
@@ -558,6 +564,11 @@ pub(crate) fn analyze_document_with_sources(
             (!summary.has_any_text && !summary.has_visual).then_some(idx + 1)
         })
         .collect();
+    let edge_art_pages: Vec<usize> = page_summaries
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, summary)| summary.art_leaves_block.then_some(idx + 1))
+        .collect();
 
     let nodes_by_id: HashMap<NodeId, &LiteraryNode> = nodes.iter().map(|n| (n.id, *n)).collect();
     let mut chapters = Vec::with_capacity(order.len());
@@ -812,7 +823,7 @@ pub(crate) fn analyze_document_with_sources(
     crate::impose::locate_text_warnings(&mut structured_warnings, imposition, &signature_plan);
     structured_warnings.extend(collect_imposition_structured_warnings(
         total_pages,
-        PageSource::for_manuscript(&book.layout, &blank_verso_pages),
+        PageSource::for_manuscript(&book.layout, &blank_verso_pages, Some(&edge_art_pages)),
         imposition,
         book.paper_caliper_mm,
         &signature_plan,
@@ -826,6 +837,7 @@ pub(crate) fn analyze_document_with_sources(
     BookDiagnostics {
         total_pages,
         blank_verso_pages,
+        edge_art_pages,
         estimated_spine_mm,
         chapters,
         special_pages,
@@ -876,6 +888,7 @@ pub fn analyze_pdf_document(
     BookDiagnostics {
         total_pages,
         blank_verso_pages: Vec::new(),
+        edge_art_pages: Vec::new(),
         estimated_spine_mm,
         chapters: Vec::new(),
         special_pages: Vec::new(),
@@ -918,7 +931,13 @@ pub fn refresh_imposition_diagnostics(
         .extend(collect_imposition_structured_warnings(
             total_pages,
             pdf_source.map_or_else(
-                || PageSource::for_manuscript(layout, &diag.blank_verso_pages),
+                || {
+                    PageSource::for_manuscript(
+                        layout,
+                        &diag.blank_verso_pages,
+                        Some(&diag.edge_art_pages),
+                    )
+                },
                 PageSource::for_pdf,
             ),
             imposition,
@@ -1043,11 +1062,19 @@ fn summarize_pages<'a>(
         .map(|(i, page)| {
             let page_number = page_base.saturating_add(i + 1);
             let clipped = clipped_pages.contains(&page_number);
-            extract_page_summary(&page.frame, min_y, max_y, &mut |run, local| {
+            let mut summary = extract_page_summary(&page.frame, min_y, max_y, &mut |run, local| {
                 fonts.observe(layout, page_number, run);
                 clipped
                     && crate::typeset::run_crosses_trim(run, local, page.frame.size().to_point())
-            })
+            });
+            summary.art_leaves_block = summary.has_visual
+                && art_leaves_block(
+                    &page.frame,
+                    Transform::identity(),
+                    None,
+                    text_block_pt(layout, page_number),
+                );
+            summary
         })
         .collect();
     if let Some((_, missing)) = fonts.preview_missing {
@@ -1144,6 +1171,8 @@ fn detect_line_overflows_from_summaries(
 struct PageFrameSummary<'a> {
     has_any_text: bool,
     has_visual: bool,
+    /// An image or drawn shape reaches past the text block, so ink can reach the trim.
+    art_leaves_block: bool,
     body_lines: Vec<LineBox<'a>>,
 }
 
@@ -1539,6 +1568,115 @@ fn group_spans_into_lines(mut spans: Vec<BodySpan<'_>>) -> Vec<LineBox<'_>> {
     lines
 }
 
+/// The text block of a physical page as `[x0, y0, x1, y1]` in pt. Typst puts
+/// the inside margin on the left of odd pages when the book binds on the left.
+fn text_block_pt(layout: &LayoutSpec, page_number: usize) -> [f64; 4] {
+    let inside_left = (page_number % 2 == 1) == (layout.page_direction == PageDirection::Ltr);
+    let (left, right) = if inside_left {
+        (layout.margin_inner_mm, layout.margin_outer_mm)
+    } else {
+        (layout.margin_outer_mm, layout.margin_inner_mm)
+    };
+    [
+        left * MM_TO_PT,
+        layout.margin_top_mm * MM_TO_PT,
+        (layout.trim_width_mm - right) * MM_TO_PT,
+        (layout.trim_height_mm - layout.margin_bottom_mm) * MM_TO_PT,
+    ]
+}
+
+/// The pages of `window` whose artwork prints outside the text block, one-based
+/// from the window's first page. Typst numbers a sliced preview from 1, so the
+/// inside margin follows the page's number in `document`, not in the book.
+pub(crate) fn edge_art_pages(
+    document: &PagedDocument,
+    layout: &LayoutSpec,
+    window: std::ops::Range<usize>,
+) -> Vec<usize> {
+    let start = window.start;
+    document
+        .pages()
+        .iter()
+        .enumerate()
+        .take(window.end)
+        .skip(start)
+        .filter(|(i, page)| {
+            let block = text_block_pt(layout, i + 1);
+            art_leaves_block(&page.frame, Transform::identity(), None, block)
+        })
+        .map(|(i, _)| i - start + 1)
+        .collect()
+}
+
+/// Whether an image or drawn shape shows outside `block`. A clipping group,
+/// such as a cropped picture's box, shows only what falls inside `clip`.
+fn art_leaves_block(
+    frame: &Frame,
+    transform: Transform,
+    clip: Option<[f64; 4]>,
+    block: [f64; 4],
+) -> bool {
+    // Endpoints within one thousandth of a point are layout rounding.
+    const EPSILON_PT: f64 = 0.001;
+    let leaves = |rect: [f64; 4]| {
+        let [x0, y0, x1, y1] = clip.map_or(rect, |c| intersect(rect, c));
+        x0 < x1
+            && y0 < y1
+            && (x0 < block[0] - EPSILON_PT
+                || y0 < block[1] - EPSILON_PT
+                || x1 > block[2] + EPSILON_PT
+                || y1 > block[3] + EPSILON_PT)
+    };
+    frame.items().any(|(pos, item)| {
+        let local = transform.pre_concat(Transform::translate(pos.x, pos.y));
+        match item {
+            FrameItem::Group(group) => {
+                let child = local.pre_concat(group.transform);
+                let size = group.frame.size();
+                let clip = if group.clip.is_some() {
+                    let own = bounds_pt(child, Point::zero(), size.to_point());
+                    Some(clip.map_or(own, |c| intersect(own, c)))
+                } else {
+                    clip
+                };
+                art_leaves_block(&group.frame, child, clip, block)
+            }
+            FrameItem::Image(_, size, _) => {
+                leaves(bounds_pt(local, Point::zero(), size.to_point()))
+            }
+            FrameItem::Shape(shape, _) => {
+                // Leave out the stroke: a rule along the block edge spreads past it.
+                let rect = shape.bbox(false);
+                leaves(bounds_pt(local, rect.min, rect.max))
+            }
+            _ => false,
+        }
+    })
+}
+
+/// The page-space box around the rectangle `min`..`max` of a frame drawn with `transform`.
+fn bounds_pt(transform: Transform, min: Point, max: Point) -> [f64; 4] {
+    let corners = [min, Point::new(max.x, min.y), Point::new(min.x, max.y), max]
+        .map(|p| p.transform(transform));
+    let xs = corners.map(|p| p.x.to_pt());
+    let ys = corners.map(|p| p.y.to_pt());
+    [
+        xs.into_iter().fold(f64::INFINITY, f64::min),
+        ys.into_iter().fold(f64::INFINITY, f64::min),
+        xs.into_iter().fold(f64::NEG_INFINITY, f64::max),
+        ys.into_iter().fold(f64::NEG_INFINITY, f64::max),
+    ]
+}
+
+fn intersect(a: [f64; 4], b: [f64; 4]) -> [f64; 4] {
+    [
+        a[0].max(b[0]),
+        a[1].max(b[1]),
+        a[2].min(b[2]),
+        a[3].min(b[3]),
+    ]
+}
+
 fn extract_page_summary<'a>(
     frame: &'a Frame,
     min_y_pt: f64,
@@ -1561,6 +1699,7 @@ fn extract_page_summary<'a>(
     PageFrameSummary {
         has_any_text,
         has_visual,
+        art_leaves_block: false,
         body_lines: group_spans_into_lines(spans),
     }
 }
@@ -1946,7 +2085,7 @@ mod tests {
                 let plan = plan_signatures_for_document(pages, &spec);
                 let warnings = collect_imposition_structured_warnings(
                     pages,
-                    PageSource::for_manuscript(&layout, &[]),
+                    PageSource::for_manuscript(&layout, &[], Some(&[])),
                     &spec,
                     0.25,
                     &plan,
@@ -1982,6 +2121,7 @@ mod tests {
         let mut fresh = BookDiagnostics {
             total_pages: 400,
             blank_verso_pages: Vec::new(),
+            edge_art_pages: Vec::new(),
             estimated_spine_mm: spine,
             chapters: Vec::new(),
             special_pages: Vec::new(),
@@ -2000,7 +2140,7 @@ mod tests {
         ));
         for w in collect_imposition_structured_warnings(
             400,
-            PageSource::for_manuscript(&layout, &[]),
+            PageSource::for_manuscript(&layout, &[], Some(&[])),
             &imp,
             0.12,
             &plan,
