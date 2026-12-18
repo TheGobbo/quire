@@ -597,7 +597,9 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
   // Turn to each change once, as it arrives. The learner may turn away from it after that.
   const revealedCues = useRef(new Set<string>());
   useLayoutEffect(() => { revealedCues.current = new Set(); }, [arrivalKey]);
-  const onSpread = useStudioSelector((s) => s.canvasView === 'spread' && s.diagnostics !== null);
+  // Outside a tutorial, or with no cue to show, a canvas change renders nothing here.
+  const hasCues = active && changeCues.length > 0;
+  const onSpread = useStudioSelector((s) => hasCues && s.canvasView === 'spread' && s.diagnostics !== null);
   useLayoutEffect(() => {
     if (!onSpread || !changeCues.length) return;
     const s = store.getState();
