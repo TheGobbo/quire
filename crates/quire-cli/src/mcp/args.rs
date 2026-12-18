@@ -550,6 +550,9 @@ pub(super) struct SetImpositionMcpArgs {
     pub(super) volume_id: Option<u32>,
     #[serde(default)]
     pub(super) patch: Option<ImpositionPatch>,
+    /// Reset paper, fold, page size and margins first.
+    #[serde(default)]
+    pub(super) reset_page_paper: bool,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]

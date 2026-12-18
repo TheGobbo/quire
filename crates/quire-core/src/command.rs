@@ -112,16 +112,6 @@ impl Default for GetVolumeSettingsArgs {
     }
 }
 
-/// Puts a volume's sheet, fold, sheet margin, page size and margins back to their defaults in one
-/// undo step. A Studio command with no MCP tool.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
-#[serde(deny_unknown_fields)]
-pub struct ResetPagePaperArgs {
-    #[serde(default = "default_volume_id")]
-    pub volume_id: u32,
-}
-
 #[derive(Debug, Clone, Deserialize)]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS), ts(optional_fields))]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
@@ -329,6 +319,10 @@ pub struct SetImpositionArgs {
     pub volume_id: u32,
     #[serde(default)]
     pub patch: ImpositionPatch,
+    /// Puts the paper, fold, page size and margins back to their defaults before `patch`, in the
+    /// same undo step.
+    #[serde(default)]
+    pub reset_page_paper: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -566,7 +560,6 @@ pub enum CoreCommand {
     DiscardReplaceManuscript(DiscardReplaceManuscriptArgs),
     SetTypography(Box<SetTypographyArgs>),
     SetImposition(Box<SetImpositionArgs>),
-    ResetPagePaper(ResetPagePaperArgs),
     PreviewImposition(Box<PreviewImpositionArgs>),
     NudgeTrailingPages(NudgeTrailingPagesArgs),
     PreviewChapter(PreviewChapterArgs),
@@ -1035,13 +1028,7 @@ impl QuireSession {
             CoreCommand::SetImposition(args) => {
                 let vid = require_positive_volume_id(args.volume_id)?;
                 Ok(CoreOutput::VolumeSettings(Box::new(
-                    self.set_imposition(vid, args.patch)?,
-                )))
-            }
-            CoreCommand::ResetPagePaper(args) => {
-                let vid = require_positive_volume_id(args.volume_id)?;
-                Ok(CoreOutput::VolumeSettings(Box::new(
-                    self.reset_page_paper(vid)?,
+                    self.set_imposition_after_reset(vid, args.patch, args.reset_page_paper)?,
                 )))
             }
             CoreCommand::PreviewImposition(args) => Ok(CoreOutput::ImpositionPreview(Box::new(

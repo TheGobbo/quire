@@ -1,4 +1,4 @@
-use quire_core::command::{CoreCommand, CoreOutput, ResetPagePaperArgs};
+use quire_core::command::{CoreCommand, CoreOutput, SetImpositionArgs};
 use quire_core::diagnostics::{WarningCode, WarningDetail};
 use quire_core::error::{RoomShortfall, StructuredError};
 use quire_core::importer::{Importer, MarkdownImporter};
@@ -563,16 +563,31 @@ fn margins_held_for_the_text_block_are_reported_and_come_back_on_a_larger_page()
     assert_eq!(back.margins_held, None);
 }
 
-fn reset_page_paper(session: &mut QuireSession) -> VolumeSettingsView {
+/// `set_imposition` with its reset switch on, through the command the MCP tool and both Studio
+/// runtimes send.
+fn reset_then(session: &mut QuireSession, patch: ImpositionPatch) -> VolumeSettingsView {
     match session
-        .execute(CoreCommand::ResetPagePaper(ResetPagePaperArgs {
+        .execute(CoreCommand::SetImposition(Box::new(SetImpositionArgs {
             volume_id: 1,
-        }))
+            patch,
+            reset_page_paper: true,
+        })))
         .unwrap()
     {
         CoreOutput::VolumeSettings(settings) => *settings,
-        _ => panic!("reset_page_paper returns the volume settings"),
+        _ => panic!("set_imposition returns the volume settings"),
     }
+}
+
+fn reset_page_paper(session: &mut QuireSession) -> VolumeSettingsView {
+    reset_then(session, ImpositionPatch::default())
+}
+
+/// The history name of the newest undo step, read by undoing and redoing it.
+fn last_step(session: &mut QuireSession) -> String {
+    let action = session.undo().unwrap().reverted_action;
+    session.redo().unwrap();
+    action
 }
 
 #[test]
@@ -608,6 +623,7 @@ fn page_and_paper_reset_returns_a_new_books_sheet_and_page_in_one_undo_step() {
     let depth = session.undo_depth();
     let reset = reset_page_paper(&mut session);
     assert_eq!(session.undo_depth(), depth + 1, "one undo step");
+    assert_eq!(last_step(&mut session), "reset_page_paper");
     let defaults = &reset.imposition_defaults;
     assert_eq!(*defaults, ImpositionSpec::default());
     assert_eq!(
@@ -663,4 +679,133 @@ fn the_settings_name_the_smallest_page_the_margins_allow() {
         (settings.page_floor_width_mm, settings.page_floor_height_mm),
         (50.0 + TEXT_BLOCK_MIN_MM, 50.0 + TEXT_BLOCK_MIN_MM)
     );
+}
+
+#[test]
+fn the_reset_switch_applies_the_patch_to_the_reset_book_in_the_same_undo_step() {
+    let mut session = new_book();
+    session.set_typography(1, margins(30.0)).unwrap();
+    let changed = session
+        .set_imposition(
+            1,
+            ImpositionPatch {
+                sheet_width_mm: Some(279.4),
+                sheet_height_mm: Some(215.9),
+                sheet_margin_mm: Some(8.0),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    // The same result as a reset followed by the patch, but in one step.
+    let mut two_steps = new_book();
+    two_steps.set_typography(1, margins(30.0)).unwrap();
+    two_steps
+        .set_imposition(
+            1,
+            ImpositionPatch {
+                sheet_width_mm: Some(279.4),
+                sheet_height_mm: Some(215.9),
+                sheet_margin_mm: Some(8.0),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    reset_page_paper(&mut two_steps);
+    let expected = fold(&mut two_steps, ImpositionFormat::Quarto).unwrap();
+
+    let depth = session.undo_depth();
+    let quarto = ImpositionPatch {
+        format: Some(ImpositionFormat::Quarto),
+        ..Default::default()
+    };
+    let both = reset_then(&mut session, quarto);
+    assert_eq!(session.undo_depth(), depth + 1, "one undo step");
+    assert_eq!(last_step(&mut session), "reset_page_paper");
+    assert_eq!(both.imposition, expected.imposition);
+    assert_eq!(both.layout, expected.layout);
+    assert_eq!(
+        both.imposition.sheet_margin_mm,
+        ImpositionSpec::default().sheet_margin_mm
+    );
+    assert_eq!(both.layout.page_size, PageSizeMode::FitSheet);
+    assert_fits("reset then quarto", &both);
+
+    session.undo().unwrap();
+    let undone = view(&session);
+    assert_eq!(
+        undone.imposition, changed.imposition,
+        "nothing half-applied"
+    );
+    assert_eq!(undone.layout, changed.layout, "nothing half-applied");
+}
+
+#[test]
+fn a_refused_patch_leaves_the_book_unreset() {
+    let mut session = new_book();
+    let before = session
+        .set_imposition(
+            1,
+            ImpositionPatch {
+                format: Some(ImpositionFormat::Octavo),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let depth = session.undo_depth();
+    let refused = session.execute(CoreCommand::SetImposition(Box::new(SetImpositionArgs {
+        volume_id: 1,
+        patch: ImpositionPatch {
+            sheet_margin_mm: Some(10_000.0),
+            ..Default::default()
+        },
+        reset_page_paper: true,
+    })));
+    assert!(refused.is_err());
+    assert_eq!(session.undo_depth(), depth);
+    let after = view(&session);
+    assert_eq!(after.imposition, before.imposition);
+    assert_eq!(after.layout, before.layout);
+}
+
+#[test]
+fn a_pdf_book_resets_only_its_sheet() {
+    let mut session = QuireSession::new();
+    session
+        .import_pdf(Some("a5.pdf"), super::synthetic_pdf(16, 148.0, 210.0))
+        .unwrap();
+    let page = view(&session).layout;
+    let changed = session
+        .set_imposition(
+            1,
+            ImpositionPatch {
+                sheet_width_mm: Some(279.4),
+                sheet_height_mm: Some(215.9),
+                format: Some(ImpositionFormat::Quarto),
+                sheet_margin_mm: Some(6.0),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_ne!(changed.imposition.format, ImpositionSpec::default().format);
+
+    let depth = session.undo_depth();
+    let reset = reset_page_paper(&mut session);
+    assert_eq!(session.undo_depth(), depth + 1, "one undo step");
+    let defaults = ImpositionSpec::default();
+    assert_eq!(
+        (
+            reset.imposition.sheet_width_mm,
+            reset.imposition.sheet_height_mm,
+            reset.imposition.format,
+            reset.imposition.sheet_margin_mm,
+        ),
+        (
+            defaults.sheet_width_mm,
+            defaults.sheet_height_mm,
+            defaults.format,
+            defaults.sheet_margin_mm,
+        )
+    );
+    assert_eq!(reset.layout, page, "the page is the source's");
 }

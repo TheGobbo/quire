@@ -718,10 +718,7 @@ pub struct SewingMarksPatch {
     /// Head and tail inset (mm) from the trimmed page edges to the outer kettle-stitch marks (`2..=60`).
     #[cfg_attr(
         feature = "schemars",
-        schemars(
-            range(min = 2.0, max = 60.0),
-            description = "Head/tail kettle-stitch inset mm."
-        )
+        schemars(range(min = 2.0, max = 60.0), description = "Kettle-stitch inset.")
     )]
     pub margin_mm: Option<f64>,
     /// Linen sewing tape width (mm); `0` prints single holes, `>0` prints paired holes straddling each tape (`0..=25`).
@@ -769,10 +766,7 @@ pub struct ImpositionPatch {
     pub sheets_per_signature: Option<usize>,
     pub balance_signatures: Option<bool>,
     /// Use the same sheet count for every signature. Added pages follow `blank_placement`.
-    #[cfg_attr(
-        feature = "schemars",
-        schemars(description = "Equal sheet count per signature.")
-    )]
+    #[cfg_attr(feature = "schemars", schemars(description = ""))]
     pub uniform_signatures: Option<bool>,
     /// Explicit non-empty sheets-per-signature list (e.g. `[4, 4, 3]`); pass `null` to return to automatic signatures.
     #[serde(default, deserialize_with = "crate::model::deserialize_double_option")]
@@ -851,10 +845,7 @@ pub struct ImpositionPatch {
     pub sewing_marks: Option<SewingMarksPatch>,
     /// Physical page/binding progression (`"ltr"` = left-bound or `"rtl"` = right-bound).
     /// Kept synchronized with `layout.page_direction`.
-    #[cfg_attr(
-        feature = "schemars",
-        schemars(description = "Binding progression (synced with layout).")
-    )]
+    #[cfg_attr(feature = "schemars", schemars(description = "Also sets layout."))]
     pub page_direction: Option<PageDirection>,
     /// Where printer padding blank pages are placed relative to text.
     #[cfg_attr(feature = "schemars", schemars(description = ""))]
@@ -862,19 +853,13 @@ pub struct ImpositionPatch {
     /// Extra blank endleaves (1 leaf = 2 pages) before the first page (`0..=8`).
     #[cfg_attr(
         feature = "schemars",
-        schemars(
-            range(min = 0, max = 8),
-            description = "Leading blank leaves (2 pp each)."
-        )
+        schemars(range(min = 0, max = 8), description = "Blank leaves in front.")
     )]
     pub front_flyleaves: Option<usize>,
     /// Extra blank endleaves (1 leaf = 2 pages) after the last page (`0..=8`).
     #[cfg_attr(
         feature = "schemars",
-        schemars(
-            range(min = 0, max = 8),
-            description = "Trailing blank leaves (2 pp each)."
-        )
+        schemars(range(min = 0, max = 8), description = "Blank leaves at the back.")
     )]
     pub back_flyleaves: Option<usize>,
     /// Rebuild signatures from a 1-based page selection. Pass `null` for all pages.
@@ -889,7 +874,7 @@ pub struct ImpositionPatch {
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable, type = "string | null"))]
     pub page_range: Option<Option<String>>,
     /// Quarter turn for imported PDF source pages (ignored for EPUB projects).
-    #[cfg_attr(feature = "schemars", schemars(description = "PDF-only source turn."))]
+    #[cfg_attr(feature = "schemars", schemars(description = "PDF only."))]
     pub source_rotation: Option<SourceRotation>,
     /// Single leaf thickness in mm (80gsm default: `0.105`; `0.04..=0.4`).
     #[cfg_attr(

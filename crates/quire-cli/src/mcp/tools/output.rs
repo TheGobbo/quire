@@ -115,6 +115,7 @@ impl McpServer {
             .execute(CoreCommand::SetImposition(Box::new(SetImpositionArgs {
                 volume_id,
                 patch,
+                reset_page_paper: parsed.reset_page_paper,
             })))? {
             CoreOutput::VolumeSettings(updated) => to_json(*updated),
             _ => unreachable!(),
