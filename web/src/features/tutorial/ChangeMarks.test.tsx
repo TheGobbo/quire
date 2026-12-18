@@ -8,7 +8,7 @@ import { I18nProvider } from '@/i18n';
 import { createStudioStore } from '@/state/store/createStudioStore';
 import { createMockClient } from '@/state/store/testHarness';
 import { StudioStoreContext } from '@/state/studioStore';
-import { ChangeAnnouncer, type ChangeCuesValue, ChangeCuesContext, ChangeMarks, NO_CHANGE_CUES, notePlace } from './ChangeMarks';
+import { ChangeAnnouncer, type ChangeCuesValue, ChangeCuesContext, ChangeMarks, NO_CHANGE_CUES, clampNote, notePlace } from './ChangeMarks';
 import type { ChangeCue } from './steps';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -226,6 +226,36 @@ it('sets the note outside the page on its outer side when there is room, else un
   // A folio at the foot of the page: no room above the canvas pill, so the note goes over it.
   expect(notePlace({ side: 'right', outside: 12, below: 20, above: 500, noteHeight: 60 })).toBe('above');
   expect(notePlace({ side: 'left', outside: 12, below: 80, above: 500, noteHeight: 60 })).toBe('below');
+});
+
+describe('keeping a note inside the stage', () => {
+  // The visible stage: 390px wide, from y 60 to the canvas pill's band at 700.
+  const port = { left: 0, top: 60, right: 390, bottom: 700 };
+  const at = (box: { left: number; top: number; width: number; height: number }) => {
+    const { dx, dy } = clampNote(box, port);
+    return { left: box.left + dx, top: box.top + dy, right: box.left + dx + box.width, bottom: box.top + dy + box.height };
+  };
+
+  it('leaves a note that fits where its place put it', () => {
+    expect(at({ left: 40, top: 200, width: 180, height: 60 })).toEqual({ left: 40, top: 200, right: 220, bottom: 260 });
+  });
+
+  it('pulls a note anchored to a mark near the inner edge back in from the left', () => {
+    expect(at({ left: -120, top: 300, width: 180, height: 60 })).toMatchObject({ left: 4, right: 184 });
+  });
+
+  it('pulls a note over a whole-page mark down from above the stage', () => {
+    expect(at({ left: 100, top: -40, width: 180, height: 60 })).toMatchObject({ top: 64, bottom: 124 });
+  });
+
+  it('pulls a tall note centred on a line near the foot up above the pill, and one at the head down', () => {
+    expect(at({ left: 100, top: 660, width: 150, height: 120 })).toMatchObject({ top: 576, bottom: 696 });
+    expect(at({ left: 100, top: 20, width: 150, height: 120 })).toMatchObject({ top: 64 });
+  });
+
+  it('keeps the start of a note wider or taller than the stage in view', () => {
+    expect(at({ left: -50, top: -50, width: 500, height: 800 })).toMatchObject({ left: 4, top: 64 });
+  });
 });
 
 it('marks a page only once the page itself is painted', async () => {
