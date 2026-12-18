@@ -15,6 +15,7 @@ import type {
   ExportManuscriptFormat,
   ExportPresetArgs,
   FontAdmissionErrorCode,
+  ImpositionFormat,
   ImpositionPreviewQuery,
   ImpositionPreviewResult,
   ImpositionPatch,
@@ -32,6 +33,7 @@ import type {
   NodeKind,
   NudgeReport,
   RangeUnit,
+  RoomShortfall,
   StructuredError,
   PhysicalSplitSpec,
   PresetApplied,
@@ -180,10 +182,13 @@ export type {
   OpeningLeadInStyle,
   OverflowSide,
   OversizeErrorDetails,
+  MarginAxis,
+  MarginsHeld,
   PageDirection,
   PageFitFixes,
   PagePositioning,
   PageRangeErrorKind,
+  PageSizeMode,
   PdfSourceInfo,
   PhysicalSplitSpec,
   PlacedCellGeometry,
@@ -250,6 +255,7 @@ export type {
   StructuredError,
   RangeUnit,
   RangeViolation,
+  RoomShortfall,
   CompileBounds,
   CompileLimits,
   StructuredWarning,
@@ -561,7 +567,52 @@ export function parseErrorDetail(value: unknown): QuireErrorDetail {
   }
   const m = parseMarkupErrorDetail(v.markup);
   if (m) out.markup = m;
+  const room = parseRoomShortfall(v.room);
+  if (room) out.room = room;
   return out;
+}
+
+const IMPOSITION_FORMATS: readonly string[] = ['folio', 'quarto', 'octavo', 'sextodecimo'] satisfies ImpositionFormat[];
+
+function parseRoomShortfall(value: unknown): RoomShortfall | undefined {
+  if (!value || typeof value !== 'object') return undefined;
+  const r = value as Record<string, unknown>;
+  if (!Array.isArray(r.fields)) return undefined;
+  const fields = r.fields.filter((f): f is string => typeof f === 'string');
+  const pair = (p: unknown): [number, number] | null =>
+    Array.isArray(p) && p.length === 2 && isNum(p[0]) && isNum(p[1]) ? [p[0], p[1]] : null;
+  switch (r.kind) {
+    case 'margins': {
+      const margins = pair(r.margins_mm);
+      const fit = pair(r.fit_margins_mm);
+      return margins && fit && (r.axis === 'horizontal' || r.axis === 'vertical') &&
+        isNum(r.trim_mm) && isNum(r.min_trim_mm)
+        ? {
+            kind: 'margins', fields, axis: r.axis, margins_mm: margins, trim_mm: r.trim_mm,
+            min_trim_mm: r.min_trim_mm, fit_margins_mm: fit,
+          }
+        : undefined;
+    }
+    case 'sheet_margin':
+      return isNum(r.value_mm) && isNum(r.max_mm) && isNum(r.sheet_width_mm) && isNum(r.sheet_height_mm)
+        ? {
+            kind: 'sheet_margin', fields, value_mm: r.value_mm, max_mm: r.max_mm,
+            sheet_width_mm: r.sheet_width_mm, sheet_height_mm: r.sheet_height_mm,
+          }
+        : undefined;
+    case 'fit_page':
+      return isNum(r.room_width_mm) && isNum(r.room_height_mm) && isNum(r.floor_mm) &&
+        typeof r.format === 'string' && IMPOSITION_FORMATS.includes(r.format) &&
+        isNum(r.sheet_width_mm) && isNum(r.sheet_height_mm)
+        ? {
+            kind: 'fit_page', fields, room_width_mm: r.room_width_mm, room_height_mm: r.room_height_mm,
+            floor_mm: r.floor_mm, format: r.format as ImpositionFormat,
+            sheet_width_mm: r.sheet_width_mm, sheet_height_mm: r.sheet_height_mm,
+          }
+        : undefined;
+    default:
+      return undefined;
+  }
 }
 
 function parseMarkupErrorDetail(value: unknown): MarkupErrorDetail | undefined {
@@ -765,6 +816,8 @@ export interface QuireClient {
     opts?: { expectedStateVersion?: number },
   ): Promise<TypographyPreviewReport>;
   setImposition(volumeId: number, patch: ImpositionPatch): Promise<VolumeSettingsView>;
+  /** Puts the sheet, fold, sheet margin, page size and margins back to a new book's, in one undo step. */
+  resetPagePaper(volumeId: number): Promise<VolumeSettingsView>;
   previewImposition(
     spec: ImpositionSpec,
     query: ImpositionPreviewQuery,

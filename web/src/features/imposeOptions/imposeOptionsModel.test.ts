@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { ImpositionSpec } from '@/client/types';
 import { createTranslator, type LocaleMessages } from '@/i18n';
-import { makeTestVolumeSettings, TEST_CONTRACT_BOUNDS } from '@/state/store/testFixtures';
+import { makeTestVolumeSettings, TEST_CONTRACT_BOUNDS, TEST_IMPOSITION_DEFAULTS } from '@/state/store/testFixtures';
 import {
   findOwnerForSelector,
   getOptionsBound,
@@ -16,7 +16,6 @@ import { buildImposeOptionsSections } from './imposeOptions.options';
 import {
   buildDefaultSewing,
   buildImposeDialogResetPatch,
-  IMPOSE_DIALOG_ENUM_DEFAULTS,
   IMPOSE_PREVIEW_LINKS,
   type ImposeOptionsFormValues,
   isImposeOptionsAtDefaults,
@@ -27,6 +26,10 @@ import {
 } from './imposeOptionsModel';
 
 const bounds = TEST_CONTRACT_BOUNDS.imposition;
+const defaults = TEST_IMPOSITION_DEFAULTS;
+const resetPatch = () => buildImposeDialogResetPatch(defaults, bounds);
+const atDefaults = (imp: ImpositionSpec, caliper: number) =>
+  isImposeOptionsAtDefaults(imp, caliper, defaults, bounds);
 const t = (key: string, params?: Record<string, string | number>) =>
   params ? `${key}:${JSON.stringify(params)}` : key;
 const noopTextField = {
@@ -41,7 +44,7 @@ function defaultSpec(): ImpositionSpec {
   const base = makeTestVolumeSettings().imposition;
   return {
     ...base,
-    ...buildImposeDialogResetPatch(bounds),
+    ...resetPatch(),
     sewing_marks: buildDefaultSewing(bounds),
   } as ImpositionSpec;
 }
@@ -83,10 +86,10 @@ describe('Impose Options Reset Defaults invariants', () => {
   it('returns true at defaults and false whenever any single resettable field is perturbed', () => {
     const def = defaultSpec();
     const defCaliper = bounds.paper_caliper_mm.default;
-    expect(isImposeOptionsAtDefaults(def, defCaliper, bounds)).toBe(true);
-    expect(isImposeOptionsAtDefaults(def, defCaliper + 0.02, bounds)).toBe(false);
+    expect(atDefaults(def, defCaliper)).toBe(true);
+    expect(atDefaults(def, defCaliper + 0.02)).toBe(false);
 
-    const resetPatch = buildImposeDialogResetPatch(bounds);
+    const patch = resetPatch();
     const mutate = (key: string, val: unknown): unknown => {
       if (typeof val === 'number') return val + 1;
       if (typeof val === 'boolean') return !val;
@@ -95,7 +98,7 @@ describe('Impose Options Reset Defaults invariants', () => {
       return val;
     };
 
-    for (const [key, defVal] of Object.entries(resetPatch)) {
+    for (const [key, defVal] of Object.entries(patch)) {
       if (defVal === undefined || key === 'paper_caliper_mm') continue;
       if (key === 'sewing_marks') {
         const baseSewing = buildDefaultSewing(bounds);
@@ -104,14 +107,14 @@ describe('Impose Options Reset Defaults invariants', () => {
             ...def,
             sewing_marks: { ...baseSewing, [sKey]: mutate(sKey, sVal) } as ImpositionSpec['sewing_marks'],
           };
-          expect(isImposeOptionsAtDefaults(mutated, defCaliper, bounds), `sewing_marks.${sKey}`).toBe(
+          expect(atDefaults(mutated, defCaliper), `sewing_marks.${sKey}`).toBe(
             false,
           );
         }
         continue;
       }
       const mutated = { ...def, [key]: mutate(key, defVal) } as ImpositionSpec;
-      expect(isImposeOptionsAtDefaults(mutated, defCaliper, bounds), key).toBe(false);
+      expect(atDefaults(mutated, defCaliper), key).toBe(false);
     }
   });
 
@@ -122,15 +125,26 @@ describe('Impose Options Reset Defaults invariants', () => {
       const key = field.id.split('.')[0];
       if (key in values) edited.add(key);
     });
-    expect(new Set(Object.keys(buildImposeDialogResetPatch(bounds)))).toEqual(edited);
-    expect(buildImposeDialogResetPatch(bounds)).toMatchObject({
-      sheet_width_mm: bounds.sheet_width_mm.default,
-      sheet_height_mm: bounds.sheet_height_mm.default,
-      format: 'folio',
-      fold_marks: false,
-      trim_marks: false,
-      collation_marks: true,
-    });
+    expect(new Set(Object.keys(resetPatch()))).toEqual(edited);
+  });
+
+  it('resets each imposition field to the core imposition_defaults, never a copy of them', () => {
+    const turned: ImpositionSpec = {
+      ...defaults,
+      sheet_width_mm: 210,
+      sheet_height_mm: 297,
+      format: 'octavo',
+      fold_marks: true,
+      sheet_margin_mm: 7,
+      sewing_marks: { ...defaults.sewing_marks, stations: 3 },
+    };
+    for (const spec of [defaults, turned]) {
+      const { paper_caliper_mm: caliper, ...patch } = buildImposeDialogResetPatch(spec, bounds);
+      expect(caliper).toBe(bounds.paper_caliper_mm.default);
+      for (const [key, value] of Object.entries(patch)) {
+        expect(value, key).toEqual(spec[key as keyof ImpositionSpec] ?? null);
+      }
+    }
   });
 
   it('ignores Signatures Map fields when checking at-defaults state', () => {
@@ -144,7 +158,7 @@ describe('Impose Options Reset Defaults invariants', () => {
       front_flyleaves: 2,
       back_flyleaves: 2,
     };
-    expect(isImposeOptionsAtDefaults(mutated, defCaliper, bounds)).toBe(true);
+    expect(atDefaults(mutated, defCaliper)).toBe(true);
   });
 
   it('builds fresh enum defaults without sharing mutable sewing objects', () => {
@@ -158,7 +172,7 @@ describe('Impose Options Reset Defaults invariants', () => {
       tape_width_mm: bounds.sewing_tape_width_mm.default,
     });
     expect(a).not.toBe(b);
-    expect(buildImposeDialogResetPatch(bounds).flip_edge).toBe(IMPOSE_DIALOG_ENUM_DEFAULTS.flip_edge);
+    expect(resetPatch().sewing_marks).not.toBe(defaults.sewing_marks);
   });
 });
 

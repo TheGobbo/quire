@@ -1,6 +1,7 @@
 import type {
   ContractBounds,
   ImageDiagnostic,
+  ImpositionSpec,
   SignaturePlan,
   VolumeSettingsView,
 } from '@/client/types';
@@ -119,6 +120,40 @@ export const BASE_SIGNATURE_PLAN: SignaturePlan = {
   minimum_sheets: 2,
   total_sheets: 2,
   pages_per_sheet: 4,
+};
+
+/** `ImpositionSpec::default()` as the core reports it in `imposition_defaults`. */
+export const TEST_IMPOSITION_DEFAULTS: ImpositionSpec = {
+  sheet_width_mm: 297,
+  sheet_height_mm: 210,
+  format: 'folio',
+  sheets_per_signature: 4,
+  balance_signatures: true,
+  uniform_signatures: false,
+  custom_signatures: null,
+  flip_edge: 'short_edge',
+  duplex_mode: 'duplex',
+  reverse_manual_backs: true,
+  creep_mm: 0,
+  creep_mode: 'manual',
+  back_offset_x_mm: 0,
+  back_offset_y_mm: 0,
+  sheet_margin_mm: 0,
+  scaling_mode: 'original',
+  page_positioning: 'spine_aligned',
+  fold_marks: false,
+  trim_marks: false,
+  collation_marks: true,
+  spine_bounds_marks: false,
+  mark_tone: 'black',
+  mark_line_style: 'solid',
+  sewing_marks: { mode: 'none', stations: 5, margin_mm: 15, tape_width_mm: 0, style: 'ring' },
+  page_direction: 'ltr',
+  blank_placement: 'all_at_back',
+  front_flyleaves: 0,
+  back_flyleaves: 0,
+  page_range: null,
+  source_rotation: 'none',
 };
 
 export function makeTestVolumeSettings(): VolumeSettingsView {
@@ -246,6 +281,9 @@ export function makeTestVolumeSettings(): VolumeSettingsView {
       back_flyleaves: 0,
     },
     bounds: TEST_CONTRACT_BOUNDS,
+    imposition_defaults: TEST_IMPOSITION_DEFAULTS,
+    page_floor_width_mm: 18 + 15 + 20,
+    page_floor_height_mm: 16 + 20 + 20,
     effective_chapter_break_space_mm: 12,
     default_chapter_label: { before: 'Chapter ', after: '' },
     default_toc_title: 'Contents',

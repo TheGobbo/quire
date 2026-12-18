@@ -1248,7 +1248,35 @@ export class LocalHttpQuireClient implements QuireClient {
   }
 
   async setImposition(volumeId: number, patch: ImpositionPatch): Promise<VolumeSettingsView> {
-    return this.callTool<VolumeSettingsView>('set_imposition', { volume_id: volumeId, patch });
+    const settings = await this.callTool<VolumeSettingsView>('set_imposition', { volume_id: volumeId, patch });
+    // A Fit page follows the sheet room, so a paper, fold or sheet margin change retypesets it.
+    if (
+      (['sheet_width_mm', 'sheet_height_mm', 'format', 'sheet_margin_mm'] as const).some((k) => patch[k] !== undefined) &&
+      settings.layout.page_size === 'fit_sheet'
+    ) {
+      this.invalidateCompiledUrls(volumeId);
+    }
+    return settings;
+  }
+
+  /** The reset has no MCP tool; its route runs the core command in this session. */
+  async resetPagePaper(volumeId: number): Promise<VolumeSettingsView> {
+    const outcome = await this.sessionRequest<VolumeSettingsView>(this.commands, async () => {
+      const resp = await request(`${this.baseUrl}/api/page-paper/reset`, {
+        method: 'POST',
+        headers: this.headers({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ volume_id: volumeId }),
+      });
+      if (!resp.ok) {
+        const raw = await resp.text().catch(() => resp.statusText);
+        if (isSessionExpiredError(resp.status, raw)) return SESSION_EXPIRED;
+        throw buildHttpQuireError(raw, `Page and paper reset failed (${resp.status})`, undefined, resp.status);
+      }
+      return readReply<VolumeSettingsView>(resp);
+    });
+    if (outcome.sessionExpired) throw this.sessionLost(outcome.expiredSessionId);
+    this.invalidateCompiledUrls(volumeId);
+    return outcome.response;
   }
 
   async previewImposition(

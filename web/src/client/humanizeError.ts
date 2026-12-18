@@ -8,12 +8,16 @@ import {
   type MarkupErrorDetail,
   type OversizeErrorDetails,
   type QuireErrorCode,
+  type QuireErrorDetail,
   type RangeViolation,
+  type RoomShortfall,
   type SourceFormat,
   type StructuredWarning,
   type StructurePolicy,
+  type TypographyPatch,
   type WarningDetail,
 } from '@/client/types';
+import { matchedSheetPresetId, SHEET_PRESETS } from '@/client/sheetPresets';
 import { defaultTranslator, type I18nContextValue, type MessageKey, type Translate } from '@/i18n';
 
 export interface HumanError {
@@ -274,6 +278,45 @@ function formatRange(range: RangeViolation, t: Translate): string {
   });
 }
 
+/** A millimetre value in a refusal: at most two decimals, as the core rounds the room it names. */
+const roomMm = (mm: number) => String(Math.round(mm * 100) / 100);
+
+/** A refusal that names the room a setting lacks, in the words of the setting. */
+function formatRoom(room: RoomShortfall, t: Translate): string {
+  switch (room.kind) {
+    case 'margins': {
+      const [a, b] = room.margins_mm;
+      return t('errors.roomMargins', { a: roomMm(a), b: roomMm(b), trim: roomMm(room.trim_mm) });
+    }
+    case 'sheet_margin':
+      return t('errors.roomSheetMargin', { value: roomMm(room.value_mm), max: roomMm(room.max_mm) });
+    case 'fit_page': {
+      const sheet = { sheet_width_mm: room.sheet_width_mm, sheet_height_mm: room.sheet_height_mm };
+      const preset = SHEET_PRESETS.find((p) => p.id === matchedSheetPresetId(sheet));
+      return t('errors.roomFitPage', {
+        fold: formatImpositionFormatName(room.format, t),
+        paper: preset?.name ?? t('pane.pdfSize', { w: roomMm(room.sheet_width_mm), h: roomMm(room.sheet_height_mm) }),
+        w: roomMm(room.room_width_mm),
+        h: roomMm(room.room_height_mm),
+        floor: roomMm(room.floor_mm),
+      });
+    }
+  }
+}
+
+/**
+ * The margins the core found would fit a refused page, as the one typography change that applies
+ * them. Null unless the refusal was the margins leaving no room for text.
+ */
+export function fitMarginsPatch(detail: QuireErrorDetail): TypographyPatch | null {
+  const room = detail.room;
+  if (room?.kind !== 'margins') return null;
+  const [a, b] = room.fit_margins_mm;
+  return room.axis === 'horizontal'
+    ? { margin_inner_mm: a, margin_outer_mm: b }
+    : { margin_top_mm: a, margin_bottom_mm: b };
+}
+
 function sentence(text: string): string {
   const trimmed = text.trim();
   if (!trimmed) return trimmed;
@@ -323,6 +366,7 @@ function localize(err: QuireError, t: Translate): string | HumanError | null {
   if (reason === 'would_empty_book') return t('errors.wouldEmptyBook', { dialog: t('structure.explicitTitle') });
   if (reason === 'page_hidden') return t('errors.pageHidden');
   if (reason === 'invalid_inline_markup') return t('errors.markupInvalid');
+  if (detail.room) return formatRoom(detail.room, t);
   if (detail.range) return formatRange(detail.range, t);
   if (reason === 'pdf_page_tree_limit' && limit !== undefined) {
     const stage = code === 'archive_failed' ? 'errors.archiveFailedWithCause'
@@ -537,6 +581,19 @@ export function formatNarrowMargin(
   return value < minimum && shown === formatNumber(minimum, 3, 1) ? '<' + shown : shown;
 }
 
+/**
+ * Which margins a Fit page holds back to keep its text block, as Page & Paper and the Craft
+ * Inspector both say it.
+ */
+export function marginsHeldText(
+  held: { horizontal: boolean; vertical: boolean; text_mm: number },
+  { t, formatNumber }: Pick<WarningI18n, 't' | 'formatNumber'>,
+): string {
+  const text = (formatNumber ?? defaultTranslator.formatNumber)(held.text_mm, 1);
+  if (held.horizontal && held.vertical) return t('pagePaper.marginsHeldAll', { text });
+  return t(held.horizontal ? 'pagePaper.marginsHeldSides' : 'pagePaper.marginsHeldEnds', { text });
+}
+
 function formatWarningDetail(detail: WarningDetail, i18n: WarningI18n): string {
   const { t, tp } = i18n;
   const fmt = i18n.formatNumber ?? defaultTranslator.formatNumber;
@@ -596,6 +653,12 @@ function formatWarningDetail(detail: WarningDetail, i18n: WarningI18n): string {
         spine: f1(detail.spine_mm),
         recommended: f1(detail.recommended_mm),
       });
+    case 'narrow_text_column':
+      return t('warn.narrowTextColumn', { letters: fi(detail.letters), size: fmt(detail.font_size_pt, 2) });
+    case 'margins_held_for_text':
+      return marginsHeldText(detail, i18n);
+    case 'calibration_sheet_turned':
+      return t(detail.calibrated_portrait ? 'warn.calibrationTurnedLandscape' : 'warn.calibrationTurnedPortrait');
     case 'outer_margins_narrow': {
       const edge = (value: number) => formatNarrowMargin(value, detail.min_mm, fmt);
       return t('warn.outerMarginsNarrow', {
