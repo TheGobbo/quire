@@ -94,7 +94,7 @@ export type EditBounds = { max_find_replace_chars: number, max_block_bytes: numb
 
 export type ImportBounds = { max_combine_files: number, max_combine_input_bytes: number, max_preset_json_bytes: number, };
 
-export type ImpositionBounds = { sheet_width_mm: NumericBound, sheet_height_mm: NumericBound, sheets_per_signature: IntBound, creep_mm: NumericBound, back_offset_x_mm: NumericBound, back_offset_y_mm: NumericBound, sheet_margin_mm: NumericBound, front_flyleaves: IntBound, back_flyleaves: IntBound, paper_caliper_mm: NumericBound, 
+export type ImpositionBounds = { sheet_width_mm: NumericBound, sheet_height_mm: NumericBound, sheets_per_signature: IntBound, creep_mm: NumericBound, back_offset_x_mm: NumericBound, back_offset_y_mm: NumericBound, print_offset_x_mm: NumericBound, print_offset_y_mm: NumericBound, sheet_margin_mm: NumericBound, front_flyleaves: IntBound, back_flyleaves: IntBound, paper_caliper_mm: NumericBound, 
 /**
  * Range `preview_imposition` accepts. Only `paper_caliper_mm` can be saved.
  */
@@ -577,11 +577,17 @@ creep_mm: number,
  */
 creep_mode: CreepMode, 
 /**
- * Back-side registration calibration offsets (mm).
+ * Back-side registration offsets (mm), relative to the front. The back
+ * also moves by the print correction: see `side_offset_mm`.
  */
 back_offset_x_mm: number, back_offset_y_mm: number, 
 /**
- * Page inset from the sheet edge (mm) before back registration. Marks can print in it.
+ * Whole-print correction (mm) in the front's upright frame. Both sides move together.
+ */
+print_offset_x_mm: number, print_offset_y_mm: number, 
+/**
+ * Page inset from the sheet edge (mm), applied before the print correction moves
+ * either side. Marks can print in it.
  */
 sheet_margin_mm: number, 
 /**
@@ -692,7 +698,11 @@ export type SheetGeometry = { sheet_w: number, sheet_h: number, cols: number, ro
 /**
  * Whole side is turned 180° in the PDF (`back_needs_180_rotation`).
  */
-rotate_180: boolean, off_x: number, off_y: number, vertical_folds: Array<number>, horizontal_folds: Array<number>, marks: SheetMarksGeometry, };
+rotate_180: boolean, 
+/**
+ * Side translation in its upright frame, from `ImpositionSpec::side_offset_mm`.
+ */
+off_x: number, off_y: number, vertical_folds: Array<number>, horizontal_folds: Array<number>, marks: SheetMarksGeometry, };
 
 export type SourceTurnSuggestion = { scale: number, turned_scale: number, };
 
@@ -782,15 +792,19 @@ export type LightTableGeometry = {
  */
 front: SheetGeometry, 
 /**
- * The other side's pages at perfect registration (zero offsets).
+ * The other side's pages with neither side translated.
  */
 back: Array<ThroughCellGeometry>, 
 /**
- * Millimetres a back page moves right in this view per mm of `back_offset_x_mm`.
+ * The back's translation in its upright frame (`side_offset_mm(true)`).
+ */
+back_off_x: number, back_off_y: number, 
+/**
+ * Millimetres a back page moves right in this view per mm of `back_off_x`.
  */
 shift_per_offset_x: number, 
 /**
- * Millimetres a back page moves up in this view per mm of `back_offset_y_mm`.
+ * Millimetres a back page moves up in this view per mm of `back_off_y`.
  */
 shift_per_offset_y: number, };
 
@@ -1552,7 +1566,16 @@ back_offset_x_mm?: number,
  */
 back_offset_y_mm?: number, 
 /**
- * Page inset from the sheet edge (mm) before back registration. Marks can print in it.
+ * Whole-print horizontal correction (mm), `+` moves right on the front (`-5..=5`).
+ */
+print_offset_x_mm?: number, 
+/**
+ * Whole-print vertical correction (mm), `+` moves up (`-5..=5`).
+ */
+print_offset_y_mm?: number, 
+/**
+ * Page inset from the sheet edge (mm), applied before the print correction moves
+ * either side. Marks can print in it.
  */
 sheet_margin_mm?: number, 
 /**
@@ -1790,6 +1813,10 @@ export type WarningCode = "trim_marks_suppressed" | "mixed_size_marks_suppressed
 
 export type OverflowSide = "left" | "right";
 
+export type ClipSide = "front" | "back" | "both";
+
+export type ImpositionShiftField = "print_offset_x_mm" | "print_offset_y_mm" | "back_offset_x_mm" | "back_offset_y_mm";
+
 export type PageRangeErrorKind = "out_of_bounds" | "too_many_pages" | "invalid";
 
 export type SystemFontSkipReason = "restricted_license" | "too_large";
@@ -1800,7 +1827,19 @@ export type ImportSplitRule = "single_chapter" | "markdown_parts_and_chapters" |
 
 export type SignatureMargin = { signature: number, page: number, inner_mm: number, uses_outer: boolean, };
 
-export type WarningDetail = { "kind": "trim_marks_suppressed" } | { "kind": "mixed_size_marks_suppressed", trim: boolean, spine: boolean, } | { "kind": "spine_bounds_suppressed", head: boolean, tail: boolean, } | { "kind": "back_page_clipped", horizontal: boolean, vertical: boolean, hidden_signatures: Array<number>, } | { "kind": "creep_clips_page", loss_mm: number, hidden_signatures: Array<number>, } | { "kind": "creep_limited", required_mm: number, applied_mm: number, } | { "kind": "page_sides_swapped" } | { "kind": "sewing_tape_ignored" } | { "kind": "back_marks_clipped", fold: boolean, trim: boolean, sewing: boolean, } | { "kind": "sewing_marks_suppressed" } | { "kind": "pages_scaled_down", page_w_mm: number, page_h_mm: number, cell_w_mm: number, cell_h_mm: number, format?: ImpositionFormat | null, scale_percent?: number | null, } | { "kind": "inner_gutter_narrow", inner_mm: number, spine_mm: number, recommended_mm: number, } | { "kind": "printed_gutter_narrow", inner_mm: number, spine_mm: number, recommended_mm: number, signature_margins: Array<SignatureMargin>, } | { "kind": "outer_margins_narrow", outer_mm: number, top_mm: number, bottom_mm: number, min_mm: number, } | { "kind": "narrow_text_column", measure_em: number, min_em: number, 
+export type WarningDetail = { "kind": "trim_marks_suppressed" } | { "kind": "mixed_size_marks_suppressed", trim: boolean, spine: boolean, } | { "kind": "spine_bounds_suppressed", head: boolean, tail: boolean, } | { "kind": "back_page_clipped", side: ClipSide, horizontal: boolean, vertical: boolean, hidden_signatures: Array<number>, 
+/**
+ * The fields to move toward zero to shrink the clip. Older payloads leave it empty.
+ */
+fields: Array<ImpositionShiftField>, } | { "kind": "creep_clips_page", loss_mm: number, hidden_signatures: Array<number>, } | { "kind": "creep_limited", required_mm: number, applied_mm: number, } | { "kind": "page_sides_swapped" } | { "kind": "sewing_tape_ignored" } | { "kind": "back_marks_clipped", side: ClipSide, fold: boolean, trim: boolean, sewing: boolean, 
+/**
+ * Spine ticks and collation bars print only on the outer front.
+ */
+spine_bounds: boolean, collation: boolean, 
+/**
+ * The fields to move toward zero to shrink the clip. Older payloads leave it empty.
+ */
+fields: Array<ImpositionShiftField>, } | { "kind": "sewing_marks_suppressed" } | { "kind": "pages_scaled_down", page_w_mm: number, page_h_mm: number, cell_w_mm: number, cell_h_mm: number, format?: ImpositionFormat | null, scale_percent?: number | null, } | { "kind": "inner_gutter_narrow", inner_mm: number, spine_mm: number, recommended_mm: number, } | { "kind": "printed_gutter_narrow", inner_mm: number, spine_mm: number, recommended_mm: number, signature_margins: Array<SignatureMargin>, } | { "kind": "outer_margins_narrow", outer_mm: number, top_mm: number, bottom_mm: number, min_mm: number, } | { "kind": "narrow_text_column", measure_em: number, min_em: number, 
 /**
  * The body size the measure is counted in.
  */
@@ -1892,7 +1931,7 @@ export type PresetLayoutSpec = { trim_width_mm: number, trim_height_mm: number, 
  */
 page_size: PageSizeMode, font_family: string, font_size_pt: number, leading_pt: number, indent_em: number, chapter_start: ChapterStart, chapter_break_space_mm: number, chapter_top_space_mm: number, chapter_heading_style: ChapterHeadingStyle, chapter_heading_font?: string | null, monospace_font?: string | null, chapter_title_size_pt: number, chapter_title_case: TextCase, chapter_title_tracking_em: number, accent_color?: string | null, accent_targets: PresetAccentTargets, chapter_label_mode: ChapterLabelMode, chapter_label_text?: string | null, opening_lead_in: OpeningLeadIn, opening_lead_in_words: number, opening_lead_in_style: OpeningLeadInStyle, chapter_ornament_gap_mm: number, chapter_after_space_mm: number, chapter_heading_ornament_asset?: PresetAssetRef | null, chapter_heading_ornament_position: ChapterHeadingOrnamentPosition, chapter_heading_ornament_height_mm: number, chapter_heading_ornament_opacity: number, include_title_page: boolean, include_end_page: boolean, justify: boolean, hyphenate: boolean, widow_orphan_control: boolean, running_headers: boolean, page_number_position: PageNumberPosition, running_head_size_pt: number, running_head_case: TextCase, running_head_italic: boolean, running_head_tracking_em: number, running_head_recto: RunningHeadRecto, scene_break_glyph: string, scene_break_asset?: PresetAssetRef | null, scene_break_height_mm: number, drop_cap: PresetDropCapSpec, title_page_framing?: PresetPageArtworkFraming | null, end_page_framing?: PresetPageArtworkFraming | null, };
 
-export type PresetImpositionSpec = { sheet_width_mm: number, sheet_height_mm: number, format: ImpositionFormat, sheets_per_signature: number, balance_signatures: boolean, uniform_signatures: boolean, flip_edge: FlipEdge, duplex_mode: DuplexMode, reverse_manual_backs: boolean, creep_mm: number, creep_mode: CreepMode, back_offset_x_mm: number, back_offset_y_mm: number, sheet_margin_mm: number, scaling_mode: ScalingMode, page_positioning: PagePositioning, fold_marks: boolean, trim_marks: boolean, collation_marks: boolean, spine_bounds_marks: boolean, mark_tone: MarkTone, mark_line_style: MarkLineStyle, sewing_marks: SewingMarksSpec, blank_placement: BlankPlacement, front_flyleaves: number, back_flyleaves: number, };
+export type PresetImpositionSpec = { sheet_width_mm: number, sheet_height_mm: number, format: ImpositionFormat, sheets_per_signature: number, balance_signatures: boolean, uniform_signatures: boolean, flip_edge: FlipEdge, duplex_mode: DuplexMode, reverse_manual_backs: boolean, creep_mm: number, creep_mode: CreepMode, back_offset_x_mm: number, back_offset_y_mm: number, print_offset_x_mm: number, print_offset_y_mm: number, sheet_margin_mm: number, scaling_mode: ScalingMode, page_positioning: PagePositioning, fold_marks: boolean, trim_marks: boolean, collation_marks: boolean, spine_bounds_marks: boolean, mark_tone: MarkTone, mark_line_style: MarkLineStyle, sewing_marks: SewingMarksSpec, blank_placement: BlankPlacement, front_flyleaves: number, back_flyleaves: number, };
 
 export type CraftPreset = { schema_version: number, quire_version: string, name: string, description?: string | null, layout: PresetLayoutSpec, toc: PresetTocConfig, imposition: PresetImpositionSpec, paper_caliper_mm: number, direction?: PresetDirectionSpec | null, };
 
@@ -2051,7 +2090,12 @@ max_mm: number, sheet_width_mm: number, sheet_height_mm: number, } | { "kind": "
 
 export type MarginAxis = "horizontal" | "vertical";
 
-export type BookDiagnostics = { total_pages: number, blank_verso_pages: Array<number>, estimated_spine_mm: number, chapters: Array<ChapterMetrics>, 
+export type BookDiagnostics = { total_pages: number, blank_verso_pages: Array<number>, 
+/**
+ * Pages whose artwork reaches past the text block, as a full-bleed plate does. Their ink can
+ * print up to the trim.
+ */
+edge_art_pages?: Array<number>, estimated_spine_mm: number, chapters: Array<ChapterMetrics>, 
 /**
  * Auto-generated / customizable book chrome pages (Title page, Book/Part dividers, End page).
  */

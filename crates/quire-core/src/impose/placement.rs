@@ -14,7 +14,8 @@ pub(super) struct PlacementGrid<'a> {
 }
 
 /// The uncut page and the portion still visible inside its own cell.
-/// Registration moves both rectangles together on the back of the sheet.
+/// A side's offset (`ImpositionSpec::side_offset_mm`) moves both rectangles
+/// together, on the front and on the back.
 pub(super) struct PlacedPage {
     pub fit: SourceFit,
     pub page_x: f64,

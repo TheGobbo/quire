@@ -3,8 +3,8 @@ use serde::{Deserialize, Serialize};
 use crate::images::ImageRole;
 use crate::importer::StructurePolicy;
 use crate::model::{
-    AddedPageKind, ImpositionFormat, NumericBound, PageDirection, PhysicalBook, SourceFormat,
-    TextDirection, is_rtl_language,
+    AddedPageKind, ImpositionFormat, ImpositionSpec, NumericBound, PageDirection, PhysicalBook,
+    SourceFormat, TextDirection, is_rtl_language,
 };
 
 /// Machine-readable warning classification emitted alongside human-readable warning strings
@@ -16,11 +16,13 @@ pub enum WarningCode {
     TrimMarksSuppressed,
     MixedSizeMarksSuppressed,
     SpineBoundsSuppressed,
+    /// The print offsets push marks past the sheet edge on the front, the back or both.
     BackMarksClipped,
     SewingTapeIgnored,
     PageSidesSwapped,
     CreepLimited,
     CreepClipsPage,
+    /// The print offsets push a page past the sheet edge on the front, the back or both.
     BackPageClipped,
     SewingMarksSuppressed,
     PagesScaledDown,
@@ -57,6 +59,106 @@ pub enum WarningCode {
 pub enum OverflowSide {
     Left,
     Right,
+}
+
+/// The printed faces of a sheet a placement warning concerns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum ClipSide {
+    Front,
+    #[default]
+    Back,
+    Both,
+}
+
+impl ClipSide {
+    pub(crate) fn of(front: bool, back: bool) -> Option<Self> {
+        match (front, back) {
+            (true, true) => Some(Self::Both),
+            (true, false) => Some(Self::Front),
+            (false, true) => Some(Self::Back),
+            (false, false) => None,
+        }
+    }
+
+    fn words(self) -> &'static str {
+        match self {
+            Self::Front => "front",
+            Self::Back => "back",
+            Self::Both => "front and back",
+        }
+    }
+}
+
+/// An imposition field that moves a printed side, named as in the spec.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+pub enum ImpositionShiftField {
+    #[serde(rename = "print_offset_x_mm")]
+    PrintOffsetX,
+    #[serde(rename = "print_offset_y_mm")]
+    PrintOffsetY,
+    #[serde(rename = "back_offset_x_mm")]
+    BackOffsetX,
+    #[serde(rename = "back_offset_y_mm")]
+    BackOffsetY,
+}
+
+impl ImpositionShiftField {
+    /// The fields whose move toward zero shrinks a clip, given the axes
+    /// `[horizontal, vertical]` each face is clipped on. A front moves by the
+    /// print correction alone, so a nonzero one helps. A back moves by
+    /// `side_offset_mm(true)`, so a field helps when its value pushes that
+    /// translation the same way. A field at zero is never named.
+    pub(crate) fn reducing(spec: &ImpositionSpec, front: [bool; 2], back: [bool; 2]) -> Vec<Self> {
+        let (ux, uy) = spec.side_offset_mm(true);
+        let same_way = |value: f64, moved: f64| value * moved > 0.0;
+        let candidates = [
+            (
+                Self::PrintOffsetX,
+                front[0] && spec.print_offset_x_mm != 0.0,
+                back[0] && same_way(-spec.print_offset_x_mm, ux),
+            ),
+            (
+                Self::PrintOffsetY,
+                front[1] && spec.print_offset_y_mm != 0.0,
+                back[1] && same_way(spec.print_offset_y_mm, uy),
+            ),
+            (
+                Self::BackOffsetX,
+                false,
+                back[0] && same_way(spec.back_offset_x_mm, ux),
+            ),
+            (
+                Self::BackOffsetY,
+                false,
+                back[1] && same_way(spec.back_offset_y_mm, uy),
+            ),
+        ];
+        candidates
+            .into_iter()
+            .filter_map(|(field, front, back)| (front || back).then_some(field))
+            .collect()
+    }
+
+    fn words(self) -> &'static str {
+        match self {
+            Self::PrintOffsetX => "paper middle X",
+            Self::PrintOffsetY => "paper middle Y",
+            Self::BackOffsetX => "back X offset",
+            Self::BackOffsetY => "back Y offset",
+        }
+    }
+}
+
+/// The English advice for a clip, naming the fields that shrink it.
+fn shift_fix_words(fields: &[ImpositionShiftField]) -> String {
+    if fields.is_empty() {
+        return "Reduce the print offsets.".into();
+    }
+    let names: Vec<_> = fields.iter().map(|f| f.words()).collect();
+    format!("Move {} toward 0.", names.join(" or "))
 }
 
 /// Runtime page-range warning causes that can appear after syntax validation succeeds (for example
@@ -136,9 +238,15 @@ pub enum WarningDetail {
         tail: bool,
     },
     BackPageClipped {
+        // Older payloads only described backs.
+        #[serde(default)]
+        side: ClipSide,
         horizontal: bool,
         vertical: bool,
         hidden_signatures: Vec<usize>,
+        /// The fields to move toward zero to shrink the clip. Older payloads leave it empty.
+        #[serde(default)]
+        fields: Vec<ImpositionShiftField>,
     },
     CreepClipsPage {
         loss_mm: f64,
@@ -151,9 +259,19 @@ pub enum WarningDetail {
     PageSidesSwapped,
     SewingTapeIgnored,
     BackMarksClipped {
+        #[serde(default)]
+        side: ClipSide,
         fold: bool,
         trim: bool,
         sewing: bool,
+        /// Spine ticks and collation bars print only on the outer front.
+        #[serde(default)]
+        spine_bounds: bool,
+        #[serde(default)]
+        collation: bool,
+        /// The fields to move toward zero to shrink the clip. Older payloads leave it empty.
+        #[serde(default)]
+        fields: Vec<ImpositionShiftField>,
     },
     SewingMarksSuppressed,
     PagesScaledDown {
@@ -1142,41 +1260,70 @@ impl StructuredWarning {
         )
     }
 
-    pub(crate) fn back_marks_clipped(fold: bool, trim: bool, sewing: bool) -> Self {
-        let marks = [(fold, "fold"), (trim, "trim"), (sewing, "sewing")]
-            .into_iter()
-            .filter_map(|(clipped, name)| clipped.then_some(name))
-            .collect::<Vec<_>>()
-            .join(", ");
+    pub(crate) fn back_marks_clipped(
+        side: ClipSide,
+        fold: bool,
+        trim: bool,
+        sewing: bool,
+        spine_bounds: bool,
+        collation: bool,
+        fields: Vec<ImpositionShiftField>,
+    ) -> Self {
+        let marks = [
+            (fold, "fold"),
+            (trim, "trim"),
+            (sewing, "sewing"),
+            (spine_bounds, "spine tick"),
+            (collation, "collation"),
+        ]
+        .into_iter()
+        .filter_map(|(clipped, name)| clipped.then_some(name))
+        .collect::<Vec<_>>()
+        .join(", ");
         Self::new(
             WarningCode::BackMarksClipped,
-            format!("Back offset clips print marks ({marks}). Reduce the offset."),
-            Some(WarningDetail::BackMarksClipped { fold, trim, sewing }),
+            format!(
+                "Print offsets clip {} marks ({marks}). {}",
+                side.words(),
+                shift_fix_words(&fields)
+            ),
+            Some(WarningDetail::BackMarksClipped {
+                side,
+                fold,
+                trim,
+                sewing,
+                spine_bounds,
+                collation,
+                fields,
+            }),
         )
     }
 
     pub(crate) fn back_page_clipped(
+        side: ClipSide,
         horizontal: bool,
         vertical: bool,
         hidden_signatures: Vec<usize>,
+        fields: Vec<ImpositionShiftField>,
     ) -> Self {
-        let axis = match (horizontal, vertical) {
-            (true, true) => "X and Y",
-            (true, _) => "X",
-            _ => "Y",
-        };
         let effect = if !hidden_signatures.is_empty() {
-            "hides an entire page"
+            "hide an entire page"
         } else {
-            "clips a page"
+            "clip a page"
         };
         Self::new(
             WarningCode::BackPageClipped,
-            format!("Back offset {effect}. Reduce the {axis} offset."),
+            format!(
+                "Print offsets {effect} on the {}. {}",
+                side.words(),
+                shift_fix_words(&fields)
+            ),
             Some(WarningDetail::BackPageClipped {
+                side,
                 horizontal,
                 vertical,
                 hidden_signatures,
+                fields,
             }),
         )
     }
@@ -3389,6 +3536,78 @@ mod tests {
         ImpositionSpec, imposition_plan_structured_warnings,
         sheet_orientation_mismatch_structured_warning,
     };
+
+    /// A clip warning names exactly the fields that, moved toward zero, move
+    /// the clipped face back: the face's translation on that axis shrinks. A
+    /// field already at zero is never named.
+    #[test]
+    fn clip_fields_are_the_ones_that_pull_the_clipped_face_back() {
+        use ImpositionShiftField::*;
+        let values = [-5.0, -3.0, -0.5, 0.0, 2.0, 3.0, 5.0];
+        let backs = [-25.0, -2.0, 0.0, 1.0, 2.0, 25.0];
+        for (cx, cy) in values.iter().flat_map(|&x| values.map(|y| (x, y))) {
+            for (bx, by) in backs.iter().flat_map(|&x| backs.map(|y| (x, y))) {
+                let spec = ImpositionSpec {
+                    print_offset_x_mm: cx,
+                    print_offset_y_mm: cy,
+                    back_offset_x_mm: bx,
+                    back_offset_y_mm: by,
+                    ..Default::default()
+                };
+                let nudged = |field: ImpositionShiftField| {
+                    let mut moved = spec.clone();
+                    let value = match field {
+                        PrintOffsetX => &mut moved.print_offset_x_mm,
+                        PrintOffsetY => &mut moved.print_offset_y_mm,
+                        BackOffsetX => &mut moved.back_offset_x_mm,
+                        BackOffsetY => &mut moved.back_offset_y_mm,
+                    };
+                    // A field at zero is already as close as it gets.
+                    if *value != 0.0 {
+                        *value -= value.signum() * 0.25;
+                    }
+                    moved
+                };
+                for (axis, fields) in [
+                    (0, [PrintOffsetX, BackOffsetX]),
+                    (1, [PrintOffsetY, BackOffsetY]),
+                ] {
+                    let mut clipped = [false; 2];
+                    clipped[axis] = true;
+                    let shift = |s: &ImpositionSpec, back: bool| {
+                        let (x, y) = s.side_offset_mm(back);
+                        [x, y][axis].abs()
+                    };
+                    let ctx = format!("centre ({cx}, {cy}) back ({bx}, {by}) axis {axis}");
+                    let back = ImpositionShiftField::reducing(&spec, [false; 2], clipped);
+                    let front = ImpositionShiftField::reducing(&spec, clipped, [false; 2]);
+                    let both = ImpositionShiftField::reducing(&spec, clipped, clipped);
+                    for field in fields {
+                        let pulls =
+                            |is_back| shift(&nudged(field), is_back) < shift(&spec, is_back);
+                        let ctx = format!("{ctx}: {field:?}");
+                        assert_eq!(front.contains(&field), pulls(false), "{ctx}");
+                        assert_eq!(back.contains(&field), pulls(true), "{ctx}");
+                        assert_eq!(both.contains(&field), pulls(false) || pulls(true), "{ctx}");
+                    }
+                }
+            }
+        }
+        // Paper middle X 3 and back X 2 move the back by -1 mm: paper middle X causes the clip.
+        let spec = ImpositionSpec {
+            print_offset_x_mm: 3.0,
+            back_offset_x_mm: 2.0,
+            ..Default::default()
+        };
+        let fields = ImpositionShiftField::reducing(&spec, [false; 2], [true, false]);
+        assert_eq!(fields, [PrintOffsetX]);
+        let warning =
+            StructuredWarning::back_page_clipped(ClipSide::Back, true, false, vec![], fields);
+        assert_eq!(
+            warning.message,
+            "Print offsets clip a page on the back. Move paper middle X toward 0."
+        );
+    }
 
     /// Builds a sample of `kind` from serde's own errors: each missing field is added and its
     /// value tried as a number, a string, a boolean, a list, and the first variant an enum names.

@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { ADDED_KIND_LABEL_KEYS, toStructuredList } from '@/client/humanizeError';
-import type { ImageDiagnostic, StructureDecision, WarningCode, WarningDetail } from '@/client/types';
+import type {
+  ImageDiagnostic,
+  ImpositionShiftField,
+  StructureDecision,
+  WarningCode,
+  WarningDetail,
+} from '@/client/types';
 import { createTranslator, defaultTranslator } from '@/i18n';
 import deMessages from '@/i18n/locales/de.json';
 import esMessages from '@/i18n/locales/es.json';
@@ -140,15 +146,47 @@ describe('inspectorWarnings', () => {
     }
   });
 
-  it('links only the back offsets that can move a mark', () => {
-    const selectors = (x: number, y: number) =>
-      warningActionsFor({ code: 'back_marks_clipped', message: '' }, enI18n, {
-        backOffset: { back_offset_x_mm: x, back_offset_y_mm: y },
-      }).actions.map((action) => action.selector);
-    const [offsetX, offsetY] = ['x', 'y'].map((axis) => `[data-testid="input-offset-${axis}"]`);
-    expect(selectors(2, 0)).toEqual([offsetX]);
-    expect(selectors(0, -9)).toEqual([offsetY]);
-    expect(selectors(2, -9)).toEqual([offsetX, offsetY]);
+  it('links the shift fields the core names for a clip, in its order', () => {
+    const [centerY, backX, backY] = ['print-offset-y', 'offset-x', 'offset-y']
+      .map((id) => `[data-testid="input-${id}"]`);
+    const marks = (fields?: ImpositionShiftField[]) =>
+      warningActionsFor({
+        code: 'back_marks_clipped',
+        message: '',
+        detail: fields && { kind: 'back_marks_clipped', side: 'both', fold: true, trim: false, sewing: false, spine_bounds: false, collation: false, fields },
+      }, enI18n).actions.map((action) => action.selector);
+    const page = (horizontal: boolean, vertical: boolean, fields: ImpositionShiftField[]) =>
+      warningActionsFor({
+        code: 'back_page_clipped',
+        message: '',
+        detail: { kind: 'back_page_clipped', side: 'back', horizontal, vertical, hidden_signatures: [], fields },
+      }, enI18n).actions.map((action) => action.label);
+    // Paper middle ΔX 3 with Back ΔX 2 moves the back by -1 mm: the core names Paper middle ΔX alone.
+    expect(page(true, false, ['print_offset_x_mm'])).toEqual(['Paper middle ΔX']);
+    expect(page(true, true, ['print_offset_x_mm', 'print_offset_y_mm', 'back_offset_x_mm', 'back_offset_y_mm']))
+      .toEqual(['Paper middle ΔX', 'Paper middle ΔY', 'Back ΔX', 'Back ΔY']);
+    expect(marks(['print_offset_y_mm', 'back_offset_x_mm'])).toEqual([centerY, backX]);
+    // A report from before the core named fields described a back moved by its own offset.
+    expect(page(false, true, [])).toEqual(['Back ΔY']);
+    expect(marks()).toEqual([backX, backY]);
+    expect(marks([])).toEqual([backX, backY]);
+  });
+
+  it('links every shift field to the duplex section', () => {
+    // Every action names a field the duplex section shows.
+    const duplexTestIds = ['input-print-offset-x', 'input-print-offset-y', 'input-offset-x', 'input-offset-y'];
+    for (const side of ['front', 'back', 'both'] as const) {
+      for (const action of warningActionsFor({
+        code: 'back_page_clipped', message: '',
+        detail: {
+          kind: 'back_page_clipped', side, horizontal: true, vertical: true, hidden_signatures: [1],
+          fields: ['print_offset_x_mm', 'print_offset_y_mm', 'back_offset_x_mm', 'back_offset_y_mm'],
+        },
+      }, enI18n).actions) {
+        expect(action.dialog).toBe('imposeOptions');
+        expect(duplexTestIds.map((id) => `[data-testid="${id}"]`)).toContain(action.selector);
+      }
+    }
   });
 
   it('keeps text flow and binding separate and never points to another book’s controls', () => {

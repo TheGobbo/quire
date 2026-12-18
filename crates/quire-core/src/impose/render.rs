@@ -20,7 +20,7 @@ use super::geometry::{MarkLine, SourceFit, compute_sheet_marks_mm};
 use super::placement::PlacementGrid;
 use super::plan::{checked_signature_plan, imposition_plan_structured_warnings};
 use super::preflight::{
-    PageSource, PlacementChecks, PrintGuides, creep_limit_warning, print_guides,
+    PageSource, PlacementChecks, PrintGuides, TypesetInk, creep_limit_warning, print_guides,
 };
 use super::{MM_TO_PT, mark_warnings};
 
@@ -451,6 +451,10 @@ impl<'a> ImpositionJob<'a> {
                 .map(|(w, h)| (w / MM_TO_PT, h / MM_TO_PT)),
             upright: false,
             margins: loaded.facing_margins_mm,
+            ink: loaded.head_foot_clear_mm.map(|head_foot| TypesetInk {
+                head_foot,
+                art_pages: &loaded.edge_art_pages,
+            }),
             sizes: &loaded.page_sizes_mm,
             blank_pages: &loaded.blank_pages,
         };
@@ -480,7 +484,7 @@ impl<'a> ImpositionJob<'a> {
         for signature in 1..=self.signature_count() {
             let sheets = render_sheets(self, None, Some(signature), &mut checks)?;
             if checks.has_hidden_pages() {
-                ensure_pages_visible(&checks.warnings())?;
+                ensure_pages_visible(&checks.warnings(self.spec))?;
             }
             write(signature, sheets.pdf_bytes, sheets.page_warnings)?;
         }
@@ -566,7 +570,7 @@ impl<'a> ImpositionJob<'a> {
             self.signature_count(),
             signature_index,
         ));
-        warnings.extend(checks.warnings());
+        warnings.extend(checks.warnings(self.spec));
         warnings.extend(creep_limit_warning(
             self.spec,
             self.paper_caliper_mm,
@@ -668,19 +672,11 @@ fn render_sheets(
         let mut xobjects = Dictionary::new();
         let mut ops = String::with_capacity(512);
 
-        // Back-side registration offset always acts in the back side's upright reading frame
-        // (+X right, +Y up when viewing the BACK upright).
+        // Each side's translation acts in its own upright reading frame
+        // (+X right, +Y up when viewing that side upright).
         let rotate_180 = spec.side_needs_180_rotation(side.is_back);
-        let off_x = if side.is_back {
-            spec.back_offset_x_mm * MM_TO_PT
-        } else {
-            0.0
-        };
-        let off_y = if side.is_back {
-            spec.back_offset_y_mm * MM_TO_PT
-        } else {
-            0.0
-        };
+        let (off_x, off_y) = spec.side_offset_mm(side.is_back);
+        let (off_x, off_y) = (off_x * MM_TO_PT, off_y * MM_TO_PT);
 
         ops.push_str("q\n");
         if rotate_180 {
@@ -715,7 +711,7 @@ fn render_sheets(
             let (width_pt, height_pt) = f.source.size_pt();
             let source_mm = (width_pt / MM_TO_PT, height_pt / MM_TO_PT);
             let placed = grid.place(cell, side.sheet_in_sig, Some(source_mm), false);
-            checks.observe(spec, side, logical_idx, src_idx, &placed, &job.source);
+            checks.observe(spec, side, cell, logical_idx, src_idx, &placed, &job.source);
 
             let scale = placed.fit.scale;
             let w = placed.page_w * MM_TO_PT;

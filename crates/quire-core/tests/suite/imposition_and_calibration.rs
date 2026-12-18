@@ -341,6 +341,7 @@ fn calibration_labels_stay_inside_the_frame_and_clear_of_each_other() {
         (148., 105.),
         (210., 297.),
         (297., 210.),
+        (279.4, 215.9),
     ] {
         let sheet = generate_calibration_sheet_pdf(&ImpositionSpec {
             sheet_width_mm: w,
@@ -372,6 +373,11 @@ fn calibration_labels_stay_inside_the_frame_and_clear_of_each_other() {
                 })
                 .collect();
             assert!(!words.is_empty());
+            let front = words.iter().any(|w| w.4 == "TOP-LEFT");
+            for label in ["-3", "0", "+3", "FOLD"] {
+                let count = words.iter().filter(|w| w.4 == label).count();
+                assert_eq!(count, if front { 2 } else { 0 }, "{w} x {h} mm: {label}");
+            }
             for (i, &(l, t, r, b, text)) in words.iter().enumerate() {
                 for &(x, y, x2, y2, other) in &words[i + 1..] {
                     assert!(
@@ -437,8 +443,8 @@ fn calibration_sheet_axes_flip_edges_and_corner_wedge() {
     );
     let long_front = decode_page_ops(&long_doc, 1);
     assert!(
-        long_front.contains("LONG-EDGE") && long_front.contains("like a book page"),
-        "LongEdge calibration sheet must instruct turning horizontally like a book page (since PDF back is pre-rotated 180 deg), got:\n{long_front}"
+        long_front.contains("LONG-EDGE") && long_front.contains("Fold both ways"),
+        "LongEdge calibration front must name its flip edge and the fold reading, got:\n{long_front}"
     );
     let long_back = decode_page_ops(&long_doc, 2);
     assert!(
@@ -2093,7 +2099,11 @@ fn light_table_back_matches_the_exported_pdf() {
         let pdf = synthetic_pdf(pages, page_w_mm, page_h_mm);
         for (sheet_w_mm, sheet_h_mm) in [(420.0, 297.0), (297.0, 420.0)] {
             for flip_edge in [FlipEdge::ShortEdge, FlipEdge::LongEdge] {
-                for (off_x, off_y) in [(1.5, -1.0), (-1.5, 1.0)] {
+                for (off_x, off_y, centre_x, centre_y) in [
+                    (1.5, -1.0, 0.0, 0.0),
+                    (-1.5, 1.0, 0.0, 0.0),
+                    (1.5, -1.0, 1.25, -0.75),
+                ] {
                     let spec = ImpositionSpec {
                         sheet_width_mm: sheet_w_mm,
                         sheet_height_mm: sheet_h_mm,
@@ -2106,10 +2116,12 @@ fn light_table_back_matches_the_exported_pdf() {
                         duplex_mode: DuplexMode::Duplex,
                         back_offset_x_mm: off_x,
                         back_offset_y_mm: off_y,
+                        print_offset_x_mm: centre_x,
+                        print_offset_y_mm: centre_y,
                         ..Default::default()
                     };
                     let ctx = format!(
-                        "{format:?} {sheet_w_mm}x{sheet_h_mm} {flip_edge:?} offset ({off_x}, {off_y})"
+                        "{format:?} {sheet_w_mm}x{sheet_h_mm} {flip_edge:?} offset ({off_x}, {off_y}) centre ({centre_x}, {centre_y})"
                     );
                     let preview = preview_imposition(
                         &spec,
@@ -2125,6 +2137,12 @@ fn light_table_back_matches_the_exported_pdf() {
                     .expect("preview");
                     let table = preview.light_table.expect("light table");
                     let turned = preview.summary.back_needs_180;
+                    assert_eq!((table.front.off_x, table.front.off_y), (centre_x, centre_y));
+                    assert_eq!(
+                        (table.back_off_x, table.back_off_y),
+                        spec.side_offset_mm(true),
+                        "{ctx}"
+                    );
 
                     let doc = Document::load_mem(&impose_folio_pdf(&pdf, &spec).unwrap().pdf_bytes)
                         .expect("parse");
@@ -2159,8 +2177,8 @@ fn light_table_back_matches_the_exported_pdf() {
                             (ay - by).abs() / MM_TO_PT,
                         ];
                         let want = [
-                            cell.x + off_x * table.shift_per_offset_x,
-                            cell.y + off_y * table.shift_per_offset_y,
+                            cell.x + table.back_off_x * table.shift_per_offset_x,
+                            cell.y + table.back_off_y * table.shift_per_offset_y,
                             cell.w,
                             cell.h,
                         ];
@@ -3023,6 +3041,7 @@ mod marks;
 mod mixed_marks;
 mod placement;
 mod placement_warnings;
+mod print_offset;
 mod selected_geometry;
 mod selection;
 mod units;

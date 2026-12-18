@@ -21,6 +21,7 @@ export type ImposePreviewLink =
   | 'sheetMargin'
   | 'cells'
   | 'creep'
+  | 'center'
   | 'registration'
   | 'flip'
   | 'printer'
@@ -37,6 +38,7 @@ export const IMPOSE_PREVIEW_LINKS: readonly ImposePreviewLink[] = [
   'sheetMargin',
   'cells',
   'creep',
+  'center',
   'registration',
   'flip',
   'printer',
@@ -97,8 +99,8 @@ export function frameAt(model: SheetGeometry, s: number, ox: number, oy: number)
   // Sheet (paper) coordinates → SVG.
   const px = (x: number) => ox + x * s;
   const py = (y: number) => oy + (H - y) * s;
-  // Printed content passes through the side's PDF transform first (180° turn and back offset).
-  // mirrors crates/quire-core/src/impose/render.rs (back-side CTM)
+  // Printed content passes through the side's PDF transform first (180° turn and translation).
+  // mirrors crates/quire-core/src/impose/render.rs (side CTM)
   const cx = (x: number) => (model.rotate_180 ? W - model.off_x - x : x + model.off_x);
   const cy = (y: number) => (model.rotate_180 ? H - model.off_y - y : y + model.off_y);
   const box = (b: MarkBox) => {
@@ -427,14 +429,14 @@ export function SheetFigureLegend({
               <rect x="0.5" y="0.5" width="15" height="11" rx="1.5" fill={PAPER} stroke={PAPER_RULE} strokeWidth="0.7" />
               <rect x="3" y="2.5" width="10" height="7" fill="none" stroke={PAGE_INK_2} strokeWidth="1.3" strokeDasharray="0.1 2.6" strokeLinecap="round" />
             </svg>
-            {t('impose.preview.legendFront')}
+            {t('impose.preview.front')}
           </span>
           <span className={styles.sheetLegendItem}>
             <svg width="16" height="12" viewBox="0 0 16 12" aria-hidden="true">
               <rect x="0.5" y="0.5" width="15" height="11" rx="1.5" fill={PAPER} stroke={PAPER_RULE} strokeWidth="0.7" />
               <rect x="3" y="2.5" width="10" height="7" fill="none" stroke={PAGE_INK} strokeWidth="1.1" />
             </svg>
-            {t('impose.preview.legendBack')}
+            {t('impose.preview.back')}
           </span>
           <span className={styles.sheetLegendItem}>
             <svg width="14" height="12" viewBox="0 0 14 12" aria-hidden="true">

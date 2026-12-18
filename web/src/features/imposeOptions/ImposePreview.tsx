@@ -48,12 +48,16 @@ import {
   mapMarkLines,
   mapThroughCellsToDiagram,
   markHitRects,
+  NO_SHIFT,
   pageNumbers,
   pageTextBlock,
+  type SchematicFaceShift,
   sheetDimension,
+  shiftedBox,
   type SheetDiagramCell,
   type SheetDiagramGeo,
   type SheetRect,
+  unionRect,
 } from './imposeDiagramGeometry';
 import { type CreepView, renderCreepDiagram } from './ImposeCreepFigures';
 import { ImposeSheetFigure, SheetGuides, SheetNumber } from './ImposeFigure';
@@ -266,11 +270,11 @@ function DiagramLegend({
         <>
           <span className={styles.legendItem}>
             <i className={`${styles.legendLine} ${styles.legendLineDotted}`} aria-hidden="true" />
-            {t('impose.preview.legendFront')}
+            {t('impose.preview.front')}
           </span>
           <span className={styles.legendItem}>
             <i className={styles.legendLine} aria-hidden="true" />
-            {t('impose.preview.legendBack')}
+            {t('impose.preview.back')}
           </span>
           <span className={styles.legendItem}>
             <i className={`${styles.legendLine} ${styles.legendLineAccent}`} aria-hidden="true" />
@@ -670,15 +674,16 @@ export function renderImposeOptionsPreview({
     const backCellsGeo = lightTable ? mapThroughCellsToDiagram(lightTable.back, g) : [];
 
     const minCellExtent = Math.min(g.cw, g.ch);
+    // A face that does not print neither moves on the figure nor sets its scale.
     const shift = computeSchematicDuplexShift(
-      imp,
-      lightTable,
+      showFronts ? frontModel : null,
+      showBacks ? lightTable : null,
       g.K,
       scale,
       specs,
       Math.max(scale.u(6), minCellExtent * 0.24),
     );
-    const scaleNoteText = showBacks && shift.hasOffset ? formatScaleNote({ t, formatNumber }, shift.k) : null;
+    const scaleNoteText = shift.hasOffset ? formatScaleNote({ t, formatNumber }, shift.k) : null;
     const backNeeds180 = effectiveSummary?.back_needs_180 ?? (imp.flip_edge ?? 'short_edge') === 'long_edge';
     const flipLine = backNeeds180
       ? t('impose.preview.flipRotatedLine')
@@ -696,19 +701,31 @@ export function renderImposeOptionsPreview({
       h: g.ch,
     };
     const regBlock = pageTextBlock(regCell);
+    // The whole print: every front page block, which the print correction moves together.
+    const printBox = g.cells.length
+      ? unionRect(g.cells.map(({ rect }) => pageTextBlock(rect)))
+      : { l: g.mg, t: g.mg, w: g.W - 2 * g.mg, h: g.H - 2 * g.mg };
+    const faceTransform = ({ dx, dy }: SchematicFaceShift) => ({
+      transform: `translate(${(dx * scale.pz).toFixed(2)}px, ${(dy * scale.pz).toFixed(2)}px)`,
+    });
     const offX = imp.back_offset_x_mm ?? 0;
     const offY = imp.back_offset_y_mm ?? 0;
+    const centerX = imp.print_offset_x_mm ?? 0;
+    const centerY = imp.print_offset_y_mm ?? 0;
+    const centerDim = `ΔX ${formatDimMm(centerX, mmUnit, formatNumber, 2)} · ΔY ${formatDimMm(centerY, mmUnit, formatNumber, 2)}`;
     const regDim = `ΔX ${formatDimMm(offX, mmUnit, formatNumber, 2)} · ΔY ${formatDimMm(offY, mmUnit, formatNumber, 2)}`;
     // Keep labels out of the registration lines and page numbers on small or densely folded sheets.
     const showOffsets = regBlock.w * scale.pz >= 164 && regBlock.h * scale.pz >= 200;
-    const edgeSpace = g.mg + g.ch * 0.12 + Math.min(0, edgeTop ? shift.dy : -shift.dy);
+    const showCenter = printBox.w * scale.pz >= 164;
+    const faceShifts = [shift.front, ...(showBacks ? [shift.back] : [])];
+    const edgeSpace = g.mg + g.ch * 0.12 + Math.min(0, ...faceShifts.map(({ dy }) => (edgeTop ? dy : -dy)));
     const showEdgeLabel = edgeSpace * scale.pz >= 28 && g.W * scale.pz >= 150;
 
     const paired = showFronts && showBacks;
     const faces = [...(showFronts ? g.cells : []), ...(showBacks ? backCellsGeo : [])];
     const showNumbers = faces.every((cell) => {
       const { w, h } = pageTextBlock(cell.rect);
-      return blockNumberFits(cell, scale, w, paired ? h / 2 - Math.abs(shift.dy) : h);
+      return blockNumberFits(cell, scale, w, paired ? h / 2 - Math.abs(shift.back.dy - shift.front.dy) : h);
     });
     const numberTip = showNumbers ? undefined : [
       showFronts && [t('impose.preview.front'), pageNumbers(g.cells)].join(' '),
@@ -747,20 +764,47 @@ export function renderImposeOptionsPreview({
         </DiagramPaper>
 
         {showFronts && (
-          <div className={styles.dgLayer} data-testid="impose-preview-front-blocks">
+          <div
+            className={`${styles.dgLayer} ${styles.previewGlide}`}
+            style={faceTransform(shift.front)}
+            data-testid="impose-preview-front-blocks"
+            data-linked={ctx.isLinked('center') ? '' : undefined}
+          >
             {blocks(g.cells, 'front')}
           </div>
         )}
+
+        {!showBacks && (
+          <DiagramPart
+            part="printer"
+            l={g.mg}
+            t={g.mg}
+            w={g.W - 2 * g.mg}
+            h={g.H - 2 * g.mg}
+            linked={ctx.isLinked('printer')}
+            onClick={ctx.partClick('printer')}
+          />
+        )}
+
+        <DiagramPart
+          part="center"
+          {...shiftedBox(printBox, [NO_SHIFT, showFronts ? shift.front : shift.back], scale.u(4))}
+          linked={ctx.isLinked('center')}
+          testId="impose-preview-center"
+          dim="h"
+          dimPlacement="in"
+          dimAnchor="start"
+          dimValue={showCenter ? centerDim : undefined}
+          onClick={ctx.partClick('center')}
+        />
 
         {showBacks && (
           <>
             <div
               className={`${styles.dgLayer} ${styles.previewGlide}`}
-              style={{
-                transform: `translate(${(shift.dx * scale.pz).toFixed(2)}px, ${(shift.dy * scale.pz).toFixed(2)}px)`,
-              }}
+              style={faceTransform(shift.back)}
               data-testid="impose-preview-back-blocks"
-              data-linked={ctx.isLinked('registration') ? '' : undefined}
+              data-linked={ctx.isLinked(showFronts ? 'registration' : ['registration', 'center']) ? '' : undefined}
             >
               {blocks(backCellsGeo, 'back')}
             </div>
@@ -803,10 +847,7 @@ export function renderImposeOptionsPreview({
             />
             <DiagramPart
               part="registration"
-              l={regBlock.l + Math.min(0, shift.dx) - scale.u(4)}
-              t={regBlock.t + Math.min(0, shift.dy) - scale.u(4)}
-              w={regBlock.w + Math.abs(shift.dx) + scale.u(8)}
-              h={regBlock.h + Math.abs(shift.dy) + scale.u(8)}
+              {...shiftedBox(regBlock, [shift.front, shift.back], scale.u(4))}
               linked={ctx.isLinked('registration')}
               dim="h"
               dimPlacement="in"
@@ -817,17 +858,6 @@ export function renderImposeOptionsPreview({
           </>
         )}
 
-        {!showBacks && (
-          <DiagramPart
-            part="printer"
-            l={g.mg}
-            t={g.mg}
-            w={g.W - 2 * g.mg}
-            h={g.H - 2 * g.mg}
-            linked={ctx.isLinked('printer')}
-            onClick={ctx.partClick('printer')}
-          />
-        )}
       </>
     );
 

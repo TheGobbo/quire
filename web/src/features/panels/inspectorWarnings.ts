@@ -16,7 +16,7 @@ import type {
   ImageHeldBy,
   ImageRole,
   ImposedOutput,
-  ImpositionSpec,
+  ImpositionShiftField,
   NudgeReport,
   PrintExport,
   PreambleDecision,
@@ -29,7 +29,7 @@ import type {
   WarningCode,
   WarningDetail,
 } from '@/client/types';
-import type { I18nContextValue } from '@/i18n';
+import type { I18nContextValue, MessageKey } from '@/i18n';
 import { chapterLocation, nodeDisplayTitle } from '@/state/structureTree';
 import type { ExportPreflightDelivery, InspectorPrintReport, PageDesignTarget } from '@/state/store/types';
 import type { RibbonTabId } from '@/state/studioStore';
@@ -86,6 +86,27 @@ export function narrowMarginEdges(
   return narrow.length ? narrow : MARGIN_EDGES;
 }
 
+const SHIFT_FIELDS = {
+  print_offset_x_mm: ['impose.printOffsetX', 'input-print-offset-x'],
+  print_offset_y_mm: ['impose.printOffsetY', 'input-print-offset-y'],
+  back_offset_x_mm: ['impose.offsetX', 'input-offset-x'],
+  back_offset_y_mm: ['impose.offsetY', 'input-offset-y'],
+} as const satisfies Record<ImpositionShiftField, readonly [MessageKey, string]>;
+
+/**
+ * The offset fields the core names for a clip. A report from before it named them described a
+ * back moved by its own offset, on the clipped axes when it says which.
+ */
+function shiftFixes(
+  fields: readonly ImpositionShiftField[] | undefined,
+  axes: { x: boolean; y: boolean } = { x: true, y: true },
+): (typeof SHIFT_FIELDS)[ImpositionShiftField][] {
+  const named = fields?.length
+    ? fields
+    : ([axes.x && 'back_offset_x_mm', axes.y && 'back_offset_y_mm'] as const).filter((f) => f !== false);
+  return named.map((field) => SHIFT_FIELDS[field]);
+}
+
 export function warningActionsFor(
   warn: InspectorWarning,
   i18n: WarningI18n,
@@ -93,7 +114,6 @@ export function warningActionsFor(
     creepAuto?: boolean;
     customSignatures?: boolean;
     activeVolumeId?: number;
-    backOffset?: Pick<ImpositionSpec, 'back_offset_x_mm' | 'back_offset_y_mm'>;
   } = {},
 ): ParsedWarning {
   const { t } = i18n;
@@ -176,18 +196,12 @@ export function warningActionsFor(
       };
     case 'back_page_clipped': {
       const clip = warn.detail?.kind === 'back_page_clipped' ? warn.detail : null;
-      const actions: GuidedWarningAction[] = [];
-      if (!clip || clip.horizontal) actions.push(imposeOption(t('impose.offsetX'), 'input-offset-x'));
-      if (!clip || clip.vertical) actions.push(imposeOption(t('impose.offsetY'), 'input-offset-y'));
-      return { text: formatStructuredWarning(warn, i18n), actions };
+      const axes = clip ? { x: clip.horizontal, y: clip.vertical } : undefined;
+      return guided(...shiftFixes(clip?.fields, axes).map(([key, testId]) => imposeOption(t(key), testId)));
     }
     case 'back_marks_clipped': {
-      // The report does not say which way the marks moved. An offset of zero cannot be the cause.
-      const { back_offset_x_mm: x = 0, back_offset_y_mm: y = 0 } = opts.backOffset ?? {};
-      return guided(
-        ...(x || !y ? [imposeOption(t('impose.offsetX'), 'input-offset-x')] : []),
-        ...(y || !x ? [imposeOption(t('impose.offsetY'), 'input-offset-y')] : []),
-      );
+      const clip = warn.detail?.kind === 'back_marks_clipped' ? warn.detail : null;
+      return guided(...shiftFixes(clip?.fields).map(([key, testId]) => imposeOption(t(key), testId)));
     }
     case 'spine_bounds_suppressed':
       return {

@@ -472,6 +472,38 @@ fn turning_a_calibrated_sheet_warns_until_it_turns_back_or_is_calibrated_again()
 }
 
 #[test]
+fn a_paper_middle_correction_alone_counts_as_calibrated_when_the_sheet_turns() {
+    let mut session = new_book();
+    let calibrated = session
+        .set_imposition(
+            1,
+            ImpositionPatch {
+                print_offset_y_mm: Some(1.0),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert!(calibrated.imposition.is_calibrated());
+    assert_eq!(calibrated.imposition.calibrated_portrait, Some(false));
+
+    let turned = fold(&mut session, ImpositionFormat::Quarto).unwrap();
+    assert_eq!(turned.imposition.print_offset_y_mm, 1.0, "stays as stored");
+    assert_eq!(turned_warning(&turned), Some(false));
+
+    let cleared = session
+        .set_imposition(
+            1,
+            ImpositionPatch {
+                print_offset_y_mm: Some(0.0),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(cleared.imposition.calibrated_portrait, None);
+    assert_eq!(turned_warning(&cleared), None);
+}
+
+#[test]
 fn a_sheet_calibrated_before_the_record_keeps_the_orientation_it_turned_from() {
     let mut session = new_book();
     let mut project = session.project().unwrap().clone();

@@ -205,6 +205,7 @@ pub struct SheetGeometry {
     pub cells: Vec<PlacedCellGeometry>,
     /// Whole side is turned 180° in the PDF (`back_needs_180_rotation`).
     pub rotate_180: bool,
+    /// Side translation in its upright frame, from `ImpositionSpec::side_offset_mm`.
     pub off_x: f64,
     pub off_y: f64,
     pub vertical_folds: Vec<f64>,
@@ -238,24 +239,27 @@ pub struct ThroughCellGeometry {
 ///
 /// The back is always a left-to-right mirror of the back's upright frame, for both flip edges.
 /// `render.rs` draws back content in that upright frame, then applies the side matrix: a plain
-/// translation by `(off_x, off_y)` (`back_offset_x_mm`, `back_offset_y_mm`), or, when
+/// translation by the back's `(off_x, off_y)` (`side_offset_mm(true)`), or, when
 /// `back_needs_180_rotation`, `[-1 0 0 -1 W-off_x H-off_y]`. The printer then turns the sheet over
 /// its flip axis. With no 180° turn that axis is vertical (a book turn), so a PDF point `(X, Y)` lies
 /// behind front point `(W - X, Y)`: back point `(x, y)` shows at `(W - x - off_x, y + off_y)`. With
 /// the 180° turn the axis is horizontal (a calendar turn), so `(X, Y)` lies behind `(X, H - Y)`, and
 /// back point `(x, y)` reaches `(W - x - off_x, H - (H - y - off_y)) = (W - x - off_x, y + off_y)`.
 /// Both cases give the same map, so a back page moves `-1` mm right and `+1` mm up in this view
-/// per mm of offset.
+/// per mm of its translation. The front moves by its own `off_x`, `off_y`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 pub struct LightTableGeometry {
     /// Front face of the sheet.
     pub front: SheetGeometry,
-    /// The other side's pages at perfect registration (zero offsets).
+    /// The other side's pages with neither side translated.
     pub back: Vec<ThroughCellGeometry>,
-    /// Millimetres a back page moves right in this view per mm of `back_offset_x_mm`.
+    /// The back's translation in its upright frame (`side_offset_mm(true)`).
+    pub back_off_x: f64,
+    pub back_off_y: f64,
+    /// Millimetres a back page moves right in this view per mm of `back_off_x`.
     pub shift_per_offset_x: f64,
-    /// Millimetres a back page moves up in this view per mm of `back_offset_y_mm`.
+    /// Millimetres a back page moves up in this view per mm of `back_off_y`.
     pub shift_per_offset_y: f64,
 }
 
@@ -265,7 +269,7 @@ const LIGHT_TABLE_SHIFT_PER_OFFSET_X: f64 = -1.0;
 const LIGHT_TABLE_SHIFT_PER_OFFSET_Y: f64 = 1.0;
 
 fn light_table_geometry(front: SheetGeometry, back: &SheetGeometry) -> LightTableGeometry {
-    let sheet_w = back.sheet_w;
+    let (sheet_w, back_off_x, back_off_y) = (back.sheet_w, back.off_x, back.off_y);
     let back = back
         .cells
         .iter()
@@ -283,6 +287,8 @@ fn light_table_geometry(front: SheetGeometry, back: &SheetGeometry) -> LightTabl
     LightTableGeometry {
         front,
         back,
+        back_off_x,
+        back_off_y,
         shift_per_offset_x: LIGHT_TABLE_SHIFT_PER_OFFSET_X,
         shift_per_offset_y: LIGHT_TABLE_SHIFT_PER_OFFSET_Y,
     }
@@ -1020,33 +1026,50 @@ pub(super) fn compute_sheet_marks_mm(
 }
 
 #[derive(Default)]
-pub(crate) struct BackMarkOverhang {
+pub(crate) struct MarkOverhang {
     pub fold: bool,
     pub trim: bool,
     pub sewing: bool,
+    pub spine_bounds: bool,
+    pub collation: bool,
+    /// The marks cross a side edge (`[0]`) or the head or foot edge (`[1]`).
+    pub axes: [bool; 2],
 }
 
-/// Back registration is in upright sheet coordinates. Turning the whole back
-/// by 180° preserves whether a stroke crosses the paper edge.
-pub(crate) fn back_mark_overhang(
+/// A side's translation is in its upright sheet coordinates. Turning the
+/// whole back by 180° preserves whether a stroke crosses the paper edge.
+/// The collation bar steps down the spine, one step per signature, so the
+/// first and last of `num_sigs` (or the one `reprint` signature) bound it.
+pub(crate) fn mark_overhang(
     spec: &ImpositionSpec,
+    is_back: bool,
     placed_w_mm: f64,
     placed_h_mm: f64,
-) -> BackMarkOverhang {
-    let (dx, dy) = (spec.back_offset_x_mm, spec.back_offset_y_mm);
-    if !spec.duplex_mode.prints_side(true) || (dx == 0.0 && dy == 0.0) {
-        return BackMarkOverhang::default();
+    num_sigs: usize,
+    reprint: Option<usize>,
+) -> MarkOverhang {
+    let (dx, dy) = spec.side_offset_mm(is_back);
+    if !spec.duplex_mode.prints_side(is_back) || (dx == 0.0 && dy == 0.0) {
+        return MarkOverhang::default();
     }
 
-    // The innermost sheet includes the centerfold stations when sewn on the back.
-    // All other back guides repeat on every sheet.
-    let marks = compute_sheet_marks_mm(spec, true, 0, 0, 1, 1, placed_w_mm, placed_h_mm);
+    // A one-sheet signature is both the outer and the innermost sheet, so it
+    // carries every guide either face can print. The rest repeat on each sheet.
+    let num_sigs = num_sigs.max(1);
+    let [first, last] = reprint.map_or([0, num_sigs - 1], |n| [n.saturating_sub(1); 2]);
+    let side_marks =
+        |sig| compute_sheet_marks_mm(spec, is_back, sig, 0, 1, num_sigs, placed_w_mm, placed_h_mm);
+    let mut marks = side_marks(first);
+    if last != first {
+        marks.collation.extend(side_marks(last).collation);
+    }
     let outside = |x: f64, y: f64| {
-        x + dx < -MARK_PRECISION_MM
-            || x + dx > spec.sheet_width_mm + MARK_PRECISION_MM
-            || y + dy < -MARK_PRECISION_MM
-            || y + dy > spec.sheet_height_mm + MARK_PRECISION_MM
+        [
+            x + dx < -MARK_PRECISION_MM || x + dx > spec.sheet_width_mm + MARK_PRECISION_MM,
+            y + dy < -MARK_PRECISION_MM || y + dy > spec.sheet_height_mm + MARK_PRECISION_MM,
+        ]
     };
+    let either = |a: [bool; 2], b: [bool; 2]| [a[0] || b[0], a[1] || b[1]];
     let clipped = |line: &MarkLine| {
         // PDF butt caps extend only across the stroke, never past its ends.
         let half = line.width_pt * 0.5 / MM_TO_PT;
@@ -1055,17 +1078,44 @@ pub(crate) fn back_mark_overhang(
         } else {
             (0., half)
         };
-        outside(line.x1.min(line.x2) - rx, line.y1.min(line.y2) - ry)
-            || outside(line.x1.max(line.x2) + rx, line.y1.max(line.y2) + ry)
+        either(
+            outside(line.x1.min(line.x2) - rx, line.y1.min(line.y2) - ry),
+            outside(line.x1.max(line.x2) + rx, line.y1.max(line.y2) + ry),
+        )
     };
-    BackMarkOverhang {
-        fold: marks.fold.iter().any(clipped),
-        trim: marks.trim.iter().any(clipped),
-        sewing: marks.sewing_lines.iter().any(clipped)
-            || marks
+    let fold = marks.fold.iter().map(clipped).fold([false; 2], either);
+    let trim = marks.trim.iter().map(clipped).fold([false; 2], either);
+    let sewing = marks
+        .sewing_lines
+        .iter()
+        .map(clipped)
+        .chain(
+            marks
                 .sewing_dots
                 .iter()
-                .any(|b| outside(b.x, b.y) || outside(b.x + b.w, b.y + b.h)),
+                .map(|b| either(outside(b.x, b.y), outside(b.x + b.w, b.y + b.h))),
+        )
+        .fold([false; 2], either);
+    let spine_bounds = marks
+        .spine_bounds
+        .iter()
+        .map(clipped)
+        .fold([false; 2], either);
+    let collation = marks
+        .collation
+        .iter()
+        .map(|b| either(outside(b.x, b.y), outside(b.x + b.w, b.y + b.h)))
+        .fold([false; 2], either);
+    let crossed = |axes: [bool; 2]| axes[0] || axes[1];
+    MarkOverhang {
+        fold: crossed(fold),
+        trim: crossed(trim),
+        sewing: crossed(sewing),
+        spine_bounds: crossed(spine_bounds),
+        collation: crossed(collation),
+        axes: [fold, trim, sewing, spine_bounds, collation]
+            .into_iter()
+            .fold([false; 2], either),
     }
 }
 
@@ -1097,6 +1147,7 @@ pub fn compute_sheet_geometry(
             nominal: source_page_mm,
             upright: upright_source,
             margins: None,
+            ink: None,
             sizes: &[],
             blank_pages: &[],
         },
@@ -1205,8 +1256,8 @@ fn sheet_geometry(
         margin,
         cells,
         rotate_180: spec.side_needs_180_rotation(is_back),
-        off_x: if is_back { spec.back_offset_x_mm } else { 0.0 },
-        off_y: if is_back { spec.back_offset_y_mm } else { 0.0 },
+        off_x: spec.side_offset_mm(is_back).0,
+        off_y: spec.side_offset_mm(is_back).1,
         vertical_folds,
         horizontal_folds,
         marks,
@@ -1226,6 +1277,8 @@ pub fn preview_imposition(
         margins: query
             .margin_inner_mm
             .map(|inner| (inner, query.margin_outer_mm.unwrap_or(inner))),
+        // Only a compile knows the running heads and edge artwork.
+        ink: None,
         sizes: &[],
         blank_pages: &[],
     };

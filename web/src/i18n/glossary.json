@@ -1389,6 +1389,45 @@
       }
     },
     {
+      "id": "print-offset",
+      "term": "print position correction",
+      "domain": "imposition",
+      "partOfSpeech": "noun",
+      "description": "Small horizontal (ΔX) or vertical (ΔY) shift of the whole print, front and back together, so the middle of the print lands on the middle of the paper. The field label names the target, the paper middle, with ΔX and ΔY so the user can match it to the X and Y the calibration sheet prints; the trade terms print position and image shift belong in tips, help and Ctrl+K.",
+      "preferred": {
+        "en": [
+          "Paper middle ΔX",
+          "Paper middle ΔY",
+          "print position",
+          "image shift"
+        ],
+        "pt-BR": [
+          "Meio do papel ΔX",
+          "Meio do papel ΔY",
+          "posição de impressão",
+          "deslocamento da imagem"
+        ],
+        "es": [
+          "Centro del papel ΔX",
+          "Centro del papel ΔY",
+          "posición de impresión",
+          "desplazamiento de imagen"
+        ],
+        "fr": [
+          "Milieu du papier ΔX",
+          "Milieu du papier ΔY",
+          "position d'impression",
+          "décalage de l'image"
+        ],
+        "de": [
+          "Papiermitte ΔX",
+          "Papiermitte ΔY",
+          "Druckposition",
+          "Bildverschiebung"
+        ]
+      }
+    },
+    {
       "id": "calibration-sheet",
       "term": "calibration sheet",
       "domain": "imposition",

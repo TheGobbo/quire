@@ -45,7 +45,8 @@ export type ImposeOptionsFormValues = ImpositionSpec & {
 // Sheet fit, page ranges and signature plans need validation against the rest of the book.
 const PREVIEW_FIELDS = new Set<string>([
   'creep_mm', 'creep_mode', 'paper_caliper_mm',
-  'back_offset_x_mm', 'back_offset_y_mm', 'flip_edge', 'duplex_mode', 'reverse_manual_backs',
+  'print_offset_x_mm', 'print_offset_y_mm', 'back_offset_x_mm', 'back_offset_y_mm',
+  'flip_edge', 'duplex_mode', 'reverse_manual_backs',
   'fold_marks', 'trim_marks', 'collation_marks', 'spine_bounds_marks',
   'mark_tone', 'mark_line_style', 'sewing_marks', 'page_positioning',
 ] satisfies (keyof ImpositionPatch)[]);
@@ -78,6 +79,8 @@ const IMPOSE_RESET_FIELDS = [
   'flip_edge',
   'creep_mm',
   'creep_mode',
+  'print_offset_x_mm',
+  'print_offset_y_mm',
   'back_offset_x_mm',
   'back_offset_y_mm',
   'sheet_margin_mm',
@@ -253,6 +256,7 @@ export function viewForImposeLink(
       return currentView === 'signatures' || currentView === 'sheet' ? null : 'sheet';
     case 'printer':
     case 'flip':
+    case 'center':
     case 'registration':
       return currentView === 'duplex' ? null : 'duplex';
     case 'creep':

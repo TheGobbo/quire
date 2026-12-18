@@ -191,6 +191,8 @@ pub const SHEETS_PER_SIG_DEFAULT: usize = 4;
 
 pub const BACK_OFFSET_MIN_MM: f64 = -25.0;
 pub const BACK_OFFSET_MAX_MM: f64 = 25.0;
+pub const PRINT_OFFSET_MIN_MM: f64 = -5.0;
+pub const PRINT_OFFSET_MAX_MM: f64 = 5.0;
 pub const SHEET_MARGIN_MIN_MM: f64 = 0.0;
 pub const SHEET_MARGIN_MAX_MM: f64 = 40.0;
 
@@ -381,6 +383,8 @@ pub struct ImpositionBounds {
     pub creep_mm: NumericBound,
     pub back_offset_x_mm: NumericBound,
     pub back_offset_y_mm: NumericBound,
+    pub print_offset_x_mm: NumericBound,
+    pub print_offset_y_mm: NumericBound,
     pub sheet_margin_mm: NumericBound,
     pub front_flyleaves: IntBound,
     pub back_flyleaves: IntBound,
@@ -723,6 +727,16 @@ impl ContractBounds {
                     max: BACK_OFFSET_MAX_MM,
                     default: 0.0,
                 },
+                print_offset_x_mm: NumericBound {
+                    min: PRINT_OFFSET_MIN_MM,
+                    max: PRINT_OFFSET_MAX_MM,
+                    default: 0.0,
+                },
+                print_offset_y_mm: NumericBound {
+                    min: PRINT_OFFSET_MIN_MM,
+                    max: PRINT_OFFSET_MAX_MM,
+                    default: 0.0,
+                },
                 sheet_margin_mm: NumericBound {
                     min: SHEET_MARGIN_MIN_MM,
                     max: SHEET_MARGIN_MAX_MM,
@@ -901,6 +915,14 @@ mod tests {
         assert_eq!(b.imposition.creep_mm.default, imp.creep_mm);
         assert_eq!(b.imposition.back_offset_x_mm.default, imp.back_offset_x_mm);
         assert_eq!(b.imposition.back_offset_y_mm.default, imp.back_offset_y_mm);
+        assert_eq!(
+            b.imposition.print_offset_x_mm.default,
+            imp.print_offset_x_mm
+        );
+        assert_eq!(
+            b.imposition.print_offset_y_mm.default,
+            imp.print_offset_y_mm
+        );
         assert_eq!(b.imposition.sheet_margin_mm.default, imp.sheet_margin_mm);
         assert_eq!(b.imposition.front_flyleaves.default, imp.front_flyleaves);
         assert_eq!(b.imposition.back_flyleaves.default, imp.back_flyleaves);
@@ -1408,6 +1430,16 @@ mod tests {
             b.imposition.back_offset_y_mm,
             |i, v| i.back_offset_y_mm = v,
             "back_offset_y_mm",
+        );
+        check_imp_f64(
+            b.imposition.print_offset_x_mm,
+            |i, v| i.print_offset_x_mm = v,
+            "print_offset_x_mm",
+        );
+        check_imp_f64(
+            b.imposition.print_offset_y_mm,
+            |i, v| i.print_offset_y_mm = v,
+            "print_offset_y_mm",
         );
         check_imp_f64(
             b.imposition.sheet_margin_mm,

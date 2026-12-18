@@ -6,7 +6,9 @@ use super::geometry::{
 };
 use super::placement::{PlacedPage, PlacementGrid};
 use super::{CreepMode, PagePositioning, ScalingMode, SignaturePlan};
-use crate::diagnostics::{SignatureMargin, StructuredWarning, WarningDetail};
+use crate::diagnostics::{
+    ClipSide, ImpositionShiftField, SignatureMargin, StructuredWarning, WarningDetail,
+};
 use crate::model::{LayoutSpec, MAX_CREEP_MM, PdfSourceInfo};
 use crate::policy::SPINE_THICKNESS_WARNING_MM;
 use crate::structure::estimate_spine_thickness_mm;
@@ -14,9 +16,10 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::geometry::{
-    PAGE_SIZE_TOLERANCE_PT, PrintMarkVisibility, back_mark_overhang, placed_row_vertical_span,
+    MarkOverhang, PAGE_SIZE_TOLERANCE_PT, PrintMarkVisibility, mark_overhang,
+    placed_row_vertical_span,
 };
-use super::{ImpositionSpec, SewingLayout, SewingMarksMode};
+use super::{ImpositionSpec, SewingLayout, SewingMarksMode, SheetCell};
 
 /// A page with a text warning may be repeated, omitted by a page range or
 /// printed only on a different pass. Follow the same side and cell iterator
@@ -112,12 +115,18 @@ pub(crate) fn mark_warnings(
         ));
     }
 
-    let clipped = back_mark_overhang(spec, w, h);
-    if clipped.fold || clipped.trim || clipped.sewing {
+    let [front, back] =
+        [false, true].map(|is_back| mark_overhang(spec, is_back, w, h, signatures, reprint));
+    let any = |m: &MarkOverhang| m.axes[0] || m.axes[1];
+    if let Some(side) = ClipSide::of(any(&front), any(&back)) {
         warnings.push(StructuredWarning::back_marks_clipped(
-            clipped.fold,
-            clipped.trim,
-            clipped.sewing,
+            side,
+            front.fold || back.fold,
+            front.trim || back.trim,
+            front.sewing || back.sewing,
+            front.spine_bounds || back.spine_bounds,
+            front.collation || back.collation,
+            ImpositionShiftField::reducing(spec, front.axes, back.axes),
         ));
     }
     warnings
@@ -130,9 +139,30 @@ pub(crate) struct PageSource<'a> {
     pub nominal: Option<(f64, f64)>,
     pub upright: bool,
     pub margins: Option<(f64, f64)>,
+    /// Where a compiled typeset page can print. Without it any part of a page can.
+    pub ink: Option<TypesetInk<'a>>,
     pub sizes: &'a [(f64, f64)],
     /// Ascending, one-based page numbers from the typeset document.
     pub blank_pages: &'a [usize],
+}
+
+/// What a compile knows about the ink of its pages.
+#[derive(Clone, Copy)]
+pub(crate) struct TypesetInk<'a> {
+    /// Blank strips at the trim's head and foot, outside the running-head and
+    /// folio lines, as `(top, bottom)` in mm.
+    pub head_foot: (f64, f64),
+    /// Ascending, one-based pages whose artwork can print up to the trim.
+    pub art_pages: &'a [usize],
+}
+
+impl<'a> TypesetInk<'a> {
+    pub fn new(layout: &LayoutSpec, art_pages: &'a [usize]) -> Self {
+        Self {
+            head_foot: crate::typeset::markup::marginal_clearance_mm(layout),
+            art_pages,
+        }
+    }
 }
 
 impl<'a> PageSource<'a> {
@@ -141,16 +171,23 @@ impl<'a> PageSource<'a> {
             nominal: Some((pdf.page_width_mm, pdf.page_height_mm)),
             upright: false,
             margins: None,
+            ink: None,
             sizes: &pdf.page_sizes_mm,
             blank_pages: &[],
         }
     }
 
-    pub fn for_manuscript(layout: &LayoutSpec, blank_pages: &'a [usize]) -> Self {
+    /// `art_pages` comes from a compile, which also knows the blank pages.
+    pub fn for_manuscript(
+        layout: &LayoutSpec,
+        blank_pages: &'a [usize],
+        art_pages: Option<&'a [usize]>,
+    ) -> Self {
         Self {
             nominal: Some((layout.trim_width_mm, layout.trim_height_mm)),
             upright: true,
             margins: Some((layout.margin_inner_mm, layout.margin_outer_mm)),
+            ink: art_pages.map(|art| TypesetInk::new(layout, art)),
             sizes: &[],
             blank_pages,
         }
@@ -209,8 +246,9 @@ impl CutConflicts {
         if placed.w <= EDGE_EPSILON || placed.h <= EDGE_EPSILON {
             return;
         }
-        // Registration moves a back's marks and page together. Check them
-        // in their common upright frame, after clipping creep to the cell.
+        // A side's offset moves its marks and page together, on either face.
+        // Check them in their common upright frame, after clipping creep to
+        // the cell.
         let inset = if cell.col.is_multiple_of(2) {
             placed.x - placed.clip_x
         } else {
@@ -278,8 +316,8 @@ pub(super) fn print_guides<'a>(
         let max_sheets = plan.sheets_per_sig.iter().copied().max().unwrap_or(1);
         let grid = PlacementGrid::new(spec, caliper, max_sheets);
         let uniform = source.sizes.is_empty()
-            && spec.back_offset_x_mm == 0.0
-            && spec.back_offset_y_mm == 0.0
+            && spec.side_offset_mm(false) == (0.0, 0.0)
+            && spec.side_offset_mm(true) == (0.0, 0.0)
             && effective_creep_mm(spec, caliper, max_sheets) == 0.0
             && (plan.source_page_indices.is_none() || source.margins.is_none());
         'sides: for side in preflight_sides(plan, spec.format, spec.page_direction) {
@@ -295,7 +333,7 @@ pub(super) fn print_guides<'a>(
                 let size = source.sizes.get(src).copied().or(source.nominal);
                 let placed = grid.place(cell, side.sheet_in_sig, size, source.upright);
                 if printed && let Some(checks) = checks.as_deref_mut() {
-                    checks.observe(spec, &side, index, src, &placed, &source);
+                    checks.observe(spec, &side, cell, index, src, &placed, &source);
                     // A narrow fold needs the other affected signatures. Scale
                     // and orientation ties go to the first printed source page.
                     if uniform
@@ -362,7 +400,7 @@ pub(super) fn print_preflight<'a>(
         plan.sheets_per_sig.len(),
         None,
     ));
-    warnings.extend(checks.warnings());
+    warnings.extend(checks.warnings(spec));
     if !source.upright {
         warnings.extend(checks.scaling_warning(spec, false));
     }
@@ -394,20 +432,64 @@ const GUTTER_RESERVE_MM: f64 = 2.0;
 // the precision used for the content stream and media box.
 const EDGE_EPSILON: f64 = 0.001 / super::MM_TO_PT;
 
+/// The part of a placed page that can hold ink, clipped to its cell, as
+/// `[x0, y0, x1, y1]` in the side's upright frame. A compiled typeset page
+/// keeps its text, running head and folio inside the side margins and the
+/// blank head and foot strips. A page with edge artwork or from an imported
+/// PDF can print to its edge.
+fn ink_box(
+    placed: &PlacedPage,
+    cell: &SheetCell,
+    page: usize,
+    margins: Option<(f64, f64)>,
+    ink: Option<TypesetInk<'_>>,
+) -> Option<[f64; 4]> {
+    let s = placed.fit.scale;
+    let (mut x0, mut x1) = (placed.page_x, placed.page_x + placed.page_w);
+    let (mut y0, mut y1) = (placed.page_y, placed.page_y + placed.page_h);
+    if let (Some((fold, open)), Some(ink)) = (margins, ink)
+        && ink.art_pages.binary_search(&page).is_err()
+    {
+        // An even column meets its fold with its right edge, whatever the row's turn.
+        let (left, right) = if cell.col.is_multiple_of(2) {
+            (open, fold)
+        } else {
+            (fold, open)
+        };
+        x0 += left * s;
+        x1 -= right * s;
+        let (top, bottom) = ink.head_foot;
+        let (low, high) = if cell.rotate_180 {
+            (top, bottom)
+        } else {
+            (bottom, top)
+        };
+        y0 += low * s;
+        y1 -= high * s;
+    }
+    let ink = [
+        x0.max(placed.x),
+        y0.max(placed.y),
+        x1.min(placed.x + placed.w),
+        y1.min(placed.y + placed.h),
+    ];
+    (ink[0] < ink[2] && ink[1] < ink[3]).then_some(ink)
+}
+
 /// One representative page per risk, even for very long books. A page that
 /// disappears completely always takes priority over a partly cropped one.
 #[derive(Default)]
 pub(super) struct PlacementChecks {
     spine: Option<PrintedSpine>,
     narrow: BTreeMap<usize, SignatureMargin>,
-    back: Option<BackClip>,
+    edge: Option<EdgeClip>,
     gutter: Option<GutterClip>,
     sizes: crate::pdf::PageSizeRange,
     scale: Option<Reduction>,
     turned_scale: Option<f64>,
     turn_shrinks_page: bool,
     swapped: Option<usize>,
-    back_hidden: BTreeSet<usize>,
+    edge_hidden: BTreeSet<usize>,
     gutter_hidden: BTreeSet<usize>,
 }
 
@@ -416,10 +498,11 @@ struct PrintedSpine {
     is_pdf: bool,
 }
 
-struct BackClip {
+struct EdgeClip {
     page: usize,
-    horizontal: bool,
-    vertical: bool,
+    /// The axes `[horizontal, vertical]` each face is clipped on.
+    front: [bool; 2],
+    back: [bool; 2],
     hidden: bool,
 }
 
@@ -449,10 +532,12 @@ impl PlacementChecks {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn observe(
         &mut self,
         spec: &ImpositionSpec,
         side: &SheetSide,
+        cell: &SheetCell,
         index: usize,
         src: usize,
         placed: &PlacedPage,
@@ -481,16 +566,18 @@ impl PlacementChecks {
         // Front flyleaves and leading blanks come in pairs. A range that
         // exchanges recto and verso puts the outside edge against the fold.
         let uses_outer = index % 2 != src % 2;
-        let facing_margin = source.margins.map(|(inner, outer)| {
+        // `(fold side, open side)` of this page as printed.
+        let margins = source.margins.map(|(inner, outer)| {
             if uses_outer {
                 if inner != outer {
                     self.swapped = Some(self.swapped.map_or(page, |old| old.min(page)));
                 }
-                outer
+                (outer, inner)
             } else {
-                inner
+                (inner, outer)
             }
         });
+        let facing_margin = margins.map(|(fold, _)| fold);
         let signature = side.sig_index + 1;
         let remaining = self.check_gutter(spec, signature, page, placed, facing_margin);
         if let (Some(spine), Some(inner)) = (&self.spine, remaining)
@@ -508,8 +595,9 @@ impl PlacementChecks {
                 *worst = candidate;
             }
         }
-        if side.is_back && placed.w > EDGE_EPSILON && placed.h > EDGE_EPSILON {
-            self.check_back(spec, signature, page, placed);
+        if placed.w > EDGE_EPSILON && placed.h > EDGE_EPSILON {
+            let ink = ink_box(placed, cell, page, margins, source.ink);
+            self.check_edge(spec, side.is_back, signature, page, placed, ink);
         }
     }
 
@@ -560,42 +648,60 @@ impl PlacementChecks {
         margin.map(|m| m - creep)
     }
 
-    fn check_back(
+    fn check_edge(
         &mut self,
         spec: &ImpositionSpec,
+        is_back: bool,
         signature: usize,
         page: usize,
         placed: &PlacedPage,
+        ink: Option<[f64; 4]>,
     ) {
-        // Clip to the cell before translating it. The optional 180° turn
-        // preserves these overhangs, only exchanging the affected edges.
-        let x = placed.x + spec.back_offset_x_mm;
-        let y = placed.y + spec.back_offset_y_mm;
-        let horizontal = x < -EDGE_EPSILON || x + placed.w > spec.sheet_width_mm + EDGE_EPSILON;
-        let vertical = y < -EDGE_EPSILON || y + placed.h > spec.sheet_height_mm + EDGE_EPSILON;
-        if horizontal || vertical {
-            let hidden = x + placed.w <= EDGE_EPSILON
-                || x >= spec.sheet_width_mm - EDGE_EPSILON
-                || y + placed.h <= EDGE_EPSILON
-                || y >= spec.sheet_height_mm - EDGE_EPSILON;
-            if hidden {
-                self.back_hidden.insert(signature);
-            }
-            if let Some(clip) = &mut self.back {
-                clip.horizontal |= horizontal;
-                clip.vertical |= vertical;
-                if (hidden && !clip.hidden) || (hidden == clip.hidden && page < clip.page) {
-                    clip.page = page;
-                    clip.hidden = hidden;
-                }
-            } else {
-                self.back = Some(BackClip {
-                    page,
-                    horizontal,
-                    vertical,
-                    hidden,
-                });
-            }
+        let (dx, dy) = spec.side_offset_mm(is_back);
+        if dx == 0.0 && dy == 0.0 {
+            return;
+        }
+        // Each side moves in its upright frame. The optional 180° turn of a
+        // back preserves these overhangs, only exchanging the affected edges.
+        let (w, h) = (spec.sheet_width_mm, spec.sheet_height_mm);
+        let crosses = |[x0, y0, x1, y1]: [f64; 4]| {
+            (
+                x0 + dx < -EDGE_EPSILON || x1 + dx > w + EDGE_EPSILON,
+                y0 + dy < -EDGE_EPSILON || y1 + dy > h + EDGE_EPSILON,
+            )
+        };
+        let page_box = [placed.x, placed.y, placed.x + placed.w, placed.y + placed.h];
+        let hidden = page_box[2] + dx <= EDGE_EPSILON
+            || page_box[0] + dx >= w - EDGE_EPSILON
+            || page_box[3] + dy <= EDGE_EPSILON
+            || page_box[1] + dy >= h - EDGE_EPSILON;
+        let (horizontal, vertical) = match (hidden, ink) {
+            (true, _) => crosses(page_box),
+            (false, Some(ink)) => crosses(ink),
+            (false, None) => return,
+        };
+        if !(horizontal || vertical) {
+            return;
+        }
+        if hidden {
+            self.edge_hidden.insert(signature);
+        }
+        let clip = self.edge.get_or_insert(EdgeClip {
+            page,
+            front: [false; 2],
+            back: [false; 2],
+            hidden,
+        });
+        let axes = if is_back {
+            &mut clip.back
+        } else {
+            &mut clip.front
+        };
+        axes[0] |= horizontal;
+        axes[1] |= vertical;
+        if (hidden && !clip.hidden) || (hidden == clip.hidden && page < clip.page) {
+            clip.page = page;
+            clip.hidden = hidden;
         }
     }
 
@@ -618,20 +724,24 @@ impl PlacementChecks {
     }
 
     pub fn has_hidden_pages(&self) -> bool {
-        !self.back_hidden.is_empty() || !self.gutter_hidden.is_empty()
+        !self.edge_hidden.is_empty() || !self.gutter_hidden.is_empty()
     }
 
-    pub fn warnings(&self) -> Vec<StructuredWarning> {
+    pub fn warnings(&self, spec: &ImpositionSpec) -> Vec<StructuredWarning> {
         let mut warnings = Vec::new();
         warnings.extend(self.sizes.warning());
-        if let Some(b) = &self.back {
+        if let Some(e) = &self.edge
+            && let Some(side) = ClipSide::of(e.front != [false; 2], e.back != [false; 2])
+        {
             warnings.push(
                 StructuredWarning::back_page_clipped(
-                    b.horizontal,
-                    b.vertical,
-                    self.back_hidden.iter().copied().collect(),
+                    side,
+                    e.front[0] || e.back[0],
+                    e.front[1] || e.back[1],
+                    self.edge_hidden.iter().copied().collect(),
+                    ImpositionShiftField::reducing(spec, e.front, e.back),
                 )
-                .on_page(Some(b.page)),
+                .on_page(Some(e.page)),
             );
         }
         if let Some(g) = &self.gutter {
