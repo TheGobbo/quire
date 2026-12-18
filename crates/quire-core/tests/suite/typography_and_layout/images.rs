@@ -914,7 +914,9 @@ fn lowering_width_percent_keeps_natural_cap_and_never_lowers_dpi() {
     assert!(!spec.cap_to_natural_size);
     let uncapped = inspect_image(&id, &asset, &spec, &layout);
     assert!(uncapped.effective_dpi.unwrap() < 150.0);
-    assert_eq!(uncapped.effective_width_percent, Some(100.0));
+    // The percent comes back through millimetres, so it can miss 100 in the last bit.
+    let full = uncapped.effective_width_percent.unwrap();
+    assert!((full - 100.0).abs() < 1e-9, "{full}");
 }
 
 #[test]

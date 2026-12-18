@@ -1853,6 +1853,7 @@ mod tests {
         vol.author_line = Some("Private Author".into());
         vol.paper_caliper_mm = 0.14;
         vol.layout.trim_width_mm = 135.0;
+        vol.layout.page_size = PageSizeMode::Fixed;
         vol.layout.trim_height_mm = 205.0;
         vol.layout.font_size_pt = 11.5;
         vol.layout.text_direction = TextDirection::Rtl;
@@ -2545,6 +2546,7 @@ mod tests {
 
         let sv = &mut src_project.volumes[0];
         sv.layout.trim_width_mm = 140.0;
+        sv.layout.page_size = PageSizeMode::Fixed;
         sv.layout.font_family = "Uninstalled House Serif".into();
         sv.layout.font_size_pt = 11.2;
         sv.layout.scene_break_asset = Some(AssetId("ornaments/exact.svg".into()));
@@ -2679,7 +2681,10 @@ mod tests {
         assert_eq!(undone.reverted_action, "apply_preset");
         for vol_id in [1, 2] {
             let view = dst_session.get_volume_settings(vol_id).unwrap();
-            assert_eq!(view.layout.trim_width_mm, 148.0);
+            assert_eq!(
+                view.layout.trim_width_mm,
+                LayoutSpec::default().trim_width_mm
+            );
             assert_eq!(view.imposition.format, ImpositionFormat::Folio);
         }
 
@@ -2832,6 +2837,7 @@ mod tests {
             let mut project = make_two_volume_project();
             for vol in &mut project.volumes {
                 vol.layout.trim_width_mm = 140.0;
+                vol.layout.page_size = PageSizeMode::Fixed;
                 vol.layout.text_direction = TextDirection::Rtl;
                 vol.layout.page_direction = PageDirection::Rtl;
                 vol.imposition.page_direction = PageDirection::Rtl;
@@ -3109,6 +3115,7 @@ mod tests {
             serde_json::from_str(&exported.preset_json).expect("parse exported preset");
         val["schema_version"] = serde_json::json!(2);
         val["layout"]["trim_width_mm"] = serde_json::json!(140.0);
+        val["layout"]["page_size"] = serde_json::json!("fixed");
         val["layout"]["chapter_title_case"] = serde_json::json!("title_case_v2");
         val["layout"]["opening_lead_in"] = serde_json::json!("first_sentence");
         val["layout"]["running_head_recto"] = serde_json::json!("section_only");
