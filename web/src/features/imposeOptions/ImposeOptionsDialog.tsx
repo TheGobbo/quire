@@ -158,12 +158,15 @@ export function ImposeOptionsDialog() {
   const [creepPick, setCreepPick] = useState<{ format: ImpositionFormat; view: CreepView } | null>(
     null,
   );
-  // A new paper leaves the inner sheet: its pages may land elsewhere.
+  const { flush, fieldOptions, invalidate } = useOptionDrafts('imposeOptions');
+  // A new paper leaves the inner sheet: its pages may land elsewhere. Like every edit, it cancels
+  // a Close still waiting on a write.
   const storeApi = useStudioStoreApi();
   const readSheet = useCallback(() => storeApi.getState().volumeSettings?.imposition, [storeApi]);
   const sheetPicks = useSheetPicks(
     imp,
     (patch) => {
+      invalidate();
       setInnerSheet(false);
       void updateImposition(patch);
     },
@@ -233,7 +236,6 @@ export function ImposeOptionsDialog() {
   // PDF counts and page boxes come from the session. For manuscripts send the count before filtering.
   const logicalPages = pdf ? null : diagnostics?.total_pages ?? vol?.estimated_pages ?? null;
 
-  const { flush, fieldOptions, invalidate } = useOptionDrafts('imposeOptions');
   const fallbackFieldError = t('errors.invalidSettings');
   const customSigsError = (raw: string) =>
     bounds ? parseCustomSigDraft(raw, bounds.sheets_per_signature, t).error : null;
