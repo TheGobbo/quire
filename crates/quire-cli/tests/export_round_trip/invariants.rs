@@ -122,8 +122,15 @@ pub fn replacing_with_own_export_keeps_the_book(audit: &Audit) -> Vec<String> {
             .filter(|l| l.allowance == Allowance::QuireSetting)
             .map(|l| l.feature)
             .collect();
+        // Replace keeps chapters the default export left out, so a feature the trip dropped may
+        // keep part of its count: it lands between the book's count and the trip's.
         for change in &r.changes {
-            if settings.contains(&change.feature) || !trip.contains(&change) {
+            let explained = trip.iter().any(|t| {
+                t.feature == change.feature
+                    && t.before == change.before
+                    && (t.after.min(t.before)..=t.after.max(t.before)).contains(&change.after)
+            });
+            if settings.contains(&change.feature) || !explained {
                 out.push(format!("replace {name}: {change}"));
             }
         }
