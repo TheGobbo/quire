@@ -136,8 +136,13 @@ function settingsOf(field: ImposeOptionsField, values: ImposeOptionsFormValues) 
 }
 
 /** The Sheet layout for `shown`, with the user pointing at `part`. */
-function renderSheet(spec: ImposeOptionsFormValues, shown: ImposeSheetFace, part: ImposePreviewLink | null) {
-  const preview = corePreview(spec, sheetFaceQuery(shown));
+function renderSheet(
+  spec: ImposeOptionsFormValues,
+  shown: ImposeSheetFace,
+  part: ImposePreviewLink | null,
+  query: ImpositionPreviewQuery = {},
+) {
+  const preview = corePreview(spec, { ...sheetFaceQuery(shown), ...query });
   return renderImposeOptionsPreview({
     ctx: {
       view: 'sheet',
@@ -297,5 +302,33 @@ describe('The page size part of Sheet layout', () => {
     }
     // The outer sheet of the first signature prints page 1 on one of its two faces.
     expect(onPageOne).toBe(FORMATS.length);
+  });
+});
+
+describe('Every page slot of Sheet layout', () => {
+  it('draws a blank page as an outline with no text, and every printed page with its number', () => {
+    for (const format of FORMATS) {
+      for (const face of FACES) {
+        // Three pages of text leave most slots blank; with no book every slot is.
+        for (const logical_pages of [3, null]) {
+          const where = `${format} ${face.inner ? 'inner' : 'outer'} ${face.side} ${logical_pages ?? 'no book'}`;
+          const spec = bareSpec(format, 2);
+          const host = document.createElement('div');
+          host.innerHTML = renderToStaticMarkup(
+            createElement(Fragment, null, renderSheet(spec, face, null, { logical_pages }).figure),
+          );
+          const blocks = Array.from(host.querySelectorAll('[data-testid="impose-preview-page-block"]'));
+          const cells = corePreview(spec, { ...sheetFaceQuery(face), logical_pages }).sheet.cells;
+          expect(blocks.length, where).toBe(cells.length);
+          blocks.forEach((block, i) => {
+            const blank = cells[i]!.source_page === null;
+            expect(block.hasAttribute('data-blank'), `${where} slot ${i}`).toBe(blank);
+            expect(block.querySelector('[data-page-label]') === null, `${where} slot ${i}`).toBe(blank);
+            if (blank) expect(block.children.length, `${where} slot ${i}`).toBe(0);
+          });
+          if (logical_pages === null) expect(blocks.every((b) => b.hasAttribute('data-blank')), where).toBe(true);
+        }
+      }
+    }
   });
 });
