@@ -106,20 +106,21 @@ pub enum ImpositionShiftField {
 impl ImpositionShiftField {
     /// The fields whose move toward zero shrinks a clip, given the axes
     /// `[horizontal, vertical]` each face is clipped on. A front moves by the
-    /// print correction alone. A back moves by `side_offset_mm(true)`, so a
-    /// field helps when its value pushes that translation the same way.
+    /// print correction alone, so a nonzero one helps. A back moves by
+    /// `side_offset_mm(true)`, so a field helps when its value pushes that
+    /// translation the same way. A field at zero is never named.
     pub(crate) fn reducing(spec: &ImpositionSpec, front: [bool; 2], back: [bool; 2]) -> Vec<Self> {
         let (ux, uy) = spec.side_offset_mm(true);
         let same_way = |value: f64, moved: f64| value * moved > 0.0;
         let candidates = [
             (
                 Self::PrintOffsetX,
-                front[0],
+                front[0] && spec.print_offset_x_mm != 0.0,
                 back[0] && same_way(-spec.print_offset_x_mm, ux),
             ),
             (
                 Self::PrintOffsetY,
-                front[1],
+                front[1] && spec.print_offset_y_mm != 0.0,
                 back[1] && same_way(spec.print_offset_y_mm, uy),
             ),
             (
@@ -3535,7 +3536,8 @@ mod tests {
     };
 
     /// A clip warning names exactly the fields that, moved toward zero, move
-    /// the clipped face back: the face's translation on that axis shrinks.
+    /// the clipped face back: the face's translation on that axis shrinks. A
+    /// field already at zero is never named.
     #[test]
     fn clip_fields_are_the_ones_that_pull_the_clipped_face_back() {
         use ImpositionShiftField::*;
@@ -3577,13 +3579,15 @@ mod tests {
                     let ctx = format!("centre ({cx}, {cy}) back ({bx}, {by}) axis {axis}");
                     let back = ImpositionShiftField::reducing(&spec, [false; 2], clipped);
                     let front = ImpositionShiftField::reducing(&spec, clipped, [false; 2]);
-                    assert_eq!(front, [fields[0]], "{ctx}");
-                    for field in fields {
-                        let pulls_back = shift(&nudged(field), true) < shift(&spec, true);
-                        assert_eq!(back.contains(&field), pulls_back, "{ctx}: {field:?}");
-                    }
                     let both = ImpositionShiftField::reducing(&spec, clipped, clipped);
-                    assert!(both.contains(&fields[0]), "{ctx}");
+                    for field in fields {
+                        let pulls =
+                            |is_back| shift(&nudged(field), is_back) < shift(&spec, is_back);
+                        let ctx = format!("{ctx}: {field:?}");
+                        assert_eq!(front.contains(&field), pulls(false), "{ctx}");
+                        assert_eq!(back.contains(&field), pulls(true), "{ctx}");
+                        assert_eq!(both.contains(&field), pulls(false) || pulls(true), "{ctx}");
+                    }
                 }
             }
         }
