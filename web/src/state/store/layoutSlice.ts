@@ -69,6 +69,11 @@ function defersTypographyPreview(modal: StudioModalKind | undefined): boolean {
   return modal === 'bookOptions' || modal === 'pagePaper' || modal === 'pageDesign' || modal === 'assets';
 }
 
+/** Dialogs that change the sheets: the canvas behind them re-imposes once they close. */
+function defersImposeWork(modal: StudioModalKind | undefined): boolean {
+  return modal === 'imposeOptions' || modal === 'signatures' || modal === 'pagePaper';
+}
+
 export type LayoutSliceActions = Pick<
   StudioActions,
   'updateTypography' | 'stageImposition' | 'updateImposition' | 'nudgeTrailingPages'
@@ -320,9 +325,7 @@ export function createLayoutSlice(
             if (get().activeVolumeId !== volId) return true;
             h.retireInspectorPages();
             const state = get();
-            const modalDeferred =
-              state.activeModal?.kind === 'imposeOptions' ||
-              state.activeModal?.kind === 'signatures';
+            const modalDeferred = defersImposeWork(state.activeModal?.kind);
 
             if (
               nextPatch.page_direction !== undefined &&
@@ -391,8 +394,7 @@ export function createLayoutSlice(
         !rt.disposed && state.projectGen === rt.impInFlightGen &&
         state.reimposeOwed && state.volumeSettings
       ) {
-        const modal = state.activeModal?.kind;
-        if (modal === 'imposeOptions' || modal === 'signatures') {
+        if (defersImposeWork(state.activeModal?.kind)) {
           rt.pendingReimpose = true;
         } else {
           rt.pendingReimpose = false;
