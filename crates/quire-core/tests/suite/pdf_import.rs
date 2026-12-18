@@ -253,10 +253,12 @@ fn import_pdf_imposes_roundtrips_archive_and_supports_undo_redo() {
     assert_eq!(diag.signature_plan.sheets_per_sig, vec![4]);
     assert!(diag.chapters.is_empty());
     // A new book's only finding is the printer it has not checked yet.
-    assert!(
+    assert_eq!(
         diag.structured_warnings
             .iter()
-            .all(|w| w.code == quire_core::diagnostics::WarningCode::PrinterNotChecked),
+            .map(|w| w.code)
+            .collect::<Vec<_>>(),
+        [quire_core::diagnostics::WarningCode::PrinterNotChecked],
         "{:?}",
         diag.warnings
     );
