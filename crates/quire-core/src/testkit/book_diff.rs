@@ -16,7 +16,7 @@ use std::fmt;
 use crate::model::{
     Asset, AssetId, Block, Caption, ImageSpec, Inline, LiteraryNode, NodeId, NodeKind,
     OrderedListStyle, PageDirection, Project, SourceWritingMode, TextAlign, Work,
-    image_source_caption,
+    image_source_caption, normalize_inlines,
 };
 
 /// One countable thing a book can hold.
@@ -505,6 +505,49 @@ fn same_picture(expected: &Asset, actual: &Asset) -> bool {
     matches!((pixels(expected), pixels(actual)), (Some(e), Some(a)) if e == a)
 }
 
+/// A block with its inline runs in the form print reads them ([`normalize_inlines`]): runs of
+/// one style side by side are one run, and italic inside italic is italic. Two blocks with the
+/// same printed form look the same on the page.
+fn printed_form(block: &Block) -> Block {
+    let norm = |inlines: &Vec<Inline>| normalize_inlines(inlines.clone());
+    match block {
+        Block::Paragraph { content, align } => Block::Paragraph {
+            content: norm(content),
+            align: *align,
+        },
+        Block::Heading {
+            level,
+            content,
+            align,
+        } => Block::Heading {
+            level: *level,
+            content: norm(content),
+            align: *align,
+        },
+        Block::List {
+            ordered,
+            items,
+            start,
+            list_style,
+        } => Block::List {
+            ordered: *ordered,
+            items: items.iter().map(norm).collect(),
+            start: *start,
+            list_style: *list_style,
+        },
+        Block::Table { headers, rows } => Block::Table {
+            headers: headers.iter().map(norm).collect(),
+            rows: rows.iter().map(|r| r.iter().map(norm).collect()).collect(),
+        },
+        Block::Preformatted { content, language } => Block::Preformatted {
+            content: norm(content),
+            language: language.clone(),
+        },
+        Block::BlockQuote(inner) => Block::BlockQuote(inner.iter().map(printed_form).collect()),
+        other => other.clone(),
+    }
+}
+
 fn has_visible_text(inlines: &[Inline]) -> bool {
     inlines.iter().any(|inline| {
         let mut text = String::new();
@@ -655,12 +698,54 @@ impl DiffContext<'_> {
                 (Block::BlockQuote(ei), Block::BlockQuote(ai)) => {
                     self.blocks(ei, ai, &format!("{here} quote"));
                 }
-                _ if eb != ab => {
+                _ if printed_form(eb) != printed_form(ab) => {
                     self.out
                         .push(format!("{here}:\n    expected {eb:?}\n    actual   {ab:?}"));
                 }
                 _ => {}
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn book(content: Vec<Inline>) -> Work {
+        Work {
+            tree: vec![LiteraryNode {
+                id: NodeId(1),
+                kind: NodeKind::Chapter,
+                title: "One".into(),
+                blocks: vec![Block::paragraph(content)],
+                children: Vec::new(),
+            }],
+            ..Work::default()
+        }
+    }
+
+    #[test]
+    fn books_that_print_alike_are_the_same_book() {
+        let text = |s: &str| Inline::Text(s.into());
+        let nested = book(vec![Inline::Emphasis(vec![
+            text("to con"),
+            Inline::Strong(vec![Inline::Emphasis(vec![text("vert")])]),
+        ])]);
+        let flat = book(vec![Inline::Emphasis(vec![
+            text("to con"),
+            Inline::Strong(vec![text("vert")]),
+        ])]);
+        assert!(work_differences(&nested, &flat).is_empty());
+
+        let split = book(vec![
+            Inline::Emphasis(vec![text("Forbidden")]),
+            Inline::Emphasis(vec![text("Love")]),
+        ]);
+        let joined = book(vec![Inline::Emphasis(vec![text("ForbiddenLove")])]);
+        assert!(work_differences(&split, &joined).is_empty());
+
+        let bold = book(vec![Inline::Strong(vec![text("ForbiddenLove")])]);
+        assert_eq!(work_differences(&joined, &bold).len(), 1);
     }
 }
