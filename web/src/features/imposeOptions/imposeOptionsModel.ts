@@ -12,6 +12,7 @@ import type {
   ImposePreviewTab,
   ImposeSheetFace,
 } from './imposePreviewStage';
+import { buildSheetResetPatch } from './sheetFields';
 
 export type {
   ImposePreviewLink,
@@ -66,8 +67,8 @@ export function buildDefaultSewing(bounds: ContractBounds['imposition']) {
 
 /**
  * Non-numeric defaults for Reset Defaults (numeric defaults come from `ContractBounds['imposition']`).
- * Sheet size, orientation and fold show here too, but they are the press setup shared with the
- * Impose ribbon, so Reset keeps them; so do the fold, trim and collation mark switches.
+ * The fold, trim and collation mark switches live only here, so Reset covers them. The paper and
+ * fold come from `buildSheetResetPatch`, which Page & Paper shares.
  */
 // mirrors crates/quire-core/src/model/imposition.rs (ImpositionSpec::default)
 export const IMPOSE_DIALOG_ENUM_DEFAULTS = {
@@ -81,16 +82,23 @@ export const IMPOSE_DIALOG_ENUM_DEFAULTS = {
   scaling_mode: 'original',
   page_positioning: 'spine_aligned',
   source_rotation: 'none',
+  fold_marks: false,
+  trim_marks: false,
+  collation_marks: true,
   spine_bounds_marks: false,
   mark_tone: 'black',
   mark_line_style: 'solid',
 } as const satisfies ImpositionPatch;
 
-/** Builds the full Reset Defaults patch combining enum defaults with core `ContractBounds`. */
+/**
+ * Builds the Reset Defaults patch for every field Impose Options shows, from the enum defaults and
+ * core `ContractBounds`. Gathering switches and flyleaves belong to the Signatures Map.
+ */
 export function buildImposeDialogResetPatch(
   bounds: ContractBounds['imposition'],
 ): ImpositionPatch {
   return {
+    ...buildSheetResetPatch(bounds),
     ...IMPOSE_DIALOG_ENUM_DEFAULTS,
     sheets_per_signature: bounds.sheets_per_signature.default,
     back_offset_x_mm: bounds.back_offset_x_mm.default,
