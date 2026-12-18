@@ -149,6 +149,18 @@ fn every_fold_on_every_listed_sheet_prints_the_page_at_its_own_size_or_names_the
                                         || *room_height_mm < TRIM_HEIGHT_MIN_MM,
                                     "{case}: refused with room {room_width_mm}×{room_height_mm}"
                                 );
+                                // Refused only when turning the sheet would not make room either.
+                                let mut probe = before[0].imposition.clone();
+                                probe.format = format;
+                                for sheet in [probe.clone(), probe.turned()] {
+                                    let (w, h) = sheet.cell_available_mm();
+                                    assert!(
+                                        w < TRIM_WIDTH_MIN_MM || h < TRIM_HEIGHT_MIN_MM,
+                                        "{case}: refused though a {}×{} sheet has room {w}×{h}",
+                                        sheet.sheet_width_mm,
+                                        sheet.sheet_height_mm
+                                    );
+                                }
                                 assert_eq!(session.project().unwrap().volumes, before, "{case}");
                                 assert_eq!(session.state_version(), version, "{case}");
                             }

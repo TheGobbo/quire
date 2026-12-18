@@ -1853,6 +1853,13 @@ impl LayoutSpec {
         }
     }
 
+    /// Whether a Fit page on `imposition`'s sheet and fold clears the smallest page on both axes.
+    pub fn fit_room_clears_floor(imposition: &ImpositionSpec) -> bool {
+        let b = BOUNDS.layout;
+        let (room_w, room_h) = imposition.cell_available_mm();
+        room_w >= b.trim_width_mm.min && room_h >= b.trim_height_mm.min
+    }
+
     /// For a `fit_sheet` layout, makes the trim the room one page has on `imposition`'s sheet and
     /// fold, capped at the largest trim, and carries the anchored margins to it on each axis
     /// (see [`carry_margins`]). The anchor is set from the current margins first when absent,
@@ -1863,7 +1870,7 @@ impl LayoutSpec {
         }
         let b = BOUNDS.layout;
         let (room_w, room_h) = imposition.cell_available_mm();
-        if room_w < b.trim_width_mm.min || room_h < b.trim_height_mm.min {
+        if !Self::fit_room_clears_floor(imposition) {
             return Err(SpecError::Room(RoomShortfall::FitPage {
                 fields: [
                     "format",

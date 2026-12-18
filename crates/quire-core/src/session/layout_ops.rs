@@ -47,17 +47,25 @@ fn optional_title_line(
     Ok(cleaned)
 }
 
-/// After a fold change, turns the sheet when that keeps the book's page: a Fit page keeps its
-/// shape (portrait, landscape or square, then the closest proportions), a fixed page prints
-/// largest. A tie keeps the sheet as it is.
+/// After a fold change, turns the sheet when that keeps the book's page: a Fit page takes the
+/// only orientation with room for the smallest page, else keeps its shape (portrait, landscape
+/// or square, then the closest proportions); a fixed page prints largest. A tie keeps the sheet
+/// as it is.
 fn turned_for_page(imposition: ImpositionSpec, layout: &LayoutSpec) -> ImpositionSpec {
     let turned = imposition.turned();
     let (width, height) = (layout.trim_width_mm, layout.trim_height_mm);
     let better = match layout.page_size {
-        PageSizeMode::FitSheet => {
-            shape_distance(turned.cell_available_mm(), (width, height))
-                < shape_distance(imposition.cell_available_mm(), (width, height))
-        }
+        PageSizeMode::FitSheet => match (
+            LayoutSpec::fit_room_clears_floor(&imposition),
+            LayoutSpec::fit_room_clears_floor(&turned),
+        ) {
+            (false, true) => true,
+            (true, false) => false,
+            _ => {
+                shape_distance(turned.cell_available_mm(), (width, height))
+                    < shape_distance(imposition.cell_available_mm(), (width, height))
+            }
+        },
         PageSizeMode::Fixed => {
             upright_page_scale(&turned, width, height)
                 > upright_page_scale(&imposition, width, height)
