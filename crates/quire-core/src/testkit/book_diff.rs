@@ -59,7 +59,9 @@ pub enum Feature {
     OrderedList,
     UnorderedList,
     ListItem,
-    /// Lists numbered other than 1, 2, 3: a start past 1, or letters or Roman numerals.
+    /// Ordered lists that start past 1.
+    ListStart,
+    /// Ordered lists numbered with letters or Roman numerals.
     ListNumbering,
     Table,
     /// Tables with a header row.
@@ -299,11 +301,12 @@ impl Inventory {
                     self.add(kind, 1);
                     self.add(Feature::ListItem, items.len());
                     self.add(
+                        Feature::ListStart,
+                        usize::from(start.is_some_and(|s| s != 1)),
+                    );
+                    self.add(
                         Feature::ListNumbering,
-                        usize::from(start.is_some_and(|s| s != 1))
-                            + usize::from(
-                                list_style.is_some_and(|s| s != OrderedListStyle::Decimal),
-                            ),
+                        usize::from(list_style.is_some_and(|s| s != OrderedListStyle::Decimal)),
                     );
                     for item in items {
                         self.count_inlines(item);
