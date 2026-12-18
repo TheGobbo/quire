@@ -1391,7 +1391,7 @@ mod tests {
             let words: Vec<_> = texts.iter().map(|t| t.text.as_str()).collect();
             let all = words.join(" ");
             assert!(
-                !all.contains("LONG") && !all.contains("SHORT EDGES"),
+                !all.contains("LONG EDGES") && !all.contains("SHORT EDGES"),
                 "{all}"
             );
             assert!(

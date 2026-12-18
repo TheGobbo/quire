@@ -4363,3 +4363,25 @@ fn archive_roundtrip_preserves_deliberate_exclusions_and_merged_heading_kinds() 
         "original BackMatter kind must survive archive save/load across merge then split"
     );
 }
+
+#[test]
+fn a_new_book_flips_on_the_long_edge_and_an_archive_keeps_its_stored_flip_edge() {
+    use quire_core::model::FlipEdge;
+
+    let project = Project::from_work(portable_make_work());
+    assert_eq!(project.volumes[0].imposition.flip_edge, FlipEdge::LongEdge);
+
+    // A book saved with the old default keeps it: the stored value wins over the new default.
+    let mut short = project;
+    short.volumes[0].imposition.flip_edge = FlipEdge::ShortEdge;
+    let archive = export_project_archive(&short).unwrap();
+    let stored = import_project_archive(&archive).unwrap();
+    assert_eq!(stored.volumes[0].imposition.flip_edge, FlipEdge::ShortEdge);
+
+    let mut session = QuireSession::new();
+    session.load_project_archive(&archive).unwrap();
+    assert_eq!(
+        session.get_volume_settings(1).unwrap().imposition.flip_edge,
+        FlipEdge::ShortEdge
+    );
+}
