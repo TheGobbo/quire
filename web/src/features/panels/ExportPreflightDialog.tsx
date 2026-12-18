@@ -1,6 +1,6 @@
 import { type ReactNode, useId } from 'react';
 import { formatStructuredWarningAtPage } from '@/client/humanizeError';
-import { exportFileLine, printFold, printPaper, printSides, printSize } from '@/features/printSummary';
+import { exportFileLine, printFold, printPaper, printPrinter, printSides, printSize } from '@/features/printSummary';
 import { useImposeOptionsSpotlight } from '@/features/ribbon/useRibbonSpotlight';
 import { useI18n } from '@/i18n';
 import { preflightSources, printPreflight } from './printPreflight';
@@ -51,8 +51,10 @@ export function ExportPreflightDialog() {
     : blocker ? 'preflight.titleHidden'
     : kind === 'reading' ? 'preflight.titleReading' : 'preflight.title';
 
-  // What stops the print is named in full. Every other finding is counted once, by kind.
+  // What stops the print is named in full. Every other finding is counted once, by kind. The
+  // Printer row is the one mention of an unchecked printer.
   const stopping = engineWarnings.filter((w) => blocksPrint(w, delivery));
+  const printerRowWarnings = engineWarnings.filter((w) => w.code === 'printer_not_checked').length;
   const problems = [
     ...oversized.map((img) => t('common.colonPair', {
       a: img.export_name || img.asset_id.split('/').pop() || img.asset_id,
@@ -61,7 +63,7 @@ export function ExportPreflightDialog() {
     ...stopping.map((w) => formatStructuredWarningAtPage(w, i18n)),
   ];
   const gist = ([
-    [engineWarnings.length - stopping.length, 'preflight.gistLayout'],
+    [engineWarnings.length - stopping.length - printerRowWarnings, 'preflight.gistLayout'],
     [imageItems.filter((img) => !isOversizedImage(img)).length, 'preflight.gistImages'],
     [shortItems.length, 'preflight.gistShortEnds'],
     [widowItems.length, 'preflight.gistLoneLines'],
@@ -88,13 +90,17 @@ export function ExportPreflightDialog() {
     </div>
   );
   // Each Change opens Impose & Sewing Options on the section that holds its setting. Only the
-  // whole sheets PDF comes back here after they close.
-  const choice = (row: string, label: string, value: string, selector: string) => (
+  // whole sheets PDF comes back here after they close. A Signatures Map download offers no Change,
+  // except to check a printer that was never checked: that closes the Signatures Map first.
+  const choice = (
+    row: string, label: string, value: string, selector: string,
+    { action = t('preflight.change'), beacon = label, always = false } = {},
+  ) => (
     <>
       <dt id={`${rowId}-${row}`}>{label}</dt>
       <dd>
         <span>{value}</span>
-        {!delivery && (
+        {(!delivery || always) && (
           <QButton
             variant="secondary"
             size="xs"
@@ -102,14 +108,24 @@ export function ExportPreflightDialog() {
             ariaDescribedBy={`${rowId}-${row}`}
             onClick={() => {
               cancelExportPreflight();
-              showImposeControl(selector, label, { returnToPrintCheck: true });
+              if (delivery) setSignaturesDialogOpen(false, { returnToImposeOptions: false });
+              showImposeControl(selector, beacon, { returnToPrintCheck: !delivery });
             }}
           >
-            {t('preflight.change')}
+            {action}
           </QButton>
         )}
       </dd>
     </>
+  );
+  const printerRow = imposition && choice(
+    'printer',
+    t('preflight.printer'),
+    imposition.printer_checked ? printPrinter(i18n, imposition) : t('preflight.printerUnchecked'),
+    '[data-testid="input-print-offset-x"]',
+    imposition.printer_checked
+      ? { beacon: t('impose.printOffsetX') }
+      : { action: t('impose.checkPrinter'), beacon: t('impose.printOffsetX'), always: true },
   );
 
   return (
@@ -197,6 +213,7 @@ export function ExportPreflightDialog() {
               {choice('sides', t('preflight.sides'), printSides(t, imposition), '[data-testid="select-duplex-mode-dialog"]')}
               {choice('paper', t('preflight.paper'), printPaper(i18n, imposition), '[data-testid="select-sheet-preset-dialog"]')}
               {choice('fold', t('impose.format'), printFold(t, imposition), '[data-testid="select-impose-format-dialog"]')}
+              {printerRow}
             </dl>
             <p className={styles.quiet}>{t('preflight.printerNote')}</p>
           </section>

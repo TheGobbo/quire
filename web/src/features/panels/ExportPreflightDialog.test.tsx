@@ -46,14 +46,24 @@ afterEach(() => {
   while (cleanups.length) cleanups.pop()!();
 });
 
-/** A book with `findings`, printed with `imposition` on `layout`, and the check mounted over it. */
+const UNCHECKED = {
+  code: 'printer_not_checked',
+  message: 'The printer position is not checked.',
+  informational: false,
+  detail: { kind: 'printer_not_checked' },
+} as StructuredWarning;
+
+/**
+ * A book with `findings`, printed with `imposition` on `layout`, and the check mounted over it.
+ * Its printer is checked unless `imposition` says otherwise.
+ */
 async function openBook(
   findings: Findings,
   imposition: Partial<ImpositionSpec> = {},
   layout: Partial<LayoutSpec> = {},
 ) {
   let settings = makeTestVolumeSettings();
-  settings.imposition = { ...settings.imposition, ...imposition };
+  settings.imposition = { ...settings.imposition, printer_checked: true, ...imposition };
   settings.layout = { ...settings.layout, ...layout };
   const base = createMockClient();
   const client = createMockClient({
@@ -66,6 +76,12 @@ async function openBook(
     compileBook: async (volId, opts) => {
       const out = await base.compileBook(volId, opts);
       return { ...out, diagnostics: { ...out.diagnostics, ...findings, signature_plan: BASE_SIGNATURE_PLAN } };
+    },
+    // The core reports a signature's sheet findings, an unchecked printer among them, in its file.
+    imposePdf: async (volId, signature) => {
+      const out = await base.imposePdf(volId, signature);
+      const sheet = findings.structured_warnings.filter((w) => w.code === 'printer_not_checked');
+      return { ...out, structured_warnings: [...(out.structured_warnings ?? []), ...sheet] };
     },
   });
   const triggerDownload = vi.fn();
@@ -122,6 +138,7 @@ const SHEET_ROWS = {
   Sides: 'Both sides, flip on short edge',
   Paper: 'A4 landscape (297\u00a0×\u00a0210\u00a0mm)',
   Fold: 'Folio (2 pages per side)',
+  Printer: 'Paper middle 0 / 0 mm · Back 0 / 0 mm',
 };
 const USUAL_FINDINGS = [
   '2images that may print blurry',
@@ -142,7 +159,7 @@ describe('the check before a Print Sheets PDF', () => {
       highlight: null,
       findings: USUAL_FINDINGS,
       problems: [],
-      change: ['sides', 'paper', 'fold'],
+      change: ['sides', 'paper', 'fold', 'printer'],
       inspect: 'Open Craft Inspector',
       download: 'Download',
     });
@@ -162,7 +179,7 @@ describe('the check before a Print Sheets PDF', () => {
       rows: SHEET_ROWS,
       highlight: null,
       findings: [],
-      change: ['sides', 'paper', 'fold'],
+      change: ['sides', 'paper', 'fold', 'printer'],
       inspect: null,
       download: 'Download',
     });
@@ -211,6 +228,7 @@ describe('the check before a Print Sheets PDF', () => {
     ['sides', 'Sides', 'select-duplex-mode-dialog'],
     ['paper', 'Paper', 'select-sheet-preset-dialog'],
     ['fold', 'Fold', 'select-impose-format-dialog'],
+    ['printer', 'Printer', 'input-print-offset-x'],
   ])('Change beside %s points Impose & Sewing Options at that setting and keeps the way back', async (row, label, control) => {
     const book = await openBook(USUAL);
     await book.request((s) => s.requestExportPdf('imposed'));
@@ -243,6 +261,44 @@ describe('the check before a Print Sheets PDF', () => {
     expect(book.triggerDownload.mock.calls[0]?.[1]).toMatch(/-imposed-fronts-a4\.pdf$/);
   });
 
+  it('reads a checked printer as its four offsets, with their signs', async () => {
+    const book = await openBook(NONE, {
+      print_offset_x_mm: 0, print_offset_y_mm: 1, back_offset_x_mm: 0.5, back_offset_y_mm: -0.25,
+    });
+    await book.request((s) => s.requestExportPdf('imposed'));
+    expect(book.read()?.rows.Printer).toBe('Paper middle 0 / +1.0 mm · Back +0.5 / \u22120.25 mm');
+    expect(book.byTestId('preflight-change-printer')?.textContent).toBe('Change');
+  });
+
+  it('names an unchecked printer once, in its own row, and Check printer opens Paper middle ΔX', async () => {
+    const book = await openBook({ ...USUAL, structured_warnings: [UNCHECKED] }, { printer_checked: false });
+    await book.request((s) => s.requestExportPdf('imposed'));
+    expect(book.read()).toMatchObject({
+      sections: ['Your print choices', 'Craft Inspector still shows'],
+      rows: { ...SHEET_ROWS, Printer: 'Not checked' },
+      findings: USUAL_FINDINGS,
+      change: ['sides', 'paper', 'fold', 'printer'],
+      inspect: 'Open Craft Inspector',
+      download: 'Download',
+    });
+    const check = book.byTestId('preflight-change-printer')!;
+    expect(check.textContent).toBe('Check printer');
+    await act(async () => check.click());
+    expect(book.read()).toBeNull();
+    expect(book.store.getState().spotlight?.selector).toBe('[data-testid="input-print-offset-x"]');
+    expect(book.store.getState().activeModal).toEqual({ kind: 'imposeOptions', returnToPrintCheck: true });
+  });
+
+  it('counts an unchecked printer that is the only finding, and still offers the Craft Inspector', async () => {
+    const book = await openBook({ ...NONE, structured_warnings: [UNCHECKED] }, { printer_checked: false });
+    await book.request((s) => s.requestExportPdf('imposed'));
+    expect(book.read()).toMatchObject({
+      sections: ['Your print choices'],
+      findings: [],
+      inspect: 'Open Craft Inspector',
+    });
+  });
+
   it('does not come back when Impose & Sewing Options were opened on their own', async () => {
     const book = await openBook(USUAL);
     act(() => book.store.getState().setImposeOptionsOpen(true));
@@ -271,6 +327,17 @@ describe('the check before a Signatures Map download', () => {
     });
     // A single signature's findings also come from the rest of the book.
     expect(book.byTestId('preflight-findings')?.textContent?.includes('Signature and book')).toBe(scope);
+  });
+
+  it('lets an unchecked printer be checked, closing the Signatures Map first', async () => {
+    const book = await openBook({ ...NONE, structured_warnings: [UNCHECKED] }, { printer_checked: false });
+    act(() => book.store.getState().setSignaturesDialogOpen(true));
+    await book.request((s) => s.downloadSignaturePdf(1));
+    expect(book.read()).toMatchObject({ rows: { Printer: 'Not checked' }, change: ['printer'] });
+    await act(async () => book.byTestId('preflight-change-printer')!.click());
+    expect(book.read()).toBeNull();
+    expect(book.store.getState().spotlight?.selector).toBe('[data-testid="input-print-offset-x"]');
+    expect(book.store.getState().activeModal).toEqual({ kind: 'imposeOptions' });
   });
 
   it('still downloads at once when there is nothing to show', async () => {

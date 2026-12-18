@@ -193,6 +193,24 @@ export function printFold(t: Translate, imp: Pick<ImpositionSpec, 'format'>) {
   return t(FOLDS[imp.format]);
 }
 
+/** A printer offset with its sign, as the calibration sheet reads it. Zero has none. */
+function signedMm(formatNumber: FormatNumber, mm: number) {
+  if (mm === 0) return formatNumber(0, 0);
+  return `${mm > 0 ? '+' : '\u2212'}${printMm(formatNumber, Math.abs(mm), 1)}`;
+}
+
+/** The four printer offsets on one line, X before Y, named as Impose Options names them. */
+export function printPrinter(
+  { t, formatNumber }: NumberLabels,
+  imp: Pick<ImpositionSpec, 'print_offset_x_mm' | 'print_offset_y_mm' | 'back_offset_x_mm' | 'back_offset_y_mm'>,
+) {
+  const pair = (x: number, y: number) => `${signedMm(formatNumber, x)} / ${signedMm(formatNumber, y)}`;
+  return t('preflight.printerSummary', {
+    middle: pair(imp.print_offset_x_mm, imp.print_offset_y_mm),
+    back: pair(imp.back_offset_x_mm, imp.back_offset_y_mm),
+  });
+}
+
 /**
  * How pages land on the sheet at the core's placement scale. `percent` is null when they keep
  * their size; it rounds down, so a page shrunk by any amount never reads as 100%. `shrunk` marks
