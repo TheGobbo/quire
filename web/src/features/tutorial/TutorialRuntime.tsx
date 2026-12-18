@@ -26,6 +26,7 @@ import { useParagraphPractice, type ParagraphPractice } from './useParagraphPrac
 import { SAMPLE_MANIFEST, sampleFor, type SampleManifest } from './manifest';
 import { settingsKey, StepCheckpoints } from './stepCheckpoints';
 import type { WidowOrphanIssue } from '@/client/types';
+import { ChangeCuesContext } from './ChangeMarks';
 import { type EndingMove, movedEndings, pageToReveal, sameBreaks, shownCues } from './changeCues';
 import {
   breakExamples, type ChangeCue, changedEndings, checkRows, type Cue, curledPassage, firstChapterId, instructionFor, type RingEnv, type RingFind,
@@ -868,5 +869,9 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
     notifySurfaceMount,
   };
 
-  return <TutorialContext.Provider value={value}>{children}</TutorialContext.Provider>;
+  return (
+    <TutorialContext.Provider value={value}>
+      <ChangeCuesContext.Provider value={changeCues}>{children}</ChangeCuesContext.Provider>
+    </TutorialContext.Provider>
+  );
 }
