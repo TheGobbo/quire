@@ -13,11 +13,12 @@ export function topModalDialog(): HTMLElement | null {
   return null;
 }
 
-/** True while any dialog, phone sheet, nav drawer, or phone ribbon sheet covers the canvas. */
+/** Any dialog, alertdialog, or QSheet (modal or non-modal) that covers the canvas. */
+const CANVAS_OVERLAY_QUERY = '[role="dialog"], [role="alertdialog"], [data-q-sheet]';
+
+/** True while any dialog, alert, or QSheet covers the canvas. */
 export function canvasCoveredByOverlay(): boolean {
-  const overlays = document.querySelectorAll<HTMLElement>(
-    '[role="dialog"], [role="alertdialog"], #phone-ribbon-sheet',
-  );
+  const overlays = document.querySelectorAll<HTMLElement>(CANVAS_OVERLAY_QUERY);
   for (let i = overlays.length - 1; i >= 0; i -= 1) {
     const rect = overlays[i].getBoundingClientRect();
     if (rect.width > 0 && rect.height > 0) return true;
