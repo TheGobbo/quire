@@ -62,11 +62,20 @@ const HEADER_ASCENT_PCT: f64 = 28.0;
 const FOOTER_DESCENT_PCT: f64 = 32.0;
 /// A folio set on its own line, in the footer or in a head without running text.
 const FOLIO_SIZE_PT: f64 = 8.5;
+/// The line box's bottom edge below the baseline, as the text rules set it.
+const LINE_BOX_DESCENT_EM: f64 = 0.28;
+/// The highest ink a running head prints above its baseline. An accented
+/// capital rises past the 0.72 em line box. Calibration: in the bundled
+/// Liberation Serif the tallest accented capital is Bold Ĉ at 0.901 em
+/// (Regular Ů 0.887 em, É 0.858 em), rounded up. A head prints a plain-text
+/// title, so no superscript sets higher.
+const HEAD_INK_ASCENT_EM: f64 = 0.91;
 
 /// How far the running-head and folio lines stay from the trim's top and bottom
-/// edges, as `(top, bottom)` in mm. Each line box is 1 em tall: the book's text
-/// edges sit 0.72 em above and 0.28 em below the baseline. Without a head line
-/// the whole top margin is blank.
+/// edges, as `(top, bottom)` in mm. The head line's box sits on the head
+/// margin less its ascent share, and its ink reaches `HEAD_INK_ASCENT_EM`
+/// above the baseline. The folio line's box is 1 em tall below the foot
+/// margin's descent share. Without a head line the whole top margin is blank.
 pub(crate) fn marginal_clearance_mm(l: &LayoutSpec) -> (f64, f64) {
     let folio_head = l.page_number_position == PageNumberPosition::TopOuter;
     let head_pt = if l.running_headers {
@@ -83,7 +92,8 @@ pub(crate) fn marginal_clearance_mm(l: &LayoutSpec) -> (f64, f64) {
         folio_head.then_some(FOLIO_SIZE_PT)
     };
     let top = head_pt.map_or(l.margin_top_mm, |pt| {
-        l.margin_top_mm * (1.0 - HEADER_ASCENT_PCT / 100.0) - pt / MM_TO_PT
+        l.margin_top_mm * (1.0 - HEADER_ASCENT_PCT / 100.0)
+            - (LINE_BOX_DESCENT_EM + HEAD_INK_ASCENT_EM) * pt / MM_TO_PT
     });
     // Every position prints a folio in the footer of some page.
     let bottom = l.margin_bottom_mm * (1.0 - FOOTER_DESCENT_PCT / 100.0) - FOLIO_SIZE_PT / MM_TO_PT;
