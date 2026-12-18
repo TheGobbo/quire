@@ -184,8 +184,9 @@ describe('change cue lifetime', () => {
     // Step 4: the canvas sits on the title page; the first number prints on page 3.
     expect(pageToReveal([at('folio', 3)], new Set(), 1, 32)).toBe(3);
     expect(pageToReveal([at('folio', 3)], new Set(['folio']), 1, 32)).toBeNull();
-    // Page 3 shares the 2-3 spread with page 2: no turn.
-    expect(pageToReveal([at('folio', 3)], new Set(), 2, 32)).toBeNull();
+    // A phone shows one page: a cue on the facing page of the same spread still turns to it.
+    expect(pageToReveal([at('folio', 3)], new Set(), 2, 32)).toBe(3);
+    expect(pageToReveal([at('folio', 3)], new Set(), 3, 32)).toBeNull();
     expect(pageToReveal([at('a', 26), at('b', 12)], new Set(), 12, 32)).toBeNull();
     expect(pageToReveal([at('a', 26), at('b', 12)], new Set(), 1, 32)).toBe(26);
     // A cue in the Text view has no page to turn to.

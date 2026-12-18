@@ -10,7 +10,8 @@ export function shownCues(cues: readonly ChangeCue[], dismissed: readonly string
 /**
  * The page to turn to so a cue that just arrived is in view, or null. Each cue is brought into
  * view once per visit: after that the learner may turn pages freely. Nothing turns while a cue
- * that just arrived is already on the shown spread.
+ * that just arrived is on the shown page itself. A cue on the facing page still turns to it: a
+ * phone shows one page at a time, and on a two-page spread the turn changes nothing on screen.
  */
 export function pageToReveal(
   cues: readonly ChangeCue[],
@@ -20,8 +21,8 @@ export function pageToReveal(
 ): number | null {
   const pages = cues.flatMap((cue) => !revealed.has(cue.key) && 'page' in cue.anchor ? [cue.anchor.page] : []);
   if (!pages.length) return null;
-  const shown = spreadStart(shownPage, totalPages);
-  return pages.some((page) => spreadStart(page, totalPages) === shown) ? null : pages[0];
+  const shown = Math.max(1, Math.min(totalPages, shownPage));
+  return pages.includes(shown) ? null : pages[0];
 }
 
 /** Same lines, same pages: the learner saw these isolated lines already. */
