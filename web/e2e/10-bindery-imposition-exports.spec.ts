@@ -13,6 +13,7 @@ import {
   importPdfFromWelcome,
   openImposeOptions,
   openOptionsSection,
+  openPagePaper,
   openStudio,
   readDownloadBuffer,
   startTutorialFromWelcome,
@@ -2107,9 +2108,10 @@ test.describe('Export preflight decides from a compile of the current state', ()
     await openStudio(page, { width: 1366, height: 800 });
     const epub = buildSampleEpub({ title: 'Small Page', chapters: 1, paragraphsPerChapter: 2 });
     await importEpubFromWelcome(page, 'pocket.epub', epub, 'Small Page');
-    await id('ribbon-tab-typeset').click();
-    await pickOption(page, 'select-trim-preset', 'Custom (mm)');
-    await setField(page, 'input-trim-height', '105');
+    await openPagePaper(page);
+    await pickOption(page, 'select-trim-preset-dialog', 'Custom (mm)');
+    await setField(page, 'input-trim-height-dialog', '105');
+    await id('page-paper-close').click();
     await id('btn-more-typeset-options').click();
     await setField(page, 'input-chapter-top-space', '90');
     await page.keyboard.press('Escape');

@@ -66,7 +66,7 @@ test('Save includes a focused ribbon measurement before or after Enter', async (
   await openStudio(page);
   await importEpubFromWelcome(page, 'proof.epub', book, title);
   for (const [field, value, pressEnter, shortcut] of [
-    ['input-margin-inner', '22', true, 'Control+s'],
+    ['input-indent', '1.6', true, 'Control+s'],
     ['input-font-size', '12.5', false, 'Meta+s'],
   ] as const) {
     await id('ribbon-tab-typeset').click();

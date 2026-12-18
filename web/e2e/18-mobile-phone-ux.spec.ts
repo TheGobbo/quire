@@ -540,7 +540,6 @@ test.describe('Mobile & phone UX invariants', () => {
     const sheet = page.getByTestId('phone-ribbon-sheet');
     for (const [query, target] of [
       ['rename', 'ribbon-rename-node'],
-      ['trim', 'select-trim-preset'],
       ['font size', 'input-font-size'],
       ['line spacing', 'input-leading'],
       ['indent', 'input-indent'],
@@ -604,8 +603,23 @@ test.describe('Mobile & phone UX invariants', () => {
       await expect(options).toBeHidden();
     }
     for (const [query, target, view] of [
-      ['inner margin', 'input-margin-inner-dialog', 'body'],
-      ['bottom margin', 'input-margin-bottom-dialog', 'body'],
+      ['trim', 'select-trim-preset-dialog', 'sheet'],
+      ['page size', 'select-trim-preset-dialog', 'sheet'],
+      ['inner margin', 'input-margin-inner-dialog', 'pages'],
+      ['bottom margin', 'input-margin-bottom-dialog', 'pages'],
+    ] as const) {
+      await page.getByTestId('btn-command-palette').click();
+      const search = page.getByTestId('command-palette-input');
+      await search.fill(query);
+      await search.press('Enter');
+      await expect(page.getByTestId(target)).toBeFocused();
+      await expect(page.getByTestId(target)).toBeInViewport();
+      await expect(page.getByTestId(`page-paper-preview-${view}`)).toHaveAttribute('aria-checked', 'true');
+      await expect(sheet).toBeHidden();
+      await page.keyboard.press('Escape');
+      await expect(page.getByTestId('page-paper-dialog')).toBeHidden();
+    }
+    for (const [query, target, view] of [
       ['scene break', 'input-scene-break-glyph', 'body'],
       ['drop cap', 'select-drop-cap', 'chapter'],
     ] as const) {

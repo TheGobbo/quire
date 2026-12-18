@@ -1025,7 +1025,9 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     const query = page.getByTestId('command-palette-input');
     await query.fill('trim');
     await query.press('Enter');
-    await expect(page.getByTestId('select-trim-preset')).toBeFocused();
+    await expect(page.getByTestId('select-trim-preset-dialog')).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('page-paper-dialog')).toBeHidden();
     await expectRingOn(page, 'btn-command-palette');
     await page.keyboard.press('Control+k');
     await query.fill('PDF');

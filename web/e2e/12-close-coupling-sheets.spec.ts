@@ -6,6 +6,7 @@ import {
   importEpubFromWelcome,
   importPdfFromWelcome,
   openOptionsSection,
+  openPagePaper,
   openStudio,
   readDownloadBuffer,
   revealTreeRow,
@@ -257,12 +258,15 @@ test.describe('Close Book, ribbon/canvas coupling, Sheets impose card & Physical
     // Each layout change makes the compile stale, so Typeset Full Book is available again.
     const edits = [
       ['input-font-size', '12.5'],
-      ['input-margin-inner', '22'],
+      ['input-margin-inner-dialog', '22'],
     ] as const;
     for (const [testId, value] of edits) {
+      const inPagePaper = testId.endsWith('-dialog');
+      if (inPagePaper) await openPagePaper(page);
       const field = page.getByTestId(testId);
       await field.fill(value);
       await field.press('Enter');
+      if (inPagePaper) await page.getByTestId('page-paper-close').click();
       await expect(compile, testId).toBeEnabled();
       await expect(compile, testId).toHaveAttribute('data-q-tip', /./);
       await expect(compile, testId).not.toHaveAttribute('data-q-tip', 'Up to date');

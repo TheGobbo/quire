@@ -1319,7 +1319,7 @@ test.describe('Craft Dialogs, Previews, Custom Pages & Perf Coalescing', () => {
 
     // While a select's list floats open, neither its trigger nor another control shows a tip.
     await page.getByTestId('ribbon-tab-typeset').click();
-    const trim = page.getByTestId('select-trim-preset');
+    const trim = page.getByTestId('select-font-family');
     await trim.hover();
     await expect(tip).toBeVisible({ timeout: 2_000 });
     await trim.click();
