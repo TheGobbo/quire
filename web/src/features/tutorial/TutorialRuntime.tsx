@@ -26,7 +26,7 @@ import { useParagraphPractice, type ParagraphPractice } from './useParagraphPrac
 import { SAMPLE_MANIFEST, sampleFor, type SampleManifest } from './manifest';
 import { settingsKey, StepCheckpoints } from './stepCheckpoints';
 import type { WidowOrphanIssue } from '@/client/types';
-import { pageToReveal, sameBreaks, shownCues } from './changeCues';
+import { type EndingMove, movedEndings, pageToReveal, sameBreaks, shownCues } from './changeCues';
 import {
   breakExamples, type ChangeCue, changedEndings, checkRows, type Cue, curledPassage, firstChapterId, instructionFor, type RingEnv, type RingFind,
   type RowProgress, sewingExample, showSewingMarks, STEPS, type TutorialStep,
@@ -602,6 +602,10 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
     for (const cue of changeCues) if ('page' in cue.anchor) revealedCues.current.add(cue.key);
     if (page !== null) s.setActiveSpreadPage(page);
   }, [changeCues, onSpread, store, index, tutorialRunId]);
+  const endingMove = useMemo<EndingMove | undefined>(
+    () => endings && starter && layout ? movedEndings(starter, layout, endings)[0] : undefined,
+    [endings, starter, layout],
+  );
 
   const nextCue = !!(orientation || result) && !listOpen && !changingBook;
   const practice = useParagraphPractice(!starting && step?.rows[latched]?.id === 'edit.fixParagraph', sample);
@@ -841,7 +845,7 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
     locate,
     practice,
     state: {
-      index, latched, skipped, listOpen, coarse, mac, orientation, result, breaks, endings, sewingSide,
+      index, latched, skipped, listOpen, coarse, mac, orientation, result, breaks, endings, endingMove, sewingSide,
       isolatedPages: result === 'tutorial.result.restored' ? isolated : undefined,
       tuneChapter, spacingSeen: viewed && selectedOverride && !draft,
       practice: practice.phase, changingBook, firstChapter, instruction, quotes, sample, hasMarker, reviewing, options, exported,
