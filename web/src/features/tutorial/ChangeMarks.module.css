@@ -1,8 +1,8 @@
 /* A tutorial change cue: a still mark on the changed spot and a short note beside it. Solid:
-   the thing is now here. Dashed: it was here. */
+   the thing is now here. Dashed: it was here. Leave z-index auto so the mark does not create a
+   stacking context that covers the spread spine or traps its note behind a facing page. */
 .mark {
   position: absolute;
-  z-index: 1;
   box-sizing: border-box;
   border: 2px solid var(--q-figure-accent);
   border-radius: var(--q-radius-xs);
@@ -30,22 +30,22 @@
 
 .note {
   position: absolute;
-  z-index: 2;
+  z-index: 3;
   display: flex;
-  flex-wrap: wrap;
-  gap: var(--q-space-1) var(--q-space-2);
-  align-items: center;
+  flex-wrap: nowrap;
+  gap: var(--q-space-1);
+  align-items: flex-start;
   box-sizing: border-box;
   width: max-content;
   max-width: 180px;
-  padding: var(--q-space-1) var(--q-space-1) var(--q-space-1) var(--q-space-2);
-  border-left: 3px solid var(--q-accent);
-  border-radius: var(--q-radius-sm);
+  padding: var(--q-space-1) var(--q-space-1) var(--q-space-1) var(--q-space-3);
+  border: var(--q-border-w) solid var(--q-border-strong);
+  border-radius: var(--q-radius-md);
   background: var(--q-bg-surface);
   box-shadow: var(--q-shadow-md);
-  font-size: var(--q-text-xs);
-  font-weight: 600;
-  line-height: 1.3;
+  font-size: var(--q-text-sm);
+  font-weight: var(--q-weight-strong);
+  line-height: var(--q-leading-sm);
   color: var(--q-ink-primary);
   text-align: start;
   pointer-events: auto;
@@ -54,14 +54,14 @@
 
 /* Widths and gaps match OUTSIDE_WIDTH and GAP in ChangeMarks.tsx. */
 .note[data-place='outside-right'] {
-  max-width: 150px;
+  max-width: 180px;
   left: calc(100% + 10px);
   top: 50%;
   translate: 0 -50%;
 }
 
 .note[data-place='outside-left'] {
-  max-width: 150px;
+  max-width: 180px;
   right: calc(100% + 10px);
   top: 50%;
   translate: 0 -50%;
@@ -75,10 +75,11 @@
   bottom: calc(100% + 8px);
 }
 
-/* Under or over the mark, the note lines up with the mark's outer edge. */
+/* Under or over the mark, the note lines up with the mark's outer edge and has room for one row. */
 .note[data-place='below'],
 .note[data-place='above'] {
   right: 0;
+  max-width: min(340px, calc(100vw - var(--q-space-6)));
 }
 
 :global([data-page-side='left']) .note[data-place='below'],
@@ -87,16 +88,33 @@
   left: 0;
 }
 
+/* Text and optional Before/After switch wrap inside the body while info/close stay pinned at the top-end. */
+.noteBody {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: var(--q-action-h-compact);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--q-space-1) var(--q-space-2);
+}
+
 .noteText {
-  flex: 1 1 120px;
+  flex: 0 1 auto;
+  min-width: 0;
+  padding-block: var(--q-space-05);
+  text-wrap: balance;
 }
 
 .noteTools {
+  flex: none;
   display: flex;
+  align-items: center;
 }
 
 /* One pulse on arrival, the ring's own ping, then the mark stands still. A Before and After
-   frame has none: there the changed quotes are the only colour. */
+   frame has none: there the changed quotes are the only colour. No delay, so the note arrives
+   in step with the spotlight dim. */
 @media (prefers-reduced-motion: no-preference) {
   .mark:not([data-compare])::after {
     content: '';
@@ -104,11 +122,11 @@
     inset: -2px;
     border: 2px solid var(--q-figure-accent);
     border-radius: inherit;
-    animation: change-arrive 1.2s var(--q-ease) 0.3s both;
+    animation: change-arrive 1.2s var(--q-ease) both;
   }
 
   .note {
-    animation: change-note-in var(--q-dur-move) var(--q-ease) 0.3s both;
+    animation: change-note-in var(--q-dur-in) var(--q-ease) both;
   }
 }
 
@@ -132,22 +150,23 @@
   font-weight: 700;
 }
 
-/* The Text view's layer over the manuscript column: it only holds marks, notes and the Before text. */
+/* The Text view's layer over the manuscript column: sits above block toolbars (.msTools up to z-index 3). */
 .textLayer {
   position: absolute;
   inset: 0;
-  z-index: 1;
+  z-index: 4;
   pointer-events: none;
 }
 
-/* Under a paragraph the note has the room for its Before and After switch on one line. */
+/* Under a paragraph the note has room for its Before and After switch and tools on one line,
+   bounded by the paragraph width so narrow screens wrap instead of clipping off the left edge. */
 .textLayer .note {
-  max-width: 320px;
+  max-width: min(460px, 100%);
 }
 
 /* The Text view sets its blocks in UI ink on the card, which is dark in Dark, not on paper. */
 .textLayer .mark[data-compare] {
-  border-color: color-mix(in srgb, var(--q-ink-primary) 28%, transparent);
+  border-color: var(--q-border-strong);
 }
 
 /* The paragraph as it read before, laid over the live one in its own type. It takes the

@@ -223,7 +223,7 @@ async function ringFit(page: Page, testId: string) {
 /** `RING_REPEAT_MS`: how long the ring waits, with no input, before it pings again. */
 const RING_REPEAT_MS = 3000;
 /** `DIM_MS`: how long a dim holds the page, on "Show me where" and as each step begins. */
-const DIM_MS = 3000;
+const DIM_MS = 4000;
 /** The ring checks for a repeat every 250 ms; the paused page clock runs in steps that long. */
 const CLOCK_STEP_MS = 250;
 
@@ -1305,7 +1305,7 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     await expectUncovered(page, 'palette-item-download-sheets', 'palette-item-download-sheets');
     await expect(ring).not.toHaveCSS('box-shadow', 'none');
     expect(await ring.evaluate((el) => getComputedStyle(el, '::after').animationName)).toBe('none');
-    expect(await pingsOver(page, RING_REPEAT_MS + 2 * CLOCK_STEP_MS)).toEqual([]);
+    expect(await pingsOver(page, Math.max(DIM_MS, RING_REPEAT_MS + 2 * CLOCK_STEP_MS))).toEqual([]);
     await expect(page.getByTestId('tutorial-shade')).toHaveCount(0);
     await page.clock.resume();
   });
