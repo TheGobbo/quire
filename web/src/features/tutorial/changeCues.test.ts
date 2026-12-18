@@ -104,6 +104,16 @@ describe('change cues', () => {
     expect(cues('inspect', still, ctx(slice(), { seenBreaks: seen })).map((c) => c.key)).toEqual(['orphan-27']);
   });
 
+  it('marks no isolated line on a page the guarded layout no longer prints', () => {
+    // The guard pulled the last page's lines back: the book now ends a page earlier.
+    const seen: WidowOrphanIssue[] = [
+      { page: 26, kind: 'widow', snippet: 'a', bounds: BOX },
+      { page: 32, kind: 'orphan', snippet: 'b', bounds: BOX },
+    ];
+    const shorter = slice({ volumeSettings: settings(true), diagnostics: diagnostics({ total_pages: 31 }) });
+    expect(cues('inspect', shorter, ctx(slice(), { seenBreaks: seen })).map((c) => c.key)).toEqual(['widow-26']);
+  });
+
   describe('short chapter endings', () => {
     const short = { node_id: 4, title: 'Chapter II', page: 10, trailing_lines: 3, trailing_fill_ratio: 0.1, bounds: BOX };
     const metrics = (end: number) => ({
