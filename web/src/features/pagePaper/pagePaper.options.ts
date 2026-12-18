@@ -199,6 +199,8 @@ export function buildPagePaperSections(
               partTarget: true,
               view: 'sheet',
               testId: 'select-trim-preset-dialog',
+              // The fit after each size changes its label's length.
+              fitOptions: true,
               get: (v) => (custom(v) ? 'custom' : matchedTrimPreset(trimPresets, v)),
               set: (next) => {
                 onSelectTrim(next as TrimPreset | 'custom');

@@ -310,19 +310,6 @@ export function CommandPalette() {
         ),
       },
       {
-        id: 'page-paper',
-        label: t('typeset.pagePaper'),
-        group: gPagePaper,
-        hint: t('tip.pagePaper'),
-        keywords: 'page paper trim size page size margins sheet size paper size fold dialog',
-        requiresBook: true,
-        requiresCapability: 'can_typeset',
-        run: () => {
-          setRibbonTab('typeset');
-          storeApi.getState().setPagePaperOpen(true);
-        },
-      },
-      {
         id: 'margin-inner',
         label: t('palette.cmd.marginInner.label'),
         group: gPagePaper,
@@ -375,6 +362,20 @@ export function CommandPalette() {
         requiresBook: true,
         requiresCapability: 'can_typeset',
         run: () => goPagePaper('[data-testid="select-trim-preset-dialog"]', t('palette.cmd.trim.beacon')),
+      },
+      // After the fields it opens, so a search for one of them ("page size") lands on that field.
+      {
+        id: 'page-paper',
+        label: t('typeset.pagePaper'),
+        group: gPagePaper,
+        hint: t('tip.pagePaper'),
+        keywords: 'page paper trim size page size margins sheet size paper size fold dialog',
+        requiresBook: true,
+        requiresCapability: 'can_typeset',
+        run: () => {
+          setRibbonTab('typeset');
+          storeApi.getState().setPagePaperOpen(true);
+        },
       },
       setting('typeset', '[data-testid="select-font-family"]', {
         id: 'font',
