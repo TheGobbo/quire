@@ -703,12 +703,19 @@ export function createLayoutSlice(
               if (refusal && !rt.disposed && get().projectGen === entryGen &&
                   get().client === refusal.client && !get().openingProject) {
                 const fit = fitMarginsPatch(refusal.error.detail);
+                // The toast outlives the book and volume it was raised for, so the fix runs
+                // once and only while both are still the active ones.
+                let fixUsed = false;
                 h.reportFieldRefusal(
                   refusal.error,
                   (message, field) => settleTypography(entry, false, message, field),
                   fit ? {
                     label: deps.i18n.t('errors.roomMarginsFix'),
-                    onClick: () => void get().updateTypography({ ...entry.patch, ...fit }),
+                    onClick: () => {
+                      if (fixUsed || !h.isStillActive(entryGen, volId)) return;
+                      fixUsed = true;
+                      void get().updateTypography({ ...entry.patch, ...fit });
+                    },
                   } : undefined,
                 );
               } else {
