@@ -159,6 +159,19 @@ describe('moving focus on from a hidden note', () => {
     expect(document.activeElement).toBe(title);
   });
 
+  it('passes over a Next that is turned off while the book changes', () => {
+    for (const off of ['disabled', 'aria-disabled'] as const) {
+      const [next, title] = guide('next', 'title');
+      next.setAttribute(off, off === 'disabled' ? '' : 'true');
+      onPage(4);
+      show(CUES.filter((cue) => cue.key === 'folio'), 4);
+      hideOf('folio').focus();
+      act(() => hideOf('folio').click());
+      expect(document.activeElement).toBe(title);
+      document.body.replaceChildren();
+    }
+  });
+
   it('stays on the marked page when no guide control shows, never on the body', () => {
     const slot = onPage(4);
     show(CUES.filter((cue) => cue.key === 'folio'), 4);
