@@ -947,106 +947,6 @@ fn impose_preview_endpoint_returns_geometry_and_summary() {
     let _ = fs::remove_dir_all(&tmp_root);
 }
 
-#[test]
-fn page_paper_reset_endpoint_runs_the_core_reset_in_the_session() {
-    let (tmp_root, host) = temp_host("page-paper-reset");
-    let state = Arc::new(
-        HttpAppState::new(
-            test_endpoints(),
-            false,
-            Arc::new(AtomicBool::new(false)),
-            host,
-        )
-        .unwrap(),
-    );
-    let post = |header: &str, body: &str| {
-        send_raw_http(
-            &state,
-            &format!(
-                "POST /api/page-paper/reset HTTP/1.1\r\nHost: 127.0.0.1:7420\r\n{header}Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
-                body.len()
-            ),
-        )
-    };
-    let error_code = |resp: &str| -> serde_json::Value {
-        serde_json::from_str::<serde_json::Value>(resp.split_once("\r\n\r\n").unwrap().1)
-            .unwrap()["code"]
-            .clone()
-    };
-
-    let (sid, srv) = state.create_session().unwrap();
-    let session_header = format!("Mcp-Session-Id: {sid}\r\n");
-    for (header, body, code) in [
-        ("", r#"{"volume_id":1}"#, "invalid_input"),
-        (
-            "Mcp-Session-Id: expired\r\n",
-            r#"{"volume_id":1}"#,
-            "session_expired",
-        ),
-        (session_header.as_str(), r#"{"volume_id":1}"#, "no_project"),
-        (
-            session_header.as_str(),
-            r#"{"volume_id":0}"#,
-            "invalid_input",
-        ),
-        (
-            session_header.as_str(),
-            r#"{"volume_id":1,"sheet":"a4"}"#,
-            "invalid_input",
-        ),
-    ] {
-        let resp = post(header, body);
-        assert!(resp.starts_with("HTTP/1.1 4"), "{body}: {resp}");
-        assert_eq!(error_code(&resp), code, "{body}: {resp}");
-    }
-
-    {
-        let mut guard = srv.lock().unwrap();
-        guard
-            .session
-            .load_project_archive(&one_chapter_archive())
-            .unwrap();
-        let folded = serde_json::from_value(serde_json::json!({
-            "volume_id": 1,
-            "patch": { "format": "quarto", "sheet_margin_mm": 5.0 }
-        }))
-        .unwrap();
-        guard
-            .session
-            .execute(quire_core::command::CoreCommand::SetImposition(Box::new(
-                folded,
-            )))
-            .unwrap();
-    }
-    let undo_depth = srv.lock().unwrap().session.undo_depth();
-
-    let resp = post(&session_header, r#"{"volume_id":1}"#);
-    assert!(resp.starts_with("HTTP/1.1 200 OK"), "{resp}");
-    let view: serde_json::Value =
-        serde_json::from_str(resp.split_once("\r\n\r\n").unwrap().1).unwrap();
-    let defaults = serde_json::to_value(ImpositionSpec::default()).unwrap();
-    for field in [
-        "format",
-        "sheet_width_mm",
-        "sheet_height_mm",
-        "sheet_margin_mm",
-    ] {
-        assert_eq!(
-            view["imposition"][field], defaults[field],
-            "{field}: {view}"
-        );
-    }
-    assert_eq!(view["imposition_defaults"], defaults);
-    assert_eq!(view["layout"]["page_size"], "fit_sheet");
-    assert_eq!(
-        srv.lock().unwrap().session.undo_depth(),
-        undo_depth + 1,
-        "the reset is one undo step"
-    );
-
-    let _ = fs::remove_dir_all(&tmp_root);
-}
-
 fn send_dispatched_http(state: &Arc<HttpAppState>, raw_req: Option<&str>) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
@@ -1141,7 +1041,6 @@ fn http_raw_socket_parser_strictness_and_length_required() {
         "/api/upload?filename=a.epub",
         "/api/theme.css",
         "/api/impose/preview",
-        "/api/page-paper/reset",
     ] {
         let resp = send_raw_http(
             &state,
@@ -1573,7 +1472,6 @@ fn session_wrapper_drops_panicked_and_poisoned_sessions_on_every_route() {
     // 2. Every route that touches a session applies the same policy to a poisoned lock.
     let routes = [
         ("POST", "/api/close", ""),
-        ("POST", "/api/page-paper/reset", r#"{"volume_id":1}"#),
         ("GET", "/api/asset?id=missing", ""),
         (
             "POST",

@@ -10,7 +10,7 @@ use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use serde_json::json;
 
 use quire_core::command::{
-    CoreCommand, CoreOutput, PreviewImpositionArgs, ResetPagePaperArgs, execute_preview_imposition,
+    CoreCommand, CoreOutput, PreviewImpositionArgs, execute_preview_imposition,
 };
 use quire_core::error::{ErrorCode, ErrorReason, SessionError};
 use quire_core::library_rules::{
@@ -508,9 +508,6 @@ fn handle_single_request(
         ("POST", "/api/initial-letters") => handle_initial_letters(stream, &body, reply),
         ("POST", "/api/impose/preview") => {
             handle_impose_preview(stream, &body, req_session_id, state, reply)
-        }
-        ("POST", "/api/page-paper/reset") => {
-            handle_reset_page_paper(stream, &body, req_session_id, state, reply)
         }
         ("POST", "/api/close") => handle_close(stream, req_session_id, state, reply),
         ("POST", "/api/shutdown") => handle_shutdown(stream, state, cors_origin),
@@ -1392,70 +1389,6 @@ fn handle_impose_preview(
                 "500 Internal Server Error",
                 "internal",
                 &format!("failed to serialize imposition preview: {e}"),
-                None,
-                reply.cors_origin,
-            )?;
-            Ok(ConnAction::Close)
-        }
-    }
-}
-
-/// The Studio's Page & Paper Reset. It has no MCP tool, so the HTTP runtime reaches the core
-/// command through this route.
-fn handle_reset_page_paper(
-    stream: &mut TcpStream,
-    body: &[u8],
-    req_session_id: Option<&str>,
-    state: &HttpAppState,
-    reply: ReplyContext<'_>,
-) -> Result<ConnAction, String> {
-    let args = match serde_json::from_slice::<ResetPagePaperArgs>(body) {
-        Ok(v) => v,
-        Err(e) => {
-            write_session_error(
-                stream,
-                &SessionError::InvalidInput(e.to_string()),
-                None,
-                reply.cors_origin,
-            )?;
-            return Ok(ConnAction::Close);
-        }
-    };
-    let Some((sid, srv, _slot_guard)) =
-        require_session_slot(stream, req_session_id, state, reply.cors_origin)?
-    else {
-        return Ok(ConnAction::Close);
-    };
-    let Some(result) = with_session(stream, state, sid, &srv, reply.cors_origin, |server| {
-        server
-            .session
-            .execute(CoreCommand::ResetPagePaper(args))
-            .map(|out| match out {
-                CoreOutput::VolumeSettings(view) => *view,
-                _ => unreachable!(),
-            })
-    })?
-    else {
-        return Ok(ConnAction::Close);
-    };
-    let view = match result {
-        Ok(v) => v,
-        Err(err) => {
-            write_session_error(stream, &err, None, reply.cors_origin)?;
-            return Ok(ConnAction::Close);
-        }
-    };
-    match serde_json::to_value(&view) {
-        Ok(value) => {
-            write_json_opts(stream, "200 OK", &value, reply.ok_opts())?;
-            Ok(reply.ok_action())
-        }
-        Err(e) => {
-            write_json_error(
-                stream,
-                "500 Internal Server Error",
-                "internal",
-                &format!("failed to serialize volume settings: {e}"),
                 None,
                 reply.cors_origin,
             )?;
