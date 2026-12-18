@@ -38,8 +38,10 @@ pub(crate) struct NodeMap {
     /// Unmatched monotonic positional leaf candidates (`old_leaf_id -> final_new_leaf_id`),
     /// used only to keep multi-volume boundaries stable when a boundary chapter is `Drop`ped.
     pub(crate) positional_boundary_anchors: HashMap<NodeId, NodeId>,
-    /// Old leaves left out of print that the incoming file does not carry, in old reading order.
-    /// They stay in the book, still left out, so they also count as matched leaves.
+    /// Old nodes left out of print that the incoming file does not carry, in old reading order:
+    /// leaves, and whole containers whose every leaf is such a leaf (the export drops a container
+    /// with nothing printed in it). They stay in the book, still left out, so their leaves count
+    /// as matched leaves and those containers as matched containers.
     pub(crate) kept_left_out: Vec<NodeId>,
 }
 
@@ -978,7 +980,7 @@ pub(crate) fn plan_nodes(
         // leaf with a candidate in the file is handled as any other unmatched leaf, so an edited
         // copy never sits beside the old one.
         let old_inc = project.included_leaf_set(old_work);
-        let kept_left_out: Vec<NodeId> = old_leaves
+        let kept_leaves: HashSet<NodeId> = old_leaves
             .iter()
             .enumerate()
             .filter(|&(oi, n)| {
@@ -989,9 +991,9 @@ pub(crate) fn plan_nodes(
             })
             .map(|(_, n)| n.id)
             .collect();
-        matched_leaves.extend(kept_left_out.iter().copied());
-        report.after_chapters += kept_left_out.len();
-        report.excluded_chapters_kept = kept_left_out.len();
+        matched_leaves.extend(kept_leaves.iter().copied());
+        report.after_chapters += kept_leaves.len();
+        report.excluded_chapters_kept = kept_leaves.len();
         for n in &old_leaves {
             if !matched_leaves.contains(&n.id) {
                 push_capped(
@@ -1128,6 +1130,28 @@ pub(crate) fn plan_nodes(
                 matched_containers.insert(oid);
             }
         }
+        // A container holding only kept leaves left the file with them, so it stays too.
+        let kept_containers: HashSet<NodeId> = old_cidx
+            .containers
+            .iter()
+            .map(|(cont, _)| *cont)
+            .filter(|cont| {
+                !matched_containers.contains(&cont.id) && {
+                    let mut leaves = Vec::new();
+                    collect_leaf_ids(&cont.children, &mut leaves);
+                    !leaves.is_empty() && leaves.iter().all(|id| kept_leaves.contains(id))
+                }
+            })
+            .map(|cont| cont.id)
+            .collect();
+        matched_containers.extend(kept_containers.iter().copied());
+        let mut kept_left_out = Vec::new();
+        kept_units(
+            &old_work.tree,
+            &kept_containers,
+            &kept_leaves,
+            &mut kept_left_out,
+        );
         for (cont, _) in &old_cidx.containers {
             if !matched_containers.contains(&cont.id) {
                 push_capped(
@@ -1182,7 +1206,34 @@ pub(crate) fn plan_nodes(
     })
 }
 
-/// Pictures that the kept left-out leaves show, so the asset plan keeps their bytes and IDs.
+fn collect_leaf_ids(nodes: &[LiteraryNode], out: &mut Vec<NodeId>) {
+    for n in nodes {
+        if n.children.is_empty() {
+            out.push(n.id);
+        } else {
+            collect_leaf_ids(&n.children, out);
+        }
+    }
+}
+
+/// The kept nodes to put back, in old reading order: each kept container whole, and each kept
+/// leaf outside one.
+fn kept_units(
+    nodes: &[LiteraryNode],
+    containers: &HashSet<NodeId>,
+    leaves: &HashSet<NodeId>,
+    out: &mut Vec<NodeId>,
+) {
+    for n in nodes {
+        if containers.contains(&n.id) || (n.children.is_empty() && leaves.contains(&n.id)) {
+            out.push(n.id);
+        } else {
+            kept_units(&n.children, containers, leaves, out);
+        }
+    }
+}
+
+/// Pictures that the kept left-out nodes show, so the asset plan keeps their bytes and IDs.
 pub(crate) fn kept_leaf_assets(old_work: &Work, kept: &[NodeId]) -> BTreeSet<AssetId> {
     fn walk(blocks: &[Block], out: &mut BTreeSet<AssetId>) {
         for b in blocks {
@@ -1195,6 +1246,12 @@ pub(crate) fn kept_leaf_assets(old_work: &Work, kept: &[NodeId]) -> BTreeSet<Ass
             }
         }
     }
+    fn walk_node(node: &LiteraryNode, out: &mut BTreeSet<AssetId>) {
+        walk(&node.blocks, out);
+        for child in &node.children {
+            walk_node(child, out);
+        }
+    }
     let mut out = BTreeSet::new();
     if kept.is_empty() {
         return out;
@@ -1202,13 +1259,13 @@ pub(crate) fn kept_leaf_assets(old_work: &Work, kept: &[NodeId]) -> BTreeSet<Ass
     let nodes = old_work.node_map();
     for id in kept {
         if let Some(node) = nodes.get(id) {
-            walk(&node.blocks, &mut out);
+            walk_node(node, &mut out);
         }
     }
     out
 }
 
-/// Puts each kept left-out leaf back where it stood: inside its nearest old container that the
+/// Puts each kept left-out node back where it stood: inside its nearest old container that the
 /// incoming tree still has (else at the top level), right after the sibling there that came last
 /// before it in the old tree, or first when none did. Matched nodes already carry their old IDs,
 /// so old tree order ranks them, and earlier kept leaves rank the later ones.

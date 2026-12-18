@@ -47,7 +47,8 @@ fn node(id: u32, kind: NodeKind, title: &str, blocks: Vec<Block>) -> LiteraryNod
 
 /// A left-to-right book with front and back matter, a part holding a chapter and a nested part
 /// with its own prose, untitled front matter, chapter and part, every block and inline kind,
-/// framed and captioned pictures (one of them a WebP), and one chapter left out of print.
+/// framed and captioned pictures (one of them a WebP), a chapter left out of print, and a part
+/// with nothing printed in it.
 pub fn every_feature() -> Project {
     let mut assets = AssetStore::default();
     let plate = assets.insert("plate.png", "image/png", png(16, 12, [10, 20, 30]));
@@ -267,6 +268,24 @@ pub fn every_feature() -> Project {
                 "Notes to Self",
                 vec![para(vec![text("Left out of print.")])],
             ),
+            // A part with nothing printed in it: the default export leaves the whole part out.
+            LiteraryNode {
+                children: vec![
+                    node(
+                        13,
+                        NodeKind::Chapter,
+                        "Sources",
+                        vec![para(vec![text("Where the stories came from.")])],
+                    ),
+                    node(
+                        14,
+                        NodeKind::Chapter,
+                        "Errata",
+                        vec![para(vec![text("Corrections to the first printing.")])],
+                    ),
+                ],
+                ..node(12, NodeKind::Part, "Appendices", Vec::new())
+            },
             node(
                 7,
                 NodeKind::BackMatter,
@@ -277,12 +296,14 @@ pub fn every_feature() -> Project {
         assets,
         source_page_direction: Some(PageDirection::Ltr),
         source_writing_mode: Some(SourceWritingMode::HorizontalLtr),
-        next_node_id: Some(12),
+        next_node_id: Some(15),
         ..Work::default()
     };
 
     let mut project = Project::from_work(work);
-    project.volumes[0].node_ids.retain(|id| *id != NodeId(6));
+    project.volumes[0]
+        .node_ids
+        .retain(|id| ![NodeId(6), NodeId(13), NodeId(14)].contains(id));
     project.image_overrides.insert(
         plate,
         ImageSpec {
