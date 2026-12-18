@@ -683,6 +683,8 @@ function formatWarningDetail(detail: WarningDetail, i18n: WarningI18n): string {
       return marginsHeldText(detail, i18n);
     case 'calibration_sheet_turned':
       return t(detail.calibrated_portrait ? 'warn.calibrationTurnedLandscape' : 'warn.calibrationTurnedPortrait');
+    case 'printer_not_checked':
+      return t('warn.printerNotChecked');
     case 'outer_margins_narrow': {
       const edge = (value: number) => formatNarrowMargin(value, detail.min_mm, fmt);
       return t('warn.outerMarginsNarrow', {

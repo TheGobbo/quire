@@ -152,6 +152,9 @@ pub(crate) fn imposition_plan_structured_warnings(
     if total_pages == 0 {
         return warnings;
     }
+    if !spec.printer_checked {
+        warnings.push(StructuredWarning::printer_not_checked());
+    }
     let blank_pages: std::collections::HashSet<_> = blank_pages.iter().copied().collect();
     let mut only_blank = false;
     if let Some(selected_indices) = plan.source_page_indices.as_deref() {

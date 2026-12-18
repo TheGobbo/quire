@@ -463,7 +463,8 @@ export function ImposeOptionsDialog() {
     const warnings = liveWarnings
       ? [...saved.filter((w) => !isSheetImpositionOnlyWarning(w)), ...liveWarnings.filter(isSheetImpositionOnlyWarning)]
       : saved;
-    return warnings.filter((w) => !isInformationalWarning(w));
+    // Printer & duplex holds the printer check itself: the banner would repeat it on every section.
+    return warnings.filter((w) => !isInformationalWarning(w) && w.code !== 'printer_not_checked');
   }, [volumeSettings?.structured_warnings, volumeSettings?.warnings, liveWarnings]);
 
   if (!imp || !bounds || !volumeSettings) return null;

@@ -2090,6 +2090,8 @@ impl QuireSession {
             test_imp.clear_book_selection();
             test_imp.front_flyleaves = 0;
             test_imp.back_flyleaves = 0;
+            // A test print is a sample, not the book: it never asks for a printer check.
+            test_imp.printer_checked = true;
 
             let pps = test_imp.format.pages_per_sheet();
 
