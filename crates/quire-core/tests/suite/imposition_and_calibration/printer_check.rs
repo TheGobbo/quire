@@ -3,8 +3,9 @@ use quire_core::command::{
 };
 use quire_core::diagnostics::StructuredWarning;
 use quire_core::importer::{Importer, MarkdownImporter};
-use quire_core::model::Project;
 use quire_core::session::{ImpositionPatch, QuireSession};
+use serde_json::{Value, json};
+use std::io::{Cursor, Read, Write};
 
 use super::{DuplexMode, synthetic_pdf};
 use crate::common;
@@ -135,36 +136,74 @@ fn offsets_alone_never_mark_the_printer_checked_and_only_an_explicit_patch_does(
     assert!(!checked(&session), "reset");
 }
 
+/// Rewrites every volume's imposition in an archive's `project.json`, the way an older release
+/// or another tool would have written it.
+fn with_imposition(archive: &[u8], edit: impl Fn(&mut serde_json::Map<String, Value>)) -> Vec<u8> {
+    let mut src = zip::ZipArchive::new(Cursor::new(archive)).unwrap();
+    let mut out = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for i in 0..src.len() {
+        let mut entry = src.by_index(i).unwrap();
+        let name = entry.name().unwrap().into_owned();
+        let mut bytes = Vec::new();
+        entry.read_to_end(&mut bytes).unwrap();
+        if name == "project.json" {
+            let mut manifest: Value = serde_json::from_slice(&bytes).unwrap();
+            for volume in manifest["volumes"].as_array_mut().unwrap() {
+                edit(volume["imposition"].as_object_mut().unwrap());
+            }
+            bytes = serde_json::to_vec(&manifest).unwrap();
+        }
+        out.start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        out.write_all(&bytes).unwrap();
+    }
+    out.finish().unwrap().into_inner()
+}
+
 #[test]
-fn an_archive_with_any_offset_loads_with_the_printer_checked() {
+fn an_archive_keeps_its_saved_printer_check_and_an_older_one_counts_any_offset() {
     let work = MarkdownImporter.import(b"# One\n\nText.").unwrap();
     let mut session = common::make_session(work, false).unwrap();
-    let base = session.project().unwrap().clone();
-    let reload = |session: &mut QuireSession, edit: &dyn Fn(&mut Project)| {
-        let mut project = base.clone();
-        edit(&mut project);
-        let archive = quire_core::archive::export_project_archive(&project).unwrap();
-        session.load_project_archive(&archive).unwrap();
+    let saved = session.export_project_archive().unwrap();
+    let load = |session: &mut QuireSession, edit: &dyn Fn(&mut serde_json::Map<String, Value>)| {
+        session
+            .load_project_archive(&with_imposition(&saved, edit))
+            .unwrap();
         checked(session)
     };
-    assert!(!reload(&mut session, &|_| {}), "all zero");
-    for field in 0..4 {
-        let loaded = reload(&mut session, &|project| {
-            let imp = &mut project.volumes[0].imposition;
-            *[
-                &mut imp.print_offset_x_mm,
-                &mut imp.print_offset_y_mm,
-                &mut imp.back_offset_x_mm,
-                &mut imp.back_offset_y_mm,
-            ][field] = -0.5;
+    const OFFSETS: [&str; 4] = [
+        "print_offset_x_mm",
+        "print_offset_y_mm",
+        "back_offset_x_mm",
+        "back_offset_y_mm",
+    ];
+    // Saved before the printer check: any offset counted as a checked printer.
+    assert!(
+        !load(&mut session, &|imp| {
+            imp.remove("printer_checked");
+        }),
+        "older, all zero"
+    );
+    for field in OFFSETS {
+        let loaded = load(&mut session, &|imp| {
+            imp.remove("printer_checked");
+            imp.insert(field.into(), json!(-0.5));
         });
-        assert!(loaded, "offset {field}");
+        assert!(loaded, "older, {field}");
+    }
+    // Saved with the printer check: what the core wrote, it reads back.
+    for field in OFFSETS {
+        let loaded = load(&mut session, &|imp| {
+            imp.insert("printer_checked".into(), json!(false));
+            imp.insert(field.into(), json!(-0.5));
+        });
+        assert!(!loaded, "saved unchecked, {field}");
     }
     assert!(
-        reload(&mut session, &|project| project.volumes[0]
-            .imposition
-            .printer_checked = true),
-        "a checked printer with no offsets stays checked"
+        load(&mut session, &|imp| {
+            imp.insert("printer_checked".into(), json!(true));
+        }),
+        "saved checked, all zero"
     );
 }
 

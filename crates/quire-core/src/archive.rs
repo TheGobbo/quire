@@ -311,6 +311,40 @@ struct ManifestVersionHeader {
     version: String,
 }
 
+/// The one imposition field read again from every manifest: whether each volume saved its
+/// printer check. A manifest from before the check has no such field.
+#[derive(Deserialize)]
+struct PrinterCheckProbe {
+    #[serde(default)]
+    volumes: Vec<PrinterCheckVolume>,
+}
+
+#[derive(Deserialize)]
+struct PrinterCheckVolume {
+    #[serde(default)]
+    imposition: Option<PrinterCheckImposition>,
+}
+
+#[derive(Deserialize)]
+struct PrinterCheckImposition {
+    #[serde(default)]
+    printer_checked: Option<bool>,
+}
+
+/// Books saved before the printer check counted any print offset as a checked printer. A saved
+/// value, `false` included, is kept: what the core writes, it reads back.
+fn restore_legacy_printer_checks(manifest_bytes: &[u8], volumes: &mut [PhysicalBook]) {
+    let Ok(probe) = serde_json::from_slice::<PrinterCheckProbe>(manifest_bytes) else {
+        return;
+    };
+    for (volume, saved) in volumes.iter_mut().zip(probe.volumes) {
+        let saved = saved.imposition.and_then(|imp| imp.printer_checked);
+        if saved.is_none() {
+            volume.imposition.printer_checked = volume.imposition.is_calibrated();
+        }
+    }
+}
+
 /// Parses `project.json`. A manifest that parses loads whatever version it declares, as before;
 /// one that fails is reported as unsupported when its version is a valid CalVer newer than this
 /// release. Malformed or non-CalVer versions stay `Json` (`BadManifest`).
@@ -529,6 +563,7 @@ pub(crate) fn import_project_archive_with_metadata(
     };
 
     let mut manifest = parse_import_manifest(&manifest_bytes)?;
+    restore_legacy_printer_checks(&manifest_bytes, &mut manifest.volumes);
     manifest
         .work
         .validate_tree_depth()
