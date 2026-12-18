@@ -18,11 +18,12 @@ describe('change mark styles', () => {
     for (const selector of pulses) expect(selector).toContain(':not([data-compare])');
   });
 
-  it('colours the Before glyphs in one colour', () => {
+  it('colours the Before glyphs in one colour and leaves their width alone, so the lines break as the live paragraph does', () => {
     const glyph = rules().filter((rule) => rule.selectors.some((selector) => selector.startsWith('.glyph')));
     expect(glyph.length).toBeGreaterThan(0);
     for (const { body } of glyph) {
       expect(body).not.toContain('--q-figure-accent');
+      expect(body).not.toMatch(/padding/);
     }
   });
 });
