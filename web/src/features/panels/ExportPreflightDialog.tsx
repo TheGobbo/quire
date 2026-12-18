@@ -4,6 +4,7 @@ import { exportFileLine, printFold, printPaper, printPrinter, printSides, printS
 import { useImposeOptionsSpotlight } from '@/features/ribbon/useRibbonSpotlight';
 import { useI18n } from '@/i18n';
 import { preflightSources, printPreflight } from './printPreflight';
+import type { SignaturesDelivery } from '@/state/store/types';
 import { type InspectorTabId, useStudioShallow } from '@/state/studioStore';
 import { QBadge, QButton, QDialog } from '@/ui';
 import studioStyles from '@/components/studio.module.css';
@@ -38,6 +39,12 @@ export function ExportPreflightDialog() {
     shortItems, widowItems, imageItems, engineWarnings, oversized, blocker, blocked, count,
   } = printPreflight(exportPreflight, sources, i18n);
   const { kind, delivery } = exportPreflight;
+  // The download asked for, without the file rendered for this check.
+  const requested: SignaturesDelivery | undefined = delivery && (
+    delivery.type === 'signature'
+      ? { type: 'signature', signatureIndex: delivery.signatureIndex }
+      : { type: 'all_signatures_zip' }
+  );
 
   const listedSections: InspectorTabId[] = [];
   if (engineWarnings.length > 0) listedSections.push('warnings');
@@ -92,9 +99,9 @@ export function ExportPreflightDialog() {
       {aside}
     </div>
   );
-  // Each Change opens Impose & Sewing Options on the section that holds its setting. Only the
-  // whole sheets PDF comes back here after they close. A Signatures Map download offers no Change,
-  // except to check a printer that was never checked: that closes the Signatures Map first.
+  // Each Change opens Impose & Sewing Options on the section that holds its setting, and closing
+  // them asks for the same file again. A Signatures Map download offers no Change, except to check
+  // a printer that was never checked: that closes the Signatures Map first.
   const choice = (
     row: string, label: string, value: string, selector: string,
     { action = t('preflight.change'), beacon = label, always = false } = {},
@@ -112,7 +119,7 @@ export function ExportPreflightDialog() {
             onClick={() => {
               cancelExportPreflight();
               if (delivery) setSignaturesDialogOpen(false, { returnToImposeOptions: false });
-              showImposeControl(selector, beacon, { returnToPrintCheck: !delivery });
+              showImposeControl(selector, beacon, { returnToPrintCheck: true, delivery: requested });
             }}
           >
             {action}

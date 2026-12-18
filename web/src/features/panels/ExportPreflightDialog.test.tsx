@@ -73,15 +73,31 @@ async function openBook(
       settings = { ...settings, state_version: settings.state_version + 1 };
       return settings;
     },
+    // The core drops the printer warning once the printer is checked.
     compileBook: async (volId, opts) => {
       const out = await base.compileBook(volId, opts);
-      return { ...out, diagnostics: { ...out.diagnostics, ...findings, signature_plan: BASE_SIGNATURE_PLAN } };
+      const structured_warnings = (findings.structured_warnings ?? []).filter(
+        (w) => w.code !== 'printer_not_checked' || !settings.imposition.printer_checked,
+      );
+      return {
+        ...out,
+        diagnostics: { ...out.diagnostics, ...findings, structured_warnings, signature_plan: BASE_SIGNATURE_PLAN },
+      };
     },
     // The core reports a signature's sheet findings, an unchecked printer among them, in its file.
     imposePdf: async (volId, signature) => {
       const out = await base.imposePdf(volId, signature);
-      const sheet = (findings.structured_warnings ?? []).filter((w) => w.code === 'printer_not_checked');
+      const sheet = (findings.structured_warnings ?? []).filter(
+        (w) => w.code === 'printer_not_checked' && !settings.imposition.printer_checked,
+      );
       return { ...out, structured_warnings: [...(out.structured_warnings ?? []), ...sheet] };
+    },
+    exportAllSignaturesZip: async (volId) => {
+      const out = await base.exportAllSignaturesZip(volId);
+      const sheet = (findings.structured_warnings ?? []).filter(
+        (w) => w.code === 'printer_not_checked' && !settings.imposition.printer_checked,
+      );
+      return { ...out, structured_warnings: [...out.structured_warnings, ...sheet] };
     },
   });
   const triggerDownload = vi.fn();
@@ -347,7 +363,24 @@ describe('the check before a Signatures Map download', () => {
     await act(async () => book.byTestId('preflight-change-printer')!.click());
     expect(book.read()).toBeNull();
     expect(book.store.getState().spotlight?.selector).toBe('[data-testid="input-print-offset-x"]');
-    expect(book.store.getState().activeModal).toEqual({ kind: 'imposeOptions' });
+    expect(book.store.getState().activeModal).toEqual({
+      kind: 'imposeOptions', returnToPrintCheck: true, delivery: { type: 'signature', signatureIndex: 1 },
+    });
+  });
+
+  it.each([
+    ['one signature', (s: StudioStore) => s.downloadSignaturePdf(1), /sig1/],
+    ['the ZIP', (s: StudioStore) => s.downloadAllSignaturesZip(), /\.zip$/],
+  ] as const)('comes back to %s once the printer is checked', async (_name, run, file) => {
+    const book = await openBook({ ...NONE, structured_warnings: [UNCHECKED] }, { printer_checked: false });
+    act(() => book.store.getState().setSignaturesDialogOpen(true));
+    await book.request(run);
+    await act(async () => book.byTestId('preflight-change-printer')!.click());
+    await book.request((s) => s.updateImposition({ printer_checked: true }));
+    await book.request(async (s) => s.setImposeOptionsOpen(false));
+    await vi.waitFor(() => expect(book.triggerDownload).toHaveBeenCalledTimes(1));
+    expect(book.triggerDownload.mock.calls[0]![1]).toMatch(file);
+    expect(book.read()).toBeNull();
   });
 
   it('still downloads at once when there is nothing to show', async () => {
