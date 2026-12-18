@@ -7,9 +7,11 @@ use quire_core::archive::export_project_archive;
 use quire_core::diagnostics::StructuredWarning;
 use quire_core::model::{AssetId, Block, ImageSpec, LiteraryNode, NodeId, Project};
 use quire_core::session::ApplyReplaceManuscriptArgs;
-use quire_core::testkit::book_diff::{Change, Inventory, printed_titles, work_differences};
+use quire_core::testkit::book_diff::{
+    Change, Inventory, manuscript_as_exported, printed_titles, work_differences,
+};
 
-use crate::limits::limits;
+use crate::limits::{Allowance, limits};
 use crate::trip::{Chapters, Format, Trip, chain, export, open, registry};
 
 /// The chains the guarantee covers: every manuscript format feeds every other one.
@@ -32,7 +34,8 @@ pub struct OneTrip {
     /// Differences between the first and second trip: a fixed point has none.
     pub drift: Vec<String>,
     /// Differences between the book and its first trip through a manuscript format that declares
-    /// no limits: such a format holds the whole manuscript, so it comes back exactly.
+    /// no limits beyond Quire settings: such a format holds the whole manuscript, so it comes
+    /// back exactly.
     pub exact: Vec<String>,
 }
 
@@ -156,9 +159,13 @@ fn one_trip(project: &Project, before: &Inventory, format: Format) -> OneTrip {
             second.project.work().expect("literary"),
         )
     };
-    let exact = if format != Format::Quire && limits(format).is_empty() {
+    // Quire settings live outside the manuscript, which is all the comparison looks at.
+    let holds_whole_manuscript = limits(format)
+        .iter()
+        .all(|l| l.allowance == Allowance::QuireSetting);
+    let exact = if format != Format::Quire && holds_whole_manuscript {
         work_differences(
-            project.work().expect("literary"),
+            &manuscript_as_exported(project).expect("literary"),
             first.project.work().expect("literary"),
         )
     } else {

@@ -13,6 +13,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 
+use crate::export::{ExportBlock, resolve_export_blocks};
 use crate::model::{
     Asset, AssetId, Block, Caption, ImageSpec, Inline, LiteraryNode, NodeId, NodeKind,
     OrderedListStyle, PageDirection, Project, SourceWritingMode, TextAlign, Work,
@@ -552,11 +553,116 @@ fn same_picture(expected: &Asset, actual: &Asset) -> bool {
     matches!((pixels(expected), pixels(actual)), (Some(e), Some(a)) if e == a)
 }
 
+/// Inline runs in one shape for every way of writing the same styled text: each piece of text,
+/// note or mark keeps only whether it is italic and whether it is bold, then runs of one style
+/// are grouped again with bold outside italic. Print sets the text alike in every such shape.
+fn canonical_inlines(inlines: &[Inline]) -> Vec<Inline> {
+    fn flatten(inlines: &[Inline], style: (bool, bool), out: &mut Vec<((bool, bool), Inline)>) {
+        for inline in inlines {
+            match inline {
+                Inline::Emphasis(children) => flatten(children, (true, style.1), out),
+                Inline::Strong(children) => flatten(children, (style.0, true), out),
+                Inline::Footnote(children) => {
+                    out.push((style, Inline::Footnote(canonical_inlines(children))));
+                }
+                other => out.push((style, other.clone())),
+            }
+        }
+    }
+    let mut runs = Vec::new();
+    flatten(inlines, (false, false), &mut runs);
+    let mut out = Vec::new();
+    let mut runs = runs.into_iter().peekable();
+    while let Some((style, first)) = runs.next() {
+        let mut group = vec![first];
+        while let Some((_, next)) = runs.next_if(|(s, _)| *s == style) {
+            group.push(next);
+        }
+        let group = normalize_inlines(group);
+        match style {
+            (false, false) => out.extend(group),
+            (true, false) => out.push(Inline::Emphasis(group)),
+            (false, true) => out.push(Inline::Strong(group)),
+            (true, true) => out.push(Inline::Strong(vec![Inline::Emphasis(group)])),
+        }
+    }
+    out
+}
+
+/// The manuscript as a manuscript export writes it, through the export's own block resolver:
+/// a caption set in Quire becomes the picture's caption (replacing the paragraph print would pair
+/// with it), and pictures hidden in Quire are left out. A format that holds the whole manuscript
+/// brings this back exactly.
+pub fn manuscript_as_exported(project: &Project) -> Option<Work> {
+    fn owned(block: &ExportBlock<'_>) -> Block {
+        match block {
+            ExportBlock::Paragraph { content, align } => Block::Paragraph {
+                content: content.to_vec(),
+                align: *align,
+            },
+            ExportBlock::Heading {
+                level,
+                content,
+                align,
+            } => Block::Heading {
+                level: *level,
+                content: content.to_vec(),
+                align: *align,
+            },
+            ExportBlock::SceneBreak => Block::SceneBreak,
+            ExportBlock::BlockQuote(inner) => Block::BlockQuote(inner.iter().map(owned).collect()),
+            ExportBlock::List {
+                ordered,
+                items,
+                start,
+                list_style,
+            } => Block::List {
+                ordered: *ordered,
+                items: items.to_vec(),
+                start: *start,
+                list_style: *list_style,
+            },
+            ExportBlock::Table { headers, rows } => Block::Table {
+                headers: headers.to_vec(),
+                rows: rows.to_vec(),
+            },
+            ExportBlock::Image {
+                asset_id,
+                alt,
+                caption,
+            } => Block::Image {
+                asset_id: (*asset_id).clone(),
+                alt: (*alt).to_string(),
+                caption: caption.clone(),
+            },
+            ExportBlock::Preformatted { content, language } => Block::Preformatted {
+                content: content.to_vec(),
+                language: language.map(str::to_string),
+            },
+        }
+    }
+    fn walk(nodes: &mut [LiteraryNode], overrides: &BTreeMap<AssetId, ImageSpec>) {
+        for node in nodes {
+            let mut hidden = 0;
+            let blocks: Vec<Block> =
+                resolve_export_blocks(node.id, &node.blocks, overrides, false, &mut hidden)
+                    .iter()
+                    .map(owned)
+                    .collect();
+            node.blocks = blocks;
+            walk(&mut node.children, overrides);
+        }
+    }
+    let mut work = project.work()?.clone();
+    walk(&mut work.tree, &project.image_overrides);
+    Some(work)
+}
+
 /// A block with its inline runs in the form print reads them ([`normalize_inlines`]): runs of
 /// one style side by side are one run, and italic inside italic is italic. Two blocks with the
 /// same printed form look the same on the page.
 fn printed_form(block: &Block) -> Block {
-    let norm = |inlines: &Vec<Inline>| normalize_inlines(inlines.clone());
+    let norm = |inlines: &Vec<Inline>| canonical_inlines(inlines);
     match block {
         Block::Paragraph { content, align } => Block::Paragraph {
             content: norm(content),
@@ -628,13 +734,18 @@ pub fn work_differences(expected: &Work, actual: &Work) -> Vec<String> {
     if em.language != am.language {
         out.push(format!("language: {:?} -> {:?}", em.language, am.language));
     }
-    if expected.source_page_direction != actual.source_page_direction {
+    // An unset direction or writing mode is the default one.
+    if expected.source_page_direction.unwrap_or_default()
+        != actual.source_page_direction.unwrap_or_default()
+    {
         out.push(format!(
             "page direction: {:?} -> {:?}",
             expected.source_page_direction, actual.source_page_direction
         ));
     }
-    if expected.source_writing_mode != actual.source_writing_mode {
+    if expected.source_writing_mode.unwrap_or_default()
+        != actual.source_writing_mode.unwrap_or_default()
+    {
         out.push(format!(
             "writing mode: {:?} -> {:?}",
             expected.source_writing_mode, actual.source_writing_mode
@@ -794,6 +905,18 @@ mod tests {
 
         let bold = book(vec![Inline::Strong(vec![text("ForbiddenLove")])]);
         assert_eq!(work_differences(&joined, &bold).len(), 1);
+
+        let bold_in_italic = book(vec![Inline::Emphasis(vec![
+            text("italic "),
+            Inline::Strong(vec![text("both")]),
+        ])]);
+        let italic_in_bold = book(vec![
+            Inline::Emphasis(vec![text("italic ")]),
+            Inline::Strong(vec![Inline::Emphasis(vec![text("both")])]),
+        ]);
+        assert!(work_differences(&bold_in_italic, &italic_in_bold).is_empty());
+        let italic_only = book(vec![Inline::Emphasis(vec![text("italic both")])]);
+        assert_eq!(work_differences(&bold_in_italic, &italic_only).len(), 1);
     }
 
     #[test]
