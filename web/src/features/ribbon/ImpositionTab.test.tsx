@@ -72,6 +72,7 @@ function dialogPrinterFields() {
     onOpenSignaturesMap: noop,
     outputHeld: false,
     onDownloadCalibrationSheet: noop,
+    onPrinterTrue: noop,
   }).find((section) => section.id === 'duplex')!;
   const field = (id: string) => duplex.items.find((item) => 'id' in item && item.id === id)!;
   const labels = (id: string) =>

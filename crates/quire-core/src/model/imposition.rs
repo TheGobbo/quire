@@ -399,6 +399,10 @@ pub struct ImpositionSpec {
     #[cfg_attr(not(verus_keep_ghost), serde(default))]
     #[cfg_attr(feature = "schemars", schemars(range(min = -5.0, max = 5.0)))]
     pub print_offset_y_mm: f64,
+    /// Whether the printer position was checked with the calibration sheet. Only an explicit
+    /// patch sets it; offsets alone never do.
+    #[cfg_attr(not(verus_keep_ghost), serde(default))]
+    pub printer_checked: bool,
     /// Page inset from the sheet edge (mm), applied before the print correction moves
     /// either side. Marks can print in it.
     #[cfg_attr(not(verus_keep_ghost), serde(default))]
@@ -649,6 +653,7 @@ impl Default for ImpositionSpec {
             back_offset_y_mm: 0.0,
             print_offset_x_mm: 0.0,
             print_offset_y_mm: 0.0,
+            printer_checked: false,
             sheet_margin_mm: 0.0,
             scaling_mode: ScalingMode::Original,
             page_positioning: PagePositioning::SpineAligned,

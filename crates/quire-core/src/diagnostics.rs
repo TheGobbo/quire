@@ -145,6 +145,7 @@ fn is_imposition_dependent_warning(code: WarningCode) -> bool {
             | WarningCode::EmptySignaturePass
             | WarningCode::SheetOrientationMismatch
             | WarningCode::CalibrationSheetTurned
+            | WarningCode::PrinterNotChecked
             | WarningCode::PagesScaledDown
             | WarningCode::SpineThick
             | WarningCode::InnerGutterNarrow

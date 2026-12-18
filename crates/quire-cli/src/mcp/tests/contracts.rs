@@ -714,6 +714,45 @@ fn print_warnings_follow_the_exported_pages_and_repeat_once_per_bundle() {
             assert_eq!(output["warnings"][i], warnings[i]["message"]);
         }
     };
+    // Until the printer is checked, every sheet file says so and the sample sheet does not.
+    let codes = |output: &Value| -> Vec<String> {
+        output["structured_warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|w| w["code"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    for args in [
+        json!({ "all_signatures_zip": true }),
+        json!({ "signature_index": 1 }),
+        json!({}),
+    ] {
+        let sheets = srv.dispatch_tool("impose_pdf", &args, Some(&http)).unwrap();
+        assert!(
+            codes(&sheets).contains(&"printer_not_checked".to_owned()),
+            "{args}: {sheets}"
+        );
+    }
+    let sample = srv
+        .dispatch_tool(
+            "export_test_print",
+            &json!({ "page": 1, "imposed_sheet": true }),
+            Some(&http),
+        )
+        .unwrap();
+    assert!(
+        !codes(&sample).contains(&"printer_not_checked".to_owned()),
+        "{sample}"
+    );
+    // The calibration sheet is how the printer gets checked: it never asks for the check.
+    let calibration = srv
+        .dispatch_tool("generate_calibration_sheet", &json!({}), Some(&http))
+        .unwrap();
+    assert!(
+        !calibration.to_string().contains("printer_not_checked"),
+        "{calibration}"
+    );
     for (width, trim, expected) in [
         (
             25,
@@ -731,7 +770,8 @@ fn print_warnings_follow_the_exported_pages_and_repeat_once_per_bundle() {
                     "mode": "signature_center", "stations": 9, "margin_mm": 15,
                     "tape_width_mm": width
                 },
-                "trim_marks": trim
+                "trim_marks": trim,
+                "printer_checked": true
             } }),
             Some(&http),
         )

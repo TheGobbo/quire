@@ -39,6 +39,7 @@ const EVERY_CODE: Record<WarningCode, true> = {
   empty_signature_pass: true,
   sheet_orientation_mismatch: true,
   calibration_sheet_turned: true,
+  printer_not_checked: true,
   spine_thick: true,
   collation_marks_dense: true,
   collation_marks_obscured: true,

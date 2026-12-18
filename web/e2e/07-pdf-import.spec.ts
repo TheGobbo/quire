@@ -1,7 +1,9 @@
 import { readFile } from 'node:fs/promises';
 import { expect, test, type Page } from './test';
 import { buildContentReferencesPdf, buildFontProofPdf, buildPageTreePdf, buildSampleEpub, buildSamplePdf, extractZipEntries } from './fixtures';
-import { chooseExport, confirmPrintCheck, importPdfFromWelcome, openOptionsSection, readDownloadBuffer } from './helpers';
+import {
+  chooseExport, confirmPrintCheck, importPdfFromWelcome, markPrinterChecked, openOptionsSection, readDownloadBuffer,
+} from './helpers';
 import { withImpositionReplies } from './impositionReplies';
 import { whilePending } from './pendingOperation';
 
@@ -700,6 +702,7 @@ test('repaired PDF pages link to the source and only affect downloads that inclu
   await page.goto('/studio');
   await importPdfFromWelcome(page, 'damaged.pdf', pdf, title);
   await expect(id('imposed-sheet-stage')).toBeVisible();
+  await markPrinterChecked(page);
   await id('status-open-signatures-map').click();
   const [clean] = await Promise.all([page.waitForEvent('download'), id('sig-dialog-download-1').click()]);
   expect((await readDownloadBuffer(clean)).subarray(0, 5).toString()).toBe('%PDF-');

@@ -161,6 +161,8 @@ export function warningActionsFor(
     }
     case 'calibration_sheet_turned':
       return guided(imposeOption(t('inspector.actCheckSheet'), 'impose-options-calibration'));
+    case 'printer_not_checked':
+      return guided(imposeOption(t('impose.checkPrinter'), 'input-print-offset-x', t('impose.printOffsetX')));
     case 'mixed_page_sizes':
       return guided(imposeOption(t('impose.scalingMode'), 'select-scaling-mode'));
     case 'vertical_writing_fallback':
@@ -632,6 +634,7 @@ const SHEET_IMPOSITION_ONLY_WARNING_CODES: Record<WarningCode, boolean> = {
   empty_signature_pass: true,
   sheet_orientation_mismatch: true,
   calibration_sheet_turned: true,
+  printer_not_checked: true,
   spine_thick: false,
   collation_marks_dense: true,
   collation_marks_obscured: true,

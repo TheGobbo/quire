@@ -113,6 +113,7 @@ export function keptFacts(
     facts.push(`${t('impose.sourceRotation')}: ${t(SOURCE_ROTATION_LABELS[book.source_rotation])}`);
   }
   if (book.artwork_framing) facts.push(t('preset.keptFraming'));
+  if (book.printer_calibration) facts.push(t('preset.keptPrinter'));
   return facts;
 }
 
@@ -149,7 +150,7 @@ export function PresetBody({
 }: PresetBodyProps) {
   const i18n = useI18n();
   const { t, tp, formatNumber } = i18n;
-  // Show the full saved dimensions before Apply. Signed zero means no offset.
+  // Show the full saved dimensions before Apply.
   const mm = (value: number) =>
     value === 0 ? formatNumber(0) : value.toLocaleString(i18n.locale, { maximumSignificantDigits: 17 });
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -427,18 +428,6 @@ export function PresetBody({
                   <QBadge>{printMode(t, summary.imposition)}</QBadge>
                   <QBadge>
                     {t('impose.caliper')} {mm(summary.paper_caliper_mm)} {t('unit.mm')}
-                  </QBadge>
-                  <QBadge>
-                    {t('impose.printOffsetX')} {mm(summary.imposition.print_offset_x_mm)} {t('unit.mm')}
-                  </QBadge>
-                  <QBadge>
-                    {t('impose.printOffsetY')} {mm(summary.imposition.print_offset_y_mm)} {t('unit.mm')}
-                  </QBadge>
-                  <QBadge>
-                    {t('impose.offsetX')} {mm(summary.imposition.back_offset_x_mm)} {t('unit.mm')}
-                  </QBadge>
-                  <QBadge>
-                    {t('impose.offsetY')} {mm(summary.imposition.back_offset_y_mm)} {t('unit.mm')}
                   </QBadge>
                   {summary.direction && (
                     <>

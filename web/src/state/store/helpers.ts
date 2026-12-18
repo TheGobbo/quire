@@ -889,6 +889,7 @@ export function applyOptimisticImposition(
   if (patch.print_offset_y_mm !== undefined) nextImp.print_offset_y_mm = patch.print_offset_y_mm;
   if (patch.back_offset_x_mm !== undefined) nextImp.back_offset_x_mm = patch.back_offset_x_mm;
   if (patch.back_offset_y_mm !== undefined) nextImp.back_offset_y_mm = patch.back_offset_y_mm;
+  if (patch.printer_checked !== undefined) nextImp.printer_checked = patch.printer_checked;
   if (patch.sheet_margin_mm !== undefined) nextImp.sheet_margin_mm = patch.sheet_margin_mm;
   if (patch.scaling_mode !== undefined) nextImp.scaling_mode = patch.scaling_mode;
   if (patch.page_positioning !== undefined) nextImp.page_positioning = patch.page_positioning;

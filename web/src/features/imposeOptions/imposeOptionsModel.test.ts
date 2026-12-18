@@ -20,6 +20,7 @@ import {
   IMPOSE_PREVIEW_LINKS,
   type ImposeOptionsFormValues,
   isImposeOptionsAtDefaults,
+  markPrinterChecked,
   parseCustomSigDraft,
   resolveSigPreset,
   snapCreepMm,
@@ -80,6 +81,7 @@ function buildTestSectionsContext(uprightSource = true, translate: SectionsConte
     onOpenSignaturesMap: () => {},
     outputHeld: false,
     onDownloadCalibrationSheet: () => {},
+    onPrinterTrue: () => {},
   };
 }
 
@@ -379,3 +381,48 @@ describe('the calibration sheet in Printer & duplex', () => {
   });
 });
 
+describe('the printer check in Printer & duplex', () => {
+  const OFFSETS = ['print_offset_x_mm', 'print_offset_y_mm', 'back_offset_x_mm', 'back_offset_y_mm'] as const;
+
+  it('marks the printer checked with any calibration value, 0 included, and with nothing else', () => {
+    for (const field of OFFSETS) {
+      for (const value of [0, -0.5, 1.25]) {
+        const patch = markPrinterChecked({ [field]: value });
+        expect(patch, field).toEqual({ [field]: value, printer_checked: true });
+        expect(canStageImposition(patch), field).toBe(true);
+      }
+    }
+    for (const patch of [{ creep_mm: 1 }, { flip_edge: 'long_edge' as const }, { duplex_mode: 'manual_duplex' as const }]) {
+      expect(markPrinterChecked(patch)).toEqual(patch);
+    }
+  });
+
+  it('never overrides a printer check the patch already states', () => {
+    const reset = { print_offset_x_mm: 0, back_offset_y_mm: 0, printer_checked: false };
+    expect(markPrinterChecked(reset)).toEqual(reset);
+  });
+
+  it('Reset Defaults leaves the printer unchecked, so a checked book is not at defaults', () => {
+    expect(resetPatch().printer_checked).toBe(false);
+    const caliper = bounds.paper_caliper_mm.default;
+    expect(atDefaults({ ...defaultSpec(), printer_checked: true }, caliper)).toBe(false);
+    expect(atDefaults({ ...defaultSpec(), printer_checked: false }, caliper)).toBe(true);
+  });
+
+  it('offers "prints true" under the calibration sheet only while the printer is unchecked', () => {
+    let marked = 0;
+    const duplex = buildImposeOptionsSections({
+      ...buildTestSectionsContext(),
+      onPrinterTrue: () => { marked += 1; },
+    }).find((section) => section.id === 'duplex')!;
+    const ids = duplex.items.map((item) => item.id);
+    const row = duplex.items[ids.indexOf('calibration_sheet') + 1]!;
+    expect(row).toMatchObject({ id: 'printer_checked', control: 'button', testId: 'impose-options-printer-true' });
+    if (!('onAction' in row)) throw new Error('the prints true row is a button');
+    const values = { ...defaultSpec(), paper_caliper_mm: bounds.paper_caliper_mm.default };
+    expect(row.show?.({ ...values, printer_checked: false })).toBe(true);
+    expect(row.show?.({ ...values, printer_checked: true })).toBe(false);
+    row.onAction?.(values, { requestClose: () => {}, requestGuard: () => {} } as never);
+    expect(marked).toBe(1);
+  });
+});

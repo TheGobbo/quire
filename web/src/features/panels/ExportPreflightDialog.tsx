@@ -1,9 +1,10 @@
 import { type ReactNode, useId } from 'react';
 import { formatStructuredWarningAtPage } from '@/client/humanizeError';
-import { exportFileLine, printFold, printPaper, printSides, printSize } from '@/features/printSummary';
+import { exportFileLine, printFold, printPaper, printPrinter, printSides, printSize } from '@/features/printSummary';
 import { useImposeOptionsSpotlight } from '@/features/ribbon/useRibbonSpotlight';
 import { useI18n } from '@/i18n';
 import { preflightSources, printPreflight } from './printPreflight';
+import type { SignaturesDelivery } from '@/state/store/types';
 import { type InspectorTabId, useStudioShallow } from '@/state/studioStore';
 import { QBadge, QButton, QDialog } from '@/ui';
 import studioStyles from '@/components/studio.module.css';
@@ -38,6 +39,12 @@ export function ExportPreflightDialog() {
     shortItems, widowItems, imageItems, engineWarnings, oversized, blocker, blocked, count,
   } = printPreflight(exportPreflight, sources, i18n);
   const { kind, delivery } = exportPreflight;
+  // The download asked for, without the file rendered for this check.
+  const requested: SignaturesDelivery | undefined = delivery && (
+    delivery.type === 'signature'
+      ? { type: 'signature', signatureIndex: delivery.signatureIndex }
+      : { type: 'all_signatures_zip' }
+  );
 
   const listedSections: InspectorTabId[] = [];
   if (engineWarnings.length > 0) listedSections.push('warnings');
@@ -51,8 +58,14 @@ export function ExportPreflightDialog() {
     : blocker ? 'preflight.titleHidden'
     : kind === 'reading' ? 'preflight.titleReading' : 'preflight.title';
 
-  // What stops the print is named in full. Every other finding is counted once, by kind.
+  const imposition = kind === 'imposed' ? volumeSettings?.imposition : undefined;
+  const showChoices = !blocked && !!imposition;
+  // What stops the print is named in full. Every other finding is counted once, by kind. While
+  // the print choices show, their Printer row is the one mention of an unchecked printer.
   const stopping = engineWarnings.filter((w) => blocksPrint(w, delivery));
+  const printerRowWarnings = showChoices
+    ? engineWarnings.filter((w) => w.code === 'printer_not_checked').length
+    : 0;
   const problems = [
     ...oversized.map((img) => t('common.colonPair', {
       a: img.export_name || img.asset_id.split('/').pop() || img.asset_id,
@@ -61,13 +74,12 @@ export function ExportPreflightDialog() {
     ...stopping.map((w) => formatStructuredWarningAtPage(w, i18n)),
   ];
   const gist = ([
-    [engineWarnings.length - stopping.length, 'preflight.gistLayout'],
+    [engineWarnings.length - stopping.length - printerRowWarnings, 'preflight.gistLayout'],
     [imageItems.filter((img) => !isOversizedImage(img)).length, 'preflight.gistImages'],
     [shortItems.length, 'preflight.gistShortEnds'],
     [widowItems.length, 'preflight.gistLoneLines'],
   ] as const).filter(([n]) => n > 0);
 
-  const imposition = kind === 'imposed' ? volumeSettings?.imposition : undefined;
   const mode = imposition?.duplex_mode;
   const reversed = imposition?.reverse_manual_backs && (mode === 'manual_duplex' || mode === 'backs_only');
   const highlight = [
@@ -87,14 +99,18 @@ export function ExportPreflightDialog() {
       {aside}
     </div>
   );
-  // Each Change opens Impose & Sewing Options on the section that holds its setting. Only the
-  // whole sheets PDF comes back here after they close.
-  const choice = (row: string, label: string, value: string, selector: string) => (
+  // Each Change opens Impose & Sewing Options on the section that holds its setting, and closing
+  // them asks for the same file again. A Signatures Map download offers no Change, except to check
+  // a printer that was never checked: that closes the Signatures Map first.
+  const choice = (
+    row: string, label: string, value: string, selector: string,
+    { action = t('preflight.change'), beacon = label, always = false } = {},
+  ) => (
     <>
       <dt id={`${rowId}-${row}`}>{label}</dt>
       <dd>
         <span>{value}</span>
-        {!delivery && (
+        {(!delivery || always) && (
           <QButton
             variant="secondary"
             size="xs"
@@ -102,14 +118,24 @@ export function ExportPreflightDialog() {
             ariaDescribedBy={`${rowId}-${row}`}
             onClick={() => {
               cancelExportPreflight();
-              showImposeControl(selector, label, { returnToPrintCheck: true });
+              if (delivery) setSignaturesDialogOpen(false, { returnToImposeOptions: false });
+              showImposeControl(selector, beacon, { returnToPrintCheck: true, delivery: requested });
             }}
           >
-            {t('preflight.change')}
+            {action}
           </QButton>
         )}
       </dd>
     </>
+  );
+  const printerRow = imposition && choice(
+    'printer',
+    t('preflight.printer'),
+    imposition.printer_checked ? printPrinter(i18n, imposition) : t('preflight.printerUnchecked'),
+    '[data-testid="input-print-offset-x"]',
+    imposition.printer_checked
+      ? { beacon: t('impose.printOffsetX') }
+      : { action: t('impose.checkPrinter'), beacon: t('impose.printOffsetX'), always: true },
   );
 
   return (
@@ -190,13 +216,14 @@ export function ExportPreflightDialog() {
             {highlight}
           </p>
         )}
-        {!blocked && imposition && (
+        {showChoices && (
           <section className={styles.section} data-testid="preflight-choices">
             {head(t('preflight.choices'))}
             <dl className={styles.rows}>
               {choice('sides', t('preflight.sides'), printSides(t, imposition), '[data-testid="select-duplex-mode-dialog"]')}
               {choice('paper', t('preflight.paper'), printPaper(i18n, imposition), '[data-testid="select-sheet-preset-dialog"]')}
               {choice('fold', t('impose.format'), printFold(t, imposition), '[data-testid="select-impose-format-dialog"]')}
+              {printerRow}
             </dl>
             <p className={styles.quiet}>{t('preflight.printerNote')}</p>
           </section>

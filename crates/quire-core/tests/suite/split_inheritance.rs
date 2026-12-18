@@ -414,6 +414,7 @@ fn with_print_selections(ends: &[u32]) -> QuireSession {
                     front_flyleaves: Some(1),
                     back_offset_x_mm: Some(-0.75),
                     print_offset_y_mm: Some(1.25),
+                    printer_checked: Some(true),
                     ..Default::default()
                 },
             )
@@ -491,6 +492,7 @@ fn only_the_same_ordered_chapters_retain_page_ranges_and_explicit_schedules() {
                 assert_eq!(book.imposition.front_flyleaves, 1);
                 assert_eq!(book.imposition.back_offset_x_mm, -0.75);
                 assert_eq!(book.imposition.print_offset_y_mm, 1.25);
+                assert!(book.imposition.printer_checked);
             }
         }
         check_selection_history(&mut session, &before);

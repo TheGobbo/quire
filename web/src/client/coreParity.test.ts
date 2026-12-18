@@ -1078,6 +1078,7 @@ describe('quire-core mirror parity', () => {
       onOpenSignaturesMap: () => {},
       outputHeld: false,
       onDownloadCalibrationSheet: () => {},
+      onPrinterTrue: () => {},
     });
     const numericImposeBounds: string[] = [];
     walkSectionFields(imposeSections, ({ field }) => {

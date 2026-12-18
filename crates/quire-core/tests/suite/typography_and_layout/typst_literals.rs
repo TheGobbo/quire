@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use quire_core::model::{
     AssetId, AssetStore, Block, Inline, LiteraryNode, NodeId, NodeKind, Project, Work, WorkMetadata,
 };
-use quire_core::session::TypographyPatch;
+use quire_core::session::{ImpositionPatch, TypographyPatch};
 use quire_core::typeset::{compile_document_with_library, new_library};
 
 use crate::common;
@@ -183,6 +183,16 @@ fn typst_preserves_numbered_line_after_br_dropcap_trailing_footnote_and_double_n
     };
 
     let mut session = common::make_session(work, true).unwrap();
+    // The warnings checked here are about type, not about the printer.
+    session
+        .set_imposition(
+            1,
+            ImpositionPatch {
+                printer_checked: Some(true),
+                ..Default::default()
+            },
+        )
+        .unwrap();
     session
         .set_typography(
             1,
@@ -324,6 +334,16 @@ fn typst_string_literals_preserve_numbered_inline_wrappers_nbsp_nested_emph_and_
     };
 
     let mut session = common::make_session(work, true).unwrap();
+    // The warnings checked here are about type, not about the printer.
+    session
+        .set_imposition(
+            1,
+            ImpositionPatch {
+                printer_checked: Some(true),
+                ..Default::default()
+            },
+        )
+        .unwrap();
     let diag = session.compile_and_inspect(1).unwrap();
     let unexpected: Vec<&String> = diag
         .warnings

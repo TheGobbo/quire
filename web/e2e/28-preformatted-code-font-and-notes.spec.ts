@@ -9,6 +9,7 @@ import {
   chooseExport,
   expectValidPdfBuffer,
   importEpubFromWelcome,
+  markPrinterChecked,
   openOptionsSection,
   openStudio,
   readDownloadBuffer,
@@ -191,6 +192,7 @@ test.describe('Informational import notes are not warnings', () => {
   }) => {
     await openStudio(page, { width: 1366, height: 768 });
     await importEpubFromWelcome(page, 'pandoc-folio.epub', buildPandocNavEpub(), 'Pandoc Folio');
+    await markPrinterChecked(page);
     await page.getByTestId('ribbon-compile-book').click();
     const telemetry = await page.evaluate(() => window.__quireAgent.waitForCompile(60_000));
     expect(telemetry.compileState).toBe('ready');
@@ -232,6 +234,7 @@ test.describe('Informational import notes are not warnings', () => {
     await expect(banner).toContainText('U+E000');
     await page.getByTestId('missing-glyph-dismiss').click();
     await expect(banner).toBeHidden();
+    await markPrinterChecked(page);
     const warningButton = page.getByTestId('status-warnings');
     await expect(warningButton).toHaveAttribute('data-q-tip', /^1 layout/i);
     await warningButton.click();

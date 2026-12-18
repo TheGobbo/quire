@@ -33,6 +33,7 @@ import {
   faceForImposeLink,
   isImposeOptionsAtDefaults,
   markLinkOfField,
+  markPrinterChecked,
   parseCustomSigDraft,
   PRESET_PERFECT_SHEETS,
   PRESET_STANDARD_SHEETS,
@@ -376,8 +377,9 @@ export function ImposeOptionsDialog() {
       ) {
         setInnerSheet(false);
       }
-      if (canStageImposition(patch)) stageImposition(patch);
-      else void updateImposition(patch);
+      const checked = markPrinterChecked(patch);
+      if (canStageImposition(checked)) stageImposition(checked);
+      else void updateImposition(checked);
     },
     [invalidate, followMarkFace, stageImposition, updateImposition],
   );
@@ -463,7 +465,8 @@ export function ImposeOptionsDialog() {
     const warnings = liveWarnings
       ? [...saved.filter((w) => !isSheetImpositionOnlyWarning(w)), ...liveWarnings.filter(isSheetImpositionOnlyWarning)]
       : saved;
-    return warnings.filter((w) => !isInformationalWarning(w));
+    // Printer & duplex holds the printer check itself: the banner would repeat it on every section.
+    return warnings.filter((w) => !isInformationalWarning(w) && w.code !== 'printer_not_checked');
   }, [volumeSettings?.structured_warnings, volumeSettings?.warnings, liveWarnings]);
 
   if (!imp || !bounds || !volumeSettings) return null;
@@ -511,6 +514,7 @@ export function ImposeOptionsDialog() {
     onOpenSignaturesMap: flushAllTextDrafts,
     outputHeld,
     onDownloadCalibrationSheet: () => void downloadCalibrationSheet(),
+    onPrinterTrue: () => handlePatch({ printer_checked: true }),
   });
 
   const formValues: ImposeOptionsFormValues = {

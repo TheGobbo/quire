@@ -5,6 +5,7 @@ import {
   expectBackLayerReleased,
   importEpubFromWelcome,
   importPdfFromWelcome,
+  markPrinterChecked,
   openOptionsSection,
   openStudio,
   readDownloadBuffer,
@@ -105,6 +106,7 @@ test.describe('Style & Imposition Presets and Staged Replace Manuscript Source',
     await openStudio(page, { width: 1024, height: 768 });
     const title = 'Press proof';
     await importPdfFromWelcome(page, 'press.pdf', buildSamplePdf({ title, pages: 16 }), title);
+    await markPrinterChecked(page);
     const id = (name: string) => page.getByTestId(name);
     await id('ribbon-tab-file').click();
     await id('ribbon-style-presets').click();
@@ -120,7 +122,10 @@ test.describe('Style & Imposition Presets and Staged Replace Manuscript Source',
     await expect(summary).toContainText('Quarto');
     await expect(summary).toContainText(/Sheet .+ mm/);
     await expect(summary).toContainText('Both sides');
-    await expect(summary).toContainText('Back ΔX 0 mm');
+    // Printer offsets belong to the book's own printer: the summary never offers them, and the
+    // book says it keeps its own.
+    await expect(summary).not.toContainText('Back ΔX');
+    await expect(id('preset-kept')).toContainText('Printer check: Paper middle and Back');
     await expect(id('preset-apply-dropzone')).toContainText('defaults');
     await expect(apply).toBeEnabled();
 
@@ -145,7 +150,8 @@ test.describe('Style & Imposition Presets and Staged Replace Manuscript Source',
       imposition: { duplex_mode: 'fronts_only', flip_edge: 'unknown_edge', back_offset_x_mm: 1.25 },
     });
     await expect(summary).toContainText('Fronts only');
-    await expect(summary).toContainText('Back ΔX 1.25 mm');
+    await expect(summary).not.toContainText('Back ΔX');
+    await expect(id('preset-kept')).toContainText('Printer check: Paper middle and Back');
     await expect(summary).toContainText('unknown_edge');
     await expect(summary).not.toContainText('Ignored typeface');
     await release.evaluate((finish) => finish());
@@ -437,6 +443,7 @@ test.describe('Style & Imposition Presets and Staged Replace Manuscript Source',
     await importMarkdownFromWelcome(page, 'v1.md', v1Md, 'Revision Chronicle');
     await expect(page.getByTestId('literary-tree')).toContainText('Chapter Two');
     await expect(page.getByTestId('literary-tree')).not.toContainText('Chapter Three');
+    await markPrinterChecked(page);
 
     // Customize typography so we verify settings survive Replace Source.
     await page.getByTestId('ribbon-tab-typeset').click();
