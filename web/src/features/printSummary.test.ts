@@ -57,13 +57,13 @@ describe('the fit line says how the pages land on the sheet at the core scale', 
 
   it('says the pages fit, or the scale they print at, on the named sheet and fold', () => {
     expect(line(1, 'original')).toEqual({
-      text: 'Your pages fit on A4 in Folio (2 pages per side).', tone: 'muted', testId: 'page-fit-line',
+      text: 'Your pages fit on A4 folded once.', tone: 'muted', testId: 'page-fit-line',
     });
     expect(line(0.946, 'original')).toMatchObject({
-      text: 'Your pages print at 94% on A4 in Folio (2 pages per side).', tone: 'warn',
+      text: 'Your pages print at 94% on A4 folded once.', tone: 'warn',
     });
     expect(line(1, 'original', { ...imposition, sheet_width_mm: 300, sheet_height_mm: 200, format: 'quarto' }).text)
-      .toBe('Your pages fit on 300\u00a0×\u00a0200\u00a0mm in Quarto (4 pages per side).');
+      .toBe('Your pages fit on 300\u00a0×\u00a0200\u00a0mm folded twice.');
   });
 
   it('warns only when Original scaling shrinks the pages, and Fit states the real scale either way', () => {
