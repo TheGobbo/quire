@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react';
-import { inchesFromMm, matchedSheetPresetId, SHEET_PRESETS } from '@/client/sheetPresets';
+import { matchedSheetPresetId, SHEET_PRESETS } from '@/client/sheetPresets';
+import { sheetPresetOptions } from '@/features/imposeOptions/sheetFields';
 import type {
   ImpositionBounds,
   ImpositionFormat,
@@ -66,17 +67,7 @@ export function SheetControls({
   const currentSheet = editedPreset === preset ? 'custom' : preset;
   const oriented = (p: (typeof SHEET_PRESETS)[number]) =>
     portrait ? { w: p.short, h: p.long } : { w: p.long, h: p.short };
-  const sheetOptions = [
-    ...SHEET_PRESETS.map((p) => {
-      const { w, h } = oriented(p);
-      const inch = (mm: number) => formatNumber(inchesFromMm(mm), 2);
-      const size = p.inches
-        ? t('impose.sheetSizeIn', { w: inch(w), h: inch(h) })
-        : t('pane.pdfSize', { w: Math.round(w), h: Math.round(h) });
-      return { value: p.id as string, label: `${p.name} (${size})` };
-    }),
-    { value: 'custom', label: t('common.customMm') },
-  ];
+  const sheetOptions = sheetPresetOptions(t, formatNumber, portrait);
 
   const sheetSelect = (
     <QSelect

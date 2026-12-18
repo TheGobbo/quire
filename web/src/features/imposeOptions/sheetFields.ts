@@ -34,6 +34,29 @@ export interface SheetFieldsContext<V extends SheetFieldValues, TView extends st
 }
 
 /**
+ * The paper sizes with their dimensions the way the sheet lies now, then Custom. The Impose
+ * ribbon and both dialogs list the same entries.
+ */
+export function sheetPresetOptions(
+  t: I18nContextValue['t'],
+  formatNumber: I18nContextValue['formatNumber'],
+  portrait: boolean,
+): QSelectOption[] {
+  const inch = (mm: number) => formatNumber(inchesFromMm(mm), 2);
+  return [
+    ...SHEET_PRESETS.map((p) => {
+      const w = portrait ? p.short : p.long;
+      const h = portrait ? p.long : p.short;
+      const size = p.inches
+        ? t('impose.sheetSizeIn', { w: inch(w), h: inch(h) })
+        : t('pane.pdfSize', { w: Math.round(w), h: Math.round(h) });
+      return { value: p.id, label: `${p.name} (${size})` };
+    }),
+    { value: 'custom', label: t('common.customMm') },
+  ];
+}
+
+/**
  * Paper size (custom width and height beneath it), orientation and fold. Impose Options and
  * Page & Paper show these same fields for the one imposition spec, so they read and behave alike.
  * Both are modals and never open together, so the fields keep one set of `-dialog` test ids.
@@ -63,21 +86,7 @@ export function buildSheetFields<V extends SheetFieldValues, TView extends strin
         onSelectSheetPreset(String(next), v);
         return {};
       },
-      options: (v): readonly QSelectOption[] => {
-        const portrait = v.sheet_height_mm > v.sheet_width_mm;
-        return [
-          ...SHEET_PRESETS.map((p) => {
-            const w = portrait ? p.short : p.long;
-            const h = portrait ? p.long : p.short;
-            const inch = (mm: number) => formatNumber(inchesFromMm(mm), 2);
-            const size = p.inches
-              ? t('impose.sheetSizeIn', { w: inch(w), h: inch(h) })
-              : t('pane.pdfSize', { w: Math.round(w), h: Math.round(h) });
-            return { value: p.id, label: `${p.name} (${size})` };
-          }),
-          { value: 'custom', label: t('common.customMm') },
-        ];
-      },
+      options: (v) => sheetPresetOptions(t, formatNumber, v.sheet_height_mm > v.sheet_width_mm),
       sub: [
         {
           id: 'sheet_width_mm',

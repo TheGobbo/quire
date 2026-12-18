@@ -23,6 +23,7 @@ import {
   TriangleAlert,
 } from '@/ui/icons';
 import {
+  EXPORT_CHOICES,
   type ExportChoice,
   formatExportReportText,
   isChoiceAvailable,
@@ -52,64 +53,58 @@ export function ExportFormatCards({
 
   const cards = useMemo(() => {
     const manuscriptOff = canTypeset ? undefined : t('tip.exportManuscriptDisabledPdf');
-    const list: {
-      id: ExportChoice;
+    // A card for every choice, in the order `EXPORT_CHOICES` gives: one list, one order.
+    const byChoice: Record<ExportChoice, {
       label: string;
       ext: string;
       desc: string;
       icon: ReactNode;
       /** Why the choice is off for an imported PDF; absent while it can be chosen. */
       offReason?: string;
-    }[] = [
-      {
-        id: 'quire',
+    }> = {
+      quire: {
         label: t('exportManuscript.format.quire.label'),
         ext: '.quire',
         desc: t('exportManuscript.format.quire.desc'),
         icon: <Download size={16} className={styles.formatIcon} />,
       },
-      {
-        id: 'reading_pdf',
+      reading_pdf: {
         label: t('file.exportReadingPdf'),
         ext: '.pdf',
         desc: t('tip.readingPdf'),
         icon: <FileDown size={16} className={styles.formatIcon} />,
         offReason: canTypeset ? undefined : t('tip.readingPdfDisabledPdf'),
       },
-      {
-        id: 'epub',
+      epub: {
         label: t('exportManuscript.format.epub.label'),
         ext: '.epub',
         desc: t('exportManuscript.format.epub.desc'),
         icon: <BookOpen size={16} className={styles.formatIcon} />,
         offReason: manuscriptOff,
       },
-      {
-        id: 'docx',
+      docx: {
         label: t('exportManuscript.format.docx.label'),
         ext: '.docx',
         desc: t('exportManuscript.format.docx.desc'),
         icon: <FileText size={16} className={styles.formatIcon} />,
         offReason: manuscriptOff,
       },
-      {
-        id: 'markdown',
+      markdown: {
         label: t('exportManuscript.format.markdown.label'),
         ext: bundleImages ? '.md / .zip' : '.md',
         desc: t('exportManuscript.format.markdown.desc'),
         icon: <FileEdit size={16} className={styles.formatIcon} />,
         offReason: manuscriptOff,
       },
-      {
-        id: 'typst_bundle',
+      typst_bundle: {
         label: t('exportManuscript.format.typst.label'),
         ext: '.zip',
         desc: t('exportManuscript.format.typst.desc'),
         icon: <Code2 size={16} className={styles.formatIcon} />,
         offReason: manuscriptOff,
       },
-    ];
-    return list;
+    };
+    return EXPORT_CHOICES.map((id) => ({ id, ...byChoice[id] }));
   }, [t, bundleImages, canTypeset]);
 
   const choosable = cards.filter((card) => isChoiceAvailable(card.id, canTypeset)).map((c) => c.id);
