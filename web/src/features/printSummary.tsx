@@ -168,6 +168,14 @@ export function pageFit(scale: number, mode: ScalingMode): { percent: number | n
   return { percent, shrunk: mode === 'original' && scale < 1 };
 }
 
+/** The fold as a reader says it of a sheet: "folded once", which fits inside the fit sentence. */
+const FOLDED = {
+  folio: 'impose.foldedFolio',
+  quarto: 'impose.foldedQuarto',
+  octavo: 'impose.foldedOctavo',
+  sextodecimo: 'impose.foldedSextodecimo',
+} as const satisfies Record<ImpositionFormat, string>;
+
 /** One sentence on how the book's pages land on this sheet and fold, as the sheets will print. */
 export function pageFitLine(
   i18n: NumberLabels,
@@ -176,7 +184,7 @@ export function pageFitLine(
 ): OptionsNote {
   const preset = SHEET_PRESETS.find((p) => p.id === matchedSheetPresetId(imp));
   const sheet = preset?.name ?? printSize(i18n, imp);
-  const fold = printFold(i18n.t, imp);
+  const fold = i18n.t(FOLDED[imp.format]);
   const { percent, shrunk } = pageFit(summary.page_scale, imp.scaling_mode);
   return {
     text: percent === null
