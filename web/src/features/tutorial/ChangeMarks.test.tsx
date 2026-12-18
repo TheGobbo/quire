@@ -8,7 +8,7 @@ import { I18nProvider } from '@/i18n';
 import { createStudioStore } from '@/state/store/createStudioStore';
 import { createMockClient } from '@/state/store/testHarness';
 import { StudioStoreContext } from '@/state/studioStore';
-import { type ChangeCuesValue, ChangeCuesContext, ChangeMarks, NO_CHANGE_CUES, notePlace } from './ChangeMarks';
+import { ChangeAnnouncer, type ChangeCuesValue, ChangeCuesContext, ChangeMarks, NO_CHANGE_CUES, notePlace } from './ChangeMarks';
 import type { ChangeCue } from './steps';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -103,6 +103,54 @@ it('hides the mark it belongs to when the learner presses ×', () => {
   const hide = note('orphan-5').querySelector<HTMLButtonElement>('button[aria-label="Hide this mark"]')!;
   act(() => hide.click());
   expect(dismiss).toHaveBeenCalledWith('orphan-5');
+});
+
+it('moves focus on from a hidden note: to the next note, else to the guide', () => {
+  document.body.append(host);
+  try {
+    const next = document.createElement('button');
+    next.dataset.testid = 'tutorial-next';
+    document.body.append(next);
+    show(CUES, 4);
+    const hideOf = (key: string) => note(key).querySelector<HTMLButtonElement>('button[aria-label="Hide this mark"]')!;
+    hideOf('folio').focus();
+    act(() => hideOf('folio').click());
+    expect(document.activeElement).toBe(hideOf('widow-4'));
+    show(CUES.filter((cue) => cue.key === 'widow-4'), 4);
+    hideOf('widow-4').focus();
+    act(() => hideOf('widow-4').click());
+    expect(document.activeElement).toBe(next);
+    next.remove();
+  } finally {
+    host.remove();
+  }
+});
+
+it('says each note once per visit through one live region, not from the notes themselves', () => {
+  const say = (cues: readonly ChangeCue[], visit: string) => act(() => root.render(
+    <I18nProvider initialLocale="en">
+      <ChangeCuesContext.Provider value={{ cues, dismiss: vi.fn() }}>
+        <ChangeMarks page={4} />
+        <ChangeAnnouncer visit={visit} />
+      </ChangeCuesContext.Provider>
+    </I18nProvider>,
+  ));
+  const region = () => host.querySelector('[data-testid="tutorial-change-announcer"]')!;
+  const folio = CUES.filter((cue) => cue.key === 'folio');
+  say(folio, 'v1');
+  expect(region().getAttribute('aria-live')).toBe('polite');
+  expect(region().textContent).toBe('Page number, now here.');
+  expect(host.querySelectorAll('[aria-live], [role="status"]')).toHaveLength(1);
+  // A recompile that hides and brings back the same cue says nothing new.
+  say([], 'v1');
+  say(folio, 'v1');
+  expect(region().textContent).toBe('Page number, now here.');
+  say(CUES.slice(0, 2), 'v1');
+  expect(region().textContent).toBe('This line was alone at the top of the page. Now it’s with its paragraph.');
+  // A new visit says it again.
+  say([], 'v2');
+  say(folio, 'v2');
+  expect(region().textContent).toBe('Page number, now here.');
 });
 
 it('sets the note outside the page on its outer side when there is room, else under or over the mark', () => {

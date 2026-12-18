@@ -26,7 +26,7 @@ import { useParagraphPractice, type ParagraphPractice } from './useParagraphPrac
 import { SAMPLE_MANIFEST, sampleFor, type SampleManifest } from './manifest';
 import { settingsKey, StepCheckpoints } from './stepCheckpoints';
 import type { WidowOrphanIssue } from '@/client/types';
-import { ChangeCuesContext, NO_CHANGE_CUES } from './ChangeMarks';
+import { ChangeAnnouncer, ChangeCuesContext, NO_CHANGE_CUES } from './ChangeMarks';
 import { type EndingMove, movedEndings, pageToReveal, sameBreaks, shownCues } from './changeCues';
 import {
   breakExamples, type ChangeCue, changedEndings, checkRows, type Cue, curledPassage, firstChapterId, instructionFor, type RingEnv, type RingFind,
@@ -871,7 +871,10 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
 
   return (
     <TutorialContext.Provider value={value}>
-      <ChangeCuesContext.Provider value={changeMarks}>{children}</ChangeCuesContext.Provider>
+      <ChangeCuesContext.Provider value={changeMarks}>
+        {children}
+        {active && <ChangeAnnouncer visit={arrivalKey} />}
+      </ChangeCuesContext.Provider>
     </TutorialContext.Provider>
   );
 }

@@ -86,9 +86,14 @@ const NOTE: Record<Exclude<ChangeCue['kind'], 'short_page' | 'ending_moved'>, { 
   orphan: { text: 'tutorial.cue.orphan', tip: 'tutorial.cue.orphanTip' },
 };
 
+type Translate = Pick<ReturnType<typeof useI18n>, 't' | 'tp'>;
+
 /** What the note says about a cue, and the longer reason its Info tip gives, if any. */
 function useNoteText(cue: ChangeCue): { text: string; tip?: string } {
-  const { t, tp } = useI18n();
+  return noteText(cue, useI18n());
+}
+
+function noteText(cue: ChangeCue, { t, tp }: Translate): { text: string; tip?: string } {
   const lines = cue.facts?.lines ?? 0;
   switch (cue.kind) {
     case 'short_page':
@@ -109,6 +114,36 @@ export interface NoteCompare {
   setBefore: (before: boolean) => void;
 }
 
+/**
+ * Hiding a note removes its focused control with it, so focus moves on first: to another note's
+ * hide button, else to the guide's Next.
+ */
+function focusAfterHide(tools: HTMLElement | null) {
+  if (!tools?.contains(document.activeElement)) return;
+  const next = [...document.querySelectorAll<HTMLElement>('[data-change-tools] > :last-child')]
+    .find((el) => !tools.contains(el)) ?? document.querySelector<HTMLElement>('[data-testid="tutorial-next"]');
+  next?.focus();
+}
+
+/**
+ * Says each note once per visit as its cue arrives, through one live region that stays mounted.
+ * A note inserted with its text already in it is often not read, and would read its controls too.
+ */
+export function ChangeAnnouncer({ visit }: { visit: string }) {
+  const i18n = useI18n();
+  const { cues } = useContext(ChangeCuesContext);
+  const said = useRef({ visit, keys: new Set<string>() });
+  const [text, setText] = useState('');
+  useLayoutEffect(() => {
+    if (said.current.visit !== visit) said.current = { visit, keys: new Set() };
+    const fresh = cues.filter((cue) => !said.current.keys.has(cue.key));
+    if (!fresh.length) return;
+    for (const cue of fresh) said.current.keys.add(cue.key);
+    setText(fresh.map((cue) => noteText(cue, i18n).text).join(' '));
+  }, [cues, visit, i18n]);
+  return <div className="q-sr-only" aria-live="polite" data-testid="tutorial-change-announcer">{text}</div>;
+}
+
 type PageCue = ChangeCue & { anchor: Extract<ChangeCue['anchor'], { page: number }> };
 
 /** The short note beside a mark: what changed, its reason on hover, and a way to hide the mark. */
@@ -122,8 +157,9 @@ export function ChangeNote({ cue, place, compare, noteRef }: {
   const { dismiss } = useContext(ChangeCuesContext);
   const { text, tip } = useNoteText(cue);
   const hide = t('tutorial.cue.hide');
+  const tools = useRef<HTMLSpanElement | null>(null);
   return (
-    <div ref={noteRef} className={styles.note} data-change-note="" data-place={place} role="status">
+    <div ref={noteRef} className={styles.note} data-change-note="" data-place={place}>
       <span className={styles.noteText}>{text}</span>
       {compare && (
         <QSegmentedControl<'before' | 'after'>
@@ -136,9 +172,19 @@ export function ChangeNote({ cue, place, compare, noteRef }: {
           ]}
         />
       )}
-      <span className={styles.noteTools}>
+      <span ref={tools} className={styles.noteTools} data-change-tools="">
         {tip && <QButton variant="ghost" size="xs" icon={<Info size={15} />} ariaLabel={tip} title={tip} />}
-        <QButton variant="ghost" size="xs" icon={<X size={15} />} ariaLabel={hide} title={hide} onClick={() => dismiss(cue.key)} />
+        <QButton
+          variant="ghost"
+          size="xs"
+          icon={<X size={15} />}
+          ariaLabel={hide}
+          title={hide}
+          onClick={() => {
+            focusAfterHide(tools.current);
+            dismiss(cue.key);
+          }}
+        />
       </span>
     </div>
   );
