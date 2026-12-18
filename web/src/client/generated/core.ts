@@ -1684,6 +1684,11 @@ bounds: ContractBounds,
  */
 imposition_defaults: ImpositionSpec, 
 /**
+ * Whether Page & Paper's reset would change nothing: the default paper, fold and sheet margin,
+ * and for a manuscript a Fit page with the default margins.
+ */
+page_paper_at_defaults: boolean, 
+/**
  * The smallest page width the current margins allow: inner + outer + the 20 mm text block.
  */
 page_floor_width_mm: number, 

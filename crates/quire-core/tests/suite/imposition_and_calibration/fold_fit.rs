@@ -933,3 +933,47 @@ fn a_pdf_book_resets_only_its_sheet() {
     );
     assert_eq!(reset.layout, page, "the page is the source's");
 }
+
+#[test]
+fn the_settings_say_whether_a_page_and_paper_reset_would_change_anything() {
+    let mut session = new_book();
+    assert!(view(&session).page_paper_at_defaults, "a new book");
+
+    fold(&mut session, ImpositionFormat::Quarto).unwrap();
+    assert!(!view(&session).page_paper_at_defaults, "another fold");
+    reset_page_paper(&mut session);
+    assert!(view(&session).page_paper_at_defaults, "after a reset");
+
+    session.set_typography(1, margins(30.0)).unwrap();
+    assert!(!view(&session).page_paper_at_defaults, "hand margins");
+    reset_page_paper(&mut session);
+
+    let typed = TypographyPatch {
+        trim_width_mm: Some(120.0),
+        ..Default::default()
+    };
+    session.set_typography(1, typed).unwrap();
+    assert!(!view(&session).page_paper_at_defaults, "a typed page");
+    reset_page_paper(&mut session);
+
+    let margin = ImpositionPatch {
+        sheet_margin_mm: Some(5.0),
+        ..Default::default()
+    };
+    session.set_imposition(1, margin).unwrap();
+    assert!(!view(&session).page_paper_at_defaults, "a sheet margin");
+    reset_page_paper(&mut session);
+    assert!(
+        view(&session).page_paper_at_defaults,
+        "after the last reset"
+    );
+
+    let pdf =
+        quire_core::impose::generate_calibration_sheet_pdf(&ImpositionSpec::default()).unwrap();
+    let mut pdf_session = QuireSession::new();
+    pdf_session.import_pdf(Some("source.pdf"), pdf).unwrap();
+    assert!(
+        view(&pdf_session).page_paper_at_defaults,
+        "a PDF keeps its own page"
+    );
+}

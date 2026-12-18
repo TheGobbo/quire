@@ -557,6 +557,7 @@ impl QuireSession {
             toc_preview,
             bounds: ContractBounds::current(),
             imposition_defaults: ImpositionSpec::default(),
+            page_paper_at_defaults: super::layout_ops::page_paper_at_defaults(project, vol),
             page_floor_width_mm,
             page_floor_height_mm,
             margins_held: vol
