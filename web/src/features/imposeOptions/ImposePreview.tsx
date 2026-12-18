@@ -684,7 +684,8 @@ export function renderImposeOptionsPreview({
       Math.max(scale.u(6), minCellExtent * 0.24),
     );
     const scaleNoteText = shift.hasOffset ? formatScaleNote({ t, formatNumber }, shift.k) : null;
-    const backNeeds180 = effectiveSummary?.back_needs_180 ?? imp.flip_edge === 'long_edge';
+    // Only the core knows the turn. A summary is missing only while no book is loaded.
+    const backNeeds180 = effectiveSummary?.back_needs_180 ?? false;
     const flipLine = backNeeds180
       ? t('impose.preview.flipRotatedLine')
       : t('impose.preview.flipUprightLine');
