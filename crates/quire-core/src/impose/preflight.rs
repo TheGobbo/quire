@@ -504,6 +504,8 @@ struct EdgeClip {
     front: [bool; 2],
     back: [bool; 2],
     hidden: bool,
+    /// Without known ink the whole page box was checked; see `WarningDetail::BackPageClipped`.
+    ink_unknown: bool,
 }
 
 struct GutterClip {
@@ -597,7 +599,16 @@ impl PlacementChecks {
         }
         if placed.w > EDGE_EPSILON && placed.h > EDGE_EPSILON {
             let ink = ink_box(placed, cell, page, margins, source.ink);
-            self.check_edge(spec, side.is_back, signature, page, placed, ink);
+            let ink_unknown = source.ink.is_none();
+            self.check_edge(
+                spec,
+                side.is_back,
+                signature,
+                page,
+                placed,
+                ink,
+                ink_unknown,
+            );
         }
     }
 
@@ -648,6 +659,7 @@ impl PlacementChecks {
         margin.map(|m| m - creep)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn check_edge(
         &mut self,
         spec: &ImpositionSpec,
@@ -656,6 +668,7 @@ impl PlacementChecks {
         page: usize,
         placed: &PlacedPage,
         ink: Option<[f64; 4]>,
+        ink_unknown: bool,
     ) {
         let (dx, dy) = spec.side_offset_mm(is_back);
         if dx == 0.0 && dy == 0.0 {
@@ -691,6 +704,7 @@ impl PlacementChecks {
             front: [false; 2],
             back: [false; 2],
             hidden,
+            ink_unknown,
         });
         let axes = if is_back {
             &mut clip.back
@@ -740,6 +754,7 @@ impl PlacementChecks {
                     e.front[1] || e.back[1],
                     self.edge_hidden.iter().copied().collect(),
                     ImpositionShiftField::reducing(spec, e.front, e.back),
+                    e.ink_unknown,
                 )
                 .on_page(Some(e.page)),
             );

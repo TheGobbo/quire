@@ -1841,7 +1841,13 @@ export type WarningDetail = { "kind": "trim_marks_suppressed" } | { "kind": "mix
 /**
  * The fields to move toward zero to shrink the clip. Older payloads leave it empty.
  */
-fields: Array<ImpositionShiftField>, } | { "kind": "creep_clips_page", loss_mm: number, hidden_signatures: Array<number>, } | { "kind": "creep_limited", required_mm: number, applied_mm: number, } | { "kind": "page_sides_swapped" } | { "kind": "sewing_tape_ignored" } | { "kind": "back_marks_clipped", side: ClipSide, fold: boolean, trim: boolean, sewing: boolean, 
+fields: Array<ImpositionShiftField>, 
+/**
+ * Only the page box is known, not where the page prints (an imported PDF, or a book
+ * not yet typeset). Its blank margins usually take the clip, so unless a whole page
+ * is hidden the warning is a note. Older payloads count.
+ */
+ink_unknown: boolean, } | { "kind": "creep_clips_page", loss_mm: number, hidden_signatures: Array<number>, } | { "kind": "creep_limited", required_mm: number, applied_mm: number, } | { "kind": "page_sides_swapped" } | { "kind": "sewing_tape_ignored" } | { "kind": "back_marks_clipped", side: ClipSide, fold: boolean, trim: boolean, sewing: boolean, 
 /**
  * Spine ticks and collation bars print only on the outer front.
  */
