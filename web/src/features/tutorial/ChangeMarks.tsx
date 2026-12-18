@@ -114,15 +114,30 @@ export interface NoteCompare {
   setBefore: (before: boolean) => void;
 }
 
+/** The guide's controls to land on, in order: its Next, its Skip, its title. */
+const GUIDE_FOCUS = ['[data-tutorial-target="next"]', '[data-tutorial-target="skip"]', '[data-tutorial-title]'];
+
+const reachable = (el: HTMLElement) => !el.closest('[inert], [hidden]');
+
 /**
  * Hiding a note removes its focused control with it, so focus moves on first: to another note's
- * hide button, else to the guide's Next.
+ * hide button, else to the guide's Next, Skip or title. With no guide on screen it stays on the
+ * page or the Text view column the mark was on, never on the body.
  */
 function focusAfterHide(tools: HTMLElement | null) {
   if (!tools?.contains(document.activeElement)) return;
-  const next = [...document.querySelectorAll<HTMLElement>('[data-change-tools] > :last-child')]
-    .find((el) => !tools.contains(el)) ?? document.querySelector<HTMLElement>('[data-testid="tutorial-next"]');
-  next?.focus();
+  const others = [...document.querySelectorAll<HTMLElement>('[data-change-tools] > :last-child')]
+    .filter((el) => !tools.contains(el) && reachable(el));
+  const guide = GUIDE_FOCUS.flatMap((selector) => [...document.querySelectorAll<HTMLElement>(selector)].filter(reachable));
+  const next = others[0] ?? guide[0];
+  if (next) {
+    next.focus();
+    return;
+  }
+  const place = tools.closest<HTMLElement>('[data-canvas-page]') ?? tools.closest<HTMLElement>('[data-change-layer]')?.parentElement;
+  if (!place) return;
+  if (!place.hasAttribute('tabindex')) place.tabIndex = -1;
+  place.focus();
 }
 
 /**

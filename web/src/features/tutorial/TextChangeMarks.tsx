@@ -164,7 +164,7 @@ export function TextChangeMarks({ nodeId }: { nodeId: number }) {
   const mine = cues.filter((cue): cue is BlockCue => 'nodeId' in cue.anchor && cue.anchor.nodeId === nodeId);
   if (!mine.length) return null;
   return (
-    <div ref={setLayer} className={styles.textLayer}>
+    <div ref={setLayer} className={styles.textLayer} data-change-layer="">
       {layer && mine.map((cue) => <TextMark key={cue.key} cue={cue} layer={layer} />)}
     </div>
   );
