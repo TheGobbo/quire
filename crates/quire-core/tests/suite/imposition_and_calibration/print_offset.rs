@@ -652,16 +652,16 @@ fn compiled_pages_warn_only_when_printed_ink_leaves_the_sheet() {
             .edge_art_pages
             .is_empty()
     );
-    // The default book is A5 on A4, so each page fills the sheet's height.
+    // The default book fits A4 folded once, so each page fills the sheet.
     // Typst sets the running head's 8 pt line in the top 72% of the 16 mm
     // head margin, 0.28 em above the line box's foot, and an accented capital
     // reaches 0.91 em above that. The 8.5 pt folio sits below the top 32% of
     // the 18 mm foot margin.
     let head = 16.0 * 0.72 - 8.0 * (0.28 + 0.91) / MM_TO_PT;
     let foot = 18.0 * 0.68 - 8.5 / MM_TO_PT;
-    // Spine-aligned pages leave the cell's 0.5 mm spare at the sheet edge,
+    // Spine-aligned pages leave any spare in the cell at the sheet edge,
     // beside the 14 mm outer margin.
-    let outer = 14.0 + (297.0 / 2.0 - 148.0);
+    let outer = 14.0 + (297.0 / 2.0 - quire_core::model::bounds::TRIM_WIDTH_DEFAULT_MM);
     let mut warns =
         |centre, back| compiled_edge_warning(&mut session, centre, back).map(|w| (w.0, w.1, w.2));
     // No paper middle correction can push a head or folio off the sheet.
