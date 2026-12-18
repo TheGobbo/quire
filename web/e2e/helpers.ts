@@ -79,26 +79,43 @@ export async function downloadCalibrationSheet(page: Page): Promise<Download> {
 /**
  * Marks the printer checked the way an agent would: Impose Options > Printer & duplex > My
  * printer prints true. A new book warns until its printer is checked, so a test that expects a
- * clean book, or a Signatures Map download with no check, starts here. The Ribbon stays on the
- * tab it showed before.
+ * clean book, or a Signatures Map download with no check, starts here. A book already checked is
+ * left alone. Returns once the Status Bar counts the change, with the Ribbon on the tab it showed
+ * before and no phone sheet open.
  */
 export async function markPrinterChecked(page: Page) {
-  const tab = page.locator('[data-testid^="ribbon-tab-"][aria-selected="true"]');
-  const previous = (await tab.count()) ? await tab.first().getAttribute('data-testid') : null;
+  const warnings = page.getByTestId('status-warnings');
+  const statusWarnings = async () => ((await warnings.count()) ? await warnings.first().textContent() : null);
+  const before = await statusWarnings();
+  const selectedTab = page.locator('[data-testid^="ribbon-tab-"][aria-selected="true"]');
+  const previous = (await selectedTab.count()) ? await selectedTab.first().getAttribute('data-testid') : null;
   const dialog = await openImposeOptions(page, 'duplex');
-  type Agent = { act(input: { steps: unknown[] }): Promise<{ ok: boolean; error?: { message?: string } }> };
-  const result = await page.evaluate(() =>
-    (window as unknown as { __quireAgent: Agent }).__quireAgent.act({
-      steps: [{ ref: 'My printer prints true', action: 'press' }],
-    }),
-  );
-  expect(result.error?.message ?? null).toBeNull();
-  expect(result.ok).toBe(true);
-  await expect(dialog.getByTestId('impose-options-printer-true')).toHaveCount(0);
+  await expect(dialog.getByTestId('impose-options-calibration')).toBeVisible();
+  const printsTrue = dialog.getByTestId('impose-options-printer-true');
+  const unchecked = (await printsTrue.count()) > 0;
+  if (unchecked) {
+    type Agent = { act(input: { steps: unknown[] }): Promise<{ ok: boolean; error?: { message?: string } }> };
+    const result = await page.evaluate(() =>
+      (window as unknown as { __quireAgent: Agent }).__quireAgent.act({
+        steps: [{ ref: 'My printer prints true', action: 'press' }],
+      }),
+    );
+    expect(result.error?.message ?? null).toBeNull();
+    expect(result.ok).toBe(true);
+    await expect(printsTrue).toHaveCount(0);
+  }
   await page.getByTestId('impose-options-close').click();
   await expect(dialog).toBeHidden();
-  // Leave the Ribbon on the tab the test was using.
-  if (previous) await page.getByTestId(previous).click();
+  await expectBackLayerReleased(page);
+  // The check is saved when the dialog closes; the Status Bar counted the warning until then.
+  if (unchecked && before !== null) await expect.poll(statusWarnings).not.toBe(before);
+  // Clicking the selected tab on a phone opens its sheet, so only a different tab is clicked.
+  if (previous && previous !== 'ribbon-tab-impose') await page.getByTestId(previous).click();
+  const sheet = page.getByTestId('phone-ribbon-sheet');
+  if (await sheet.isVisible()) {
+    await selectedTab.first().click();
+    await expect(sheet).toBeHidden();
+  }
 }
 
 /**
