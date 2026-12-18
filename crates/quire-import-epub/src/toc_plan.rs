@@ -253,7 +253,7 @@ pub(crate) fn plan_toc<'t>(
         .map(|c| ContainerNode {
             parent: c.parent,
             kind: c.kind,
-            title: truncate_utf8_bytes(&entries[c.entry].label, MAX_CONTAINER_TITLE_BYTES)
+            title: truncate_utf8_bytes(entries[c.entry].title(), MAX_CONTAINER_TITLE_BYTES)
                 .to_string(),
         })
         .collect();
@@ -278,7 +278,7 @@ pub(crate) fn plan_toc<'t>(
             Role::Alias | Role::Dangling | Role::Label => continue,
         };
         let file = files.entry(link.file_path.as_str()).or_default();
-        let label = e.label.as_str();
+        let label = e.title();
         match link.fragment() {
             None if !file.has_unfragmented_toc => {
                 file.has_unfragmented_toc = true;

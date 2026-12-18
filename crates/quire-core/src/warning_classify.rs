@@ -584,6 +584,15 @@ pub enum WarningDetail {
     ExportMarkdownPreformattedFlattened {
         count: usize,
     },
+    ExportMarkdownAlignmentDropped {
+        count: usize,
+    },
+    ExportMarkdownListNumberingDropped {
+        count: usize,
+    },
+    ExportMarkdownTableHeaderAdded {
+        count: usize,
+    },
     ExportImageOmitted {
         asset_id: String,
     },
@@ -875,6 +884,9 @@ impl WarningDetail {
             | Self::ExportMarkdownContainersFlattened { .. }
             | Self::ExportMarkdownImagesOmitted { .. }
             | Self::ExportMarkdownPreformattedFlattened { .. }
+            | Self::ExportMarkdownAlignmentDropped { .. }
+            | Self::ExportMarkdownListNumberingDropped { .. }
+            | Self::ExportMarkdownTableHeaderAdded { .. }
             | Self::ExportImageOmitted { .. }
             | Self::TypstBundleFontSkipped { .. }
             | Self::PresetAssetNotLoaded { .. }
@@ -3047,6 +3059,36 @@ impl StructuredWarning {
         )
     }
 
+    pub(crate) fn export_markdown_alignment_dropped(count: usize) -> Self {
+        Self::new(
+            WarningCode::General,
+            format!(
+                "{count} aligned paragraph(s) or heading(s) lost their alignment because Markdown has none"
+            ),
+            Some(WarningDetail::ExportMarkdownAlignmentDropped { count }),
+        )
+    }
+
+    pub(crate) fn export_markdown_list_numbering_dropped(count: usize) -> Self {
+        Self::new(
+            WarningCode::General,
+            format!(
+                "{count} list(s) numbered with letters or Roman numerals are numbered 1, 2, 3 because Markdown numbers lists with digits only"
+            ),
+            Some(WarningDetail::ExportMarkdownListNumberingDropped { count }),
+        )
+    }
+
+    pub(crate) fn export_markdown_table_header_added(count: usize) -> Self {
+        Self::new(
+            WarningCode::General,
+            format!(
+                "{count} table(s) without a header row got their first row as the header because Markdown tables require one"
+            ),
+            Some(WarningDetail::ExportMarkdownTableHeaderAdded { count }),
+        )
+    }
+
     pub(crate) fn export_markdown_images_omitted(count: usize) -> Self {
         Self::new(
             WarningCode::General,
@@ -3388,9 +3430,12 @@ mod tests {
             ("epub_warnings_omitted", false),
             ("export_hidden_images_omitted", false),
             ("export_image_omitted", false),
+            ("export_markdown_alignment_dropped", false),
             ("export_markdown_containers_flattened", false),
             ("export_markdown_images_omitted", false),
+            ("export_markdown_list_numbering_dropped", false),
             ("export_markdown_preformatted_flattened", false),
+            ("export_markdown_table_header_added", false),
             ("export_webp_transcoded_to_png", true),
             ("fallback_font_used", true),
             ("font_fallback", false),
@@ -3803,6 +3848,9 @@ mod tests {
             WarningDetail::ExportWebpTranscodedToPng { count: 1 },
             WarningDetail::ExportMarkdownContainersFlattened { count: 2 },
             WarningDetail::ExportMarkdownPreformattedFlattened { count: 2 },
+            WarningDetail::ExportMarkdownAlignmentDropped { count: 5 },
+            WarningDetail::ExportMarkdownListNumberingDropped { count: 1 },
+            WarningDetail::ExportMarkdownTableHeaderAdded { count: 2 },
             WarningDetail::ExportMarkdownImagesOmitted { count: 4 },
             WarningDetail::ExportImageOmitted {
                 asset_id: "missing.png".into(),

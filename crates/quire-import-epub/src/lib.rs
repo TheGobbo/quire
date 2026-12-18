@@ -27,7 +27,7 @@ use quire_core::importer::zip_io::{
 use quire_core::importer::{ImportContext, ImportError, Importer, TocResolution};
 use quire_core::model::{
     AssetId, Block, LiteraryNode, NodeId, NodeKind, PageDirection, SourceFormat, SourceWritingMode,
-    TextDirection, Work, is_rtl_language, primary_lang_subtag,
+    TextDirection, Work, is_rtl_language, names_no_language, primary_lang_subtag,
 };
 use quire_core::policy::{MAX_CONTAINER_DEPTH, MAX_TITLE_CHARS, truncate_title};
 
@@ -41,6 +41,11 @@ use xhtml::{
     finalize_pending_nodes_with_alignment, parse_xhtml_sections, push_outline_items,
     strip_duplicate_leading_headings, upgrade_lightbox_thumbnails,
 };
+
+// The class Quire's EPUB export puts on the `<section>` and the contents entry of a node with no
+// title of its own. That node's `<title>` and contents label hold a display fallback such as
+// "Chapter 2", so the import keeps the node untitled (`DA-12`).
+use quire_core::export::epub::UNTITLED_CLASS;
 
 /// v1 EPUB importer (supports EPUB 2 NCX and EPUB 3 Nav, per-file chapters and fragment-split multi-chapter XHTML).
 pub struct EpubImporter;
@@ -353,7 +358,9 @@ impl Importer for EpubImporter {
                 None if has_prose_blocks => untagged_prose_files += 1,
                 None => {}
             }
-            if let Some(ref lang_raw) = doc_meta.lang {
+            if let Some(ref lang_raw) = doc_meta.lang
+                && !names_no_language(lang_raw)
+            {
                 let primary = primary_lang_subtag(lang_raw);
                 if !primary.is_empty() {
                     total_lang_files += 1;
@@ -366,7 +373,9 @@ impl Importer for EpubImporter {
 
             let sections_len = sections.len();
             for (sec_idx, sec) in sections.into_iter().enumerate() {
-                if sec.blocks.is_empty() && (sec.title.is_empty() || is_nav_document) {
+                if sec.blocks.is_empty()
+                    && ((sec.title.is_empty() && !sec.untitled) || is_nav_document)
+                {
                     continue;
                 }
                 if sec.is_lightbox_wrapper

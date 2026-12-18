@@ -2,13 +2,15 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::diagnostics::StructuredWarning;
 use crate::error::SessionError;
+use crate::images::{ImageIntrinsicDims, probe_image_intrinsic_dims};
 use crate::model::{
     Asset, AssetId, Block, DropCapStyle, LiteraryNode, PageArtworkFraming, PhysicalBook, Project,
     SourceFormat, Work,
 };
 use crate::policy::{MAX_ARCHIVE_TOTAL_BYTES, MAX_REPLACE_REVIEW_ROWS};
-use crate::sha256::sha256_hex;
+use crate::sha256::{Sha256Hasher, sha256_hex};
 
+use super::nodes::KeptAssets;
 use super::{
     AssetHashCaches, Bijection, ChromeAssetAction, ChromeAssetMigrationItem, ChromeAssetPolicy,
     ReplaceImageConflict, ReplaceImageConflictPolicy, ReplaceManuscriptStageReport,
@@ -104,6 +106,102 @@ fn pair_hash_buckets(
                 && let Some(&oi) = old_b
                     .iter()
                     .find(|&&oi| !bij.is_old_matched(oi) && accept(oi, ni))
+                && bij.pair(oi, ni)
+            {
+                matched.push((oi, ni));
+            }
+        }
+    }
+    matched
+}
+
+/// A digest of a raster picture's decoded RGBA pixels and size, when its header fits the print
+/// pixel limit; two pictures with the same digest show the same thing in any file format.
+pub(super) fn pixels_digest(asset: &Asset) -> Option<[u8; 32]> {
+    let Ok(
+        dims @ ImageIntrinsicDims::Raster {
+            width_px,
+            height_px,
+        },
+    ) = probe_image_intrinsic_dims(&asset.mime, &asset.bytes)
+    else {
+        return None;
+    };
+    dims.check_pixels().ok()?;
+    let img = image::load_from_memory(&asset.bytes).ok()?;
+    if (img.width(), img.height()) != (width_px, height_px) {
+        return None;
+    }
+    // Hashed where the pixels lie: a copy for the hash would hold a third picture in memory.
+    let mut hasher = Sha256Hasher::new();
+    hasher.update(&width_px.to_le_bytes());
+    hasher.update(&height_px.to_le_bytes());
+    hasher.update(img.into_rgba8().as_raw());
+    Some(hasher.finalize())
+}
+
+/// Pairs a still-unmatched WebP picture with an incoming PNG of the same decoded pixels: the Word
+/// export writes WebP as a lossless PNG, the only format change an export makes. Other pairs are
+/// never decoded, since no export changes them without changing the bytes or the name. Headers
+/// come first, so a picture decodes only when a picture of the same size waits on the other side
+/// and it fits the print pixel limit. Each decode is reduced to a digest of its RGBA pixels before
+/// the next one starts.
+fn pair_identical_pixels(
+    bij: &mut Bijection,
+    old_ids: &[AssetId],
+    inc_ids: &[AssetId],
+    old_assets: &BTreeMap<AssetId, Asset>,
+    inc_assets: &BTreeMap<AssetId, Asset>,
+    claimable: &dyn Fn(usize) -> bool,
+) -> Vec<(usize, usize)> {
+    fn by_size(
+        ids: &[AssetId],
+        assets: &BTreeMap<AssetId, Asset>,
+        mime: &str,
+        matched: impl Fn(usize) -> bool,
+    ) -> BTreeMap<(u32, u32), Vec<usize>> {
+        let mut out: BTreeMap<(u32, u32), Vec<usize>> = BTreeMap::new();
+        for (i, id) in ids.iter().enumerate() {
+            let asset = &assets[id];
+            if !matched(i)
+                && asset.mime.trim().eq_ignore_ascii_case(mime)
+                && let Ok(
+                    dims @ ImageIntrinsicDims::Raster {
+                        width_px,
+                        height_px,
+                    },
+                ) = probe_image_intrinsic_dims(&asset.mime, &asset.bytes)
+                && dims.check_pixels().is_ok()
+            {
+                out.entry((width_px, height_px)).or_default().push(i);
+            }
+        }
+        out
+    }
+
+    let old_sizes = by_size(old_ids, old_assets, "image/webp", |i| {
+        bij.is_old_matched(i) || !claimable(i)
+    });
+    if old_sizes.is_empty() {
+        return Vec::new();
+    }
+    let inc_sizes = by_size(inc_ids, inc_assets, "image/png", |i| bij.is_new_matched(i));
+    let mut matched = Vec::new();
+    for (size, ois) in old_sizes {
+        let Some(nis) = inc_sizes.get(&size) else {
+            continue;
+        };
+        let mut inc_by_pixels: BTreeMap<[u8; 32], Vec<usize>> = BTreeMap::new();
+        for &ni in nis {
+            if let Some(d) = pixels_digest(&inc_assets[&inc_ids[ni]]) {
+                inc_by_pixels.entry(d).or_default().push(ni);
+            }
+        }
+        for oi in ois {
+            if let Some(d) = pixels_digest(&old_assets[&old_ids[oi]])
+                && let Some(&ni) = inc_by_pixels
+                    .get(&d)
+                    .and_then(|nis| nis.iter().find(|&&ni| !bij.is_new_matched(ni)))
                 && bij.pair(oi, ni)
             {
                 matched.push((oi, ni));
@@ -236,12 +334,14 @@ fn apply_chrome_remapping(
     );
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn plan_assets(
     project: &Project,
     old_work: &Work,
     incoming: &mut Work,
     planned_volumes: &mut [PhysicalBook],
     hashes: &mut AssetHashCaches,
+    kept: &KeptAssets,
     (referenced_font_bytes, max_undo_asset_bytes): (usize, usize),
     report: &mut ReplaceManuscriptStageReport,
 ) -> Result<AssetMigration, SessionError> {
@@ -250,6 +350,9 @@ pub(crate) fn plan_assets(
     let inc_ids: Vec<AssetId> = incoming.assets.items.keys().cloned().collect();
     let old_idx: HashMap<&AssetId, usize> =
         old_ids.iter().enumerate().map(|(i, id)| (id, i)).collect();
+    // A picture only kept left-out chapters show is never a candidate: the file cannot carry it,
+    // so a match by bytes, pixels or name would hand its ID to another picture.
+    let claimable = |oi: usize| !kept.only.contains(&old_ids[oi]);
 
     let mut replaced_source_by_hash: BTreeMap<String, Vec<usize>> = BTreeMap::new();
     for (old_id, hex) in &old_work.replaced_asset_source_hashes {
@@ -307,7 +410,10 @@ pub(crate) fn plan_assets(
         &inc_by_hash,
         &old_ids,
         &inc_ids,
-        |oi, ni| old_assets[&old_ids[oi]].bytes == incoming.assets.items[&inc_ids[ni]].bytes,
+        |oi, ni| {
+            claimable(oi)
+                && old_assets[&old_ids[oi]].bytes == incoming.assets.items[&inc_ids[ni]].bytes
+        },
     ) {
         preserved.insert(old_ids[oi].clone());
     }
@@ -352,15 +458,31 @@ pub(crate) fn plan_assets(
             &inc_by_hash,
             &old_ids,
             &inc_ids,
-            |_, _| true,
+            |oi, _| claimable(oi),
         );
         note_conflicts(pairs, true);
     }
+
+    // Same pixels in another file format are the same picture: the old bytes stay, as for
+    // identical bytes. Pictures are matched by what they show before their names are compared,
+    // since the Word export renames every picture by order of appearance; this also runs before
+    // DOCX review rows, so a pixel match needs no question.
+    let pixel_pairs = pair_identical_pixels(
+        &mut bij,
+        &old_ids,
+        &inc_ids,
+        old_assets,
+        &incoming.assets.items,
+        &claimable,
+    );
     let mut deferred_docx_pairs: Vec<(usize, usize)> = Vec::new();
     let mut deferred_old: HashSet<usize> = HashSet::new();
     let mut deferred_new: HashSet<usize> = HashSet::new();
     for key_fn in KEY_LADDER {
         let pairs = bij.pair_by_key(&old_ids, &inc_ids, None, true, &key_fn, &mut |oi, ni| {
+            if !claimable(oi) {
+                return false;
+            }
             if is_docx_source
                 && is_docx_auto_media_id(&old_ids[oi])
                 && is_docx_auto_media_id(&inc_ids[ni])
@@ -435,11 +557,25 @@ pub(crate) fn plan_assets(
         }
     }
     note_conflicts(kept_docx_pairs, false);
+    for (oi, _) in pixel_pairs {
+        preserved.insert(old_ids[oi].clone());
+    }
 
-    let claimed_existing_ids: BTreeSet<AssetId> = (0..old_ids.len())
-        .filter(|&oi| bij.is_old_matched(oi))
-        .map(|oi| old_ids[oi].clone())
-        .collect();
+    // Chapters kept left out of print still show their pictures, so an old picture only they
+    // use stays as it is even though the incoming file does not carry it, and counts toward the
+    // archive size like every other picture the book keeps.
+    let mut claimed_existing_ids = BTreeSet::new();
+    let mut kept_only_bytes = 0usize;
+    for (oi, id) in old_ids.iter().enumerate() {
+        if bij.is_old_matched(oi) {
+            claimed_existing_ids.insert(id.clone());
+        } else if kept.shown.contains(id) {
+            claimed_existing_ids.insert(id.clone());
+            preserved.insert(id.clone());
+            kept_only_bytes =
+                kept_only_bytes.saturating_add(old_assets.get(id).map_or(0, |a| a.bytes.len()));
+        }
+    }
     let existing_custom_ids: BTreeSet<AssetId> =
         project.custom_assets.items.keys().cloned().collect();
     let mut taken_work_ids = claimed_existing_ids.clone();
@@ -449,7 +585,7 @@ pub(crate) fn plan_assets(
     // & staged bytes, evict unchanged bytes, and refresh source hashes on preserved conflicts.
     let (mut ref_remap, mut refreshed_hashes) = (HashMap::new(), BTreeMap::new());
     let (mut overwrite_assets, mut new_assets, mut planned_work_bytes, mut staged_bytes) =
-        (Vec::new(), Vec::new(), 0usize, 0usize);
+        (Vec::new(), Vec::new(), kept_only_bytes, 0usize);
     let mut inc_map = std::mem::take(&mut incoming.assets.items);
     for (ni, inc_id) in inc_ids.into_iter().enumerate() {
         let Some(asset) = inc_map.remove(&inc_id) else {

@@ -515,10 +515,18 @@ pub fn collapse_ws(s: &str) -> String {
     cleaned.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// Cleans text that Quire keeps as a title: drops invisible junk, turns each run of prose
+/// whitespace into one space and trims both ends. Typographic spaces inside the text stay, since
+/// the writer chose them (`tome\u{a0}2` must not break across lines). Compare titles with
+/// [`normalize_heading_compare`], which still treats every space alike.
+pub fn collapse_title_ws(s: &str) -> String {
+    collapse_inline_ws(s).trim().to_string()
+}
+
 /// Collapsible prose whitespace (ASCII space/tab/newlines/VT/FF and Unicode line/paragraph
 /// separators). Intentional typographic spaces such as NBSP (`\u{00A0}`), NNBSP (`\u{202F}`),
 /// em/en/thin/hair/figure spaces, and CJK ideographic space (`\u{3000}`) are preserved verbatim.
-pub(crate) fn is_collapsible_ws(ch: char) -> bool {
+pub fn is_collapsible_ws(ch: char) -> bool {
     matches!(
         ch,
         ' ' | '\t' | '\n' | '\r' | '\x0B' | '\x0C' | '\u{0085}' | '\u{2028}' | '\u{2029}'
@@ -547,7 +555,16 @@ pub fn collapse_inline_ws(s: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{collapse_inline_ws, is_collapsible_ws};
+    use super::{collapse_inline_ws, collapse_title_ws, is_collapsible_ws};
+
+    #[test]
+    fn titles_keep_typographic_spaces_and_lose_prose_whitespace() {
+        assert_eq!(
+            collapse_title_ws("  Tome\u{a0}2,\n\t chapitre\u{202f}III \u{FEFF} "),
+            "Tome\u{a0}2, chapitre\u{202f}III"
+        );
+        assert_eq!(collapse_title_ws("\u{a0}Edge\u{a0}"), "Edge");
+    }
 
     #[test]
     fn collapse_inline_ws_preserves_typographic_spaces_and_collapses_prose_whitespace() {

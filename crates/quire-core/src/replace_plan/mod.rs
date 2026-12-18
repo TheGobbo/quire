@@ -223,6 +223,9 @@ pub struct ReplaceManuscriptStageReport {
     pub added_pages_dropped: Vec<String>,
     pub added_pages_dropped_omitted: usize,
     pub keep_with_next_cleared: usize,
+    /// Chapters left out of print that the incoming file does not carry. They stay in the book,
+    /// still left out, with no question asked.
+    pub excluded_chapters_kept: usize,
     pub review_rows: Vec<ReplaceMatchReviewRow>,
     pub review_rows_omitted: usize,
     pub undo_available: bool,
@@ -330,9 +333,14 @@ pub(crate) fn build_replace_plan(
         &mut incoming,
         &mut planned_volumes,
         &mut hashes,
+        &nodes::kept_leaf_assets(old_work, &node_map.kept_left_out, &node_map.kept_prose),
         (req.referenced_font_bytes, req.max_undo_asset_bytes),
         &mut report,
     )?;
+    // Kept nodes and prose go back after the asset plan, so its renames of incoming pictures
+    // never touch the old pictures they show.
+    nodes::restore_kept_leaves(old_work, &mut incoming, &node_map.kept_left_out);
+    nodes::restore_kept_prose(old_work, &mut incoming, &node_map.kept_prose);
     let mut selection_warnings = selection::reset_changed_selections(
         old_work,
         &project.volumes,
@@ -814,6 +822,807 @@ mod tests {
     }
 
     #[test]
+    fn a_chapter_is_known_by_its_prose_whatever_its_picture_captions_say() {
+        let mut old_assets = AssetStore::default();
+        let svg = b"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 4 4'/>".to_vec();
+        old_assets.insert("map.svg", "image/svg+xml", svg.clone());
+        let blocks = |caption: Option<&str>| {
+            vec![
+                para("Before the map."),
+                Block::Image {
+                    asset_id: AssetId("map.svg".into()),
+                    alt: String::new(),
+                    caption: caption.map(str::to_string),
+                },
+                para("After the map."),
+            ]
+        };
+        let old_work = Work {
+            tree: vec![
+                leaf(1, "Opening", vec![para("The first chapter.")]),
+                leaf(2, "Maps", blocks(None)),
+            ],
+            assets: old_assets,
+            next_node_id: Some(3),
+            ..Default::default()
+        };
+        let proj = Project::from_work(old_work);
+        let mut inc_assets = AssetStore::default();
+        inc_assets.insert("map.svg", "image/svg+xml", svg);
+        // The export wrote a caption set in Quire, and the title came back changed.
+        let incoming = Work {
+            tree: vec![
+                leaf(10, "Opening", vec![para("The first chapter.")]),
+                leaf(11, "Part One / Maps", blocks(Some("A map drawn in Quire"))),
+            ],
+            assets: inc_assets,
+            ..Default::default()
+        };
+        let (_, report) = plan(&proj, incoming, ReplaceManuscriptStageOptions::default());
+        assert!(report.removed_chapters.is_empty(), "{report:?}");
+        assert!(report.added_chapters.is_empty(), "{report:?}");
+        assert_eq!(report.matched_chapters, 2);
+    }
+
+    #[test]
+    fn a_chapter_is_known_by_its_prose_when_an_override_replaced_its_caption_paragraph() {
+        let svg = b"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 4 4'/>".to_vec();
+        let picture = |caption: Option<&str>| Block::Image {
+            asset_id: AssetId("harbour.svg".into()),
+            alt: String::new(),
+            caption: caption.map(str::to_string),
+        };
+        let mut old_assets = AssetStore::default();
+        old_assets.insert("harbour.svg", "image/svg+xml", svg.clone());
+        let old_work = Work {
+            tree: vec![
+                leaf(1, "Opening", vec![para("The first chapter.")]),
+                leaf(
+                    2,
+                    "Harbour",
+                    vec![
+                        para("Before the harbour."),
+                        picture(None),
+                        para("Fig. 2. The harbour."),
+                        para("After the harbour."),
+                    ],
+                ),
+            ],
+            assets: old_assets,
+            next_node_id: Some(3),
+            ..Default::default()
+        };
+        let proj = Project::from_work(old_work);
+        let mut inc_assets = AssetStore::default();
+        inc_assets.insert("harbour.svg", "image/svg+xml", svg);
+        // The export wrote the caption override in place of the caption paragraph, and the title
+        // came back changed.
+        let incoming = Work {
+            tree: vec![
+                leaf(10, "Opening", vec![para("The first chapter.")]),
+                leaf(
+                    11,
+                    "Part One / Harbour",
+                    vec![
+                        para("Before the harbour."),
+                        picture(Some("The harbour at dawn")),
+                        para("After the harbour."),
+                    ],
+                ),
+            ],
+            assets: inc_assets,
+            ..Default::default()
+        };
+        let (_, report) = plan(&proj, incoming, ReplaceManuscriptStageOptions::default());
+        assert!(report.removed_chapters.is_empty(), "{report:?}");
+        assert!(report.added_chapters.is_empty(), "{report:?}");
+        assert_eq!(report.matched_chapters, 2);
+    }
+
+    #[test]
+    fn an_untitled_plate_with_a_caption_paragraph_is_known_by_its_picture() {
+        let svg = b"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 4 4'/>".to_vec();
+        let picture = |caption: Option<&str>| Block::Image {
+            asset_id: AssetId("plate.svg".into()),
+            alt: String::new(),
+            caption: caption.map(str::to_string),
+        };
+        let mut old_assets = AssetStore::default();
+        old_assets.insert("plate.svg", "image/svg+xml", svg.clone());
+        let old_work = Work {
+            tree: vec![
+                leaf(1, "Opening", vec![para("The first chapter.")]),
+                leaf(2, "", vec![picture(None), para("Fig. 2. The harbour.")]),
+                leaf(3, "Closing", vec![para("The last chapter.")]),
+            ],
+            assets: old_assets,
+            next_node_id: Some(4),
+            ..Default::default()
+        };
+        let proj = Project::from_work(old_work);
+        let mut inc_assets = AssetStore::default();
+        inc_assets.insert("plate.svg", "image/svg+xml", svg);
+        // A caption override took the place of the caption paragraph in the export.
+        let incoming = Work {
+            tree: vec![
+                leaf(10, "Opening", vec![para("The first chapter.")]),
+                leaf(11, "", vec![picture(Some("The harbour at dawn"))]),
+                leaf(12, "Closing", vec![para("The last chapter.")]),
+            ],
+            assets: inc_assets,
+            ..Default::default()
+        };
+        let (_, report) = plan(&proj, incoming, ReplaceManuscriptStageOptions::default());
+        assert!(report.removed_chapters.is_empty(), "{report:?}");
+        assert!(report.added_chapters.is_empty(), "{report:?}");
+        assert_eq!(report.matched_chapters, 3);
+    }
+
+    #[test]
+    fn a_printed_part_whose_chapters_are_all_left_out_keeps_one_copy() {
+        let old_work = Work {
+            tree: vec![
+                leaf(1, "Opening", vec![para("The first chapter of the book.")]),
+                LiteraryNode {
+                    id: NodeId(2),
+                    kind: NodeKind::Part,
+                    title: "Letters".into(),
+                    blocks: vec![para("An introduction to the letters, printed.")],
+                    children: vec![
+                        leaf(3, "First Letter", vec![para("Dear reader, left out.")]),
+                        leaf(4, "Second Letter", vec![para("Dear editor, left out.")]),
+                    ],
+                },
+            ],
+            next_node_id: Some(5),
+            ..Default::default()
+        };
+        let mut proj = Project::from_work(old_work);
+        proj.volumes[0].node_ids = vec![NodeId(1), NodeId(2)];
+        // The default export keeps the part's own prose and drops its chapters, so the part
+        // comes back as a plain chapter.
+        let incoming = Work {
+            tree: vec![
+                leaf(10, "Opening", vec![para("The first chapter of the book.")]),
+                leaf(
+                    11,
+                    "Letters",
+                    vec![para("An introduction to the letters, printed.")],
+                ),
+            ],
+            ..Default::default()
+        };
+        let (staged, report) = plan(&proj, incoming, ReplaceManuscriptStageOptions::default());
+        fn ids(nodes: &[LiteraryNode], out: &mut Vec<u32>) {
+            for n in nodes {
+                out.push(n.id.0);
+                ids(&n.children, out);
+            }
+        }
+        let mut all = Vec::new();
+        ids(&staged.incoming_work.tree, &mut all);
+        all.sort_unstable();
+        assert_eq!(all, [1, 2, 3, 4], "{:?}", staged.incoming_work.tree);
+        assert_eq!(report.excluded_chapters_kept, 2);
+    }
+
+    #[test]
+    fn a_part_left_out_whole_comes_back_with_its_own_prose() {
+        let part = |id: u32, title: &str, prose: &str, children| LiteraryNode {
+            id: NodeId(id),
+            kind: NodeKind::Part,
+            title: title.into(),
+            blocks: vec![para(prose)],
+            children,
+        };
+        let old_work = Work {
+            tree: vec![
+                leaf(1, "Opening", vec![para("The first chapter of the book.")]),
+                part(
+                    2,
+                    "Letters",
+                    "An introduction to the letters, left out.",
+                    vec![
+                        leaf(3, "First Letter", vec![para("Dear reader, left out.")]),
+                        part(
+                            4,
+                            "Replies",
+                            "A note on the replies, left out.",
+                            vec![leaf(5, "First Reply", vec![para("Dear writer, left out.")])],
+                        ),
+                    ],
+                ),
+            ],
+            next_node_id: Some(6),
+            ..Default::default()
+        };
+        let mut proj = Project::from_work(old_work.clone());
+        proj.volumes[0].node_ids = vec![NodeId(1)];
+        let incoming = Work {
+            tree: vec![leaf(
+                10,
+                "Opening",
+                vec![para("The first chapter of the book.")],
+            )],
+            ..Default::default()
+        };
+        let (staged, report) = plan(&proj, incoming, ReplaceManuscriptStageOptions::default());
+        let tree = |t: &[LiteraryNode]| serde_json::to_value(t).expect("tree as json");
+        assert_eq!(tree(&staged.incoming_work.tree), tree(&old_work.tree));
+        assert_eq!(report.excluded_chapters_kept, 4, "{report:?}");
+        assert!(report.removed_chapters.is_empty(), "{report:?}");
+        assert!(report.lost_containers.is_empty(), "{report:?}");
+    }
+
+    #[test]
+    fn a_part_intro_left_out_of_print_stays_when_its_chapters_come_back() {
+        let old_work = Work {
+            tree: vec![
+                leaf(1, "Opening", vec![para("The first chapter of the book.")]),
+                LiteraryNode {
+                    id: NodeId(2),
+                    kind: NodeKind::Part,
+                    title: "Letters".into(),
+                    blocks: vec![para("An introduction to the letters, left out.")],
+                    children: vec![leaf(3, "First Letter", vec![para("Dear reader, printed.")])],
+                },
+            ],
+            next_node_id: Some(4),
+            ..Default::default()
+        };
+        let mut proj = Project::from_work(old_work.clone());
+        proj.volumes[0].node_ids = vec![NodeId(1), NodeId(3)];
+        // The default export writes the part without its intro, around its printed chapter.
+        let incoming = Work {
+            tree: vec![
+                leaf(10, "Opening", vec![para("The first chapter of the book.")]),
+                LiteraryNode {
+                    id: NodeId(11),
+                    kind: NodeKind::Part,
+                    title: "Letters".into(),
+                    blocks: Vec::new(),
+                    children: vec![leaf(
+                        12,
+                        "First Letter",
+                        vec![para("Dear reader, printed.")],
+                    )],
+                },
+            ],
+            ..Default::default()
+        };
+        let (staged, report) = plan(&proj, incoming, ReplaceManuscriptStageOptions::default());
+        let tree = |t: &[LiteraryNode]| serde_json::to_value(t).expect("tree as json");
+        assert_eq!(tree(&staged.incoming_work.tree), tree(&old_work.tree));
+        assert_eq!(report.excluded_chapters_kept, 1, "{report:?}");
+        assert!(report.removed_chapters.is_empty(), "{report:?}");
+        assert_eq!(staged.planned_volumes[0].node_ids, [NodeId(1), NodeId(3)]);
+    }
+
+    #[test]
+    fn pictures_kept_for_left_out_chapters_count_toward_the_archive_size() {
+        let mut svg = b"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 4 4'>".to_vec();
+        svg.extend(std::iter::repeat_n(b' ', 4096));
+        svg.extend(b"<rect width='4' height='4'/></svg>");
+        let mut old_assets = AssetStore::default();
+        old_assets.insert("plate.svg", "image/svg+xml", svg);
+        let old_work = Work {
+            tree: vec![
+                leaf(1, "One", vec![para("First chapter prose.")]),
+                leaf(
+                    2,
+                    "Plate",
+                    vec![Block::Image {
+                        asset_id: AssetId("plate.svg".into()),
+                        alt: String::new(),
+                        caption: None,
+                    }],
+                ),
+            ],
+            assets: old_assets,
+            next_node_id: Some(3),
+            ..Default::default()
+        };
+        let mut proj = Project::from_work(old_work);
+        proj.volumes[0].node_ids = vec![NodeId(1)];
+        let incoming = || Work {
+            tree: vec![leaf(10, "One", vec![para("First chapter prose.")])],
+            ..Default::default()
+        };
+        // Fonts fill the archive up to just below the kept picture's size.
+        let fonts =
+            |headroom: usize| crate::policy::MAX_ARCHIVE_TOTAL_BYTES - 4 * 1024 * 1024 - headroom;
+        let build = |headroom: usize| {
+            build_replace_plan(
+                &proj,
+                proj.work().expect("literary work"),
+                incoming(),
+                ReplacePlanRequest {
+                    stage_id: "stage-test".into(),
+                    state_version: 1,
+                    source_digest: "deadbeef".into(),
+                    options: ReplaceManuscriptStageOptions::default(),
+                    referenced_font_bytes: fonts(headroom),
+                    max_undo_asset_bytes: 64 * 1024 * 1024,
+                },
+            )
+        };
+        let (_, report) = build(64 * 1024).expect("room for the kept picture");
+        assert_eq!(report.excluded_chapters_kept, 1);
+        assert!(matches!(
+            build(1024),
+            Err(SessionError::ProjectArchiveFull { .. })
+        ));
+    }
+
+    #[test]
+    fn chapters_left_out_of_print_and_missing_from_the_file_stay_in_place_and_left_out() {
+        let svg = b"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 4 4'><rect width='4' height='4'/></svg>".to_vec();
+        let mut old_assets = AssetStore::default();
+        old_assets.insert("cover.svg", "image/svg+xml", svg);
+        let part = |id: u32, children: Vec<LiteraryNode>| LiteraryNode {
+            id: NodeId(id),
+            kind: NodeKind::Part,
+            title: "Part".into(),
+            blocks: Vec::new(),
+            children,
+        };
+        let old_work = Work {
+            tree: vec![
+                leaf(
+                    1,
+                    "",
+                    vec![Block::Image {
+                        asset_id: AssetId("cover.svg".into()),
+                        alt: String::new(),
+                        caption: None,
+                    }],
+                ),
+                part(
+                    2,
+                    vec![
+                        leaf(3, "One", vec![para("First chapter prose.")]),
+                        leaf(4, "Notes", vec![para("Left out by hand.")]),
+                        leaf(5, "Two", vec![para("Second chapter prose.")]),
+                    ],
+                ),
+                leaf(6, "End", vec![para("Closing prose.")]),
+            ],
+            assets: old_assets,
+            next_node_id: Some(7),
+            ..Default::default()
+        };
+        let mut proj = Project::from_work(old_work);
+        proj.volumes[0].node_ids = vec![NodeId(3), NodeId(5), NodeId(6)];
+        proj.image_overrides.insert(
+            AssetId("cover.svg".into()),
+            ImageSpec {
+                grayscale: true,
+                ..Default::default()
+            },
+        );
+        let incoming = Work {
+            tree: vec![
+                part(
+                    20,
+                    vec![
+                        leaf(21, "One", vec![para("First chapter prose.")]),
+                        leaf(22, "Two", vec![para("Second chapter prose.")]),
+                    ],
+                ),
+                leaf(23, "End", vec![para("Closing prose.")]),
+            ],
+            ..Default::default()
+        };
+        let (staged, report) = plan(&proj, incoming, ReplaceManuscriptStageOptions::default());
+        let ids = |nodes: &[LiteraryNode]| nodes.iter().map(|n| n.id.0).collect::<Vec<_>>();
+        let tree = &staged.incoming_work.tree;
+        assert_eq!(ids(tree), [1, 2, 6]);
+        assert_eq!(ids(&tree[1].children), [3, 4, 5]);
+        assert!(report.removed_chapters.is_empty(), "{report:?}");
+        assert!(report.added_chapters.is_empty(), "{report:?}");
+        assert!(
+            report.lost_user_renames_or_exclusions.is_empty(),
+            "{report:?}"
+        );
+        assert_eq!(report.after_chapters, report.before_chapters);
+        assert_eq!(report.excluded_chapters_kept, 2);
+        assert_eq!(
+            staged.planned_volumes[0].node_ids,
+            [NodeId(3), NodeId(5), NodeId(6)]
+        );
+        assert!(staged.removed_old_asset_ids.is_empty());
+        assert!(staged.planned_image_overrides[&AssetId("cover.svg".into())].grayscale);
+    }
+
+    #[test]
+    fn picture_only_chapters_match_by_the_picture_their_source_carries_whatever_the_caption() {
+        const SOURCE: &[u8] = b"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 4 4'><rect width='4' height='4'/></svg>";
+        const REPLACED: &[u8] = b"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8'><rect width='8' height='8'/></svg>";
+        let plate = |id: u32, caption: Option<&str>| {
+            leaf(
+                id,
+                "",
+                vec![Block::Image {
+                    asset_id: AssetId("plate.svg".into()),
+                    alt: String::new(),
+                    caption: caption.map(str::to_string),
+                }],
+            )
+        };
+        let book = |old_bytes: &[u8], replaced: bool| {
+            let mut assets = AssetStore::default();
+            assets.insert("plate.svg", "image/svg+xml", old_bytes.to_vec());
+            let mut work = Work {
+                tree: vec![
+                    leaf(1, "Opening", vec![para("Before the plate.")]),
+                    plate(2, None),
+                    leaf(3, "Closing", vec![para("After the plate.")]),
+                ],
+                assets,
+                next_node_id: Some(4),
+                ..Default::default()
+            };
+            if replaced {
+                let id = AssetId("plate.svg".into());
+                work.replaced_asset_ids.insert(id.clone());
+                work.replaced_asset_source_hashes
+                    .insert(id, crate::sha256::sha256_hex(SOURCE));
+            }
+            let mut proj = Project::from_work(work);
+            proj.image_overrides.insert(
+                AssetId("plate.svg".into()),
+                ImageSpec {
+                    caption_override: Some("Captioned in Quire".into()),
+                    ..Default::default()
+                },
+            );
+            proj
+        };
+        let incoming = || {
+            let mut assets = AssetStore::default();
+            assets.insert("plate.svg", "image/svg+xml", SOURCE.to_vec());
+            Work {
+                tree: vec![
+                    leaf(10, "Opening", vec![para("Before the plate.")]),
+                    plate(11, Some("Captioned in Quire")),
+                    leaf(12, "Closing", vec![para("After the plate.")]),
+                ],
+                assets,
+                ..Default::default()
+            }
+        };
+        for (old_bytes, replaced) in [(SOURCE, false), (REPLACED, true)] {
+            let (staged, report) = plan(
+                &book(old_bytes, replaced),
+                incoming(),
+                ReplaceManuscriptStageOptions::default(),
+            );
+            let case = format!("replaced in Quire: {replaced}");
+            assert_eq!(report.matched_chapters, 3, "{case}: {report:?}");
+            assert!(report.removed_chapters.is_empty(), "{case}");
+            assert!(report.added_chapters.is_empty(), "{case}");
+            assert!(report.review_rows.is_empty(), "{case}");
+            assert_eq!(staged.incoming_work.tree[1].id, NodeId(2), "{case}");
+        }
+    }
+
+    fn encode(img: &image::RgbaImage, format: image::ImageFormat) -> Vec<u8> {
+        let mut out = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(img.clone())
+            .write_to(&mut out, format)
+            .expect("encode");
+        out.into_inner()
+    }
+
+    fn picture(id: &str) -> Block {
+        Block::Image {
+            asset_id: AssetId(id.into()),
+            alt: String::new(),
+            caption: None,
+        }
+    }
+
+    #[test]
+    fn a_picture_named_like_another_in_the_file_keeps_its_own_pixels_and_framing() {
+        // The Word export numbers pictures by order of appearance, so leaving out the chapter
+        // that showed `img-0001` gives the printed chapter's picture that name.
+        let plate = image::RgbaImage::from_pixel(6, 4, image::Rgba([200, 30, 30, 255]));
+        let sketch = image::RgbaImage::from_pixel(6, 4, image::Rgba([30, 30, 200, 255]));
+        let mut old_assets = AssetStore::default();
+        old_assets.insert(
+            "images/img-0001.webp",
+            "image/webp",
+            encode(&plate, image::ImageFormat::WebP),
+        );
+        old_assets.insert(
+            "images/img-0002.webp",
+            "image/webp",
+            encode(&sketch, image::ImageFormat::WebP),
+        );
+        let old_work = Work {
+            tree: vec![
+                leaf(
+                    1,
+                    "Plates",
+                    vec![para("A plate, left out."), picture("images/img-0001.webp")],
+                ),
+                leaf(
+                    2,
+                    "Sketches",
+                    vec![para("A sketch, printed."), picture("images/img-0002.webp")],
+                ),
+            ],
+            assets: old_assets.clone(),
+            next_node_id: Some(3),
+            ..Default::default()
+        };
+        let mut proj = Project::from_work(old_work);
+        proj.volumes[0].node_ids = vec![NodeId(2)];
+        let plate_spec = ImageSpec {
+            grayscale: true,
+            ..Default::default()
+        };
+        let sketch_spec = ImageSpec {
+            width_percent: 40.0,
+            ..Default::default()
+        };
+        proj.image_overrides
+            .insert(AssetId("images/img-0001.webp".into()), plate_spec.clone());
+        proj.image_overrides
+            .insert(AssetId("images/img-0002.webp".into()), sketch_spec.clone());
+        let mut inc_assets = AssetStore::default();
+        inc_assets.insert(
+            "word/media/img-0001.png",
+            "image/png",
+            encode(&sketch, image::ImageFormat::Png),
+        );
+        let incoming = Work {
+            tree: vec![leaf(
+                10,
+                "Sketches",
+                vec![
+                    para("A sketch, printed."),
+                    picture("word/media/img-0001.png"),
+                ],
+            )],
+            assets: inc_assets,
+            source_format: Some(SourceFormat::Docx),
+            ..Default::default()
+        };
+        let (staged, report) = plan(&proj, incoming, ReplaceManuscriptStageOptions::default());
+        assert!(
+            staged.overwrite_assets.is_empty(),
+            "{:?}",
+            staged.overwrite_assets
+        );
+        assert!(staged.new_assets.is_empty(), "{:?}", staged.new_assets);
+        assert_eq!(report.images_dropped_overrides, 0, "{report:?}");
+        let spec = |id: &str| staged.planned_image_overrides.get(&AssetId(id.into()));
+        assert_eq!(spec("images/img-0001.webp"), Some(&plate_spec));
+        assert_eq!(spec("images/img-0002.webp"), Some(&sketch_spec));
+        let shown: Vec<(u32, &str)> = staged
+            .incoming_work
+            .tree
+            .iter()
+            .flat_map(|n| {
+                n.blocks.iter().filter_map(move |b| match b {
+                    Block::Image { asset_id, .. } => Some((n.id.0, asset_id.0.as_str())),
+                    _ => None,
+                })
+            })
+            .collect();
+        assert_eq!(
+            shown,
+            [(1, "images/img-0001.webp"), (2, "images/img-0002.webp")]
+        );
+    }
+
+    #[test]
+    fn a_picture_only_chapter_is_known_by_its_pixels_after_the_word_export() {
+        let plate = image::RgbaImage::from_pixel(6, 4, image::Rgba([200, 30, 30, 255]));
+        let mut old_assets = AssetStore::default();
+        old_assets.insert(
+            "images/plate.webp",
+            "image/webp",
+            encode(&plate, image::ImageFormat::WebP),
+        );
+        let chapters = |plate_id: &str, first: u32| {
+            vec![
+                leaf(
+                    first,
+                    "Opening",
+                    vec![para("The first chapter of the book.")],
+                ),
+                leaf(first + 1, "", vec![picture(plate_id)]),
+                leaf(
+                    first + 2,
+                    "Closing",
+                    vec![para("The last chapter of the book.")],
+                ),
+            ]
+        };
+        let proj = Project::from_work(Work {
+            tree: chapters("images/plate.webp", 1),
+            assets: old_assets,
+            next_node_id: Some(4),
+            ..Default::default()
+        });
+        let mut inc_assets = AssetStore::default();
+        inc_assets.insert(
+            "word/media/img-0001.png",
+            "image/png",
+            encode(&plate, image::ImageFormat::Png),
+        );
+        let incoming = Work {
+            tree: chapters("word/media/img-0001.png", 10),
+            assets: inc_assets,
+            source_format: Some(SourceFormat::Docx),
+            ..Default::default()
+        };
+        let (staged, report) = plan(&proj, incoming, ReplaceManuscriptStageOptions::default());
+        assert_eq!(report.matched_chapters, 3, "{report:?}");
+        assert!(report.review_rows.is_empty(), "{report:?}");
+        assert!(report.removed_chapters.is_empty(), "{report:?}");
+        assert!(report.added_chapters.is_empty(), "{report:?}");
+        assert_eq!(staged.incoming_work.tree[1].id, NodeId(2));
+    }
+
+    /// Every arrangement of three pictures, each stored as WebP or PNG in a chapter that prints
+    /// or is left out, replaced by the file the Word export writes: printed chapters only, each
+    /// picture renamed `img-NNNN` by order of appearance and WebP written as PNG.
+    #[test]
+    fn every_picture_keeps_its_own_bytes_and_framing_whatever_the_word_export_names_it() {
+        let colours = [[200, 30, 30, 255], [30, 200, 30, 255], [30, 30, 200, 255]];
+        for left_out in 0u8..7 {
+            for webp in 0u8..8 {
+                let case = format!("left out {left_out:03b}, webp {webp:03b}");
+                let format = |i: usize| {
+                    if webp & (1 << i) != 0 {
+                        (image::ImageFormat::WebP, "webp", "image/webp")
+                    } else {
+                        (image::ImageFormat::Png, "png", "image/png")
+                    }
+                };
+                let pixels = |i: usize| image::RgbaImage::from_pixel(6, 4, image::Rgba(colours[i]));
+                let old_id = |i: usize| format!("images/img-{:04}.{}", i + 1, format(i).1);
+                let mut old_assets = AssetStore::default();
+                let mut tree = Vec::new();
+                for i in 0..3 {
+                    let (fmt, _, mime) = format(i);
+                    old_assets.insert(old_id(i), mime, encode(&pixels(i), fmt));
+                    tree.push(leaf(
+                        i as u32 + 1,
+                        &format!("Chapter {}", i + 1),
+                        vec![
+                            para(&format!("Plate {} follows.", i + 1)),
+                            picture(&old_id(i)),
+                        ],
+                    ));
+                }
+                let mut proj = Project::from_work(Work {
+                    tree,
+                    assets: old_assets,
+                    next_node_id: Some(4),
+                    ..Default::default()
+                });
+                proj.volumes[0].node_ids = (0..3)
+                    .filter(|i| left_out & (1 << i) == 0)
+                    .map(|i| NodeId(i as u32 + 1))
+                    .collect();
+                for i in 0..3 {
+                    let spec = ImageSpec {
+                        width_percent: 30.0 + 10.0 * i as f64,
+                        ..Default::default()
+                    };
+                    proj.image_overrides.insert(AssetId(old_id(i)), spec);
+                }
+                let mut inc_assets = AssetStore::default();
+                let mut inc_tree = Vec::new();
+                for i in (0..3).filter(|i| left_out & (1 << i) == 0) {
+                    let name = format!("word/media/img-{:04}.png", inc_tree.len() + 1);
+                    let bytes = match format(i).0 {
+                        image::ImageFormat::WebP => encode(&pixels(i), image::ImageFormat::Png),
+                        _ => proj.work().unwrap().assets.items[&AssetId(old_id(i))]
+                            .bytes
+                            .clone(),
+                    };
+                    inc_assets.insert(name.as_str(), "image/png", bytes);
+                    inc_tree.push(leaf(
+                        i as u32 + 10,
+                        &format!("Chapter {}", i + 1),
+                        vec![para(&format!("Plate {} follows.", i + 1)), picture(&name)],
+                    ));
+                }
+                let incoming = Work {
+                    tree: inc_tree,
+                    assets: inc_assets,
+                    source_format: Some(SourceFormat::Docx),
+                    ..Default::default()
+                };
+                let (staged, report) =
+                    plan(&proj, incoming, ReplaceManuscriptStageOptions::default());
+                assert!(staged.overwrite_assets.is_empty(), "{case}");
+                assert!(staged.new_assets.is_empty(), "{case}");
+                assert_eq!(report.images_dropped_overrides, 0, "{case}");
+                assert_eq!(
+                    staged.planned_image_overrides, proj.image_overrides,
+                    "{case}"
+                );
+                let shown: Vec<(u32, String)> = staged
+                    .incoming_work
+                    .tree
+                    .iter()
+                    .flat_map(|n| {
+                        n.blocks.iter().filter_map(move |b| match b {
+                            Block::Image { asset_id, .. } => Some((n.id.0, asset_id.0.clone())),
+                            _ => None,
+                        })
+                    })
+                    .collect();
+                let expected: Vec<(u32, String)> =
+                    (0..3).map(|i| (i as u32 + 1, old_id(i))).collect();
+                assert_eq!(shown, expected, "{case}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_picture_in_another_format_keeps_its_framing_only_when_every_pixel_is_the_same() {
+        let sketch = image::RgbaImage::from_pixel(6, 4, image::Rgba([120, 60, 30, 200]));
+        let mut touched = sketch.clone();
+        touched.put_pixel(5, 3, image::Rgba([120, 60, 31, 200]));
+        let mut old_assets = AssetStore::default();
+        let webp = encode(&sketch, image::ImageFormat::WebP);
+        old_assets.insert("sketch.webp", "image/webp", webp.clone());
+        let old_work = Work {
+            tree: vec![leaf(
+                1,
+                "Sketches",
+                vec![para("A sketch follows."), picture("sketch.webp")],
+            )],
+            assets: old_assets,
+            next_node_id: Some(2),
+            ..Default::default()
+        };
+        let mut proj = Project::from_work(old_work);
+        proj.image_overrides.insert(
+            AssetId("sketch.webp".into()),
+            ImageSpec {
+                grayscale: true,
+                ..Default::default()
+            },
+        );
+        for (img, same) in [(&sketch, true), (&touched, false)] {
+            let mut inc_assets = AssetStore::default();
+            inc_assets.insert(
+                "img-0001.png",
+                "image/png",
+                encode(img, image::ImageFormat::Png),
+            );
+            let incoming = Work {
+                tree: vec![leaf(
+                    10,
+                    "Sketches",
+                    vec![para("A sketch follows."), picture("img-0001.png")],
+                )],
+                assets: inc_assets,
+                ..Default::default()
+            };
+            let (staged, report) = plan(&proj, incoming, ReplaceManuscriptStageOptions::default());
+            assert_eq!(
+                staged
+                    .planned_image_overrides
+                    .contains_key(&AssetId("sketch.webp".into())),
+                same,
+                "same pixels: {same}"
+            );
+            assert_eq!(report.images_dropped_overrides, usize::from(!same));
+            assert_eq!(staged.new_assets.is_empty(), same);
+            assert!(staged.overwrite_assets.is_empty());
+        }
+    }
+
+    #[test]
     fn lost_user_chapter_and_part_renames_are_reported_on_reimport() {
         let old_work = Work {
             metadata: WorkMetadata {
@@ -1095,5 +1904,121 @@ mod tests {
         assert!(
             keep_plan.planned_image_overrides[&AssetId("word/media/image1.svg".into())].grayscale
         );
+    }
+
+    /// A picture's pixel digest is the hash of its size and RGBA pixels, whatever the file
+    /// format and channel layout: WebP and PNG of one picture, RGB or RGBA, digest alike. The
+    /// digest hashes the pixels where they lie; a copy for the hash would hold a third picture in
+    /// memory (measured on 12 MP: peak 8.09 bytes a pixel with the copy, 7.07 without).
+    #[test]
+    fn a_pixel_digest_is_the_hash_of_size_and_rgba_pixels_in_any_format() {
+        let (w, h) = (97_u32, 61_u32);
+        let rgb = image::RgbImage::from_fn(w, h, |x, y| {
+            image::Rgb([
+                (x * 7 % 251) as u8,
+                (y * 5 % 241) as u8,
+                ((x ^ y) % 7) as u8,
+            ])
+        });
+        let rgba = image::DynamicImage::ImageRgb8(rgb.clone()).into_rgba8();
+        let mut whole = Vec::new();
+        whole.extend_from_slice(&w.to_le_bytes());
+        whole.extend_from_slice(&h.to_le_bytes());
+        whole.extend_from_slice(rgba.as_raw());
+        let want = Some(crate::sha256::sha256_bytes(&whole));
+        for (img, format, mime) in [
+            (
+                image::DynamicImage::ImageRgb8(rgb.clone()),
+                image::ImageFormat::WebP,
+                "image/webp",
+            ),
+            (
+                image::DynamicImage::ImageRgba8(rgba.clone()),
+                image::ImageFormat::WebP,
+                "image/webp",
+            ),
+            (
+                image::DynamicImage::ImageRgb8(rgb.clone()),
+                image::ImageFormat::Png,
+                "image/png",
+            ),
+            (
+                image::DynamicImage::ImageRgba8(rgba.clone()),
+                image::ImageFormat::Png,
+                "image/png",
+            ),
+        ] {
+            let mut out = std::io::Cursor::new(Vec::new());
+            img.write_to(&mut out, format).expect("encode");
+            let asset = crate::model::Asset::new(mime, out.into_inner());
+            assert_eq!(
+                assets::pixels_digest(&asset),
+                want,
+                "{mime} {:?}",
+                img.color()
+            );
+        }
+    }
+
+    /// Restoring left-out chapters puts them back in one pass. It must place every leaf
+    /// where inserting them one at a time did, for any sibling order, with siblings the old
+    /// book never had, and with leaves handed over in any order.
+    #[test]
+    fn putting_left_out_chapters_back_in_one_pass_matches_one_at_a_time() {
+        fn one_at_a_time(siblings: &mut Vec<Option<usize>>, leaves: &[usize]) {
+            for &r in leaves {
+                let at = siblings
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, s)| s.filter(|&sr| sr < r).map(|sr| (sr, i)))
+                    .max()
+                    .map_or(0, |(_, i)| i + 1);
+                siblings.insert(at, Some(r));
+            }
+        }
+        let mut seed = 0x9e37_79b9_u32;
+        let mut next = move |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed as usize % n
+        };
+        const RANKS: u32 = 7;
+        let mut cases = 0;
+        // Each rank is a sibling, a leaf to put back, or absent: every split, four shuffles.
+        for split in 0..3_usize.pow(RANKS) {
+            let (mut first, mut leaves) = (Vec::new(), Vec::new());
+            for r in 0..RANKS as usize {
+                match split / 3_usize.pow(r as u32) % 3 {
+                    0 => first.push(Some(r)),
+                    1 => leaves.push(r),
+                    _ => {}
+                }
+            }
+            for _ in 0..4 {
+                let mut siblings = first.clone();
+                for _ in 0..next(3) {
+                    siblings.insert(next(siblings.len() + 1), None);
+                }
+                for i in (1..siblings.len()).rev() {
+                    siblings.swap(i, next(i + 1));
+                }
+                let mut handed = leaves.clone();
+                for i in (1..handed.len()).rev() {
+                    handed.swap(i, next(i + 1));
+                }
+                let mut want = siblings.clone();
+                one_at_a_time(&mut want, &handed);
+                let mut got = siblings.clone();
+                nodes::insert_ranked(
+                    &mut got,
+                    handed.iter().map(|&r| (r, Some(r))).collect(),
+                    |s| *s,
+                );
+                assert_eq!(got, want, "siblings {siblings:?}, leaves {handed:?}");
+                cases += 1;
+            }
+        }
+        assert!(cases > 8000);
     }
 }

@@ -8,8 +8,8 @@ use crate::diagnostics::StructuredWarning;
 use crate::error::SessionError;
 use crate::importer::postprocess::classify_node;
 use crate::model::{
-    AssetId, Inline, NodeKind, PageDirection, Project, SourceWritingMode, Work,
-    is_cjk_traditionally_vertical_language, split_inline_lines,
+    AssetId, Inline, NodeKind, OrderedListStyle, PageDirection, Project, SourceWritingMode, Work,
+    is_cjk_traditionally_vertical_language, normalize_inlines, split_inline_lines,
 };
 
 use super::{
@@ -32,7 +32,7 @@ struct MdBuildCtx<'a> {
     include_hidden_images: bool,
     containerized: bool,
     out: String,
-    footnotes: Vec<&'a [Inline]>,
+    footnotes: Vec<Vec<Inline>>,
     images: Vec<MdImageEntry<'a>>,
     image_map: HashMap<AssetId, usize>,
     total_bytes_budget: usize,
@@ -43,6 +43,12 @@ struct MdBuildCtx<'a> {
     images_omitted_unbundled: usize,
     containers_flattened: usize,
     preformatted_flattened: usize,
+    /// Paragraphs and headings whose alignment Markdown cannot hold.
+    alignment_dropped: usize,
+    /// Ordered lists numbered with letters or Roman numerals, which Markdown writes as digits.
+    list_numbering_dropped: usize,
+    /// Tables with no header row, whose first row becomes the header that GFM requires.
+    table_header_added: usize,
 }
 
 impl<'a> MdBuildCtx<'a> {
@@ -186,7 +192,10 @@ impl<'a> MdBuildCtx<'a> {
         quote_prefix: &str,
     ) -> Result<(), SessionError> {
         match blk {
-            ExportBlock::Paragraph { content, .. } => {
+            ExportBlock::Paragraph { content, align } => {
+                if align.is_some() {
+                    self.alignment_dropped = self.alignment_dropped.saturating_add(1);
+                }
                 let before = self.out.len();
                 let rendered = render_inlines(content, &mut self.footnotes, false);
                 for line in rendered.split('\n') {
@@ -196,7 +205,14 @@ impl<'a> MdBuildCtx<'a> {
                 let _ = writeln!(self.out, "{quote_prefix}");
                 self.check_out_growth(before)?;
             }
-            ExportBlock::Heading { level, content, .. } => {
+            ExportBlock::Heading {
+                level,
+                content,
+                align,
+            } => {
+                if align.is_some() {
+                    self.alignment_dropped = self.alignment_dropped.saturating_add(1);
+                }
                 let before = self.out.len();
                 let raw_lvl = if self.containerized {
                     usize::from((*level).clamp(2, 6)).saturating_add(1).min(6)
@@ -253,8 +269,11 @@ impl<'a> MdBuildCtx<'a> {
                 ordered,
                 items,
                 start,
-                ..
+                list_style,
             } => {
+                if *ordered && list_style.is_some_and(|s| s != OrderedListStyle::Decimal) {
+                    self.list_numbering_dropped = self.list_numbering_dropped.saturating_add(1);
+                }
                 let base_start = start.unwrap_or(1);
                 for (idx, item) in items.iter().enumerate() {
                     let before = self.out.len();
@@ -292,6 +311,7 @@ impl<'a> MdBuildCtx<'a> {
                     } else if let Some((first, rest)) = rows.split_first() {
                         // GFM pipe tables require a header row before the delimiter line;
                         // promote the first body row instead of fabricating an empty header row.
+                        self.table_header_added = self.table_header_added.saturating_add(1);
                         (first.as_slice(), rest)
                     } else {
                         return Ok(());
@@ -606,21 +626,29 @@ fn escape_md_title(raw: &str) -> String {
     out
 }
 
-fn render_inlines<'a>(
-    inlines: &'a [Inline],
-    footnotes: &mut Vec<&'a [Inline]>,
-    in_table: bool,
-) -> String {
+/// Renders `inlines` as Markdown, collecting their footnotes into `footnotes`.
+///
+/// Neighbouring italic or bold runs are merged first: written apart, `*a**b*` reads back as
+/// `*a*` + stray text, so a Markdown round trip would change the styling.
+fn render_inlines(inlines: &[Inline], footnotes: &mut Vec<Vec<Inline>>, in_table: bool) -> String {
     let mut out = String::new();
-    render_inlines_into(&mut out, inlines, Some(footnotes), in_table);
+    let normalized = normalize_inlines(inlines.to_vec());
+    render_inlines_into(&mut out, &normalized, Some(footnotes), in_table);
     out
 }
 
-fn emit_wrapped_emphasis<'a>(
+/// Writes an italic or bold run as `marker`-wrapped Markdown. Where its markers would touch the
+/// markers of another run (`***fluent* adjective**`, `**forgives***me***.**`), Markdown readers do
+/// not split them back reliably, so such a run is written with its HTML tag instead
+/// (`<strong>*fluent* adjective</strong>`): when it starts or ends with another run, follows a
+/// marker, or runs straight into the next italic or bold run.
+fn emit_wrapped_emphasis(
     out: &mut String,
     marker: &str,
-    children: &'a [Inline],
-    footnotes: Option<&mut Vec<&'a [Inline]>>,
+    tag: &str,
+    next: Option<&Inline>,
+    children: &[Inline],
+    footnotes: Option<&mut Vec<Vec<Inline>>>,
     in_table: bool,
 ) {
     let mut inner = String::new();
@@ -634,26 +662,50 @@ fn emit_wrapped_emphasis<'a>(
         return;
     }
     out.push_str(&inner[..lead_len]);
-    out.push_str(marker);
-    out.push_str(trimmed);
-    out.push_str(marker);
+    let after_marker = lead_len == 0 && out.ends_with('*');
+    let into_run =
+        trail_start == inner.len() && matches!(next, Some(Inline::Emphasis(_) | Inline::Strong(_)));
+    if trimmed.starts_with('*') || trimmed.ends_with('*') || after_marker || into_run {
+        let _ = write!(out, "<{tag}>{trimmed}</{tag}>");
+    } else {
+        out.push_str(marker);
+        out.push_str(trimmed);
+        out.push_str(marker);
+    }
     out.push_str(&inner[trail_start..]);
 }
 
-fn render_inlines_into<'a>(
+fn render_inlines_into(
     out: &mut String,
-    inlines: &'a [Inline],
-    mut footnotes: Option<&mut Vec<&'a [Inline]>>,
+    inlines: &[Inline],
+    mut footnotes: Option<&mut Vec<Vec<Inline>>>,
     in_table: bool,
 ) {
-    for inl in inlines {
+    for (i, inl) in inlines.iter().enumerate() {
+        let next = inlines.get(i + 1);
         match inl {
             Inline::Text(s) => out.push_str(&escape_md_text(s, in_table)),
             Inline::Emphasis(children) => {
-                emit_wrapped_emphasis(out, "*", children, footnotes.as_deref_mut(), in_table);
+                emit_wrapped_emphasis(
+                    out,
+                    "*",
+                    "em",
+                    next,
+                    children,
+                    footnotes.as_deref_mut(),
+                    in_table,
+                );
             }
             Inline::Strong(children) => {
-                emit_wrapped_emphasis(out, "**", children, footnotes.as_deref_mut(), in_table);
+                emit_wrapped_emphasis(
+                    out,
+                    "**",
+                    "strong",
+                    next,
+                    children,
+                    footnotes.as_deref_mut(),
+                    in_table,
+                );
             }
             Inline::Superscript(s) => {
                 out.push_str("<sup>");
@@ -677,7 +729,7 @@ fn render_inlines_into<'a>(
             }
             Inline::Footnote(children) => {
                 if let Some(ref mut fns) = footnotes {
-                    fns.push(children);
+                    fns.push(children.clone());
                     let id = fns.len();
                     let _ = write!(out, "[^{id}]");
                 } else {
@@ -794,16 +846,18 @@ fn export_markdown_with_budget(
         images_omitted_unbundled: 0,
         containers_flattened: 0,
         preformatted_flattened: 0,
+        alignment_dropped: 0,
+        list_numbering_dropped: 0,
+        table_header_added: 0,
     };
 
     ctx.emit_nodes(&selection.nodes, &[])?;
 
     if !ctx.footnotes.is_empty() {
         for idx in 0..ctx.footnotes.len() {
-            let note = ctx.footnotes[idx];
             let n = idx + 1;
             let mut note_str = String::new();
-            render_inlines_into(&mut note_str, note, None, false);
+            render_inlines_into(&mut note_str, &ctx.footnotes[idx], None, false);
             let single_line = note_str.replace('\n', " ");
             let safe = escape_leading_block_syntax(&single_line);
             let before = ctx.out.len();
@@ -816,6 +870,21 @@ fn export_markdown_with_budget(
     if ctx.hidden_images_omitted > 0 {
         structured_warnings.push(StructuredWarning::export_hidden_images_omitted(
             ctx.hidden_images_omitted,
+        ));
+    }
+    if ctx.alignment_dropped > 0 {
+        structured_warnings.push(StructuredWarning::export_markdown_alignment_dropped(
+            ctx.alignment_dropped,
+        ));
+    }
+    if ctx.list_numbering_dropped > 0 {
+        structured_warnings.push(StructuredWarning::export_markdown_list_numbering_dropped(
+            ctx.list_numbering_dropped,
+        ));
+    }
+    if ctx.table_header_added > 0 {
+        structured_warnings.push(StructuredWarning::export_markdown_table_header_added(
+            ctx.table_header_added,
         ));
     }
     if ctx.preformatted_flattened > 0 {
@@ -1721,5 +1790,10 @@ mod tests {
                 ]],
             }
         );
+        // The promoted header is a loss, so the export says so.
+        assert!(exported.structured_warnings.iter().any(|w| matches!(
+            w.detail,
+            Some(WarningDetail::ExportMarkdownTableHeaderAdded { count: 1 })
+        )));
     }
 }

@@ -432,6 +432,13 @@ export function ReplaceSourceBody({
                 })}
               </QBadge>
             )}
+            {report.excluded_chapters_kept > 0 && (
+              <QBadge tone="neutral" testId="replace-preview-excluded-kept">
+                {tp('replaceSource.excludedChaptersKept', report.excluded_chapters_kept, {
+                  count: formatNumber(report.excluded_chapters_kept, 0),
+                })}
+              </QBadge>
+            )}
             {report.keep_with_next_cleared > 0 && (
               <QBadge tone="neutral">
                 {tp('replaceSource.keepWithNextCleared', report.keep_with_next_cleared, {

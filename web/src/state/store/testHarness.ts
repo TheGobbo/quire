@@ -264,6 +264,7 @@ export function createMockClient(
       added_pages_dropped: [],
       added_pages_dropped_omitted: 0,
       keep_with_next_cleared: 0,
+      excluded_chapters_kept: 0,
       review_rows: [],
       review_rows_omitted: 0,
       undo_available: true,
