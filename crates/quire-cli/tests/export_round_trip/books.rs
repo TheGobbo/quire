@@ -160,8 +160,8 @@ pub fn every_feature() -> Project {
                                 para(vec![text("Before the plate.")]),
                                 Block::Image {
                                     asset_id: plate.clone(),
-                                    alt: "A dark plate".into(),
-                                    caption: Some("The plate".into()),
+                                    alt: r"A [dark] plate \ 1".into(),
+                                    caption: Some(r#"The "plate" \ one"#.into()),
                                 },
                                 Block::Image {
                                     asset_id: map.clone(),
