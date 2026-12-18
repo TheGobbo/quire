@@ -83,6 +83,55 @@ test('Inspector returns to the last visited page or text action beyond the first
   }
 });
 
+/**
+ * The short endings and widows readout is the Status Bar's one finding outside the warnings count,
+ * so it shows on every layout and every other readout gives way before it does.
+ */
+test('the short endings readout stays whole from desktop to phone while other readouts give way', async ({ page }) => {
+  const id = (name: string) => page.getByTestId(name);
+  await openStudio(page, { width: 1366, height: 768 });
+  await id('input-import-file').setInputFiles({
+    name: 'short-ends.epub', mimeType: 'application/epub+zip',
+    buffer: buildSampleEpub({ chapters: 58, paragraphsPerChapter: 8 }),
+  });
+  await id('preview-svg-page-1').waitFor();
+  await id('ribbon-tab-typeset').click();
+  await id('ribbon-compile-book').click();
+  await expect(page.locator('[data-quire-studio]')).toHaveAttribute('data-quire-compile-state', 'ready', {
+    timeout: 60_000,
+  });
+  const readout = page.locator('[data-seg="layout"]');
+  for (const [width, height] of [[1366, 768], [1024, 768], [844, 390], [390, 844]] as const) {
+    const where = `${width}x${height}`;
+    await page.setViewportSize({ width, height });
+    await expect(readout, where).toContainText(/\d+ short ends/);
+    // The portrait phone bar makes each link a full-height target.
+    const minHeight = width < 640 ? 36 : 26;
+    // Whole: inside every clipping box around it, and clear of a fade that marks a cut.
+    await expect.poll(() => readout.evaluate((el, linkHeight) => {
+      const box = el.getBoundingClientRect();
+      if (box.width === 0) return false;
+      for (let a = el.parentElement; a; a = a.parentElement) {
+        const style = getComputedStyle(a);
+        const clip = a.getBoundingClientRect();
+        const fade = style.maskImage !== 'none' ? 24 : 0;
+        if ((style.overflowX !== 'visible' || fade) &&
+          (box.left < clip.left - 0.5 || box.right > clip.right - fade + 0.5
+            || box.top < clip.top - 0.5 || box.bottom > clip.bottom + 0.5)) return false;
+        if (a.dataset.testid === 'status-bar') break;
+      }
+      return [...el.querySelectorAll('button')].every((b) => b.getBoundingClientRect().height >= linkHeight);
+    }, minHeight), where).toBe(true);
+    const audit = await auditLayout(page);
+    const inBar = (testId: string | null) => Boolean(testId?.startsWith('status-'));
+    expect([
+      ...audit.clippedControls.filter((c) => inBar(c.testId)),
+      ...audit.horizontalOverflows.filter((o) => inBar(o.testId)),
+      ...audit.occludedControls.filter((o) => inBar(o.testId)),
+    ], where).toEqual([]);
+  }
+});
+
 interface AuditReport {
   offCentreControls: Array<{ testId: string | null; dx: number; dy: number }>;
   clippedControls: Array<{ testId: string | null; reason: string; text: string }>;
