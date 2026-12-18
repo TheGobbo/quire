@@ -680,6 +680,7 @@
   "impose.foldMarks": "Falz",
   "impose.trimMarks": "Beschnitt",
   "impose.collationMarks": "Flattermarken",
+  "impose.spineTicks": "Rückenmarken",
   "impose.collationMarksPlain": "Lagen-Reihenfolge",
   "impose.calibrationSheet": "Kalibrierungsbogen herunterladen",
   "impose.calibrationNote": "Drucke den Testbogen, falte ihn in beide Richtungen und halte ihn gegen das Licht. Addiere dann jeden Messwert zum Wert oben.",

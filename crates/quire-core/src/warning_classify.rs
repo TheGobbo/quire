@@ -261,6 +261,11 @@ pub enum WarningDetail {
         fold: bool,
         trim: bool,
         sewing: bool,
+        /// Spine ticks and collation bars print only on the outer front.
+        #[serde(default)]
+        spine_bounds: bool,
+        #[serde(default)]
+        collation: bool,
         /// The fields to move toward zero to shrink the clip. Older payloads leave it empty.
         #[serde(default)]
         fields: Vec<ImpositionShiftField>,
@@ -1257,13 +1262,21 @@ impl StructuredWarning {
         fold: bool,
         trim: bool,
         sewing: bool,
+        spine_bounds: bool,
+        collation: bool,
         fields: Vec<ImpositionShiftField>,
     ) -> Self {
-        let marks = [(fold, "fold"), (trim, "trim"), (sewing, "sewing")]
-            .into_iter()
-            .filter_map(|(clipped, name)| clipped.then_some(name))
-            .collect::<Vec<_>>()
-            .join(", ");
+        let marks = [
+            (fold, "fold"),
+            (trim, "trim"),
+            (sewing, "sewing"),
+            (spine_bounds, "spine tick"),
+            (collation, "collation"),
+        ]
+        .into_iter()
+        .filter_map(|(clipped, name)| clipped.then_some(name))
+        .collect::<Vec<_>>()
+        .join(", ");
         Self::new(
             WarningCode::BackMarksClipped,
             format!(
@@ -1276,6 +1289,8 @@ impl StructuredWarning {
                 fold,
                 trim,
                 sewing,
+                spine_bounds,
+                collation,
                 fields,
             }),
         )

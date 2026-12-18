@@ -680,6 +680,7 @@
   "impose.foldMarks": "Pliegue",
   "impose.trimMarks": "Corte",
   "impose.collationMarks": "Alzado",
+  "impose.spineTicks": "Marcas del lomo",
   "impose.collationMarksPlain": "orden de cuadernillos",
   "impose.calibrationSheet": "Descargar pliego de calibración",
   "impose.calibrationNote": "Imprime el pliego de prueba, dóblalo en ambos sentidos y míralo a contraluz; luego suma cada lectura al valor de arriba.",

@@ -633,6 +633,8 @@ function formatWarningDetail(detail: WarningDetail, i18n: WarningI18n): string {
         detail.fold && t('impose.foldMarks'),
         detail.trim && t('impose.trimMarks'),
         detail.sewing && t('impose.sewingMarks'),
+        detail.spine_bounds && t('impose.spineTicks'),
+        detail.collation && t('impose.collationMarks'),
       ].filter(Boolean);
       return t('warn.shiftClipsMarks', { marks: marks.join(', '), side: t(CLIP_SIDE_KEYS[detail.side]) });
     }
