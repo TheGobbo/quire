@@ -4,7 +4,8 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use crate::error::SessionError;
 use crate::importer::postprocess::{collapse_ws, normalize_heading_compare};
 use crate::model::{
-    AddedPagePosition, AssetId, Block, ImageSpec, LiteraryNode, NodeId, NodeKind, Project, Work,
+    AddedPagePosition, AssetId, Block, Caption, ImageSpec, LiteraryNode, NodeId, NodeKind, Project,
+    Work, image_source_caption,
 };
 use crate::policy::MAX_REPLACE_REVIEW_ROWS;
 use crate::sha256::{sha256_bytes, sha256_hex};
@@ -186,17 +187,27 @@ fn source_img_digest(
     source.or_else(|| img_hex_digest(work, aid, cache))
 }
 
-/// Whether a leaf holds pictures and no prose besides their captions. Such a leaf is known by its
-/// picture bytes alone (`DA-13` identity evidence): Quire's own export writes a caption set in
-/// Quire into the file as the caption, so the incoming copy has caption text the old leaf lacks.
+/// Whether a leaf holds pictures and no prose besides their captions, counting the short
+/// paragraph under a picture that print shows as its caption. Such a leaf is known by its picture
+/// bytes alone (`DA-13` identity evidence): Quire's own export writes a caption set in Quire into
+/// the file in place of that paragraph, so the incoming copy's caption text differs.
 fn is_picture_only(blocks: &[Block]) -> bool {
     fn walk(blocks: &[Block], seen_picture: &mut bool) -> bool {
-        blocks.iter().all(|b| match b {
+        blocks.iter().enumerate().all(|(i, b)| match b {
             Block::Image { .. } => {
                 *seen_picture = true;
                 true
             }
             Block::BlockQuote(inner) => walk(inner, seen_picture),
+            Block::Paragraph { .. }
+                if i > 0
+                    && matches!(
+                        image_source_caption(blocks, i - 1),
+                        Some(Caption::Paired(_))
+                    ) =>
+            {
+                true
+            }
             other => collapse_ws(&block_prose_text(other)).is_empty(),
         })
     }
