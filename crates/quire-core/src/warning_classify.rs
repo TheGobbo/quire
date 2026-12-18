@@ -141,8 +141,8 @@ impl ImpositionShiftField {
 
     fn words(self) -> &'static str {
         match self {
-            Self::PrintOffsetX => "Center X",
-            Self::PrintOffsetY => "Center Y",
+            Self::PrintOffsetX => "paper middle X",
+            Self::PrintOffsetY => "paper middle Y",
             Self::BackOffsetX => "back X offset",
             Self::BackOffsetY => "back Y offset",
         }
@@ -3587,7 +3587,7 @@ mod tests {
                 }
             }
         }
-        // Center X 3 and Back X 2 move the back by -1 mm: Center X causes the clip.
+        // Paper middle X 3 and back X 2 move the back by -1 mm: paper middle X causes the clip.
         let spec = ImpositionSpec {
             print_offset_x_mm: 3.0,
             back_offset_x_mm: 2.0,
@@ -3599,7 +3599,7 @@ mod tests {
             StructuredWarning::back_page_clipped(ClipSide::Back, true, false, vec![], fields);
         assert_eq!(
             warning.message,
-            "Print offsets clip a page on the back. Move Center X toward 0."
+            "Print offsets clip a page on the back. Move paper middle X toward 0."
         );
     }
 
