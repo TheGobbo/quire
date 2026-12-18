@@ -203,6 +203,10 @@ export interface ChangeCue {
   anchor: ChangeAnchor;
   /** Numbers the note can quote: a line count, a page. */
   facts?: Readonly<Record<string, number>>;
+  /** The title of the chapter the note names. */
+  chapter?: string;
+  /** The changed text as it read before, for the note's Before view. */
+  before?: string;
 }
 
 export interface CueContext extends CheckContext {
@@ -513,7 +517,9 @@ function sheetsRequested(s: TutorialSlice, { starter }: CheckContext): boolean {
 function quoteCues(s: TutorialSlice, { starter, latched, manifest }: CueContext): readonly ChangeCue[] {
   const first = firstChapterId(s);
   if (latched < 1 || first === null || !quoteExample(starter.activeChapter, s.activeChapter, true)) return [];
-  return [{ key: 'quotes', kind: 'quotes', mode: 'here', anchor: { nodeId: first, block: manifest.targets.markerBlock + 1 } }];
+  const block = manifest.targets.markerBlock + 1;
+  const before = starter.activeChapter?.blocks.find((b) => b.index === block)?.text;
+  return [{ key: 'quotes', kind: 'quotes', mode: 'here', anchor: { nodeId: first, block }, ...(before ? { before } : {}) }];
 }
 
 /** The first printed page number, once the book is typeset with the numbers set. */
@@ -535,23 +541,19 @@ function breakCues(s: TutorialSlice, { seenBreaks }: CueContext): readonly Chang
 }
 
 /**
- * Before Tighten, the short pages and their lines. After it, the page each fixed chapter now ends
- * on. The old page index then shows other text, so no mark stays on it.
+ * Before Tighten, the short pages and their lines. After it, where each fixed chapter's lines
+ * went: an old page left blank keeps a mark on the lines that are gone; otherwise the old page
+ * now shows other text, so the mark moves to the page the chapter now ends on.
  */
 function endingCues(s: TutorialSlice, { starter, latched }: CueContext): readonly ChangeCue[] {
   const fixed = changedEndings(starter, s);
   if (fixed) {
-    return movedEndings(starter, s, fixed).map(({ nodeId, from, to }) => ({
-      key: `ending-${nodeId}`,
-      kind: 'ending_moved' as const,
-      mode: 'here' as const,
-      anchor: { page: to },
-      facts: {
-        lines: starter.diagnostics?.short_trailing_pages.find((p) => p.node_id === nodeId)?.trailing_lines ?? 0,
-        from,
-        to,
-      },
-    }));
+    return movedEndings(starter, s, fixed).map(({ nodeId, chapter, from, to, blank, lines, bounds }): ChangeCue => {
+      const facts = { lines, from, to };
+      return blank
+        ? { key: `ending-${nodeId}`, kind: 'ending_moved', mode: 'gone', anchor: { page: from, ...(bounds ? { bounds } : {}) }, facts }
+        : { key: `ending-${nodeId}`, kind: 'ending_moved', mode: 'here', anchor: { page: to }, facts, chapter };
+    });
   }
   if (latched < 2 || !isCompileCurrent(s)) return [];
   return (s.diagnostics?.short_trailing_pages ?? []).flatMap(({ node_id: id, page, bounds, trailing_lines: lines }) =>
