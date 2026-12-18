@@ -27,6 +27,8 @@ export type NotePlace = 'outside-left' | 'outside-right' | 'below' | 'above';
 /** The note's width beside a page and its gap to the mark, as `ChangeMarks.module.css` sets them. */
 const OUTSIDE_WIDTH = 150;
 const GAP = 10;
+/** A mark stands this far outside the measured box, in px, so a folio's few glyphs sit inside it. */
+const OUTSET = 3;
 
 /**
  * The note goes outside the page on its outer side when the stage has room there. Otherwise it
@@ -156,10 +158,10 @@ function PageMark({ cue }: { cue: PageCue }) {
       data-change-mode={cue.mode}
       data-change-page={bounds ? undefined : ''}
       style={bounds ? {
-        left: `${bounds.left * 100}%`,
-        top: `${bounds.top * 100}%`,
-        width: `${bounds.width * 100}%`,
-        height: `${bounds.height * 100}%`,
+        left: `calc(${bounds.left * 100}% - ${OUTSET}px)`,
+        top: `calc(${bounds.top * 100}% - ${OUTSET}px)`,
+        width: `calc(${bounds.width * 100}% + ${OUTSET * 2}px)`,
+        height: `calc(${bounds.height * 100}% + ${OUTSET * 2}px)`,
       } : { inset: 0 }}
     >
       <ChangeNote cue={cue} place={place} noteRef={note} />
