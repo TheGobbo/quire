@@ -18,7 +18,9 @@ use quire_core::importer::zip_io::{
     ZipBudget, ZipIndex, normalize_path, parent_dir, percent_decode, read_zip_into,
     read_zip_string, resolve_href,
 };
-use quire_core::model::{NodeKind, PageDirection, SourceWritingMode, WorkMetadata};
+use quire_core::model::{
+    NodeKind, PageDirection, SourceWritingMode, WorkMetadata, names_no_language,
+};
 use quire_core::policy::MAX_TOC_GROUP_LABELS;
 
 use crate::xhtml::push_entity_ref;
@@ -412,7 +414,10 @@ pub(crate) fn parse_opf(
                             "creator" if metadata.authors.len() < MAX_METADATA_AUTHORS => {
                                 metadata.authors.push(val.to_string());
                             }
-                            "language" if metadata.language.is_none() => {
+                            // EPUB requires a language, so a book without one says `und`.
+                            "language"
+                                if metadata.language.is_none() && !names_no_language(val) =>
+                            {
                                 metadata.language = Some(val.to_string());
                             }
                             "identifier" if metadata.identifier.is_none() => {
