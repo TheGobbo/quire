@@ -111,10 +111,12 @@ const BACK_SCALE_LABELS: [(&str, f64, f64); 8] = [
     ("-10mm", -10.5, -10.8),
 ];
 
+const TITLE_SEPARATOR: &str = "  |  ";
+
 fn side_title(spec: &ImpositionSpec, is_back: bool) -> String {
     if is_back {
         return format!(
-            "QUIRE {QUIRE_VERSION}  |  BACK  |  X {:+.2} mm   Y {:+.2} mm",
+            "QUIRE {QUIRE_VERSION}{TITLE_SEPARATOR}BACK{TITLE_SEPARATOR}X {:+.2} mm   Y {:+.2} mm",
             spec.back_offset_x_mm, spec.back_offset_y_mm
         );
     }
@@ -123,7 +125,7 @@ fn side_title(spec: &ImpositionSpec, is_back: bool) -> String {
         FlipEdge::LongEdge => "LONG-EDGE DUPLEX",
     };
     format!(
-        "QUIRE {QUIRE_VERSION} CALIBRATION  |  {flip}  |  CENTER X {:+.2}   Y {:+.2} mm",
+        "QUIRE {QUIRE_VERSION} CALIBRATION{TITLE_SEPARATOR}{flip}{TITLE_SEPARATOR}CENTER X {:+.2}   Y {:+.2} mm",
         // Adding zero prints a negative zero as +0.00.
         spec.print_offset_x_mm + 0.0,
         spec.print_offset_y_mm + 0.0
@@ -151,6 +153,14 @@ const HELVETICA_WIDTHS: [u16; 95] = [
 ];
 /// Helvetica's cap height, as a fraction of the font size.
 const CAP_HEIGHT: f64 = 0.718;
+
+/// The width of the longest of `lines` at 1 pt.
+fn widest_line(lines: &[&str]) -> f64 {
+    lines
+        .iter()
+        .map(|line| text_width(line, 1.0))
+        .fold(0.0, f64::max)
+}
 
 fn text_width(text: &str, size: f64) -> f64 {
     let units: u32 = text
@@ -196,6 +206,8 @@ fn ruler_half_span(reach: i32) -> f64 {
 const LABEL_SIZE: f64 = 4.0;
 const MINOR_LABEL_SIZE: f64 = 3.6;
 const CAPTION_SIZE: f64 = 5.0;
+/// Some printers drop or refuse text set smaller.
+const MIN_TEXT_SIZE: f64 = 3.0;
 const RULER_GAP: f64 = 0.4 * MM;
 const CLEARANCE: f64 = MM;
 const WEDGE_INSET: f64 = 3.0 * MM;
@@ -229,10 +241,13 @@ fn widest_label(reach: i32) -> f64 {
 }
 
 /// The horizontal Center X ruler crossing the vertical fold, in the front's frame.
+/// Its caption sits on whichever side of the ruler has room for it.
 struct XRuler {
     reach: i32,
     fold_x: f64,
     base_y: f64,
+    caption: Vec<&'static str>,
+    /// The left end of the caption lines.
     caption_x: f64,
     caption_size: f64,
 }
@@ -248,12 +263,14 @@ impl XRuler {
         self.base_y - TICK_HALF[1] - RULER_GAP - LABEL_SIZE * CAP_HEIGHT
     }
 
-    fn right(&self, caption: [&str; 2]) -> f64 {
-        self.caption_x
-            + caption
-                .iter()
-                .map(|line| text_width(line, self.caption_size))
-                .fold(0.0, f64::max)
+    /// The left and right ends of the ruler, its labels and its caption.
+    fn span(&self) -> (f64, f64) {
+        let ticks = ruler_half_span(self.reach) + widest_label(self.reach);
+        let caption_w = widest_line(&self.caption) * self.caption_size;
+        (
+            (self.fold_x - ticks).min(self.caption_x),
+            (self.fold_x + ticks).max(self.caption_x + caption_w),
+        )
     }
 }
 
@@ -399,18 +416,18 @@ fn side_ops(
 
     let below_wedge = top - WEDGE_INSET - WEDGE_SIZE - CLEARANCE;
     let wedge_label_bottom = top - WEDGE_INSET - WEDGE_LABEL_DROP - 0.21 * WEDGE_LABEL_SIZE;
-    let x_caption_w = x_caption
-        .iter()
-        .map(|line| text_width(line, 1.0))
-        .fold(0.0, f64::max);
+    // The instruction may also break before its last word, to read larger
+    // in a narrow frame.
+    let x_caption_narrow: Vec<_> = x_caption[0]
+        .rsplit_once(' ')
+        .map_or(x_caption[0..1].to_vec(), |(a, b)| vec![a, b])
+        .into_iter()
+        .chain([x_caption[1]])
+        .collect();
     let below_title = top - 16.0 * MM;
     let x_ruler_box = |r: &XRuler| {
-        [
-            r.fold_x - ruler_half_span(r.reach) - widest_label(r.reach),
-            r.bottom(),
-            r.right(x_caption),
-            r.top(),
-        ]
+        let (left, right) = r.span();
+        [left, r.bottom(), right, r.top()]
     };
 
     let x1 = left + 18.0 * MM;
@@ -454,17 +471,55 @@ fn side_ops(
         );
         let (y_low, y_high) = y_ruler.span();
         let y_box = [front_left, y_low, y_ruler.right(), y_high];
+        // The caption goes right of the ruler in two lines. When that is
+        // too small to read, it goes left, where the Center Y ruler may
+        // narrow the room, or breaks into three lines. It takes the first
+        // place that reads, or the largest.
         let x_ruler_at = |base_y: f64| {
-            let caption_x =
-                mid_x + ruler_half_span(x_reach) + widest_label(x_reach) * 0.5 + 1.5 * MM;
+            let gap = ruler_half_span(x_reach) + widest_label(x_reach) * 0.5 + 1.5 * MM;
+            let half_band = TICK_HALF[2] + RULER_GAP + LABEL_SIZE * CAP_HEIGHT;
+            let left_end = if base_y - half_band < y_high + CLEARANCE
+                && base_y + half_band > y_low - CLEARANCE
+            {
+                y_box[2] + CLEARANCE
+            } else {
+                front_left + 3.0 * MM
+            };
+            let right_room = front_right - 3.0 * MM - (mid_x + gap);
+            let left_room = mid_x - gap - left_end;
+            let placements = [
+                (x_caption.to_vec(), true),
+                (x_caption.to_vec(), false),
+                (x_caption_narrow.clone(), true),
+                (x_caption_narrow.clone(), false),
+            ]
+            .map(|(caption, right)| {
+                let width = widest_line(&caption);
+                let room = if right { right_room } else { left_room };
+                let size = CAPTION_SIZE.min(room / width).max(0.0);
+                let caption_x = if right {
+                    mid_x + gap
+                } else {
+                    mid_x - gap - size * width
+                };
+                (caption, caption_x, size)
+            });
+            let largest = placements
+                .iter()
+                .max_by(|a, b| a.2.total_cmp(&b.2))
+                .cloned()
+                .expect("four placements");
+            let (caption, caption_x, caption_size) = placements
+                .into_iter()
+                .find(|p| p.2 >= MIN_TEXT_SIZE)
+                .unwrap_or(largest);
             XRuler {
                 reach: x_reach,
                 fold_x: mid_x,
                 base_y,
+                caption,
                 caption_x,
-                caption_size: CAPTION_SIZE
-                    .min((front_right - 3.0 * MM - caption_x) / x_caption_w)
-                    .max(0.0),
+                caption_size,
             }
         };
         let mut x_ruler =
@@ -491,8 +546,10 @@ fn side_ops(
         if cy > y_low - CLEARANCE && cy < y_high + CLEARANCE {
             arm_mm = arm_mm.min((front_cx - y_box[2] - CLEARANCE) / MM);
         }
-        let crowded =
-            segments_cross(x_ruler_box(&x_ruler), y_box) || y_high + CLEARANCE > wedge_label_bottom;
+        let crowded = segments_cross(x_ruler_box(&x_ruler), y_box)
+            || y_box[2] + CLEARANCE > mid_x
+            || y_high + CLEARANCE > wedge_label_bottom
+            || x_ruler.caption_size.min(y_ruler.caption_size) < MIN_TEXT_SIZE;
         (x_ruler, y_ruler, y_box, corners_fit, arm_mm, crowded)
     };
     // Each ruler spans the bound plus its correction. On small stock both
@@ -703,24 +760,45 @@ fn side_ops(
     }
 
     if rulers {
-        draw_x_ruler(&mut ops, &x_ruler, x_caption);
+        draw_x_ruler(&mut ops, &x_ruler);
         draw_y_ruler(&mut ops, &y_ruler, y_caption);
     }
 
     let text_x = (left + right - inner_w) * 0.5;
     // A line beside the Center Y ruler starts after it and shrinks to fit.
+    // Below the smallest readable size the title breaks at its middle
+    // separator, and its first half moves up into the room below the wedge.
     let mut text_line = |line: &str, size: f64, y: f64| {
         let line = pdf_escape_literal(line);
-        let (x, size) = if rulers
+        let (x, size, lines) = if rulers
             && y + size * CAP_HEIGHT > y_low - CLEARANCE
             && y - 0.21 * size < y_high + CLEARANCE
         {
             let x = text_x.max(y_ruler.right() + CLEARANCE);
-            (x, size.min((right - 5.0 * MM - x) / text_width(&line, 1.0)))
+            let fit = |lines: &[&str]| {
+                let widest = lines.iter().map(|l| text_width(l, 1.0)).fold(0.0, f64::max);
+                size.min((right - 5.0 * MM - x) / widest)
+            };
+            let whole = fit(&[line.as_str()]);
+            match line
+                .match_indices(TITLE_SEPARATOR)
+                .map(|(i, _)| i)
+                .min_by_key(|&i| i.abs_diff(line.len() / 2))
+            {
+                Some(i) if whole < MIN_TEXT_SIZE => {
+                    let halves = vec![&line[..i], &line[i + TITLE_SEPARATOR.len()..]];
+                    (x, fit(&halves), halves)
+                }
+                _ => (x, whole, vec![line.as_str()]),
+            }
         } else {
-            (text_x, size)
+            (text_x, size, vec![line.as_str()])
         };
-        let _ = writeln!(ops, "BT /F1 {size:.2} Tf {x:.3} {y:.3} Td ({line}) Tj ET");
+        let rows = lines.len();
+        for (row, line) in lines.into_iter().enumerate() {
+            let y = y + (rows - 1 - row) as f64 * size * 1.25;
+            let _ = writeln!(ops, "BT /F1 {size:.2} Tf {x:.3} {y:.3} Td ({line}) Tj ET");
+        }
     };
     let side_title = side_title(spec, is_back);
     let title_fs = (inner_w / (side_title.len() as f64 * 0.61)).min(9.5);
@@ -750,7 +828,7 @@ fn ruler_ticks(reach: i32) -> impl Iterator<Item = (f64, Option<i32>, f64)> {
     })
 }
 
-fn draw_x_ruler(ops: &mut String, r: &XRuler, caption: [&str; 2]) {
+fn draw_x_ruler(ops: &mut String, r: &XRuler) {
     let (x0, y) = (r.fold_x, r.base_y);
     let _ = writeln!(
         ops,
@@ -777,8 +855,9 @@ fn draw_x_ruler(ops: &mut String, r: &XRuler, caption: [&str; 2]) {
         }
     }
     let fs = r.caption_size;
-    let first = y + (fs * 1.25 + fs * CAP_HEIGHT) * 0.5 - fs * CAP_HEIGHT;
-    for (i, line) in caption.iter().enumerate() {
+    let rows = r.caption.len() as f64;
+    let first = y + ((rows - 1.0) * fs * 1.25 + fs * CAP_HEIGHT) * 0.5 - fs * CAP_HEIGHT;
+    for (i, line) in r.caption.iter().enumerate() {
         let _ = writeln!(
             ops,
             "BT /F1 {fs:.2} Tf {:.3} {:.3} Td ({line}) Tj ET",
@@ -852,11 +931,12 @@ mod tests {
     use super::*;
     use lopdf::content::Content;
 
-    const SHEETS: [(f64, f64); 6] = [
+    const SHEETS: [(f64, f64); 7] = [
         (100., 100.),
         (100., 210.),
         (210., 100.),
         (148., 105.),
+        (105., 148.),
         (210., 297.),
         (279.4, 215.9),
     ];
@@ -1115,15 +1195,35 @@ mod tests {
                     let (others, plain_texts) = face(&side_ops(&spec, false, wm, hm, false));
                     let (all, texts) = face(&side_ops(&spec, false, wm, hm, true));
                     let ruler_lines: Vec<_> = all.iter().filter(|s| !others.contains(s)).collect();
-                    // Title and hint lines may move aside for a ruler; match them by wording.
-                    let (other_texts, ruler_texts): (Vec<_>, Vec<_>) = texts
-                        .iter()
-                        .partition(|t| plain_texts.iter().any(|o| o.text == t.text));
+                    // Title and hint lines may move aside for a ruler, and the
+                    // title may break in two; match them by wording.
+                    let (other_texts, ruler_texts): (Vec<_>, Vec<_>) =
+                        texts.iter().partition(|t| {
+                            plain_texts.iter().any(|o| {
+                                o.text == t.text
+                                    || o.text.starts_with(&format!("{}{TITLE_SEPARATOR}", t.text))
+                                    || o.text.ends_with(&format!("{TITLE_SEPARATOR}{}", t.text))
+                            })
+                        });
                     // A ruler spans the bound plus the correction unless the
                     // stock is too small, and never less than the bound.
                     let reach = ruler_reaches(&texts);
                     let labels = reach.iter().map(|r| 2 * *r as usize + 1).sum::<usize>();
-                    assert_eq!(ruler_texts.len(), labels + 2 * 2, "{ctx}");
+                    // Each caption prints whole: the Center X one in two or three lines.
+                    let captions: Vec<_> = ruler_texts
+                        .iter()
+                        .filter(|t| t.text.parse::<i32>().is_err())
+                        .map(|t| t.text.as_str())
+                        .collect();
+                    assert_eq!(ruler_texts.len() - captions.len(), labels, "{ctx}");
+                    let landscape = w >= h;
+                    let wording = [true, false].map(|x| fold_caption(x, landscape).join(" "));
+                    let joined = captions.join(" ");
+                    assert!(
+                        wording.iter().all(|c| joined.contains(c.as_str()))
+                            && joined.len() == wording[0].len() + wording[1].len() + 1,
+                        "{ctx}: {captions:?}"
+                    );
                     for (got, c) in reach.into_iter().zip([centre.0, centre.1]) {
                         let wanted = ruler_reach_mm(c);
                         assert!(
@@ -1224,6 +1324,40 @@ mod tests {
                     }
                     let ctx = format!("{w} x {h}, centre {centre:?}, error {error:?}");
                     assert_eq!(found, on_ruler, "{ctx}");
+                }
+            }
+        }
+    }
+
+    /// A printer can drop or refuse text set below 3 pt, so every caption,
+    /// label and hint stays readable on any stock at any offset.
+    #[test]
+    fn every_text_on_the_sheet_is_at_least_3_pt() {
+        for (w, h) in SHEETS {
+            for back in [
+                (0., 0.),
+                (25., 0.),
+                (-25., 0.),
+                (0., 25.),
+                (0., -25.),
+                (25., 25.),
+                (-25., -25.),
+                (25., -25.),
+                (-25., 25.),
+            ] {
+                for centre in [(0., 0.), (5., 5.), (-5., -5.), (5., -5.), (-5., 5.)] {
+                    let spec = spec(w, h, centre, back);
+                    for is_back in [false, true] {
+                        let (_, texts) = face(&side_ops(&spec, is_back, w * MM, h * MM, !is_back));
+                        for t in texts {
+                            assert!(
+                                t.size >= MIN_TEXT_SIZE,
+                                "{w} x {h}, back {back:?}, centre {centre:?}: {:?} at {} pt",
+                                t.text,
+                                t.size
+                            );
+                        }
+                    }
                 }
             }
         }
