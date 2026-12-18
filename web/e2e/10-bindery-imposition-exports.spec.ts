@@ -1892,6 +1892,53 @@ test.describe('Impose & Sewing Options figures', () => {
     await expect(edge).toHaveCount(1);
   });
 
+  test('light table: Center moves the front and back pages together, Back moves the back alone', async ({ page }) => {
+    await openTutorialImpose(page, { width: 1366, height: 800 });
+    await openOptionsSection(page, 'duplex', 'impose-options-dialog');
+    await page.getByTestId('impose-preview-duplex').click();
+    const table = page.getByTestId('impose-preview-light-table');
+    await expect(table).toBeVisible();
+    // Reduced motion drops the glide, so the computed transform is the drawn one at once.
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    const front = () => translateOf(page, 'impose-preview-front-blocks');
+    const back = () => translateOf(page, 'impose-preview-back-blocks');
+    expect(await front()).toEqual({ x: 0, y: 0 });
+
+    // An agent sets the correction by the fields' labels, as a person reads them.
+    type Agent = { act(input: { steps: unknown[] }): Promise<{ ok: boolean; error?: unknown }> };
+    const typed = await page.evaluate(() =>
+      (window as unknown as { __quireAgent: Agent }).__quireAgent.act({
+        steps: [
+          { ref: 'Center ΔX', action: 'setValue', args: [2] },
+          { ref: 'Center ΔY', action: 'setValue', args: [-1.5] },
+        ],
+      }),
+    );
+    expect(typed.error).toBeUndefined();
+    expect(typed.ok).toBe(true);
+    await expect(page.getByTestId('input-print-offset-x')).toHaveValue('2');
+    await expect(page.getByTestId('input-print-offset-y')).toHaveValue('-1.5');
+    // + X moves the print right and - Y moves it down; the back stays behind its front.
+    await expect.poll(async () => (await front()).x).toBeGreaterThan(0);
+    await expect.poll(async () => (await front()).y).toBeGreaterThan(0);
+    expect(await back()).toEqual(await front());
+    await expect(page.getByTestId('impose-preview-not-to-scale')).toBeVisible();
+
+    const moved = await front();
+    await setField(page, 'input-offset-x', '1');
+    await expect.poll(async () => (await back()).x).toBeLessThan(moved.x);
+    expect(await front()).toEqual(moved);
+
+    // Hovering Center accents the front pages and the part around the whole print.
+    await page.getByTestId('input-print-offset-x').hover();
+    await expect(page.getByTestId('impose-preview-front-blocks')).toHaveAttribute('data-linked', '');
+    await expect(page.getByTestId('impose-preview-center')).toHaveAttribute('data-linked', '');
+    await expect(page.getByTestId('impose-preview-back-blocks')).not.toHaveAttribute('data-linked', '');
+
+    for (const id of ['input-print-offset-x', 'input-print-offset-y', 'input-offset-x']) await setField(page, id, '0');
+    await expect.poll(front).toEqual({ x: 0, y: 0 });
+  });
+
   test('Signatures and Front / Back figures take the user to the setting each part shows', async ({ page }) => {
     await openTutorialImpose(page, { width: 1366, height: 800 });
 
