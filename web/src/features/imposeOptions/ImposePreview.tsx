@@ -270,11 +270,11 @@ function DiagramLegend({
         <>
           <span className={styles.legendItem}>
             <i className={`${styles.legendLine} ${styles.legendLineDotted}`} aria-hidden="true" />
-            {t('impose.preview.legendFront')}
+            {t('impose.preview.front')}
           </span>
           <span className={styles.legendItem}>
             <i className={styles.legendLine} aria-hidden="true" />
-            {t('impose.preview.legendBack')}
+            {t('impose.preview.back')}
           </span>
           <span className={styles.legendItem}>
             <i className={`${styles.legendLine} ${styles.legendLineAccent}`} aria-hidden="true" />

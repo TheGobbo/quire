@@ -785,8 +785,6 @@
   "impose.preview.captionDuplex": "Par transparence · recto (pointillé) et verso (plein) · retourner sur le bord coloré",
   "impose.preview.captionCreep": "Les feuilles internes glissent vers le dos · externe pointillée, interne pleine",
   "impose.preview.legendFoldGuide": "Repère de pli",
-  "impose.preview.legendFront": "Recto (repère)",
-  "impose.preview.legendBack": "Verso (décalé)",
   "impose.preview.legendOuter": "Feuille externe",
   "impose.preview.legendInner": "Feuille interne",
   "impose.preview.legendTurnEdge": "Bord de retournement",

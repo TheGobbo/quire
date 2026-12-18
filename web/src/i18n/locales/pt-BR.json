@@ -785,8 +785,6 @@
   "impose.preview.captionDuplex": "Contra a luz · frente (pontilhada) e verso (sólido) · vire na borda destacada",
   "impose.preview.captionCreep": "Folhas internas avançam para a lombada · externa pontilhada, interna sólida",
   "impose.preview.legendFoldGuide": "Guia de dobra",
-  "impose.preview.legendFront": "Frente (base)",
-  "impose.preview.legendBack": "Verso (deslocado)",
   "impose.preview.legendOuter": "Folha externa",
   "impose.preview.legendInner": "Folha interna",
   "impose.preview.legendTurnEdge": "Borda de virada",
