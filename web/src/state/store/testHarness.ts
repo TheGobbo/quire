@@ -486,6 +486,8 @@ export function createMockClient(
         effective_creep_mm: 0,
         creep_step_mm: 0,
         page_scale: 1,
+        page_room_width_mm: 143.5,
+        page_room_height_mm: 200,
       },
       structured_warnings: [],
     }),

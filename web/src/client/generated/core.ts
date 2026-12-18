@@ -486,6 +486,8 @@ added_pages?: Array<AddedPage>, drop_cap: DropCapStyle, chapter_overrides: Recor
  */
 keep_with_next_blocks?: Record<string, Array<number>>, };
 
+export type TrimPreset = "a5" | "trade" | "pocket" | "royal";
+
 export const SHEET_PRESETS = [["A4",297.0,210.0,false],["Letter",279.4,215.9,true],["Legal",355.6,215.9,true],["A3",420.0,297.0,false],["Tabloid",431.8,279.4,true]] as const;
 
 export type ImpositionFormat = "folio" | "quarto" | "octavo" | "sextodecimo";
@@ -701,7 +703,12 @@ creep_step_mm: number,
  * Scale the imposer applies to the book's pages on this sheet and fold, as the PDF prints
  * them: `1.0` when they keep their own size. With mixed page sizes, the page that shrinks most.
  */
-page_scale: number, source_turn_suggestion?: SourceTurnSuggestion | null, sewing_layout?: SewingLayout | null, };
+page_scale: number, 
+/**
+ * Room for one page in its cell on this sheet and fold (`ImpositionSpec::cell_available_mm`):
+ * a page up to this size keeps its own size in Original scaling.
+ */
+page_room_width_mm: number, page_room_height_mm: number, source_turn_suggestion?: SourceTurnSuggestion | null, sewing_layout?: SewingLayout | null, };
 
 export type PreviewSheetTarget = "innermost" | "innermost_of_largest";
 
@@ -1564,11 +1571,22 @@ source_rotation?: SourceRotation,
  */
 paper_caliper_mm?: number, };
 
+export type TrimPresetFit = { preset: TrimPreset, width_mm: number, height_mm: number, 
+/**
+ * `ImpositionSummary::page_scale` for this volume with this page size.
+ */
+page_scale: number, };
+
 export type VolumeSettingsView = { volume_id: number, title: string, subtitle?: string | null, author_line?: string | null, chapter_count: number, node_count: number, toc: TocConfig, layout: LayoutSpec, imposition: ImpositionSpec, paper_caliper_mm: number, warnings?: Array<string>, structured_warnings?: Array<StructuredWarning>, 
 /**
  * Precomputed imposition geometry summary so UI controls read engine truth directly.
  */
 imposition_summary: ImpositionSummary, 
+/**
+ * Every `TrimPreset` with the scale it would print at on this sheet and fold. Empty for PDF
+ * projects, whose page size is the source's.
+ */
+trim_presets: Array<TrimPresetFit>, 
 /**
  * Signature plan of the compiled book under the current imposition, from the compiled page
  * count. A PDF project always has one (its source page count is exact); an EPUB volume has

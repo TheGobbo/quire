@@ -148,7 +148,15 @@ export function makeTestVolumeSettings(): VolumeSettingsView {
       effective_creep_mm: 0,
       creep_step_mm: 0,
       page_scale: 1,
+      page_room_width_mm: 143.5,
+      page_room_height_mm: 200,
     },
+    trim_presets: [
+      { preset: 'a5', width_mm: 148, height_mm: 210, page_scale: 200 / 210 },
+      { preset: 'trade', width_mm: 152.4, height_mm: 228.6, page_scale: 200 / 228.6 },
+      { preset: 'pocket', width_mm: 110, height_mm: 178, page_scale: 1 },
+      { preset: 'royal', width_mm: 156, height_mm: 234, page_scale: 200 / 234 },
+    ],
     layout: {
       trim_width_mm: 140,
       trim_height_mm: 210,
