@@ -59,6 +59,8 @@ const marksSection = buildImposeOptionsSections({
   onCaliperChange: () => {},
   onCustomSigsDraftChange: () => {},
   onOpenSignaturesMap: () => {},
+  outputHeld: false,
+  onDownloadCalibrationSheet: () => {},
 }).filter((section) => section.id === 'marks');
 
 let session: WasmQuireSession;
@@ -133,10 +135,15 @@ function settingsOf(field: ImposeOptionsField, values: ImposeOptionsFormValues) 
   }));
 }
 
-/** The Sheet layout tools for `shown`, with the user pointing at `part`. */
-function sheetTools(spec: ImposeOptionsFormValues, shown: ImposeSheetFace, part: ImposePreviewLink | null) {
-  const preview = corePreview(spec, sheetFaceQuery(shown));
-  const rendered = renderImposeOptionsPreview({
+/** The Sheet layout for `shown`, with the user pointing at `part`. */
+function renderSheet(
+  spec: ImposeOptionsFormValues,
+  shown: ImposeSheetFace,
+  part: ImposePreviewLink | null,
+  query: ImpositionPreviewQuery = {},
+) {
+  const preview = corePreview(spec, { ...sheetFaceQuery(shown), ...query });
+  return renderImposeOptionsPreview({
     ctx: {
       view: 'sheet',
       sectionId: 'marks',
@@ -146,6 +153,7 @@ function sheetTools(spec: ImposeOptionsFormValues, shown: ImposeSheetFace, part:
       activePart: part,
       isLinked: (p) => part !== null && normalizeLinkParts(p).includes(part),
       onPartClick: () => {},
+      partClick: () => () => {},
       linkPartProps: (p) => ({ 'data-part': p, 'data-link': p, onClick: () => {} }),
     },
     imp: spec,
@@ -170,6 +178,11 @@ function sheetTools(spec: ImposeOptionsFormValues, shown: ImposeSheetFace, part:
     t: (key) => key,
     formatNumber: (n) => String(n),
   });
+}
+
+/** The Sheet layout tools for `shown`, with the user pointing at `part`. */
+function sheetTools(spec: ImposeOptionsFormValues, shown: ImposeSheetFace, part: ImposePreviewLink | null) {
+  const rendered = renderSheet(spec, shown, part);
   const host = document.createElement('div');
   host.innerHTML = renderToStaticMarkup(createElement(Fragment, null, rendered.tools));
   const marked = (testId: string) =>
@@ -244,6 +257,77 @@ describe('Sheet layout shows every face a printed mark is on', () => {
         const { caption } = sheetTools(bareSpec(format, 2), face, null);
         const name = face.inner ? 'impose.preview.legendInner' : 'impose.preview.legendOuter';
         expect(caption, `${format} ${face.inner ? 'inner' : 'outer'} ${face.side}`).toContain(name);
+      }
+    }
+  });
+});
+
+/** A drawn box from its `--x-*` style variables, in drawing units. */
+function boxOf(el: Element) {
+  const style = (el as HTMLElement).style;
+  const v = (name: string) => Number(style.getPropertyValue(`--x-${name}`));
+  return { l: v('l'), t: v('t'), w: v('w'), h: v('h') };
+}
+
+describe('The page size part of Sheet layout', () => {
+  it('lies on page 1, or on the lowest page a face prints when page 1 is elsewhere', () => {
+    let onPageOne = 0;
+    for (const format of FORMATS) {
+      for (const face of FACES) {
+        const where = `${format} ${face.inner ? 'inner' : 'outer'} ${face.side}`;
+        const host = document.createElement('div');
+        host.innerHTML = renderToStaticMarkup(
+          createElement(Fragment, null, renderSheet(bareSpec(format, 2), face, 'cells').figure),
+        );
+        const blocks = Array.from(host.querySelectorAll('[data-testid="impose-preview-page-block"]'));
+        const labelOf = (block: Element) =>
+          Number(block.querySelector('[data-page-label]')?.getAttribute('data-page-label') ?? NaN);
+        const labelled = blocks.filter((block) => !Number.isNaN(labelOf(block)));
+        const lowest = Math.min(...labelled.map(labelOf));
+        const lead = labelled.find((block) => labelOf(block) === lowest)!;
+        if (lowest === 1) onPageOne += 1;
+
+        const part = host.querySelector('[data-part="cells"]')!;
+        expect(part.hasAttribute('data-linked'), where).toBe(true);
+        const p = boxOf(part);
+        const cx = p.l + p.w / 2;
+        const cy = p.t + p.h / 2;
+        const under = blocks.filter((block) => {
+          const b = boxOf(block);
+          return cx >= b.l && cx <= b.l + b.w && cy >= b.t && cy <= b.t + b.h;
+        });
+        expect(under.map(labelOf), where).toEqual([lowest]);
+        expect(under[0], where).toBe(lead);
+      }
+    }
+    // The outer sheet of the first signature prints page 1 on one of its two faces.
+    expect(onPageOne).toBe(FORMATS.length);
+  });
+});
+
+describe('Every page slot of Sheet layout', () => {
+  it('draws a blank page as an outline with no text, and every printed page with its number', () => {
+    for (const format of FORMATS) {
+      for (const face of FACES) {
+        // Three pages of text leave most slots blank; with no book every slot is.
+        for (const logical_pages of [3, null]) {
+          const where = `${format} ${face.inner ? 'inner' : 'outer'} ${face.side} ${logical_pages ?? 'no book'}`;
+          const spec = bareSpec(format, 2);
+          const host = document.createElement('div');
+          host.innerHTML = renderToStaticMarkup(
+            createElement(Fragment, null, renderSheet(spec, face, null, { logical_pages }).figure),
+          );
+          const blocks = Array.from(host.querySelectorAll('[data-testid="impose-preview-page-block"]'));
+          const cells = corePreview(spec, { ...sheetFaceQuery(face), logical_pages }).sheet.cells;
+          expect(blocks.length, where).toBe(cells.length);
+          blocks.forEach((block, i) => {
+            const blank = cells[i]!.source_page === null;
+            expect(block.hasAttribute('data-blank'), `${where} slot ${i}`).toBe(blank);
+            expect(block.querySelector('[data-page-label]') === null, `${where} slot ${i}`).toBe(blank);
+            if (blank) expect(block.children.length, `${where} slot ${i}`).toBe(0);
+          });
+          if (logical_pages === null) expect(blocks.every((b) => b.hasAttribute('data-blank')), where).toBe(true);
+        }
       }
     }
   });

@@ -54,32 +54,25 @@ async function mount() {
     (toast) => toast.message === defaultTranslator.t('toast.leadingAdjusted'),
   );
   const leave = () => act(() => root.render(null));
-  return { store, client, settings, load, input, type, notices, leave };
+  return { store, client, host, settings, load, input, type, notices, leave };
 }
 
-it('keeps nearby and rotated trims editable and recognizes only the ordered preset', async () => {
-  const { load, input } = await mount();
-  for (const [w, h] of [[148, 210], [152.4, 228.6], [110, 178], [156, 234]]) {
-    for (const [width, height] of [[w, h], [w + 0.5, h], [w, h - 0.25], [h, w]]) {
-      await load({ trim_width_mm: width, trim_height_mm: height });
-      if (width === w && height === h) {
-        expect(input('trim-width')).toBeNull();
-        expect(input('trim-height')).toBeNull();
-      } else {
-        expect(input('trim-width')?.value).toBe(String(width));
-        expect(input('trim-height')?.value).toBe(String(height));
-      }
-    }
-  }
+it('opens Page & Paper from a button that names the page size', async () => {
+  const { store, host, settings } = await mount();
+  const { trim_width_mm: w, trim_height_mm: h } = settings().layout;
+  const button = host.querySelector<HTMLButtonElement>('[data-testid="ribbon-page-paper"]')!;
+  expect(button.dataset.qTip).toBe(
+    `${defaultTranslator.t('tip.pagePaper')} · ${defaultTranslator.t('pane.pdfSize', { w: String(w), h: String(h) })}`,
+  );
+  expect(host.querySelector('[data-testid="select-trim-preset"], [data-testid^="input-margin-"]')).toBeNull();
+  await act(async () => button.click());
+  expect(store.getState().activeModal).toEqual({ kind: 'pagePaper' });
 });
 
 it('accepts both ends of each core range without clamping a reopened book on blur', async () => {
   const { settings, load, type, input } = await mount();
   const bounds = settings().bounds.layout;
   const fields = {
-    'trim-width': 'trim_width_mm', 'trim-height': 'trim_height_mm',
-    'margin-inner': 'margin_inner_mm', 'margin-outer': 'margin_outer_mm',
-    'margin-top': 'margin_top_mm', 'margin-bottom': 'margin_bottom_mm',
     'font-size': 'font_size_pt', leading: 'leading_pt', indent: 'indent_em',
   } as const;
   for (const [id, key] of Object.entries(fields)) {

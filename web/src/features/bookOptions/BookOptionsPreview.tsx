@@ -541,7 +541,7 @@ function renderFolioPart(
   x: number,
   opener: boolean,
   linked: boolean,
-  onClick: () => void,
+  onClick: (() => void) | undefined,
 ): ReactNode {
   const pos =
     opener && layout.page_number_position === 'top_outer'
@@ -664,7 +664,7 @@ function renderInlineChapter(
         dim="v"
         dimPlacement="start"
         dimValue={formatMm(effectiveChapterBreakSpaceMm, t('unit.mm'), locale)}
-        onClick={() => ctx.onPartClick('inlineGap')}
+        onClick={ctx.partClick('inlineGap')}
       />
       <DiagramWordOrBars
         scale={scale}
@@ -879,7 +879,7 @@ function renderChapterDiagram(args: RenderChapterArgs): ReactNode {
         w={g.PW - scale.u(10)}
         h={PAGE_H - scale.u(10)}
         linked={ctx.isLinked('chapterStart')}
-        onClick={() => ctx.onPartClick('chapterStart')}
+        onClick={ctx.partClick('chapterStart')}
       />,
     );
   }
@@ -896,7 +896,7 @@ function renderChapterDiagram(args: RenderChapterArgs): ReactNode {
         linked={ctx.isLinked('chapterSink')}
         {...dimension(sinkD, nextDimSide())}
         dimValue={formatMm(layout.chapter_top_space_mm, unitMm, locale)}
-        onClick={() => ctx.onPartClick('chapterSink')}
+        onClick={ctx.partClick('chapterSink')}
       />,
     );
   }
@@ -923,7 +923,7 @@ function renderChapterDiagram(args: RenderChapterArgs): ReactNode {
         linked={artLinked}
         {...dimension(artD, isBehind ? 'out' : nextDimSide(), aw)}
         dimValue={formatMm(layout.chapter_heading_ornament_height_mm, unitMm, locale)}
-        onClick={() => ctx.onPartClick('chapterHeadingOrnament')}
+        onClick={ctx.partClick('chapterHeadingOrnament')}
       />,
     );
   };
@@ -944,7 +944,7 @@ function renderChapterDiagram(args: RenderChapterArgs): ReactNode {
           linked={ctx.isLinked('chapterGap')}
           {...dimension(gap2D, nextDimSide())}
           dimValue={formatMm(layout.chapter_ornament_gap_mm, unitMm, locale)}
-          onClick={() => ctx.onPartClick('chapterGap')}
+          onClick={ctx.partClick('chapterGap')}
         />,
       );
     }
@@ -997,7 +997,7 @@ function renderChapterDiagram(args: RenderChapterArgs): ReactNode {
         w={boxW}
         h={labelH}
         linked={ctx.isLinked(inkLinks('headings', ['chapterLabel', 'accentHeadings']))}
-        onClick={() => ctx.onPartClick('chapterLabel')}
+        onClick={ctx.partClick('chapterLabel')}
       />,
     );
     y += labelH;
@@ -1013,7 +1013,7 @@ function renderChapterDiagram(args: RenderChapterArgs): ReactNode {
           linked={ctx.isLinked('chapterGap')}
           {...dimension(gap1D, nextDimSide())}
           dimValue={formatMm(layout.chapter_ornament_gap_mm, unitMm, locale)}
-          onClick={() => ctx.onPartClick('chapterGap')}
+          onClick={ctx.partClick('chapterGap')}
         />,
       );
     }
@@ -1065,7 +1065,7 @@ function renderChapterDiagram(args: RenderChapterArgs): ReactNode {
       w={Math.min(tw, BW + scale.u(6))}
       h={titleH}
       linked={ctx.isLinked(inkLinks('headings', ['chapterTitle', 'accentHeadings']))}
-      onClick={() => ctx.onPartClick('chapterTitle')}
+      onClick={ctx.partClick('chapterTitle')}
     />,
   );
   y += titleH;
@@ -1111,7 +1111,7 @@ function renderChapterDiagram(args: RenderChapterArgs): ReactNode {
           linked={ctx.isLinked('chapterGap')}
           {...dimension(gap2D, nextDimSide())}
           dimValue={formatMm(layout.chapter_ornament_gap_mm, unitMm, locale)}
-          onClick={() => ctx.onPartClick('chapterGap')}
+          onClick={ctx.partClick('chapterGap')}
         />,
       );
     }
@@ -1137,7 +1137,7 @@ function renderChapterDiagram(args: RenderChapterArgs): ReactNode {
       w={BW + scale.u(6)}
       h={Math.max(1, y - headingTop + scale.u(4))}
       linked={ctx.isLinked('chapterHeading')}
-      onClick={() => ctx.onPartClick('chapterHeading')}
+      onClick={ctx.partClick('chapterHeading')}
     />,
   );
 
@@ -1153,7 +1153,7 @@ function renderChapterDiagram(args: RenderChapterArgs): ReactNode {
         linked={ctx.isLinked('chapterAfter')}
         {...dimension(afterD, 'end')}
         dimValue={formatMm(layout.chapter_after_space_mm, unitMm, locale)}
-        onClick={() => ctx.onPartClick('chapterAfter')}
+        onClick={ctx.partClick('chapterAfter')}
       />,
     );
   }
@@ -1210,7 +1210,7 @@ function renderChapterDiagram(args: RenderChapterArgs): ReactNode {
           w={capW + scale.u(2)}
           h={capH + scale.u(4)}
           linked={dropLinked}
-          onClick={() => ctx.onPartClick('dropCap')}
+          onClick={ctx.partClick('dropCap')}
         />,
       );
       if (gapW > 0) {
@@ -1228,7 +1228,7 @@ function renderChapterDiagram(args: RenderChapterArgs): ReactNode {
             dimPlacement="in"
             dimAnchor={rtlText ? 'end' : 'start'}
             dimValue={formatMm(layout.drop_cap.gap_mm, unitMm, locale)}
-            onClick={() => ctx.onPartClick('dropCap')}
+            onClick={ctx.partClick('dropCap')}
           />,
         );
       }
@@ -1268,7 +1268,7 @@ function renderChapterDiagram(args: RenderChapterArgs): ReactNode {
           w={lw + scale.u(4)}
           h={P}
           linked={ctx.isLinked('leadIn')}
-          onClick={() => ctx.onPartClick('leadIn')}
+          onClick={ctx.partClick('leadIn')}
           testId="book-preview-lead-in"
           dataAttrs={{
             'data-lead-mode': layout.opening_lead_in,
@@ -1317,7 +1317,7 @@ function renderChapterDiagram(args: RenderChapterArgs): ReactNode {
       openerX,
       true,
       ctx.isLinked('pageNumbers'),
-      () => ctx.onPartClick('pageNumbers'),
+      ctx.partClick('pageNumbers'),
     ),
   );
 
@@ -1385,7 +1385,7 @@ function renderMarginParts(
         {...band}
         linked={ctx.isLinked(band.part)}
         dimValue={side === 'recto' ? formatMm(mm, unitMm, locale) : undefined}
-        onClick={() => ctx.onPartClick(band.part)}
+        onClick={ctx.partClick(band.part)}
       />
     ));
   });
@@ -1393,6 +1393,7 @@ function renderMarginParts(
 
 interface RenderBodyArgs {
   ctx: OptionsPreviewRenderContext<BookOptionsFormValues, BookPreviewLink, BookPreviewTab>;
+  marginParts: boolean;
   bounds: ContractBounds['layout'];
   specs: BookScaleSpecs;
   texts: BookPreviewTexts;
@@ -1407,6 +1408,7 @@ interface RenderBodyArgs {
 /** Body spread diagram (`Body Spread` view): margins, running heads, folios, and scene break. */
 function renderBodyDiagram({
   ctx,
+  marginParts,
   bounds,
   specs,
   texts,
@@ -1473,7 +1475,7 @@ function renderBodyDiagram({
         w={gw}
         h={Math.max(1, breakH - scale.u(2))}
         linked={sceneLinked}
-        onClick={() => ctx.onPartClick('sceneBreak')}
+        onClick={ctx.partClick('sceneBreak')}
       />
     );
   } else {
@@ -1509,7 +1511,7 @@ function renderBodyDiagram({
           unitMm,
           locale,
         )}
-        onClick={() => ctx.onPartClick('sceneBreak')}
+        onClick={ctx.partClick('sceneBreak')}
       />
     );
   }
@@ -1553,7 +1555,7 @@ function renderBodyDiagram({
       {renderFolio('body-verso-folio', layout, g, 'verso', VX, 24, false)}
       {renderFolio('body-recto-folio', layout, g, 'recto', RX, 25, false)}
 
-      {renderMarginParts(ctx, scale, g, unitMm, locale)}
+      {marginParts && renderMarginParts(ctx, scale, g, unitMm, locale)}
       {layout.running_headers && (
         <>
           <DiagramPart
@@ -1563,7 +1565,7 @@ function renderBodyDiagram({
             w={Math.max(12, BW - headReserve * 2)}
             h={g.headH + scale.u(4)}
             linked={headsLinked}
-            onClick={() => ctx.onPartClick('runningHeaders')}
+            onClick={ctx.partClick('runningHeaders')}
           />
           <DiagramPart
             part="runningHeaders accentRunningHead"
@@ -1572,16 +1574,14 @@ function renderBodyDiagram({
             w={Math.max(12, BW - headReserve * 2)}
             h={g.headH + scale.u(4)}
             linked={headsLinked}
-            onClick={() => ctx.onPartClick('runningHeaders')}
+            onClick={ctx.partClick('runningHeaders')}
           />
         </>
       )}
       {scenePart}
-      {renderFolioPart('part-body-verso-folio', layout, scale, g, 'verso', VX, false, folioLinked, () =>
-        ctx.onPartClick('pageNumbers'),
+      {renderFolioPart('part-body-verso-folio', layout, scale, g, 'verso', VX, false, folioLinked, ctx.partClick('pageNumbers'),
       )}
-      {renderFolioPart('part-body-recto-folio', layout, scale, g, 'recto', RX, false, folioLinked, () =>
-        ctx.onPartClick('pageNumbers'),
+      {renderFolioPart('part-body-recto-folio', layout, scale, g, 'recto', RX, false, folioLinked, ctx.partClick('pageNumbers'),
       )}
     </>
   );
@@ -1862,7 +1862,7 @@ function renderPagesDiagram({ ctx, texts, PW, t }: PagesDiagramArgs): ReactNode 
               w={PW}
               h={PAGE_H}
               linked={ctx.isLinked(card.links)}
-              onClick={() => ctx.onPartClick(card.primary)}
+              onClick={ctx.partClick(card.primary)}
             />
             {card.id === 'toc' && card.on && (
               <DiagramPart
@@ -1872,7 +1872,7 @@ function renderPagesDiagram({ ctx, texts, PW, t }: PagesDiagramArgs): ReactNode 
                 w={PW - scale.u(8)}
                 h={scale.u(23)}
                 linked={ctx.isLinked('tocTitle')}
-                onClick={() => ctx.onPartClick('tocTitle')}
+                onClick={ctx.partClick('tocTitle')}
               />
             )}
             <DiagramTag
@@ -1903,6 +1903,8 @@ export interface BookOptionsPreviewRendererInput {
   headingAspect: number | null;
   sceneArtUrl: string | null;
   sceneAspect: number | null;
+  /** The body spread draws the margins as linked, measured parts (Page & Paper owns them). */
+  marginParts?: boolean;
   t: Translate;
   locale: Locale;
 }
@@ -1923,6 +1925,7 @@ export function renderBookOptionsPreview({
   headingAspect,
   sceneArtUrl,
   sceneAspect,
+  marginParts = false,
   t,
   locale,
 }: BookOptionsPreviewRendererInput): OptionsPreviewRenderResult {
@@ -1993,6 +1996,7 @@ export function renderBookOptionsPreview({
       {ctx.view === 'body'
         ? renderBodyDiagram({
             ctx,
+            marginParts,
             bounds,
             specs,
             texts,

@@ -322,6 +322,13 @@ pub struct ImpositionSummary {
     pub effective_creep_mm: f64,
     /// Shift (mm) between two adjacent bifolia at `effective_creep_mm`.
     pub creep_step_mm: f64,
+    /// Scale the imposer applies to the book's pages on this sheet and fold, as the PDF prints
+    /// them: `1.0` when they keep their own size. With mixed page sizes, the page that shrinks most.
+    pub page_scale: f64,
+    /// Room for one page in its cell on this sheet and fold (`ImpositionSpec::cell_available_mm`):
+    /// a page up to this size keeps its own size in Original scaling.
+    pub page_room_width_mm: f64,
+    pub page_room_height_mm: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub source_turn_suggestion: Option<SourceTurnSuggestion>,
@@ -596,6 +603,7 @@ pub fn compute_imposition_summary(
     };
 
     let total_creep = effective_creep_mm(spec, caliper_mm, max_sheets_in_sig);
+    let (page_room_width_mm, page_room_height_mm) = spec.cell_available_mm();
     ImpositionSummary {
         pages_per_sheet: layout.pages_per_sheet,
         spine_fold_layers: layout.spine_fold_layers,
@@ -612,8 +620,101 @@ pub fn compute_imposition_summary(
         suggested_creep_mm: suggested_creep_mm(caliper_mm, max_sheets_in_sig, spec.format),
         effective_creep_mm: total_creep,
         creep_step_mm: creep_step(total_creep, max_sheets_in_sig, spec.format),
+        page_scale: fit.scale,
+        page_room_width_mm,
+        page_room_height_mm,
         source_turn_suggestion,
     }
+}
+
+/// The scale an upright page of this size prints at on the sheet: `page_scale` for a manuscript
+/// with this trim.
+pub fn upright_page_scale(spec: &ImpositionSpec, width_mm: f64, height_mm: f64) -> f64 {
+    SourceFit::new(spec, Some((width_mm, height_mm)), true).scale
+}
+
+/// A listed paper (`SHEET_PRESETS`) in the orientation the page needs.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+pub struct SheetPresetFit {
+    pub name: String,
+    pub width_mm: f64,
+    pub height_mm: f64,
+}
+
+/// What would print a page at its own size when this sheet and fold shrink it, by the placement
+/// rule behind `page_scale` in Original scaling.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+pub struct PageFitFixes {
+    /// The fold with the most pages per sheet, among those with fewer folds than this one, that
+    /// holds the page at its own size on this paper.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub format: Option<ImpositionFormat>,
+    /// The smallest listed paper, in this sheet's orientation, that holds the page at its own size
+    /// with this fold.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub sheet: Option<SheetPresetFit>,
+}
+
+/// `None` when an upright page of this size already prints at its own size on this sheet and
+/// fold; otherwise the smaller fold and the listed paper that would print it so, if any.
+pub fn page_fit_fixes(
+    spec: &ImpositionSpec,
+    width_mm: f64,
+    height_mm: f64,
+) -> Option<PageFitFixes> {
+    let full_size = |candidate: ImpositionSpec| {
+        let original = ImpositionSpec {
+            scaling_mode: ScalingMode::Original,
+            ..candidate
+        };
+        upright_page_scale(&original, width_mm, height_mm) >= 1.0
+    };
+    if full_size(spec.clone()) {
+        return None;
+    }
+    let format = [
+        ImpositionFormat::Sextodecimo,
+        ImpositionFormat::Octavo,
+        ImpositionFormat::Quarto,
+        ImpositionFormat::Folio,
+    ]
+    .into_iter()
+    .filter(|f| f.pages_per_sheet() < spec.format.pages_per_sheet())
+    .find(|&format| {
+        full_size(ImpositionSpec {
+            format,
+            ..spec.clone()
+        })
+    });
+    let landscape = spec.sheet_width_mm >= spec.sheet_height_mm;
+    let sheet = super::plan::SHEET_PRESETS
+        .iter()
+        .map(|&(name, long, short, _)| {
+            let (w, h) = if landscape {
+                (long, short)
+            } else {
+                (short, long)
+            };
+            (name, w, h)
+        })
+        .filter(|&(_, w, h)| {
+            full_size(ImpositionSpec {
+                sheet_width_mm: w,
+                sheet_height_mm: h,
+                ..spec.clone()
+            })
+        })
+        .min_by(|a, b| (a.1 * a.2).total_cmp(&(b.1 * b.2)))
+        .map(|(name, width_mm, height_mm)| SheetPresetFit {
+            name: name.to_owned(),
+            width_mm,
+            height_mm,
+        });
+    Some(PageFitFixes { format, sheet })
 }
 
 // PDF mark coordinates use thousandths of a point. A smaller round-trip

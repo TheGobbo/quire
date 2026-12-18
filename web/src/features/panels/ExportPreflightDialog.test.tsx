@@ -203,7 +203,7 @@ describe('the check before a Print Sheets PDF', () => {
   });
 
   it.each([
-    ['sides', 'Sides', 'select-duplex-mode'],
+    ['sides', 'Sides', 'select-duplex-mode-dialog'],
     ['paper', 'Paper', 'select-sheet-preset-dialog'],
     ['fold', 'Fold', 'select-impose-format-dialog'],
   ])('Change beside %s points Impose & Sewing Options at that setting and keeps the way back', async (row, label, control) => {

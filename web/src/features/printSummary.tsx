@@ -1,19 +1,25 @@
 import { matchedSheetPresetId, SHEET_PRESETS } from '@/client/sheetPresets';
 import type {
   BookDiagnostics,
+  DuplexMode,
+  FlipEdge,
   ImpositionFormat,
   ImpositionSpec,
   ImpositionSummary,
   LayoutSpec,
+  ScalingMode,
   VolumeSettingsView,
 } from '@/client/types';
 import styles from '@/components/studio.module.css';
-import type { I18nContextValue, Translate } from '@/i18n';
+import type { I18nContextValue, MessageKey, Translate } from '@/i18n';
 import type { ExportPreflightState } from '@/state/store/types';
+import type { OptionsNote } from '@/ui';
 
 type PrintLabels = Pick<I18nContextValue, 't' | 'tp' | 'formatNumber'>;
 
 type FormatNumber = PrintLabels['formatNumber'];
+
+type NumberLabels = Pick<PrintLabels, 't' | 'formatNumber'>;
 
 /** Keep a fourth decimal for a saved shift that would otherwise display as zero. */
 export function printMmPrecision(mm: number): number {
@@ -51,7 +57,10 @@ export function trimClearanceLabels(
   return { gap: `<${bound}`, min };
 }
 
-export function printSize({ t, formatNumber }: PrintLabels, paper: ImpositionSpec | LayoutSpec) {
+export function printSize(
+  { t, formatNumber }: NumberLabels,
+  paper: Pick<ImpositionSpec, 'sheet_width_mm' | 'sheet_height_mm'> | Pick<LayoutSpec, 'trim_width_mm' | 'trim_height_mm'>,
+) {
   const [width, height] = 'sheet_width_mm' in paper
     ? [paper.sheet_width_mm, paper.sheet_height_mm]
     : [paper.trim_width_mm, paper.trim_height_mm];
@@ -64,6 +73,20 @@ export function printSize({ t, formatNumber }: PrintLabels, paper: ImpositionSpe
 export function flipInstruction(t: Translate, imp: Pick<ImpositionSpec, 'flip_edge'>) {
   return t(imp.flip_edge === 'short_edge' ? 'print.flipShort' : 'print.flipLong');
 }
+
+/** The printer passes, named alike on the Impose ribbon and in Impose Options. */
+export const DUPLEX_MODES = [
+  { value: 'duplex', label: 'impose.duplexAuto' },
+  { value: 'manual_duplex', label: 'impose.duplexManual' },
+  { value: 'fronts_only', label: 'impose.duplexFronts' },
+  { value: 'backs_only', label: 'impose.duplexBacks' },
+] as const satisfies readonly { value: DuplexMode; label: MessageKey }[];
+
+/** The edges a duplex printer turns the sheet on, named alike on the ribbon and in Impose Options. */
+export const FLIP_EDGES = [
+  { value: 'short_edge', label: 'impose.flipShort' },
+  { value: 'long_edge', label: 'impose.flipLong' },
+] as const satisfies readonly { value: FlipEdge; label: MessageKey }[];
 
 export function printPass(t: Translate, mode?: ImpositionSpec['duplex_mode']) {
   switch (mode) {
@@ -132,6 +155,51 @@ const FOLDS = {
 
 export function printFold(t: Translate, imp: Pick<ImpositionSpec, 'format'>) {
   return t(FOLDS[imp.format]);
+}
+
+/**
+ * How pages land on the sheet at the core's placement scale. `percent` is null when they keep
+ * their size; it rounds down, so a page shrunk by any amount never reads as 100%. `shrunk` marks
+ * pages too big for their cell with scaling left at Original.
+ */
+export function pageFit(scale: number, mode: ScalingMode): { percent: number | null; shrunk: boolean } {
+  const percent = Math.floor(scale * 100);
+  if (scale >= 1 && percent === 100) return { percent: null, shrunk: false };
+  return { percent, shrunk: mode === 'original' && scale < 1 };
+}
+
+/** The fold as a reader says it of a sheet: "folded once", which fits inside the fit sentence. */
+const FOLDED = {
+  folio: 'impose.foldedFolio',
+  quarto: 'impose.foldedQuarto',
+  octavo: 'impose.foldedOctavo',
+  sextodecimo: 'impose.foldedSextodecimo',
+} as const satisfies Record<ImpositionFormat, string>;
+
+/** The sheet and its fold as the fit sentences name them: "A4" and "folded once". */
+export function sheetAndFold(
+  i18n: NumberLabels,
+  imp: Pick<ImpositionSpec, 'sheet_width_mm' | 'sheet_height_mm' | 'format'>,
+): { sheet: string; fold: string } {
+  const preset = SHEET_PRESETS.find((p) => p.id === matchedSheetPresetId(imp));
+  return { sheet: preset?.name ?? printSize(i18n, imp), fold: i18n.t(FOLDED[imp.format]) };
+}
+
+/** One sentence on how the book's pages land on this sheet and fold, as the sheets will print. */
+export function pageFitLine(
+  i18n: NumberLabels,
+  imp: Pick<ImpositionSpec, 'sheet_width_mm' | 'sheet_height_mm' | 'format' | 'scaling_mode'>,
+  summary: Pick<ImpositionSummary, 'page_scale'>,
+): OptionsNote {
+  const { sheet, fold } = sheetAndFold(i18n, imp);
+  const { percent, shrunk } = pageFit(summary.page_scale, imp.scaling_mode);
+  return {
+    text: percent === null
+      ? i18n.t('impose.pagesFit', { sheet, fold })
+      : i18n.t('impose.pagesScaled', { sheet, fold, scale: i18n.formatNumber(percent, 0) }),
+    tone: shrunk ? 'warn' : 'muted',
+    testId: 'page-fit-line',
+  };
 }
 
 /** Keep dimensions, counts and printer instructions together when a narrow dialog wraps. */

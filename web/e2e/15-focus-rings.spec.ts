@@ -444,7 +444,7 @@ test('focus-visible rings never clip in ribbons, segmented controls, filmstrips,
   // File tab: leftmost and rightmost ribbon commands inside .toolbarTrack.
   await page.getByTestId('ribbon-tab-file').click();
   await expectUnclippedFocusRing(page, page.getByTestId('ribbon-open-file'), 'File leftmost button');
-  await expectUnclippedFocusRing(page, page.getByTestId('ribbon-manage-assets'), 'File rightmost button');
+  await expectUnclippedFocusRing(page, page.getByTestId('ribbon-close-book'), 'File rightmost button');
 
   // Edit tab: leftmost and rightmost commands (including Illustrations, which previously clipped).
   await page.getByTestId('ribbon-tab-edit').click();

@@ -47,9 +47,10 @@ use quire_core::importer::{
 use quire_core::impose::{
     BlankPlacement, CreepMode, DuplexMode, FlipEdge, ImpositionFormat, ImpositionPreviewQuery,
     ImpositionPreviewResult, ImpositionSpec, ImpositionSummary, LightTableGeometry, MarkBox,
-    MarkLine, MarkLineStyle, MarkTone, PagePositioning, PlacedCellGeometry, PreviewSheetTarget,
-    ScalingMode, SewingLayout, SewingMarkStyle, SewingMarksMode, SewingMarksSpec, SheetGeometry,
-    SheetMarksGeometry, SignaturePlan, SourceRotation, SourceTurnSuggestion, ThroughCellGeometry,
+    MarkLine, MarkLineStyle, MarkTone, PageFitFixes, PagePositioning, PlacedCellGeometry,
+    PreviewSheetTarget, ScalingMode, SewingLayout, SewingMarkStyle, SewingMarksMode,
+    SewingMarksSpec, SheetGeometry, SheetMarksGeometry, SheetPresetFit, SignaturePlan,
+    SourceRotation, SourceTurnSuggestion, ThroughCellGeometry,
 };
 use quire_core::library_rules::FontRemovalTargets;
 use quire_core::model::{
@@ -63,6 +64,7 @@ use quire_core::model::{
     PageArtworkFramingPatch, PageDesignBounds, PageDirection, PageNumberPosition, PdfSourceInfo,
     PlainInlineSpan, PlainSpanKind, ProjectCapabilities, RunningHeadRecto, SourceFormat,
     SourceKind, SourceWritingMode, TextAlign, TextCase, TextDirection, TocConfig, TocStyle,
+    TrimPreset,
 };
 use quire_core::session::{
     ApplyReplaceManuscriptArgs, ChapterOverridePatch, ChromeAssetAction, ChromeAssetMigrationItem,
@@ -70,8 +72,8 @@ use quire_core::session::{
     NodeSummary, NudgeAction, NudgeReport, RedoReport, ReplaceImageConflict,
     ReplaceImageConflictPolicy, ReplaceManuscriptStageOptions, ReplaceManuscriptStageReport,
     ReplaceMatchDecision, ReplaceMatchEvidence, ReplaceMatchReviewKind, ReplaceMatchReviewRow,
-    SewingMarksPatch, SplitsMigrationStatus, StructureReport, TocPatch, TypographyPatch,
-    TypographyPreviewReport, UndoReport, VolumeSettingsView,
+    SewingMarksPatch, SplitsMigrationStatus, StructureReport, TocPatch, TrimPresetFit,
+    TypographyPatch, TypographyPreviewReport, UndoReport, VolumeSettingsView,
 };
 use quire_core::structure::{
     BookPageEntry, BookPageFacing, BookPageInactiveReason, BookPageKey, LeafSplitEstimate,
@@ -169,6 +171,7 @@ fn render_core_ts() -> String {
     export_decl::<AddedPagePosition>(&cfg, &mut out);
     export_decl::<AddedPage>(&cfg, &mut out);
     export_decl::<LayoutSpec>(&cfg, &mut out);
+    export_decl::<TrimPreset>(&cfg, &mut out);
 
     // Imposition specs & preview geometry
     let sheet_presets = serde_json::to_string(quire_core::impose::plan::SHEET_PRESETS)
@@ -199,6 +202,8 @@ fn render_core_ts() -> String {
     export_decl::<SourceTurnSuggestion>(&cfg, &mut out);
     export_decl::<SewingLayout>(&cfg, &mut out);
     export_decl::<ImpositionSummary>(&cfg, &mut out);
+    export_decl::<SheetPresetFit>(&cfg, &mut out);
+    export_decl::<PageFitFixes>(&cfg, &mut out);
     export_decl::<PreviewSheetTarget>(&cfg, &mut out);
     export_decl::<ImpositionPreviewQuery>(&cfg, &mut out);
     export_decl::<ThroughCellGeometry>(&cfg, &mut out);
@@ -268,6 +273,7 @@ fn render_core_ts() -> String {
     export_decl::<TypographyPatch>(&cfg, &mut out);
     export_decl::<SewingMarksPatch>(&cfg, &mut out);
     export_decl::<ImpositionPatch>(&cfg, &mut out);
+    export_decl::<TrimPresetFit>(&cfg, &mut out);
     export_decl::<VolumeSettingsView>(&cfg, &mut out);
     export_decl::<TypographyPreviewReport>(&cfg, &mut out);
     export_decl::<NudgeAction>(&cfg, &mut out);

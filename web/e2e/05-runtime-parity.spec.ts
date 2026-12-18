@@ -1,7 +1,8 @@
 import { expect, type Page, test } from './test';
 import { buildRenamedTestFontTtf, buildSampleEpub, buildSamplePng, buildZip, extractZipEntries } from './fixtures';
 import {
-  importEpubFromWelcome, openAssetsFromPalette, openOptionsSection, openStudio, readDownloadBuffer, waitForDraftSaved,
+  chooseExport,
+  importEpubFromWelcome, openAssetsFromPalette, openOptionsSection, openPagePaper, openStudio, readDownloadBuffer, waitForDraftSaved,
 } from './helpers';
 
 const SAMPLE_EPUB = buildSampleEpub({
@@ -41,14 +42,15 @@ test.describe('Dual-Runtime Parity (Browser WASM vs Local Native)', () => {
     await expect(page.getByTestId('project-title')).toHaveText('Parity Verification Book');
 
     // Set trim width to 180 mm (> half of 297 mm A4 landscape = 148.5 mm) so imposer must scale down.
-    await page.getByTestId('ribbon-tab-typeset').click();
-    await page.getByTestId('select-trim-preset').click();
+    await openPagePaper(page);
+    await page.getByTestId('select-trim-preset-dialog').click();
     await page.getByRole('option', { name: 'Custom (mm)' }).click();
-    const widthInput = page.getByTestId('input-trim-width');
+    const widthInput = page.getByTestId('input-trim-width-dialog');
     await widthInput.fill('180');
     await widthInput.press('Enter');
     // Impose waits for the pending trim patch, so the committed field is all the test needs.
     await expect(widthInput).toHaveValue('180');
+    await page.getByTestId('page-paper-close').click();
 
     // Impose and assert BOTH runtimes show the Scale badge and warning banner (never silent shrink).
     await page.getByTestId('ribbon-tab-impose').click();
@@ -68,8 +70,9 @@ test.describe('Dual-Runtime Parity (Browser WASM vs Local Native)', () => {
     await page.keyboard.press('Escape');
     await expect(sheet).toBeHidden();
 
-    await page.getByRole('button', { name: 'Adjust Trim' }).click();
-    await expect(sheet.getByTestId('select-trim-preset')).toBeInViewport();
+    await page.getByRole('button', { name: 'Adjust page size' }).click();
+    await expect(page.getByTestId('page-paper-dialog').getByTestId('select-trim-preset-dialog')).toBeInViewport();
+    await expect(sheet).toBeHidden();
     await expect(page.getByTestId('spotlight-beacon')).toBeVisible();
   });
 
@@ -375,9 +378,8 @@ test.describe('Dual-Runtime Parity (Browser WASM vs Local Native)', () => {
       name: `Guarded-${face}.ttf`, data: buildRenamedTestFontTtf(family, face),
     }));
     const save = async () => {
-      await page.getByTestId('ribbon-tab-file').click();
       const download = page.waitForEvent('download');
-      await page.getByTestId('ribbon-export-archive').click();
+      await (await chooseExport(page, 'quire')).click();
       return readDownloadBuffer(await download);
     };
     await openStudio(page);

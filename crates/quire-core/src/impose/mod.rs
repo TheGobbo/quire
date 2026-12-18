@@ -29,9 +29,10 @@ pub use fold::{
 };
 pub use geometry::{
     ImpositionPreviewQuery, ImpositionPreviewResult, ImpositionSummary, LightTableGeometry,
-    MarkBox, MarkLine, PlacedCellGeometry, PreviewSheetTarget, SheetGeometry, SheetMarksGeometry,
-    SourceTurnSuggestion, ThroughCellGeometry, compute_imposition_summary, compute_sheet_geometry,
-    effective_creep_mm, preview_imposition, suggested_creep_mm,
+    MarkBox, MarkLine, PageFitFixes, PlacedCellGeometry, PreviewSheetTarget, SheetGeometry,
+    SheetMarksGeometry, SheetPresetFit, SourceTurnSuggestion, ThroughCellGeometry,
+    compute_imposition_summary, compute_sheet_geometry, effective_creep_mm, page_fit_fixes,
+    preview_imposition, suggested_creep_mm, upright_page_scale,
 };
 pub(crate) use geometry::{
     preview_imposition_for_source, sheet_orientation_mismatch_structured_warning,

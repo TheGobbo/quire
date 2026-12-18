@@ -106,6 +106,7 @@ function drawnLinks(view: BookPreviewTab, values: BookOptionsFormValues, phone: 
       activePart: null,
       isLinked: () => false,
       onPartClick: (part) => clicked.add(part),
+      partClick: (part) => () => clicked.add(part),
       linkPartProps: (part) => ({
         'data-part': part,
         'data-link': part,

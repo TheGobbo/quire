@@ -42,6 +42,7 @@ import {
   type DrawnMarkLine,
   formatDimMm,
   formatScaleNote,
+  leadPageCell,
   lineRect,
   mapMarkBoxes,
   mapMarkLines,
@@ -162,7 +163,7 @@ function MarkParts({
           h={r.h}
           linked={ctx.isLinked(part)}
           testId={i === 0 ? testId : undefined}
-          onClick={() => ctx.onPartClick(part)}
+          onClick={ctx.partClick(part)}
         />
       ))}
     </>
@@ -202,6 +203,7 @@ function SheetCell({ cell, g, showNumbers }: { cell: SheetDiagramCell; g: SheetD
       style={boxVars(rect.l, rect.t, rect.w, rect.h)}
       data-testid="impose-preview-page-block"
       data-compact={compact && label !== null ? '' : undefined}
+      data-blank={label === null ? '' : undefined}
       data-dense={smallPx < 24 ? '' : undefined}
       data-turn={angle}
     >
@@ -372,6 +374,8 @@ export interface ImposePreviewRenderInput {
   onToggleRotated: () => void;
   showGuides: boolean;
   onToggleGuides: () => void;
+  /** The sheet view's tools. A view of the outer front alone offers only the guides. */
+  sheetTools?: 'all' | 'guides';
   creepView: CreepView;
   onCreepViewChange: (view: CreepView) => void;
   t: I18nContextValue['t'];
@@ -398,6 +402,7 @@ export function renderImposeOptionsPreview({
   onToggleRotated,
   showGuides,
   onToggleGuides,
+  sheetTools = 'all',
   creepView,
   onCreepViewChange,
   t,
@@ -794,7 +799,7 @@ export function renderImposeOptionsPreview({
                 'data-q-tip': flipLine,
                 'data-q-tip-place': 'pointer',
               }}
-              onClick={() => ctx.onPartClick('flip')}
+              onClick={ctx.partClick('flip')}
             />
             <DiagramPart
               part="registration"
@@ -807,7 +812,7 @@ export function renderImposeOptionsPreview({
               dimPlacement="in"
               dimAnchor="end"
               dimValue={showOffsets ? regDim : undefined}
-              onClick={() => ctx.onPartClick('registration')}
+              onClick={ctx.partClick('registration')}
             />
           </>
         )}
@@ -820,7 +825,7 @@ export function renderImposeOptionsPreview({
             w={g.W - 2 * g.mg}
             h={g.H - 2 * g.mg}
             linked={ctx.isLinked('printer')}
-            onClick={() => ctx.onPartClick('printer')}
+            onClick={ctx.partClick('printer')}
           />
         )}
       </>
@@ -904,8 +909,8 @@ export function renderImposeOptionsPreview({
   const spineBoxes = spineLines.map(lineRect);
   const otherMarks = [...foldBoxes, ...spineBoxes, ...collationBoxes];
 
-  const firstCell = pageLabelFrame(
-    g.cells.slice().reverse().find((cell) => cell.label !== null)?.rect ?? { l: g.mg, t: g.mg, w: g.cw, h: g.ch },
+  const leadCell = pageLabelFrame(
+    leadPageCell(g.cells)?.rect ?? { l: g.mg, t: g.mg, w: g.cw, h: g.ch },
     g,
   );
 
@@ -949,7 +954,7 @@ export function renderImposeOptionsPreview({
             dim="h"
             dimAnchor="start"
             {...sheetDimension(g, formatDimMm(g.realMargin, mmUnit, formatNumber), { top: marginTop })}
-            onClick={() => ctx.onPartClick('sheetMargin')}
+            onClick={ctx.partClick('sheetMargin')}
           />
         </>
       )}
@@ -1025,7 +1030,7 @@ export function renderImposeOptionsPreview({
           linked={ctx.isLinked('sheet')}
           dim="h"
           {...sheetDimension(g, sheetDim)}
-          onClick={() => ctx.onPartClick('sheet')}
+          onClick={ctx.partClick('sheet')}
         />
         <DiagramPart
           part="format"
@@ -1034,27 +1039,31 @@ export function renderImposeOptionsPreview({
           w={scale.u(12)}
           h={Math.max(scale.u(20), g.H - scale.u(52))}
           linked={ctx.isLinked('format')}
-          onClick={() => ctx.onPartClick('format')}
+          onClick={ctx.partClick('format')}
         />
         <DiagramPart
           part="cells"
-          l={firstCell.l}
-          t={firstCell.t}
-          w={firstCell.w}
-          h={firstCell.h}
+          l={leadCell.l}
+          t={leadCell.t}
+          w={leadCell.w}
+          h={leadCell.h}
           linked={ctx.isLinked('cells')}
-          onClick={() => ctx.onPartClick('cells')}
+          onClick={ctx.partClick('cells')}
         />
       </div>
     </>
   );
 
-  const sheetTools = (
+  const sheetToolRow = (
     <ToolRow>
       {guidesTool}
-      {sheetTool}
-      {backTool}
-      {rotateTool}
+      {sheetTools === 'all' && (
+        <>
+          {sheetTool}
+          {backTool}
+          {rotateTool}
+        </>
+      )}
     </ToolRow>
   );
 
@@ -1085,8 +1094,8 @@ export function renderImposeOptionsPreview({
         {sheetContent}
       </ImposeSheetFigure>
     ),
-    tools: sheetTools,
-    phoneTools: sheetTools,
+    tools: sheetToolRow,
+    phoneTools: sheetToolRow,
     caption: sheetCaption,
     legend: (
       <DiagramLegend

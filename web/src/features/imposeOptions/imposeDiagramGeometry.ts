@@ -160,6 +160,18 @@ export function blockNumberFits(
     height * scale.pz >= (sideways ? digits : DIAGRAM_LABEL_PX);
 }
 
+/**
+ * The cell that stands for the page size on a face: page 1, which the figure marks, or else the
+ * lowest page number the face prints. Null when every slot is blank.
+ */
+export function leadPageCell(cells: readonly SheetDiagramCell[]): SheetDiagramCell | null {
+  let lead: SheetDiagramCell | null = null;
+  for (const cell of cells) {
+    if (cell.label !== null && (lead === null || cell.label < (lead.label ?? Infinity))) lead = cell;
+  }
+  return lead;
+}
+
 export function pageNumbers(cells: readonly SheetDiagramCell[]): string {
   return cells.map(({ label }) => label ?? '·').join(', ');
 }

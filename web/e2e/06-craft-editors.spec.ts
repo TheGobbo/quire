@@ -9,6 +9,7 @@ import {
   buildShortTrailingEpub,
 } from './fixtures';
 import {
+  chooseExport,
   closeTutorialGuide,
   dismissVisibleNotices,
   expectStill,
@@ -416,9 +417,8 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
       await id(`toggle-exclude-${node}`).click();
       await expect(id(`override-row-${node}`)).toContainText('Excluded');
     }
-    await id('ribbon-tab-file').click();
     const download = page.waitForEvent('download');
-    await id('ribbon-export-archive').click();
+    await (await chooseExport(page, 'quire')).click();
     const buffer = await readDownloadBuffer(await download);
     await page.reload();
     await id('welcome-dropzone').waitFor();
@@ -1120,8 +1120,7 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     await page.emulateMedia({ reducedMotion: 'reduce' });
     await openStudio(page, { width: 1366, height: 425 });
     await importEpubFromWelcome(page, 'short.epub', buildShortTrailingEpub(), 'Short Trailing Study');
-    await page.getByTestId('ribbon-tab-file').click();
-    await page.getByTestId('ribbon-export-reading-pdf').click();
+    await (await chooseExport(page, 'reading_pdf')).click();
     await page.getByTestId('preflight-inspect').click({ timeout: 60_000 });
     const inspector = page.getByTestId('craft-inspector');
     const body = inspector.getByTestId('craft-inspector-body');
@@ -1269,7 +1268,7 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     const before = await page.evaluate(() => window.__quireAgent.getCraftTelemetry());
 
     await id('ribbon-tab-impose').click();
-    await id('switch-trim-marks').click();
+    await id('select-flip-edge').getByRole('radio', { name: 'Long edge' }).click();
     await expect(apply).toHaveCount(0);
     await expect(id('nudge-preview-summary')).toBeEmpty();
     await expect(studio).toHaveAttribute('data-quire-busy', '');

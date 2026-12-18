@@ -4,14 +4,13 @@ import {
   isInformationalWarning,
   toStructuredList,
 } from '@/client/humanizeError';
-import { matchedSheetPresetId, SHEET_PRESETS } from '@/client/sheetPresets';
 import type { ImpositionFormat, ImpositionPreviewQuery } from '@/client/types';
 import { isSheetImpositionOnlyWarning } from '@/features/panels/inspectorWarnings';
 import { STEPS } from '@/features/tutorial/steps';
 import { useDirtyGuard, useDirtyState } from '@/features/useDirtyGuard';
 import { useOptionDrafts } from '@/features/useOptionDrafts';
 import { useI18n } from '@/i18n';
-import { selectCurrentSheets, suspendedModalOf } from '@/state/store/helpers';
+import { holdsOutputButtons, selectCurrentSheets, suspendedModalOf } from '@/state/store/helpers';
 import { useStudioSelector, useStudioShallow } from '@/state/studioStore';
 import { QOptionsDialog, type QDialogActions, useBlurCommitField } from '@/ui';
 import { RotateCcw } from '@/ui/icons';
@@ -44,6 +43,7 @@ import {
   viewForImposeLink,
 } from './imposeOptionsModel';
 import { type CreepView, renderImposeOptionsPreview } from './ImposePreview';
+import { useSheetPicks } from './sheetFields';
 import { useImpositionPreview } from './useImpositionPreview';
 import styles from './ImposeOptions.module.css';
 
@@ -106,6 +106,8 @@ export function ImposeOptionsDialog() {
     setSignaturesDialogOpen,
     updateImposition,
     stageImposition,
+    outputHeld,
+    downloadCalibrationSheet,
   } = useStudioShallow((s) => ({
     structure: s.structure,
     capabilities: s.capabilities,
@@ -121,6 +123,8 @@ export function ImposeOptionsDialog() {
     setSignaturesDialogOpen: s.setSignaturesDialogOpen,
     updateImposition: s.updateImposition,
     stageImposition: s.stageImposition,
+    outputHeld: holdsOutputButtons(s),
+    downloadCalibrationSheet: s.downloadCalibrationSheet,
   }));
 
   const showPrintGuides = useStudioSelector((s) => s.showPrintGuides);
@@ -154,9 +158,11 @@ export function ImposeOptionsDialog() {
   const [creepPick, setCreepPick] = useState<{ format: ImpositionFormat; view: CreepView } | null>(
     null,
   );
-  const [editedPreset, setEditedPreset] = useState<string | null>(null);
-  const sheetPreset = imp ? matchedSheetPresetId(imp) : null;
-  if (editedPreset !== null && editedPreset !== sheetPreset) setEditedPreset(null);
+  // A new paper leaves the inner sheet: its pages may land elsewhere.
+  const sheetPicks = useSheetPicks(imp, (patch) => {
+    setInnerSheet(false);
+    void updateImposition(patch);
+  });
   const [resetNonce, setResetNonce] = useState(0);
 
   // Ruler calculator state for Paper caliper sub-settings (linked both ways to `caliperMm`).
@@ -181,7 +187,7 @@ export function ImposeOptionsDialog() {
     setSyncedVolumeId(activeVolumeId);
     if (reset) {
       setStackSheets(sheets);
-      setEditedPreset(null);
+      sheetPicks.clearCustom();
     }
     if (
       reset ||
@@ -422,36 +428,6 @@ export function ImposeOptionsDialog() {
     [imp, bounds, minimumSheets, livePreview.fresh, cancelCustomSigs, setCustomSigsInvalid, updateImposition],
   );
 
-  const handleSelectSheetPreset = useCallback(
-    (presetId: string, values: ImposeOptionsFormValues) => {
-      if (presetId === 'custom') {
-        setEditedPreset(matchedSheetPresetId(values));
-        return;
-      }
-      setEditedPreset(null);
-      const preset = SHEET_PRESETS.find((p) => p.id === presetId);
-      if (!preset) return;
-      const portrait = values.sheet_height_mm > values.sheet_width_mm;
-      const w = portrait ? preset.short : preset.long;
-      const h = portrait ? preset.long : preset.short;
-      setInnerSheet(false);
-      void updateImposition({ sheet_width_mm: w, sheet_height_mm: h });
-    },
-    [updateImposition],
-  );
-
-  const handleSelectOrientation = useCallback(
-    (orientation: 'portrait' | 'landscape', values: ImposeOptionsFormValues) => {
-      const short = Math.min(values.sheet_width_mm, values.sheet_height_mm);
-      const long = Math.max(values.sheet_width_mm, values.sheet_height_mm);
-      const nextW = orientation === 'portrait' ? short : long;
-      const nextH = orientation === 'portrait' ? long : short;
-      setInnerSheet(false);
-      void updateImposition({ sheet_width_mm: nextW, sheet_height_mm: nextH });
-    },
-    [updateImposition],
-  );
-
   const handleEditStack = useCallback(
     (mm: number, sheets: number) => {
       setStackMm(mm);
@@ -484,8 +460,6 @@ export function ImposeOptionsDialog() {
 
   if (!imp || !bounds || !volumeSettings) return null;
 
-  const customSheetForced = editedPreset !== null && editedPreset === sheetPreset;
-
   const stackNote = stackCalc && stackCalc.range !== 'saved' ? caliperStackNote(stackCalc, bounds, i18n) : null;
 
   const maxSewingStations = summary?.max_sewing_stations ?? bounds.sewing_stations.max;
@@ -510,7 +484,7 @@ export function ImposeOptionsDialog() {
     minimumSheets,
     previewFresh: livePreview.fresh,
     uprightSource,
-    customSheetForced,
+    customSheetForced: sheetPicks.customSheetForced,
     stackSheets,
     stackMm,
     stackNote,
@@ -519,14 +493,16 @@ export function ImposeOptionsDialog() {
     t,
     formatNumber,
     onSelectPreset: handleSelectPreset,
-    onSelectSheetPreset: handleSelectSheetPreset,
-    onSelectOrientation: handleSelectOrientation,
+    onSelectSheetPreset: sheetPicks.onSelectSheetPreset,
+    onSelectOrientation: sheetPicks.onSelectOrientation,
     onEditStack: handleEditStack,
     onCaliperChange: handleCaliperChange,
     onCustomSigsDraftChange: (next) => {
       setCustomSigsInvalid(Boolean(customSigsError(next)));
     },
     onOpenSignaturesMap: flushAllTextDrafts,
+    outputHeld,
+    onDownloadCalibrationSheet: () => void downloadCalibrationSheet(),
   });
 
   const formValues: ImposeOptionsFormValues = {

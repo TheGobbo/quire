@@ -9,8 +9,12 @@ import { useVerticalScrollEdges } from './useVerticalScrollEdges';
 import styles from './buttons.module.css';
 import overlayStyles from './overlays.module.css';
 
-/** Share of the visible track one scroll button click moves. */
+/** Share of the visible track one scroll button click moves when no control edge can guide it. */
 const SCROLL_STEP = 0.7;
+
+/** The controls a scroll step lines up: each group's items and the controls inside them. */
+const STEP_TARGETS =
+  '[data-q-slot="ribbon-group-body"] > *, [data-q-slot="ribbon-group-body"] :is([data-q-slot="button"], [data-q-slot="select"], [data-q-slot="number-input"], [data-q-slot="switch"], [data-q-slot="segmented-control"])';
 
 export type QToolbarVariant = 'ribbon' | 'sheet';
 
@@ -208,6 +212,35 @@ function canPinOutput(toolbar: HTMLElement, output: HTMLElement) {
   return output.getBoundingClientRect().width + gap + widest + arrows <= room;
 }
 
+/**
+ * How far one arrow click moves the track: the nearest control cut off at the edge the track
+ * moves toward comes to rest at the opposite edge, so every control narrower than the track is
+ * wholly in view after some click. A fixed share of the track would step over a wide control
+ * that starts inside one view and ends past the next.
+ */
+function scrollStep(track: HTMLElement, rightward: boolean): number {
+  const view = track.getBoundingClientRect();
+  // Leaving the far end brings the end arrow back, and it takes its width from the track's right
+  // edge: aim that much short of the edge so the control still ends wholly in view.
+  const atEnd = track.scrollLeft + track.clientWidth >= track.scrollWidth - 1;
+  const endArrow = !rightward && atEnd
+    ? parseFloat(getComputedStyle(track).getPropertyValue('--q-ribbon-scroll-w')) || 0
+    : 0;
+  const right = view.right - endArrow;
+  let step = Infinity;
+  for (const el of track.querySelectorAll(STEP_TARGETS)) {
+    const box = el.getBoundingClientRect();
+    if (!box.width) continue;
+    // Rightward, the control's left edge moves to the view's left edge; leftward, its right edge
+    // to the view's right edge. A cut control already past that edge is wider than the view, so
+    // the controls inside it guide the step.
+    const cut = rightward ? box.right > view.right + 1 : box.left < view.left - 1;
+    const distance = rightward ? box.left - view.left : right - box.right;
+    if (cut && distance > 1) step = Math.min(step, distance);
+  }
+  return Math.min(step, track.clientWidth * (step === Infinity ? SCROLL_STEP : 1));
+}
+
 function QRibbonToolbar({
   children,
   ariaLabel,
@@ -340,8 +373,8 @@ function QRibbonToolbar({
     const track = trackRef.current;
     if (!track) return;
     const rtl = getComputedStyle(track).direction === 'rtl';
-    const step = track.clientWidth * SCROLL_STEP * (towardEnd ? 1 : -1) * (rtl ? -1 : 1);
-    track.scrollBy({ left: step, behavior: 'smooth' });
+    const rightward = towardEnd !== rtl;
+    track.scrollBy({ left: (rightward ? 1 : -1) * scrollStep(track, rightward), behavior: 'smooth' });
   };
 
   return (

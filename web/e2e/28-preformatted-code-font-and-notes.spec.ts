@@ -6,6 +6,7 @@ import {
   PREFORMATTED_MARKDOWN,
 } from './fixtures';
 import {
+  chooseExport,
   expectValidPdfBuffer,
   importEpubFromWelcome,
   openOptionsSection,
@@ -205,10 +206,9 @@ test.describe('Informational import notes are not warnings', () => {
     await page.getByTestId('craft-inspector-close').click();
 
     const preflight = page.getByTestId('export-preflight-dialog');
-    await page.getByTestId('ribbon-tab-file').click();
     const [download] = await Promise.all([
       page.waitForEvent('download', { timeout: 60_000 }),
-      page.getByTestId('ribbon-export-reading-pdf').click(),
+      (await chooseExport(page, 'reading_pdf')).click(),
     ]);
     expectValidPdfBuffer(await readDownloadBuffer(download));
     await expect(preflight).toHaveCount(0);
@@ -252,8 +252,7 @@ test.describe('Informational import notes are not warnings', () => {
     await expect(warnings).toContainText('U+E000');
     await page.getByTestId('craft-inspector-close').click();
 
-    await page.getByTestId('ribbon-tab-file').click();
-    await page.getByTestId('ribbon-export-reading-pdf').click();
+    await (await chooseExport(page, 'reading_pdf')).click();
     const preflight = page.getByTestId('export-preflight-dialog');
     await expect(preflight).toBeVisible({ timeout: 60_000 });
     await expect(page.getByTestId('preflight-findings')).toContainText(/1\s*layout or binding warning/);

@@ -54,12 +54,23 @@ test.describe('Exit Doors manuscript export (EPUB, DOCX, Markdown, Typst)', () =
 
     // 1. Open from File ribbon and export Clean EPUB 3.3.
     await page.getByTestId('ribbon-tab-file').click();
-    const ribbonBtn = page.getByTestId('ribbon-export-manuscript');
+    const ribbonBtn = page.getByTestId('ribbon-export');
     await expect(ribbonBtn).toBeEnabled();
     await ribbonBtn.click();
 
     const dialog = page.getByTestId('export-manuscript-dialog');
     await expect(dialog).toBeVisible();
+    // Six choices of one size, two to a row.
+    const cards = await dialog.getByTestId(/^export-format-/).evaluateAll((els) =>
+      els.map((el) => {
+        const r = el.getBoundingClientRect();
+        return { x: Math.round(r.x), y: Math.round(r.y), size: `${Math.round(r.width)}x${Math.round(r.height)}` };
+      }),
+    );
+    expect(cards).toHaveLength(6);
+    expect(new Set(cards.map((c) => c.size)).size, 'one card size').toBe(1);
+    expect(new Set(cards.map((c) => c.x)).size, 'two columns').toBe(2);
+    expect(new Set(cards.map((c) => c.y)).size, 'three rows').toBe(3);
     await expect(page.getByTestId('export-format-epub')).toHaveAttribute('aria-checked', 'true');
     await expect(page.getByTestId('export-scope-control')).toBeVisible();
     await expect(page.getByTestId('export-opt-include-excluded')).toBeVisible();
@@ -91,7 +102,7 @@ test.describe('Exit Doors manuscript export (EPUB, DOCX, Markdown, Typst)', () =
     await page.keyboard.press('Control+k');
     await expect(page.getByTestId('command-palette')).toBeVisible();
     await page.getByTestId('command-palette-input').fill('Export Manuscript');
-    await page.getByTestId('palette-item-export-manuscript').click();
+    await page.getByTestId('palette-item-export').click();
     await expect(dialog).toBeVisible();
 
     await page.getByTestId('export-format-docx').click();
@@ -209,7 +220,7 @@ test.describe('Exit Doors manuscript export (EPUB, DOCX, Markdown, Typst)', () =
     await importEpubFromWelcome(page, 'folio.epub', buildSampleEpub({ title, chapters: 2 }), title);
     const id = (name: string) => page.getByTestId(name);
     await id('ribbon-tab-file').click();
-    await id('ribbon-export-manuscript').click();
+    await id('ribbon-export').click();
     await id('export-format-markdown').click();
     const scopeEdge = await id('export-scope-control').evaluate((el) => el.getBoundingClientRect().right);
     for (const group of [/^export-format-/, /^export-opt-/]) {
@@ -251,7 +262,7 @@ test.describe('Exit Doors manuscript export (EPUB, DOCX, Markdown, Typst)', () =
     await page.getByTestId('ribbon-tab-file').click();
 
     const exportCount = async (includeExcluded: boolean) => {
-      await page.getByTestId('ribbon-export-manuscript').click();
+      await page.getByTestId('ribbon-export').click();
       const dialog = page.getByTestId('export-manuscript-dialog');
       await expect(dialog).toContainText('Include 2 excluded chapters');
       if (includeExcluded) await dialog.getByTestId('export-opt-include-excluded').click();
@@ -269,24 +280,43 @@ test.describe('Exit Doors manuscript export (EPUB, DOCX, Markdown, Typst)', () =
     expect(await exportCount(true)).toBe(printed + 2);
   });
 
-  test('gates manuscript export on PDF-source projects in ribbon and Command Palette', async ({
+  test('an imported PDF exports only its .quire file, from the ribbon and Command Palette', async ({
     page,
   }) => {
     await openStudio(page, { width: 1366, height: 768 });
     const pdf = buildSamplePdf({ title: 'Fixed Plate Proof', pages: 8 });
     await importPdfFromWelcome(page, 'fixed-plate.pdf', pdf, 'Fixed Plate Proof');
+    const dialog = page.getByTestId('export-manuscript-dialog');
+    const card = (choice: string) => dialog.getByTestId(`export-format-${choice}`);
 
     await page.getByTestId('ribbon-tab-file').click();
-    const ribbonBtn = page.getByTestId('ribbon-export-manuscript');
-    await expect(ribbonBtn).toBeDisabled();
-    const tooltip = await ribbonBtn.getAttribute('data-q-tip');
-    expect(tooltip).toBeTruthy();
-    expect(tooltip!.toLowerCase()).toContain('pdf');
+    await expect(page.getByTestId('ribbon-export')).toBeEnabled();
+    await page.getByTestId('ribbon-export').click();
+    await expect(dialog).toBeVisible();
+    await expect(card('quire')).toHaveAttribute('aria-checked', 'true');
+    await expect(card('quire')).not.toHaveAttribute('aria-disabled', 'true');
+    for (const choice of ['reading_pdf', 'epub', 'docx', 'markdown', 'typst_bundle']) {
+      await expect(card(choice), choice).toHaveAttribute('aria-disabled', 'true');
+      expect((await card(choice).getAttribute('data-q-tip'))?.toLowerCase(), choice).toContain('pdf');
+    }
+    await card('epub').click({ force: true });
+    await card('quire').press('ArrowRight');
+    await expect(card('quire')).toHaveAttribute('aria-checked', 'true');
+    await expect(dialog.getByTestId(/^export-(opt|scope)-/)).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
 
     await page.keyboard.press('Control+k');
     await expect(page.getByTestId('command-palette')).toBeVisible();
     await page.getByTestId('command-palette-input').fill('Export Manuscript');
-    await expect(page.getByTestId('palette-item-export-manuscript')).toHaveCount(0);
+    await page.getByTestId('palette-item-export').click();
+    await expect(card('quire')).toHaveAttribute('aria-checked', 'true');
+    const [download] = await Promise.all([
+      page.waitForEvent('download'),
+      dialog.getByTestId('export-manuscript-submit').click(),
+    ]);
+    expect(download.suggestedFilename()).toMatch(/\.quire$/);
+    await expect(dialog).toBeHidden();
   });
 
   test('passes auditLayout across Light, Dark, and German at 1366x768, 1024x768, and 390x844', async ({
@@ -302,7 +332,7 @@ test.describe('Exit Doors manuscript export (EPUB, DOCX, Markdown, Typst)', () =
     await importEpubFromWelcome(page, 'audit-codex.epub', sample, 'Audit Codex');
 
     await page.getByTestId('ribbon-tab-file').click();
-    await page.getByTestId('ribbon-export-manuscript').click();
+    await page.getByTestId('ribbon-export').click();
     const dialog = page.getByTestId('export-manuscript-dialog');
     await expect(dialog).toBeVisible();
 
@@ -348,7 +378,7 @@ test.describe('Exit Doors manuscript export (EPUB, DOCX, Markdown, Typst)', () =
     await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
     await importEpubFromWelcome(page, 'audit-codex-de.epub', sample, 'Audit Codex');
     await page.getByTestId('ribbon-tab-file').click();
-    await page.getByTestId('ribbon-export-manuscript').click();
+    await page.getByTestId('ribbon-export').click();
     await expect(dialog).toBeVisible();
 
     for (const vp of [

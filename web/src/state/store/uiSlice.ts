@@ -72,6 +72,7 @@ export type UiSliceActions = Pick<
   | 'setAssetsOpen'
   | 'setImagesModalOpen'
   | 'setBookOptionsOpen'
+  | 'setPagePaperOpen'
   | 'setImposeOptionsOpen'
   | 'setSignaturesDialogOpen'
   | 'setPageDesignTarget'
@@ -158,7 +159,7 @@ export function createUiSlice(
     void refresh.finally(() => globalThis.clearTimeout(timer));
   };
 
-  /** Flushes the preview refresh and re-impose deferred while an Impose dialog was open. */
+  /** Flushes the preview refresh and re-impose deferred while a dialog that changes the sheets was open. */
   const flushDeferredImposeWork = () => {
     internals.flushImposition();
     flushDeferredPreview();
@@ -335,9 +336,13 @@ export function createUiSlice(
       if (tab === 'typeset' && !state.capabilities.can_typeset) return;
       if (tab === 'impose' && !state.capabilities.can_impose) return;
 
-      // Close Book Options cleanly (flushing any deferred preview refresh) when leaving Typeset.
+      // Close Book Options and Page & Paper cleanly (flushing any deferred preview refresh) when
+      // leaving Typeset.
       if (tab !== 'typeset' && state.activeModal?.kind === 'bookOptions') {
         get().setBookOptionsOpen(false);
+      }
+      if (tab !== 'typeset' && state.activeModal?.kind === 'pagePaper') {
+        get().setPagePaperOpen(false);
       }
       // Close Impose Options cleanly (flushing any deferred preview or re-impose) when leaving Impose.
       if (tab !== 'impose' && state.activeModal?.kind === 'imposeOptions') {
@@ -562,7 +567,7 @@ export function createUiSlice(
     setExportManuscriptOpen: (open: boolean) =>
       set((s) => {
         if (!open) return closeModalPatch(s, 'exportManuscript');
-        if (!s.structure || !s.capabilities.can_typeset) return s;
+        if (!s.structure) return s;
         return { activeModal: { kind: 'exportManuscript' }, ribbonSheetOpen: false };
       }),
     setPresetDialogOpen: (open: boolean) =>
@@ -648,6 +653,15 @@ export function createUiSlice(
         return;
       }
       if (closeModal('bookOptions')) flushDeferredPreview();
+    },
+
+    setPagePaperOpen: (open: boolean) => {
+      if (open) {
+        if (!get().capabilities.can_typeset) return;
+        set({ activeModal: { kind: 'pagePaper' } });
+        return;
+      }
+      if (closeModal('pagePaper')) flushDeferredImposeWork();
     },
 
     setImposeOptionsOpen: (open: boolean, options?: { returnToPrintCheck?: boolean }) => {

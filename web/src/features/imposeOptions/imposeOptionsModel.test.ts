@@ -46,8 +46,14 @@ function defaultSpec(): ImpositionSpec {
   } as ImpositionSpec;
 }
 
-function buildTestSections(uprightSource = true, translate: Parameters<typeof buildImposeOptionsSections>[0]['t'] = t) {
-  return buildImposeOptionsSections({
+type SectionsContext = Parameters<typeof buildImposeOptionsSections>[0];
+
+function buildTestSections(uprightSource = true, translate: SectionsContext['t'] = t) {
+  return buildImposeOptionsSections(buildTestSectionsContext(uprightSource, translate));
+}
+
+function buildTestSectionsContext(uprightSource = true, translate: SectionsContext['t'] = t): SectionsContext {
+  return {
     bounds,
     summary: null,
     minimumSheets: 8,
@@ -68,7 +74,9 @@ function buildTestSections(uprightSource = true, translate: Parameters<typeof bu
     onCaliperChange: () => {},
     onCustomSigsDraftChange: () => {},
     onOpenSignaturesMap: () => {},
-  });
+    outputHeld: false,
+    onDownloadCalibrationSheet: () => {},
+  };
 }
 
 describe('Impose Options Reset Defaults invariants', () => {
@@ -107,18 +115,32 @@ describe('Impose Options Reset Defaults invariants', () => {
     }
   });
 
-  it('ignores non-reset ribbon/Signatures Map fields when checking at-defaults state', () => {
+  it('resets every setting a field of the dialog edits, and nothing else', () => {
+    const values = { ...defaultSpec(), paper_caliper_mm: bounds.paper_caliper_mm.default };
+    const edited = new Set<string>();
+    walkSectionFields(buildTestSections(), ({ field }) => {
+      const key = field.id.split('.')[0];
+      if (key in values) edited.add(key);
+    });
+    expect(new Set(Object.keys(buildImposeDialogResetPatch(bounds)))).toEqual(edited);
+    expect(buildImposeDialogResetPatch(bounds)).toMatchObject({
+      sheet_width_mm: bounds.sheet_width_mm.default,
+      sheet_height_mm: bounds.sheet_height_mm.default,
+      format: 'folio',
+      fold_marks: false,
+      trim_marks: false,
+      collation_marks: true,
+    });
+  });
+
+  it('ignores Signatures Map fields when checking at-defaults state', () => {
     const def = defaultSpec();
     const defCaliper = bounds.paper_caliper_mm.default;
     const mutated: ImpositionSpec = {
       ...def,
-      format: 'octavo',
-      sheet_width_mm: 420,
-      sheet_height_mm: 297,
-      fold_marks: true,
-      trim_marks: true,
-      collation_marks: false,
-      uniform_signatures: true,
+      uniform_signatures: !def.uniform_signatures,
+      balance_signatures: !def.balance_signatures,
+      blank_placement: 'all_at_front',
       front_flyleaves: 2,
       back_flyleaves: 2,
     };
@@ -281,8 +303,8 @@ describe('Impose Options presets, snapping, and section contracts', () => {
       ['[data-testid="select-scaling-mode"]', 'layout', 'sheet'],
       ['[data-testid="select-page-positioning"]', 'layout', 'sheet'],
       ['[data-testid="select-source-rotation"]', 'layout', 'sheet'],
-      ['[data-testid="select-duplex-mode"]', 'duplex', 'duplex'],
-      ['[data-testid="select-flip-edge"]', 'duplex', 'duplex'],
+      ['[data-testid="select-duplex-mode-dialog"]', 'duplex', 'duplex'],
+      ['[data-testid="select-flip-edge-dialog"]', 'duplex', 'duplex'],
       ['[data-testid="creep-mode-control"]', 'creep', 'creep'],
       ['[data-testid="input-offset-x"]', 'duplex', 'duplex'],
       ['[data-testid="input-offset-y"]', 'duplex', 'duplex'],
@@ -307,5 +329,26 @@ describe('Impose Options presets, snapping, and section contracts', () => {
       );
       expect(resolvedView, selector).toBe(expectedView);
     }
+  });
+});
+
+describe('the calibration sheet in Printer & duplex', () => {
+  it('sits right under the back shift it measures and downloads the sheet, held while output is', () => {
+    let downloads = 0;
+    for (const outputHeld of [false, true]) {
+      const duplex = buildImposeOptionsSections({
+        ...buildTestSectionsContext(),
+        outputHeld,
+        onDownloadCalibrationSheet: () => { downloads += 1; },
+      }).find((section) => section.id === 'duplex')!;
+      const ids = duplex.items.map((item) => item.id);
+      const row = duplex.items[ids.indexOf('back_offset_y_mm') + 1]!;
+      expect(row).toMatchObject({ id: 'calibration_sheet', control: 'button', testId: 'impose-options-calibration' });
+      if (!('onAction' in row)) throw new Error('the calibration row is a button');
+      const values = { ...defaultSpec(), paper_caliper_mm: bounds.paper_caliper_mm.default };
+      expect(row.buttonHeld?.(values)).toBe(outputHeld);
+      row.onAction?.(values, { requestClose: () => {}, requestGuard: () => {} } as never);
+    }
+    expect(downloads).toBe(2);
   });
 });

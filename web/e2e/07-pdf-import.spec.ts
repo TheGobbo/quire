@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { expect, test, type Page } from './test';
 import { buildContentReferencesPdf, buildFontProofPdf, buildPageTreePdf, buildSampleEpub, buildSamplePdf, extractZipEntries } from './fixtures';
-import { confirmPrintCheck, importPdfFromWelcome, openOptionsSection, readDownloadBuffer } from './helpers';
+import { chooseExport, confirmPrintCheck, importPdfFromWelcome, openOptionsSection, readDownloadBuffer } from './helpers';
 import { withImpositionReplies } from './impositionReplies';
 import { whilePending } from './pendingOperation';
 
@@ -107,9 +107,8 @@ test.describe('Direct PDF Import & Imposition Workflow (Dual Runtime)', () => {
     await id('ribbon-close-book').click();
     await page.locator('[data-testid^="welcome-shelf-open-"]', { hasText: 'Page tree' }).click();
     await expect(id('imposed-sheet-stage')).toBeVisible();
-    await id('ribbon-tab-file').click();
     const download = page.waitForEvent('download');
-    await id('ribbon-export-archive').click();
+    await (await chooseExport(page, 'quire')).click();
     const entries = extractZipEntries(await readDownloadBuffer(await download));
     expect(entries.find((entry) => entry.name === 'source.pdf')?.data).toEqual(source);
   });
@@ -190,7 +189,7 @@ test.describe('Direct PDF Import & Imposition Workflow (Dual Runtime)', () => {
       await page.keyboard.press('Control+k');
       await input.fill('manuscript');
       await expect(append).toHaveAttribute('aria-selected', 'true');
-      await expect(id('palette-item-export-manuscript')).toBeEnabled();
+      await expect(id('palette-item-export')).toBeEnabled();
     };
     await page.goto('/studio');
     await expect(id('welcome-import-file')).toBeVisible();
@@ -256,9 +255,8 @@ test.describe('Direct PDF Import & Imposition Workflow (Dual Runtime)', () => {
       name: 'book.epub', mimeType: 'application/epub+zip', buffer: SAMPLE_EPUB,
     });
     await expect(id('project-title')).toHaveText('Crossmode Test Book');
-    await id('ribbon-tab-file').click();
     const download = page.waitForEvent('download');
-    await id('ribbon-export-archive').click();
+    await (await chooseExport(page, 'quire')).click();
     const archive = await readFile((await (await download).path())!);
 
     for (const { width, file, title } of [
@@ -318,9 +316,14 @@ test.describe('Direct PDF Import & Imposition Workflow (Dual Runtime)', () => {
     await expect(sidebar).toContainText('148 × 210 mm');
     await expect(page.getByTestId('pdf-sig-jump-1')).toBeVisible();
 
-    // File tab disables Reading PDF export for pre-typeset PDFs
+    // File > Export opens for a pre-typeset PDF with only its .quire file to choose
     await page.getByTestId('ribbon-tab-file').click();
-    await expect(page.getByTestId('ribbon-export-reading-pdf')).toBeDisabled();
+    await page.getByTestId('ribbon-export').click();
+    const exportDialog = page.getByTestId('export-manuscript-dialog');
+    await expect(exportDialog.getByTestId('export-format-quire')).toHaveAttribute('aria-checked', 'true');
+    await expect(exportDialog.getByTestId('export-format-reading_pdf')).toHaveAttribute('aria-disabled', 'true');
+    await page.getByTestId('export-manuscript-close').click();
+    await expect(exportDialog).toBeHidden();
     await page.getByTestId('ribbon-tab-impose').click();
     // Impose Sheets reads as up to date only on the Sheets view it would show; from Spread it
     // still navigates there. A PDF keeps the Impose tab on Spread, so both are on screen.
@@ -408,9 +411,8 @@ test.describe('Direct PDF Import & Imposition Workflow (Dual Runtime)', () => {
     expect(imposedBytes.subarray(0, 5).toString('ascii')).toBe('%PDF-');
 
     // 8. Export portable .quire archive, reload, and re-open it preserving PDF state, Quarto & RTL
-    await page.getByTestId('ribbon-tab-file').click();
     const archiveDlPromise = page.waitForEvent('download');
-    await page.getByTestId('ribbon-export-archive').click();
+    await (await chooseExport(page, 'quire')).click();
     const archiveDl = await archiveDlPromise;
     expect(archiveDl.suggestedFilename()).toMatch(/\.quire$/);
     const archiveBytes = await readFile((await archiveDl.path())!);

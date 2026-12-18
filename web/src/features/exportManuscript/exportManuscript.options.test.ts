@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import type { ExportManuscriptInput, VolumeEstimate } from '@/client/types';
+import type { ExportManuscriptFormat, ExportManuscriptInput, VolumeEstimate } from '@/client/types';
 import { createTranslator } from '@/i18n';
 import {
   verifyOptionsEnumSets,
@@ -14,11 +14,13 @@ import { isOptionsGroup } from '@/ui/options/optionsTypes';
 import { buildExportManuscriptSections } from './exportManuscript.options';
 import {
   buildExportPayload,
+  EXPORT_CHOICES,
   EXPORT_FORMATS,
   type ExportManuscriptFormState,
+  isManuscriptFormat,
 } from './exportManuscriptModel';
 
-const baseState: ExportManuscriptFormState = {
+const baseState: ExportManuscriptFormState<ExportManuscriptFormat> = {
   format: 'epub',
   scope: 'work',
   volumeId: 1,
@@ -41,6 +43,7 @@ function makeSections(opts: { volumes: number | VolumeEstimate[]; native: boolea
       : opts.volumes,
     excludedCount: 2,
     showSystemFontsOption: opts.native,
+    canTypeset: true,
     submitting: false,
     renderNotes: () => null,
   });
@@ -153,6 +156,19 @@ describe('Export Manuscript definition contract', () => {
             }
             expect(shown.has('scope')).toBe(format !== 'typst_bundle');
             expect(shown.has('scopeTypst')).toBe(format === 'typst_bundle');
+          }
+        }
+      }
+    }
+  });
+
+  it('shows no scope or option row for the .quire file and the Reading PDF', () => {
+    for (const native of [true, false]) {
+      for (const volumes of [1, 2]) {
+        const sections = makeSections({ volumes, native });
+        for (const format of EXPORT_CHOICES.filter((c) => !isManuscriptFormat(c))) {
+          for (const scope of ['work', 'volume'] as const) {
+            expect([...shownFieldIds(sections, { ...baseState, format, scope })]).toEqual(['format']);
           }
         }
       }

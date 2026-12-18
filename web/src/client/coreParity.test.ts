@@ -30,6 +30,7 @@ import {
 } from '@/features/imposeOptions';
 import { markDash, markInk } from '@/features/imposeOptions/ImposePreview';
 import { frameAt } from '@/features/imposeOptions/imposePreviewStage';
+import { buildSheetResetPatch } from '@/features/imposeOptions/sheetFields';
 import { buildSignaturesMapSettingsSections } from '@/features/panels/SignaturesMapDialog';
 import {
   DEFAULT_IMPORT_BOUNDS,
@@ -415,11 +416,13 @@ describe('quire-core mirror parity', () => {
       `sheet_margin_mm: ${imposeReset.sheet_margin_mm}.0`,
     );
     expect(imposeDefault).toContain('source_rotation: SourceRotation::None');
-    expect(imposeDefault).toContain(
-      `spine_bounds_marks: ${imposeReset.spine_bounds_marks}`,
-    );
+    for (const key of ['fold_marks', 'trim_marks', 'collation_marks', 'spine_bounds_marks'] as const) {
+      expect(imposeDefault).toContain(`${key}: ${imposeReset[key]}`);
+    }
     expect(imposeDefault).toContain('mark_tone: MarkTone::Black');
     expect(imposeDefault).toContain('mark_line_style: MarkLineStyle::Solid');
+    expect(buildSheetResetPatch(TEST_CONTRACT_BOUNDS.imposition).format).toBe('folio');
+    expect(imposeDefault).toContain('format: ImpositionFormat::Folio');
   });
 
   it('keeps release WASM stubs aligned with named imports in the worker and typechecked tests', () => {
@@ -1028,6 +1031,8 @@ describe('quire-core mirror parity', () => {
       onCaliperChange: () => {},
       onCustomSigsDraftChange: () => {},
       onOpenSignaturesMap: () => {},
+      outputHeld: false,
+      onDownloadCalibrationSheet: () => {},
     });
     const numericImposeBounds: string[] = [];
     walkSectionFields(imposeSections, ({ field }) => {

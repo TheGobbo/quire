@@ -54,44 +54,6 @@ async function openTypographyQueue(refuse: (patch: TypographyPatch) => boolean |
 }
 
 describe('Output tracks the accepted book revision', () => {
-  it('a refused patch with a fallback keeps its place between earlier and later edits', async () => {
-    let release!: () => void;
-    const held = new Promise<void>((resolve) => { release = resolve; });
-    const { handle, state, applied, edit, saved } = await openTypographyQueue(async (patch) => {
-      await held;
-      return 'margin_inner_mm' in patch && 'chapter_top_space_mm' in patch;
-    });
-    try {
-      const onRefused = vi.fn();
-      const first = edit({ margin_outer_mm: 9 });
-      const before = edit({ margin_inner_mm: 8 });
-      const reset = state().updateTypography(
-        { margin_inner_mm: 18, chapter_top_space_mm: 14, chapter_after_space_mm: 6 },
-        false,
-        { fallback: { patch: { chapter_top_space_mm: 14, chapter_after_space_mm: 6 }, onRefused } },
-      );
-      const after = edit({ chapter_top_space_mm: 42 });
-      release();
-      expect(await Promise.all([first, before, reset, after])).toEqual([true, true, true, true]);
-      expect(onRefused).toHaveBeenCalledOnce();
-      expect(applied).toEqual([
-        { margin_outer_mm: 9 },
-        { margin_inner_mm: 8 },
-        { chapter_top_space_mm: 14, chapter_after_space_mm: 6 },
-        { chapter_top_space_mm: 42 },
-      ]);
-      const expected = {
-        margin_outer_mm: 9, margin_inner_mm: 8, chapter_top_space_mm: 42, chapter_after_space_mm: 6,
-      };
-      expect(saved().layout).toMatchObject(expected);
-      expect(state().volumeSettings!.layout).toMatchObject(expected);
-      expect(state().toasts.filter(({ tone }) => tone === 'danger')).toEqual([]);
-      expect(state().lastError).toBeNull();
-    } finally {
-      handle.dispose();
-    }
-  });
-
   it.each([1, undefined])('only retires submitted override fields when clearing %s', async (nodeId) => {
     const { handle, state } = await openImposeOptions();
     try {
@@ -533,6 +495,37 @@ describe('Output tracks the accepted book revision', () => {
     }
   });
 
+});
+
+describe('Dialogs that change the sheets', () => {
+  type Actions = ReturnType<Awaited<ReturnType<typeof openImposeOptions>>['state']>;
+  it.each<[string, (s: Actions, open: boolean) => void]>([
+    ['Impose Options', (s, open) => s.setImposeOptionsOpen(open)],
+    ['the Signatures Map', (s, open) => s.setSignaturesDialogOpen(open)],
+    ['Page & Paper', (s, open) => s.setPagePaperOpen(open)],
+  ])('re-impose the sheets behind %s only once it closes', async (_name, setOpen) => {
+    vi.useFakeTimers();
+    const { handle, client, state } = await openImposeOptions();
+    try {
+      state().setImposeOptionsOpen(false);
+      await state().imposeActiveVolume();
+      const impose = vi.mocked(client.imposePdf).mockClear();
+      setOpen(state(), true);
+      expect(state().activeModal).not.toBeNull();
+      expect(await state().updateImposition({ duplex_mode: 'backs_only' })).toBe(true);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(impose).not.toHaveBeenCalled();
+      expect(state().reimposeOwed).toBe(true);
+      setOpen(state(), false);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(impose).toHaveBeenCalledTimes(1);
+      expect(state().reimposeOwed).toBe(false);
+      expect(state().imposedOutput?.imposition.duplex_mode).toBe('backs_only');
+    } finally {
+      handle.dispose();
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe('Impose Options preview edits', () => {

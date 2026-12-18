@@ -22,12 +22,16 @@ use crate::images::{
     compute_book_asset_export_names, inspect_image_with_occurrences_for_volume,
     inspect_layout_artwork, measure_batch_dpi, resolve_asset, validate_and_decode_image_asset,
 };
-use crate::impose::{PageSource, book_print_preflight, plan_signatures_for_document};
+use crate::impose::{
+    PageSource, book_print_preflight, page_fit_fixes, plan_signatures_for_document,
+    upright_page_scale,
+};
 use crate::model::{
     AddedPagePosition, Asset, AssetId, BookLanguage, ChapterLabelWord, ChapterNumbers,
     ContractBounds, ImageSpec, LayoutSpec, LiteraryNode, NodeId, NodeKind, PageDirection,
-    PhysicalBook, ProjectSource, QUIRE_VERSION, SourceKind, SourceWritingMode, TextDirection, Work,
-    bounds::BOUNDS, is_cjk_traditionally_vertical_language, layout::default_toc_title_for_language,
+    PhysicalBook, ProjectSource, QUIRE_VERSION, SourceKind, SourceWritingMode, TextDirection,
+    TrimPreset, Work, bounds::BOUNDS, is_cjk_traditionally_vertical_language,
+    layout::default_toc_title_for_language,
 };
 use crate::structure::{
     PhysicalSplitSpec, SplitPreviewReport, VolumeEstimate,
@@ -47,9 +51,9 @@ use crate::typeset::{
 
 use super::{
     HistoryScope, LiteraryMergeReport, LiterarySplitReport, MAX_READ_CHAPTER_BLOCKS, QuireSession,
-    StructureReport, TreeSnapshot, VolumeSettingsView, prune_occurrence_caption_overrides_for_node,
-    remap_keep_with_next_after_delete, remap_occurrence_caption_overrides_after_delete,
-    summarize_siblings,
+    StructureReport, TreeSnapshot, TrimPresetFit, VolumeSettingsView,
+    prune_occurrence_caption_overrides_for_node, remap_keep_with_next_after_delete,
+    remap_occurrence_caption_overrides_after_delete, summarize_siblings,
 };
 
 impl From<EditError> for SessionError {
@@ -448,6 +452,28 @@ impl QuireSession {
             .iter()
             .map(|w| w.message.clone())
             .collect();
+        let trim_presets = if project.work().is_some() {
+            TrimPreset::ALL
+                .map(|preset| {
+                    let (width_mm, height_mm) = preset.size_mm();
+                    TrimPresetFit {
+                        preset,
+                        width_mm,
+                        height_mm,
+                        page_scale: upright_page_scale(&vol.imposition, width_mm, height_mm),
+                    }
+                })
+                .to_vec()
+        } else {
+            Vec::new()
+        };
+        let page_fit_fixes = project.work().and_then(|_| {
+            page_fit_fixes(
+                &vol.imposition,
+                vol.layout.trim_width_mm,
+                vol.layout.trim_height_mm,
+            )
+        });
         let title_page_lines = project
             .work()
             .map(|work| resolve_title_page_lines(work, vol));
@@ -517,6 +543,8 @@ impl QuireSession {
             warnings,
             structured_warnings,
             imposition_summary,
+            trim_presets,
+            page_fit_fixes,
             compiled_signature_plan,
             compiled_spine_mm,
             compiled_warnings,

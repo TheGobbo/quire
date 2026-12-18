@@ -3,10 +3,13 @@ import { SUPPORTED_LOCALES } from '../src/i18n/registry';
 import { expect, type Locator, type Page, test } from './test';
 import { buildSampleEpub, buildZip, extractZipEntries } from './fixtures';
 import {
+  chooseExport,
   closeTutorialGuide,
   dismissVisibleNotices,
+  downloadCalibrationSheet,
   importEpubFromWelcome,
   openOptionsSection,
+  openPagePaper,
   openStudio,
   readDownloadBuffer,
   startTutorialFromWelcome,
@@ -336,9 +339,10 @@ for (const viewport of [
       'ribbon number fields share one width in every tab',
     ).toBeLessThanOrEqual(0.5);
 
-    // The same rule for the trim select: picking a trim size never moves the groups after it.
-    await page.getByTestId('ribbon-tab-typeset').click();
-    const trimSelect = page.getByTestId('select-trim-preset');
+    // The same rule for the page size select in Page & Paper: picking a size never moves the
+    // fields after it.
+    const pagePaper = await openPagePaper(page);
+    const trimSelect = pagePaper.getByTestId('select-trim-preset-dialog');
     const trimWidths: number[] = [];
     for (const name of [/^Trade/, /^A5/]) {
       await trimSelect.click();
@@ -347,6 +351,8 @@ for (const viewport of [
       trimWidths.push((await trimSelect.boundingBox())!.width);
     }
     expect(Math.abs(trimWidths[0] - trimWidths[1]), 'trim select keeps one width').toBeLessThanOrEqual(0.5);
+    await page.getByTestId('page-paper-close').click();
+    await expect(pagePaper).toBeHidden();
   });
 }
 
@@ -363,9 +369,8 @@ test('reopened fractional values fit each ribbon and survive leaving the fields'
     expect(widths.filter((field) => field.overflow > 0), where).toEqual([]);
   };
   const exportBook = async () => {
-    await id('ribbon-tab-file').click();
     const [download] = await Promise.all([
-      page.waitForEvent('download'), id('ribbon-export-archive').click(),
+      page.waitForEvent('download'), (await chooseExport(page, 'quire')).click(),
     ]);
     const entries = extractZipEntries(await readDownloadBuffer(download));
     return { entries, manifest: entries.find((entry) => entry.name === 'project.json')! };
@@ -394,19 +399,26 @@ test('reopened fractional values fit each ribbon and survive leaving the fields'
       await id(`ribbon-tab-${tab}`).click();
       const panel = id(`ribbon-panel-${tab}`);
       const typeset = tab === 'typeset';
-      const fieldId = typeset ? 'input-trim-width' : 'input-sheet-width';
+      const fieldId = typeset ? 'input-font-size' : 'input-sheet-width';
       const field = id(fieldId);
-      await expect(field).toHaveValue(typeset ? '130.375' : '297.625');
+      await expect(field).toHaveValue(typeset ? '11.25' : '297.625');
       await page.evaluate(() => document.fonts.ready);
       await expectNumbersFit(panel, fieldId, `${width}px ${tab} fractional values`);
       expect((await measureTab(page, tab)).overflow, `${width}px ${tab} track`).toBe(0);
       await field.focus();
-      if (typeset) {
-        await field.hover();
-        await expect(id('hover-tooltip')).toContainText('130.37525');
-      }
       await field.press('Tab');
     }
+    const pagePaper = await openPagePaper(page);
+    const trimWidth = id('input-trim-width-dialog');
+    await expect(trimWidth).toHaveValue('130.375');
+    await expectNumbersFit(pagePaper, 'input-trim-width-dialog', `${width}px page & paper dialog`);
+    await trimWidth.focus();
+    await trimWidth.hover();
+    await expect(id('hover-tooltip')).toContainText('130.37525');
+    await trimWidth.press('Tab');
+    await id('page-paper-close').click();
+    await expect(pagePaper).toBeHidden();
+    await id('ribbon-tab-impose').click();
     await id('ribbon-impose-options').click();
     await openOptionsSection(page, 'layout', 'impose-options-dialog');
     await expect(id('input-sheet-width-dialog')).toHaveValue('297.625');
@@ -414,9 +426,10 @@ test('reopened fractional values fit each ribbon and survive leaving the fields'
     await id('impose-options-close').click();
     await expect(id('impose-options-dialog')).toBeHidden();
   }
-  await id('ribbon-tab-typeset').click();
-  await id('input-trim-width').fill(String(volume.layout.trim_width_mm));
-  await id('input-trim-width').press('Enter');
+  await openPagePaper(page);
+  await id('input-trim-width-dialog').fill(String(volume.layout.trim_width_mm));
+  await id('input-trim-width-dialog').press('Enter');
+  await id('page-paper-close').click();
   const saved = JSON.parse((await exportBook()).manifest.data.toString()).volumes[0];
   expect(saved.layout).toEqual(volume.layout);
   expect(saved.imposition).toEqual(volume.imposition);
@@ -909,9 +922,8 @@ test.describe('sheet orientation pair', () => {
     await expect(height).toHaveValue('209.8');
     await page.getByTestId('impose-options-close').click();
     await expect(page.getByTestId('input-sheet-height')).toHaveValue('209.8');
-    const download = page.waitForEvent('download');
-    await page.getByTestId('ribbon-calibration-btn').click();
-    expect((await download).suggestedFilename()).toBe('quire-calibration-297.4x209.8mm.pdf');
+    const download = await downloadCalibrationSheet(page);
+    expect(download.suggestedFilename()).toBe('quire-calibration-297.4x209.8mm.pdf');
 
     await page.getByTestId('ribbon-impose-options').click();
     await openOptionsSection(page, 'layout', 'impose-options-dialog');

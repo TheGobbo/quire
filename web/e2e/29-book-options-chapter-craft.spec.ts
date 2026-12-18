@@ -1,7 +1,7 @@
 import { expect, type Page, test } from './test';
 import { whilePending } from './pendingOperation';
 import { buildSampleEpub } from './fixtures';
-import { dismissVisibleNotices, importEpubFromWelcome, openOptionsSection, openStudio } from './helpers';
+import { dismissVisibleNotices, importEpubFromWelcome, openOptionsSection, openPagePaper, openStudio } from './helpers';
 
 const CRAFT_EPUB = buildSampleEpub({ title: 'Chapter Craft', chapters: 3, paragraphsPerChapter: 6 });
 
@@ -376,14 +376,13 @@ test.describe('Book Options chapter craft', () => {
     await expect(label).toHaveText(sourceLabel!);
   });
 
-  test('search opens each page margin beside its band, and an edit reaches the preview and the ribbon', async ({
+  test('search opens each page margin beside its band in Page & Paper, and an edit reaches the preview', async ({
     page,
   }) => {
     await openStudio(page, { width: 1366, height: 768 });
     await importEpubFromWelcome(page, 'chapter-craft.epub', CRAFT_EPUB, 'Chapter Craft');
-    const dialog = page.getByTestId('typeset-craft-dialog');
-    const preview = page.getByTestId('book-options-preview');
-    const reset = page.getByTestId('book-options-reset');
+    const dialog = page.getByTestId('page-paper-dialog');
+    const preview = page.getByTestId('page-paper-preview');
     for (const [side, link, axis, value] of [
       ['inner', 'marginInner', 'width', '30'],
       ['outer', 'marginOuter', 'width', '24.5'],
@@ -397,33 +396,63 @@ test.describe('Book Options chapter craft', () => {
       const input = page.getByTestId(`input-margin-${side}-dialog`);
       await expect(input).toBeFocused();
       await expect(input).toBeInViewport({ ratio: 1 });
-      await expect(preview).toHaveAttribute('data-view', 'body');
+      await expect(preview).toHaveAttribute('data-view', 'pages');
       const bands = preview.locator(`[data-link="${link}"]`);
       await expect(bands).toHaveCount(2);
       await expect(preview.locator(`[data-link="${link}"][data-linked]`)).toHaveCount(2);
       await expect(preview.locator('[data-link^="margin"][data-linked]')).toHaveCount(2);
       const dimension = preview.locator(`[data-dim="${link}"]`);
-      await expect(dimension).toHaveText(`${await input.inputValue()} mm`);
+      const original = await input.inputValue();
+      await expect(dimension).toHaveText(`${original} mm`);
       await expect(dimension).toBeVisible();
 
-      await expect(reset).toBeDisabled();
       const before = (await bands.first().boundingBox())![axis];
       await input.fill(value);
       await input.press('Enter');
       await expect(dimension).toHaveText(`${value} mm`);
       await expect.poll(async () => (await bands.first().boundingBox())![axis]).toBeGreaterThan(before);
-      await expect(page.getByTestId(`input-margin-${side}`)).toHaveValue(value);
-      await reset.click();
-      await expect(reset).toBeDisabled();
-      await expect(input).not.toHaveValue(value);
+      await input.fill(original);
+      await input.press('Enter');
+      await expect(dimension).toHaveText(`${original} mm`);
 
       // A click on the band leads back to its field.
       await bands.first().click({ position: { x: 3, y: 3 } });
       await expect(input).toBeFocused();
       await expectAuditClean(page);
-      await page.getByTestId('book-options-close').click();
+      await page.getByTestId('page-paper-close').click();
       await expect(dialog).toBeHidden();
     }
+  });
+
+  test('a drawn part pressed again keeps its field focused with its own ring, and taking up the field ends the jump mark', async ({
+    page,
+  }) => {
+    await openStudio(page, { width: 1366, height: 768 });
+    await importEpubFromWelcome(page, 'chapter-craft.epub', CRAFT_EPUB, 'Chapter Craft');
+    const dialog = await openPagePaper(page);
+    const select = page.getByTestId('select-trim-preset-dialog');
+    const row = dialog.locator('[data-field="trim_preset"]');
+    const cell = page.getByTestId('page-paper-preview').locator('[data-part="cells"]');
+    // A choice by mouse leaves the select focused, with no ring.
+    await pickNth(page, 'select-trim-preset-dialog', 0);
+    await expect(select).toBeFocused();
+    for (let press = 0; press < 3; press += 1) {
+      await cell.click();
+      await expect(select).toBeFocused();
+      await expect(cell).toHaveAttribute('data-linked', '');
+      await expect(row).toHaveAttribute('data-linked', '');
+      await expect.poll(() => select.evaluate((el) => el.matches(':focus-visible'))).toBe(true);
+      await expect(row).toHaveCSS('outline-style', 'none');
+    }
+    // Opening the list takes up the field: the jump mark ends, and the part stays linked.
+    await select.click();
+    await expect(page.getByRole('listbox')).toBeVisible();
+    await expect(row).not.toHaveAttribute('data-linked', '');
+    await expect(row).toHaveCSS('outline-style', 'none');
+    await expect(cell).toHaveAttribute('data-linked', '');
+    await page.keyboard.press('Escape');
+    await expect(select).toBeFocused();
+    await expect(cell).toHaveAttribute('data-linked', '');
   });
 
   for (const viewport of [{ width: 1366, height: 768 }, { width: 390, height: 844 }]) {
@@ -432,13 +461,14 @@ test.describe('Book Options chapter craft', () => {
     }) => {
       await openStudio(page, { width: 1366, height: 768 });
       await importEpubFromWelcome(page, 'chapter-craft.epub', CRAFT_EPUB, 'Chapter Craft');
-      await page.getByTestId('ribbon-tab-typeset').click();
+      await openPagePaper(page);
       for (const side of ['inner', 'top']) {
-        const input = page.getByTestId(`input-margin-${side}`);
+        const input = page.getByTestId(`input-margin-${side}-dialog`);
         await input.fill('2');
         await input.press('Enter');
         await expect(input).toHaveValue('2');
       }
+      await page.getByTestId('page-paper-close').click();
       await page.getByTestId('ribbon-compile-book').click();
       await expect(page.locator('[data-quire-studio]')).toHaveAttribute(
         'data-quire-compile-state', 'ready', { timeout: 40_000 },
@@ -453,34 +483,32 @@ test.describe('Book Options chapter craft', () => {
         const input = page.getByTestId(`input-margin-${side}-dialog`);
         await expect(input).toBeFocused();
         await expect(input).toBeInViewport({ ratio: 1 });
-        const preview = page.getByTestId('book-options-preview');
-        await expect(preview).toHaveAttribute('data-view', 'body');
+        const preview = page.getByTestId('page-paper-preview');
+        await expect(preview).toHaveAttribute('data-view', 'pages');
         await expect(preview.locator('[data-link^="margin"][data-linked]')).toHaveCount(2);
-        await page.getByTestId('book-options-close').click();
-        await expect(page.getByTestId('typeset-craft-dialog')).toBeHidden();
+        await page.getByTestId('page-paper-close').click();
+        await expect(page.getByTestId('page-paper-dialog')).toBeHidden();
         const close = page.getByTestId('craft-inspector-close');
         if (await close.isVisible()) await close.click();
       }
     });
   }
 
-  test('Reset on a page too small for the default margins keeps them and resets everything else in one undo step', async ({
+  test('Reset leaves the margins to Page & Paper and resets everything else in one undo step', async ({
     page,
   }) => {
     await openStudio(page, { width: 1366, height: 768 });
     await importEpubFromWelcome(page, 'chapter-craft.epub', CRAFT_EPUB, 'Chapter Craft');
-    await page.getByTestId('ribbon-tab-typeset').click();
     const commit = async (testId: string, value: string) => {
       const input = page.getByTestId(testId);
       await input.fill(value);
       await input.press('Enter');
       await expect(input).toHaveValue(value);
     };
-    await commit('input-margin-inner', '7');
-    await commit('input-margin-outer', '6');
-    await page.getByTestId('select-trim-preset').click();
-    await page.getByRole('option', { name: 'Custom (mm)' }).click();
-    await commit('input-trim-width', '50');
+    await openPagePaper(page);
+    await commit('input-margin-inner-dialog', '7');
+    await commit('input-margin-outer-dialog', '6');
+    await page.getByTestId('page-paper-close').click();
 
     await page.getByTestId('btn-more-typeset-options').click();
     const topSpace = page.getByTestId('input-chapter-top-space');
@@ -488,15 +516,15 @@ test.describe('Book Options chapter craft', () => {
     await commit('input-chapter-top-space', '3');
     const reset = page.getByTestId('book-options-reset');
     await reset.click();
-    await expect(page.getByText('Margins kept: the defaults do not fit this page size.')).toBeVisible();
     await expect(topSpace).toHaveValue(before);
-    await openOptionsSection(page, 'margins');
+    // The margins belong to Page & Paper, so they do not keep Book Options from its defaults.
+    await expect(reset).toBeDisabled();
+    await expectAuditClean(page);
+    await page.getByTestId('book-options-close').click();
+    await openPagePaper(page);
     await expect(page.getByTestId('input-margin-inner-dialog')).toHaveValue('7');
     await expect(page.getByTestId('input-margin-outer-dialog')).toHaveValue('6');
-    await expect(reset).toBeEnabled();
-    await expectAuditClean(page);
-
-    await page.getByTestId('book-options-close').click();
+    await page.getByTestId('page-paper-close').click();
     await page.keyboard.press('ControlOrMeta+z');
     await page.getByTestId('btn-more-typeset-options').click();
     await openOptionsSection(page, 'opener');

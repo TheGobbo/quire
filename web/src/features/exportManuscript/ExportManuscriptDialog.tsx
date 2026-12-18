@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { countReportWarnings } from '@/client/humanizeError';
-import { useI18n } from '@/i18n';
+import { type MessageKey, useI18n } from '@/i18n';
 import type { ManuscriptDownload } from '@/state/store/types';
 import { useStudioShallow } from '@/state/studioStore';
 import { QButton, QOptionsDialog, usePhoneLayout } from '@/ui';
@@ -8,7 +8,29 @@ import { Download } from '@/ui/icons';
 import { buildExportManuscriptSections } from './exportManuscript.options';
 import styles from './ExportManuscript.module.css';
 import { ExportReportCard } from './ExportManuscriptControls';
-import { buildExportPayload, type ExportManuscriptFormState } from './exportManuscriptModel';
+import {
+  buildExportPayload,
+  type ExportChoice,
+  type ExportManuscriptFormState,
+  isChoiceAvailable,
+} from './exportManuscriptModel';
+
+const SUBMIT_KEY: Record<ExportChoice, MessageKey> = {
+  quire: 'exportManuscript.submit.quire',
+  reading_pdf: 'exportManuscript.submit.readingPdf',
+  epub: 'exportManuscript.submit.epub',
+  docx: 'exportManuscript.submit.docx',
+  markdown: 'exportManuscript.submit.markdown',
+  typst_bundle: 'exportManuscript.submit.typst',
+};
+
+/** What each manuscript format keeps and drops; the `.quire` file and the PDF need no note. */
+const NOTE_KEY: Partial<Record<ExportChoice, MessageKey>> = {
+  epub: 'exportManuscript.note.epub',
+  docx: 'exportManuscript.note.docx',
+  markdown: 'exportManuscript.note.markdown',
+  typst_bundle: 'exportManuscript.note.typst',
+};
 
 export function ExportManuscriptDialog() {
   const { t, tp, formatNumber } = useI18n();
@@ -23,6 +45,8 @@ export function ExportManuscriptDialog() {
     textDraftCount,
     setExportManuscriptOpen,
     exportManuscript,
+    exportArchive,
+    requestExportPdf,
     pushToast,
   } = useStudioShallow((s) => ({
     open: s.activeModal?.kind === 'exportManuscript',
@@ -34,6 +58,8 @@ export function ExportManuscriptDialog() {
     textDraftCount: Object.keys(s.textDrafts).length,
     setExportManuscriptOpen: s.setExportManuscriptOpen,
     exportManuscript: s.exportManuscript,
+    exportArchive: s.exportArchive,
+    requestExportPdf: s.requestExportPdf,
     pushToast: s.pushToast,
   }));
 
@@ -61,7 +87,7 @@ export function ExportManuscriptDialog() {
     report: ManuscriptDownload;
   } | null>(null);
 
-  if (!open || !structure || !canTypeset) return null;
+  if (!open || !structure) return null;
 
   const lastReport = reportEntry && reportEntry.gen === projectGen ? reportEntry.report : null;
   const showSystemFontsOption = runtimeMode === 'local_native';
@@ -69,19 +95,13 @@ export function ExportManuscriptDialog() {
   const effectiveVolumeId = volumes.some((v) => v.volume_id === formState.volumeId)
     ? formState.volumeId
     : initialVolumeId;
+  // An imported PDF can only be kept as a `.quire` file, whatever was chosen before.
+  const effectiveFormat = isChoiceAvailable(formState.format, canTypeset) ? formState.format : 'quire';
   const currentState: ExportManuscriptFormState =
-    effectiveVolumeId === formState.volumeId
+    effectiveVolumeId === formState.volumeId && effectiveFormat === formState.format
       ? formState
-      : { ...formState, volumeId: effectiveVolumeId };
-
-  const submitLabel =
-    currentState.format === 'epub'
-      ? t('exportManuscript.submit.epub')
-      : currentState.format === 'docx'
-        ? t('exportManuscript.submit.docx')
-        : currentState.format === 'markdown'
-          ? t('exportManuscript.submit.markdown')
-          : t('exportManuscript.submit.typst');
+      : { ...formState, volumeId: effectiveVolumeId, format: effectiveFormat };
+  const { format } = currentState;
 
   const handleClose = () => {
     if (submitting) return;
@@ -91,11 +111,23 @@ export function ExportManuscriptDialog() {
 
   const handleSubmit = async () => {
     if (submitting) return;
+    // The `.quire` file and the Reading PDF have no options: the dialog closes as they start, and
+    // their own toasts and the print check take over, as from the ribbon before.
+    if (format === 'quire') {
+      setExportManuscriptOpen(false);
+      void exportArchive();
+      return;
+    }
+    if (format === 'reading_pdf') {
+      setExportManuscriptOpen(false);
+      void requestExportPdf('reading');
+      return;
+    }
     const submitGen = projectGen;
     setSubmitting(true);
     setReportEntry(null);
     try {
-      const payload = buildExportPayload(currentState, showSystemFontsOption);
+      const payload = buildExportPayload({ ...currentState, format }, showSystemFontsOption);
       const report = await exportManuscript(payload);
       if (!report) return;
       if (countReportWarnings(report) > 0) {
@@ -108,14 +140,7 @@ export function ExportManuscriptDialog() {
     }
   };
 
-  const noteKey =
-    currentState.format === 'epub'
-      ? 'exportManuscript.note.epub'
-      : currentState.format === 'docx'
-        ? 'exportManuscript.note.docx'
-        : currentState.format === 'markdown'
-          ? 'exportManuscript.note.markdown'
-          : 'exportManuscript.note.typst';
+  const noteKey = NOTE_KEY[format];
 
   const sections = buildExportManuscriptSections({
     t,
@@ -124,12 +149,15 @@ export function ExportManuscriptDialog() {
     volumes,
     excludedCount: structure.excluded_node_count,
     showSystemFontsOption,
+    canTypeset,
     submitting,
     renderNotes: () => (
       <>
-        <p className={styles.transparencyNote} data-testid="export-manuscript-note">
-          {t(noteKey)}
-        </p>
+        {noteKey && (
+          <p className={styles.transparencyNote} data-testid="export-manuscript-note">
+            {t(noteKey)}
+          </p>
+        )}
         {textDraftCount > 0 && (
           <p className={styles.draftNotice} role="status" data-testid="export-manuscript-drafts-note">
             {tp('edit.unsavedDraftsExcluded', textDraftCount)}
@@ -153,7 +181,7 @@ export function ExportManuscriptDialog() {
       onOpenChange={(next) => {
         if (!next) handleClose();
       }}
-      title={t('exportManuscript.title')}
+      title={t('file.export')}
       size={isPhone ? 'xl' : 'md'}
       testId="export-manuscript-dialog"
       workspaceTestId="export-manuscript-body"
@@ -188,7 +216,7 @@ export function ExportManuscriptDialog() {
               testId="export-manuscript-submit"
               onClick={() => void handleSubmit()}
             >
-              {submitLabel}
+              {t(SUBMIT_KEY[format])}
             </QButton>
           </>
         ),

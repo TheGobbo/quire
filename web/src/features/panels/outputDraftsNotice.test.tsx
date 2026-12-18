@@ -7,7 +7,6 @@ import ts from 'typescript';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { TestPrintDialog } from '@/features/canvas/TestPrintDialog';
 import { ExportManuscriptDialog } from '@/features/exportManuscript';
-import { FileTab } from '@/features/ribbon/FileTab';
 import { I18nProvider } from '@/i18n';
 import { createStudioStore } from '@/state/store/createStudioStore';
 import { createMockClient, makeFile } from '@/state/store/testHarness';
@@ -145,11 +144,15 @@ const SURFACES: Record<string, Surface> = {
   },
   'Signatures map: one signature PDF': signaturesMapDownload('sig-dialog-download-1'),
   'Signatures map: all signatures ZIP': signaturesMapDownload('btn-download-all-sigs-zip'),
-  '.quire export': async ({ render, byTestId }, withDraft) => {
-    render(<FileTab onOpen={vi.fn()} />);
-    const tip = byTestId('ribbon-export-archive')?.getAttribute('data-q-tip') ?? '';
-    if (withDraft) expect(tip).toContain(NOTE);
-    else expect(tip).not.toContain(NOTE);
+  '.quire export': async ({ store, triggerDownload, render, byTestId }, withDraft) => {
+    act(() => store.getState().setExportManuscriptOpen(true));
+    render(<ExportManuscriptDialog />);
+    act(() => byTestId('export-format-quire')?.click());
+    const note = byTestId('export-manuscript-drafts-note');
+    if (withDraft) expect(note?.textContent).toContain(NOTE);
+    else expect(note).toBeNull();
+    await act(async () => byTestId('export-manuscript-submit')?.click());
+    await vi.waitFor(() => expect(triggerDownload).toHaveBeenCalledTimes(1));
   },
 };
 

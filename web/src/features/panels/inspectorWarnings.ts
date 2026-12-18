@@ -40,7 +40,7 @@ export type GuidedWarningAction = {
   selector: string;
   beaconLabel: string;
 } & (
-  | { dialog?: 'imposeOptions' | 'bookOptions' | 'assets' | 'signatures' | 'replaceSource' }
+  | { dialog?: 'imposeOptions' | 'bookOptions' | 'pagePaper' | 'assets' | 'signatures' | 'replaceSource' }
   /** Book Pages opens on `bookPage`. */
   | { dialog: 'bookPages'; bookPage: PageDesignTarget }
 );
@@ -106,6 +106,9 @@ export function warningActionsFor(
   function bookOption(label: string, testId: string): GuidedWarningAction {
     return { ...typesetControl(label, testId), dialog: 'bookOptions' };
   }
+  function pagePaper(label: string, testId: string, beaconLabel = label): GuidedWarningAction {
+    return { ...typesetControl(label, testId), beaconLabel, dialog: 'pagePaper' };
+  }
   function guided(...actions: GuidedWarningAction[]): ParsedWarning {
     return { text: formatStructuredWarning(warn, i18n), actions };
   }
@@ -122,7 +125,7 @@ export function warningActionsFor(
         bottom_mm: ['palette.cmd.marginBottom.beacon', 'input-margin-bottom-dialog'],
       } as const;
       const edges = warn.detail?.kind === 'outer_margins_narrow' ? narrowMarginEdges(warn.detail) : MARGIN_EDGES;
-      return guided(...edges.map((edge) => bookOption(t(fields[edge][0]), fields[edge][1])));
+      return guided(...edges.map((edge) => pagePaper(t(fields[edge][0]), fields[edge][1])));
     }
     case 'mixed_page_sizes':
       return guided(imposeOption(t('impose.scalingMode'), 'select-scaling-mode'));
@@ -194,12 +197,7 @@ export function warningActionsFor(
       return {
         text: formatStructuredWarning(warn, i18n),
         actions: [
-          {
-            label: t('inspector.actTrimSize'),
-            tab: 'typeset',
-            selector: '[data-testid="select-trim-preset"]',
-            beaconLabel: t('inspector.beaconAdjustTrim'),
-          },
+          pagePaper(t('pagePaper.pageSize'), 'select-trim-preset-dialog', t('pagePaper.adjustPageSize')),
           {
             label: t('inspector.actSheetSize'),
             tab: 'impose',
@@ -223,15 +221,9 @@ export function warningActionsFor(
       return {
         text: formatStructuredWarning(warn, i18n),
         actions: [
-          {
-            label: outer ? t('palette.cmd.marginOuter.beacon') : t('inspector.actInnerMargin'),
-            tab: 'typeset',
-            selector: outer
-              ? '[data-testid="input-margin-outer-dialog"]'
-              : '[data-testid="input-margin-inner-dialog"]',
-            beaconLabel: outer ? t('palette.cmd.marginOuter.beacon') : t('inspector.beaconInnerMargin'),
-            dialog: 'bookOptions',
-          },
+          outer
+            ? pagePaper(t('palette.cmd.marginOuter.beacon'), 'input-margin-outer-dialog')
+            : pagePaper(t('inspector.actInnerMargin'), 'input-margin-inner-dialog', t('inspector.beaconInnerMargin')),
           ...(printed
             ? [imposeOption(t('impose.scalingMode'), 'select-scaling-mode')]
             : []),
@@ -370,7 +362,7 @@ export function warningActionsFor(
       }
       return {
         text: formatStructuredWarning(warn, i18n),
-        actions: [imposeOption(t('impose.duplexMode'), 'select-duplex-mode')],
+        actions: [imposeOption(t('impose.duplexMode'), 'select-duplex-mode-dialog')],
       };
     case 'uniform_signature_padding':
       return {

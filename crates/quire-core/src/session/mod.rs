@@ -46,7 +46,7 @@ pub use import_export::ArchiveExportResult;
 pub use patches::{
     ChapterOverridePatch, HistoryScope, ImpositionPatch, LiteraryMergeReport, LiterarySplitReport,
     NodeSummary, NudgeAction, NudgeReport, RedoReport, SewingMarksPatch, StructureReport, TocPatch,
-    TypographyPatch, TypographyPreviewReport, UndoReport, VolumeSettingsView,
+    TrimPresetFit, TypographyPatch, TypographyPreviewReport, UndoReport, VolumeSettingsView,
 };
 
 pub const MAX_READ_CHAPTER_BLOCKS: usize = 200;

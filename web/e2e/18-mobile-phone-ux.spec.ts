@@ -540,7 +540,6 @@ test.describe('Mobile & phone UX invariants', () => {
     const sheet = page.getByTestId('phone-ribbon-sheet');
     for (const [query, target] of [
       ['rename', 'ribbon-rename-node'],
-      ['trim', 'select-trim-preset'],
       ['font size', 'input-font-size'],
       ['line spacing', 'input-leading'],
       ['indent', 'input-indent'],
@@ -604,8 +603,23 @@ test.describe('Mobile & phone UX invariants', () => {
       await expect(options).toBeHidden();
     }
     for (const [query, target, view] of [
-      ['inner margin', 'input-margin-inner-dialog', 'body'],
-      ['bottom margin', 'input-margin-bottom-dialog', 'body'],
+      ['trim size', 'select-trim-preset-dialog', 'sheet'],
+      ['page size', 'select-trim-preset-dialog', 'sheet'],
+      ['inner margin', 'input-margin-inner-dialog', 'pages'],
+      ['bottom margin', 'input-margin-bottom-dialog', 'pages'],
+    ] as const) {
+      await page.getByTestId('btn-command-palette').click();
+      const search = page.getByTestId('command-palette-input');
+      await search.fill(query);
+      await search.press('Enter');
+      await expect(page.getByTestId(target)).toBeFocused();
+      await expect(page.getByTestId(target)).toBeInViewport();
+      await expect(page.getByTestId(`page-paper-preview-${view}`)).toHaveAttribute('aria-checked', 'true');
+      await expect(sheet).toBeHidden();
+      await page.keyboard.press('Escape');
+      await expect(page.getByTestId('page-paper-dialog')).toBeHidden();
+    }
+    for (const [query, target, view] of [
       ['scene break', 'input-scene-break-glyph', 'body'],
       ['drop cap', 'select-drop-cap', 'chapter'],
     ] as const) {
@@ -1611,8 +1625,8 @@ test.describe('French on a narrow touch screen', () => {
         await id('btn-toggle-options-preview').tap();
       }
       await id('impose-preview-turn-edge').tap();
-      await expect(id('select-flip-edge').locator(':focus')).toHaveCount(1);
-      await expectReachableField(page, 'select-flip-edge');
+      await expect(id('select-flip-edge-dialog').locator(':focus')).toHaveCount(1);
+      await expectReachableField(page, 'select-flip-edge-dialog');
       await registration.tap();
       await expect(id('input-offset-x')).toBeFocused();
       await expectReachableField(page, 'input-offset-x');
@@ -1636,7 +1650,7 @@ test.describe('French on a narrow touch screen', () => {
     await registration.tap();
     await expect(id('input-offset-x')).toBeFocused();
     await id('impose-preview-turn-edge').tap();
-    await expect(id('select-flip-edge').locator(':focus')).toHaveCount(1);
+    await expect(id('select-flip-edge-dialog').locator(':focus')).toHaveCount(1);
   });
 
   test('dense folds keep page numbers separate or make both sides available on focus', async ({ page }) => {

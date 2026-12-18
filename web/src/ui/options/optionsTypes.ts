@@ -153,6 +153,8 @@ export interface OptionsFieldDef<
   displayValue?: (value: number, values: V) => string;
   /** For `control: 'select'`, maps `null` / `undefined` spec values to this sentinel option value. */
   nullOptionValue?: string;
+  /** For `control: 'select'`, reserve the widest option's width, so a pick never resizes the field. */
+  fitOptions?: boolean;
   /** For `control: 'button'`, visible text inside the button (defaults to `label ?? id`). */
   buttonLabel?: string;
   /** For `control: 'button'`, optional leading icon. */
@@ -253,9 +255,10 @@ export interface OptionsPreviewViewDef<TView extends string = string> {
 
 export interface OptionsPreviewPartAttrs<TPart extends string = string> {
   'data-part': TPart;
-  'data-link': TPart;
+  /** Absent when the dialog has no field for the part: it is drawn, but leads nowhere. */
+  'data-link'?: TPart;
   'data-linked'?: '';
-  onClick: () => void;
+  onClick?: () => void;
 }
 
 export interface OptionsPreviewRenderContext<
@@ -273,6 +276,12 @@ export interface OptionsPreviewRenderContext<
   activePart: TPart | null;
   isLinked: (part: TPart | readonly TPart[]) => boolean;
   onPartClick: (part: TPart) => void;
+  /**
+   * The click for a part that leads to a field in this dialog, or undefined when none does. A
+   * drawing shared between dialogs passes it as the part's `onClick`, so a part only looks
+   * clickable where clicking it goes somewhere.
+   */
+  partClick: (part: TPart) => (() => void) | undefined;
   linkPartProps: (part: TPart) => OptionsPreviewPartAttrs<TPart>;
 }
 

@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises';
 import type { Page } from '@playwright/test';
 import { expect, test } from './test';
 import { buildSampleEpub } from './fixtures';
-import { openOptionsSection, openStudio, startTutorialFromWelcome, waitForDraftSaved } from './helpers';
+import { chooseExport, downloadCalibrationSheet, openOptionsSection, openStudio, startTutorialFromWelcome, waitForDraftSaved } from './helpers';
 
 const SAMPLE_EPUB = buildSampleEpub();
 
@@ -107,8 +107,8 @@ test.describe('Craft Bookbinding Workflow (Dual Runtime)', () => {
     await page.getByTestId('ribbon-tab-impose').click();
     // Regression check: Impose Options & Print Output buttons all fit cleanly at 1280×720 AND 1024×680
     const optBtnBox = await page.getByTestId('ribbon-impose-options').boundingBox();
-    const calBtnBox = await page.getByTestId('ribbon-calibration-btn').boundingBox();
-    expect(optBtnBox && calBtnBox && optBtnBox.x + optBtnBox.width <= calBtnBox.x + 1).toBe(true);
+    const viewBtnBox = await page.getByTestId('ribbon-impose-view').boundingBox();
+    expect(optBtnBox && viewBtnBox && optBtnBox.x + optBtnBox.width <= viewBtnBox.x + 1).toBe(true);
     await page.setViewportSize({ width: 1024, height: 680 });
     const opt1024 = await page.getByTestId('ribbon-impose-options').boundingBox();
     const dl1024 = await page.getByTestId('ribbon-impose-download').boundingBox();
@@ -164,8 +164,8 @@ test.describe('Craft Bookbinding Workflow (Dual Runtime)', () => {
     await page.getByRole('option', { name: /Signature centerfold/ }).click();
     await expect(page.getByTestId('input-sewing-stations')).toBeVisible();
     await openOptionsSection(page, 'duplex', 'impose-options-dialog');
-    await page.getByTestId('select-duplex-mode').click();
-    await page.getByRole('option', { name: /Manual duplex/ }).click();
+    await page.getByTestId('select-duplex-mode-dialog').click();
+    await page.getByRole('option', { name: 'Both sides by hand' }).click();
     await expect(page.getByTestId('switch-reverse-manual-backs')).toBeVisible();
     await page.getByTestId('impose-options-dialog').getByRole('button', { name: 'Close' }).click();
     await expect(page.getByTestId('impose-options-dialog')).toBeHidden();
@@ -186,15 +186,12 @@ test.describe('Craft Bookbinding Workflow (Dual Runtime)', () => {
     await sigMap.getByRole('button', { name: 'Close' }).last().click();
     await expect(sigMap).toBeHidden();
 
-    const calDownloadPromise = page.waitForEvent('download');
-    await page.getByTestId('ribbon-calibration-btn').click();
-    const calBytes = await readFile((await (await calDownloadPromise).path())!);
+    const calBytes = await readFile((await (await downloadCalibrationSheet(page)).path())!);
     expect(calBytes.subarray(0, 5).toString('ascii')).toBe('%PDF-');
 
     // 8. Export portable .quire archive
-    await page.getByTestId('ribbon-tab-file').click();
     const archiveDownloadPromise = page.waitForEvent('download');
-    await page.getByTestId('ribbon-export-archive').click();
+    await (await chooseExport(page, 'quire')).click();
     const archiveDownload = await archiveDownloadPromise;
     expect(archiveDownload.suggestedFilename()).toMatch(/\.quire$/);
     const archiveBytes = await readFile((await archiveDownload.path())!);
