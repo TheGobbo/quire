@@ -76,7 +76,8 @@ test.describe('Bindery Marks, Test Print, Signatures Map Dialog & Batch ZIP', ()
     await page.getByTestId('test-print-pick-p7').click();
     const proof = page.getByTestId('test-print-dialog');
     await expect(proof).toHaveAccessibleDescription(/Chapter preview.*Page 7.*100%/);
-    await expect(proof).toContainText('148 × 210 mm');
+    await expect(proof).toContainText('148.5 × 210 mm');
+    await expect(proof).not.toContainText('Fit ·');
     await expect(proof).toContainText('297 × 210 mm');
     await expect(proof).toContainText('Flip on the short edge');
     await expect(proof).not.toContainText('fold and trim marks');
@@ -2199,7 +2200,8 @@ test.describe('Export preflight decides from a compile of the current state', ()
         kind === 'reading' ? /^Reading PDF, \d+ pp$/ : /^Print Sheets PDF, \d+ sheets?$/,
       );
       await expect(page.getByTestId('preflight-choices')).toContainText(
-        kind === 'reading' ? /148\s×\s210\smm/ : /297\s×\s210\smm/,
+        // A new book's page fits A4 Folio; the check names the printed size alone.
+        kind === 'reading' ? /^Page size148\.5\s×\s210\smm$/ : /297\s×\s210\smm/,
       );
       await page.keyboard.press('Escape');
       await expect(preflight).toBeHidden();

@@ -71,7 +71,7 @@ export function printSize(
   }).replaceAll(' ', '\u00a0');
 }
 
-/** The book's page size as every surface names it: a Fit page says it follows the paper and fold. */
+/** The page size where the setting lives: a Fit page says it follows the paper and fold. */
 export function pageSizeLabel(
   i18n: NumberLabels,
   layout: Pick<LayoutSpec, 'trim_width_mm' | 'trim_height_mm' | 'page_size'>,
