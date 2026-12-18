@@ -20,26 +20,33 @@ const WATCHED_ATTRIBUTES = [
   'class',
   'data-state',
   'data-open',
+  'data-place',
   'aria-selected',
   'aria-expanded',
 ];
 
-function sameBox(a: TrackedBox | null, b: TrackedBox | null): boolean {
+const NO_BOXES: readonly TrackedBox[] = [];
+
+export function sameBox(a: TrackedBox | null, b: TrackedBox | null): boolean {
   return a === null
     ? b === null
     : b !== null && a.top === b.top && a.left === b.left && a.width === b.width && a.height === b.height;
 }
 
+export function sameBoxes(a: readonly TrackedBox[], b: readonly TrackedBox[]): boolean {
+  return a.length === b.length && a.every((box, i) => sameBox(box, b[i]));
+}
+
 /** The padded box around `el`, cut to its scroll containers and clamped inside the viewport. */
-function boxAround(el: Element): TrackedBox | null {
+export function boxAround(el: Element, pad = PAD, edge = EDGE): TrackedBox | null {
   const raw = el.getBoundingClientRect();
   if (raw.width <= 0 || raw.height <= 0) return null;
   const r = clipRectToScrollAncestors(el, raw);
   if (!r || r.width <= 0 || r.height <= 0) return null;
-  const left = Math.max(EDGE, r.left - PAD);
-  const top = Math.max(EDGE, r.top - PAD);
-  const right = Math.min(window.innerWidth - EDGE, r.right + PAD);
-  const bottom = Math.min(window.innerHeight - EDGE, r.bottom + PAD);
+  const left = Math.max(edge, r.left - pad);
+  const top = Math.max(edge, r.top - pad);
+  const right = Math.min(window.innerWidth - edge, r.right + pad);
+  const bottom = Math.min(window.innerHeight - edge, r.bottom + pad);
   if (right <= left || bottom <= top) return null;
   return {
     top: Math.round(top),
@@ -47,6 +54,114 @@ function boxAround(el: Element): TrackedBox | null {
     width: Math.round(right - left),
     height: Math.round(bottom - top),
   };
+}
+
+export type TrackedIgnore = RefObject<HTMLElement | null> | ((target: Node) => boolean);
+
+function isIgnored(ignore: TrackedIgnore | undefined, target: Node): boolean {
+  if (!ignore) return false;
+  if (typeof ignore === 'function') return ignore(target);
+  const own = ignore.current;
+  return own !== null && own.contains(target);
+}
+
+/**
+ * Shared rAF-batched DOM observer loop. When `trackLayout` is true, observes target and body
+ * resizes, attribute/characterData mutations, scroll, resize, and transition/animation endings.
+ * When false, observes only `childList` mutations so waiting for elements to mount stays cheap.
+ */
+function useDomTracker(
+  key: string | null,
+  trackLayout: boolean,
+  ignore: TrackedIgnore | undefined,
+  onFrame: (syncTargets: (targets: readonly Element[]) => void) => void,
+) {
+  const frameFnRef = useRef(onFrame);
+  const ignoreRef = useRef(ignore);
+  const scheduleRef = useRef<(() => void) | null>(null);
+
+  useLayoutEffect(() => {
+    frameFnRef.current = onFrame;
+    ignoreRef.current = ignore;
+    scheduleRef.current?.();
+  });
+
+  useEffect(() => {
+    if (key === null) return;
+    let frame = 0;
+    const observed = new Set<Element>();
+    const targetObserver = trackLayout ? new ResizeObserver(() => schedule()) : null;
+
+    const syncTargets = (targets: readonly Element[]) => {
+      if (!targetObserver) return;
+      const next = new Set(targets);
+      for (const el of observed) {
+        if (!next.has(el)) {
+          targetObserver.unobserve(el);
+          observed.delete(el);
+        }
+      }
+      for (const el of next) {
+        if (!observed.has(el)) {
+          targetObserver.observe(el);
+          observed.add(el);
+        }
+      }
+    };
+
+    const run = () => {
+      frame = 0;
+      frameFnRef.current(syncTargets);
+    };
+    const schedule = () => {
+      if (frame === 0) frame = window.requestAnimationFrame(run);
+    };
+    scheduleRef.current = schedule;
+
+    const pageObserver = trackLayout ? new ResizeObserver(() => schedule()) : null;
+    pageObserver?.observe(document.body);
+    const mutationObserver = new MutationObserver((records) => {
+      if (records.some((rec) => !isIgnored(ignoreRef.current, rec.target))) schedule();
+    });
+    mutationObserver.observe(
+      document.body,
+      trackLayout
+        ? {
+            childList: true,
+            subtree: true,
+            characterData: true,
+            attributes: true,
+            attributeFilter: WATCHED_ATTRIBUTES,
+          }
+        : {
+            childList: true,
+            subtree: true,
+          },
+    );
+    if (trackLayout) {
+      window.addEventListener('resize', schedule);
+      window.addEventListener('scroll', schedule, true);
+      document.addEventListener('transitionend', schedule, true);
+      document.addEventListener('transitioncancel', schedule, true);
+      document.addEventListener('animationend', schedule, true);
+    }
+    schedule();
+
+    return () => {
+      scheduleRef.current = null;
+      if (frame !== 0) window.cancelAnimationFrame(frame);
+      targetObserver?.disconnect();
+      pageObserver?.disconnect();
+      mutationObserver.disconnect();
+      if (trackLayout) {
+        window.removeEventListener('resize', schedule);
+        window.removeEventListener('scroll', schedule, true);
+        document.removeEventListener('transitionend', schedule, true);
+        document.removeEventListener('transitioncancel', schedule, true);
+        document.removeEventListener('animationend', schedule, true);
+      }
+    };
+  }, [key, trackLayout]);
 }
 
 export interface TrackedRectOptions {
@@ -70,76 +185,64 @@ export function useTrackedRect(
   options: TrackedRectOptions = {},
 ): TrackedBox | null {
   const [tracked, setTracked] = useState<{ key: string; box: TrackedBox | null } | null>(null);
-  const resolveRef = useRef(resolve);
-  const optionsRef = useRef(options);
-  const scheduleRef = useRef<(() => void) | null>(null);
-  const { ignore } = options;
+  const lastEl = useRef<Element | null>(null);
 
-  // A new resolver (new store state behind it) may point at another element: measure again.
-  useLayoutEffect(() => {
-    resolveRef.current = resolve;
-    optionsRef.current = options;
-    scheduleRef.current?.();
+  useDomTracker(key, true, options.ignore, (syncTargets) => {
+    const el = resolve();
+    const changed = el !== lastEl.current;
+    lastEl.current = el;
+    syncTargets(el ? [el] : []);
+    if (el) options.onResolve?.(el);
+    const fit = options.measure ?? boxAround;
+    const box = el ? fit(el) : null;
+    if (key !== null) {
+      setTracked((prev) => (!changed && prev?.key === key && sameBox(prev.box, box) ? prev : { key, box }));
+    }
   });
 
-  useEffect(() => {
-    if (key === null) return;
-    let frame = 0;
-    let observed: Element | null = null;
-    const targetObserver = new ResizeObserver(() => schedule());
-
-    const measure = () => {
-      frame = 0;
-      const el = resolveRef.current();
-      const changed = el !== observed;
-      if (changed) {
-        if (observed) targetObserver.unobserve(observed);
-        if (el) targetObserver.observe(el);
-        observed = el;
-      }
-      const { onResolve, measure: fit = boxAround } = optionsRef.current;
-      if (el) onResolve?.(el);
-      const box = el ? fit(el) : null;
-      setTracked((prev) => (!changed && prev?.key === key && sameBox(prev.box, box) ? prev : { key, box }));
-    };
-    const schedule = () => {
-      if (frame === 0) frame = window.requestAnimationFrame(measure);
-    };
-    scheduleRef.current = schedule;
-
-    const pageObserver = new ResizeObserver(() => schedule());
-    pageObserver.observe(document.body);
-    const mutationObserver = new MutationObserver((records) => {
-      const own = ignore?.current;
-      if (records.some((rec) => !own || !own.contains(rec.target))) schedule();
-    });
-    mutationObserver.observe(document.body, {
-      childList: true,
-      subtree: true,
-      characterData: true,
-      attributes: true,
-      attributeFilter: WATCHED_ATTRIBUTES,
-    });
-    window.addEventListener('resize', schedule);
-    window.addEventListener('scroll', schedule, true);
-    document.addEventListener('transitionend', schedule, true);
-    document.addEventListener('transitioncancel', schedule, true);
-    document.addEventListener('animationend', schedule, true);
-    schedule();
-
-    return () => {
-      scheduleRef.current = null;
-      if (frame !== 0) window.cancelAnimationFrame(frame);
-      targetObserver.disconnect();
-      pageObserver.disconnect();
-      mutationObserver.disconnect();
-      window.removeEventListener('resize', schedule);
-      window.removeEventListener('scroll', schedule, true);
-      document.removeEventListener('transitionend', schedule, true);
-      document.removeEventListener('transitioncancel', schedule, true);
-      document.removeEventListener('animationend', schedule, true);
-    };
-  }, [key, ignore]);
-
   return key !== null && tracked?.key === key ? tracked.box : null;
+}
+
+export interface TrackedRectsOptions {
+  /** Custom box measurement per resolved element; defaults to `boxAround`. */
+  measure?: (el: Element) => TrackedBox | null;
+  /** Mutations inside this ref or matching this predicate never trigger a re-measure. */
+  ignore?: TrackedIgnore;
+  /**
+   * When true (default), tracks layout changes (ResizeObserver, attributes, scroll, resize,
+   * transitions/animations). Set false while only waiting for target elements to mount.
+   */
+  trackLayout?: boolean;
+  /** Called on each measurement frame with the resolved elements and their measured boxes. */
+  onMeasure?: (elements: readonly Element[], boxes: readonly TrackedBox[]) => void;
+}
+
+/**
+ * Tracks the on-screen boxes of several elements returned by `resolve`, sharing the same
+ * rAF-batched observer lifecycle as `useTrackedRect`.
+ */
+export function useTrackedRects(
+  key: string | null,
+  resolve: () => readonly Element[],
+  options: TrackedRectsOptions = {},
+): readonly TrackedBox[] {
+  const [tracked, setTracked] = useState<{ key: string; boxes: readonly TrackedBox[] } | null>(null);
+  const trackLayout = options.trackLayout ?? true;
+
+  useDomTracker(key, trackLayout, options.ignore, (syncTargets) => {
+    const elements = resolve();
+    syncTargets(elements);
+    const fit = options.measure ?? boxAround;
+    const boxes: TrackedBox[] = [];
+    for (const el of elements) {
+      const box = fit(el);
+      if (box) boxes.push(box);
+    }
+    options.onMeasure?.(elements, boxes);
+    if (key !== null) {
+      setTracked((prev) => (prev?.key === key && sameBoxes(prev.boxes, boxes) ? prev : { key, boxes }));
+    }
+  });
+
+  return key !== null && tracked?.key === key ? tracked.boxes : NO_BOXES;
 }
