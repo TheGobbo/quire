@@ -277,8 +277,16 @@ function PageBitmap({
           canvas.style.height = `${Math.max(1, Math.round(viewport.height))}px`;
         }
 
-        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-        renderTask = page.render({ canvasContext: ctx, viewport, canvas, intent });
+        // Assigning canvas.width resets the 2D context transform to identity per the HTML spec;
+        // pass DPR via PDF.js's render transform so its background fillRect covers the whole canvas
+        // even when effective dpr < 1 (browser zoom < 100% or maxPixels cap).
+        renderTask = page.render({
+          canvasContext: ctx,
+          viewport,
+          canvas,
+          intent,
+          transform: dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : undefined,
+        });
         await renderTask.promise;
         if (!cancelled) {
           page.cleanup();
