@@ -525,14 +525,18 @@ pub(crate) fn plan_assets(
     }
 
     // Chapters kept left out of print still show their pictures, so an old picture only they
-    // use stays as it is even though the incoming file does not carry it.
+    // use stays as it is even though the incoming file does not carry it, and counts toward the
+    // archive size like every other picture the book keeps.
     let mut claimed_existing_ids = BTreeSet::new();
+    let mut kept_only_bytes = 0usize;
     for (oi, id) in old_ids.iter().enumerate() {
         if bij.is_old_matched(oi) {
             claimed_existing_ids.insert(id.clone());
         } else if kept_leaf_assets.contains(id) {
             claimed_existing_ids.insert(id.clone());
             preserved.insert(id.clone());
+            kept_only_bytes =
+                kept_only_bytes.saturating_add(old_assets.get(id).map_or(0, |a| a.bytes.len()));
         }
     }
     let existing_custom_ids: BTreeSet<AssetId> =
@@ -544,7 +548,7 @@ pub(crate) fn plan_assets(
     // & staged bytes, evict unchanged bytes, and refresh source hashes on preserved conflicts.
     let (mut ref_remap, mut refreshed_hashes) = (HashMap::new(), BTreeMap::new());
     let (mut overwrite_assets, mut new_assets, mut planned_work_bytes, mut staged_bytes) =
-        (Vec::new(), Vec::new(), 0usize, 0usize);
+        (Vec::new(), Vec::new(), kept_only_bytes, 0usize);
     let mut inc_map = std::mem::take(&mut incoming.assets.items);
     for (ni, inc_id) in inc_ids.into_iter().enumerate() {
         let Some(asset) = inc_map.remove(&inc_id) else {
