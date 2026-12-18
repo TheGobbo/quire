@@ -60,11 +60,13 @@ const CALIBRATION_FIELDS = [
 ] as const satisfies readonly (keyof ImpositionPatch)[];
 
 /**
- * Entering a reading from the calibration sheet checks the printer, 0 included. The core never
- * infers the check from the offsets, so the edit says so.
+ * Entering a reading from the calibration sheet checks the printer. A field only commits a value
+ * that changed, so a reading of 0 in a field already at 0 sends nothing: "My printer prints true"
+ * covers all four readings at 0. The core never infers the check from the offsets, so the edit
+ * says so, and a patch that already states the check (Reset) keeps it.
  */
 export function markPrinterChecked<P extends ImpositionPatch>(patch: P): P {
-  return CALIBRATION_FIELDS.some((field) => patch[field] !== undefined)
+  return patch.printer_checked === undefined && CALIBRATION_FIELDS.some((field) => patch[field] !== undefined)
     ? { ...patch, printer_checked: true }
     : patch;
 }
