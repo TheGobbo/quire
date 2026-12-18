@@ -211,6 +211,7 @@ fn set_imposition(session: &mut QuireSession, patch: ImpositionPatch) -> Result<
     session.execute(CoreCommand::SetImposition(Box::new(SetImpositionArgs {
         volume_id: 1,
         patch,
+        reset_page_paper: false,
     })))?;
     Ok(())
 }

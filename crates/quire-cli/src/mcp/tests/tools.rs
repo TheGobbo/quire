@@ -2747,3 +2747,84 @@ fn mcp_parity_tools_output_path_guards_http_omissions_and_corrupt_zip_surfacing(
     files.cleanup();
     let _ = fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn mcp_set_imposition_resets_page_and_paper_before_its_patch_in_one_undo_step() {
+    use super::encode_base64;
+    use quire_core::command::{CoreCommand, SetImpositionArgs};
+    use quire_core::session::ImpositionPatch;
+
+    let (tmp, host) = temp_mcp_host("reset-page-paper");
+    fs::create_dir_all(&tmp).unwrap();
+    let mut srv = McpServer::with_host(host, false);
+    let files = Arc::new(FileStore::new().unwrap());
+    let http_ctx = HttpContext {
+        base_url: "http://127.0.0.1:7420".into(),
+        session_id: "quire-test".into(),
+        files: files.clone(),
+        skip_file_output: false,
+    };
+    srv.dispatch_tool(
+        "import_source",
+        &json!({
+            "base64_data": encode_base64(b"# One\n\nPlain prose for the reset.\n"),
+            "filename": "book.md"
+        }),
+        Some(&http_ctx),
+    )
+    .expect("import markdown");
+    srv.dispatch_tool(
+        "set_imposition",
+        &json!({ "patch": { "format": "octavo", "sheet_width_mm": 279.4, "sheet_height_mm": 215.9, "sheet_margin_mm": 8.0 } }),
+        Some(&http_ctx),
+    )
+    .expect("change the sheet");
+    srv.dispatch_tool(
+        "set_typography",
+        &json!({ "patch": { "margin_inner_mm": 12.0 } }),
+        Some(&http_ctx),
+    )
+    .expect("change a margin");
+
+    // The Studio's browser runtime sends the same core command to the same project.
+    let archive = srv.session.export_project_archive().expect("archive");
+    let mut studio = quire_core::session::QuireSession::new();
+    studio.load_project_archive(&archive).expect("load archive");
+    let expected = match studio
+        .execute(CoreCommand::SetImposition(Box::new(SetImpositionArgs {
+            volume_id: 1,
+            patch: ImpositionPatch {
+                format: Some(quire_core::model::ImpositionFormat::Quarto),
+                ..Default::default()
+            },
+            reset_page_paper: true,
+        })))
+        .unwrap()
+    {
+        quire_core::command::CoreOutput::VolumeSettings(v) => *v,
+        _ => unreachable!(),
+    };
+
+    let depth = srv.session.undo_depth();
+    let reset = srv
+        .dispatch_tool(
+            "set_imposition",
+            &json!({ "reset_page_paper": true, "patch": { "format": "quarto" } }),
+            Some(&http_ctx),
+        )
+        .expect("reset then quarto");
+    assert_eq!(srv.session.undo_depth(), depth + 1, "one undo step");
+    assert_eq!(reset["imposition"], json!(expected.imposition));
+    assert_eq!(reset["layout"], json!(expected.layout));
+    assert_eq!(reset["imposition"]["format"], "quarto");
+    assert_eq!(reset["layout"]["page_size"], "fit_sheet");
+
+    let undone = srv
+        .dispatch_tool("undo", &json!({}), Some(&http_ctx))
+        .expect("undo");
+    assert_eq!(undone["reverted_action"], "reset_page_paper");
+    assert_eq!(srv.session.undo_depth(), depth);
+
+    files.cleanup();
+    let _ = fs::remove_dir_all(&tmp);
+}

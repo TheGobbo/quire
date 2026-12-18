@@ -8,8 +8,8 @@ use quire_core::command::{
     DiscardBookAssetBatchCommand, DiscardReplaceManuscriptArgs, EditTextCommand, GetTracesArgs,
     GetVolumeSettingsArgs, ImposePdfArgs, InspectImagesArgs, InspectStructureArgs,
     NudgeTrailingPagesArgs, OrganizeLiteraryCommand, PhysicalSplitsCommand, PreviewChapterArgs,
-    PreviewImpositionArgs, ReadChapterArgs, ResetPagePaperArgs, SessionLimitsReport,
-    SetImpositionArgs, SetSessionLimitsArgs, SetTypographyArgs,
+    PreviewImpositionArgs, ReadChapterArgs, SessionLimitsReport, SetImpositionArgs,
+    SetSessionLimitsArgs, SetTypographyArgs,
 };
 use quire_core::diagnostics::{
     BookDiagnostics, BreakIssueKind, ChapterMetrics, FolioMark, ImportSplitRule, LineBounds,
@@ -373,7 +373,6 @@ fn render_core_ts() -> String {
     export_decl::<DiscardReplaceManuscriptArgs>(&cfg, &mut out);
     export_decl::<SetTypographyArgs>(&cfg, &mut out);
     export_decl::<SetImpositionArgs>(&cfg, &mut out);
-    export_decl::<ResetPagePaperArgs>(&cfg, &mut out);
     export_decl::<PreviewImpositionArgs>(&cfg, &mut out);
     export_decl::<NudgeTrailingPagesArgs>(&cfg, &mut out);
     export_decl::<PreviewChapterArgs>(&cfg, &mut out);
