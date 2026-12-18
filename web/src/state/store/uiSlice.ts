@@ -159,7 +159,7 @@ export function createUiSlice(
     void refresh.finally(() => globalThis.clearTimeout(timer));
   };
 
-  /** Flushes the preview refresh and re-impose deferred while an Impose dialog was open. */
+  /** Flushes the preview refresh and re-impose deferred while a dialog that changes the sheets was open. */
   const flushDeferredImposeWork = () => {
     internals.flushImposition();
     flushDeferredPreview();
@@ -661,7 +661,7 @@ export function createUiSlice(
         set({ activeModal: { kind: 'pagePaper' } });
         return;
       }
-      if (closeModal('pagePaper')) flushDeferredPreview();
+      if (closeModal('pagePaper')) flushDeferredImposeWork();
     },
 
     setImposeOptionsOpen: (open: boolean, options?: { returnToPrintCheck?: boolean }) => {

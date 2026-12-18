@@ -497,6 +497,37 @@ describe('Output tracks the accepted book revision', () => {
 
 });
 
+describe('Dialogs that change the sheets', () => {
+  type Actions = ReturnType<Awaited<ReturnType<typeof openImposeOptions>>['state']>;
+  it.each<[string, (s: Actions, open: boolean) => void]>([
+    ['Impose Options', (s, open) => s.setImposeOptionsOpen(open)],
+    ['the Signatures Map', (s, open) => s.setSignaturesDialogOpen(open)],
+    ['Page & Paper', (s, open) => s.setPagePaperOpen(open)],
+  ])('re-impose the sheets behind %s only once it closes', async (_name, setOpen) => {
+    vi.useFakeTimers();
+    const { handle, client, state } = await openImposeOptions();
+    try {
+      state().setImposeOptionsOpen(false);
+      await state().imposeActiveVolume();
+      const impose = vi.mocked(client.imposePdf).mockClear();
+      setOpen(state(), true);
+      expect(state().activeModal).not.toBeNull();
+      expect(await state().updateImposition({ duplex_mode: 'backs_only' })).toBe(true);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(impose).not.toHaveBeenCalled();
+      expect(state().reimposeOwed).toBe(true);
+      setOpen(state(), false);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(impose).toHaveBeenCalledTimes(1);
+      expect(state().reimposeOwed).toBe(false);
+      expect(state().imposedOutput?.imposition.duplex_mode).toBe('backs_only');
+    } finally {
+      handle.dispose();
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe('Impose Options preview edits', () => {
   it('groups continuous adjustments into one undo step and leaves a saved book clean after Undo', async () => {
     const { handle, client, state } = await openImposeOptions();
