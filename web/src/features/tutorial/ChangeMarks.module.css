@@ -95,9 +95,10 @@
   display: flex;
 }
 
-/* One pulse on arrival, the ring's own ping, then the mark stands still. */
+/* One pulse on arrival, the ring's own ping, then the mark stands still. A Before and After
+   frame has none: there the changed quotes are the only colour. */
 @media (prefers-reduced-motion: no-preference) {
-  .mark::after {
+  .mark:not([data-compare])::after {
     content: '';
     position: absolute;
     inset: -2px;
@@ -121,19 +122,14 @@
   to { opacity: 1; }
 }
 
-/* The changed glyphs: accent where they are now, danger where they were. */
+/* The quotes as they were, in the Before text. */
 .glyph {
   padding: 0 2px;
   border-radius: 2px;
-  background: color-mix(in srgb, var(--q-figure-accent) 30%, transparent);
-  box-shadow: inset 0 -2px 0 var(--q-figure-accent);
-  color: inherit;
-  font-weight: 700;
-}
-
-.glyph[data-before] {
   background: color-mix(in srgb, var(--q-danger) 22%, transparent);
   box-shadow: inset 0 -2px 0 var(--q-danger);
+  color: inherit;
+  font-weight: 700;
 }
 
 /* The Text view's layer over the manuscript column: it only holds marks, notes and the Before text. */

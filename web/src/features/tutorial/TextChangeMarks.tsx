@@ -56,7 +56,7 @@ function BeforeText({ text, font, box }: { text: string; font: CSSProperties; bo
   return (
     <div className={styles.beforeText} style={{ ...font, ...box, minHeight: box.height, height: undefined }} data-change-before="">
       {text.split(/(["'])/u).map((part, i) => STRAIGHT.test(part)
-        ? <mark key={i} className={styles.glyph} data-before="">{part}</mark>
+        ? <mark key={i} className={styles.glyph}>{part}</mark>
         : part)}
     </div>
   );
