@@ -1046,6 +1046,8 @@ pub(crate) fn build_craft_preset(
     let preset_layout = PresetLayoutSpec {
         trim_width_mm: layout.trim_width_mm,
         trim_height_mm: layout.trim_height_mm,
+        // The margins the reader sees, even when held at the text floor: applying the preset on
+        // another fold anchors these values afresh.
         margin_inner_mm: layout.margin_inner_mm,
         margin_outer_mm: layout.margin_outer_mm,
         margin_top_mm: layout.margin_top_mm,
