@@ -31,7 +31,8 @@ pub use imposition::{
 };
 pub(crate) use language::typst_lang;
 pub use language::{
-    BookLanguage, is_cjk_traditionally_vertical_language, is_rtl_language, primary_lang_subtag,
+    BookLanguage, is_cjk_traditionally_vertical_language, is_rtl_language, names_no_language,
+    primary_lang_subtag,
 };
 pub use layout::{
     AccentTargets, AccentTargetsPatch, AddedPage, AddedPageKind, AddedPagePosition, AddedPageStart,

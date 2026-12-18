@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use crate::warning_classify::StructuredWarning;
 
 use super::PhysicalBook;
-use super::language::primary_lang_subtag;
+use super::language::{names_no_language, primary_lang_subtag};
 use super::layout::{LayoutSpec, PageDirection, SourceWritingMode};
 
 /// Maximum literary tree nesting depth permitted across all importers and `.quire` archives
@@ -1060,11 +1060,15 @@ impl Work {
         self.structured_import_warnings = structured;
     }
     /// Returns the effective language tag, preferring content-detected language when it overrides
-    /// missing or misdeclared package metadata.
+    /// missing or misdeclared package metadata. A tag that names no language (`und`) counts as none.
     pub fn effective_language(&self) -> Option<&str> {
-        self.detected_language
-            .as_deref()
-            .or(self.metadata.language.as_deref())
+        [
+            self.detected_language.as_deref(),
+            self.metadata.language.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .find(|lang| !names_no_language(lang))
     }
 
     /// The language a volume is set in: the binder's override, else the manuscript's own.

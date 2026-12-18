@@ -120,6 +120,12 @@ pub fn is_cjk_traditionally_vertical_language(lang: &str) -> bool {
     matches!(primary_lang_subtag(lang).as_str(), "ja" | "zh")
 }
 
+/// Whether a tag says its text is in no single known language (`und`, `mul`, `mis`, `zxx`), as an
+/// EPUB without a language does. Such a tag counts as no language at all.
+pub fn names_no_language(lang: &str) -> bool {
+    NO_LANGUAGE.contains(&primary_lang_subtag(lang).as_str())
+}
+
 /// Whether a primary subtag names a language Typst can set.
 fn names_language(primary: &str) -> bool {
     !NO_LANGUAGE.contains(&primary) && primary.parse::<typst::text::Lang>().is_ok()

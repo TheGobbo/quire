@@ -320,11 +320,41 @@ pub fn right_to_left() -> Project {
     Project::from_work(work)
 }
 
+/// A book that names no language, with an untitled chapter.
+pub fn no_language() -> Project {
+    let work = Work {
+        metadata: WorkMetadata {
+            title: "Nameless Tongue".into(),
+            authors: vec!["Anonymous".into()],
+            language: None,
+            identifier: None,
+        },
+        tree: vec![
+            node(
+                1,
+                NodeKind::Chapter,
+                "Opening",
+                vec![para(vec![text("Words in no named language.")])],
+            ),
+            node(
+                2,
+                NodeKind::Chapter,
+                "",
+                vec![para(vec![text("More words, under no title.")])],
+            ),
+        ],
+        next_node_id: Some(3),
+        ..Work::default()
+    };
+    Project::from_work(work)
+}
+
 pub const EVERY_FEATURE: &str = "every-feature";
 
 pub fn all() -> Vec<(&'static str, Project)> {
     vec![
         (EVERY_FEATURE, every_feature()),
         ("right-to-left", right_to_left()),
+        ("no-language", no_language()),
     ]
 }

@@ -1265,3 +1265,57 @@ fn epub_export_round_trips_preformatted_blocks() {
         assert_same_book(&work, &reimported);
     });
 }
+
+/// An untitled node leaves as an EPUB with a fallback label ("Chapter 2", "Part 1") in its
+/// contents entry and `<title>`, so e-readers list it, and comes back untitled with its kind
+/// (`DA-12`). A book with no language leaves as `und` and comes back with none.
+#[test]
+fn epub_export_round_trips_untitled_nodes_and_a_book_with_no_language() {
+    let para = |s: &str| Block::paragraph(vec![Inline::Text(s.into())]);
+    let node = |id: u32, kind: NodeKind, title: &str, blocks: Vec<Block>| LiteraryNode {
+        id: NodeId(id),
+        kind,
+        title: title.into(),
+        blocks,
+        children: Vec::new(),
+    };
+    let mut work = Work::default();
+    work.metadata.title = "Untitled Pieces".into();
+    work.source_page_direction = Some(PageDirection::Ltr);
+    work.source_writing_mode = Some(SourceWritingMode::HorizontalLtr);
+    work.tree = vec![
+        node(1, NodeKind::FrontMatter, "", vec![para("An epigraph.")]),
+        node(2, NodeKind::Chapter, "Opening", vec![para("Titled prose.")]),
+        node(3, NodeKind::Chapter, "", vec![para("Untitled prose.")]),
+        LiteraryNode {
+            children: vec![node(5, NodeKind::Chapter, "", vec![para("Inside.")])],
+            ..node(4, NodeKind::Part, "", vec![para("A part's own prose.")])
+        },
+        LiteraryNode {
+            children: vec![node(7, NodeKind::Chapter, "Within", vec![para("More.")])],
+            ..node(6, NodeKind::Part, "", Vec::new())
+        },
+        node(8, NodeKind::Chapter, "", Vec::new()),
+        node(9, NodeKind::BackMatter, "", vec![para("A colophon.")]),
+    ];
+    work.next_node_id = Some(10);
+
+    let (bytes, _, _) = export_epub_from_project(
+        Project::from_work(work.clone()),
+        ExportManuscriptArgs::new(ExportManuscriptFormat::Epub),
+    );
+    let mut archive = ZipArchive::new(Cursor::new(bytes.as_slice())).expect("open epub");
+    let mut nav = String::new();
+    archive
+        .by_name("OEBPS/nav.xhtml")
+        .expect("nav.xhtml")
+        .read_to_string(&mut nav)
+        .expect("read nav");
+    assert!(
+        nav.contains(">Chapter 2</a>") && nav.contains(">Part 2</span>"),
+        "e-readers list untitled nodes by their fallback label: {nav}"
+    );
+
+    let reimported = EpubImporter.import(&bytes).expect("reimport");
+    assert_same_book(&work, &reimported);
+}

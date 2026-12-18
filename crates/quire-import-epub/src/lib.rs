@@ -27,7 +27,7 @@ use quire_core::importer::zip_io::{
 use quire_core::importer::{ImportContext, ImportError, Importer, TocResolution};
 use quire_core::model::{
     AssetId, Block, LiteraryNode, NodeId, NodeKind, PageDirection, SourceFormat, SourceWritingMode,
-    TextDirection, Work, is_rtl_language, primary_lang_subtag,
+    TextDirection, Work, is_rtl_language, names_no_language, primary_lang_subtag,
 };
 use quire_core::policy::{MAX_CONTAINER_DEPTH, MAX_TITLE_CHARS, truncate_title};
 
@@ -358,7 +358,9 @@ impl Importer for EpubImporter {
                 None if has_prose_blocks => untagged_prose_files += 1,
                 None => {}
             }
-            if let Some(ref lang_raw) = doc_meta.lang {
+            if let Some(ref lang_raw) = doc_meta.lang
+                && !names_no_language(lang_raw)
+            {
                 let primary = primary_lang_subtag(lang_raw);
                 if !primary.is_empty() {
                     total_lang_files += 1;
