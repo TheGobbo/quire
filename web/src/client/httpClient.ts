@@ -117,12 +117,13 @@ async function request(input: string, init?: RequestInit): Promise<Response> {
   }
 }
 
-// A successful HTTP status alone cannot confirm a write. Native JSON routes
-// return objects or arrays, with a second JSON document inside MCP tool text.
 /** Imposition fields that move the typeset page: a Fit page follows the paper, fold and sheet margin. */
 const PAGE_MOVING_IMPOSITION_KEYS = [
   'sheet_width_mm', 'sheet_height_mm', 'format', 'sheet_margin_mm', 'page_direction',
 ] as const;
+
+// A successful HTTP status alone cannot confirm a write. Native JSON routes
+// return objects or arrays, with a second JSON document inside MCP tool text.
 
 async function readReply<T>(source: Response | string): Promise<T> {
   let value: unknown;
