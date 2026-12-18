@@ -86,6 +86,8 @@ export interface ImposeOptionsBuilderContext {
   /** True while another command holds the output buttons. */
   outputHeld: boolean;
   onDownloadCalibrationSheet: () => void;
+  /** Marks the printer checked when the calibration sheet needs no correction. */
+  onPrinterTrue: () => void;
 }
 
 export type ImposeOptionsSection = OptionsSectionDef<
@@ -131,6 +133,7 @@ export function buildImposeOptionsSections(
     onOpenSignaturesMap,
     outputHeld,
     onDownloadCalibrationSheet,
+    onPrinterTrue,
   } = ctx;
 
   const stayOnSignaturesOrSheet = (
@@ -457,6 +460,17 @@ export function buildImposeOptionsSections(
         part: 'registration',
         testId: 'impose-options-calibration',
         onAction: onDownloadCalibrationSheet,
+      },
+      {
+        id: 'printer_checked',
+        label: t('impose.printerTrueNote'),
+        title: t('tip.printerTrue'),
+        control: 'button',
+        buttonLabel: t('impose.printerTrue'),
+        part: 'registration',
+        testId: 'impose-options-printer-true',
+        show: (v) => !v.printer_checked,
+        onAction: onPrinterTrue,
       },
     ],
   };

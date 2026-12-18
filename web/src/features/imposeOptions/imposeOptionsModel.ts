@@ -45,7 +45,7 @@ export type ImposeOptionsFormValues = ImpositionSpec & {
 // Sheet fit, page ranges and signature plans need validation against the rest of the book.
 const PREVIEW_FIELDS = new Set<string>([
   'creep_mm', 'creep_mode', 'paper_caliper_mm',
-  'print_offset_x_mm', 'print_offset_y_mm', 'back_offset_x_mm', 'back_offset_y_mm',
+  'print_offset_x_mm', 'print_offset_y_mm', 'back_offset_x_mm', 'back_offset_y_mm', 'printer_checked',
   'flip_edge', 'duplex_mode', 'reverse_manual_backs',
   'fold_marks', 'trim_marks', 'collation_marks', 'spine_bounds_marks',
   'mark_tone', 'mark_line_style', 'sewing_marks', 'page_positioning',
@@ -53,6 +53,20 @@ const PREVIEW_FIELDS = new Set<string>([
 
 export function canStageImposition(patch: ImpositionPatch): boolean {
   return Object.keys(patch).every((field) => PREVIEW_FIELDS.has(field));
+}
+
+const CALIBRATION_FIELDS = [
+  'print_offset_x_mm', 'print_offset_y_mm', 'back_offset_x_mm', 'back_offset_y_mm',
+] as const satisfies readonly (keyof ImpositionPatch)[];
+
+/**
+ * Entering a reading from the calibration sheet checks the printer, 0 included. The core never
+ * infers the check from the offsets, so the edit says so.
+ */
+export function markPrinterChecked<P extends ImpositionPatch>(patch: P): P {
+  return CALIBRATION_FIELDS.some((field) => patch[field] !== undefined)
+    ? { ...patch, printer_checked: true }
+    : patch;
 }
 
 export function buildDefaultSewing(bounds: ContractBounds['imposition']) {
@@ -83,6 +97,7 @@ const IMPOSE_RESET_FIELDS = [
   'print_offset_y_mm',
   'back_offset_x_mm',
   'back_offset_y_mm',
+  'printer_checked',
   'sheet_margin_mm',
   'scaling_mode',
   'page_positioning',
