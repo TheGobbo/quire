@@ -1,5 +1,8 @@
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import type { ImpositionSpec } from '@/client/types';
+import type { ImpositionPreviewQuery, ImpositionPreviewResult, ImpositionSpec } from '@/client/types';
 import { createTranslator, type LocaleMessages } from '@/i18n';
 import { makeTestVolumeSettings, TEST_CONTRACT_BOUNDS, TEST_IMPOSITION_DEFAULTS } from '@/state/store/testFixtures';
 import {
@@ -10,12 +13,14 @@ import {
   walkSectionFields,
 } from '@/ui';
 import { verifyOptionsHelp } from '@/ui/options/definitionContract';
+import { initSync, WasmQuireSession } from '@/wasm-pkg/quire_wasm.js';
 import { creepMmText } from './ImposeCreepFigures';
 import { formatDimMm } from './imposeDiagramGeometry';
 import { buildImposeOptionsSections } from './imposeOptions.options';
 import {
   buildDefaultSewing,
   buildImposeDialogResetPatch,
+  pageMarginsQuery,
   IMPOSE_PREVIEW_LINKS,
   type ImposeOptionsFormValues,
   isImposeOptionsAtDefaults,
@@ -378,3 +383,53 @@ describe('the calibration sheet in Printer & duplex', () => {
   });
 });
 
+describe('the preview query for a typeset book', () => {
+  it('judges a print correction on the text block, as compile does', () => {
+    const webRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
+    initSync({ module: readFileSync(path.join(webRoot, 'src/wasm-pkg/quire_wasm_bg.wasm')) });
+    const session = new WasmQuireSession();
+    try {
+      const settings = makeTestVolumeSettings();
+      const { layout } = settings;
+      const clips = (spec: ImpositionSpec, margins: ImpositionPreviewQuery) => {
+        const result: ImpositionPreviewResult = JSON.parse(session.execute_command(JSON.stringify({
+          preview_imposition: {
+            spec,
+            query: {
+              logical_pages: 64,
+              source_page_w_mm: layout.trim_width_mm,
+              source_page_h_mm: layout.trim_height_mm,
+              upright_source: true,
+              ...margins,
+            },
+          },
+        })));
+        return result.structured_warnings.filter((w) => w.code === 'back_page_clipped');
+      };
+      const bound = bounds.print_offset_y_mm;
+      for (const y of [bound.min, bound.max]) {
+        // A folio sheet the size of the spread: any vertical shift moves a page edge off the paper.
+        const spec: ImpositionSpec = {
+          ...settings.imposition,
+          format: 'folio',
+          sheet_width_mm: 2 * layout.trim_width_mm,
+          sheet_height_mm: layout.trim_height_mm,
+          sheet_margin_mm: 0,
+          print_offset_y_mm: y,
+        };
+        expect(clips(spec, pageMarginsQuery(layout)), `${y} mm`).toEqual([]);
+        // Without the head and foot margins the preview judges the whole page and warns.
+        const { margin_top_mm: _top, margin_bottom_mm: _bottom, ...sides } = pageMarginsQuery(layout);
+        expect(clips(spec, sides).map((w) => w.detail), `${y} mm`).toContainEqual(
+          expect.objectContaining({ kind: 'back_page_clipped', vertical: true }),
+        );
+      }
+      // A PDF page reports no margins, so the same shift is judged on the whole page.
+      expect(pageMarginsQuery(null)).toEqual({
+        margin_inner_mm: null, margin_outer_mm: null, margin_top_mm: null, margin_bottom_mm: null,
+      });
+    } finally {
+      session.free();
+    }
+  });
+});
