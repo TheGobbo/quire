@@ -1,0 +1,385 @@
+use quire_core::error::{RoomShortfall, StructuredError};
+use quire_core::importer::{Importer, MarkdownImporter};
+use quire_core::impose::plan::SHEET_PRESETS;
+use quire_core::model::bounds::{TEXT_BLOCK_MIN_MM, TRIM_HEIGHT_MIN_MM, TRIM_WIDTH_MIN_MM};
+use quire_core::model::{ImpositionFormat, ImpositionSpec, LayoutSpec, PageSizeMode};
+use quire_core::session::{ImpositionPatch, QuireSession, TypographyPatch, VolumeSettingsView};
+
+use crate::common;
+
+const FOLDS: [ImpositionFormat; 4] = [
+    ImpositionFormat::Folio,
+    ImpositionFormat::Quarto,
+    ImpositionFormat::Octavo,
+    ImpositionFormat::Sextodecimo,
+];
+
+const MANUSCRIPT: &[u8] = b"# One\n\nThe first chapter has a few sentences of plain prose, long enough to fill some lines on a narrow page and to show how the column sets.\n\n# Two\n\nThe second chapter is shorter.";
+
+fn new_book() -> QuireSession {
+    common::make_session(MarkdownImporter.import(MANUSCRIPT).unwrap(), false).unwrap()
+}
+
+fn view(session: &QuireSession) -> VolumeSettingsView {
+    session.get_volume_settings(1).unwrap()
+}
+
+fn margins(m: f64) -> TypographyPatch {
+    TypographyPatch {
+        margin_inner_mm: Some(m),
+        margin_outer_mm: Some(m),
+        margin_top_mm: Some(m),
+        margin_bottom_mm: Some(m),
+        ..Default::default()
+    }
+}
+
+fn margins_of(layout: &LayoutSpec) -> [f64; 4] {
+    [
+        layout.margin_inner_mm,
+        layout.margin_outer_mm,
+        layout.margin_top_mm,
+        layout.margin_bottom_mm,
+    ]
+}
+
+fn fold(
+    session: &mut QuireSession,
+    format: ImpositionFormat,
+) -> Result<VolumeSettingsView, StructuredError> {
+    session
+        .set_imposition(
+            1,
+            ImpositionPatch {
+                format: Some(format),
+                ..Default::default()
+            },
+        )
+        .map_err(|err| err.to_structured())
+}
+
+/// A Fit page is the room one page has on the sheet, prints at its own size and keeps the text
+/// block floor on both axes.
+fn assert_fits(case: &str, settings: &VolumeSettingsView) {
+    let layout = &settings.layout;
+    assert_eq!(layout.page_size, PageSizeMode::FitSheet, "{case}");
+    assert_eq!(
+        (layout.trim_width_mm, layout.trim_height_mm),
+        settings.imposition.cell_available_mm(),
+        "{case}: the page is the room"
+    );
+    assert_eq!(settings.imposition_summary.page_scale, 1.0, "{case}: 100%");
+    assert!(
+        layout.trim_width_mm - layout.margin_inner_mm - layout.margin_outer_mm
+            >= TEXT_BLOCK_MIN_MM - 1e-9,
+        "{case}: text width {layout:?}"
+    );
+    assert!(
+        layout.trim_height_mm - layout.margin_top_mm - layout.margin_bottom_mm
+            >= TEXT_BLOCK_MIN_MM - 1e-9,
+        "{case}: text height {layout:?}"
+    );
+}
+
+#[test]
+fn a_new_book_page_is_the_room_its_default_sheet_gives_one_page() {
+    let layout = LayoutSpec::default();
+    assert_eq!(layout.page_size, PageSizeMode::FitSheet);
+    assert_eq!(
+        (layout.trim_width_mm, layout.trim_height_mm),
+        ImpositionSpec::default().cell_available_mm()
+    );
+    assert_fits("new book", &view(&new_book()));
+}
+
+#[test]
+fn every_fold_on_every_listed_sheet_prints_the_page_at_its_own_size_or_names_the_page_floor() {
+    for &(name, long, short, _) in SHEET_PRESETS {
+        for (width, height) in [(long, short), (short, long)] {
+            for sheet_margin in [0.0, 3.0] {
+                for hand_margins in [None, Some(37.0), Some(64.0)] {
+                    for format in FOLDS {
+                        let case = format!(
+                            "{name} {width}×{height} margin {sheet_margin} hand {hand_margins:?} {format:?}"
+                        );
+                        let mut session = new_book();
+                        if let Some(m) = hand_margins {
+                            session.set_typography(1, margins(m)).unwrap();
+                        }
+                        let paper = session
+                            .set_imposition(
+                                1,
+                                ImpositionPatch {
+                                    sheet_width_mm: Some(width),
+                                    sheet_height_mm: Some(height),
+                                    sheet_margin_mm: Some(sheet_margin),
+                                    ..Default::default()
+                                },
+                            )
+                            .unwrap();
+                        assert_fits(&format!("{case} paper"), &paper);
+                        let before = session.project().unwrap().volumes.clone();
+                        let version = session.state_version();
+                        match fold(&mut session, format) {
+                            Ok(settings) => {
+                                assert_fits(&case, &settings);
+                                let (w, h) = settings.imposition.cell_available_mm();
+                                assert!(w >= TRIM_WIDTH_MIN_MM && h >= TRIM_HEIGHT_MIN_MM);
+                            }
+                            Err(err) => {
+                                let Some(RoomShortfall::FitPage {
+                                    fields,
+                                    room_width_mm,
+                                    room_height_mm,
+                                    format: refused,
+                                    ..
+                                }) = &err.room
+                                else {
+                                    panic!("{case}: untyped refusal {err:?}");
+                                };
+                                assert_eq!(*refused, format, "{case}");
+                                assert!(fields.iter().any(|f| f == "format"), "{case}");
+                                assert!(
+                                    *room_width_mm < TRIM_WIDTH_MIN_MM
+                                        || *room_height_mm < TRIM_HEIGHT_MIN_MM,
+                                    "{case}: refused with room {room_width_mm}×{room_height_mm}"
+                                );
+                                assert_eq!(session.project().unwrap().volumes, before, "{case}");
+                                assert_eq!(session.state_version(), version, "{case}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn hand_set_margins_return_exactly_after_a_round_trip_through_every_fold_and_an_archive() {
+    for hand in [37.0, 12.35] {
+        let mut session = new_book();
+        session.set_typography(1, margins(hand)).unwrap();
+        let start = view(&session);
+        let mut pages = Vec::new();
+        for format in [ImpositionFormat::Quarto, ImpositionFormat::Octavo] {
+            let settings = fold(&mut session, format).unwrap();
+            assert_fits(&format!("{format:?}"), &settings);
+            pages.push(settings.layout.trim_width_mm);
+        }
+        let archive = session.export_project_archive().unwrap();
+        let mut session = QuireSession::new();
+        session.load_project_archive(&archive).unwrap();
+        assert_eq!(
+            view(&session).layout.margin_anchor,
+            Some(start.layout.current_margins()),
+            "the archive keeps the hand-set margins"
+        );
+        for format in [ImpositionFormat::Sextodecimo, ImpositionFormat::Folio] {
+            let settings = fold(&mut session, format).unwrap();
+            assert_fits(&format!("{format:?}"), &settings);
+            pages.push(settings.layout.trim_width_mm);
+        }
+        let end = view(&session);
+        assert_eq!(margins_of(&end.layout), [hand; 4], "pages {pages:?}");
+        assert_eq!(
+            (end.layout.trim_width_mm, end.layout.trim_height_mm),
+            (start.layout.trim_width_mm, start.layout.trim_height_mm)
+        );
+        assert_eq!(
+            (
+                end.imposition.sheet_width_mm,
+                end.imposition.sheet_height_mm
+            ),
+            (
+                start.imposition.sheet_width_mm,
+                start.imposition.sheet_height_mm
+            )
+        );
+    }
+}
+
+#[test]
+fn a_fold_change_turns_the_sheet_to_keep_the_page_shape_in_one_undo_step() {
+    let mut session = new_book();
+    let mut seen = vec![view(&session)];
+    for format in [
+        ImpositionFormat::Quarto,
+        ImpositionFormat::Octavo,
+        ImpositionFormat::Sextodecimo,
+        ImpositionFormat::Folio,
+    ] {
+        let depth = session.undo_depth();
+        let settings = fold(&mut session, format).unwrap();
+        assert_eq!(session.undo_depth(), depth + 1, "{format:?}: one step");
+        assert!(
+            settings.layout.trim_height_mm > settings.layout.trim_width_mm,
+            "{format:?}: a portrait book stays portrait"
+        );
+        seen.push(settings);
+    }
+    let expected_sheets = [
+        (297.0, 210.0),
+        (210.0, 297.0),
+        (297.0, 210.0),
+        (210.0, 297.0),
+        (297.0, 210.0),
+    ];
+    for (settings, sheet) in seen.iter().zip(expected_sheets) {
+        assert_eq!(
+            (
+                settings.imposition.sheet_width_mm,
+                settings.imposition.sheet_height_mm
+            ),
+            sheet,
+            "{:?}",
+            settings.imposition.format
+        );
+    }
+    for earlier in seen.iter().rev().skip(1) {
+        session.undo().unwrap();
+        let now = view(&session);
+        assert_eq!(
+            now.imposition, earlier.imposition,
+            "undo restores the sheet"
+        );
+        assert_eq!(
+            now.layout, earlier.layout,
+            "undo restores the page and margins"
+        );
+    }
+}
+
+#[test]
+fn a_sheet_turned_by_hand_wins_and_the_page_turns_with_it() {
+    let mut session = new_book();
+    let portrait = fold(&mut session, ImpositionFormat::Quarto).unwrap();
+    assert_eq!(portrait.imposition.sheet_width_mm, 210.0);
+    let landscape = session
+        .set_imposition(
+            1,
+            ImpositionPatch {
+                sheet_width_mm: Some(297.0),
+                sheet_height_mm: Some(210.0),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_fits("turned by hand", &landscape);
+    assert!(landscape.layout.trim_width_mm > landscape.layout.trim_height_mm);
+    // The same fold keeps the sheet as set.
+    let kept = fold(&mut session, ImpositionFormat::Quarto).unwrap();
+    assert_eq!(kept.imposition.sheet_width_mm, 297.0);
+}
+
+#[test]
+fn a_typed_trim_fixes_the_page_and_a_fold_change_turns_the_sheet_to_print_it_largest() {
+    let mut session = new_book();
+    session.set_typography(1, margins(15.0)).unwrap();
+    let fixed = session
+        .set_typography(
+            1,
+            TypographyPatch {
+                trim_width_mm: Some(148.0),
+                trim_height_mm: Some(210.0),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(fixed.layout.page_size, PageSizeMode::Fixed);
+    assert_eq!(fixed.layout.margin_anchor, None);
+    assert_eq!(
+        margins_of(&fixed.layout),
+        [15.0; 4],
+        "margins stay as they are"
+    );
+    for format in [ImpositionFormat::Quarto, ImpositionFormat::Sextodecimo] {
+        let settings = fold(&mut session, format).unwrap();
+        assert_eq!(
+            (
+                settings.layout.trim_width_mm,
+                settings.layout.trim_height_mm
+            ),
+            (148.0, 210.0),
+            "{format:?} keeps the trim"
+        );
+        let turned = settings.imposition.turned();
+        let scale =
+            |spec: &ImpositionSpec| quire_core::impose::upright_page_scale(spec, 148.0, 210.0);
+        assert!(
+            scale(&settings.imposition) >= scale(&turned),
+            "{format:?} prints the page largest"
+        );
+        assert!(settings.imposition.is_portrait(), "{format:?}");
+    }
+}
+
+#[test]
+fn turning_fit_back_on_fits_the_page_from_the_margins_on_the_typed_trim() {
+    let mut session = new_book();
+    session
+        .set_typography(
+            1,
+            TypographyPatch {
+                trim_width_mm: Some(110.0),
+                trim_height_mm: Some(178.0),
+                margin_inner_mm: Some(12.0),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let fit = session
+        .set_typography(
+            1,
+            TypographyPatch {
+                page_size: Some(PageSizeMode::FitSheet),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_fits("fit again", &fit);
+    let anchor = fit.layout.margin_anchor.unwrap();
+    assert_eq!((anchor.page_width_mm, anchor.inner_mm), (110.0, 12.0));
+    assert_eq!(
+        fit.layout.margin_inner_mm, 16.2,
+        "12 mm on 110 is 16.2 on 148.5"
+    );
+    let both = session.set_typography(
+        1,
+        TypographyPatch {
+            page_size: Some(PageSizeMode::FitSheet),
+            trim_width_mm: Some(120.0),
+            ..Default::default()
+        },
+    );
+    assert!(both.is_err(), "a Fit page takes no typed trim");
+}
+
+#[test]
+fn a_book_saved_before_page_size_modes_keeps_its_typed_trim() {
+    let mut layout = serde_json::to_value(LayoutSpec::default()).unwrap();
+    layout["trim_width_mm"] = 148.0.into();
+    let fields = layout.as_object_mut().unwrap();
+    fields.remove("page_size");
+    fields.remove("margin_anchor");
+    let old: LayoutSpec = serde_json::from_value(layout).unwrap();
+    assert_eq!(old.page_size, PageSizeMode::Fixed);
+    assert_eq!(old.margin_anchor, None);
+    assert_eq!(old.trim_width_mm, 148.0);
+
+    let mut sheet = serde_json::to_value(ImpositionSpec {
+        back_offset_x_mm: 1.5,
+        calibrated_portrait: Some(true),
+        ..Default::default()
+    })
+    .unwrap();
+    sheet.as_object_mut().unwrap().remove("calibrated_portrait");
+    let old: ImpositionSpec = serde_json::from_value(sheet).unwrap();
+    assert_eq!(old.calibrated_portrait, None);
+    assert!(
+        !serde_json::to_string(&ImpositionSpec::default())
+            .unwrap()
+            .contains("calibrated_portrait"),
+        "an uncalibrated sheet stores no orientation"
+    );
+}

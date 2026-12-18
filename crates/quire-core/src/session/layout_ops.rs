@@ -5,12 +5,14 @@ use crate::diagnostics::{
 };
 use crate::error::RangeUnit;
 use crate::error::{ErrorReason, SessionError, SpecError};
-use crate::impose::{plan::checked_page_range, plan_signatures_for_document};
+use crate::impose::{
+    ImpositionSpec, plan::checked_page_range, plan_signatures_for_document, upright_page_scale,
+};
 use crate::model::bounds::{BOUNDS, IntBound, MAX_PAGE_SUBTITLE_CHARS, MAX_PAGE_TITLE_CHARS};
 use crate::model::{
-    AddedPagePosition, AssetId, Block, CreepMode, DropCapStyle, NodeId, PageArtworkFraming,
-    PhysicalBook, ProjectSource, Work, checked_language_tag, format_f64_compact,
-    normalize_hex_color, validate_text_field,
+    AddedPagePosition, AssetId, Block, CreepMode, DropCapStyle, LayoutSpec, NodeId,
+    PageArtworkFraming, PageSizeMode, PhysicalBook, ProjectSource, Work, checked_language_tag,
+    format_f64_compact, normalize_hex_color, validate_text_field,
 };
 use crate::structure::{
     build_book_pages_sequence, estimate_volume_pagination, subtitles,
@@ -43,6 +45,35 @@ fn optional_title_line(
         }
     }
     Ok(cleaned)
+}
+
+/// After a fold change, turns the sheet when that keeps the book's page: a Fit page keeps its
+/// shape (portrait, landscape or square, then the closest proportions), a fixed page prints
+/// largest. A tie keeps the sheet as it is.
+fn turned_for_page(imposition: ImpositionSpec, layout: &LayoutSpec) -> ImpositionSpec {
+    let turned = imposition.turned();
+    let (width, height) = (layout.trim_width_mm, layout.trim_height_mm);
+    let better = match layout.page_size {
+        PageSizeMode::FitSheet => {
+            shape_distance(turned.cell_available_mm(), (width, height))
+                < shape_distance(imposition.cell_available_mm(), (width, height))
+        }
+        PageSizeMode::Fixed => {
+            upright_page_scale(&turned, width, height)
+                > upright_page_scale(&imposition, width, height)
+        }
+    };
+    if better { turned } else { imposition }
+}
+
+/// How far a cell's shape is from a page's: whether their orientations differ, then how far
+/// apart their proportions are.
+fn shape_distance((w, h): (f64, f64), (page_w, page_h): (f64, f64)) -> (bool, f64) {
+    let orientation = |w: f64, h: f64| h.partial_cmp(&w);
+    (
+        orientation(w, h) != orientation(page_w, page_h),
+        ((h / w).ln() - (page_h / page_w).ln()).abs(),
+    )
 }
 
 /// Applies `patch` to a cloned candidate of `vol` and validates every constraint before
@@ -86,6 +117,11 @@ fn apply_typography_patch(
         next.author_line = optional_title_line(v, "volume author_line", MAX_PAGE_TITLE_CHARS)?;
     }
 
+    let trim_typed = patch.trim_width_mm.is_some() || patch.trim_height_mm.is_some();
+    let margins_typed = patch.margin_inner_mm.is_some()
+        || patch.margin_outer_mm.is_some()
+        || patch.margin_top_mm.is_some()
+        || patch.margin_bottom_mm.is_some();
     if let Some(v) = patch.trim_width_mm {
         next.layout.trim_width_mm = v;
     }
@@ -436,6 +472,24 @@ fn apply_typography_patch(
         next.subtitle = line;
     }
 
+    match patch.page_size {
+        Some(PageSizeMode::FitSheet) if trim_typed => {
+            return Err(SessionError::InvalidInput(
+                "page_size fit_sheet takes the trim from the sheet; leave out trim_width_mm and trim_height_mm".into(),
+            ));
+        }
+        Some(mode) => next.layout.page_size = mode,
+        None if trim_typed => next.layout.page_size = PageSizeMode::Fixed,
+        None => {}
+    }
+    // A Fit page re-anchors on margins set by hand or on the page it starts from.
+    if next.layout.page_size == PageSizeMode::Fixed
+        || margins_typed
+        || vol.layout.page_size == PageSizeMode::Fixed
+    {
+        next.layout.margin_anchor = None;
+    }
+
     // Validate candidate settings strictly BEFORE mutating live volume.
     next.toc = next.toc.with_patch(patch.include_toc, patch.toc)?;
     next.layout
@@ -448,6 +502,7 @@ fn apply_typography_patch(
                 .map_or(err, SpecError::Room),
             other => other,
         })?;
+    next.layout.fit_to_sheet(&next.imposition)?;
 
     let will_change = next != *vol;
     Ok((next, will_change))
@@ -712,13 +767,14 @@ impl QuireSession {
                         .get(&volume_id)
                         .map(|c| c.diagnostics.total_pages)
                 });
-            let (candidate, invalidate_pdf) = {
+            let (candidate, relayout) = {
                 let project = self.project()?;
                 let vol = project
                     .volume(volume_id)
                     .ok_or(SessionError::VolumeNotFound(volume_id))?;
                 let mut next_imp = vol.imposition.clone();
                 let mut next_caliper = vol.paper_caliper_mm;
+                let calibration_set = patch.sets_calibration();
 
                 if let Some(v) = patch.sheet_width_mm {
                     next_imp.sheet_width_mm = v;
@@ -837,6 +893,15 @@ impl QuireSession {
                     next_caliper = v;
                 }
 
+                if !project.is_pdf()
+                    && next_imp.format != vol.imposition.format
+                    && patch.sheet_width_mm.is_none()
+                    && patch.sheet_height_mm.is_none()
+                {
+                    next_imp = turned_for_page(next_imp, &vol.layout);
+                }
+                next_imp.record_calibration(&vol.imposition, calibration_set);
+
                 if let Some(segments) = next_imp.validate_and_parse_range()?
                     && check_range
                 {
@@ -857,18 +922,26 @@ impl QuireSession {
                 }
                 candidate.imposition = next_imp;
                 candidate.paper_caliper_mm = next_caliper;
-                (candidate, dir_sync && !project.is_pdf())
+                if !project.is_pdf() {
+                    candidate.layout.fit_to_sheet(&candidate.imposition)?;
+                }
+                let relayout = !project.is_pdf()
+                    && (dir_sync
+                        || candidate.layout.trim_width_mm != vol.layout.trim_width_mm
+                        || candidate.layout.trim_height_mm != vol.layout.trim_height_mm
+                        || candidate.layout.current_margins() != vol.layout.current_margins());
+                (candidate, relayout)
             };
             self.commit_book(
                 "set_imposition",
                 candidate,
-                if invalidate_pdf {
+                if relayout {
                     Self::invalidate_compiled_volume
                 } else {
                     Self::invalidate_nudge_volume
                 },
             )?;
-            if !invalidate_pdf
+            if !relayout
                 && let Some(cached) = self.compiled_cache.get_mut(&volume_id)
                 && let Some(project) = self.project.as_ref()
                 && let Some(vol) = project.volume(volume_id)

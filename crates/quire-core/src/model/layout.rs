@@ -15,6 +15,7 @@ use super::bounds::{
     OPENING_LEAD_IN_WORDS_DEFAULT, RUNNING_HEAD_SIZE_DEFAULT_PT, SCENE_BREAK_HEIGHT_DEFAULT_MM,
     TEXT_BLOCK_MIN_MM, TOC_DEPTH_DEFAULT, TRIM_HEIGHT_DEFAULT_MM, TRIM_WIDTH_DEFAULT_MM,
 };
+use super::imposition::ImpositionSpec;
 use super::language::{normalize_language_tag, primary_lang_subtag};
 use super::work::{AssetId, AssetStore, Block, Caption, NodeId, image_source_caption};
 use crate::error::{MarginAxis, RangeUnit, RoomShortfall, SpecError};
@@ -1529,7 +1530,39 @@ impl TrimPreset {
     }
 }
 
-/// Craft-first physical typography specification (defaults to A5 trim for A4 folio binding).
+/// How the page size is chosen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum PageSizeMode {
+    /// The typed trim, whatever the sheet and fold.
+    Fixed,
+    /// The room one page has on the sheet and fold, so the page prints at its own size.
+    FitSheet,
+}
+
+impl PageSizeMode {
+    /// Layouts saved before the mode existed had a typed trim.
+    fn stored_default() -> Self {
+        Self::Fixed
+    }
+}
+
+/// Margins set by hand on a page of `page_width_mm` by `page_height_mm`.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+pub struct MarginAnchor {
+    pub inner_mm: f64,
+    pub outer_mm: f64,
+    pub top_mm: f64,
+    pub bottom_mm: f64,
+    pub page_width_mm: f64,
+    pub page_height_mm: f64,
+}
+
+/// Craft-first physical typography specification. A new book's page fits its A4 folio sheet.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
@@ -1546,6 +1579,15 @@ pub struct LayoutSpec {
     pub margin_top_mm: f64,
     #[cfg_attr(feature = "schemars", schemars(range(min = 0.0, max = 580.0)))]
     pub margin_bottom_mm: f64,
+    /// Whether the trim follows the room one page has on the sheet. Stored layouts without it
+    /// keep their typed trim.
+    #[serde(default = "PageSizeMode::stored_default")]
+    pub page_size: PageSizeMode,
+    /// The margins set by hand and the page they were set on. A Fit page scales its margins from
+    /// them, so a round trip through other folds returns them exactly.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub margin_anchor: Option<MarginAnchor>,
     pub font_family: String,
     #[cfg_attr(feature = "schemars", schemars(range(min = 4.0, max = 72.0)))]
     pub font_size_pt: f64,
@@ -1797,6 +1839,90 @@ impl LayoutSpec {
             }
         }
         ids
+    }
+
+    /// The current margins on the current trim.
+    pub fn current_margins(&self) -> MarginAnchor {
+        MarginAnchor {
+            inner_mm: self.margin_inner_mm,
+            outer_mm: self.margin_outer_mm,
+            top_mm: self.margin_top_mm,
+            bottom_mm: self.margin_bottom_mm,
+            page_width_mm: self.trim_width_mm,
+            page_height_mm: self.trim_height_mm,
+        }
+    }
+
+    /// For a `fit_sheet` layout, makes the trim the room one page has on `imposition`'s sheet and
+    /// fold, capped at the largest trim, and carries the anchored margins to it on each axis
+    /// (see [`carry_margins`]). The anchor is set from the current margins first when absent,
+    /// and is never changed here. A `fixed` layout is left alone.
+    pub fn fit_to_sheet(&mut self, imposition: &ImpositionSpec) -> Result<(), SpecError> {
+        if self.page_size != PageSizeMode::FitSheet {
+            return Ok(());
+        }
+        let b = BOUNDS.layout;
+        let (room_w, room_h) = imposition.cell_available_mm();
+        if room_w < b.trim_width_mm.min || room_h < b.trim_height_mm.min {
+            return Err(SpecError::Room(RoomShortfall::FitPage {
+                fields: [
+                    "format",
+                    "sheet_width_mm",
+                    "sheet_height_mm",
+                    "sheet_margin_mm",
+                ]
+                .map(String::from)
+                .to_vec(),
+                room_width_mm: room_w,
+                room_height_mm: room_h,
+                floor_mm: b.trim_width_mm.min.max(b.trim_height_mm.min),
+                format: imposition.format,
+                sheet_width_mm: imposition.sheet_width_mm,
+                sheet_height_mm: imposition.sheet_height_mm,
+            }));
+        }
+        let anchor = self.margin_anchor.unwrap_or_else(|| self.current_margins());
+        self.margin_anchor = Some(anchor);
+        let (width, height) = (
+            room_w.min(b.trim_width_mm.max),
+            room_h.min(b.trim_height_mm.max),
+        );
+        let ([inner, outer], _) = carry_margins(
+            [anchor.inner_mm, anchor.outer_mm],
+            anchor.page_width_mm,
+            width,
+        );
+        let ([top, bottom], _) = carry_margins(
+            [anchor.top_mm, anchor.bottom_mm],
+            anchor.page_height_mm,
+            height,
+        );
+        self.trim_width_mm = width;
+        self.trim_height_mm = height;
+        self.margin_inner_mm = inner;
+        self.margin_outer_mm = outer;
+        self.margin_top_mm = top;
+        self.margin_bottom_mm = bottom;
+        Ok(())
+    }
+
+    /// For a Fit page, which axes keep margins below the anchored ones to leave the text block
+    /// floor: `(horizontal, vertical)`. `None` when the page is fixed or has no anchor.
+    pub fn margins_held_for_text(&self) -> Option<(bool, bool)> {
+        let anchor = self
+            .margin_anchor
+            .filter(|_| self.page_size == PageSizeMode::FitSheet)?;
+        let (_, horizontal) = carry_margins(
+            [anchor.inner_mm, anchor.outer_mm],
+            anchor.page_width_mm,
+            self.trim_width_mm,
+        );
+        let (_, vertical) = carry_margins(
+            [anchor.top_mm, anchor.bottom_mm],
+            anchor.page_height_mm,
+            self.trim_height_mm,
+        );
+        Some((horizontal, vertical))
     }
 
     /// The first pair of opposite margins that leaves less than the text block floor on the trim.
@@ -2149,6 +2275,8 @@ impl Default for LayoutSpec {
             margin_outer_mm: MARGIN_OUTER_DEFAULT_MM,
             margin_top_mm: MARGIN_TOP_DEFAULT_MM,
             margin_bottom_mm: MARGIN_BOTTOM_DEFAULT_MM,
+            page_size: PageSizeMode::FitSheet,
+            margin_anchor: None,
             font_family: BUNDLED_DEFAULT_FONT.to_string(),
             font_size_pt: FONT_SIZE_DEFAULT_PT,
             leading_pt: LEADING_DEFAULT_PT,

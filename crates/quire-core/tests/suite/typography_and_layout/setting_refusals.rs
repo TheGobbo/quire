@@ -102,6 +102,23 @@ fn every_numeric_setting_past_its_bounds_is_refused_by_name() {
 }
 
 #[test]
+fn a_fit_page_below_the_smallest_page_names_every_setting_of_the_sheet_room() {
+    let sextodecimo = json!({ "format": "sextodecimo", "sheet_margin_mm": 3.0 });
+    let narrow = json!({ "sheet_width_mm": 100.0, "sheet_height_mm": 297.0, "format": "octavo" });
+    let short =
+        json!({ "sheet_width_mm": 297.0, "sheet_height_mm": 100.0, "format": "sextodecimo" });
+    for (field, patch) in [
+        ("format", &sextodecimo),
+        ("sheet_margin_mm", &sextodecimo),
+        ("sheet_width_mm", &narrow),
+        ("sheet_height_mm", &short),
+    ] {
+        let mut session = new_book();
+        assert_names(field, field, imposition(&mut session, patch.clone()));
+    }
+}
+
+#[test]
 fn margins_and_sheet_margins_without_room_name_every_setting_of_that_room() {
     let page = new_book().get_volume_settings(1).unwrap().layout;
     let cases = [

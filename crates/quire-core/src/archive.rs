@@ -646,6 +646,11 @@ pub(crate) fn import_project_archive_with_metadata(
             .into());
         }
     }
+    if project.work().is_some() {
+        for vol in &mut project.volumes {
+            vol.layout.fit_to_sheet(&vol.imposition)?;
+        }
+    }
     project.refresh_book_subtitles()?;
     project.prune_orphaned_occurrence_caption_overrides();
     let (exclusions, merged_heading_kinds) = if let Some(work) = project.work() {

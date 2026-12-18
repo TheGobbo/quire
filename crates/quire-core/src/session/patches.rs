@@ -16,9 +16,9 @@ use crate::model::{
     AccentTargetsPatch, AddedPage, AssetId, BookLanguage, ChapterHeadingOrnamentPosition,
     ChapterHeadingStyle, ChapterLabelMode, ChapterLabelWord, ChapterStart, ContractBounds,
     DropCapStyle, LayoutSpec, NodeId, NodeKind, OpeningLeadIn, OpeningLeadInStyle,
-    PageArtworkFramingPatch, PageDirection, PageNumberPosition, PdfSourceInfo, ProjectCapabilities,
-    RunningHeadRecto, SourceFormat, SourceKind, SourceWritingMode, TextCase, TextDirection,
-    TocConfig, TrimPreset,
+    PageArtworkFramingPatch, PageDirection, PageNumberPosition, PageSizeMode, PdfSourceInfo,
+    ProjectCapabilities, RunningHeadRecto, SourceFormat, SourceKind, SourceWritingMode, TextCase,
+    TextDirection, TocConfig, TrimPreset,
 };
 use crate::structure::{BookPageEntry, TocPreviewEntry, VolumeEstimate};
 use crate::typeset::{EndPageLines, TitlePageLines};
@@ -391,6 +391,13 @@ pub struct TypographyPatch {
         schemars(range(min = 0, max = 580), description = "")
     )]
     pub margin_bottom_mm: Option<f64>,
+    /// `fit_sheet` sizes the page to the sheet and fold, keeping the margins' proportions.
+    /// A typed trim sets `fixed`.
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(description = "fit_sheet: page = sheet room. Trim sets fixed.")
+    )]
+    pub page_size: Option<PageSizeMode>,
     pub font_family: Option<String>,
     #[cfg_attr(feature = "schemars", schemars(range(min = 4, max = 72)))]
     pub font_size_pt: Option<f64>,
@@ -867,6 +874,13 @@ pub struct ImpositionPatch {
         )
     )]
     pub paper_caliper_mm: Option<f64>,
+}
+
+impl ImpositionPatch {
+    /// Whether the patch enters printer corrections, so the sheet counts as calibrated anew.
+    pub(crate) fn sets_calibration(&self) -> bool {
+        self.back_offset_x_mm.is_some() || self.back_offset_y_mm.is_some()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
