@@ -1295,7 +1295,16 @@ fn kept_units(
 }
 
 /// Pictures that the kept left-out nodes show, so the asset plan keeps their bytes and IDs.
-pub(crate) fn kept_leaf_assets(old_work: &Work, kept: &[NodeId]) -> BTreeSet<AssetId> {
+#[derive(Default)]
+pub(crate) struct KeptAssets {
+    /// Every picture a kept node shows.
+    pub(crate) shown: BTreeSet<AssetId>,
+    /// The pictures that only kept nodes show. The new manuscript left those nodes out, so it
+    /// cannot carry these pictures, and no picture in it is ever taken for one of them.
+    pub(crate) only: BTreeSet<AssetId>,
+}
+
+pub(crate) fn kept_leaf_assets(old_work: &Work, kept: &[NodeId]) -> KeptAssets {
     fn walk(blocks: &[Block], out: &mut BTreeSet<AssetId>) {
         for b in blocks {
             match b {
@@ -1307,23 +1316,36 @@ pub(crate) fn kept_leaf_assets(old_work: &Work, kept: &[NodeId]) -> BTreeSet<Ass
             }
         }
     }
-    fn walk_node(node: &LiteraryNode, out: &mut BTreeSet<AssetId>) {
-        walk(&node.blocks, out);
+    fn walk_node(
+        node: &LiteraryNode,
+        kept: &HashSet<NodeId>,
+        in_kept: bool,
+        shown: &mut BTreeSet<AssetId>,
+        elsewhere: &mut BTreeSet<AssetId>,
+    ) {
+        let in_kept = in_kept || kept.contains(&node.id);
+        walk(
+            &node.blocks,
+            if in_kept {
+                &mut *shown
+            } else {
+                &mut *elsewhere
+            },
+        );
         for child in &node.children {
-            walk_node(child, out);
+            walk_node(child, kept, in_kept, shown, elsewhere);
         }
     }
-    let mut out = BTreeSet::new();
     if kept.is_empty() {
-        return out;
+        return KeptAssets::default();
     }
-    let nodes = old_work.node_map();
-    for id in kept {
-        if let Some(node) = nodes.get(id) {
-            walk_node(node, &mut out);
-        }
+    let kept: HashSet<NodeId> = kept.iter().copied().collect();
+    let (mut shown, mut elsewhere) = (BTreeSet::new(), BTreeSet::new());
+    for node in &old_work.tree {
+        walk_node(node, &kept, false, &mut shown, &mut elsewhere);
     }
-    out
+    let only = shown.difference(&elsewhere).cloned().collect();
+    KeptAssets { shown, only }
 }
 
 /// Puts each kept left-out node back where it stood: inside its nearest old container that the
