@@ -935,7 +935,13 @@ test('the print check names an unchecked printer, and one calibration value chec
   await expect(id('preflight-change-printer')).toHaveText('Change');
   await page.keyboard.press('Escape');
   await expect(id('export-preflight-dialog')).toHaveCount(0);
-  await expect(id('status-warnings')).toHaveCount(0);
+  // The book stops counting the printer. The sample's pages fill the sheet, so the 0.5 mm shift
+  // itself clips them: that is the one warning left.
+  await expect(id('status-warnings')).toContainText('1');
+  await id('status-warnings').click();
+  const inspector = id('craft-inspector-body');
+  await expect(inspector).toContainText('The print shift clips a page');
+  await expect(inspector).not.toContainText('Printer not checked');
 });
 
 test('the active print pass is visible before the first sheet or one-click export', async ({ page }) => {
