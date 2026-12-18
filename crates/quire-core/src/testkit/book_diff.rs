@@ -23,8 +23,14 @@ use crate::model::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Feature {
     Title,
+    /// The book title, counted only where the same text comes back.
+    TitleText,
     Author,
+    /// Author names, each counted only where the same name comes back.
+    AuthorName,
     Language,
+    /// The language tag, counted only where the same tag comes back.
+    LanguageTag,
     /// A right-to-left or vertical book. Left-to-right is the default and counts as nothing.
     NonDefaultDirection,
     /// Nodes of one kind, named by [`node_kind_name`].
@@ -32,6 +38,8 @@ pub enum Feature {
     /// A node inside another node (parts holding chapters, chapters holding sections).
     NestedNode,
     NodeTitle,
+    /// Node titles, each counted only where a node with the same title text comes back.
+    NodeTitleText,
     /// Headings inside chapters by print tier. Levels 1 and 2 count as tier 2, because the
     /// chapter title holds tier 1 and the typesetter draws both levels alike.
     Heading(u8),
@@ -45,6 +53,8 @@ pub enum Feature {
     Superscript,
     Subscript,
     Ruby,
+    /// Visible characters of ruby annotations.
+    RubyAnnotationChars,
     LineBreak,
     Footnote,
     FootnoteChars,
@@ -141,11 +151,12 @@ impl fmt::Display for Change {
     }
 }
 
-/// Feature counts of one book, plus the words before each footnote anchor.
+/// Feature counts of one book. A feature counted by value (the words before each footnote anchor,
+/// title and name texts) also keeps each value, so a later book counts only the values it kept.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Inventory {
     counts: BTreeMap<Feature, usize>,
-    footnote_anchors: BTreeMap<String, usize>,
+    values: BTreeMap<Feature, BTreeMap<String, usize>>,
 }
 
 /// Characters of text before a footnote anchor that identify where it sits.
@@ -195,8 +206,17 @@ impl Inventory {
         let mut inv = Self::default();
         let meta = &work.metadata;
         inv.add(Feature::Title, usize::from(!meta.title.trim().is_empty()));
+        if !meta.title.trim().is_empty() {
+            inv.add_value(Feature::TitleText, meta.title.clone());
+        }
         inv.add(Feature::Author, meta.authors.len());
+        for author in &meta.authors {
+            inv.add_value(Feature::AuthorName, author.clone());
+        }
         inv.add(Feature::Language, usize::from(meta.language.is_some()));
+        if let Some(language) = &meta.language {
+            inv.add_value(Feature::LanguageTag, language.to_string());
+        }
         inv.add(
             Feature::NonDefaultDirection,
             usize::from(work.source_page_direction == Some(PageDirection::Rtl))
@@ -212,6 +232,9 @@ impl Inventory {
                 Feature::NodeTitle,
                 usize::from(!node.title.trim().is_empty()),
             );
+            if !node.title.trim().is_empty() {
+                inv.add_value(Feature::NodeTitleText, node.title.clone());
+            }
             let scope = BlockScope {
                 work,
                 overrides,
@@ -233,10 +256,11 @@ impl Inventory {
             .collect();
         for feature in keys {
             let before = self.count(feature);
-            let mut after_count = after.count(feature);
-            if feature == Feature::FootnoteInPlace {
-                after_count = self.anchors_kept_in(after);
-            }
+            let after_count = if self.values.contains_key(&feature) {
+                self.values_kept_in(after, feature)
+            } else {
+                after.count(feature)
+            };
             if before != after_count {
                 out.push(Change {
                     feature,
@@ -252,17 +276,31 @@ impl Inventory {
         self.counts.get(&feature).copied().unwrap_or(0)
     }
 
-    fn anchors_kept_in(&self, after: &Inventory) -> usize {
-        self.footnote_anchors
-            .iter()
-            .map(|(ctx, n)| (*n).min(after.footnote_anchors.get(ctx).copied().unwrap_or(0)))
-            .sum()
+    /// How many of this book's values of `feature` come back in `after`.
+    fn values_kept_in(&self, after: &Inventory, feature: Feature) -> usize {
+        let theirs = after.values.get(&feature);
+        self.values.get(&feature).map_or(0, |ours| {
+            ours.iter()
+                .map(|(v, n)| (*n).min(theirs.and_then(|t| t.get(v)).copied().unwrap_or(0)))
+                .sum()
+        })
     }
 
     fn add(&mut self, feature: Feature, n: usize) {
         if n > 0 {
             *self.counts.entry(feature).or_insert(0) += n;
         }
+    }
+
+    /// Counts one value of a feature counted by value.
+    fn add_value(&mut self, feature: Feature, value: String) {
+        self.add(feature, 1);
+        *self
+            .values
+            .entry(feature)
+            .or_default()
+            .entry(value)
+            .or_insert(0) += 1;
     }
 
     /// `path` is the position of `blocks` inside block quotes, as caption occurrence keys use it.
@@ -423,8 +461,12 @@ impl Inventory {
                     self.add(Feature::Subscript, 1);
                     self.count_text(s, context, style);
                 }
-                Inline::Ruby { base, .. } => {
+                Inline::Ruby { base, annotation } => {
                     self.add(Feature::Ruby, 1);
+                    self.add(
+                        Feature::RubyAnnotationChars,
+                        annotation.chars().filter(|c| !c.is_whitespace()).count(),
+                    );
                     self.count_text(base, context, style);
                 }
                 Inline::Emphasis(children) => {
@@ -443,16 +485,12 @@ impl Inventory {
                 }
                 Inline::Footnote(children) => {
                     self.add(Feature::Footnote, 1);
-                    self.add(Feature::FootnoteInPlace, 1);
                     let start = context
                         .char_indices()
                         .rev()
                         .nth(ANCHOR_CONTEXT_CHARS - 1)
                         .map_or(0, |(i, _)| i);
-                    *self
-                        .footnote_anchors
-                        .entry(context[start..].to_string())
-                        .or_insert(0) += 1;
+                    self.add_value(Feature::FootnoteInPlace, context[start..].to_string());
                     let note = Style {
                         in_note: true,
                         ..Style::default()
@@ -756,5 +794,34 @@ mod tests {
 
         let bold = book(vec![Inline::Strong(vec![text("ForbiddenLove")])]);
         assert_eq!(work_differences(&joined, &bold).len(), 1);
+    }
+
+    #[test]
+    fn a_changed_title_name_language_or_ruby_reading_is_a_loss_even_when_counts_stay() {
+        let ruby = |annotation: &str| Inline::Ruby {
+            base: "漢字".into(),
+            annotation: annotation.into(),
+        };
+        let mut before = book(vec![ruby("かんじ")]);
+        before.metadata.title = "Tome\u{a0}1".into();
+        before.metadata.authors = vec!["Ada Lovelace".into()];
+        before.metadata.language = Some("fr".into());
+        let mut after = book(vec![ruby("かん")]);
+        after.tree[0].title = "One!".into();
+        after.metadata.title = "Tome 1".into();
+        after.metadata.authors = vec!["Ada  Lovelace".into()];
+        after.metadata.language = Some("en".into());
+        let changes = Inventory::of_work(&before).changes_to(&Inventory::of_work(&after));
+        let lost: Vec<String> = changes.iter().map(ToString::to_string).collect();
+        assert_eq!(
+            lost,
+            [
+                "TitleText: 1 -> 0",
+                "AuthorName: 1 -> 0",
+                "LanguageTag: 1 -> 0",
+                "NodeTitleText: 1 -> 0",
+                "RubyAnnotationChars: 3 -> 2",
+            ]
+        );
     }
 }

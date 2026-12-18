@@ -59,6 +59,11 @@ pub fn limits(format: Format) -> Vec<Limit> {
                 Feature::NestedNode,
                 Allowance::Warned("export_markdown_containers_flattened"),
             ));
+            // A flattened node carries its parents' titles in its own ("Part One / Pictures").
+            out.push(limit(
+                Feature::NodeTitleText,
+                Allowance::Warned("export_markdown_containers_flattened"),
+            ));
             for align in [TextAlign::Left, TextAlign::Center, TextAlign::Right] {
                 out.push(limit(
                     Feature::Aligned(align_name(align)),
