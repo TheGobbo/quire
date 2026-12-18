@@ -8,6 +8,11 @@ export interface TrackedBox {
   height: number;
 }
 
+export interface TrackedMeasurement {
+  element: Element;
+  box: TrackedBox | null;
+}
+
 /** Gap between the tracked control and the box drawn around it. */
 const PAD = 4;
 /** The box stays this far inside the viewport, so a control flush with an edge keeps a whole outline. */
@@ -25,16 +30,16 @@ const WATCHED_ATTRIBUTES = [
   'aria-expanded',
 ];
 
-const NO_BOXES: readonly TrackedBox[] = [];
+const NO_MEASUREMENTS: readonly TrackedMeasurement[] = [];
 
-export function sameBox(a: TrackedBox | null, b: TrackedBox | null): boolean {
+function sameBox(a: TrackedBox | null, b: TrackedBox | null): boolean {
   return a === null
     ? b === null
     : b !== null && a.top === b.top && a.left === b.left && a.width === b.width && a.height === b.height;
 }
 
-export function sameBoxes(a: readonly TrackedBox[], b: readonly TrackedBox[]): boolean {
-  return a.length === b.length && a.every((box, i) => sameBox(box, b[i]));
+function sameMeasurements(a: readonly TrackedMeasurement[], b: readonly TrackedMeasurement[]): boolean {
+  return a.length === b.length && a.every((item, i) => item.element === b[i].element && sameBox(item.box, b[i].box));
 }
 
 /** The padded box around `el`, cut to its scroll containers and clamped inside the viewport. */
@@ -69,12 +74,14 @@ function isIgnored(ignore: TrackedIgnore | undefined, target: Node): boolean {
  * Shared rAF-batched DOM observer loop. When `trackLayout` is true, observes target and body
  * resizes, attribute/characterData mutations, scroll, resize, and transition/animation endings.
  * When false, observes only `childList` mutations so waiting for elements to mount stays cheap.
+ * `syncTargets` tracks the resolved element set locally to the effect (cleared on key change or
+ * cleanup) and returns whether the resolved element set changed.
  */
 function useDomTracker(
   key: string | null,
   trackLayout: boolean,
   ignore: TrackedIgnore | undefined,
-  onFrame: (syncTargets: (targets: readonly Element[]) => void) => void,
+  onFrame: (syncTargets: (targets: readonly Element[]) => boolean) => void,
 ) {
   const frameFnRef = useRef(onFrame);
   const ignoreRef = useRef(ignore);
@@ -92,21 +99,24 @@ function useDomTracker(
     const observed = new Set<Element>();
     const targetObserver = trackLayout ? new ResizeObserver(() => schedule()) : null;
 
-    const syncTargets = (targets: readonly Element[]) => {
-      if (!targetObserver) return;
+    const syncTargets = (targets: readonly Element[]): boolean => {
       const next = new Set(targets);
+      let changed = next.size !== observed.size;
       for (const el of observed) {
         if (!next.has(el)) {
-          targetObserver.unobserve(el);
+          changed = true;
+          targetObserver?.unobserve(el);
           observed.delete(el);
         }
       }
       for (const el of next) {
         if (!observed.has(el)) {
-          targetObserver.observe(el);
+          changed = true;
+          targetObserver?.observe(el);
           observed.add(el);
         }
       }
+      return changed;
     };
 
     const run = () => {
@@ -150,6 +160,7 @@ function useDomTracker(
     return () => {
       scheduleRef.current = null;
       if (frame !== 0) window.cancelAnimationFrame(frame);
+      observed.clear();
       targetObserver?.disconnect();
       pageObserver?.disconnect();
       mutationObserver.disconnect();
@@ -164,13 +175,22 @@ function useDomTracker(
   }, [key, trackLayout]);
 }
 
-export interface TrackedRectOptions {
+export interface TrackedBaseOptions {
+  /** Custom box measurement for each resolved element; defaults to `boxAround`. */
+  measure?: (el: Element) => TrackedBox | null;
+  /** Mutations inside this ref or matching this predicate never trigger a re-measure. */
+  ignore?: TrackedIgnore;
+  /**
+   * When true (default), tracks layout changes via ResizeObserver, attribute/characterData
+   * mutations, scroll, resize, and transition/animation endings. Set false to observe only
+   * `childList` mutations while waiting for elements to mount.
+   */
+  trackLayout?: boolean;
+}
+
+export interface TrackedRectOptions extends TrackedBaseOptions {
   /** Runs on every measure that found the target, before its box is read (scroll it here). */
   onResolve?: (el: Element) => void;
-  /** Fit a custom outline in the same measurement as the reveal, before layout can move the target again. */
-  measure?: (el: Element) => TrackedBox | null;
-  /** The overlay itself: mutations inside it never trigger a measure. */
-  ignore?: RefObject<HTMLElement | null>;
 }
 
 /**
@@ -185,13 +205,12 @@ export function useTrackedRect(
   options: TrackedRectOptions = {},
 ): TrackedBox | null {
   const [tracked, setTracked] = useState<{ key: string; box: TrackedBox | null } | null>(null);
-  const lastEl = useRef<Element | null>(null);
+  if (tracked !== null && tracked.key !== key) setTracked(null);
+  const trackLayout = options.trackLayout ?? true;
 
-  useDomTracker(key, true, options.ignore, (syncTargets) => {
+  useDomTracker(key, trackLayout, options.ignore, (syncTargets) => {
     const el = resolve();
-    const changed = el !== lastEl.current;
-    lastEl.current = el;
-    syncTargets(el ? [el] : []);
+    const changed = syncTargets(el ? [el] : []);
     if (el) options.onResolve?.(el);
     const fit = options.measure ?? boxAround;
     const box = el ? fit(el) : null;
@@ -203,46 +222,35 @@ export function useTrackedRect(
   return key !== null && tracked?.key === key ? tracked.box : null;
 }
 
-export interface TrackedRectsOptions {
-  /** Custom box measurement per resolved element; defaults to `boxAround`. */
-  measure?: (el: Element) => TrackedBox | null;
-  /** Mutations inside this ref or matching this predicate never trigger a re-measure. */
-  ignore?: TrackedIgnore;
-  /**
-   * When true (default), tracks layout changes (ResizeObserver, attributes, scroll, resize,
-   * transitions/animations). Set false while only waiting for target elements to mount.
-   */
-  trackLayout?: boolean;
-  /** Called on each measurement frame with the resolved elements and their measured boxes. */
-  onMeasure?: (elements: readonly Element[], boxes: readonly TrackedBox[]) => void;
+export interface TrackedRectsOptions extends TrackedBaseOptions {
+  /** Called on each measurement frame with one `{ element, box }` entry per resolved element. */
+  onMeasure?: (entries: readonly TrackedMeasurement[]) => void;
 }
 
 /**
- * Tracks the on-screen boxes of several elements returned by `resolve`, sharing the same
- * rAF-batched observer lifecycle as `useTrackedRect`.
+ * Tracks the on-screen boxes of several elements returned by `resolve`, returning one
+ * `{ element, box }` pair per resolved element and sharing the same observer lifecycle as
+ * `useTrackedRect`.
  */
 export function useTrackedRects(
   key: string | null,
   resolve: () => readonly Element[],
   options: TrackedRectsOptions = {},
-): readonly TrackedBox[] {
-  const [tracked, setTracked] = useState<{ key: string; boxes: readonly TrackedBox[] } | null>(null);
+): readonly TrackedMeasurement[] {
+  const [tracked, setTracked] = useState<{ key: string; entries: readonly TrackedMeasurement[] } | null>(null);
+  if (tracked !== null && tracked.key !== key) setTracked(null);
   const trackLayout = options.trackLayout ?? true;
 
   useDomTracker(key, trackLayout, options.ignore, (syncTargets) => {
     const elements = resolve();
-    syncTargets(elements);
+    const changed = syncTargets(elements);
     const fit = options.measure ?? boxAround;
-    const boxes: TrackedBox[] = [];
-    for (const el of elements) {
-      const box = fit(el);
-      if (box) boxes.push(box);
-    }
-    options.onMeasure?.(elements, boxes);
+    const entries: TrackedMeasurement[] = elements.map((element) => ({ element, box: fit(element) }));
+    options.onMeasure?.(entries);
     if (key !== null) {
-      setTracked((prev) => (prev?.key === key && sameBoxes(prev.boxes, boxes) ? prev : { key, boxes }));
+      setTracked((prev) => (!changed && prev?.key === key && sameMeasurements(prev.entries, entries) ? prev : { key, entries }));
     }
   });
 
-  return key !== null && tracked?.key === key ? tracked.boxes : NO_BOXES;
+  return key !== null && tracked?.key === key ? tracked.entries : NO_MEASUREMENTS;
 }
