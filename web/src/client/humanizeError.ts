@@ -223,6 +223,8 @@ const FIELD_LABELS: Record<string, MessageKey> = {
   trim_height_mm: 'errors.field.trimHeight',
   sheet_width_mm: 'impose.sheetWidth',
   sheet_height_mm: 'impose.sheetHeight',
+  print_offset_x_mm: 'impose.printOffsetX',
+  print_offset_y_mm: 'impose.printOffsetY',
   back_offset_x_mm: 'impose.offsetX',
   back_offset_y_mm: 'impose.offsetY',
   custom_signatures: 'impose.customSigs',
