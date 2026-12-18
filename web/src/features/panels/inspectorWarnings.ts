@@ -10,6 +10,7 @@ import {
 } from '@/client/humanizeError';
 import type {
   BookDiagnostics,
+  ClipSide,
   ChapterPreview,
   DpiSeverity,
   ImageDiagnostic,
@@ -29,7 +30,7 @@ import type {
   WarningCode,
   WarningDetail,
 } from '@/client/types';
-import type { I18nContextValue } from '@/i18n';
+import type { I18nContextValue, MessageKey } from '@/i18n';
 import { chapterLocation, nodeDisplayTitle } from '@/state/structureTree';
 import type { ExportPreflightDelivery, InspectorPrintReport, PageDesignTarget } from '@/state/store/types';
 import type { RibbonTabId } from '@/state/studioStore';
@@ -86,6 +87,48 @@ export function narrowMarginEdges(
   return narrow.length ? narrow : MARGIN_EDGES;
 }
 
+type PrintOffsets = Pick<
+  ImpositionSpec,
+  'print_offset_x_mm' | 'print_offset_y_mm' | 'back_offset_x_mm' | 'back_offset_y_mm'
+>;
+
+const SHIFT_FIELDS = {
+  centerX: ['impose.printOffsetX', 'input-print-offset-x'],
+  centerY: ['impose.printOffsetY', 'input-print-offset-y'],
+  backX: ['impose.offsetX', 'input-offset-x'],
+  backY: ['impose.offsetY', 'input-offset-y'],
+} as const satisfies Record<string, readonly [MessageKey, string]>;
+
+/**
+ * The offset fields that can undo a clip on `side`, Center first. A front moves by the print
+ * correction alone. A back moves by its offset less that correction, so the Back field is the fix
+ * unless it is zero and the correction moved it. `axes` is null when the report does not say
+ * which way the side moved: then only an axis that is shifted can be the cause.
+ */
+function shiftFixes(
+  side: ClipSide,
+  axes: { x: boolean; y: boolean } | null,
+  offsets: Partial<PrintOffsets>,
+): (typeof SHIFT_FIELDS)[keyof typeof SHIFT_FIELDS][] {
+  const fields = new Set<keyof typeof SHIFT_FIELDS>();
+  const front = side !== 'back';
+  const back = side !== 'front';
+  const center = { x: offsets.print_offset_x_mm ?? 0, y: offsets.print_offset_y_mm ?? 0 };
+  const backOffset = { x: offsets.back_offset_x_mm ?? 0, y: offsets.back_offset_y_mm ?? 0 };
+  const shifted = (axis: 'x' | 'y') =>
+    (front && center[axis] !== 0) || (back && (center[axis] !== 0 || backOffset[axis] !== 0));
+  const clipped = axes ?? (shifted('x') || shifted('y') ? { x: shifted('x'), y: shifted('y') } : { x: true, y: true });
+  for (const axis of ['x', 'y'] as const) {
+    if (!clipped[axis]) continue;
+    const upper = axis === 'x' ? 'X' : 'Y';
+    if (front) fields.add(`center${upper}`);
+    if (back) fields.add(backOffset[axis] !== 0 || center[axis] === 0 ? `back${upper}` : `center${upper}`);
+  }
+  return (Object.keys(SHIFT_FIELDS) as (keyof typeof SHIFT_FIELDS)[])
+    .filter((field) => fields.has(field))
+    .map((field) => SHIFT_FIELDS[field]);
+}
+
 export function warningActionsFor(
   warn: InspectorWarning,
   i18n: WarningI18n,
@@ -93,7 +136,7 @@ export function warningActionsFor(
     creepAuto?: boolean;
     customSignatures?: boolean;
     activeVolumeId?: number;
-    backOffset?: Pick<ImpositionSpec, 'back_offset_x_mm' | 'back_offset_y_mm'>;
+    offsets?: Partial<PrintOffsets>;
   } = {},
 ): ParsedWarning {
   const { t } = i18n;
@@ -176,18 +219,14 @@ export function warningActionsFor(
       };
     case 'back_page_clipped': {
       const clip = warn.detail?.kind === 'back_page_clipped' ? warn.detail : null;
-      const actions: GuidedWarningAction[] = [];
-      if (!clip || clip.horizontal) actions.push(imposeOption(t('impose.offsetX'), 'input-offset-x'));
-      if (!clip || clip.vertical) actions.push(imposeOption(t('impose.offsetY'), 'input-offset-y'));
-      return { text: formatStructuredWarning(warn, i18n), actions };
+      const axes = clip ? { x: clip.horizontal, y: clip.vertical } : null;
+      return guided(...shiftFixes(clip?.side ?? 'back', axes, opts.offsets ?? {}).map(([key, testId]) =>
+        imposeOption(t(key), testId)));
     }
     case 'back_marks_clipped': {
-      // The report does not say which way the marks moved. An offset of zero cannot be the cause.
-      const { back_offset_x_mm: x = 0, back_offset_y_mm: y = 0 } = opts.backOffset ?? {};
-      return guided(
-        ...(x || !y ? [imposeOption(t('impose.offsetX'), 'input-offset-x')] : []),
-        ...(y || !x ? [imposeOption(t('impose.offsetY'), 'input-offset-y')] : []),
-      );
+      const clip = warn.detail?.kind === 'back_marks_clipped' ? warn.detail : null;
+      return guided(...shiftFixes(clip?.side ?? 'back', null, opts.offsets ?? {}).map(([key, testId]) =>
+        imposeOption(t(key), testId)));
     }
     case 'spine_bounds_suppressed':
       return {
