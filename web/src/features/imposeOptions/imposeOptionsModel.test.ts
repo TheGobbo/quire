@@ -348,7 +348,7 @@ describe('Impose Options presets, snapping, and section contracts', () => {
 });
 
 describe('the calibration sheet in Printer & duplex', () => {
-  it('lists Center before Back, both bound to the core bounds and previewed live', () => {
+  it('lists Paper middle before Back, both bound to the core bounds and previewed live', () => {
     const duplex = buildImposeOptionsSections(buildTestSectionsContext()).find((section) => section.id === 'duplex')!;
     const ids = duplex.items.map((item) => item.id);
     const order = ['print_offset_x_mm', 'print_offset_y_mm', 'back_offset_x_mm', 'back_offset_y_mm', 'calibration_sheet'];

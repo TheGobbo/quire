@@ -1892,7 +1892,7 @@ test.describe('Impose & Sewing Options figures', () => {
     await expect(edge).toHaveCount(1);
   });
 
-  test('light table: Center moves the front and back pages together, Back moves the back alone', async ({ page }) => {
+  test('light table: Paper middle moves the front and back pages together, Back moves the back alone', async ({ page }) => {
     await openTutorialImpose(page, { width: 1366, height: 800 });
     await openOptionsSection(page, 'duplex', 'impose-options-dialog');
     await page.getByTestId('impose-preview-duplex').click();
@@ -1909,8 +1909,8 @@ test.describe('Impose & Sewing Options figures', () => {
     const typed = await page.evaluate(() =>
       (window as unknown as { __quireAgent: Agent }).__quireAgent.act({
         steps: [
-          { ref: 'Center ΔX', action: 'setValue', args: [2] },
-          { ref: 'Center ΔY', action: 'setValue', args: [-1.5] },
+          { ref: 'Paper middle ΔX', action: 'setValue', args: [2] },
+          { ref: 'Paper middle ΔY', action: 'setValue', args: [-1.5] },
         ],
       }),
     );
@@ -1929,7 +1929,7 @@ test.describe('Impose & Sewing Options figures', () => {
     await expect.poll(async () => (await back()).x).toBeLessThan(moved.x);
     expect(await front()).toEqual(moved);
 
-    // Hovering Center accents the front pages and the part around the whole print.
+    // Hovering Paper middle accents the front pages and the part around the whole print.
     await page.getByTestId('input-print-offset-x').hover();
     await expect(page.getByTestId('impose-preview-front-blocks')).toHaveAttribute('data-linked', '');
     await expect(page.getByTestId('impose-preview-center')).toHaveAttribute('data-linked', '');
