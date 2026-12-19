@@ -165,207 +165,213 @@ export function StatusBar() {
       aria-live="polite"
       data-testid="status-bar"
     >
-      <div
-        className={styles.statusMetrics}
-        data-testid="status-telemetry"
-        data-q-sheet-inert-target=""
-        {...telemetry}
-      >
-        {busyLabel ? (
-          <span className={styles.statusBusy} data-testid="status-busy">
-            <span className={styles.spinner} aria-hidden="true" />
-            {busyLabel}
-          </span>
-        ) : (
-          <span
-            className={styles.statusState}
-            data-tone={stateTone}
-            data-testid="status-compile-badge"
-            data-q-tip={stateTone === 'neutral' && structure ? estimateTip : undefined}
-          >
-            {stateLabel}
-          </span>
-        )}
+      {/* A phone sheet makes this inner wrapper inert, not the live region, which the tutorial card may own. */}
+      <div className={styles.statusInert} data-q-sheet-inert-target="">
+        <div
+          className={styles.statusMetrics}
+          data-testid="status-telemetry"
+          {...telemetry}
+        >
+          {busyLabel ? (
+            <span className={styles.statusBusy} data-testid="status-busy">
+              <span className={styles.spinner} aria-hidden="true" />
+              <span className={styles.statusBusyText}>{busyLabel}</span>
+            </span>
+          ) : (
+            <span
+              className={styles.statusState}
+              data-tone={stateTone}
+              data-testid="status-compile-badge"
+              data-q-tip={stateTone === 'neutral' && structure ? estimateTip : undefined}
+            >
+              {stateLabel}
+            </span>
+          )}
 
-        {structure && (
-          <>
-            {isPdfProject && structure.pdf_source ? (
-              <span className={styles.statusSeg} data-seg="source">
-                {t('pane.pdfSize', {
-                  w: formatNumber(structure.pdf_source.page_width_mm, 0),
-                  h: formatNumber(structure.pdf_source.page_height_mm, 0),
-                })}
-              </span>
-            ) : (
-              showVolume && (
-                <span className={styles.statusSeg} data-seg="volume">
-                  {t('status.volumeOf', { id: activeVolumeId, total: structure.volumes.length })}
+          {structure && (
+            <div className={styles.statusReadouts}>
+              {isPdfProject && structure.pdf_source ? (
+                <span className={styles.statusSeg} data-seg="source">
+                  {t('pane.pdfSize', {
+                    w: formatNumber(structure.pdf_source.page_width_mm, 0),
+                    h: formatNumber(structure.pdf_source.page_height_mm, 0),
+                  })}
                 </span>
-              )
-            )}
-            {pages !== null && pages > 0 && (
-              <span className={styles.statusSeg} data-seg="pages" data-q-tip={estimateTip}>
-                {t(isEstimated ? 'status.pagesEst' : 'status.pages', {
-                  pages: formatNumber(pages, 0),
-                })}
-              </span>
-            )}
-            {sigCount > 0 && (
-              <span
-                className={`${styles.statusSeg} ${styles.statusSegCompact}`}
-                data-seg="sigs"
-                data-q-tip={estimateTip}
-              >
-                {isPhone ? (
-                  <span>{tp('status.sigs', sigCount)}</span>
-                ) : (
+              ) : (
+                showVolume && (
+                  <span className={styles.statusSeg} data-seg="volume">
+                    {t('status.volumeOf', { id: activeVolumeId, total: structure.volumes.length })}
+                  </span>
+                )
+              )}
+              {pages !== null && pages > 0 && (
+                <span className={styles.statusSeg} data-seg="pages" data-q-tip={estimateTip}>
+                  {t(isEstimated ? 'status.pagesEst' : 'status.pages', {
+                    pages: formatNumber(pages, 0),
+                  })}
+                </span>
+              )}
+              {sigCount > 0 && (
+                <span
+                  className={`${styles.statusSeg} ${styles.statusSegCompact}`}
+                  data-seg="sigs"
+                  data-q-tip={estimateTip}
+                >
+                  {isPhone ? (
+                    <span>{tp('status.sigs', sigCount)}</span>
+                  ) : (
+                    <button
+                      type="button"
+                      className={`${styles.statusLink} ${styles.statusLinkOpen}`}
+                      data-testid="status-open-signatures-map"
+                      data-q-tip={t('sig.openMapTip')}
+                      onClick={() => setSignaturesDialogOpen(true)}
+                    >
+                      {tp('status.sigs', sigCount)}
+                    </button>
+                  )}
+                </span>
+              )}
+              {sheetCount > 0 && (
+                <span
+                  className={`${styles.statusSeg} ${styles.statusSegLow}`}
+                  data-seg="sheets"
+                  data-q-tip={estimateTip}
+                >
+                  {tp('status.sheets', sheetCount)}
+                </span>
+              )}
+              {blankCount > 0 && (
+                <span
+                  className={`${styles.statusSeg} ${styles.statusSegLow}`}
+                  data-seg="blanks"
+                  data-q-tip={estimateTip}
+                >
+                  {tp(isEstimated ? 'status.blanksEst' : 'status.blanks', blankCount)}
+                </span>
+              )}
+              {flyleafCount > 0 && (
+                <span className={`${styles.statusSeg} ${styles.statusSegLow}`} data-seg="flyleaves">
+                  {tp('status.flyleaves', flyleafCount)}
+                </span>
+              )}
+              {spineMm !== null && spineMm > 0 && (
+                <span
+                  className={`${styles.statusSeg} ${styles.statusSegMid}`}
+                  data-seg="spine"
+                  data-q-tip={estimateTip}
+                >
+                  {t('status.spine', { mm: formatNumber(spineMm, 1) })}
+                </span>
+              )}
+            </div>
+          )}
+        </div>
+
+        {structure && diagnostics && !isPdfProject &&
+          (shortEnds > 0 || widows > 0 || (!isPhone && warningCount === 0)) && (
+          <span
+            className={`${styles.statusFindings} ${shortEnds === 0 && widows === 0 && warningCount === 0 ? styles.statusSegClean : ''}`}
+            data-seg="layout"
+          >
+            {shortEnds === 0 && widows === 0 && warningCount === 0 ? (
+              <span data-testid="status-layout-clean">{t('status.layoutClean')}</span>
+            ) : (
+              <>
+                {shortEnds > 0 && (
                   <button
                     type="button"
-                    className={`${styles.statusLink} ${styles.statusLinkOpen}`}
-                    data-testid="status-open-signatures-map"
-                    data-q-tip={t('sig.openMapTip')}
-                    onClick={() => setSignaturesDialogOpen(true)}
+                    className={`${styles.statusLink} ${styles.statusLinkWarn}`}
+                    data-testid="status-short-ends"
+                    onClick={() => openInspector({ sections: ['trailing'], reveal: 'trailing' })}
                   >
-                    {tp('status.sigs', sigCount)}
+                    {tp('status.shortEnds', shortEnds)}
                   </button>
                 )}
-              </span>
-            )}
-            {sheetCount > 0 && (
-              <span
-                className={`${styles.statusSeg} ${styles.statusSegLow}`}
-                data-seg="sheets"
-                data-q-tip={estimateTip}
-              >
-                {tp('status.sheets', sheetCount)}
-              </span>
-            )}
-            {blankCount > 0 && (
-              <span
-                className={`${styles.statusSeg} ${styles.statusSegLow}`}
-                data-seg="blanks"
-                data-q-tip={estimateTip}
-              >
-                {tp(isEstimated ? 'status.blanksEst' : 'status.blanks', blankCount)}
-              </span>
-            )}
-            {flyleafCount > 0 && (
-              <span className={`${styles.statusSeg} ${styles.statusSegLow}`} data-seg="flyleaves">
-                {tp('status.flyleaves', flyleafCount)}
-              </span>
-            )}
-            {spineMm !== null && spineMm > 0 && (
-              <span
-                className={`${styles.statusSeg} ${styles.statusSegMid}`}
-                data-seg="spine"
-                data-q-tip={estimateTip}
-              >
-                {t('status.spine', { mm: formatNumber(spineMm, 1) })}
-              </span>
-            )}
-            {!isPhone && diagnostics && !isPdfProject && (shortEnds > 0 || widows > 0 || warningCount === 0) && (
-              <span
-                className={`${styles.statusSeg} ${shortEnds === 0 && widows === 0 && warningCount === 0 ? styles.statusSegClean : ''}`}
-                data-seg="layout"
-              >
-                {shortEnds === 0 && widows === 0 && warningCount === 0 ? (
-                  <span data-testid="status-layout-clean">{t('status.layoutClean')}</span>
-                ) : (
-                  <>
-                    {shortEnds > 0 && (
-                      <button
-                        type="button"
-                        className={`${styles.statusLink} ${styles.statusLinkWarn}`}
-                        onClick={() => openInspector({ sections: ['trailing'], reveal: 'trailing' })}
-                      >
-                        {tp('status.shortEnds', shortEnds)}
-                      </button>
-                    )}
-                    {shortEnds > 0 && widows > 0 && (
-                      <span className={styles.statusSep} aria-hidden="true">
-                        ·
-                      </span>
-                    )}
-                    {widows > 0 && (
-                      <button
-                        type="button"
-                        className={`${styles.statusLink} ${styles.statusLinkWarn}`}
-                        onClick={() => openInspector({ sections: ['widows'], reveal: 'widows' })}
-                      >
-                        {tp('status.widows', widows)}
-                      </button>
-                    )}
-                  </>
+                {shortEnds > 0 && widows > 0 && (
+                  <span className={styles.statusSep} aria-hidden="true">
+                    ·
+                  </span>
                 )}
-              </span>
+                {widows > 0 && (
+                  <button
+                    type="button"
+                    className={`${styles.statusLink} ${styles.statusLinkWarn}`}
+                    data-testid="status-widows"
+                    onClick={() => openInspector({ sections: ['widows'], reveal: 'widows' })}
+                  >
+                    {tp('status.widows', widows)}
+                  </button>
+                )}
+              </>
             )}
-          </>
+          </span>
         )}
-      </div>
 
-      <div className={styles.statusActions} data-q-sheet-inert-target="">
-        {showDraftsPill && (
-          <QButton
-            variant="ghost"
-            size="xs"
-            className={styles.statusDrafts}
-            testId="status-text-drafts"
-            ariaLabel={tp('status.textDrafts', textDraftCount)}
-            title={t('status.textDraftsTip')}
-            icon={<FileEdit aria-hidden="true" />}
-            onClick={() => void jumpToTextDraft()}
-          >
-            {isPhone ? formatNumber(textDraftCount, 0) : tp('status.textDrafts', textDraftCount)}
-          </QButton>
-        )}
-        {oversize && dismissedOversize === oversize.key && (
-          <QButton
-            variant="ghost"
-            size="xs"
-            className={styles.statusOversize}
-            testId="status-oversize"
-            ariaLabel={t('oversize.reopen')}
-            title={t('oversize.reopen')}
-            icon={<Book aria-hidden="true" />}
-            onClick={() => setDismissedOversize(null)}
-          >
-            {!isPhone && t('oversize.reopen')}
-          </QButton>
-        )}
-        {warningCount > 0 && (
-          <QButton
-            variant="ghost"
-            size="xs"
-            testId="status-warnings"
-            title={warningTally.tip}
-            onClick={() =>
-              openInspector({ sections: warningTally.sections, reveal: warningTally.reveal })
-            }
-          >
-            <span className={styles.statusWarnDot} aria-hidden="true" />
-            {tp('status.warnings', warningCount)}
-          </QButton>
-        )}
-        {structure && (
-          <QButton
-            variant="ghost"
-            size="xs"
-            active={inspectorOpen}
-            pressed={inspectorOpen}
-            ariaLabel={t('status.inspectorToggle')}
-            title={isPhone ? t('status.inspectorToggle') : t('tip.inspector')}
-            testId="status-inspector-toggle"
-            className={isPhone ? styles.statusInspectorPhoneBtn : undefined}
-            icon={<Checklist />}
-            onClick={() => setInspectorOpen(!inspectorOpen)}
-          >
-            {isPhone ? (
-              <ChevronUp size={13} aria-hidden="true" />
-            ) : (
-              t('status.inspectorToggle')
-            )}
-          </QButton>
-        )}
+        <div className={styles.statusActions}>
+          {showDraftsPill && (
+            <QButton
+              variant="ghost"
+              size="xs"
+              className={styles.statusDrafts}
+              testId="status-text-drafts"
+              ariaLabel={tp('status.textDrafts', textDraftCount)}
+              title={t('status.textDraftsTip')}
+              icon={<FileEdit aria-hidden="true" />}
+              onClick={() => void jumpToTextDraft()}
+            >
+              {isPhone ? formatNumber(textDraftCount, 0) : tp('status.textDrafts', textDraftCount)}
+            </QButton>
+          )}
+          {oversize && dismissedOversize === oversize.key && (
+            <QButton
+              variant="ghost"
+              size="xs"
+              className={styles.statusOversize}
+              testId="status-oversize"
+              ariaLabel={t('oversize.reopen')}
+              title={t('oversize.reopen')}
+              icon={<Book aria-hidden="true" />}
+              onClick={() => setDismissedOversize(null)}
+            >
+              {!isPhone && t('oversize.reopen')}
+            </QButton>
+          )}
+          {warningCount > 0 && (
+            <QButton
+              variant="ghost"
+              size="xs"
+              testId="status-warnings"
+              title={warningTally.tip}
+              onClick={() =>
+                openInspector({ sections: warningTally.sections, reveal: warningTally.reveal })
+              }
+            >
+              <span className={styles.statusWarnDot} aria-hidden="true" />
+              {tp('status.warnings', warningCount)}
+            </QButton>
+          )}
+          {structure && (
+            <QButton
+              variant="ghost"
+              size="xs"
+              active={inspectorOpen}
+              pressed={inspectorOpen}
+              ariaLabel={t('status.inspectorToggle')}
+              title={isPhone ? t('status.inspectorToggle') : t('tip.inspector')}
+              testId="status-inspector-toggle"
+              className={isPhone ? styles.statusInspectorPhoneBtn : undefined}
+              icon={<Checklist />}
+              onClick={() => setInspectorOpen(!inspectorOpen)}
+            >
+              {isPhone ? (
+                <ChevronUp size={13} aria-hidden="true" />
+              ) : (
+                t('status.inspectorToggle')
+              )}
+            </QButton>
+          )}
+        </div>
       </div>
     </div>
   );

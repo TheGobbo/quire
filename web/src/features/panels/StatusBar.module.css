@@ -15,6 +15,11 @@
   flex-shrink: 0;
 }
 
+/* Layout belongs to the bar; this box only carries the sheet's inert flag. */
+.statusInert {
+  display: contents;
+}
+
 .statusBar :focus-visible {
   outline-offset: var(--q-focus-offset-inset);
   box-shadow: var(--q-focus-shadow-inset);
@@ -39,12 +44,35 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  min-width: 0;
+  /* Never narrower than the compile state; the readouts beside it take only spare room. */
   flex: 1 1 auto;
-  overflow: hidden;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
+}
+
+/* Zero width of its own, so every readout gives way before the findings and the compile state. */
+.statusReadouts {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 auto;
+  width: 0;
+  min-width: 0;
+  overflow: hidden;
   mask-image: linear-gradient(to right, black calc(100% - 24px), transparent);
+}
+
+/* Short endings and widows: the findings the warnings count leaves out. Only the compile state outlasts them. */
+.statusFindings {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  padding-inline: var(--q-space-1);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 
 /* One readout segment; the dot separator travels with it so hidden segments leave no stray dots. */
@@ -140,8 +168,15 @@
   display: inline-flex;
   align-items: center;
   gap: 7px;
+  /* Unlike the compile state it replaces, a long task name may end in an ellipsis. */
+  max-width: 50cqi;
   color: var(--q-accent);
   font-weight: 600;
+}
+
+.statusBusyText {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* Spinner used by busy states (inherits currentColor). */
@@ -173,6 +208,7 @@
 /* Declared after base rules so compact narrow overrides win the cascade. */
 @container (max-width: 480px) {
   .statusMetrics,
+  .statusReadouts,
   .statusSeg {
     gap: 5px;
   }
@@ -197,7 +233,7 @@
     padding-inline: 8px 4px;
   }
 
-  .statusMetrics {
+  .statusReadouts {
     flex-wrap: wrap;
     align-content: flex-start;
     height: var(--q-statusbar-h);
@@ -207,7 +243,16 @@
     -webkit-mask-image: none;
   }
 
-  .statusMetrics > * {
+  /* A line never wraps its first item, so an empty first item lets the first readout wrap away whole. */
+  .statusReadouts::before {
+    content: '';
+    width: 0;
+    height: var(--q-statusbar-h);
+    margin-inline-end: -6px;
+    flex-shrink: 0;
+  }
+
+  .statusReadouts > * {
     height: var(--q-statusbar-h);
     display: inline-flex;
     align-items: center;
@@ -230,5 +275,9 @@
 
   .statusActions > button {
     padding-inline: var(--q-space-2);
+  }
+
+  .statusFindings .statusLink {
+    min-height: var(--q-statusbar-h);
   }
 }

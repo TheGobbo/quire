@@ -249,6 +249,11 @@ pub enum WarningDetail {
         /// The fields to move toward zero to shrink the clip. Older payloads leave it empty.
         #[serde(default)]
         fields: Vec<ImpositionShiftField>,
+        /// Only the page box is known, not where the page prints (an imported PDF, or a book
+        /// not yet typeset). Its blank margins usually take the clip, so unless a whole page
+        /// is hidden the warning is a note. Older payloads count.
+        #[serde(default)]
+        ink_unknown: bool,
     },
     CreepClipsPage {
         loss_mm: f64,
@@ -917,10 +922,14 @@ impl WarningDetail {
             | Self::VerseParagraphsSet { .. }
             | Self::PreformattedWithoutMonospaceFont
             | Self::DrawnSmallCaps { .. } => true,
+            Self::BackPageClipped {
+                ink_unknown,
+                hidden_signatures,
+                ..
+            } => *ink_unknown && hidden_signatures.is_empty(),
             Self::TrimMarksSuppressed
             | Self::MixedSizeMarksSuppressed { .. }
             | Self::SpineBoundsSuppressed { .. }
-            | Self::BackPageClipped { .. }
             | Self::CreepClipsPage { .. }
             | Self::CreepLimited { .. }
             | Self::PageSidesSwapped
@@ -1311,6 +1320,7 @@ impl StructuredWarning {
         vertical: bool,
         hidden_signatures: Vec<usize>,
         fields: Vec<ImpositionShiftField>,
+        ink_unknown: bool,
     ) -> Self {
         let effect = if !hidden_signatures.is_empty() {
             "hide an entire page"
@@ -1330,6 +1340,7 @@ impl StructuredWarning {
                 vertical,
                 hidden_signatures,
                 fields,
+                ink_unknown,
             }),
         )
     }
@@ -3615,12 +3626,45 @@ mod tests {
         };
         let fields = ImpositionShiftField::reducing(&spec, [false; 2], [true, false]);
         assert_eq!(fields, [PrintOffsetX]);
-        let warning =
-            StructuredWarning::back_page_clipped(ClipSide::Back, true, false, vec![], fields);
+        let warning = StructuredWarning::back_page_clipped(
+            ClipSide::Back,
+            true,
+            false,
+            vec![],
+            fields,
+            false,
+        );
         assert_eq!(
             warning.message,
             "Print offsets clip a page on the back. Move paper middle X toward 0."
         );
+    }
+
+    /// A clip of a page box with unknown ink is a note, unless it hides a whole page. Known ink
+    /// always counts, and an older payload without the flag counts.
+    #[test]
+    fn page_box_clip_is_a_note_unless_it_hides_a_page() {
+        let clip = |hidden: Vec<usize>, ink_unknown| {
+            StructuredWarning::back_page_clipped(
+                ClipSide::Both,
+                true,
+                false,
+                hidden,
+                vec![],
+                ink_unknown,
+            )
+            .is_informational()
+        };
+        assert!(clip(vec![], true));
+        assert!(!clip(vec![2], true));
+        assert!(!clip(vec![], false));
+        assert!(!clip(vec![2], false));
+        let older: WarningDetail = serde_json::from_value(serde_json::json!({
+            "kind": "back_page_clipped", "side": "both", "horizontal": true, "vertical": false,
+            "hidden_signatures": [],
+        }))
+        .unwrap();
+        assert!(!older.is_informational());
     }
 
     /// Builds a sample of `kind` from serde's own errors: each missing field is added and its

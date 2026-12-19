@@ -160,7 +160,7 @@ describe('inspectorWarnings', () => {
       warningActionsFor({
         code: 'back_page_clipped',
         message: '',
-        detail: { kind: 'back_page_clipped', side: 'back', horizontal, vertical, hidden_signatures: [], fields },
+        detail: { kind: 'back_page_clipped', side: 'back', horizontal, vertical, hidden_signatures: [], fields, ink_unknown: false },
       }, enI18n).actions.map((action) => action.label);
     // Paper middle ΔX 3 with Back ΔX 2 moves the back by -1 mm: the core names Paper middle ΔX alone.
     expect(page(true, false, ['print_offset_x_mm'])).toEqual(['Paper middle ΔX']);
@@ -181,7 +181,7 @@ describe('inspectorWarnings', () => {
         code: 'back_page_clipped', message: '',
         detail: {
           kind: 'back_page_clipped', side, horizontal: true, vertical: true, hidden_signatures: [1],
-          fields: ['print_offset_x_mm', 'print_offset_y_mm', 'back_offset_x_mm', 'back_offset_y_mm'],
+          fields: ['print_offset_x_mm', 'print_offset_y_mm', 'back_offset_x_mm', 'back_offset_y_mm'], ink_unknown: false,
         },
       }, enI18n).actions) {
         expect(action.dialog).toBe('imposeOptions');

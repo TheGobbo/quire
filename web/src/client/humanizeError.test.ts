@@ -695,9 +695,9 @@ describe('humanizeError', () => {
     for (const { code, tr } of [{ code: 'en', tr: en }, ...NON_ENGLISH]) {
       for (const detail of [
         (side: ClipSide): WarningDetail =>
-          ({ kind: 'back_page_clipped', side, horizontal: true, vertical: false, hidden_signatures: [], fields: [] }),
+          ({ kind: 'back_page_clipped', side, horizontal: true, vertical: false, hidden_signatures: [], fields: [], ink_unknown: false }),
         (side: ClipSide): WarningDetail =>
-          ({ kind: 'back_page_clipped', side, horizontal: false, vertical: true, hidden_signatures: [1], fields: [] }),
+          ({ kind: 'back_page_clipped', side, horizontal: false, vertical: true, hidden_signatures: [1], fields: [], ink_unknown: false }),
         (side: ClipSide): WarningDetail =>
           ({ kind: 'back_marks_clipped', side, fold: true, trim: false, sewing: false, spine_bounds: false, collation: false, fields: [] }),
       ]) {
@@ -714,8 +714,8 @@ describe('humanizeError', () => {
     // Paper middle ΔX 3 with Back ΔX 2 moves the back by -1 mm: only Paper middle ΔX shrinks that clip.
     const fields: ImpositionShiftField[] = ['print_offset_x_mm'];
     const details: WarningDetail[] = [
-      { kind: 'back_page_clipped', side: 'back', horizontal: true, vertical: false, hidden_signatures: [], fields },
-      { kind: 'back_page_clipped', side: 'back', horizontal: true, vertical: false, hidden_signatures: [1], fields },
+      { kind: 'back_page_clipped', side: 'back', horizontal: true, vertical: false, hidden_signatures: [], fields, ink_unknown: false },
+      { kind: 'back_page_clipped', side: 'back', horizontal: true, vertical: false, hidden_signatures: [1], fields, ink_unknown: false },
       {
         kind: 'back_marks_clipped', side: 'back', fold: true, trim: false, sewing: false,
         spine_bounds: false, collation: false, fields,
@@ -730,7 +730,7 @@ describe('humanizeError', () => {
     }
     const both: WarningDetail = {
       kind: 'back_page_clipped', side: 'both', horizontal: true, vertical: true, hidden_signatures: [],
-      fields: ['print_offset_y_mm', 'back_offset_x_mm'],
+      fields: ['print_offset_y_mm', 'back_offset_x_mm'], ink_unknown: false,
     };
     const text = formatStructuredWarning({ code: 'back_page_clipped', message: '', detail: both }, en);
     expect(text).toContain('Paper middle ΔY');
@@ -773,11 +773,11 @@ describe('humanizeError', () => {
       { kind: 'creep_limited', required_mm: 17.2, applied_mm: 15 },
       { kind: 'creep_clips_page', loss_mm: 3, hidden_signatures: [] },
       { kind: 'creep_clips_page', loss_mm: 12, hidden_signatures: [1] },
-      { kind: 'back_page_clipped', side: 'back', horizontal: true, vertical: false, hidden_signatures: [1], fields: ['back_offset_x_mm'] },
-      { kind: 'back_page_clipped', side: 'back', horizontal: true, vertical: true, hidden_signatures: [], fields: ['back_offset_x_mm', 'back_offset_y_mm'] },
+      { kind: 'back_page_clipped', side: 'back', horizontal: true, vertical: false, hidden_signatures: [1], fields: ['back_offset_x_mm'], ink_unknown: false },
+      { kind: 'back_page_clipped', side: 'back', horizontal: true, vertical: true, hidden_signatures: [], fields: ['back_offset_x_mm', 'back_offset_y_mm'], ink_unknown: false },
       { kind: 'back_marks_clipped', side: 'back', fold: true, trim: false, sewing: true, spine_bounds: false, collation: false, fields: ['back_offset_y_mm'] },
-      { kind: 'back_page_clipped', side: 'front', horizontal: false, vertical: true, hidden_signatures: [], fields: ['print_offset_y_mm'] },
-      { kind: 'back_page_clipped', side: 'both', horizontal: true, vertical: false, hidden_signatures: [2], fields: ['print_offset_x_mm'] },
+      { kind: 'back_page_clipped', side: 'front', horizontal: false, vertical: true, hidden_signatures: [], fields: ['print_offset_y_mm'], ink_unknown: false },
+      { kind: 'back_page_clipped', side: 'both', horizontal: true, vertical: false, hidden_signatures: [2], fields: ['print_offset_x_mm'], ink_unknown: false },
       { kind: 'back_marks_clipped', side: 'front', fold: false, trim: true, sewing: false, spine_bounds: false, collation: false, fields: ['print_offset_x_mm'] },
       { kind: 'back_marks_clipped', side: 'both', fold: true, trim: true, sewing: false, spine_bounds: false, collation: false, fields: ['print_offset_y_mm'] },
       { kind: 'spine_bounds_suppressed', head: true, tail: false },

@@ -304,6 +304,23 @@ it('gives screen readers the sentence behind every short line', async () => {
   });
 });
 
+it('names the download a print note came from', async () => {
+  const clip = notice('back_page_clipped', {
+    kind: 'back_page_clipped', side: 'back', horizontal: true, vertical: false, hidden_signatures: [],
+    fields: ['back_offset_x_mm'], ink_unknown: true,
+  }, true);
+  for (const [target, label] of [[3, 'Signature 3 PDF'], ['zip', 'All signatures (ZIP)']] as const) {
+    await withWarnings({}, (host, store) => {
+      act(() => store.setState((s) => ({
+        inspectorPrintReport: { target, warnings: [clip], volumeId: 1, version: s.structure!.state_version },
+      })));
+      const note = host.querySelector('[data-testid="inspector-info-note-0"]')!.textContent!;
+      expect(note.startsWith(`${label} · `)).toBe(true);
+      expect(note).toContain('Back ΔX');
+    });
+  }
+});
+
 it('keeps the notes of every combined file, and one line for a single file', async () => {
   const structure_decision: StructureDecision = {
     policy: 'auto', split_rule: 'markdown_h1_chapters', part_level: null, chapter_level: 1,
