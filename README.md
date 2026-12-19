@@ -21,7 +21,7 @@ quire                                                  # start the Studio and op
 quire serve --open --port 7420                         # Studio and Streamable HTTP MCP at /mcp
 quire mcp-config --port 7420                           # print MCP setup snippets for Claude Code and JSON clients
 quire mcp                                              # MCP server over stdio
-quire calibrate --out calibration-a4.pdf --flip short  # one A4 duplex sheet to check printer alignment
+quire calibrate --out calibration-a4.pdf               # one A4 duplex sheet to check printer alignment
 ```
 
 `quire serve` listens on loopback only. To reach it from another device, use an SSH tunnel or
