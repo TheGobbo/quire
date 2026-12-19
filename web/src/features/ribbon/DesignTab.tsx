@@ -29,8 +29,8 @@ function leadingRange(size: number, ratio: NumericBound) {
 
 /**
  * Design ribbon, the Spread view's tab: the page (size and margins, and the book's own pages), the
- * type, the paragraph, the book's options and presets, and the full typeset. Fonts & Ornaments opens beside the font list, the library that
- * fills it.
+ * type, the paragraph, the book's options and presets, and the full typeset. Fonts & Ornaments,
+ * the library that fills the font list, opens beside it.
  */
 export function DesignTab({ fontFamilies }: { fontFamilies: string[] }) {
   const { locale, t, formatNumber } = useI18n();

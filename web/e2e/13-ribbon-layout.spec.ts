@@ -615,25 +615,35 @@ test.describe('focus in the touch ribbon', () => {
     await expect(page.getByTestId('signatures-dialog')).toBeVisible();
   });
 
-  test('a tablet opens Page & Paper from a 36x24 launcher that leaves the Print ribbon its width', async ({ page }) => {
+  test('a tablet opens Page & Paper and Printer & duplex from 36x24 launchers that leave the Print ribbon its width', async ({ page }) => {
     await openTutorial(page, { width: 1024, height: 768 });
     await page.getByTestId('ribbon-tab-print').tap();
     await settleRibbon(page);
-    const launcher = page.getByTestId('ribbon-impose-page-paper');
+    const launchers = ['ribbon-impose-page-paper', 'ribbon-printer-options'] as const;
     for (const custom of [false, true]) {
       if (custom) {
         await page.getByTestId('select-sheet-preset').tap();
         await page.getByRole('option', { name: 'Custom (mm)' }).tap();
         await expect(page.getByTestId('input-sheet-width')).toBeVisible();
       }
-      const box = (await launcher.boundingBox())!;
-      expect(box.width, `custom ${custom}: width`).toBeGreaterThanOrEqual(36);
-      expect(box.height, `custom ${custom}: height`).toBeGreaterThanOrEqual(24);
+      for (const launcher of launchers) {
+        const box = (await page.getByTestId(launcher).boundingBox())!;
+        expect(box.width, `${launcher}, custom ${custom}: width`).toBeGreaterThanOrEqual(36);
+        expect(box.height, `${launcher}, custom ${custom}: height`).toBeGreaterThanOrEqual(24);
+      }
       expect((await measureTab(page, 'print')).overflow, `custom ${custom}: track`).toBe(0);
       await expectCleanBars(page, `touch impose, custom ${custom}`);
     }
-    await launcher.tap();
+    await page.getByTestId('ribbon-impose-page-paper').tap();
     await expect(page.getByTestId('page-paper-dialog')).toBeVisible();
+    await page.getByTestId('page-paper-close').tap();
+    await expect(page.getByTestId('page-paper-dialog')).toBeHidden();
+    // The Printer launcher opens Impose Options on the section it is named for.
+    await page.getByTestId('ribbon-printer-options').tap();
+    const options = page.getByTestId('impose-options-dialog');
+    await expect(options).toBeVisible();
+    await expect(options.getByTestId('options-section-duplex')).toHaveAttribute('aria-selected', 'true');
+    await expect(options.getByTestId('select-duplex-mode-dialog')).toBeVisible();
   });
 
   test('tapping a number field at the track edge leaves its caret under the pointer', async ({ page }) => {

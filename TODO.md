@@ -17,7 +17,7 @@ record of finished work here. New features go in [docs/IDEAS.md](docs/IDEAS.md).
 
 - **Fold order for a stack folded together.** The sheets PDF is right for "fold each sheet, then nest", but a
   stack folded together scrambles Quarto and up with more than one sheet per signature. The owner chose to do
-  nothing this release. Lean: fold steps in the print check and next to the Signatures Map, a printed sheet
+  nothing this release. Lean: fold steps in the print check and next to the Signatures dialog's Map view, a printed sheet
   label ("Sig 2, sheet 3 of 4, front"), and one sheet per signature by default for Quarto, Octavo and
   Sextodecimo. A "fold the stack together" method can come later; it takes days (core, creep, sewing marks,
   proofs, presets, sheet cap). Report: `/mnt/storage/quire-bizarro/fold-order-report.md` on bizarro, with the

@@ -737,7 +737,7 @@ test.describe('Mobile & phone UX invariants', () => {
     await expect(sheet).toBeHidden();
   });
 
-  test('360x740 German fits all five ribbon tabs, Settings wraps cleanly, 1p/2p toggle & Sheets swipe work', async ({
+  test('360x740 German fits all four ribbon tabs, Settings wraps cleanly, 1p/2p toggle & Sheets swipe work', async ({
     page,
   }) => {
     await page.addInitScript(() => {
@@ -762,7 +762,7 @@ test.describe('Mobile & phone UX invariants', () => {
     expect(Math.abs(settingsBtnBox.y - redoBtnBox.y)).toBeLessThan(12);
     expect(settingsBtnBox.x + settingsBtnBox.width).toBeLessThanOrEqual(360.5);
 
-    // Every German tab (including the longest, "Gestaltung") fits with active label + 4 icons at 360px.
+    // Every German tab (including the longest, "Gestaltung") fits with active label + 3 icons at 360px.
     for (const tabId of ['file', 'manuscript', 'design', 'print'] as const) {
       await page.getByTestId(`ribbon-tab-${tabId}`).click();
       const tabState = await page.evaluate((activeId) => {
@@ -1144,6 +1144,22 @@ test.describe('Mobile & phone UX invariants', () => {
       await launcher.click();
       await expect(page.getByTestId('page-paper-dialog')).toBeVisible();
       await expectTargets(['sheet-orientation-portrait-dialog', 'sheet-orientation-landscape-dialog']);
+      await page.getByTestId('page-paper-close').click();
+      await expect(page.getByTestId('page-paper-dialog')).toBeHidden();
+      // The Printer launcher ends the Printer heading and opens Impose Options on its section.
+      const printer = await ribbonControl(page, 'print', 'ribbon-printer-options');
+      await settleAnimations(page);
+      await expectTargets(['ribbon-printer-options']);
+      await printer.click();
+      const options = page.getByTestId('impose-options-dialog');
+      await expect(options).toBeVisible();
+      await expect(options.getByTestId('options-section-duplex')).toHaveAttribute('aria-selected', 'true');
+      await page.getByTestId('impose-options-close').click();
+      await expect(options).toBeHidden();
+      // Fonts & Ornaments sits beside the font list on the Design sheet.
+      await ribbonControl(page, 'design', 'ribbon-design-fonts');
+      await settleAnimations(page);
+      await expectTargets(['ribbon-design-fonts']);
     } finally {
       await page.close({ runBeforeUnload: true }).catch(() => undefined);
       await context.close();
