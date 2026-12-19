@@ -172,6 +172,13 @@ pub fn quire_version() -> String {
     QUIRE_VERSION.to_string()
 }
 
+/// Every setting `reset_settings` takes, by patch field name, as `SettingFields` JSON.
+#[wasm_bindgen]
+pub fn resettable_settings() -> String {
+    serde_json::to_string(&quire_core::session::resettable_settings())
+        .expect("setting names are strings")
+}
+
 /// A shelf preview does not open the project or disturb the current session.
 #[wasm_bindgen]
 pub fn shelf_cover_png(bytes: &[u8]) -> Option<Vec<u8>> {

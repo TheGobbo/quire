@@ -634,3 +634,56 @@ fn a_stale_version_refuses_the_reset() {
     assert!(matches!(result, Err(SessionError::StalePreview { .. })));
     assert_eq!(view(&session).state_version, version);
 }
+
+#[test]
+fn a_page_range_the_typeset_book_outgrew_never_blocks_a_reset() {
+    let work = MarkdownImporter.import(PLAIN.as_bytes()).unwrap();
+    let Some(mut session) = common::make_session(work, true) else {
+        return;
+    };
+    session
+        .set_imposition(
+            1,
+            imposition(json!({ "page_range": "1-400", "fold_marks": true })),
+        )
+        .unwrap();
+    session
+        .set_typography(1, typography(json!({ "chapter_start": "next_page" })))
+        .unwrap();
+    let pages = session.compile_and_inspect(1).unwrap().total_pages;
+    assert!(pages < 400, "the range now names pages the book lacks");
+
+    // Neither reset names the range, so neither checks it against the typeset pages.
+    let after = reset(&mut session, &["chapter_start"], &[]).unwrap();
+    assert_eq!(
+        after.layout.chapter_start,
+        LayoutSpec::default().chapter_start
+    );
+    let after = reset(&mut session, &[], &["fold_marks"]).unwrap();
+    assert!(!after.imposition.fold_marks);
+    assert_eq!(after.imposition.page_range.as_deref(), Some("1-400"));
+    assert_eq!(after.non_default.imposition, ["page_range"]);
+
+    // A reset of the range itself clears it.
+    let after = reset(&mut session, &[], &["page_range"]).unwrap();
+    assert_eq!(after.imposition.page_range, None);
+    assert!(after.non_default.imposition.is_empty());
+}
+
+#[test]
+fn a_blank_contents_title_is_the_default_title() {
+    let mut session = book(PLAIN, None);
+    for blank in ["", "   ", " Contents "] {
+        let settings = session
+            .set_typography(1, typography(json!({ "toc": { "title": blank } })))
+            .unwrap();
+        assert!(
+            settings.non_default.typography.is_empty(),
+            "{blank:?} prints the default heading"
+        );
+    }
+    let settings = session
+        .set_typography(1, typography(json!({ "toc": { "title": "Index" } })))
+        .unwrap();
+    assert_eq!(settings.non_default.typography, ["toc"]);
+}

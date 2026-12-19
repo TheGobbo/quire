@@ -131,6 +131,9 @@ describe.each(routes)('draft ownership on the way to $child', (route) => {
     await click(route.leave);
     await click(route.prefix + '-reset');
     await click(close);
+    // The reset waits for the write already sent, and Close for the reset; neither leaves.
+    expect(modal()?.kind).toBe(route.parent);
+    await release();
     expect(modal()).toBeNull();
     await act(async () => show());
     await click('options-section-' + route.next);

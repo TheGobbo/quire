@@ -5,7 +5,12 @@ import { useSectionReset } from '@/features/useSectionReset';
 import { useI18n } from '@/i18n';
 import { suspendedModalOf } from '@/state/store/helpers';
 import { useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
-import { QOptionsDialog, scrollElementIntoContainer, useBlurCommitField } from '@/ui';
+import {
+  type BlurCommitField,
+  QOptionsDialog,
+  scrollElementIntoContainer,
+  useBlurCommitField,
+} from '@/ui';
 import { BookOpen, FileText, RotateCcw, StackedPages } from '@/ui/icons';
 import { woodcutAlphabet } from '@/features/panels/assetNames';
 import { BOOK_OPTIONS_RESET_FIELDS, buildBookOptionsSections, toTypographyPatch } from './bookOptions.options';
@@ -253,8 +258,8 @@ export function BookOptionsDialog({ fontFamilies }: { fontFamilies: string[] }) 
     toc: tocDraft !== null ? { ...toc, title: tocDraft } : toc,
   };
 
-  // Each section resets its own settings and drops only its own text drafts.
-  const sectionDrafts: Readonly<Record<string, readonly (typeof sceneBreakField)[]>> = {
+  // Each section resets its own settings and, once core confirms it, drops only its own drafts.
+  const sectionDrafts: Readonly<Record<string, readonly BlurCommitField[]>> = {
     opener: [labelTextField],
     accent: [inkField],
     openings: [sceneBreakField],
@@ -263,16 +268,9 @@ export function BookOptionsDialog({ fontFamilies }: { fontFamilies: string[] }) 
   const resetSections = sections.map((section) => {
     const fields = BOOK_OPTIONS_RESET_FIELDS[section.id];
     if (!fields) return section;
-    const drafts = sectionDrafts[section.id] ?? [];
     return {
       ...section,
-      reset: sectionReset(fields, {
-        hasDrafts: drafts.some((field) => field.draft !== null),
-        onBeforeReset: () => {
-          invalidate();
-          for (const field of drafts) field.cancel();
-        },
-      }),
+      reset: sectionReset(fields, { drafts: sectionDrafts[section.id], onBeforeReset: invalidate }),
     };
   });
 

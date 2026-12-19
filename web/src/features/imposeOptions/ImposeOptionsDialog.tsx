@@ -486,12 +486,9 @@ export function ImposeOptionsDialog() {
   const estimatedRange = compiledTotalPages === null && planWarnings.some(
     (w) => w.code === 'page_range_applied' || w.code === 'page_range_invalid',
   );
-  // Each section resets its own settings; Signatures drops its own text drafts with them.
+  // Each section resets its own settings; once core confirms it, Signatures drops its own drafts.
   const sectionOptions: Readonly<Record<string, SectionResetOptions>> = {
-    signatures: {
-      hasDrafts: customSigsField.draft !== null || pageRangeField.draft !== null,
-      onBeforeReset: cancelPendingTextDrafts,
-    },
+    signatures: { drafts: [customSigsField, pageRangeField] },
     layout: { onAfterReset: sheetPicks.clearCustom },
     creep: { onAfterReset: () => setResetNonce((n) => n + 1) },
   };
@@ -531,10 +528,7 @@ export function ImposeOptionsDialog() {
       ...section,
       reset: sectionReset(fields, {
         ...sectionOptions[section.id],
-        onBeforeReset: () => {
-          invalidate();
-          sectionOptions[section.id]?.onBeforeReset?.();
-        },
+        onBeforeReset: invalidate,
       }),
     };
   });
@@ -543,7 +537,6 @@ export function ImposeOptionsDialog() {
     ...imp,
     paper_caliper_mm: caliperMm,
   };
-
 
   const format = imp.format ?? 'folio';
   const defaultCreepView: CreepView = format === 'folio' ? 'edge' : 'sheet';

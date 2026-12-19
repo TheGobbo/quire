@@ -58,6 +58,7 @@ export {
 } from './useOptionsState';
 export {
   useBlurCommitField,
+  type BlurCommitField,
   type BlurCommitOptions,
   type TextCommitField,
 } from './useBlurCommitField';

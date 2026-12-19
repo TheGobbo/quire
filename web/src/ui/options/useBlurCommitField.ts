@@ -12,6 +12,13 @@ export interface TextCommitField {
 
 export interface BlurCommitField extends TextCommitField {
   commit: () => Promise<boolean>;
+  /**
+   * Holds every commit until the returned release runs, so a blur while the setting is being
+   * reset cannot write the draft over the reset. `release(true)` drops the draft as part of that
+   * reset, and a held commit (such as a Close pressed meanwhile) then finds nothing to save;
+   * `release(false)` lets a held commit save the draft as usual.
+   */
+  hold: () => (discard: boolean) => void;
 }
 
 export interface BlurCommitOptions<TScope = void> {
@@ -57,6 +64,7 @@ export function useBlurCommitField<TScope = void>(
   const saveRef = useRef(save);
   const fallbackErrorRef = useRef(fallbackError);
   const optsRef = useRef(opts);
+  const heldRef = useRef<Promise<void> | null>(null);
   useEffect(() => {
     committedRef.current = committedValue;
     saveRef.current = save;
@@ -86,7 +94,27 @@ export function useBlurCommitField<TScope = void>(
     setError(null);
   }, [setError]);
 
+  const hold = useCallback(() => {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    heldRef.current = held;
+    return (discard: boolean) => {
+      if (discard) {
+        // Not a user edit: the reset already superseded earlier commits, and one queued
+        // behind it must still complete.
+        submittedRef.current = null;
+        inFlightRef.current = null;
+        draftRef.current = null;
+        setDraftState(null);
+        setError(null);
+      }
+      if (heldRef.current === held) heldRef.current = null;
+      release();
+    };
+  }, [setError]);
+
   const commit = useCallback(async (): Promise<boolean> => {
+    while (heldRef.current) await heldRef.current;
     const val = draftRef.current;
     if (val === null) return true;
     const isScopeCurrent = (scope: TScope) => optsRef.current.isScopeCurrent?.(scope) ?? true;
@@ -140,5 +168,5 @@ export function useBlurCommitField<TScope = void>(
     return run;
   }, [setError]);
 
-  return { inputRef, draft, error, setDraft, commit, cancel };
+  return { inputRef, draft, error, setDraft, commit, cancel, hold };
 }

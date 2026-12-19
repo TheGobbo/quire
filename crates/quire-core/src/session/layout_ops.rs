@@ -655,7 +655,7 @@ fn apply_node_overrides(
 }
 
 /// The page count a page range is checked against: the PDF source's, or the compiled book's.
-pub(super) fn compiled_total_pages(session: &QuireSession, volume_id: u32) -> Option<usize> {
+fn compiled_total_pages(session: &QuireSession, volume_id: u32) -> Option<usize> {
     session
         .project
         .as_ref()

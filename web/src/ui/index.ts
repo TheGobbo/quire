@@ -217,6 +217,7 @@ export {
   type QOptionsFieldProps,
   type QOptionsNoteProps,
   type QOptionsSheetProps,
+  type BlurCommitField,
   type TextCommitField,
   type UseOptionsStateOptions,
 } from './options';

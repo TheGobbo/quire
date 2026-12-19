@@ -9,6 +9,7 @@ import { buildSignatureRuns, signatureSlot } from '@/features/canvas/signatureRu
 import type {
   DuplexMode,
   ImpositionPreviewResult,
+  SettingFields,
   SettingResetFields,
   SignaturePlan,
   VolumeSettingsView,
@@ -52,6 +53,7 @@ import {
   font_upload_name,
   initSync,
   normalized_asset_key,
+  resettable_settings,
   validate_font_upload,
 } from '@/wasm-pkg/quire_wasm.js';
 
@@ -478,52 +480,36 @@ describe('quire-core mirror parity', () => {
 
   it('resets every dialog setting in core, and names the settings no dialog resets yet', () => {
     initSync({ module: readFileSync(path.join(REPO_ROOT, 'web/src/wasm-pkg/quire_wasm_bg.wasm')) });
-    const s = new WasmQuireSession();
-    /** Core's resettable names for one side, from the refusal it gives an unknown name. */
-    const resettable = (side: 'typography' | 'imposition') => {
-      try {
-        s.execute_command(JSON.stringify({ reset_settings: { volume_id: 1, [side]: ['no_such_setting'] } }));
-      } catch (err) {
-        const listed = /Resettable \w+ fields: (.+)$/.exec((err as Error).message)?.[1];
-        if (listed) return listed.split(', ');
-      }
-      throw new Error(`core named no resettable ${side} fields`);
+    const core: Record<keyof SettingFields, string[]> = JSON.parse(resettable_settings());
+    const dialogs: SettingResetFields[] = [
+      PAGE_PAPER_RESET_FIELDS,
+      ...Object.values(BOOK_OPTIONS_RESET_FIELDS),
+      ...Object.values(IMPOSE_OPTIONS_RESET_FIELDS),
+    ];
+    const named = {
+      typography: new Set<string>(dialogs.flatMap((fields) => fields.typography ?? [])),
+      imposition: new Set<string>(dialogs.flatMap((fields) => fields.imposition ?? [])),
     };
-    try {
-      s.import_source_named('book.md', new TextEncoder().encode('# One\n\nText.\n'));
-      const core = { typography: resettable('typography'), imposition: resettable('imposition') };
-      const dialogs: SettingResetFields[] = [
-        PAGE_PAPER_RESET_FIELDS,
-        ...Object.values(BOOK_OPTIONS_RESET_FIELDS),
-        ...Object.values(IMPOSE_OPTIONS_RESET_FIELDS),
-      ];
-      const named = {
-        typography: new Set<string>(dialogs.flatMap((fields) => fields.typography ?? [])),
-        imposition: new Set<string>(dialogs.flatMap((fields) => fields.imposition ?? [])),
-      };
-      // Every name a dialog sends is one core resets.
-      for (const side of ['typography', 'imposition'] as const) {
-        expect([...named[side]].filter((key) => !core[side].includes(key)), side).toEqual([]);
-      }
-      // What no dialog resets yet: the body type on the Typeset ribbon, and the Signatures Map.
-      expect(core.typography.filter((key) => !named.typography.has(key)).sort()).toEqual([
-        'font_family', 'font_size_pt', 'hyphenate', 'indent_em', 'justify', 'leading_pt', 'widow_orphan_control',
-      ]);
-      expect(core.imposition.filter((key) => !named.imposition.has(key)).sort()).toEqual([
-        'back_flyleaves', 'balance_signatures', 'blank_placement', 'front_flyleaves', 'uniform_signatures',
-      ]);
-      // Page & Paper and Impose Options both reset the paper, the fold and (with Book Options) the
-      // binding direction until those settings have one home.
-      const twice = (side: 'typography' | 'imposition') => {
-        const seen = new Map<string, number>();
-        for (const key of dialogs.flatMap((fields) => fields[side] ?? [])) seen.set(key, (seen.get(key) ?? 0) + 1);
-        return [...seen].filter(([, count]) => count > 1).map(([key]) => key).sort();
-      };
-      expect(twice('typography')).toEqual([]);
-      expect(twice('imposition')).toEqual(['format', 'page_direction', 'sheet_height_mm', 'sheet_width_mm']);
-    } finally {
-      s.free();
+    // Every name a dialog sends is one core resets.
+    for (const side of ['typography', 'imposition'] as const) {
+      expect([...named[side]].filter((key) => !core[side].includes(key)), side).toEqual([]);
     }
+    // What no dialog resets yet: the body type on the Typeset ribbon, and the Signatures Map.
+    expect(core.typography.filter((key) => !named.typography.has(key)).sort()).toEqual([
+      'font_family', 'font_size_pt', 'hyphenate', 'indent_em', 'justify', 'leading_pt', 'widow_orphan_control',
+    ]);
+    expect(core.imposition.filter((key) => !named.imposition.has(key)).sort()).toEqual([
+      'back_flyleaves', 'balance_signatures', 'blank_placement', 'front_flyleaves', 'uniform_signatures',
+    ]);
+    // Page & Paper and Impose Options both reset the paper, the fold and (with Book Options) the
+    // binding direction until those settings have one home.
+    const twice = (side: 'typography' | 'imposition') => {
+      const seen = new Map<string, number>();
+      for (const key of dialogs.flatMap((fields) => fields[side] ?? [])) seen.set(key, (seen.get(key) ?? 0) + 1);
+      return [...seen].filter(([, count]) => count > 1).map(([key]) => key).sort();
+    };
+    expect(twice('typography')).toEqual([]);
+    expect(twice('imposition')).toEqual(['format', 'page_direction', 'sheet_height_mm', 'sheet_width_mm']);
   });
 
   it('withholds oversized rasters from WASM previews while retaining the original files', () => {
