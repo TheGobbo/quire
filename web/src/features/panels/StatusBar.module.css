@@ -238,6 +238,15 @@
     -webkit-mask-image: none;
   }
 
+  /* A line never wraps its first item, so an empty first item lets the first readout wrap away whole. */
+  .statusReadouts::before {
+    content: '';
+    width: 0;
+    height: var(--q-statusbar-h);
+    margin-inline-end: -6px;
+    flex-shrink: 0;
+  }
+
   .statusReadouts > * {
     height: var(--q-statusbar-h);
     display: inline-flex;
