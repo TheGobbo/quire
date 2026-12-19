@@ -1,7 +1,8 @@
 //! Print settings belong to the new file. Reusing a source catalog's
 //! copy count, page range or scaling can change what comes out of the printer.
 use crate::model::{
-    CreepMode, DuplexMode, FlipEdge, ImpositionFormat, ImpositionSpec, PageDirection, QUIRE_VERSION,
+    CreepMode, DuplexMode, FlipEdge, ImpositionFormat, ImpositionSpec, PageDirection,
+    QUIRE_VERSION, ScalingMode,
 };
 use lopdf::{Dictionary, Document, Object};
 
@@ -47,15 +48,20 @@ pub(crate) fn for_print(duplex: Option<FlipEdge>, direction: Option<PageDirectio
 }
 
 /// What a print file was made for. Imposed sheets also depend on the creep the
-/// job applied and the paper caliper it read.
+/// job applied and the paper caliper it read. A test print's spec is rewritten
+/// for one sample sheet, so its file says it is one.
 pub(crate) enum PrintFile {
-    Sheets { creep_mm: f64, caliper_mm: f64 },
+    Sheets {
+        test_print: bool,
+        creep_mm: f64,
+        caliper_mm: f64,
+    },
     Calibration,
 }
 
 /// Records the settings behind a print file in `/Info /Keywords`, so a file found
-/// later says how it was made. Every other document information entry, such as
-/// the source's title and author, stays as it was.
+/// later says how it was made. A source's own keywords are replaced; every other
+/// document information entry, such as its title and author, stays as it was.
 pub(crate) fn record_settings(doc: &mut Document, spec: &ImpositionSpec, file: &PrintFile) {
     let keywords = Object::string_literal(settings_keywords(spec, file));
     let info_id = doc.trailer.get(b"Info").and_then(Object::as_reference).ok();
@@ -73,16 +79,31 @@ pub(crate) fn record_settings(doc: &mut Document, spec: &ImpositionSpec, file: &
     }
 }
 
+/// Millimetres to the hundredth, so a size worked out in inches, such as
+/// 8.5 x 25.4, prints as the 215.9 it means.
+fn hundredths(mm: f64) -> f64 {
+    (mm * 100.0).round() / 100.0
+}
+
+/// A signed length to the hundredth. Rounding first and then adding zero
+/// prints any value that rounds to zero, a negative zero included, as +0.00.
+pub(crate) fn signed_mm(mm: f64) -> String {
+    format!("{:+.2}", hundredths(mm) + 0.0)
+}
+
 /// Plain ASCII naming no path, person or time, so the same settings always give
 /// the same bytes.
 fn settings_keywords(spec: &ImpositionSpec, file: &PrintFile) -> String {
-    // Adding zero prints a negative zero as +0.00.
-    let pair = |x: f64, y: f64| format!("{:+.2}/{:+.2} mm", x + 0.0, y + 0.0);
+    let pair = |x: f64, y: f64| format!("{}/{} mm", signed_mm(x), signed_mm(y));
     let flip = match spec.flip_edge {
         FlipEdge::ShortEdge => "short-edge flip",
         FlipEdge::LongEdge => "long-edge flip",
     };
-    let sheet = format!("{}x{} mm", spec.sheet_width_mm, spec.sheet_height_mm);
+    let sheet = format!(
+        "{}x{} mm",
+        hundredths(spec.sheet_width_mm),
+        hundredths(spec.sheet_height_mm)
+    );
     let offsets = format!(
         "middle {}; back {}",
         pair(spec.print_offset_x_mm, spec.print_offset_y_mm),
@@ -93,9 +114,11 @@ fn settings_keywords(spec: &ImpositionSpec, file: &PrintFile) -> String {
             format!("Quire {QUIRE_VERSION}; Calibration sheet; {sheet}; {flip}; {offsets}")
         }
         PrintFile::Sheets {
+            test_print,
             creep_mm,
             caliper_mm,
         } => {
+            let kind = if *test_print { "Test print; " } else { "" };
             let format = match spec.format {
                 ImpositionFormat::Folio => "Folio",
                 ImpositionFormat::Quarto => "Quarto",
@@ -112,12 +135,45 @@ fn settings_keywords(spec: &ImpositionSpec, file: &PrintFile) -> String {
                 CreepMode::Auto => "auto",
                 CreepMode::Manual => "manual",
             };
+            let scaling = match spec.scaling_mode {
+                ScalingMode::Original => "original",
+                ScalingMode::Fit => "fit",
+            };
             format!(
-                "Quire {QUIRE_VERSION}; {format}; {sheet}; {duplex}; {flip}; {offsets}; \
-                 creep {creep} {:.2} mm; caliper {:.3} mm",
-                creep_mm + 0.0,
-                caliper_mm
+                "Quire {QUIRE_VERSION}; {kind}{format}; {sheet}; {duplex}; {flip}; {offsets}; \
+                 creep {creep} {:.2} mm; caliper {:.3} mm; margin {:.2} mm; scaling {scaling}",
+                hundredths(*creep_mm) + 0.0,
+                caliper_mm,
+                hundredths(spec.sheet_margin_mm) + 0.0
             )
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A Letter sheet worked out in inches and a correction that rounds to zero
+    /// print as the values they mean.
+    #[test]
+    fn keywords_print_rounded_sizes_and_never_a_negative_zero() {
+        let spec = ImpositionSpec {
+            sheet_width_mm: 8.5 * 25.4,
+            sheet_height_mm: 11.0 * 25.4,
+            print_offset_x_mm: -0.004,
+            print_offset_y_mm: -0.0,
+            back_offset_x_mm: 0.004,
+            back_offset_y_mm: -1.256,
+            ..Default::default()
+        };
+        assert_eq!(signed_mm(-0.004), "+0.00");
+        let keywords = settings_keywords(&spec, &PrintFile::Calibration);
+        assert!(
+            keywords.ends_with(
+                "; 215.9x279.4 mm; long-edge flip; middle +0.00/+0.00 mm; back +0.00/-1.26 mm"
+            ),
+            "{keywords}"
+        );
     }
 }
