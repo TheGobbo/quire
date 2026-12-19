@@ -32,8 +32,9 @@ into the release tag, which is where the GitHub release notes come from.
   verse and preformatted text.
 - Quire tells you when an EPUB hides text behind an unclosed tag, when your heading choice uses a level
   the file does not have, and why a title page from your file is left out of print.
-- Export the edited manuscript as EPUB, Word, Markdown or Typst source. Open the export again and it
-  keeps what its format can hold. Markdown export says what it had to drop.
+- Export the edited manuscript as EPUB, Word, Markdown or Typst source. Opening an export again now
+  brings back much more of the book, though some details can still change. Markdown export says what it
+  had to drop.
 - Replacing the manuscript with Quire's own export keeps the chapters you left out of print, and finds
   each picture by what it shows, even in another file format.
 
