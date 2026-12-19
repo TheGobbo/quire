@@ -5,14 +5,14 @@
 
 use crate::error::SessionError;
 use crate::impose::ImpositionSpec;
-use crate::model::layout::carry_margins;
+use crate::model::layout::{DEFAULT_TOC_TITLE, carry_margins};
 use crate::model::{
     AccentTargets, AccentTargetsPatch, BookDefaults, LayoutSpec, PageSizeMode, PhysicalBook,
     TocConfig,
 };
 use crate::trace::Stopwatch;
 
-use super::layout_ops::{apply_imposition_patch, apply_typography_patch, compiled_total_pages};
+use super::layout_ops::{apply_imposition_patch, apply_typography_patch};
 use super::patches::SettingFields;
 use super::{
     ImpositionPatch, Project, QuireSession, SewingMarksPatch, TocPatch, TypographyPatch,
@@ -83,9 +83,15 @@ impl<'a> Defaults<'a> {
 }
 
 fn toc_patch(toc: &TocConfig) -> TocPatch {
+    // A blank title prints the same default heading, so it counts as the default.
+    let title = if toc.uses_default_title() {
+        DEFAULT_TOC_TITLE.to_string()
+    } else {
+        toc.title.clone()
+    };
     TocPatch {
         enabled: Some(toc.enabled),
-        title: Some(toc.title.clone()),
+        title: Some(title),
         style: Some(toc.style),
         depth: Some(toc.depth),
     }
@@ -435,14 +441,18 @@ impl QuireSession {
             }
 
             // The paper first, so the page and margins reset for the sheet they will print on.
-            let sheet = imposition::defaults(&Defaults::new(project, vol), |k| {
-                imposition_reset.iter().any(|f| f == k)
-            });
-            let total_pages = compiled_total_pages(self, volume_id);
-            let project = self.project()?;
-            let (mut candidate, mut relayout) =
-                apply_imposition_patch(project, vol, sheet, total_pages)?
-                    .unwrap_or_else(|| (vol.clone(), false));
+            // A reset only ever clears the page range, so a stored range the book has since
+            // outgrown is not checked against the typeset page count: it must not block a reset
+            // of the marks or the duplex, and a reset of the range itself removes it.
+            let (mut candidate, mut relayout) = if imposition_reset.is_empty() {
+                (vol.clone(), false)
+            } else {
+                let sheet = imposition::defaults(&Defaults::new(project, vol), |k| {
+                    imposition_reset.iter().any(|f| f == k)
+                });
+                apply_imposition_patch(project, vol, sheet, None)?
+                    .unwrap_or_else(|| (vol.clone(), false))
+            };
 
             if !typography_reset.is_empty() {
                 let named = |k: &str| typography_reset.iter().any(|f| f == k);

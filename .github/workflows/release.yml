@@ -61,6 +61,7 @@ jobs:
           export default async function init() {}
           export function initSync() {}
           export function quire_version() { return ''; }
+          export function resettable_settings() { return '{"typography":[],"imposition":[]}'; }
           export function shelf_cover_png() { return undefined; }
           export function inspect_font_families() { return '[]'; }
           export function font_bytes_digest() { return ''; }
@@ -88,6 +89,7 @@ jobs:
           export function initSync(module: { module: SyncInitInput } | SyncInitInput): InitOutput;
           export default function init(input?: InitInput | { module_or_path?: InitInput }): Promise<unknown>;
           export function quire_version(): string;
+          export function resettable_settings(): string;
           export function shelf_cover_png(bytes: Uint8Array | number[]): Uint8Array | undefined;
           export function inspect_font_families(bytes: Uint8Array): string;
           export function font_bytes_digest(bytes: Uint8Array): string;

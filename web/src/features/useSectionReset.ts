@@ -1,12 +1,15 @@
 import { useCallback, useRef } from 'react';
 import type { SettingResetFields } from '@/client/types';
 import { useStudioSelector, useStudioStoreApi } from '@/state/studioStore';
-import { flushFocusedNumberInput, type OptionsSectionReset } from '@/ui';
+import { type BlurCommitField, flushFocusedNumberInput, type OptionsSectionReset } from '@/ui';
 
 export interface SectionResetOptions {
-  /** The section holds text drafts, which its reset discards, so it is not at its defaults. */
-  hasDrafts?: boolean;
-  /** Drops this section's drafts before the reset reaches the book. */
+  /**
+   * The section's text fields. A draft keeps the section off its defaults; the reset discards it
+   * only once core confirmed the reset, and keeps it when the reset fails.
+   */
+  drafts?: readonly BlurCommitField[];
+  /** Runs before the reset is sent, such as marking a pending Close as superseded. */
   onBeforeReset?: () => void;
   /** Clears what the section keeps outside the book, such as a custom size picker. */
   onAfterReset?: () => void;
@@ -29,6 +32,10 @@ export function useSectionReset(): (
     async (fields: SettingResetFields, options: SectionResetOptions) => {
       if (pending.current) return;
       pending.current = true;
+      const drafts = options.drafts ?? [];
+      // A blur during the reset must not write a draft over it.
+      const releases = drafts.map((field) => field.hold());
+      let confirmed = false;
       try {
         // A size still being typed is saved first: some browsers keep focus in the field when a
         // button is pressed, and its later blur would write the typed value over the reset.
@@ -37,10 +44,12 @@ export function useSectionReset(): (
         const { projectGen, activeVolumeId } = store.getState();
         if (!(await store.getState().resetSettings(fields))) return;
         const now = store.getState();
-        if (now.projectGen === projectGen && now.activeVolumeId === activeVolumeId) {
-          options.onAfterReset?.();
-        }
+        if (now.projectGen !== projectGen || now.activeVolumeId !== activeVolumeId) return;
+        confirmed = true;
+        options.onAfterReset?.();
       } finally {
+        // Core confirmed the reset: the section's drafts go with it. Otherwise they stay.
+        for (const release of releases) release(confirmed);
         pending.current = false;
       }
     },
@@ -51,8 +60,9 @@ export function useSectionReset(): (
     const changed =
       (fields.typography ?? []).some((key) => nonDefault?.typography.includes(key)) ||
       (fields.imposition ?? []).some((key) => nonDefault?.imposition.includes(key));
+    const drafted = (options.drafts ?? []).some((field) => field.draft !== null);
     return {
-      atDefaults: !changed && !options.hasDrafts,
+      atDefaults: !changed && !drafted,
       onReset: () => run(fields, options),
     };
   };
