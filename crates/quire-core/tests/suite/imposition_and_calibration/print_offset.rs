@@ -5,7 +5,9 @@ use super::{
 };
 use lopdf::Document;
 use lopdf::content::Content;
-use quire_core::diagnostics::{ClipSide, ImpositionShiftField, StructuredWarning, WarningDetail};
+use quire_core::diagnostics::{
+    ClipSide, ImpositionShiftField, StructuredWarning, WarningCode, WarningDetail,
+};
 use quire_core::model::{
     AssetId, Block, ImagePlacement, ImageSpecPatch, Inline, LiteraryNode, MM_TO_PT, NodeId,
     NodeKind, PageArtworkFit, Work, WorkMetadata,
@@ -544,6 +546,13 @@ fn imported_pages_warn_on_the_face_the_print_correction_pushes_past_the_edge() {
                 _ => None,
             });
             assert_eq!(named.unwrap_or_default(), fields, "{ctx}");
+            // Only the page box of an imported page is known, so a partial clip is a note.
+            for clip in warnings
+                .iter()
+                .filter(|w| w.code == WarningCode::BackPageClipped)
+            {
+                assert!(clip.is_informational(), "{ctx}");
+            }
         }
         assert_eq!(
             edge_warning(&preview.structured_warnings),
@@ -556,6 +565,33 @@ fn imported_pages_warn_on_the_face_the_print_correction_pushes_past_the_edge() {
             "{ctx}"
         );
     }
+}
+
+/// A shift that moves an imported page fully off the sheet hides it, which
+/// counts even though the page's ink is unknown.
+#[test]
+fn an_imported_page_the_print_correction_hides_still_counts() {
+    // Sixteen 25 mm cells on a 100 mm sheet. The back moves by 25 + 5 = 30 mm,
+    // which clears its outer column.
+    let pdf = synthetic_pdf(32, 25.0, 25.0);
+    let spec = ImpositionSpec {
+        format: ImpositionFormat::Sextodecimo,
+        sheet_width_mm: 100.0,
+        sheet_height_mm: 100.0,
+        sheet_margin_mm: 0.0,
+        sheets_per_signature: 1,
+        print_offset_x_mm: -5.0,
+        back_offset_x_mm: 25.0,
+        ..Default::default()
+    };
+    let imposed = impose_folio_pdf(&pdf, &spec).unwrap();
+    let clip = imposed
+        .structured_warnings
+        .iter()
+        .find(|w| w.code == WarningCode::BackPageClipped)
+        .unwrap();
+    assert!(!clip.hidden_page_signatures().is_empty(), "{clip:?}");
+    assert!(!clip.is_informational());
 }
 
 fn long_book(plate: bool) -> Work {
@@ -714,6 +750,16 @@ fn compiled_pages_warn_only_when_printed_ink_leaves_the_sheet() {
     };
     let warning = compiled_edge_warning(&mut session, (0.0, 1.0), (0.0, 0.0)).unwrap();
     assert_eq!((warning.2, warning.3), (true, Some(plate)));
+    // The compile knows where its pages print, so a clip of that ink counts.
+    let clip = session
+        .compiled_diagnostics(1)
+        .unwrap()
+        .structured_warnings
+        .iter()
+        .find(|w| w.code == WarningCode::BackPageClipped)
+        .cloned()
+        .unwrap();
+    assert!(!clip.is_informational());
     assert_eq!(
         compiled_edge_warning(&mut session, (0.0, 0.0), (0.0, 0.0)),
         None

@@ -214,6 +214,11 @@ test.describe('Informational import notes are not warnings', () => {
     ]);
     expectValidPdfBuffer(await readDownloadBuffer(download));
     await expect(preflight).toHaveCount(0);
+    // The phone bar has no room to say nothing is wrong, at any width.
+    for (const width of [600, 390]) {
+      await page.setViewportSize({ width, height: 900 });
+      await expect(page.getByTestId('status-layout-clean'), `${width}`).toHaveCount(0);
+    }
   });
 
   test('a book with a real warning still stops at the export preflight', async ({ page }) => {
