@@ -9,6 +9,7 @@ import {
   openOptionsSection,
   openTab,
   readDownloadBuffer,
+  showSignaturesView,
 } from './helpers';
 import { withImpositionReplies } from './impositionReplies';
 import { whilePending } from './pendingOperation';
@@ -710,6 +711,7 @@ test('repaired PDF pages link to the source and only affect downloads that inclu
   await expect(id('imposed-sheet-stage')).toBeVisible();
   await markPrinterChecked(page);
   await id('status-open-signatures-map').click();
+  await showSignaturesView(page, 'map');
   const [clean] = await Promise.all([page.waitForEvent('download'), id('sig-dialog-download-1').click()]);
   expect((await readDownloadBuffer(clean)).subarray(0, 5).toString()).toBe('%PDF-');
   await id('sig-dialog-download-2').click();

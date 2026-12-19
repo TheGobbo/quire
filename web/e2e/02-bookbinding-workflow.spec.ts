@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises';
 import type { Page } from '@playwright/test';
 import { expect, test } from './test';
 import { buildSampleEpub } from './fixtures';
-import { chooseExport, downloadCalibrationSheet, openOptionsSection, openStudio, openTab, startTutorialFromWelcome, waitForDraftSaved } from './helpers';
+import { chooseExport, downloadCalibrationSheet, openOptionsSection, openStudio, openTab, showSignaturesView, startTutorialFromWelcome, waitForDraftSaved } from './helpers';
 
 const SAMPLE_EPUB = buildSampleEpub();
 
@@ -172,6 +172,7 @@ test.describe('Craft Bookbinding Workflow (Dual Runtime)', () => {
     await pageRange.fill('');
     await pageRange.press('Enter');
     await expect(sigMap.getByTestId('page-range-error')).toHaveCount(0);
+    await showSignaturesView(page, 'map');
     await expect(page.getByTestId('sig-dialog-legend')).toContainText('Quarto 4-up · 8 pp/sh');
     const sigDownloadPromise = page.waitForEvent('download');
     await page.getByTestId('sig-dialog-download-1').click();

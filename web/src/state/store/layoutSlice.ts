@@ -14,6 +14,8 @@ import {
   applyOptimisticTypography,
   cacheCompiledVolume,
   currentReport,
+  defersImposeWork,
+  defersTypographyPreview,
   impositionStateDiffers,
   isCaliperOnlyPatch,
   maxUndoDepthOf,
@@ -34,7 +36,6 @@ import type {
   StoreInternals,
   StudioActions,
   StudioDeps,
-  StudioModalKind,
   StudioRuntime,
   TypographyResolver,
 } from './types';
@@ -64,15 +65,6 @@ function refreshBindingWarnings(output: RenderedSheets, settings: VolumeSettings
 
 function canCoalesceTypographyPatch(base: TypographyPatch, incoming: TypographyPatch): boolean {
   return !hasUnverifiedAccentColor(base) && !hasUnverifiedAccentColor(incoming);
-}
-
-function defersTypographyPreview(modal: StudioModalKind | undefined): boolean {
-  return modal === 'bookOptions' || modal === 'pagePaper' || modal === 'pageDesign' || modal === 'assets';
-}
-
-/** Dialogs that change the sheets: the canvas behind them re-imposes once they close. */
-function defersImposeWork(modal: StudioModalKind | undefined): boolean {
-  return modal === 'imposeOptions' || modal === 'signatures' || modal === 'pagePaper';
 }
 
 export type LayoutSliceActions = Pick<

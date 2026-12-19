@@ -1143,6 +1143,10 @@ function formatWarningDetail(detail: WarningDetail, i18n: WarningI18n): string {
       return t('warn.combineDirectionMismatch');
     case 'undo_budget_exceeded':
       return t('warn.undoBudgetExceeded');
+    case 'archive_newer_version':
+      return t('warn.archiveNewerVersion', { found: detail.found, supported: detail.supported });
+    case 'import_title_paragraph_removed':
+      return t('warn.importTitleParagraphRemoved', { title: detail.title });
     case 'import_no_headings_single_chapter': {
       const format = formatSourceFormatLabel(detail.format, t);
       if (detail.format === 'html') {
@@ -1303,6 +1307,21 @@ export function formatStructuredWarning(
     return i18n.t('warn.withSourceFile', { file: warn.source_file, message: body });
   }
   return body;
+}
+
+/**
+ * The toast for a book that opened: `loaded`, followed by the warning when a later release saved
+ * the book, since saving it here drops what that release added.
+ */
+export function openedBookToast(
+  warnings: readonly StructuredWarning[] | undefined,
+  loaded: string,
+  i18n: WarningI18n,
+): { tone: 'ok' | 'warn'; message: string } {
+  const newer = warnings?.find((w) => w.detail?.kind === 'archive_newer_version');
+  return newer
+    ? { tone: 'warn', message: `${loaded} ${formatStructuredWarning(newer, i18n)}` }
+    : { tone: 'ok', message: loaded };
 }
 
 /** Keep a split footer or toast short even when many books lose a selection. */

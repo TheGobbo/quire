@@ -111,6 +111,8 @@ const signaturesMapDownload =
     if (withDraft) expect(note?.textContent).toContain(NOTE);
     else expect(note).toBeNull();
     expect(triggerDownload).not.toHaveBeenCalled();
+    // A signature's own PDF is on its map row.
+    if (control.startsWith('sig-dialog-download-')) await act(async () => byTestId('signatures-view-map')?.click());
     await act(async () => byTestId(control)?.click());
     await vi.waitFor(() => expect(triggerDownload).toHaveBeenCalledTimes(1));
   };

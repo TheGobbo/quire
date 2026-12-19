@@ -781,6 +781,12 @@ pub enum WarningDetail {
     },
     CombineDirectionMismatch,
     UndoBudgetExceeded,
+    /// The book was saved by a later release (`found`) than this one (`supported`). Settings that
+    /// release added are not read, so saving here drops them.
+    ArchiveNewerVersion {
+        found: String,
+        supported: String,
+    },
     EditFallbackPlain,
     EditLostRuby {
         count: usize,
@@ -809,6 +815,11 @@ pub enum WarningDetail {
     ImportUntitledHeadings {
         untitled_chapters: usize,
         untitled_parts: usize,
+    },
+    /// A chapter's first paragraph repeated its `title` word for word and was removed, so the
+    /// title is not printed twice.
+    ImportTitleParagraphRemoved {
+        title: String,
     },
     /// The chosen `policy` splits at a level the source has nothing at. It was kept as chosen.
     /// `present_levels` are the levels the source has, in order: heading levels, or
@@ -919,6 +930,7 @@ impl WarningDetail {
             | Self::DocxMacrosIgnored
             | Self::ExportWebpTranscodedToPng { .. }
             | Self::ImportStructureSummary { .. }
+            | Self::ImportTitleParagraphRemoved { .. }
             | Self::VerseParagraphsSet { .. }
             | Self::PreformattedWithoutMonospaceFont
             | Self::DrawnSmallCaps { .. } => true,
@@ -1059,6 +1071,7 @@ impl WarningDetail {
             | Self::CombineLanguageMismatch { .. }
             | Self::CombineDirectionMismatch
             | Self::UndoBudgetExceeded
+            | Self::ArchiveNewerVersion { .. }
             | Self::EditFallbackPlain
             | Self::EditLostRuby { .. }
             | Self::EditLostFootnotes { .. }
@@ -1893,6 +1906,20 @@ impl StructuredWarning {
         )
     }
 
+    pub(crate) fn archive_newer_version(found: &str) -> Self {
+        let supported = crate::model::QUIRE_VERSION;
+        Self::new(
+            WarningCode::General,
+            format!(
+                "book was saved by Quire {found}, newer than this release ({supported}); settings added after {supported} are not kept when it is saved here"
+            ),
+            Some(WarningDetail::ArchiveNewerVersion {
+                found: found.to_string(),
+                supported: supported.to_string(),
+            }),
+        )
+    }
+
     pub(crate) fn edit_fallback_plain() -> Self {
         Self::new(
             WarningCode::General,
@@ -2090,6 +2117,16 @@ impl StructuredWarning {
                 policy,
                 present_levels,
             }),
+        )
+    }
+
+    pub fn import_title_paragraph_removed(title: String) -> Self {
+        Self::new(
+            WarningCode::General,
+            format!(
+                "removed the first paragraph of chapter '{title}' because it repeats the chapter title"
+            ),
+            Some(WarningDetail::ImportTitleParagraphRemoved { title }),
         )
     }
 
@@ -3830,6 +3867,7 @@ mod tests {
             ("import_remote_image_omitted", false),
             ("import_structure_summary", true),
             ("import_text_hidden_by_unclosed_tag", false),
+            ("import_title_paragraph_removed", true),
             ("import_untitled_headings", false),
             ("inner_gutter_narrow", false),
             ("printed_gutter_narrow", false),
@@ -3902,6 +3940,7 @@ mod tests {
             ("typst_bundle_font_skipped", false),
             ("unassigned_chapters", false),
             ("undo_budget_exceeded", false),
+            ("archive_newer_version", false),
             ("unreadable_image", false),
             ("unreadable_layout_asset", false),
             ("verse_paragraphs_set", true),
@@ -4285,6 +4324,9 @@ mod tests {
                 untitled_chapters: 3,
                 untitled_parts: 1,
             },
+            WarningDetail::ImportTitleParagraphRemoved {
+                title: "Chapter One".into(),
+            },
             WarningDetail::ImportPolicyLevelsMissing {
                 format: SourceFormat::Markdown,
                 policy: StructurePolicy::H1PartsH2Chapters,
@@ -4310,6 +4352,7 @@ mod tests {
         // Kinds a compile, imposition, edit, export, or structure report rebuilds on demand and a
         // `Work` never stores. `mixed_page_sizes` is stored but rebuilt from the PDF on load.
         const NOT_STORED: &[&str] = &[
+            "archive_newer_version",
             "body_font_no_coverage",
             "calibration_sheet_turned",
             "printer_not_checked",

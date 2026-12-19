@@ -4,7 +4,7 @@ How common hand-binding structures map to Quire settings. The list follows the s
 families in BoekBindBoetiek's binding reference. Quire prints the text block and its marks;
 covers, boards, endbands, spine linings, and glue are bench work outside Quire (`DA-09`).
 
-Set the fold and sheet size on the **Impose** ribbon, or in **Page & Paper** with how the pages
+Set the fold and sheet size on the **Print** tab, or in **Page & Paper** with how the pages
 fit the sheet and the binding direction. **Signatures** holds the signature presets and sizes, the
 page range, blank page placement, and flyleaves, beside the folded gathering and a map of every
 signature. **Impose & Sewing Options** contains the printer, sewing marks, and creep.

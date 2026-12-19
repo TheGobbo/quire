@@ -18,8 +18,10 @@ into the release tag, which is where the GitHub release notes come from.
   client read the tool list again.
 - **New books flip on the long edge.** Double-sided printing now turns the sheet on its long edge, as
   most printers do. Books you saved before keep the edge they had.
-- A `.quire` file saved here may not open in an older Quire. From now on, when Quire cannot read a file
-  because it comes from a newer version, it says so.
+- Books saved by Quire 2026.11.29 open here with every setting they had. A `.quire` file saved by this
+  version may not open in an older Quire. From now on, when Quire cannot read a file because it comes
+  from a newer version, it says so. A file from a newer version that Quire can read opens with a
+  warning that the settings it does not know are dropped when you save it.
 
 ### Bring in more kinds of manuscript
 
@@ -30,6 +32,8 @@ into the release tag, which is where the GitHub release notes come from.
 - Fix chapters that came in wrong: merge one into the chapter before it, or split it at a heading.
 - EPUB import copes with more real books: damaged markup, footnotes, cover pictures, aligned text,
   verse and preformatted text.
+- A chapter's first line stays when it only resembles the chapter title, as in a poem titled by its
+  first line. When Quire removes a first paragraph that repeats the title exactly, it says so.
 - Quire tells you when an EPUB hides text behind an unclosed tag, when your heading choice uses a level
   the file does not have, and why a title page from your file is left out of print.
 - Export the edited manuscript as EPUB, Word, Markdown or Typst source. Opening an export again now
@@ -43,12 +47,18 @@ into the release tag, which is where the GitHub release notes come from.
 - Choose the language each book is set in. It sets hyphenation, quotation marks and automatic titles.
 - Pick a font and an ornament for chapter headings, chapter labels, an accent ink, running head
   styles and a code font.
-- Set the page size and margins together in Page & Paper, beside a drawing of the pages on the sheet.
+- Page & Paper holds the paper and fold, the outer sheet margin, how pages scale and sit in their cells
+  on the sheet, the binding and text direction, and the page size and margins, beside a drawing of the
+  pages on the sheet. An imported PDF uses it too, for the paper, fold, fit and binding direction.
+- Quire warns as soon as the text direction and the binding direction disagree, before you typeset.
 - A new book's page fits the paper and fold. Change the fold and the page and margins follow. A page
   size you pick or type stays yours.
 - Quire says when a page is too big for the paper and fold and how to fix it, and warns when the text
   column gets too narrow.
 - Add your own pages, such as a dedication, credits or a note on the back of the title page.
+- A book with parts gets two levels in its Contents by default: the parts and their chapters.
+- Reset in Page & Paper, Book Options and Impose Options puts back only the section you have open. A
+  right-to-left book stays right-to-left.
 - Save your style and print settings as a preset and use them on another book. Each book keeps its own
   printer check.
 - Edit bold, italic and alignment in the Text view, and review Find & Replace and Smart Typography

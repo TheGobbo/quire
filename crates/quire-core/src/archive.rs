@@ -177,7 +177,8 @@ impl<'a> ExportManifest<'a> {
         merged_heading_kinds: &'a [(NodeId, usize, NodeKind)],
     ) -> Self {
         Self {
-            version: &project.version,
+            // A save writes this release's format, whatever release the book was read from.
+            version: QUIRE_VERSION,
             source_kind: project.source_kind(),
             pdf_source: match &project.source {
                 ProjectSource::Literary(_) => None,

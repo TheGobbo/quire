@@ -6,6 +6,7 @@ import { usePagePaperSpotlight } from '@/features/ribbon/useRibbonSpotlight';
 import { signatureOfSheet } from './signatureRuns';
 import { printPass } from '@/features/printSummary';
 import { useI18n } from '@/i18n';
+import { holdsCanvasImpose } from '@/state/store/helpers';
 import { useStudioShallow } from '@/state/studioStore';
 import { QBadge, QButton, QPendingSpinner, QSheet, QSwitch, useDelayedPending, usePhoneLayout } from '@/ui';
 import styles from '@/components/studio.module.css';
@@ -86,8 +87,7 @@ export function ImposedSheetView({ sewingSide }: { sewingSide?: number | null })
     activeSheetIndex,
     setActiveSheetIndex,
     imposeActiveVolume,
-    imposeOptionsOpen,
-    signaturesDialogOpen,
+    imposeHeld,
     showPrintGuides,
     setShowPrintGuides,
     projectGen,
@@ -108,8 +108,7 @@ export function ImposedSheetView({ sewingSide }: { sewingSide?: number | null })
     activeSheetIndex: s.activeSheetIndex,
     setActiveSheetIndex: s.setActiveSheetIndex,
     imposeActiveVolume: s.imposeActiveVolume,
-    imposeOptionsOpen: s.activeModal?.kind === 'imposeOptions',
-    signaturesDialogOpen: s.activeModal?.kind === 'signatures',
+    imposeHeld: holdsCanvasImpose(s),
     showPrintGuides: s.showPrintGuides,
     setShowPrintGuides: s.setShowPrintGuides,
     projectGen: s.projectGen,
@@ -156,7 +155,8 @@ export function ImposedSheetView({ sewingSide }: { sewingSide?: number | null })
   const pair = arrangement === 'single' ? null : sheetSides;
 
   // First show waits for the explicit Impose Sheets action. After the book has sheets once,
-  // losing them (an invalidating setting, undo) re-imposes without asking again.
+  // losing them (an invalidating setting, undo) re-imposes without asking again, once any dialog
+  // still changing the sheets or their pages has closed.
   useEffect(() => {
     if (imposedOutput) {
       imposedProjectGen = projectGen;
@@ -166,8 +166,7 @@ export function ImposedSheetView({ sewingSide }: { sewingSide?: number | null })
     if (
       !reimposeRequested.current &&
       imposedProjectGen === projectGen &&
-      !imposeOptionsOpen &&
-      !signaturesDialogOpen &&
+      !imposeHeld &&
       structure &&
       !oversize &&
       (ribbonTab === 'print' || isPdfProject) &&
@@ -181,8 +180,7 @@ export function ImposedSheetView({ sewingSide }: { sewingSide?: number | null })
   }, [
     imposedOutput,
     projectGen,
-    imposeOptionsOpen,
-    signaturesDialogOpen,
+    imposeHeld,
     structure,
     oversize,
     ribbonTab,

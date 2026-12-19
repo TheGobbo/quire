@@ -489,6 +489,7 @@ fn format_list_roman(mut n: u32, upper: bool) -> String {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
 pub enum Block {
+    #[serde(deserialize_with = "deserialize_paragraph")]
     Paragraph {
         content: Vec<Inline>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -534,6 +535,44 @@ pub enum Block {
         )]
         language: Option<String>,
     },
+}
+
+/// Reads a paragraph's `data` in either stored shape: `{ content, align }`, or the bare inline
+/// array that archives saved before paragraph alignment existed (no alignment). Both shapes
+/// stream through `deserialize_any`, so no buffered `Content` is added to `quire-wasm`.
+fn deserialize_paragraph<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<(Vec<Inline>, Option<TextAlign>), D::Error> {
+    use serde::de::value::{MapAccessDeserializer, SeqAccessDeserializer};
+    use serde::de::{MapAccess, SeqAccess, Visitor};
+
+    #[derive(Deserialize)]
+    struct Fields {
+        content: Vec<Inline>,
+        #[serde(default)]
+        align: Option<TextAlign>,
+    }
+
+    struct ParagraphVisitor;
+
+    impl<'de> Visitor<'de> for ParagraphVisitor {
+        type Value = (Vec<Inline>, Option<TextAlign>);
+
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("a paragraph object or an array of inlines")
+        }
+
+        fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+            Ok((Vec::deserialize(SeqAccessDeserializer::new(seq))?, None))
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+            let fields = Fields::deserialize(MapAccessDeserializer::new(map))?;
+            Ok((fields.content, fields.align))
+        }
+    }
+
+    deserializer.deserialize_any(ParagraphVisitor)
 }
 
 /// Script-aware word count: counts whitespace-delimited tokens normally for spaced scripts,
