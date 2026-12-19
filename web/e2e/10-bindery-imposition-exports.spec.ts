@@ -776,7 +776,8 @@ test('inspect keeps the reprint page when the book clips a different page', asyn
   await setField(page, 'input-custom-signatures', '1, 1, 1, 1');
   await id('impose-options-open-signatures-map').click();
   await id('sig-dialog-download-3').click();
-  await expect(id('preflight-findings')).toContainText(/3\s*layout and binding warnings/);
+  // A PDF page's ink is unknown, so a shift that only overhangs its box is a note, not counted.
+  await expect(id('preflight-findings')).toContainText(/2\s*layout and binding warnings/);
   await id('preflight-inspect').click();
   const inspector = id('craft-inspector-body');
   await expect(inspector).toContainText('Signature 3 PDF');
