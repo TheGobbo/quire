@@ -15,6 +15,43 @@ record of finished work here. New features go in [docs/IDEAS.md](docs/IDEAS.md).
 
 ## After release
 
+- **Fold order for a stack folded together.** The sheets PDF is right for "fold each sheet, then nest", but a
+  stack folded together scrambles Quarto and up with more than one sheet per signature. The owner chose to do
+  nothing this release. Lean: fold steps in the print check and next to the Signatures Map, a printed sheet
+  label ("Sig 2, sheet 3 of 4, front"), and one sheet per signature by default for Quarto, Octavo and
+  Sextodecimo. A "fold the stack together" method can come later; it takes days (core, creep, sewing marks,
+  proofs, presets, sheet cap). Report: `/mnt/storage/quire-bizarro/fold-order-report.md` on bizarro, with the
+  tests-only branch `fix/fold-order` (`stack_fold.rs`). Related:
+  - The sheets per signature hint says the sheets "fold together", in all 5 locales.
+    `docs/BINDING_STRUCTURES.md` says "nest the sheets, and fold", which holds only for Folio.
+  - Every fold defaults to 4 sheets per signature (`imposeOptionsModel.ts`, `imposition.rs`), which makes 64-
+    and 128-page signatures in Octavo and Sextodecimo.
+  - Sheet view's "Sig 2 · Sheet 7/12" counts sheets across the book, not within the signature
+    (`ImposedSheetView.tsx`).
+  - No setting or note covers face-up printers that deliver the pile reversed.
+  - On Quarto and up, a wrong flip edge shows as wrong page order, not as upside-down pages, so help that
+    says "if backs are upside down, change the flip edge" misses it.
+- **Printer check after a paper or flip edge change.** Quire records `calibrated_portrait` but not the flip
+  edge the check used. Switching the flip edge, or loading an old preset without `flip_edge`, keeps back
+  offsets measured on the other edge, with no warning. Changing paper or flip edge leaves `printer_checked`
+  as it is. MCP `compile_book` lists sheet-only warnings (`printer_not_checked`, `calibration_sheet_turned`)
+  next to the reading PDF: filter them out, or mark them sheet-only. Ideas: a profile per printer, and "Use
+  my last check". On phones, the Impose Options preview could give portrait sheets more height.
+- **Calibration preview shows where the paper middle is.** Owner idea. Impose Options' duplex and calibration
+  preview has no Y reference for Folio. Minimal first: a fixed paper-centre cross, or both midlines, behind
+  the blocks when guides are on or while Paper middle ΔX / ΔY is edited. It is a guide only, with no
+  TypeScript copy of the `calibration.rs` geometry. Richer: a `Book` / `Test sheet` switch in the duplex
+  preview toolbar, like Creep's `Sheet / Stacked / Edge`, which hover or focus on Download Calibration Sheet
+  could peek at. The test sheet must be the core's rendered calibration sheet (Preview Fidelity), not a
+  drawing.
+- **Typesetting follows a fold change, like the margins do.** Owner idea. The margins keep their proportion
+  from Folio to Quarto, but font size, leading and the other type settings stay the same: Folio →
+  Sextodecimo with the same font size is not wise. Do not scale type with the page (11 pt × ¼ is unreadable).
+  Suggest a size that keeps lines at about 45–75 characters, no smaller than about 7–8 pt, only for settings
+  the user has not changed and only on a fold change. Pagination changes with it, so show what changed.
+- **Imported fonts for the book title.** Owner idea. An imported font can be picked for chapter titles but
+  not for the title page in Book Pages. One rule, every surface: every text role with a font choice lists
+  imported fonts.
 - **Fuzz the importers.** Use `cargo-fuzz` (needs nightly) on `.quire`, EPUB, and fonts first, then DOCX and
   PDF. Confirm each crash in a release build (`DA-11`).
 - **Text that stays English or reads badly.** 18 warnings built with `StructuredWarning::general`, the Typst
@@ -23,6 +60,19 @@ record of finished work here. New features go in [docs/IDEAS.md](docs/IDEAS.md).
   length message.
 - **Markdown gaps.** `**bold *italic***` and `***a** b*` print stray asterisks, a two-space break after the
   second line of a list item is lost, and an unindented line after a list item becomes its own paragraph.
+- **Losses on export and re-import.** Word and Markdown body text is compared by count, not by value, so NBSP
+  to space or é to e passes, and ruby readings are counted, not compared. Neighbouring lists, quotes and code
+  blocks merge in Word and Markdown (7 books). ";" splits an author in Word (2). Word drops a code block's
+  language (1). A broken 1×1 cover GIF gets the wrong warning (1). Picture-only WebP chapters are decoded
+  twice on Replace (time only, R2). The every-feature test book lacks a part with a left-out intro and a
+  picture-only WebP chapter. Smaller:
+  - A7, A8, C3, C6 and C7 from the loss table. An RTL book gains a page direction, and a page-images book
+    gains a language.
+  - The Tempest NBSP opening line (lean: a whitespace-only opening line), and the circle book's C1 control
+    characters.
+  - Stem buckets, a resolver comment, an NBSP edge run, and the Hebrew language code.
+  - Neon's four Lows: caption raw compare, empty Emphasis, edge-trim asymmetry, and duplicate picture-only
+    WebP chapters that do not pair after Word.
 - **Automatic split misses some books.** In Markdown, Word, and HTML files, a cover image or a byline around
   a lone level 1 title keeps all the level 2 chapters in one. Images should not count as prose there, as they
   already do not for Parts (`leading_h1_allows_h2_split`). EPUB already falls back to its level 2 headings.
@@ -48,11 +98,32 @@ record of finished work here. New features go in [docs/IDEAS.md](docs/IDEAS.md).
 - **Tutorial: a stale quotes result.** Add words before the quotation, apply, then press Undo once; or apply,
   press Undo, then edit another paragraph. The step still says the pass was applied, because it compares
   Undo depths (`steps.ts`). The store would have to record the depth the pass produced.
+- **Tutorial: smaller gaps.** The Before view's line-break difference. Craft Inspector's sticky header covers
+  the drop-cap override select when scrolled, at 1024 and 1366 px. Kitchen Sink has no example for
+  `useTrackedRect` and `useTrackedRects` (shared-kit rule).
 - **A preview view that hides a setting.** In Illustrations, after a click on the Image tab, a change to
   Alignment or Fit stays on Image, which does not draw them, and nothing points to Page. Book Options and
   Book Pages outline the other view's tab on hover but not on keyboard focus (`QOptionsDialog.tsx`).
+- **Ribbon and agent gaps.** Export cards and the dialog section rail show agents no selected state, so
+  `query()` for "Quire book" or "Printed marks" returns nothing: register them as a radio group and tabs in
+  the shared primitives. Agent `setOpen(false)` on the Export dialog reports "didn't take", and the dialog
+  stays open. Ctrl+K "trim" ranks marks above Page size. Fonts & Ornaments is greyed out with no book open.
+- **PDF clip note and short-ends readout.** Built choices kept under the release freeze, each with an
+  alternative to weigh:
+  - The quiet note keys on "ink unknown", not on a PDF source, so a typeset book shows it before its first
+    full typeset. Alternative: key it on the PDF source.
+  - The short ends and lone lines readout, and "Layout clean" with it, sit on the right beside the warnings
+    pill. Alternative: keep them on the left after the state label.
+  - The note reuses the warning's wording ("Move Paper middle ΔX toward 0"). Alternative: a gentler sentence
+    (1 new string, 5 locales).
 - **`data-testid` in production code.** About 35 lookups use it, against AGENTS.md. Use refs or semantic
   attributes and add a lint rule.
 - **EPUB notes and contents splits on the tree.** Decide them before lowering, so `sections.rs` stops
   buffering and `lower.rs` shrinks. Needs a before and after run on the corpus, and books with notes in
   other files.
+- **Tests that fail only under load.** They pass alone: e2e `06-craft-editors.spec.ts:903` (a toast
+  intercepts a click), `06-craft-editors.spec.ts:987` (the in-use font confirm is missing),
+  `16-image-framing.spec.ts:1791` (slider width endpoint), `11-dogfooding.spec.ts:119` (Hyphenate clicks
+  against a 3.5 s budget), and vitest `tutorial/ledger.test.ts`, which times out under parallel load.
+  `spacingPractice.test.tsx` is under Release checks.
+- **Studio first-visit bundle.** 1452.7 KiB, past the near-budget mark of 1445 KiB. The gate is 1520 KiB.
