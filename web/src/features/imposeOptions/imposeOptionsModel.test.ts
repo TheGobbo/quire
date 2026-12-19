@@ -15,11 +15,10 @@ import { IMPOSE_PREVIEW_LINKS } from '@/features/imposeFigures/imposePreviewStag
 import { canStageImposition } from '@/features/imposeFigures/useImpositionPreview';
 import { PAGE_PAPER_PARTS } from '@/features/pagePaper/pagePaper.options';
 import { buildImposeOptionsSections } from './imposeOptions.options';
+import { SIGNATURES_PARTS } from '@/features/signatures/signaturesModel';
 import {
   buildDefaultSewing,
   markPrinterChecked,
-  parseCustomSigDraft,
-  resolveSigPreset,
   viewForImposeLink,
 } from './imposeOptionsModel';
 
@@ -27,13 +26,6 @@ const bounds = TEST_CONTRACT_BOUNDS.imposition;
 const defaults = TEST_IMPOSITION_DEFAULTS;
 const t = (key: string, params?: Record<string, string | number>) =>
   params ? `${key}:${JSON.stringify(params)}` : key;
-const noopTextField = {
-  draft: null,
-  error: null,
-  setDraft: () => {},
-  commit: async () => {},
-  cancel: () => {},
-};
 
 function defaultSpec(): ImpositionSpec {
   const base = makeTestVolumeSettings().imposition;
@@ -54,93 +46,20 @@ function buildTestSectionsContext(translate: SectionsContext['t'] = t): Sections
   return {
     bounds,
     summary: null,
-    minimumSheets: 8,
-    previewFresh: true,
     stackSheets: 500,
     stackMm: 52.5,
     stackNote: null,
-    customSigsField: noopTextField,
-    pageRangeField: noopTextField,
     t: translate,
     formatNumber: (n) => String(n),
-    onSelectPreset: () => {},
     onEditStack: () => {},
     onCaliperChange: () => {},
-    onCustomSigsDraftChange: () => {},
-    onOpenSignaturesMap: () => {},
     outputHeld: false,
     onDownloadCalibrationSheet: () => {},
     onPrinterTrue: () => {},
   };
 }
 
-describe('Impose Options blur-commit draft validation invariants', () => {
-  it('parses custom signature schedules strictly against core sheets_per_signature bounds', () => {
-    expect(parseCustomSigDraft('', bounds.sheets_per_signature, t)).toEqual({
-      list: null,
-      error: null,
-    });
-    expect(parseCustomSigDraft('  4, 4 2  ', bounds.sheets_per_signature, t)).toEqual({
-      list: [4, 4, 2],
-      error: null,
-    });
-    expect(parseCustomSigDraft('4, abc', bounds.sheets_per_signature, t).error).toContain(
-      'impose.customSigsError.invalid',
-    );
-    expect(
-      parseCustomSigDraft(String(bounds.sheets_per_signature.max + 1), bounds.sheets_per_signature, t)
-        .error,
-    ).toContain('impose.customSigsError.outOfRange');
-    expect(
-      parseCustomSigDraft(String(bounds.sheets_per_signature.min - 1), bounds.sheets_per_signature, t)
-        .error,
-    ).toContain('impose.customSigsError.outOfRange');
-  });
-
-});
-
-describe('Impose Options presets, snapping, and section contracts', () => {
-  it('resolves signature presets cleanly across standard, booklet, perfect, and custom states', () => {
-    const def = defaultSpec();
-    expect(resolveSigPreset(def, 8, true, bounds.sheets_per_signature.max).activePreset).toBe(
-      'standard',
-    );
-    expect(
-      resolveSigPreset({ ...def, sheets_per_signature: 1 }, 8, true, bounds.sheets_per_signature.max)
-        .activePreset,
-    ).toBe('perfect');
-    expect(
-      resolveSigPreset({ ...def, sheets_per_signature: 8 }, 8, true, bounds.sheets_per_signature.max)
-        .activePreset,
-    ).toBe('booklet');
-    expect(
-      resolveSigPreset(
-        { ...def, custom_signatures: [4, 4] },
-        8,
-        true,
-        bounds.sheets_per_signature.max,
-      ).activePreset,
-    ).toBe('custom');
-    expect(
-      resolveSigPreset(def, bounds.sheets_per_signature.max + 1, true, bounds.sheets_per_signature.max)
-        .bookletDisabled,
-    ).toBe(true);
-  });
-
-  it('matches only the minimum unpadded booklet and rejects stale or unknown counts', () => {
-    const max = bounds.sheets_per_signature.max;
-    const def = defaultSpec();
-    for (let sheets = 1; sheets <= max; sheets++) {
-      const imp = { ...def, sheets_per_signature: sheets };
-      expect(resolveSigPreset(imp, sheets, true, max).activePreset).toBe('booklet');
-      expect(resolveSigPreset(imp, sheets, false, max).bookletDisabled).toBe(true);
-      expect(resolveSigPreset(imp, 0, true, max).bookletDisabled).toBe(true);
-      expect(resolveSigPreset(imp, sheets - 1, true, max).activePreset).not.toBe('booklet');
-      expect(resolveSigPreset({ ...imp, custom_signatures: [sheets] }, sheets, true, max).activePreset)
-        .toBe('custom');
-    }
-  });
-
+describe('Impose Options section contracts', () => {
   const catalogs = import.meta.glob<{ default: LocaleMessages }>('../../i18n/locales/*.json', { eager: true });
   it.each(Object.entries(catalogs).map(([file, catalog]) => [file.split('/').at(-1)!.replace('.json', ''), catalog.default] as const))(
     'keeps each select help free of its own option names in %s',
@@ -171,10 +90,12 @@ describe('Impose Options presets, snapping, and section contracts', () => {
         expect(getOptionsBound(bounds, key), `missing ContractBound for ${key}`).toBeDefined();
       }
     });
-    // The paper, its fold and the page cells belong to Page & Paper, which draws the same sheet.
+    // The paper, its fold and the page cells belong to Page & Paper, which draws the same sheet,
+    // and the gathered sheets to the Signatures dialog, which draws the same folding.
     for (const link of IMPOSE_PREVIEW_LINKS) {
-      const paper = (PAGE_PAPER_PARTS as readonly string[]).includes(link);
-      expect(usedParts.has(link), `preview link part "${link}" is owned by exactly one dialog`).toBe(!paper);
+      const elsewhere = [...PAGE_PAPER_PARTS, ...SIGNATURES_PARTS] as readonly string[];
+      expect(usedParts.has(link), `preview link part "${link}" is owned by exactly one dialog`)
+        .toBe(!elsewhere.includes(link));
       const owner = viewForImposeLink(link, 'signatures') ?? 'signatures';
       expect(['signatures', 'sheet', 'duplex', 'creep']).toContain(owner);
       expect(viewForImposeLink(link, owner), link).toBeNull();
@@ -182,9 +103,6 @@ describe('Impose Options presets, snapping, and section contracts', () => {
 
     // Every Impose Options Command Palette spotlight selector must resolve to its owning section.
     const paletteExpectations: ReadonlyArray<readonly [string, string, string]> = [
-      ['[data-testid="input-sheets-per-sig"]', 'signatures', 'signatures'],
-      ['[data-testid="input-custom-signatures"]', 'signatures', 'signatures'],
-      ['[data-testid="input-page-range"]', 'signatures', 'signatures'],
       ['[data-testid="select-duplex-mode-dialog"]', 'duplex', 'duplex'],
       ['[data-testid="select-flip-edge-dialog"]', 'duplex', 'duplex'],
       ['[data-testid="creep-mode-control"]', 'creep', 'creep'],

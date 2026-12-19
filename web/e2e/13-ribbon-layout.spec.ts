@@ -778,14 +778,20 @@ for (const locale of ['pt-BR', 'es', 'fr', 'de'] as const) {
       const dialog = page.getByTestId('impose-options-dialog');
       await expect(dialog).toBeVisible();
       expect((await auditLayout(page)).clippedControls, 'impose options: clipped controls').toEqual([]);
+      await page.getByTestId('impose-options-close').click();
+      await expect(dialog).toBeHidden();
+      await page.getByTestId('ribbon-signatures-map').click();
+      const signatures = page.getByTestId('signatures-dialog');
+      await expect(signatures).toBeVisible();
+      expect((await auditLayout(page)).clippedControls, 'signatures: clipped controls').toEqual([]);
       // The longest labels wrap in the label column and never reach their field.
-      await openOptionsSection(page, 'signatures', 'impose-options-dialog');
+      await openOptionsSection(page, 'gatherings', 'signatures-dialog');
       for (const [key, input] of [
         ['impose.customSigs', 'input-custom-signatures'],
         ['impose.pageRange', 'input-page-range'],
       ] as const) {
-        const label = (await dialog.getByText(cat[key], { exact: true }).boundingBox())!;
-        const field = (await dialog.getByTestId(input).boundingBox())!;
+        const label = (await signatures.getByText(cat[key], { exact: true }).boundingBox())!;
+        const field = (await signatures.getByTestId(input).boundingBox())!;
         expect(label.x + label.width, `${key} label stays in its column`).toBeLessThanOrEqual(field.x);
       }
     });

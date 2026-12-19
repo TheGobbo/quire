@@ -146,6 +146,7 @@ export function QOptionsDialog<
   workspaceTestId,
   ariaBusy,
   initialSectionId,
+  initialView,
   sectionId: controlledSectionId,
   onSectionChange,
   revealSelector,
@@ -164,6 +165,7 @@ export function QOptionsDialog<
     values,
     preview,
     initialSectionId,
+    initialView,
     controlledSectionId,
     onSectionChange,
     revealSelector,
@@ -180,6 +182,7 @@ export function QOptionsDialog<
     setScrollEl(node);
   }, []);
   const [figureEl, setFigureEl] = useState<HTMLDivElement | null>(null);
+  const [figureScrollEl, setFigureScrollEl] = useState<HTMLDivElement | null>(null);
   const [box, setBox] = useState<{ w: number; h: number }>(() =>
     phone ? { w: 330, h: 138 } : { w: 560, h: 420 },
   );
@@ -210,6 +213,7 @@ export function QOptionsDialog<
   );
   const sideTabsScroll = useHorizontalScrollEdges(sideTabsRef, tabsKey, '[aria-selected="true"]');
   const sideScroll = useVerticalScrollEdges(scrollEl, open);
+  const figureScroll = useVerticalScrollEdges(figureScrollEl, open);
 
   // A taller preview or the keyboard can shrink the settings viewport. On short
   // phones the whole body scrolls and a field note only resizes its contents.
@@ -793,10 +797,25 @@ export function QOptionsDialog<
           data-agent-watch=""
           data-testid={preview.stageTestId}
           data-active-link={state.activePart ?? undefined}
+          data-scroll={previewResult.scroll ? '' : undefined}
           aria-busy={preview.pending ? true : undefined}
           onMouseDown={keepFocusOnPartPress}
         >
-          {previewResult.figure}
+          {previewResult.scroll ? (
+            <>
+              {previewResult.head && <div className={styles.optFigureHead}>{previewResult.head}</div>}
+              <div
+                ref={setFigureScrollEl}
+                className={styles.optFigureScroll}
+                data-q-slot="options-figure-scroll"
+              >
+                {previewResult.figure}
+              </div>
+              <QScrollCue visible={figureScroll.canScrollBottom} surface="bench" />
+            </>
+          ) : (
+            previewResult.figure
+          )}
           {preview.pending !== undefined && (
             <span className={styles.optStagePending}>
               <QPendingSpinner

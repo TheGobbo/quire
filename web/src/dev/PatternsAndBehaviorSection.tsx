@@ -455,7 +455,7 @@ export function PatternsAndBehaviorSection({ onRaiseToast, replay }: PatternsAnd
                 testId="ks-fit-segmented"
                 onChange={setPreviewTab}
                 options={[
-                  { value: 'signatures', label: t('impose.preview.tabSignatures'), icon: <Layers size={15} /> },
+                  { value: 'signatures', label: t('impose.preview.tabFolding'), icon: <Layers size={15} /> },
                   { value: 'sheet', label: t('impose.preview.tabSheet'), icon: <SheetFold size={15} /> },
                   { value: 'duplex', label: t('impose.preview.tabDuplex'), icon: <Printer size={15} /> },
                   { value: 'creep', label: t('impose.preview.tabCreep'), icon: <Creep size={15} /> },

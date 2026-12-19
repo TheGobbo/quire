@@ -691,38 +691,19 @@ export function createUiSlice(
         });
         return;
       }
-      // Handing off to the Signatures Map replaces this dialog first, so this close is then a
-      // no-op and the deferred work waits for the map to close.
       const closed = closeModal('imposeOptions');
       if (!closed) return;
       flushDeferredImposeWork();
       requestPrintCheckAgain(closed);
     },
 
-    setSignaturesDialogOpen: (open: boolean, options?: { returnToImposeOptions?: boolean }) => {
+    setSignaturesDialogOpen: (open: boolean) => {
       if (open) {
         internals.flushImposition();
-        const back = Boolean(options?.returnToImposeOptions);
-        const from = back ? activeModalOf(get(), 'imposeOptions') : undefined;
-        const delivery = from?.delivery;
-        set({
-          activeModal: from?.returnToPrintCheck
-            ? { kind: 'signatures', returnToImposeOptions: back, returnToPrintCheck: true, ...(delivery && { delivery }) }
-            : { kind: 'signatures', returnToImposeOptions: back },
-        });
+        set({ activeModal: { kind: 'signatures' } });
         return;
       }
-      const closed = closeModal('signatures');
-      if (!closed) return;
-      if (options?.returnToImposeOptions !== false && closed.returnToImposeOptions) {
-        // Impose Options flushes any deferred preview refresh or re-impose when it closes itself.
-        get().setImposeOptionsOpen(true, {
-          returnToPrintCheck: closed.returnToPrintCheck,
-          delivery: closed.delivery,
-        });
-        return;
-      }
-      flushDeferredImposeWork();
+      if (closeModal('signatures')) flushDeferredImposeWork();
     },
 
     setPageDesignTarget: (

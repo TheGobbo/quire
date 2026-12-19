@@ -14,17 +14,17 @@ import type {
 } from '@/client/types';
 import type { MessageKey, useI18n } from '@/i18n';
 import { languageName } from '@/i18n/languageName';
-import type {
-  OptionsFieldDef,
-  OptionsSectionDef,
-  OptionsViewResolver,
-  QSelectOption,
-  TextCommitField,
+import {
+  type OptionsFieldDef,
+  type OptionsSectionDef,
+  type OptionsViewResolver,
+  QBlurCommitInput,
+  type QSelectOption,
+  type TextCommitField,
 } from '@/ui';
 import { BookOpen, Code2, DropCap, FileText, InkDrop, PageFrame, Palette } from '@/ui/icons';
 import {
   AccentInkControl,
-  BlurCommitTextControl,
   CustomPagesHint,
   HeadingOrnamentAccessory,
   OpacityPercentInput,
@@ -361,7 +361,7 @@ export function buildBookOptionsSections(
     testId: 'input-scene-break-glyph',
     show: (v) => !v.scene_break_asset,
     render: ({ values, disabled }) =>
-      createElement(BlurCommitTextControl, {
+      createElement(QBlurCommitInput, {
         field: sceneBreakField,
         committedValue: values.scene_break_glyph,
         ariaLabel: t('typeset.sceneBreak'),
@@ -509,7 +509,7 @@ export function buildBookOptionsSections(
                     }
                   : false,
               render: ({ values, disabled }) =>
-                createElement(BlurCommitTextControl, {
+                createElement(QBlurCommitInput, {
                   field: labelTextField,
                   committedValue: values.chapter_label_text ?? '',
                   ariaLabel: t('bookOpt.labelText'),
@@ -1212,7 +1212,7 @@ export function buildBookOptionsSections(
               partTarget: true,
               testId: 'input-toc-title',
               render: ({ values, disabled }) =>
-                createElement(BlurCommitTextControl, {
+                createElement(QBlurCommitInput, {
                   field: tocTitleField,
                   committedValue: values.toc.title,
                   ariaLabel: t('typeset.tocTitle'),

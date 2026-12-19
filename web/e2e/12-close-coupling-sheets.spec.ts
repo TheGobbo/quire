@@ -7,6 +7,7 @@ import {
   importPdfFromWelcome,
   openOptionsSection,
   openPagePaper,
+  openSignatures,
   openStudio,
   readDownloadBuffer,
   revealTreeRow,
@@ -230,7 +231,7 @@ test.describe('Close Book, ribbon/canvas coupling, Sheets impose card & Physical
     await expect(panel.locator('[data-slot="select-label"]')).toHaveCount(0);
     await expect(panel.getByRole('combobox', { name: 'Sheet size', exact: true })).toBeVisible();
     await expect(panel.getByRole('combobox', { name: 'Fold', exact: true })).toBeVisible();
-    // Sheets per signature has one home: the Impose & Sewing Options dialog.
+    // Sheets per signature has one home: the Signatures dialog.
     await expect(panel.getByTestId('input-sheets-per-sig')).toHaveCount(0);
 
     await expect(imposeSheets).toHaveAttribute('data-q-variant', 'ribbon');
@@ -345,13 +346,12 @@ test.describe('Close Book, ribbon/canvas coupling, Sheets impose card & Physical
     await openStudio(page);
     await importEpubFromWelcome(page, 'range.epub', SAMPLE_EPUB, 'The Close Book Test');
     const bookPages = await id('status-telemetry').getAttribute('data-quire-status-pages');
-    await id('ribbon-tab-impose').click();
-    await id('ribbon-impose-options').click();
-    await openOptionsSection(page, 'signatures', 'impose-options-dialog');
+    await openSignatures(page, 'gatherings');
     await id('input-page-range').fill('7-8, 3, 5-6');
     await id('input-page-range').press('Enter');
-    await expect(id('impose-options-warnings')).toContainText('estimates until the book is typeset');
-    await id('impose-options-dialog').getByRole('button', { name: 'Close' }).click();
+    await expect(id('signatures-warnings')).toContainText('estimates until the book is typeset');
+    await id('signatures-close').click();
+    await expect(id('signatures-dialog')).toBeHidden();
 
     await id('ribbon-tab-edit').click();
     await id('ribbon-book-pages').click();
@@ -389,11 +389,11 @@ test.describe('Close Book, ribbon/canvas coupling, Sheets impose card & Physical
     await dismissVisibleNotices(page);
     await id('select-impose-format').click();
     await page.getByRole('option', { name: /Octavo/ }).click();
-    await id('ribbon-impose-options').click();
-    await openOptionsSection(page, 'signatures', 'impose-options-dialog');
+    await openSignatures(page, 'gatherings');
     await id('input-page-range').fill(range);
     await id('input-page-range').press('Enter');
-    await id('impose-options-close').click();
+    await id('signatures-close').click();
+    await expect(id('signatures-dialog')).toBeHidden();
 
     const summary = id('pdf-sig-jump-1');
     await expect(summary).toContainText(range);
@@ -437,9 +437,13 @@ test.describe('Close Book, ribbon/canvas coupling, Sheets impose card & Physical
     await expect(page.locator('[data-quire-studio]')).toHaveAttribute('data-quire-canvas-view', 'spread');
     await page.getByTestId('status-open-signatures-map').click();
     await expect(sigMap).toBeVisible();
+    // A plain opening shows the map on Gatherings; blank placement is one section away.
+    await expect(sigMap.getByTestId('options-section-gatherings')).toHaveAttribute('aria-selected', 'true');
+    await expect(sigMap.getByTestId('signatures-view-map')).toHaveAttribute('aria-checked', 'true');
     await expect(page.getByTestId('sig-dialog-row-1')).toBeVisible();
+    await openOptionsSection(page, 'blanks', 'signatures-dialog');
     await expect(page.getByTestId('sig-map-blank-placement')).toBeVisible();
-    await sigMap.getByRole('button', { name: 'Close' }).last().click();
+    await sigMap.getByTestId('signatures-close').click();
     await expect(sigMap).toBeHidden();
     await expect(page.locator('[data-quire-studio]')).toHaveAttribute('data-quire-canvas-view', 'spread');
 

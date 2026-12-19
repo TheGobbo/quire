@@ -11,6 +11,7 @@ import {
   importPdfFromWelcome,
   markPrinterChecked,
   openOptionsSection,
+  openSignatures,
   openStudio,
   startTutorialFromWelcome,
 } from './helpers';
@@ -333,7 +334,7 @@ test.describe('Craft Dialogs, Previews, Custom Pages & Perf Coalescing', () => {
     await expect(smart).toBeHidden();
   });
 
-  test('Imposition Options disables Single Booklet above 64 sheets, previews Front/Back/Signatures, and Signatures Map toggles uniform 4-sheet signatures without flicker', async ({
+  test('Signatures disables Single Booklet above 64 sheets and applies uniform 4-sheet signatures without flicker, and Impose Options previews Front/Back/Folding', async ({
     page,
   }) => {
     await openStudio(page, { width: 1280, height: 800 });
@@ -343,7 +344,7 @@ test.describe('Craft Dialogs, Previews, Custom Pages & Perf Coalescing', () => {
     await page.getByTestId('ribbon-tab-impose').click();
     await expect(page.getByTestId('imposed-sheet-stage')).toBeVisible({ timeout: 30_000 });
 
-    // 1. Imposition & Sewing Options: Single Booklet is disabled (> 64 sheet limit), Front/Back/Signatures preview tabs work
+    // 1. Imposition & Sewing Options: Front/Back/Folding preview tabs work
     await page.getByTestId('ribbon-impose-options').click();
     const impDialog = page.getByTestId('impose-options-dialog');
     await expect(impDialog).toBeVisible();
@@ -357,54 +358,51 @@ test.describe('Craft Dialogs, Previews, Custom Pages & Perf Coalescing', () => {
     await page.getByTestId('impose-preview-turn-edge').hover();
     await expect(page.getByTestId('hover-tooltip')).toBeVisible({ timeout: 2_000 });
     await page.getByTestId('impose-preview-folding').click();
-    await expect(page.getByTestId('impose-options-preview')).toContainText(/Signatures/i);
+    await expect(page.getByTestId('impose-preview-folding')).toHaveAttribute('aria-checked', 'true');
     await page.getByTestId('impose-preview-sheet').click();
     await sideToggle.click();
     await expect(sideToggle).toHaveAttribute('aria-pressed', 'false');
-
-    await page.getByTestId('select-sig-preset').click();
-    const bookletOpt = page.getByRole('option', { name: /Single Booklet/i });
-    await expect(bookletOpt).toHaveAttribute('aria-disabled', 'true');
-    await page.keyboard.press('Escape');
     await impDialog.getByRole('button', { name: 'Close' }).click();
+    await expect(impDialog).toBeHidden();
 
-    // 2. Signatures Map Dialog: toggling Uniform signatures ON turns 75 sheets (19 sigs ending in 3 sheets)
-    //    into uniform 4-sheet signatures (19 × 4 = 76 sheets) WITHOUT flashing BusyOverlay while open!
+    // 2. Signatures: Single Booklet is disabled (> 64 sheet limit), and toggling Uniform signatures
+    //    ON turns 75 sheets (19 sigs ending in 3 sheets) into uniform 4-sheet signatures
+    //    (19 × 4 = 76 sheets) WITHOUT flashing BusyOverlay while open!
     await page.getByTestId('status-open-signatures-map').click();
     const sigDialog = page.getByTestId('signatures-dialog');
     await expect(sigDialog).toBeVisible();
     const lastRow = page.getByTestId('sig-dialog-row-19');
     await expect(lastRow).toContainText('3 sheets');
 
+    await page.getByTestId('select-sig-preset').click();
+    const bookletOpt = page.getByRole('option', { name: /Single Booklet/i });
+    await expect(bookletOpt).toHaveAttribute('aria-disabled', 'true');
+    await page.keyboard.press('Escape');
+    await expect(bookletOpt).toBeHidden();
+
+    // A gathering field shows the folding; the map comes back from its view tab.
+    const showMap = sigDialog.getByTestId('signatures-view-map');
     await page.getByTestId('sig-dialog-uniform-sigs').click();
+    await showMap.click();
     await expect(lastRow).toContainText('4 sheets', { timeout: 10_000 });
     // Still open with zero busy overlay flicker
     await expect(page.getByTestId('busy-overlay')).toHaveCount(0);
 
-    await sigDialog.getByRole('button', { name: 'Close' }).click();
-    await expect(sigDialog).toBeHidden();
-
     // 3. A 64-page signature (16 folio sheets) keeps its page squares on one line: all rows are
-    //    the same height, none wraps.
-    //    Sheets per signature lives in Impose & Sewing Options; typing it shows the preset it
-    //    matches (Custom when none does).
-    await page.getByTestId('ribbon-impose-options').click();
-    await expect(impDialog).toBeVisible();
+    //    the same height, none wraps. Typing sheets per signature shows the preset it matches
+    //    (Custom when none does).
     const sheetsPerSig = page.getByTestId('input-sheets-per-sig');
     await sheetsPerSig.fill('16');
     await sheetsPerSig.press('Enter');
     await expect(page.getByTestId('select-sig-preset')).toHaveText(/Custom/);
-    await impDialog.getByRole('button', { name: 'Close' }).click();
-    await expect(impDialog).toBeHidden();
-    await page.getByTestId('ribbon-signatures-map').click();
-    await expect(sigDialog).toBeVisible();
+    await showMap.click();
     await expect(page.getByTestId('sig-dialog-row-1')).toContainText('16 sheets', { timeout: 10_000 });
     const rowHeights = await sigDialog
       .locator('[data-testid^="sig-dialog-row-"]')
       .evaluateAll((rows) => rows.map((r) => Math.round(r.getBoundingClientRect().height)));
     expect(rowHeights.length).toBeGreaterThan(1);
     expect(new Set(rowHeights).size).toBe(1);
-    await sigDialog.getByRole('button', { name: 'Close' }).click();
+    await sigDialog.getByTestId('signatures-close').click();
     await expect(sigDialog).toBeHidden();
   });
 
@@ -773,7 +771,7 @@ test.describe('Craft Dialogs, Previews, Custom Pages & Perf Coalescing', () => {
     }
   });
 
-  test('Craft polish invariants: Spread/Text sync & draft pill, Impose Options scroll cue/tooltip/Signatures Map handoff, and 0 ms Escape dirty guard', async ({
+  test('Craft polish invariants: Spread/Text sync & draft pill, options sections fit without a scroll cue, Uniform takes over from Balance, and 0 ms Escape dirty guard', async ({
     page,
   }) => {
     await openStudio(page, { width: 1280, height: 800 });
@@ -857,47 +855,50 @@ test.describe('Craft Dialogs, Previews, Custom Pages & Perf Coalescing', () => {
     await page.getByTestId(firstBlockTestId).fill(origText);
     await expect(draftPill).toHaveCount(0);
 
-    // 2. Impose Options: sections fit without a scroll cue, Signatures Map round-trip handoff, and 0 ms
-    //    edit-to-Escape dirty guard.
+    // 2. Impose Options and Signatures: sections fit without a scroll cue, the gathering switches
+    //    show the mode, and a 0 ms edit-to-Escape dirty guard.
     await dismissVisibleNotices(page);
+    const auditSections = async (dialog: Locator, dialogTestId: string, sections: readonly string[]) => {
+      // The settings pane's cue, not the cue of a scrolling list in the preview stage.
+      const scrollCue = dialog.locator('[data-q-slot="options-scroll"] ~ [data-testid="dialog-scroll-cue"]');
+      for (const section of sections) {
+        await openOptionsSection(page, section, dialogTestId);
+        await expect(scrollCue, section).toHaveCount(0);
+        const audit = await page.evaluate(() =>
+          (
+            window as unknown as {
+              __quireAgent: {
+                auditLayout: () => { occludedControls: unknown[]; runtimeErrors: string[] };
+              };
+            }
+          ).__quireAgent.auditLayout(),
+        );
+        expect(audit.occludedControls, section).toEqual([]);
+        expect(audit.runtimeErrors, section).toEqual([]);
+      }
+    };
     await page.getByTestId('ribbon-tab-impose').click();
     await page.getByTestId('ribbon-impose-options').click();
     const imposeDialog = page.getByTestId('impose-options-dialog');
     await expect(imposeDialog).toBeVisible();
-
     // Each section fits its pane at this size, so no scroll cue shows and no control is covered.
-    const scrollCue = imposeDialog.getByTestId('dialog-scroll-cue');
-    for (const section of ['signatures', 'duplex', 'creep', 'marks']) {
-      await openOptionsSection(page, section, 'impose-options-dialog');
-      await expect(scrollCue, section).toHaveCount(0);
-      const imposeAudit = await page.evaluate(() =>
-        (
-          window as unknown as {
-            __quireAgent: {
-              auditLayout: () => { occludedControls: unknown[]; runtimeErrors: string[] };
-            };
-          }
-        ).__quireAgent.auditLayout(),
-      );
-      expect(imposeAudit.occludedControls, section).toEqual([]);
-      expect(imposeAudit.runtimeErrors, section).toEqual([]);
-    }
-    await openOptionsSection(page, 'signatures', 'impose-options-dialog');
-
-    // Gathering-mode summary banner + round-trip Open Signatures Map handoff.
-    const gatheringBanner = page.getByTestId('impose-gathering-banner');
-    await expect(gatheringBanner).toContainText('Gatherings: Balanced');
-    await page.getByTestId('impose-options-open-signatures-map').click();
-    const sigDialog = page.getByTestId('signatures-dialog');
-    await expect(sigDialog).toBeVisible();
+    await auditSections(imposeDialog, 'impose-options-dialog', ['duplex', 'creep', 'marks']);
+    await page.getByTestId('impose-options-close').click();
     await expect(imposeDialog).toBeHidden();
-    await page.getByTestId('sig-dialog-uniform-sigs').click();
-    await sigDialog.getByRole('button', { name: 'Close' }).click();
-    await expect(sigDialog).toBeHidden();
-    await expect(imposeDialog).toBeVisible();
-    await expect(gatheringBanner).toContainText('Gatherings: Uniform');
 
-    // 0 ms edit-to-Escape dirty guard in Impose Options: a refused Custom signatures draft asks.
+    const sigDialog = await openSignatures(page);
+    await auditSections(sigDialog, 'signatures-dialog', ['blanks', 'gatherings']);
+
+    // A new book's gatherings are balanced; Uniform takes over from Balance.
+    const uniform = page.getByTestId('sig-dialog-uniform-sigs');
+    const balance = page.getByTestId('sig-dialog-balance-sigs');
+    await expect(balance).toBeChecked();
+    await expect(uniform).not.toBeChecked();
+    await uniform.click();
+    await expect(uniform).toBeChecked();
+    await expect(balance).not.toBeChecked();
+
+    // 0 ms edit-to-Escape dirty guard in Signatures: a refused Custom signatures draft asks.
     const customSigsInput = page.getByTestId('input-custom-signatures');
     await customSigsInput.focus();
     await customSigsInput.evaluate((node) => {
@@ -909,10 +910,10 @@ test.describe('Craft Dialogs, Previews, Custom Pages & Perf Coalescing', () => {
         new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
       );
     });
-    await expect(imposeDialog).toBeVisible();
+    await expect(sigDialog).toBeVisible();
     await expect(page.getByTestId('dialog-dirty-discard')).toBeVisible();
     await page.getByTestId('dialog-dirty-discard').click();
-    await expect(imposeDialog).toBeHidden();
+    await expect(sigDialog).toBeHidden();
 
     // 3. IllustrationsDialog flushes caption cleanly on Escape (commit-on-blur, no dirty guard).
     await page.getByTestId('ribbon-tab-edit').click();

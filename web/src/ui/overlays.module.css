@@ -221,6 +221,11 @@
   background: linear-gradient(to bottom, transparent, var(--q-bg-surface-subtle) 40%);
 }
 
+/* A preview stage's workbench. */
+.scrollCueBench {
+  background: linear-gradient(to bottom, transparent, var(--q-bg-workbench) 40%);
+}
+
 .scrollCuePill {
   display: inline-flex;
   align-items: center;

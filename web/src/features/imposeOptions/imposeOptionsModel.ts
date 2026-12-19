@@ -3,21 +3,13 @@ import type {
   ImpositionPatch,
   ImpositionPreviewQuery,
   ImpositionSpec,
-  IntBound,
 } from '@/client/types';
-import { faceForImposeLink, hasCustomSignatures } from '@/features/imposeFigures/imposeFigureModel';
+import { faceForImposeLink } from '@/features/imposeFigures/imposeFigureModel';
 import type {
   ImposePreviewLink,
   ImposePreviewTab,
   ImposeSheetFace,
 } from '@/features/imposeFigures/imposePreviewStage';
-import type { I18nContextValue } from '@/i18n';
-
-export type SigPresetId = 'standard' | 'booklet' | 'perfect' | 'custom';
-
-/** Named bookbinding gathering presets (distinct from core input bounds/defaults). */
-export const PRESET_STANDARD_SHEETS = 4;
-export const PRESET_PERFECT_SHEETS = 1;
 
 const CALIBRATION_FIELDS = [
   'print_offset_x_mm', 'print_offset_y_mm', 'back_offset_x_mm', 'back_offset_y_mm',
@@ -43,58 +35,6 @@ export function buildDefaultSewing(bounds: ContractBounds['imposition']) {
     margin_mm: bounds.sewing_margin_mm.default,
     tape_width_mm: bounds.sewing_tape_width_mm.default,
   };
-}
-
-/** Resolves the named gathering preset matching the current signature settings. */
-export function resolveSigPreset(
-  imp: Pick<ImpositionSpec, 'custom_signatures' | 'sheets_per_signature'>,
-  minimumSheets: number,
-  previewFresh: boolean,
-  sheetsMax: number,
-): {
-  activePreset: SigPresetId;
-  bookletUnsupported: boolean;
-  bookletDisabled: boolean;
-} {
-  const hasCustom = hasCustomSignatures(imp);
-  const bookletUnsupported = minimumSheets > sheetsMax;
-  const bookletDisabled = !previewFresh || minimumSheets < 1 || bookletUnsupported;
-  const isBooklet = !bookletDisabled && !hasCustom && imp.sheets_per_signature === minimumSheets;
-  const isStandard = !hasCustom && imp.sheets_per_signature === PRESET_STANDARD_SHEETS && !isBooklet;
-  const isPerfect = !hasCustom && imp.sheets_per_signature === PRESET_PERFECT_SHEETS && !isBooklet;
-  const activePreset: SigPresetId = isStandard
-    ? 'standard'
-    : isBooklet
-      ? 'booklet'
-      : isPerfect
-        ? 'perfect'
-        : 'custom';
-  return { activePreset, bookletUnsupported, bookletDisabled };
-}
-
-type Translate = I18nContextValue['t'];
-
-/** Parses and validates a custom signature schedule string against core `sheets_per_signature` bounds. */
-export function parseCustomSigDraft(
-  raw: string,
-  sheetsBounds: IntBound,
-  t: Translate,
-): { list: number[] | null; error: string | null } {
-  const trimmed = raw.trim();
-  if (!trimmed) return { list: null, error: null };
-  const parts = trimmed.split(/[\s,]+/).filter(Boolean);
-  const out: number[] = [];
-  for (const p of parts) {
-    if (!/^\d+$/.test(p)) {
-      return { list: null, error: t('impose.customSigsError.invalid', { value: p }) };
-    }
-    const n = Number(p);
-    if (n < sheetsBounds.min || n > sheetsBounds.max) {
-      return { list: null, error: t('impose.customSigsError.outOfRange', { n }) };
-    }
-    out.push(n);
-  }
-  return { list: out.length > 0 ? out : null, error: null };
 }
 
 /**

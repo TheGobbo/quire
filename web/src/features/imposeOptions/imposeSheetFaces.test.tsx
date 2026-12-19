@@ -31,25 +31,17 @@ const FACES: ImposeSheetFace[] = [
   { inner: true, side: 'front' },
   { inner: true, side: 'back' },
 ];
-const noopText = { draft: null, error: null, setDraft: () => {}, commit: async () => {}, cancel: () => {} };
 
 const marksSection = buildImposeOptionsSections({
   bounds,
   summary: null,
-  minimumSheets: 8,
-  previewFresh: true,
   stackSheets: 500,
   stackMm: 52.5,
   stackNote: null,
-  customSigsField: noopText,
-  pageRangeField: noopText,
   t: (key) => key,
   formatNumber: (n) => String(n),
-  onSelectPreset: () => {},
   onEditStack: () => {},
   onCaliperChange: () => {},
-  onCustomSigsDraftChange: () => {},
-  onOpenSignaturesMap: () => {},
   outputHeld: false,
   onDownloadCalibrationSheet: () => {},
   onPrinterTrue: () => {},

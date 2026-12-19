@@ -1,107 +1,108 @@
-/* Signatures Map Dialog (spacious full-book overview for large 16–32+ sig volumes) */
-.sigDialogLayout {
+/* Signature map: one row per signature inside the Signatures dialog's preview stage. */
+.map {
+  container: sigmap / inline-size;
   display: flex;
   flex-direction: column;
-  gap: 14px;
-  flex: 1;
-  min-height: 0;
-  height: 100%;
+  gap: var(--q-space-3);
+  min-width: 0;
 }
 
-.sigDialogToolbar {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 520px));
-  gap: var(--q-space-3) var(--q-space-8);
-  align-items: start;
-  padding: var(--q-space-3) var(--q-space-4);
-  border-radius: var(--q-radius-md);
-  background: var(--q-bg-surface-subtle);
-  border: var(--q-border-w) solid var(--q-border-subtle);
-  flex-shrink: 0;
-}
-
-.sigDialogSheet > div {
-  --x-label: var(--q-opt-label-w-wide);
-}
-
-.sigDialogListWrap {
-  position: relative;
-  flex: 1;
-  min-height: 0;
+.legend {
   display: flex;
-  flex-direction: column;
+  align-items: center;
+  gap: var(--q-space-2) var(--q-space-4);
+  flex-wrap: wrap;
+  font-size: var(--q-text-xs);
+  color: var(--q-ink-secondary);
 }
 
-.sigDialogList {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
+.legendItem {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--q-space-1);
+  padding: 1px var(--q-space-1);
+  margin-inline: calc(-1 * var(--q-space-1));
+  border-radius: var(--q-radius-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.legendItem[data-link] {
+  cursor: pointer;
+}
+
+.legendItem[data-linked] {
+  background: var(--q-accent-subtle);
+  color: var(--q-ink-primary);
+}
+
+.badges {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--q-space-2);
+  margin-inline-start: auto;
+}
+
+.list {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  padding-inline-end: 4px;
-  padding-block-end: 28px;
 }
 
-[data-q-dialog-body]:has(> .sigDialogLayout),
-.sigDialogList {
-  scroll-padding-block-end: calc(var(--q-scroll-cue-h) + var(--q-space-2));
-}
-
-.sigDialogRow {
+.row {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  padding: 8px 12px;
+  gap: var(--q-space-3);
+  padding: var(--q-space-2) var(--q-space-3);
   border-radius: var(--q-radius-sm);
-  border: 1px solid var(--q-border-subtle);
+  border: var(--q-border-w) solid var(--q-border-subtle);
   background: var(--q-bg-surface-subtle);
   transition: border-color 120ms ease, background-color 120ms ease;
 }
 
-.sigDialogRow:hover {
+.row:hover {
   border-color: var(--q-border-strong);
   background: var(--q-bg-hover);
 }
 
-.sigDialogRowActive {
+.rowActive {
   border-color: var(--q-accent);
   background: var(--q-accent-subtle);
 }
 
-.sigDialogRowMain,
-.sigDialogRange,
-.sigDialogPlan {
+.rowMain,
+.range,
+.plan {
   display: flex;
   align-items: center;
-  gap: 6px 12px;
+  gap: 6px var(--q-space-3);
   min-width: 0;
 }
 
-.sigDialogRowMain {
+.rowMain {
   flex: 1;
   flex-wrap: wrap;
 }
 
-.sigDialogRange {
+.range {
   align-items: baseline;
 }
 
 /* Move the strip and sheet count together below a long range. */
-.sigDialogPlan {
+.plan {
   flex: 1 1 50%;
   max-width: max-content;
 }
 
 /* Fixed label columns keep the page squares of every row on one vertical line. */
-.sigDialogSigBadge {
+.sigBadge {
   min-width: 52px;
   flex-shrink: 0;
   justify-content: center;
 }
 
-.sigDialogPages {
+.pages {
   min-width: 13ch;
   font-size: var(--q-text-xs);
   color: var(--q-ink-muted);
@@ -109,33 +110,16 @@
   overflow-wrap: anywhere;
 }
 
-.sigDialogRowActions {
+.rowActions {
   display: flex;
   align-items: center;
   gap: 6px;
   flex-shrink: 0;
 }
 
-/* Signatures Map: page squares per signature (Text / Printer Blank / Flyleaf) */
-.sigLegend {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  flex-wrap: wrap;
-  font-size: var(--q-text-xs);
-  color: var(--q-ink-secondary);
-}
-
-.sigLegendItem {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-variant-numeric: tabular-nums;
-}
-
 /* Wrap at the centre fold first. Both halves keep equal page sizes, even when
    a large signature needs several lines on each side of the fold. */
-.sigMapStrip {
+.strip {
   --gap: 3px;
   --fold: 8px;
   --min-page: 6px;
@@ -148,7 +132,7 @@
   min-width: 0;
 }
 
-.sigMapHalf {
+.half {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(var(--min-page), 1fr));
   gap: var(--gap);
@@ -157,18 +141,19 @@
   max-width: var(--half-max);
 }
 
-.sigMapHalf .sigSq {
+.half .sq {
   width: auto;
 }
 
-.sigMapSheets {
+.sheets {
   font-size: var(--q-text-xs);
   color: var(--q-ink-muted);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 
-.sigSq {
+/* Signature squares: printed text, printer blank, flyleaf. */
+.sq {
   display: inline-block;
   width: 11px;
   height: 15px;
@@ -176,13 +161,13 @@
   flex-shrink: 0;
 }
 
-.sigSqText {
+.sqText {
   background: color-mix(in oklch, var(--q-ink-primary) 16%, var(--q-bg-surface));
   border: 1px solid var(--q-border-strong);
   box-shadow: inset 2px 0 0 color-mix(in oklch, var(--q-ink-muted) 28%, transparent);
 }
 
-.sigSqBlank {
+.sqBlank {
   background: repeating-linear-gradient(
     -45deg,
     transparent,
@@ -194,19 +179,29 @@
 }
 
 /* Oklab, not oklch: a hue blend toward the near-grey surface would turn the tint off-accent. */
-.sigSqFlyleaf {
+.sqFlyleaf {
   background: color-mix(in oklab, var(--q-accent-fill) 26%, var(--q-bg-surface));
   border: 1.25px solid var(--q-accent);
 }
 
+.half .sq[data-link] {
+  cursor: pointer;
+}
+
+/* A square a setting places, while that setting is pointed at. */
+.half .sq[data-linked] {
+  outline: var(--q-focus-w) solid var(--q-accent);
+  outline-offset: 1px;
+}
+
 /* Dark theme: keep printed text leaves clearly brighter than the row surface and distinct from hatched blanks. */
-:global([data-theme='dark']) .sigSqText {
+:global([data-theme='dark']) .sqText {
   background: color-mix(in oklch, var(--q-ink-primary) 42%, var(--q-bg-surface));
   border-color: color-mix(in oklch, var(--q-ink-primary) 64%, var(--q-bg-surface));
   box-shadow: inset 2px 0 0 color-mix(in oklch, var(--q-bg-workbench) 55%, transparent);
 }
 
-:global([data-theme='dark']) .sigSqBlank {
+:global([data-theme='dark']) .sqBlank {
   background:
     repeating-linear-gradient(
       -45deg,
@@ -219,55 +214,32 @@
   border-color: color-mix(in oklch, var(--q-ink-muted) 52%, var(--q-bg-surface));
 }
 
-:global([data-theme='dark']) .sigSqFlyleaf {
+:global([data-theme='dark']) .sqFlyleaf {
   background: color-mix(in oklab, var(--q-accent-fill) 60%, var(--q-bg-surface));
 }
 
-@media (max-width: 720px) {
-  .sigDialogToolbar {
-    grid-template-columns: minmax(0, 1fr);
-    gap: var(--q-space-3);
-  }
-
-  .sigDialogSheet > div {
-    --x-label: var(--q-opt-label-w);
-  }
-}
-
-/* When the settings stack or the screen is short, scroll the whole dialog body
-   so the signature number and its PDF button can stay in view together. */
-@media (max-width: 720px), (max-height: 500px) {
-  .sigDialogLayout {
-    flex: none;
-    height: auto;
-  }
-
-  .sigDialogList {
-    overflow: visible;
-    padding-block-end: 0;
-  }
-}
-
-@media (max-width: 640px) {
-  .sigDialogRow {
+/* A narrow stage stacks each row: its range, then its strip and sheet count across the full
+   width, so every line of squares holds as many as the others, then its buttons. */
+@container sigmap (width < 540px) {
+  .row {
     flex-direction: column;
     align-items: stretch;
-    gap: 8px;
-    padding: 8px 10px;
+    gap: var(--q-space-2);
+    padding: var(--q-space-2) 10px;
   }
 
-  .sigDialogSigBadge,
-  .sigDialogPages {
+  .sigBadge,
+  .pages {
     min-width: 0;
   }
 
-  .sigDialogPlan {
+  .plan {
     flex-basis: 100%;
     max-width: none;
     justify-content: space-between;
   }
 
-  .sigDialogRowActions {
+  .rowActions {
     justify-content: flex-end;
     flex-wrap: wrap;
   }

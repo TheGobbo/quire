@@ -50,7 +50,7 @@ it('leaves the paper, fold, fit and binding direction to Page & Paper', async ()
   const rail = [...document.querySelectorAll<HTMLElement>('[data-testid^="options-section-"]')];
   const sections = [...new Set(rail.map((el) => el.dataset.testid))];
   expect(sections).toEqual([
-    'options-section-signatures', 'options-section-duplex', 'options-section-creep', 'options-section-marks',
+    'options-section-duplex', 'options-section-creep', 'options-section-marks',
   ]);
   const paperFields = [
     'select-sheet-preset-dialog', 'sheet-orientation-control-dialog', 'select-impose-format-dialog',

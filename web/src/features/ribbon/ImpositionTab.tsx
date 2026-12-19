@@ -10,11 +10,12 @@ import { SheetControls } from './SheetControls';
 
 /**
  * Impose ribbon: Sheet (paper size, orientation, fold; its label-row launcher opens Page & Paper),
- * Printer (printer mode, flip edge), Signatures (Impose Options and the Signatures Map), Print
+ * Printer (printer mode, flip edge), Signatures (Impose Options and the Signatures dialog), Print
  * Output. Sheet edits the same settings as their fields in Page & Paper, which also holds how pages
  * fit the sheet and the binding direction; Printer edits the same settings as theirs in Impose &
- * Sewing Options. Every other imposition setting has one home: gatherings in the Signatures Map,
- * the rest (marks and calibration among them) in Impose & Sewing Options.
+ * Sewing Options. Every other imposition setting has one home: gatherings, page range, blanks and
+ * flyleaves in the Signatures dialog, the rest (marks and calibration among them) in Impose & Sewing
+ * Options.
  */
 export function ImpositionTab() {
   const { locale, t } = useI18n();

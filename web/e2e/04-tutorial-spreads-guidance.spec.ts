@@ -1408,7 +1408,7 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     await page.getByTestId('ribbon-tab-impose').click();
     await page.getByTestId('ribbon-impose-options').click();
     await expectRingOn(page, 'select-sewing-mode');
-    await page.getByTestId('options-section-signatures').click();
+    await page.getByTestId('options-section-creep').click();
     await expectRingOn(page, 'options-section-marks');
     await page.getByTestId('options-section-marks').click();
     const toggle = page.getByTestId('tutorial-strip').getByTestId('tutorial-expand');
@@ -1704,19 +1704,19 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     await page.keyboard.press('ArrowLeft');
     await expect(toolbar).toHaveAttribute('data-quire-spread-right-page', '1');
 
-    // Ctrl+K Command Palette searches "rtl" and jumps straight to Book Options -> Page direction with Top Layer Spotlight!
+    // Ctrl+K Command Palette searches "rtl" and jumps straight to Page & Paper -> binding direction with Top Layer Spotlight!
     await page.keyboard.press('Control+k');
     await expect(page.getByTestId('command-palette')).toBeVisible();
     await page.getByTestId('command-palette-input').fill('rtl');
     await page.getByTestId('palette-item-direction').click();
-    await expect(page.getByTestId('typeset-craft-dialog')).toBeVisible();
-    await expect(page.getByTestId('book-options-preview')).toBeVisible();
+    await expect(page.getByTestId('page-paper-dialog')).toBeVisible();
+    await expect(page.getByTestId('page-paper-preview')).toBeVisible();
     await expect(page.getByTestId('spotlight-beacon')).toBeVisible();
     const spotlightTopLayer = await page
       .getByTestId('spotlight-beacon')
       .evaluate((el) => el.matches('[popover]:popover-open'));
     expect(spotlightTopLayer).toBe(true);
-    await page.getByTestId('typeset-craft-dialog').getByRole('button', { name: 'Close' }).click();
+    await page.getByTestId('page-paper-dialog').getByRole('button', { name: 'Close' }).click();
 
     // Compiled book: sidebar chapters navigate across Spread (even re-clicking selected chapter!), Text, and Sheets!
     await page.getByTestId('ribbon-compile-book').click();

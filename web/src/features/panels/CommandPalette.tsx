@@ -2,7 +2,12 @@ import { Search, X } from '@/ui/icons';
 import { useId, useMemo, useRef, useState } from 'react';
 import { hasInlineChapterGap } from '@/features/bookOptions/bookOptionsModel';
 import { resolveDefaultBookPagesTarget } from '@/features/bookPages/bookPagesModel';
-import { useImposeOptionsSpotlight, usePagePaperSpotlight, useRibbonSpotlight } from '@/features/ribbon/useRibbonSpotlight';
+import {
+  useImposeOptionsSpotlight,
+  usePagePaperSpotlight,
+  useRibbonSpotlight,
+  useSignaturesSpotlight,
+} from '@/features/ribbon/useRibbonSpotlight';
 import { printPass } from '@/features/printSummary';
 import { useI18n } from '@/i18n';
 import { useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
@@ -59,6 +64,7 @@ export function CommandPalette() {
   const storeApi = useStudioStoreApi();
   const goTab = useRibbonSpotlight();
   const goImposeOpt = useImposeOptionsSpotlight();
+  const goSigs = useSignaturesSpotlight();
   const goPagePaper = usePagePaperSpotlight();
   const {
     commandPaletteOpen,
@@ -153,10 +159,6 @@ export function CommandPalette() {
       pulseSpotlight(selector, label);
     };
     const goPaper = (selector: string, label: string) => goPagePaper({ selector, label });
-    const goSigMap = (selector: string, label: string) => {
-      setSignaturesDialogOpen(true);
-      pulseSpotlight(selector, label);
-    };
 
     const gBookOptions = t('palette.group.bookOptions');
     const gPagePaper = t('typeset.pagePaper');
@@ -456,8 +458,8 @@ export function CommandPalette() {
         keywords: 'signatures sheets per sig',
         requiresBook: true,
         run: () => customSignatures
-          ? goImposeOpt('[data-testid="input-custom-signatures"]', t('impose.customSigs'))
-          : goImposeOpt('[data-testid="input-sheets-per-sig"]', t('impose.sheetsPerSig')),
+          ? goSigs('[data-testid="input-custom-signatures"]', t('impose.customSigs'))
+          : goSigs('[data-testid="input-sheets-per-sig"]', t('impose.sheetsPerSig')),
       },
       {
         id: 'signatures-map',
@@ -475,7 +477,7 @@ export function CommandPalette() {
         hint: t('palette.cmd.blanksFlyleaves.hint'),
         keywords: 'blank pages placement split front back flyleaf flyleaves endleaves padding',
         requiresBook: true,
-        run: () => goSigMap('[data-testid="sig-map-blank-placement"]', t('palette.cmd.blanksFlyleaves.beacon')),
+        run: () => goSigs('[data-testid="sig-map-blank-placement"]', t('palette.cmd.blanksFlyleaves.beacon')),
       },
       setting('impose', '[data-testid="input-print-offset-x"]', {
         id: 'print-offset-x',
@@ -591,7 +593,7 @@ export function CommandPalette() {
         hint: t('palette.cmd.customSignatures.hint'),
         keywords: 'custom signatures booklet perfect bound schedule sheets per sig',
         requiresBook: true,
-        run: () => goImposeOpt('[data-testid="input-custom-signatures"]', t('palette.cmd.customSignatures.beacon')),
+        run: () => goSigs('[data-testid="input-custom-signatures"]', t('palette.cmd.customSignatures.beacon')),
       },
       {
         id: 'page-scaling',
@@ -659,7 +661,7 @@ export function CommandPalette() {
         hint: t('palette.cmd.pageRange.hint'),
         keywords: 'source page range subset partial layout',
         requiresBook: true,
-        run: () => goImposeOpt('[data-testid="input-page-range"]', t('palette.cmd.pageRange.beacon')),
+        run: () => goSigs('[data-testid="input-page-range"]', t('palette.cmd.pageRange.beacon')),
       },
       {
         id: 'impose',
@@ -937,6 +939,7 @@ export function CommandPalette() {
     sewingEnabled,
     goTab,
     goImposeOpt,
+    goSigs,
     goPagePaper,
     setRibbonTab,
     setBookOptionsOpen,

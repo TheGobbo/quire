@@ -1,6 +1,6 @@
 import type { ContractBounds } from '@/client/types';
 import { printMmPrecision } from '@/features/printSummary';
-import { QInput, QNumberInput, type TextCommitField } from '@/ui';
+import { QNumberInput } from '@/ui';
 import { QFieldNote } from '@/ui/options/QOptionsFieldNote';
 import {
   STACK_HEIGHT_MAX_MM,
@@ -9,53 +9,6 @@ import {
   STACK_SHEETS_MIN,
 } from './caliperStack';
 import styles from './ImposeOptions.module.css';
-
-export interface ImposeBlurCommitInputProps {
-  field: TextCommitField;
-  committedValue: string;
-  ariaLabel: string;
-  title?: string;
-  placeholder?: string;
-  disabled?: boolean;
-  testId: string;
-  errorTestId: string;
-  onDraftChange?: (next: string) => void;
-}
-
-/**
- * Single-line text input backed by `useBlurCommitField` (commits on blur and Enter, keeps rejected
- * text with an inline alert). Retires manual Apply / Clear buttons.
- */
-export function ImposeBlurCommitInput({
-  field,
-  committedValue,
-  ariaLabel,
-  title,
-  placeholder,
-  disabled = false,
-  testId,
-  errorTestId,
-  onDraftChange,
-}: ImposeBlurCommitInputProps) {
-  return (
-    <QInput
-      ariaLabel={ariaLabel}
-      title={title}
-      placeholder={placeholder}
-      value={field.draft ?? committedValue}
-      disabled={disabled}
-      inputRef={field.inputRef}
-      error={{ text: field.error, testId: errorTestId }}
-      testId={testId}
-      onChange={(val) => {
-        field.setDraft(val);
-        onDraftChange?.(val);
-      }}
-      onBlur={() => void field.commit()}
-      onEnter={() => void field.commit()}
-    />
-  );
-}
 
 export interface StackSheetsInputProps {
   value: number;

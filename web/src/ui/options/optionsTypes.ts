@@ -307,6 +307,13 @@ export interface OptionsPreviewRenderResult {
   notToScaleTip?: string;
   notToScaleTestId?: string;
   below?: ReactNode;
+  /**
+   * The figure is a list longer than the stage, such as one row per signature: the stage scrolls
+   * it under a scroll cue, and a portrait phone gives it a taller stage.
+   */
+  scroll?: boolean;
+  /** With `scroll`, what stays above the list as it scrolls, such as the key to its rows. */
+  head?: ReactNode;
 }
 
 export type OptionsPreviewViewChangeReason = 'manual' | 'follow';
@@ -441,6 +448,11 @@ export interface OptionsDialogConfig<
   ariaBusy?: boolean;
   /** Initial section id when opening the dialog. */
   initialSectionId?: string;
+  /**
+   * The view an opening shows in place of its section's own, unless the revealed field asks for
+   * its own view.
+   */
+  initialView?: TView;
   /** Controlled active section id (optional; defaults to internal `useOptionsState`). */
   sectionId?: string;
   /** Called whenever the active section changes. */

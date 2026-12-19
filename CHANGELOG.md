@@ -65,6 +65,8 @@ into the release tag, which is where the GitHub release notes come from.
 
 - See the front and back of a sheet side by side, and how creep builds up inside a signature.
 - Let Quire work out creep from your paper's thickness.
+- Set how sheets gather in one place, Signatures: presets and sizes, the page range, blank pages and
+  flyleaves, beside the folded signature and a map of every signature, each with its own PDF.
 - Print Sheets PDF opens a short check first: your sides, paper and fold, each with a Change button,
   and what Craft Inspector still shows.
 - Print the test sheet and fold it to find where your printer puts the page. Move the whole print with

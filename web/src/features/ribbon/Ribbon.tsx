@@ -117,8 +117,7 @@ export function Ribbon() {
     bookOptionsMounted:
       s.activeModal?.kind === 'bookOptions' || suspendedModalOf(s) === 'bookOptions',
     pagePaperMounted: s.activeModal?.kind === 'pagePaper',
-    imposeOptionsMounted:
-      s.activeModal?.kind === 'imposeOptions' || suspendedModalOf(s) === 'imposeOptions',
+    imposeOptionsMounted: s.activeModal?.kind === 'imposeOptions',
     loadedStructureFonts: s.structure?.loaded_font_families,
     loadedAssetFonts: s.localAssets?.loaded_font_families,
     layoutFontFamily: s.volumeSettings?.layout.font_family,

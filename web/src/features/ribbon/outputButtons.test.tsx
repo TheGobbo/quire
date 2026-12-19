@@ -7,7 +7,7 @@ import { createStudioStore } from '@/state/store/createStudioStore';
 import { applyOptimisticImposition } from '@/state/store/helpers';
 import { createMockClient, createReplyQueue, makeFile } from '@/state/store/testHarness';
 import { StudioStoreContext } from '@/state/studioStore';
-import { SignaturesMapDialog } from '@/features/panels/SignaturesMapDialog';
+import { SignaturesDialog } from '@/features/signatures';
 import { ImpositionTab } from './ImpositionTab';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -47,7 +47,7 @@ async function mount() {
     <I18nProvider initialLocale="en">
       <StudioStoreContext.Provider value={store}>
         <ImpositionTab />
-        <SignaturesMapDialog />
+        <SignaturesDialog />
       </StudioStoreContext.Provider>
     </I18nProvider>,
   ));

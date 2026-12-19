@@ -248,7 +248,7 @@ describe('L7 dialog dirty-guard and window/document keydown modal-guard contract
     'features/panels/CommandPalette.tsx': 'Ephemeral keyboard command search dialog',
     'features/panels/ExportPreflightDialog.tsx': 'Export preflight confirmation dialog',
     'features/panels/SettingsDialog.tsx': 'Instant-apply preferences and MCP snippet dialog',
-    'features/panels/SignaturesMapDialog.tsx': 'Instant-apply signature layout inspection dialog',
+    'features/imposeOptions/ImposeOptionsDialog.tsx': 'Instant-apply imposition dialog. Its number fields commit on blur and QDialog flushes the focused one on close.',
     'features/bookOptions/BookOptionsDialog.tsx': 'Instant-apply commit-on-blur typography dialog (flushes on close)',
     'features/pagePaper/PagePaperDialog.tsx': 'Instant-apply page and paper dialog. Its number fields commit on blur and QDialog flushes the focused one on close.',
     'features/illustrations/IllustrationsDialog.tsx': 'Instant-apply commit-on-blur illustrations dialog (flushes caption on close)',

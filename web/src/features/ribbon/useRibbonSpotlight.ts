@@ -35,6 +35,20 @@ export function useImposeOptionsSpotlight() {
   );
 }
 
+/** Opens the Signatures dialog on the setting or signature row the selector names. */
+export function useSignaturesSpotlight() {
+  const store = useStudioStoreApi();
+  return useCallback(
+    (selector: string, label: string) => {
+      const studio = store.getState();
+      studio.setRibbonTab('impose');
+      studio.setSignaturesDialogOpen(true);
+      studio.pulseSpotlight(selector, label);
+    },
+    [store],
+  );
+}
+
 /**
  * Opens Page & Paper on the field the selector names. The dialog belongs to both the Typeset and
  * Impose tabs, so it stays on either one; from any other tab it goes to Typeset for a manuscript and

@@ -6,7 +6,7 @@ import {
   importEpubFromWelcome,
   importPdfFromWelcome,
   markPrinterChecked,
-  openOptionsSection,
+  openSignatures,
   openStudio,
   readDownloadBuffer,
 } from './helpers';
@@ -55,11 +55,7 @@ test.describe('Style & Imposition Presets and Staged Replace Manuscript Source',
       const file = (text: string) => ({
         name: 'revision.md', mimeType: 'text/markdown', buffer: Buffer.from(text),
       });
-      const options = async () => {
-        await id('ribbon-tab-impose').click();
-        await id('ribbon-impose-options').click();
-        await openOptionsSection(page, 'signatures', 'impose-options-dialog');
-      };
+      const options = () => openSignatures(page, 'gatherings');
       await openStudio(page);
       await importMarkdownFromWelcome(page, 'original.md', source, 'The Binding');
       await options();
@@ -69,7 +65,7 @@ test.describe('Style & Imposition Presets and Staged Replace Manuscript Source',
       await range.press('Enter');
       await schedule.fill('2, 1');
       await schedule.press('Enter');
-      await id('impose-options-close').click();
+      await id('signatures-close').click();
       await dismissVisibleNotices(page);
       const change = 'Book 1 · Page range and custom signatures reset.';
       if (operation === 'split') {
@@ -94,7 +90,7 @@ test.describe('Style & Imposition Presets and Staged Replace Manuscript Source',
       await options();
       await expect(range).toHaveValue('');
       await expect(schedule).toHaveValue('');
-      await id('impose-options-close').click();
+      await id('signatures-close').click();
       await id('btn-undo').click();
       await options();
       await expect(range).toHaveValue('1-2');
@@ -180,11 +176,7 @@ test.describe('Style & Imposition Presets and Staged Replace Manuscript Source',
     const title = 'Kept press proof';
     await importPdfFromWelcome(page, 'kept.pdf', buildSamplePdf({ title, pages: 16 }), title);
     const id = (name: string) => page.getByTestId(name);
-    const options = async () => {
-      await id('ribbon-tab-impose').click();
-      await id('ribbon-impose-options').click();
-      await openOptionsSection(page, 'signatures', 'impose-options-dialog');
-    };
+    const options = () => openSignatures(page, 'gatherings');
     const load = async () => {
       await id('ribbon-tab-file').click();
       await id('ribbon-style-presets').click();
@@ -210,7 +202,7 @@ test.describe('Style & Imposition Presets and Staged Replace Manuscript Source',
     await range.press('Enter');
     await schedule.fill('2, 1');
     await schedule.press('Enter');
-    await id('impose-options-close').click();
+    await id('signatures-close').click();
     await dismissVisibleNotices(page);
 
     await load();

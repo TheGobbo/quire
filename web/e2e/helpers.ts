@@ -52,6 +52,21 @@ export async function openImposeOptions(page: Page, sectionId: string): Promise<
 }
 
 /**
+ * Opens the Signatures dialog from the Impose ribbon, or the phone's Impose sheet, on `section`
+ * when one is named, and returns the dialog. The gathering fields, the page range, blank
+ * placement and the flyleaves live there, beside the folding and the map of every signature.
+ */
+export async function openSignatures(page: Page, section?: 'gatherings' | 'blanks'): Promise<Locator> {
+  const button = page.getByTestId('ribbon-signatures-map');
+  if (!(await button.isVisible())) await page.getByTestId('ribbon-tab-impose').click();
+  await button.click();
+  const dialog = page.getByTestId('signatures-dialog');
+  await expect(dialog).toBeVisible();
+  if (section) await openOptionsSection(page, section, 'signatures-dialog');
+  return dialog;
+}
+
+/**
  * Opens Page & Paper from the Typeset ribbon, or the phone's Typeset sheet, on `section` when one
  * is named, and returns the dialog. The page size and the margins live there, not on the ribbon.
  */

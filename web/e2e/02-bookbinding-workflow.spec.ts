@@ -135,7 +135,7 @@ test.describe('Craft Bookbinding Workflow (Dual Runtime)', () => {
     await page.getByTestId('select-impose-format').click();
     await page.getByRole('option', { name: /Quarto/ }).click();
 
-    // Open Impose Options dialog: verify the Quarto schematic, enable Sewing Marks & Manual Duplex, and page_range validation
+    // Open Impose Options dialog: verify the Quarto schematic, enable Sewing Marks & Manual Duplex
     await page.getByTestId('ribbon-impose-options').click();
     await expect(page.getByTestId('impose-options-dialog')).toBeVisible();
     // Quarto backs print head-to-head: turned page numbers carry a baseline rule (6 vs 9).
@@ -144,18 +144,6 @@ test.describe('Craft Bookbinding Workflow (Dual Runtime)', () => {
     await expect
       .poll(() => page.getByTestId('impose-preview-turned-baseline').count())
       .toBeGreaterThan(0);
-    // The page range commits on Enter; a refused range keeps its text with the reason.
-    const pageRange = page.getByTestId('input-page-range');
-    await pageRange.fill('8-4');
-    await pageRange.press('Enter');
-    await expect(page.getByTestId('page-range-error')).toBeVisible();
-    await expect(pageRange).toHaveValue('8-4');
-    await pageRange.fill('1-999');
-    await pageRange.press('Enter');
-    await expect(page.getByTestId('page-range-error')).toContainText('exceeds');
-    await pageRange.fill('');
-    await pageRange.press('Enter');
-    await expect(page.getByTestId('page-range-error')).toHaveCount(0);
 
     await openOptionsSection(page, 'marks', 'impose-options-dialog');
     await page.getByTestId('select-sewing-mode').click();
@@ -168,10 +156,22 @@ test.describe('Craft Bookbinding Workflow (Dual Runtime)', () => {
     await page.getByTestId('impose-options-dialog').getByRole('button', { name: 'Close' }).click();
     await expect(page.getByTestId('impose-options-dialog')).toBeHidden();
 
-    // Per-signature PDF download from the Signatures Map (opened from the ribbon)
+    // Page range validation and a per-signature PDF download from the Signatures dialog (opened from the ribbon)
     await page.getByTestId('ribbon-signatures-map').click();
     const sigMap = page.getByTestId('signatures-dialog');
     await expect(sigMap).toBeVisible();
+    // The page range commits on Enter; a refused range keeps its text with the reason.
+    const pageRange = sigMap.getByTestId('input-page-range');
+    await pageRange.fill('8-4');
+    await pageRange.press('Enter');
+    await expect(sigMap.getByTestId('page-range-error')).toBeVisible();
+    await expect(pageRange).toHaveValue('8-4');
+    await pageRange.fill('1-999');
+    await pageRange.press('Enter');
+    await expect(sigMap.getByTestId('page-range-error')).toContainText('exceeds');
+    await pageRange.fill('');
+    await pageRange.press('Enter');
+    await expect(sigMap.getByTestId('page-range-error')).toHaveCount(0);
     await expect(page.getByTestId('sig-dialog-legend')).toContainText('Quarto 4-up · 8 pp/sh');
     const sigDownloadPromise = page.waitForEvent('download');
     await page.getByTestId('sig-dialog-download-1').click();
@@ -181,7 +181,7 @@ test.describe('Craft Bookbinding Workflow (Dual Runtime)', () => {
     expect(sigDownload.suggestedFilename()).toMatch(/-sig1-manual\.pdf$/);
     const sigBytes = await readFile((await sigDownload.path())!);
     expect(sigBytes.subarray(0, 5).toString('ascii')).toBe('%PDF-');
-    await sigMap.getByRole('button', { name: 'Close' }).last().click();
+    await sigMap.getByTestId('signatures-close').click();
     await expect(sigMap).toBeHidden();
 
     const calBytes = await readFile((await (await downloadCalibrationSheet(page)).path())!);

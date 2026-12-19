@@ -284,10 +284,6 @@ describe('the check before a Print Sheets PDF', () => {
     expect(book.read()).toBeNull();
     expect(book.store.getState().ribbonTab).toBe('impose');
     expect(book.store.getState().activeModal).toEqual({ kind: 'imposeOptions', returnToPrintCheck: true });
-    // The Signatures Map can come between; the way back still ends at the check.
-    act(() => book.store.getState().setSignaturesDialogOpen(true, { returnToImposeOptions: true }));
-    act(() => book.store.getState().setSignaturesDialogOpen(false));
-    expect(book.store.getState().activeModal).toEqual({ kind: 'imposeOptions', returnToPrintCheck: true });
     await book.request((s) => s.updateImposition({ duplex_mode: 'fronts_only' }));
     await book.request(async (s) => s.setImposeOptionsOpen(false));
     await vi.waitFor(() => expect(book.read()?.rows.Sides).toBe('Fronts only'));
