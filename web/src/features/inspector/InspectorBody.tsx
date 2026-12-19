@@ -561,6 +561,9 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
     }
   };
 
+  const printTargetLabel = (target: InspectorWarning['printTarget']) =>
+    target == null ? null : target === 'zip' ? t('preflight.zip') : t('preflight.signature', { sig: target });
+
   const renderWarning = (warn: InspectorWarning, idx: number) => {
     const { actions, switchToVolume } = warningActionsFor(warn, i18n, {
       activeVolumeId,
@@ -611,8 +614,7 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
     const [beforeFix, afterFix = ''] = t(needsEveryFix(warn) ? 'inspector.fixAlso' : 'inspector.fixOr').split('{fix}');
     const context = warn.uiKind === 'preview'
       ? `${t('canvas.quickPreviewBadge')} · ${chapterPreview?.title}`
-      : warn.printTarget == null ? null
-      : warn.printTarget === 'zip' ? t('preflight.zip') : t('preflight.signature', { sig: warn.printTarget });
+      : printTargetLabel(warn.printTarget);
     const bodyFont = warn.code === 'missing_glyphs' ? volumeSettings?.layout.font_family : undefined;
 
     return (
@@ -1017,6 +1019,7 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
                   >
                     {infoNotes.map((note, idx) => (
                       <p key={idx} data-testid={`inspector-info-note-${idx}`}>
+                        {note.printTarget != null && <>{printTargetLabel(note.printTarget)} · </>}
                         {formatStructuredWarning(note, i18n)}
                         {note.page && <> {warningPageLink(note)}</>}
                       </p>
