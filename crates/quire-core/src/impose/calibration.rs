@@ -5,7 +5,7 @@ use lopdf::{Dictionary, Document, Object, Stream};
 use crate::model::bounds::PRINT_OFFSET_MAX_MM;
 use crate::model::{FlipEdge, ImpositionSpec, QUIRE_VERSION};
 use crate::pdf::ImposeError;
-use crate::pdf::preferences::{PrintFile, record_settings};
+use crate::pdf::preferences::{PrintFile, record_settings, signed_mm};
 
 use super::MM_TO_PT;
 
@@ -94,7 +94,7 @@ const FRONT_WEDGE_LABEL: &str = "FRONT TOP-LEFT";
 const BACK_WEDGE_LABEL: &str = "BACK: MUST OVERLAP FRONT WEDGE";
 const FRONT_HINTS: &[&str] = &[
     "Print at 100% (actual size), never Fit to page (scaling shifts folds).",
-    "Edge ticks (0-10 mm): the first that prints is your printer's margin.",
+    "Edge ticks (1 mm): the first that prints is your printer's margin.",
     "1 Fold both ways, read the creases: Paper middle X, Y.",
     "2 Hold to light: Back X, Y.",
     "Add each reading to the value you have.",
@@ -124,13 +124,12 @@ fn side_hints(spec: &ImpositionSpec, is_back: bool) -> (&'static [&'static str],
     if is_back {
         return (BACK_HINTS, None);
     }
-    // Adding zero prints a negative zero as +0.00.
     let made_with = format!(
-        "Made with Paper middle X {:+.2}, Y {:+.2}; Back X {:+.2}, Y {:+.2} mm.",
-        spec.print_offset_x_mm + 0.0,
-        spec.print_offset_y_mm + 0.0,
-        spec.back_offset_x_mm + 0.0,
-        spec.back_offset_y_mm + 0.0
+        "Made with Paper middle X {}, Y {}; Back X {}, Y {} mm.",
+        signed_mm(spec.print_offset_x_mm),
+        signed_mm(spec.print_offset_y_mm),
+        signed_mm(spec.back_offset_x_mm),
+        signed_mm(spec.back_offset_y_mm)
     );
     (FRONT_HINTS, Some(made_with))
 }
@@ -161,12 +160,11 @@ fn fill_rows<'a>(lines: impl IntoIterator<Item = &'a str>, size: f64, width: f64
 }
 
 fn side_title(spec: &ImpositionSpec, is_back: bool) -> String {
-    // Adding zero prints a negative zero as +0.00.
     if is_back {
         return format!(
-            "QUIRE {QUIRE_VERSION}{TITLE_SEPARATOR}BACK{TITLE_SEPARATOR}X {:+.2} mm   Y {:+.2} mm",
-            spec.back_offset_x_mm + 0.0,
-            spec.back_offset_y_mm + 0.0
+            "QUIRE {QUIRE_VERSION}{TITLE_SEPARATOR}BACK{TITLE_SEPARATOR}X {} mm   Y {} mm",
+            signed_mm(spec.back_offset_x_mm),
+            signed_mm(spec.back_offset_y_mm)
         );
     }
     let flip = match spec.flip_edge {
@@ -174,9 +172,9 @@ fn side_title(spec: &ImpositionSpec, is_back: bool) -> String {
         FlipEdge::LongEdge => "LONG-EDGE DUPLEX",
     };
     format!(
-        "QUIRE {QUIRE_VERSION} CALIBRATION{TITLE_SEPARATOR}{flip}{TITLE_SEPARATOR}PAPER MIDDLE X {:+.2}   Y {:+.2} mm",
-        spec.print_offset_x_mm + 0.0,
-        spec.print_offset_y_mm + 0.0
+        "QUIRE {QUIRE_VERSION} CALIBRATION{TITLE_SEPARATOR}{flip}{TITLE_SEPARATOR}PAPER MIDDLE X {}   Y {} mm",
+        signed_mm(spec.print_offset_x_mm),
+        signed_mm(spec.print_offset_y_mm)
     )
 }
 
@@ -279,7 +277,9 @@ const WEDGE_SIZE: f64 = 8.0 * MM;
 const WEDGE_LABEL_SIZE: f64 = 7.0;
 const WEDGE_LABEL_DROP: f64 = 6.0;
 /// The shortest arm a lower corner target keeps beside the hints, and the
-/// smallest size the hints set to make room for it.
+/// smallest size the hints set to make room for it. A row beside the paper
+/// middle Y ruler can still set smaller to clear it, though on any supported
+/// stock and offset never below `MIN_TEXT_SIZE`.
 const MIN_CORNER_ARM: f64 = 5.0 * MM;
 const MIN_HINT_SIZE: f64 = 4.0;
 

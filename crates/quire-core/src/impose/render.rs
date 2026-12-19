@@ -123,6 +123,22 @@ pub(crate) fn impose_owned_pdf_with_options(
     ImpositionJob::new(&loaded, spec, paper_caliper_mm)?.render(Some(doc), signature_index)
 }
 
+/// Imposes a test print, whose `spec` the session rewrote for one sample sheet.
+/// Its file records that it is a test print. `owned_doc` is `loaded`'s document
+/// when the caller can give it up, which saves a copy.
+pub(crate) fn impose_test_print(
+    loaded: &LoadedPdf,
+    owned_doc: Option<Document>,
+    spec: &ImpositionSpec,
+    paper_caliper_mm: f64,
+) -> Result<ImposedResult, ImposeError> {
+    let job = ImpositionJob {
+        test_print: true,
+        ..ImpositionJob::new(loaded, spec, paper_caliper_mm)?
+    };
+    job.render(owned_doc, None)
+}
+
 fn push_object_refs(
     obj: &Object,
     queue: &mut VecDeque<ObjectId>,
@@ -423,6 +439,7 @@ pub(crate) struct ImpositionJob<'a> {
     plan: SignaturePlan,
     plan_warnings: Vec<StructuredWarning>,
     guides: PrintGuides<'a>,
+    test_print: bool,
 }
 
 impl<'a> ImpositionJob<'a> {
@@ -468,6 +485,7 @@ impl<'a> ImpositionJob<'a> {
             plan,
             plan_warnings,
             guides,
+            test_print: false,
         })
     }
 
@@ -808,6 +826,7 @@ fn render_sheets(
         &mut doc,
         spec,
         &PrintFile::Sheets {
+            test_print: job.test_print,
             creep_mm: grid.total_creep,
             caliper_mm: paper_caliper_mm,
         },

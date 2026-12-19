@@ -7,8 +7,8 @@ use quire_core::model::QUIRE_VERSION;
 use quire_core::session::{ImpositionPatch, QuireSession};
 
 use super::{
-    CreepMode, DuplexMode, FlipEdge, ImpositionFormat, ImpositionSpec, decode_page_ops,
-    generate_calibration_sheet_pdf, impose_pdf_with_options, synthetic_pdf,
+    CreepMode, DuplexMode, FlipEdge, ImpositionFormat, ImpositionSpec, ScalingMode,
+    decode_page_ops, generate_calibration_sheet_pdf, impose_pdf_with_options, synthetic_pdf,
 };
 use crate::common;
 
@@ -29,7 +29,8 @@ fn text(info: &Dictionary, key: &[u8]) -> Option<String> {
     Some(String::from_utf8_lossy(value).into_owned())
 }
 
-/// A source PDF whose document information sits in the trailer itself or in an object.
+/// A source PDF whose document information sits in the trailer itself or in an
+/// object, with keywords of its own that a print file replaces.
 fn source_with_info(indirect: bool) -> Vec<u8> {
     let mut doc = Document::load_mem(&synthetic_pdf(16, 148.0, 210.0)).unwrap();
     let mut info = Dictionary::new();
@@ -38,6 +39,7 @@ fn source_with_info(indirect: bool) -> Vec<u8> {
         ("Author", "A. Writer"),
         ("Creator", "Some Editor"),
         ("Producer", "Some Library"),
+        ("Keywords", "pamphlet, poetry"),
     ] {
         info.set(key, Object::string_literal(value));
     }
@@ -87,13 +89,16 @@ fn every_imposed_pdf_records_its_print_settings_and_keeps_the_source_information
                 print_offset_y_mm: Some(-0.5),
                 back_offset_x_mm: Some(-0.0),
                 back_offset_y_mm: Some(2.0),
+                sheet_margin_mm: Some(4.0),
+                scaling_mode: Some(ScalingMode::Original),
                 ..Default::default()
             },
         )
         .expect("set_imposition");
     let expected = format!(
         "Quire {QUIRE_VERSION}; Folio; 297x210 mm; manual duplex; short-edge flip; \
-         middle +1.25/-0.50 mm; back +0.00/+2.00 mm; creep manual 0.40 mm; caliper {:.3} mm",
+         middle +1.25/-0.50 mm; back +0.00/+2.00 mm; creep manual 0.40 mm; caliper {:.3} mm; \
+         margin 4.00 mm; scaling original",
         settings.paper_caliper_mm
     );
 
@@ -142,6 +147,22 @@ fn every_imposed_pdf_records_its_print_settings_and_keeps_the_source_information
         );
         assert_source_information_kept(&info, ctx);
     }
+
+    // A test print's spec is rewritten for one sample sheet: one duplex
+    // sheet with its own creep. Its file says it is a test print.
+    let sample = session.export_test_print_pdf(1, None, 1, true).unwrap();
+    let keywords = text(&info(&sample), b"Keywords").unwrap();
+    assert!(
+        keywords.starts_with(&format!(
+            "Quire {QUIRE_VERSION}; Test print; Folio; 297x210 mm; duplex; short-edge flip; \
+             middle +1.25/-0.50 mm; back +0.00/+2.00 mm; creep manual "
+        )),
+        "{keywords}"
+    );
+    assert!(
+        keywords.ends_with("; margin 4.00 mm; scaling original"),
+        "{keywords}"
+    );
 }
 
 /// The trailer may carry the information dictionary itself, or none at all.
@@ -149,8 +170,8 @@ fn every_imposed_pdf_records_its_print_settings_and_keeps_the_source_information
 #[test]
 fn imposed_pdfs_record_settings_with_direct_or_missing_source_information() {
     let spec = ImpositionSpec {
-        sheet_width_mm: 215.9,
-        sheet_height_mm: 279.4,
+        sheet_width_mm: 8.5 * 25.4,
+        sheet_height_mm: 11.0 * 25.4,
         format: ImpositionFormat::Quarto,
         sheets_per_signature: 1,
         duplex_mode: DuplexMode::BacksOnly,
@@ -160,6 +181,8 @@ fn imposed_pdfs_record_settings_with_direct_or_missing_source_information() {
         print_offset_y_mm: -0.0,
         back_offset_x_mm: -0.0,
         back_offset_y_mm: -1.5,
+        sheet_margin_mm: 2.5,
+        scaling_mode: ScalingMode::Fit,
         ..Default::default()
     };
     let imposed = |source: &[u8]| {
@@ -176,7 +199,10 @@ fn imposed_pdfs_record_settings_with_direct_or_missing_source_information() {
             "Quire {QUIRE_VERSION}; Quarto; 215.9x279.4 mm; backs only; long-edge flip; \
              middle +0.00/+0.00 mm; back +0.00/-1.50 mm; creep auto "
         )));
-        assert!(keywords.ends_with(" mm; caliper 0.100 mm"), "{keywords}");
+        assert!(
+            keywords.ends_with(" mm; caliper 0.100 mm; margin 2.50 mm; scaling fit"),
+            "{keywords}"
+        );
         assert!(
             keywords.is_ascii() && !keywords.contains("-0.00"),
             "{keywords}"
