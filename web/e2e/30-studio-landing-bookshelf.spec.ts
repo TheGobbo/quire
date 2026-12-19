@@ -9,6 +9,7 @@ import {
   readDownloadBuffer,
   readDraftMetas,
   seedBrowserShelfEntries,
+  settleAnimations,
   TUTORIAL_STEP_COUNT,
   waitForDraftSaved,
 } from './helpers';
@@ -905,4 +906,31 @@ test.describe('Studio landing bookshelf', () => {
       await expectClean(`shelf @ ${vp.width}`);
     }
   });
+
+  for (const [vp, touch] of [[DESKTOP, false], [PHONE, true]] as const) {
+    test.describe(`${touch ? 'touch' : 'pointer'} at ${vp.width}x${vp.height}`, () => {
+      test.use({ hasTouch: touch });
+
+      test('with no book open, Library opens Fonts & Ornaments and closes back to the welcome screen', async ({ page }) => {
+        await openStudio(page, vp);
+        const library = page.getByTestId('welcome-library');
+        await expect(library).toBeInViewport({ ratio: 1 });
+        await (touch ? library.tap() : library.click());
+        const dialog = page.getByTestId('assets-dialog');
+        await expect(dialog).toBeVisible();
+        await settleAnimations(page);
+        const report = await auditLayout(page);
+        expect(report.clippedControls, 'clipped').toEqual([]);
+        expect(report.horizontalOverflows, 'overflow').toEqual([]);
+        expect(report.overlappingControls, 'overlaps').toEqual([]);
+        expect(report.occludedControls, 'occluded').toEqual([]);
+        expect(report.contrastIssues, 'contrast').toEqual([]);
+        const close = dialog.getByRole('button', { name: 'Close', exact: true }).last();
+        await (touch ? close.tap() : close.click());
+        await expect(dialog).toBeHidden();
+        await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
+        await expect(library).toBeFocused();
+      });
+    });
+  }
 });

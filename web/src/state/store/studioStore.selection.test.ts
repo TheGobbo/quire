@@ -838,7 +838,7 @@ describe('a pick made while earlier work is pending keeps what the screen shows'
       });
       if (leaf === LONG_CHAPTER) expect(s().activeChapter?.blocks).toHaveLength(LOADED_BLOCKS);
     };
-    return { handle, s, queue, check };
+    return { handle, store, s, queue, check };
   }
 
   it.each([
@@ -899,6 +899,36 @@ describe('a pick made while earlier work is pending keeps what the screen shows'
       s().switchCanvasView('spread');
       await queue.drain();
       expect(s()).toMatchObject({ selectedNodeId: CREATED_NODE, chapterPreview: { node_id: 3 } });
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  it('a group whose chapters are all excluded leaves Spread on its opening chapter, with no divider asked for', async () => {
+    const { handle, store, s, queue } = await openForGrouping();
+    try {
+      s().switchCanvasView('edit');
+      await queue.drain();
+      const grouped = s().organizeGroup('part', 'Part One', [3, 4]);
+      await queue.drain();
+      await grouped;
+      // Excluding both chapters takes them out of every book.
+      const structure = s().structure!;
+      store.setState({
+        structure: {
+          ...structure,
+          volumes: structure.volumes.map((v) => ({ ...v, node_ids: v.node_ids?.filter((id) => id !== 3 && id !== 4) })),
+        },
+      });
+      const dividerAsks = () =>
+        queue.calls.filter((c) => c.name === 'previewChapterSvg' && c.args[1] === CREATED_NODE).length;
+      const before = dividerAsks();
+
+      s().switchCanvasView('spread');
+      await queue.drain();
+      expect(dividerAsks()).toBe(before);
+      expect(s()).toMatchObject({ canvasView: 'spread', selectedNodeId: CREATED_NODE, activeChapter: { node_id: 3 } });
+      expect(s().chapterPreview?.node_id).not.toBe(CREATED_NODE);
     } finally {
       handle.dispose();
     }

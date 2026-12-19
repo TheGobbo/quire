@@ -874,9 +874,13 @@ export function createEditorSlice(
 
       // A Part or Book picked in the tree opens its first chapter in Text. Until the reader moves
       // into that chapter, Spread shows the container's own divider page, as a pick on Spread does.
+      // A container whose chapters are all excluded prints no divider: Spread follows the chapter.
       const picked = s.selectedNodeId;
       const pickedAt = picked !== null && picked !== nodeId ? chapterLocation(s.structure, picked) : null;
-      if (picked !== null && pickedAt?.container && pickedAt.leafId === nodeId && readingBlock === 0) {
+      if (
+        picked !== null && pickedAt?.container && pickedAt.volumeId !== null &&
+        pickedAt.leafId === nodeId && readingBlock === 0
+      ) {
         const divider = s.diagnostics?.special_pages?.find(
           (p) => p.kind === 'divider_page' && p.node_id === picked,
         );
