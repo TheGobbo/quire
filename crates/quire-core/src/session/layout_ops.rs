@@ -74,47 +74,6 @@ fn turned_for_page(imposition: ImpositionSpec, layout: &LayoutSpec) -> Impositio
     if better { turned } else { imposition }
 }
 
-/// Whether `vol` already holds everything Page & Paper's reset puts back: the default paper, fold
-/// and sheet margin, and for a manuscript a Fit page with the default margins. A Fit page's size
-/// follows the paper, so it is not compared.
-pub(super) fn page_paper_at_defaults(project: &Project, vol: &PhysicalBook) -> bool {
-    let reset = page_and_paper_defaults(project, vol);
-    reset.imposition == vol.imposition
-        && (project.is_pdf()
-            || (vol.layout.page_size == reset.layout.page_size
-                && vol.layout.margin_inner_mm == reset.layout.margin_inner_mm
-                && vol.layout.margin_outer_mm == reset.layout.margin_outer_mm
-                && vol.layout.margin_top_mm == reset.layout.margin_top_mm
-                && vol.layout.margin_bottom_mm == reset.layout.margin_bottom_mm))
-}
-
-/// `vol` with the sheet size and orientation, fold and sheet margin at their defaults, and a
-/// manuscript's page at Fit with the default page and margins, anchored there. A PDF project keeps
-/// its page, which is the source's.
-fn page_and_paper_defaults(project: &Project, vol: &PhysicalBook) -> PhysicalBook {
-    let defaults = ImpositionSpec::default();
-    let mut reset = vol.clone();
-    let imp = &mut reset.imposition;
-    imp.sheet_width_mm = defaults.sheet_width_mm;
-    imp.sheet_height_mm = defaults.sheet_height_mm;
-    imp.format = defaults.format;
-    imp.sheet_margin_mm = defaults.sheet_margin_mm;
-    if !project.is_pdf() {
-        let layout_defaults = LayoutSpec::default();
-        let layout = &mut reset.layout;
-        layout.page_size = PageSizeMode::FitSheet;
-        // The default margins belong to the default page: anchor them there.
-        layout.trim_width_mm = layout_defaults.trim_width_mm;
-        layout.trim_height_mm = layout_defaults.trim_height_mm;
-        layout.margin_inner_mm = layout_defaults.margin_inner_mm;
-        layout.margin_outer_mm = layout_defaults.margin_outer_mm;
-        layout.margin_top_mm = layout_defaults.margin_top_mm;
-        layout.margin_bottom_mm = layout_defaults.margin_bottom_mm;
-        layout.margin_anchor = None;
-    }
-    reset
-}
-
 /// Fits a manuscript's Fit page to `candidate`'s sheet. Returns whether the page or its margins
 /// now differ from `vol`'s, so the book needs a new layout. A PDF page is the source's and never
 /// changes.
@@ -145,7 +104,7 @@ fn shape_distance((w, h): (f64, f64), (page_w, page_h): (f64, f64)) -> (bool, f6
 /// Applies `patch` to a cloned candidate of `vol` and validates every constraint before
 /// returning `(candidate, will_change)`. Shared by both `set_typography_with_version` and
 /// `preview_typography_impact` so dry-run preview and apply never diverge.
-fn apply_typography_patch(
+pub(super) fn apply_typography_patch(
     project: &Project,
     vol: &PhysicalBook,
     patch: TypographyPatch,
@@ -695,6 +654,191 @@ fn apply_node_overrides(
     Ok(())
 }
 
+/// The page count a page range is checked against: the PDF source's, or the compiled book's.
+pub(super) fn compiled_total_pages(session: &QuireSession, volume_id: u32) -> Option<usize> {
+    session
+        .project
+        .as_ref()
+        .and_then(|p| p.pdf_source().map(|i| i.page_count))
+        .or_else(|| {
+            session
+                .compiled_cache
+                .get(&volume_id)
+                .map(|c| c.diagnostics.total_pages)
+        })
+}
+
+/// Applies `patch` to a candidate of `vol` and fits a Fit page to the new sheet. Returns the
+/// candidate and whether its page or margins changed, so the book needs a new layout, or `None`
+/// when nothing would change.
+pub(super) fn apply_imposition_patch(
+    project: &Project,
+    vol: &PhysicalBook,
+    patch: ImpositionPatch,
+    compiled_total_pages: Option<usize>,
+) -> Result<Option<(PhysicalBook, bool)>, SessionError> {
+    let mut next_imp = vol.imposition.clone();
+    let mut next_caliper = vol.paper_caliper_mm;
+    let calibration_set = patch.sets_calibration();
+
+    if let Some(v) = patch.sheet_width_mm {
+        next_imp.sheet_width_mm = v;
+    }
+    if let Some(v) = patch.sheet_height_mm {
+        next_imp.sheet_height_mm = v;
+    }
+    if let Some(v) = patch.format {
+        next_imp.format = v;
+    }
+    if let Some(v) = patch.sheets_per_signature {
+        next_imp.sheets_per_signature = v;
+    }
+    if let Some(v) = patch.balance_signatures {
+        next_imp.balance_signatures = v;
+    }
+    if let Some(v) = patch.uniform_signatures {
+        next_imp.uniform_signatures = v;
+    }
+    if let Some(v) = patch.custom_signatures {
+        next_imp.custom_signatures = v;
+    }
+    if let Some(v) = patch.flip_edge {
+        next_imp.flip_edge = v;
+    }
+    if let Some(v) = patch.duplex_mode {
+        next_imp.duplex_mode = v;
+    }
+    if let Some(v) = patch.reverse_manual_backs {
+        next_imp.reverse_manual_backs = v;
+    }
+    if let Some(v) = patch.creep_mm {
+        next_imp.creep_mm = v;
+    }
+    if let Some(v) = patch.creep_mode {
+        next_imp.creep_mode = v;
+    }
+    if let Some(v) = patch.back_offset_x_mm {
+        next_imp.back_offset_x_mm = v;
+    }
+    if let Some(v) = patch.back_offset_y_mm {
+        next_imp.back_offset_y_mm = v;
+    }
+    if let Some(v) = patch.print_offset_x_mm {
+        next_imp.print_offset_x_mm = v;
+    }
+    if let Some(v) = patch.print_offset_y_mm {
+        next_imp.print_offset_y_mm = v;
+    }
+    if let Some(v) = patch.printer_checked {
+        next_imp.printer_checked = v;
+    }
+    if let Some(v) = patch.sheet_margin_mm {
+        next_imp.sheet_margin_mm = v;
+    }
+    if let Some(v) = patch.scaling_mode {
+        next_imp.scaling_mode = v;
+    }
+    if let Some(v) = patch.page_positioning {
+        next_imp.page_positioning = v;
+    }
+    if let Some(v) = patch.fold_marks {
+        next_imp.fold_marks = v;
+    }
+    if let Some(v) = patch.trim_marks {
+        next_imp.trim_marks = v;
+    }
+    if let Some(v) = patch.collation_marks {
+        next_imp.collation_marks = v;
+    }
+    if let Some(v) = patch.spine_bounds_marks {
+        next_imp.spine_bounds_marks = v;
+    }
+    if let Some(v) = patch.mark_tone {
+        next_imp.mark_tone = v;
+    }
+    if let Some(v) = patch.mark_line_style {
+        next_imp.mark_line_style = v;
+    }
+    if let Some(sm) = patch.sewing_marks {
+        if let Some(m) = sm.mode {
+            next_imp.sewing_marks.mode = m;
+        }
+        if let Some(s) = sm.stations {
+            next_imp.sewing_marks.stations = s;
+        }
+        if let Some(mm) = sm.margin_mm {
+            next_imp.sewing_marks.margin_mm = mm;
+        }
+        if let Some(tw) = sm.tape_width_mm {
+            next_imp.sewing_marks.tape_width_mm = tw;
+        }
+        if let Some(st) = sm.style {
+            next_imp.sewing_marks.style = st;
+        }
+    }
+    if let Some(v) = patch.page_direction {
+        next_imp.page_direction = v;
+    }
+    if let Some(v) = patch.blank_placement {
+        next_imp.blank_placement = v;
+    }
+    if let Some(v) = patch.front_flyleaves {
+        next_imp.front_flyleaves = v;
+    }
+    if let Some(v) = patch.back_flyleaves {
+        next_imp.back_flyleaves = v;
+    }
+    let check_range = patch.page_range.is_some() || compiled_total_pages.is_some();
+    if let Some(v) = patch.page_range {
+        next_imp.page_range = v.and_then(|s| {
+            let t = s.trim().to_string();
+            (!t.is_empty()).then_some(t)
+        });
+    }
+    if let Some(v) = patch.source_rotation {
+        next_imp.source_rotation = v;
+    }
+    if let Some(v) = patch.paper_caliper_mm {
+        BOUNDS
+            .imposition
+            .paper_caliper_mm
+            .check("paper_caliper_mm", v, Some(RangeUnit::Mm))?;
+        next_caliper = v;
+    }
+
+    if !project.is_pdf()
+        && next_imp.format != vol.imposition.format
+        && patch.sheet_width_mm.is_none()
+        && patch.sheet_height_mm.is_none()
+    {
+        next_imp = turned_for_page(next_imp, &vol.layout);
+    }
+    next_imp.record_calibration(&vol.imposition, calibration_set);
+
+    if let Some(segments) = next_imp.validate_and_parse_range()?
+        && check_range
+    {
+        checked_page_range(&segments, compiled_total_pages)?;
+    }
+
+    let dir_sync =
+        patch.page_direction.is_some() && vol.layout.page_direction != next_imp.page_direction;
+    if vol.imposition == next_imp
+        && (vol.paper_caliper_mm - next_caliper).abs() <= 1e-9
+        && !dir_sync
+    {
+        return Ok(None);
+    }
+    let mut candidate = vol.clone();
+    if patch.page_direction.is_some() {
+        candidate.layout.page_direction = next_imp.page_direction;
+    }
+    candidate.imposition = next_imp;
+    candidate.paper_caliper_mm = next_caliper;
+    let relayout = resolve_page(project, vol, &mut candidate)? || (dir_sync && !project.is_pdf());
+    Ok((candidate != *vol).then_some((candidate, relayout)))
+}
+
 impl QuireSession {
     pub fn set_typography(
         &mut self,
@@ -817,224 +961,29 @@ impl QuireSession {
         })
     }
 
+    /// Applies `patch` to a volume's imposition and fits a Fit page to the new sheet, as one undo
+    /// step. A PDF project keeps its page, which is the source's.
     pub fn set_imposition(
         &mut self,
         volume_id: u32,
         patch: ImpositionPatch,
     ) -> Result<VolumeSettingsView, SessionError> {
-        self.set_imposition_after_reset(volume_id, patch, false)
-    }
-
-    /// Applies `patch` to a volume's imposition and fits a Fit page to the new sheet. With
-    /// `reset_page_paper`, the sheet size and orientation, fold and sheet margin first go back to
-    /// their defaults, and a manuscript's page to Fit with the default margins; `patch` then
-    /// applies on top. Either way it is one undo step. A PDF project keeps its page, which is the
-    /// source's.
-    pub fn set_imposition_after_reset(
-        &mut self,
-        volume_id: u32,
-        patch: ImpositionPatch,
-        reset_page_paper: bool,
-    ) -> Result<VolumeSettingsView, SessionError> {
-        let action = if reset_page_paper {
-            "reset_page_paper"
-        } else {
-            "set_imposition"
-        };
+        const ACTION: &str = "set_imposition";
         let sw = Stopwatch::start();
         let res = (|| {
-            let compiled_total_pages = self
-                .project
-                .as_ref()
-                .and_then(|p| p.pdf_source().map(|i| i.page_count))
-                .or_else(|| {
-                    self.compiled_cache
-                        .get(&volume_id)
-                        .map(|c| c.diagnostics.total_pages)
-                });
-            let (candidate, relayout) = {
-                let project = self.project()?;
-                let vol = project
-                    .volume(volume_id)
-                    .ok_or(SessionError::VolumeNotFound(volume_id))?;
-                // The patch applies to the reset volume; the calibration record and the no-op
-                // check still compare with the volume as it was.
-                let base = if reset_page_paper {
-                    Some(page_and_paper_defaults(project, vol))
-                } else {
-                    None
-                };
-                let start = base.as_ref().unwrap_or(vol);
-                let mut next_imp = start.imposition.clone();
-                let mut next_caliper = start.paper_caliper_mm;
-                let calibration_set = patch.sets_calibration();
-
-                if let Some(v) = patch.sheet_width_mm {
-                    next_imp.sheet_width_mm = v;
+            let total_pages = compiled_total_pages(self, volume_id);
+            let project = self.project()?;
+            let vol = project
+                .volume(volume_id)
+                .ok_or(SessionError::VolumeNotFound(volume_id))?;
+            match apply_imposition_patch(project, vol, patch, total_pages)? {
+                Some((candidate, relayout)) => {
+                    self.commit_page_and_paper(ACTION, candidate, relayout)
                 }
-                if let Some(v) = patch.sheet_height_mm {
-                    next_imp.sheet_height_mm = v;
-                }
-                if let Some(v) = patch.format {
-                    next_imp.format = v;
-                }
-                if let Some(v) = patch.sheets_per_signature {
-                    next_imp.sheets_per_signature = v;
-                }
-                if let Some(v) = patch.balance_signatures {
-                    next_imp.balance_signatures = v;
-                }
-                if let Some(v) = patch.uniform_signatures {
-                    next_imp.uniform_signatures = v;
-                }
-                if let Some(v) = patch.custom_signatures {
-                    next_imp.custom_signatures = v;
-                }
-                if let Some(v) = patch.flip_edge {
-                    next_imp.flip_edge = v;
-                }
-                if let Some(v) = patch.duplex_mode {
-                    next_imp.duplex_mode = v;
-                }
-                if let Some(v) = patch.reverse_manual_backs {
-                    next_imp.reverse_manual_backs = v;
-                }
-                if let Some(v) = patch.creep_mm {
-                    next_imp.creep_mm = v;
-                }
-                if let Some(v) = patch.creep_mode {
-                    next_imp.creep_mode = v;
-                }
-                if let Some(v) = patch.back_offset_x_mm {
-                    next_imp.back_offset_x_mm = v;
-                }
-                if let Some(v) = patch.back_offset_y_mm {
-                    next_imp.back_offset_y_mm = v;
-                }
-                if let Some(v) = patch.print_offset_x_mm {
-                    next_imp.print_offset_x_mm = v;
-                }
-                if let Some(v) = patch.print_offset_y_mm {
-                    next_imp.print_offset_y_mm = v;
-                }
-                if let Some(v) = patch.printer_checked {
-                    next_imp.printer_checked = v;
-                }
-                if let Some(v) = patch.sheet_margin_mm {
-                    next_imp.sheet_margin_mm = v;
-                }
-                if let Some(v) = patch.scaling_mode {
-                    next_imp.scaling_mode = v;
-                }
-                if let Some(v) = patch.page_positioning {
-                    next_imp.page_positioning = v;
-                }
-                if let Some(v) = patch.fold_marks {
-                    next_imp.fold_marks = v;
-                }
-                if let Some(v) = patch.trim_marks {
-                    next_imp.trim_marks = v;
-                }
-                if let Some(v) = patch.collation_marks {
-                    next_imp.collation_marks = v;
-                }
-                if let Some(v) = patch.spine_bounds_marks {
-                    next_imp.spine_bounds_marks = v;
-                }
-                if let Some(v) = patch.mark_tone {
-                    next_imp.mark_tone = v;
-                }
-                if let Some(v) = patch.mark_line_style {
-                    next_imp.mark_line_style = v;
-                }
-                if let Some(sm) = patch.sewing_marks {
-                    if let Some(m) = sm.mode {
-                        next_imp.sewing_marks.mode = m;
-                    }
-                    if let Some(s) = sm.stations {
-                        next_imp.sewing_marks.stations = s;
-                    }
-                    if let Some(mm) = sm.margin_mm {
-                        next_imp.sewing_marks.margin_mm = mm;
-                    }
-                    if let Some(tw) = sm.tape_width_mm {
-                        next_imp.sewing_marks.tape_width_mm = tw;
-                    }
-                    if let Some(st) = sm.style {
-                        next_imp.sewing_marks.style = st;
-                    }
-                }
-                if let Some(v) = patch.page_direction {
-                    next_imp.page_direction = v;
-                }
-                if let Some(v) = patch.blank_placement {
-                    next_imp.blank_placement = v;
-                }
-                if let Some(v) = patch.front_flyleaves {
-                    next_imp.front_flyleaves = v;
-                }
-                if let Some(v) = patch.back_flyleaves {
-                    next_imp.back_flyleaves = v;
-                }
-                let check_range = patch.page_range.is_some() || compiled_total_pages.is_some();
-                if let Some(v) = patch.page_range {
-                    next_imp.page_range = v.and_then(|s| {
-                        let t = s.trim().to_string();
-                        (!t.is_empty()).then_some(t)
-                    });
-                }
-                if let Some(v) = patch.source_rotation {
-                    next_imp.source_rotation = v;
-                }
-                if let Some(v) = patch.paper_caliper_mm {
-                    BOUNDS.imposition.paper_caliper_mm.check(
-                        "paper_caliper_mm",
-                        v,
-                        Some(RangeUnit::Mm),
-                    )?;
-                    next_caliper = v;
-                }
-
-                if !project.is_pdf()
-                    && next_imp.format != start.imposition.format
-                    && patch.sheet_width_mm.is_none()
-                    && patch.sheet_height_mm.is_none()
-                {
-                    next_imp = turned_for_page(next_imp, &start.layout);
-                }
-                next_imp.record_calibration(&vol.imposition, calibration_set);
-
-                if let Some(segments) = next_imp.validate_and_parse_range()?
-                    && check_range
-                {
-                    checked_page_range(&segments, compiled_total_pages)?;
-                }
-
-                let dir_sync = patch.page_direction.is_some()
-                    && vol.layout.page_direction != next_imp.page_direction;
-                if base.is_none()
-                    && vol.imposition == next_imp
-                    && (vol.paper_caliper_mm - next_caliper).abs() <= 1e-9
-                    && !dir_sync
-                {
-                    return self.get_volume_settings(volume_id);
-                }
-                let mut candidate = start.clone();
-                if patch.page_direction.is_some() {
-                    candidate.layout.page_direction = next_imp.page_direction;
-                }
-                candidate.imposition = next_imp;
-                candidate.paper_caliper_mm = next_caliper;
-                let relayout =
-                    resolve_page(project, vol, &mut candidate)? || (dir_sync && !project.is_pdf());
-                if candidate == *vol {
-                    return self.get_volume_settings(volume_id);
-                }
-                (candidate, relayout)
-            };
-            self.commit_page_and_paper(action, candidate, relayout)
+                None => self.get_volume_settings(volume_id),
+            }
         })();
-        self.record_result(action, &sw, res, |v| {
+        self.record_result(ACTION, &sw, res, |v| {
             let mode = match v.imposition.creep_mode {
                 CreepMode::Manual => "manual",
                 CreepMode::Auto => "auto",
@@ -1052,7 +1001,7 @@ impl QuireSession {
     /// Commits a sheet or page change as one undo step. `relayout` says the page or its margins
     /// changed, so the compiled book is stale; otherwise only the imposition diagnostics of the
     /// compiled book are refreshed.
-    fn commit_page_and_paper(
+    pub(super) fn commit_page_and_paper(
         &mut self,
         action: &'static str,
         candidate: PhysicalBook,

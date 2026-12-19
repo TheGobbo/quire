@@ -9,6 +9,7 @@ import { isSheetImpositionOnlyWarning } from '@/features/panels/inspectorWarning
 import { STEPS } from '@/features/tutorial/steps';
 import { useDirtyGuard, useDirtyState } from '@/features/useDirtyGuard';
 import { useOptionDrafts } from '@/features/useOptionDrafts';
+import { type SectionResetOptions, useSectionReset } from '@/features/useSectionReset';
 import { useI18n } from '@/i18n';
 import { holdsOutputButtons, selectCurrentSheets, suspendedModalOf } from '@/state/store/helpers';
 import { useStudioSelector, useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
@@ -21,9 +22,8 @@ import {
   DEFAULT_STACK_SHEETS,
   stackHeightForCaliper,
 } from './caliperStack';
-import { buildImposeOptionsSections } from './imposeOptions.options';
+import { buildImposeOptionsSections, IMPOSE_OPTIONS_RESET_FIELDS } from './imposeOptions.options';
 import {
-  buildImposeDialogResetPatch,
   canStageImposition,
   type ImposeOptionsFormValues,
   type ImposePreviewLink,
@@ -31,7 +31,6 @@ import {
   type ImposePreviewTab,
   type ImposeSheetFace,
   faceForImposeLink,
-  isImposeOptionsAtDefaults,
   markLinkOfField,
   markPrinterChecked,
   parseCustomSigDraft,
@@ -160,6 +159,7 @@ export function ImposeOptionsDialog() {
     null,
   );
   const { flush, fieldOptions, invalidate } = useOptionDrafts('imposeOptions');
+  const sectionReset = useSectionReset();
   // A new paper leaves the inner sheet: its pages may land elsewhere. Like every edit, it cancels
   // a Close still waiting on a write.
   const storeApi = useStudioStoreApi();
@@ -173,6 +173,7 @@ export function ImposeOptionsDialog() {
     },
     readSheet,
   );
+  // Bumped by the Folding & creep reset, which also puts the stack calculator back.
   const [resetNonce, setResetNonce] = useState(0);
 
   // Ruler calculator state for Paper caliper sub-settings (linked both ways to `caliperMm`).
@@ -190,15 +191,14 @@ export function ImposeOptionsDialog() {
       caliperMm !== syncedCaliper ||
       activeVolumeId !== syncedVolumeId)
   ) {
-    const reset = resetNonce !== lastResetNonce || activeVolumeId !== syncedVolumeId;
+    const volumeChanged = activeVolumeId !== syncedVolumeId;
+    const reset = resetNonce !== lastResetNonce || volumeChanged;
     const sheets = reset ? DEFAULT_STACK_SHEETS : stackSheets;
     setLastResetNonce(resetNonce);
     setSyncedCaliper(caliperMm);
     setSyncedVolumeId(activeVolumeId);
-    if (reset) {
-      setStackSheets(sheets);
-      sheetPicks.clearCustom();
-    }
+    if (reset) setStackSheets(sheets);
+    if (volumeChanged) sheetPicks.clearCustom();
     if (
       reset ||
       caliperFromStack(stackMm, sheets, bounds)?.caliperMm !== caliperMm
@@ -486,6 +486,15 @@ export function ImposeOptionsDialog() {
   const estimatedRange = compiledTotalPages === null && planWarnings.some(
     (w) => w.code === 'page_range_applied' || w.code === 'page_range_invalid',
   );
+  // Each section resets its own settings; Signatures drops its own text drafts with them.
+  const sectionOptions: Readonly<Record<string, SectionResetOptions>> = {
+    signatures: {
+      hasDrafts: customSigsField.draft !== null || pageRangeField.draft !== null,
+      onBeforeReset: cancelPendingTextDrafts,
+    },
+    layout: { onAfterReset: sheetPicks.clearCustom },
+    creep: { onAfterReset: () => setResetNonce((n) => n + 1) },
+  };
   const sections = buildImposeOptionsSections({
     bounds: effectiveBounds,
     summary,
@@ -515,6 +524,19 @@ export function ImposeOptionsDialog() {
     outputHeld,
     onDownloadCalibrationSheet: () => void downloadCalibrationSheet(),
     onPrinterTrue: () => handlePatch({ printer_checked: true }),
+  }).map((section) => {
+    const fields = IMPOSE_OPTIONS_RESET_FIELDS[section.id];
+    if (!fields) return section;
+    return {
+      ...section,
+      reset: sectionReset(fields, {
+        ...sectionOptions[section.id],
+        onBeforeReset: () => {
+          invalidate();
+          sectionOptions[section.id]?.onBeforeReset?.();
+        },
+      }),
+    };
   });
 
   const formValues: ImposeOptionsFormValues = {
@@ -522,8 +544,6 @@ export function ImposeOptionsDialog() {
     paper_caliper_mm: caliperMm,
   };
 
-  const hasTextDraft = customSigsField.draft !== null || pageRangeField.draft !== null;
-  const atDefaults = !hasTextDraft && isImposeOptionsAtDefaults(imp, caliperMm, volumeSettings.imposition_defaults, bounds);
 
   const format = imp.format ?? 'folio';
   const defaultCreepView: CreepView = format === 'folio' ? 'edge' : 'sheet';
@@ -664,15 +684,10 @@ export function ImposeOptionsDialog() {
       }}
       footer={{
         reset: {
-          label: t('impose.resetDefaults'),
+          label: (section) => t('common.resetSection', { section }),
+          compactLabel: t('common.reset'),
           icon: <RotateCcw size={13} />,
-          atDefaults,
           testId: 'impose-options-reset',
-          onReset: () => {
-            cancelPendingTextDrafts();
-            setResetNonce((n) => n + 1);
-            void updateImposition(buildImposeDialogResetPatch(volumeSettings.imposition_defaults, bounds));
-          },
         },
         closeLabel: t('common.close'),
         closeTestId: 'impose-options-close',

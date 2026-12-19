@@ -805,7 +805,7 @@ export function PatternsAndBehaviorSection({ onRaiseToast, replay }: PatternsAnd
                 });
               }}
             >
-              {t('bookOpt.resetDefaults')}
+              {t('common.reset')}
             </QButton>
             <div className={styles.chipRow}>
               <QButton

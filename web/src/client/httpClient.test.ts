@@ -2124,7 +2124,7 @@ describe('LocalHttpQuireClient', () => {
     }
   });
 
-  it('resets page and paper through the set_imposition tool and retypesets after a page-moving sheet edit', async () => {
+  it('resets settings through the reset_settings tool and retypesets after a page-moving reset or sheet edit', async () => {
     const settings = makeTestVolumeSettings();
     const calls: Array<{ name?: string; arguments?: Record<string, unknown> }> = [];
     let compileCalls = 0;
@@ -2152,11 +2152,15 @@ describe('LocalHttpQuireClient', () => {
       await client.init();
       await client.compileBook(1, { fetchPdf: false });
 
-      expect(await client.resetPagePaper(1)).toEqual(settings);
+      expect(await client.resetSettings(1, { imposition: ['fold_marks'] })).toEqual(settings);
       expect(calls.at(-1)).toEqual({
-        name: 'set_imposition',
-        arguments: { volume_id: 1, reset_page_paper: true },
+        name: 'reset_settings',
+        arguments: { volume_id: 1, typography: [], imposition: ['fold_marks'] },
       });
+      expect(await retypesets()).toBe(false);
+      await client.resetSettings(1, { imposition: ['format'] });
+      expect(await retypesets()).toBe(true);
+      await client.resetSettings(1, { typography: ['margin_inner_mm', 'margin_outer_mm', 'margin_top_mm', 'margin_bottom_mm'] });
       expect(await retypesets()).toBe(true);
 
       // A fold change can refit the page, whether or not the reply says Fit.

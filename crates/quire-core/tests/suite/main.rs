@@ -5,6 +5,7 @@ mod book_language;
 mod import_and_cleanup;
 mod imposition_and_calibration;
 mod pdf_import;
+mod settings_reset;
 mod split_inheritance;
 mod structure_and_validation;
 mod traces_and_archive;

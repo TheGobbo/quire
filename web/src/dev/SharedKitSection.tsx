@@ -4,6 +4,7 @@ import {
   DRAG_HIT_TARGET_PX,
   type OptionsBoundsMap,
   type OptionsSectionDef,
+  type OptionsSectionReset,
   QBadge,
   QButton,
   QCaseSegmented,
@@ -212,6 +213,17 @@ export function SharedKitSection() {
     ],
   };
 
+  // Each section resets only its own settings, as the Studio dialogs do through the core.
+  const demoSectionReset = (keys: readonly (keyof OptionsDemoValues)[]): OptionsSectionReset => ({
+    atDefaults: keys.every(
+      (key) => JSON.stringify(optValues[key]) === JSON.stringify(OPTIONS_DEMO_DEFAULTS[key]),
+    ),
+    onReset: () =>
+      setOptValues((prev) => ({
+        ...prev,
+        ...Object.fromEntries(keys.map((key) => [key, OPTIONS_DEMO_DEFAULTS[key]])),
+      })),
+  });
   const optionsDialogSections: readonly OptionsSectionDef<
     OptionsDemoValues,
     'heading' | 'heads',
@@ -222,23 +234,16 @@ export function SharedKitSection() {
       label: 'Chapter Opener',
       view: 'chapter',
       items: [optionsDemoSection.items[0], optionsDemoSection.items[2], optionsDemoSection.items[3]],
+      reset: demoSectionReset(['style', 'ornamentGlyph', 'accentTargets']),
     },
     {
       id: 'heads',
       label: 'Running Heads',
       view: 'spread',
       items: [optionsDemoSection.items[1]],
+      reset: demoSectionReset(['runningHeads', 'headSizePt', 'headCase']),
     },
   ];
-  const optAtDefaults =
-    optValues.style === OPTIONS_DEMO_DEFAULTS.style &&
-    optValues.runningHeads === OPTIONS_DEMO_DEFAULTS.runningHeads &&
-    optValues.headSizePt === OPTIONS_DEMO_DEFAULTS.headSizePt &&
-    optValues.headCase === OPTIONS_DEMO_DEFAULTS.headCase &&
-    optValues.ornamentGlyph === OPTIONS_DEMO_DEFAULTS.ornamentGlyph &&
-    optValues.accentTargets.headings === OPTIONS_DEMO_DEFAULTS.accentTargets.headings &&
-    optValues.accentTargets.rules === OPTIONS_DEMO_DEFAULTS.accentTargets.rules &&
-    optValues.client === OPTIONS_DEMO_DEFAULTS.client;
 
   const dryRun = useSingleFlightDryRun<number, { value: number; state_version: number }>({
     execute: (n) =>
@@ -692,10 +697,9 @@ export function SharedKitSection() {
             }}
             footer={{
               reset: {
-                label: 'Reset Defaults',
-                atDefaults: optAtDefaults,
+                label: (section) => t('common.resetSection', { section }),
+                compactLabel: t('common.reset'),
                 testId: 'ks-opt-dialog-reset',
-                onReset: () => setOptValues(OPTIONS_DEMO_DEFAULTS),
               },
               closeLabel: 'Close',
               closeTestId: 'ks-opt-dialog-close',

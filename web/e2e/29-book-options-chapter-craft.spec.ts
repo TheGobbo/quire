@@ -541,7 +541,7 @@ test.describe('Book Options chapter craft', () => {
     const dialog = page.getByTestId('typeset-craft-dialog');
     await expect(dialog).toBeVisible();
 
-    // Reset Defaults starts disabled when every craft setting is at its core default.
+    // The opener's reset starts disabled while each of its settings is at its core default.
     await expect(page.getByTestId('book-options-reset')).toBeDisabled();
 
     // Section 1 (Chapter Opener): label line, gap, and title type drive the Chapter diagram.
@@ -665,8 +665,9 @@ test.describe('Book Options chapter craft', () => {
 
     await expectAuditClean(page);
 
-    // Reset Defaults clears every craft setting back to core defaults, disables itself, and hands focus to Close.
+    // Each section's reset puts back only its own settings, disables itself, and hands focus to Close.
     const resetBtn = page.getByTestId('book-options-reset');
+    await expect(resetBtn).toHaveText('Reset Drop Caps, Lead-In & Breaks');
     await expect(resetBtn).toBeEnabled();
     await resetBtn.click();
     await expect(resetBtn).toBeDisabled();
@@ -674,12 +675,26 @@ test.describe('Book Options chapter craft', () => {
     await expect(page.getByTestId('input-lead-in-words')).toBeDisabled();
     await expect(leadIn).toHaveCount(0);
 
+    // The opener kept its label line and title type until its own reset.
     await openOptionsSection(page, 'opener');
+    await expect(resetBtn).toHaveText('Reset Chapter Opener');
+    await expect(page.getByTestId('select-chapter-label-mode')).not.toContainText('Off');
+    await expect(resetBtn).toBeEnabled();
+    await resetBtn.click();
+    await expect(resetBtn).toBeDisabled();
     await expect(page.getByTestId('select-chapter-label-mode')).toContainText('Off');
     await expect(labelEl).toHaveCount(0);
     await expect(page.getByTestId('input-chapter-title-size')).toHaveValue('15');
 
+    // The ink is still custom: the opener reset left the Accent Ink section alone.
     await openOptionsSection(page, 'accent');
+    await expect(page.getByTestId('accent-swatch-none')).toHaveAttribute('aria-checked', 'false');
+    await resetBtn.click();
     await expect(page.getByTestId('accent-swatch-none')).toHaveAttribute('aria-checked', 'true');
+    await expect(resetBtn).toBeDisabled();
+
+    // The running heads were changed too, and still are.
+    await openOptionsSection(page, 'heads');
+    await expect(resetBtn).toBeEnabled();
   });
 });

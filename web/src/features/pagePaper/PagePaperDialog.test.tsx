@@ -2,14 +2,37 @@
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { expect, it, onTestFinished, vi } from 'vitest';
-import type { TypographyPatch } from '@/client/types';
+import type { SettingFields, SettingResetFields, TypographyPatch } from '@/client/types';
 import { I18nProvider } from '@/i18n';
 import { createStudioStore } from '@/state/store/createStudioStore';
 import { applyOptimisticImposition, applyOptimisticTypography } from '@/state/store/helpers';
 import { createMockClient, makeFile, setInputValue } from '@/state/store/testHarness';
 import { StudioStoreContext } from '@/state/studioStore';
 import { PagePaperDialog } from './PagePaperDialog';
-import { PAGE_PAPER_PARTS } from './pagePaper.options';
+import { PAGE_PAPER_PARTS, PAGE_PAPER_RESET_FIELDS } from './pagePaper.options';
+
+/** The settings core changes and reports together, as `non_default` lists them. */
+const COUPLED: readonly (readonly string[])[] = [
+  ['margin_inner_mm', 'margin_outer_mm', 'margin_top_mm', 'margin_bottom_mm'],
+  ['page_size', 'trim_width_mm', 'trim_height_mm'],
+  ['sheet_width_mm', 'sheet_height_mm'],
+];
+
+/** `non_default` after a write: the written settings join it, whole coupled groups at a time. */
+function written<K extends string>(list: readonly K[], patch: object): K[] {
+  const keys = Object.keys(patch).flatMap((key) => COUPLED.find((group) => group.includes(key)) ?? [key]);
+  return [...new Set([...list, ...(keys as K[])])];
+}
+
+/** `non_default` after a reset puts the named settings back. */
+function cleared<K extends string>(list: readonly K[], keys: readonly string[] = []): K[] {
+  return list.filter((key) => !keys.includes(key));
+}
+
+const nonDefaultAfterReset = (
+  { typography, imposition }: SettingFields,
+  fields: SettingResetFields,
+): SettingFields => ({ typography: cleared(typography, fields.typography), imposition: cleared(imposition, fields.imposition) });
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -24,14 +47,21 @@ async function mount() {
   // Both writes land on one book, as they do in the core.
   vi.mocked(client.setImposition).mockImplementation(async (_volume, patch) => {
     const saved = applyOptimisticImposition(store.getState().volumeSettings!, patch);
-    return { ...saved, state_version: saved.state_version + 1 };
+    const { typography, imposition } = saved.non_default;
+    return {
+      ...saved,
+      non_default: { typography, imposition: written(imposition, patch) },
+      state_version: saved.state_version + 1,
+    };
   });
   vi.mocked(client.setTypography).mockImplementation(async (_volume, patch) => {
     const saved = applyOptimisticTypography(store.getState().volumeSettings!, patch);
     // The core reports the smallest page the margins leave its 20 mm text block on.
     const { layout } = saved;
+    const { typography, imposition } = saved.non_default;
     return {
       ...saved,
+      non_default: { typography: written(typography, patch), imposition },
       page_floor_width_mm: layout.margin_inner_mm + layout.margin_outer_mm + 20,
       page_floor_height_mm: layout.margin_top_mm + layout.margin_bottom_mm + 20,
       state_version: saved.state_version + 1,
@@ -235,20 +265,13 @@ it('resets page and paper with one core command', async () => {
   await act(async () => void store.getState().updateImposition({
     sheet_width_mm: 420, sheet_height_mm: 297, format: 'quarto', duplex_mode: 'manual_duplex',
   }));
-  // What the core's reset returns: a new book's sheet, fold and margins on a Fit page.
-  vi.mocked(client.resetPagePaper).mockImplementation(async () => {
+  // What the core's reset returns: a new book's sheet and fold, and default margins on a Fit page.
+  vi.mocked(client.resetSettings).mockImplementation(async (_volume, fields) => {
     const current = store.getState().volumeSettings!;
     const { layout: bounds } = current.bounds;
-    const defaults = current.imposition_defaults;
     return {
       ...current,
-      imposition: {
-        ...current.imposition,
-        sheet_width_mm: defaults.sheet_width_mm,
-        sheet_height_mm: defaults.sheet_height_mm,
-        format: defaults.format,
-        sheet_margin_mm: defaults.sheet_margin_mm,
-      },
+      imposition: { ...current.imposition, sheet_width_mm: 297, sheet_height_mm: 210, format: 'folio' },
       layout: {
         ...current.layout,
         page_size: 'fit_sheet',
@@ -259,7 +282,7 @@ it('resets page and paper with one core command', async () => {
         margin_top_mm: bounds.margin_top_mm.default,
         margin_bottom_mm: bounds.margin_bottom_mm.default,
       },
-      page_paper_at_defaults: true,
+      non_default: nonDefaultAfterReset(current.non_default, fields),
       state_version: current.state_version + 1,
     };
   });
@@ -268,26 +291,40 @@ it('resets page and paper with one core command', async () => {
   const reset = () => byId('page-paper-reset')!;
   const resetDone = () => reset().getAttribute('aria-disabled') === 'true';
   expect(resetDone()).toBe(false);
+  expect(reset().textContent).toBe('Reset Page & Paper');
 
   await act(async () => reset().click());
   await vi.waitFor(() => expect(settings().layout.page_size).toBe('fit_sheet'));
-  expect(client.resetPagePaper).toHaveBeenCalledTimes(1);
-  expect(client.resetPagePaper).toHaveBeenCalledWith(1);
+  // Only the dialog's own settings go out, and only those away from their default.
+  expect(client.resetSettings).toHaveBeenCalledTimes(1);
+  expect(client.resetSettings).toHaveBeenCalledWith(1, {
+    typography: PAGE_PAPER_RESET_FIELDS.typography,
+    imposition: PAGE_PAPER_RESET_FIELDS.imposition,
+  });
   expect(client.setTypography).not.toHaveBeenCalled();
   expect(client.setImposition).not.toHaveBeenCalled();
   expect(settings().imposition).toMatchObject({ format: 'folio', duplex_mode: 'manual_duplex' });
   expect(settings().layout.font_size_pt).toBe(fontSize);
+  expect(settings().non_default).toEqual({ typography: ['font_size_pt'], imposition: ['duplex_mode'] });
   expect(resetDone()).toBe(true);
   expect(byId<HTMLElement>('select-trim-preset-dialog')!.textContent).toContain('Fit paper & fold');
 
-  // A refused reset reports false, so the dialog keeps its picks.
-  vi.mocked(client.resetPagePaper).mockRejectedValueOnce(new Error('refused'));
+  // Nothing left away from its default: no command goes out.
   let ok: boolean | undefined;
   await act(async () => {
-    ok = await store.getState().resetPagePaper();
+    ok = await store.getState().resetSettings(PAGE_PAPER_RESET_FIELDS);
+  });
+  expect(ok).toBe(true);
+  expect(client.resetSettings).toHaveBeenCalledTimes(1);
+
+  // A refused reset reports false, so the dialog keeps its picks.
+  await act(async () => void store.getState().updateImposition({ format: 'quarto' }));
+  vi.mocked(client.resetSettings).mockRejectedValueOnce(new Error('refused'));
+  await act(async () => {
+    ok = await store.getState().resetSettings(PAGE_PAPER_RESET_FIELDS);
   });
   expect(ok).toBe(false);
-  expect(client.resetPagePaper).toHaveBeenCalledTimes(2);
+  expect(client.resetSettings).toHaveBeenLastCalledWith(1, { typography: [], imposition: ['format'] });
 });
 
 it('saves a margin still being typed before the reset, and resets once while one is pending', async () => {
@@ -295,11 +332,16 @@ it('saves a margin still being typed before the reset, and resets once while one
   const settings = () => store.getState().volumeSettings!;
   await load({ margin_inner_mm: 21 });
   const waiting: (() => void)[] = [];
-  vi.mocked(client.resetPagePaper).mockImplementation(async () => {
+  vi.mocked(client.resetSettings).mockImplementation(async (_volume, fields) => {
     await new Promise<void>((resolve) => waiting.push(resolve));
     const current = store.getState().volumeSettings!;
     const inner = current.bounds.layout.margin_inner_mm.default;
-    return { ...current, layout: { ...current.layout, margin_inner_mm: inner }, state_version: current.state_version + 1 };
+    return {
+      ...current,
+      layout: { ...current.layout, margin_inner_mm: inner },
+      non_default: nonDefaultAfterReset(current.non_default, fields),
+      state_version: current.state_version + 1,
+    };
   });
   vi.mocked(client.setTypography).mockClear();
   const inner = byId<HTMLInputElement>('input-margin-inner-dialog')!;
@@ -318,7 +360,7 @@ it('saves a margin still being typed before the reset, and resets once while one
   });
   await act(async () => inner.blur());
   await vi.waitFor(() => expect(store.getState().typographyPending).toBe(false));
-  expect(client.resetPagePaper).toHaveBeenCalledTimes(1);
+  expect(client.resetSettings).toHaveBeenCalledTimes(1);
   expect(client.setTypography).toHaveBeenCalledTimes(1);
   expect(settings().layout.margin_inner_mm).toBe(settings().bounds.layout.margin_inner_mm.default);
 });

@@ -162,7 +162,7 @@ impl Default for AccentTargets {
 }
 
 /// Partial patch for `AccentTargets`; omitted fields keep their value.
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "schemars", schemars(description = ""))]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS), ts(optional_fields))]
@@ -304,7 +304,7 @@ pub struct TocConfig {
     pub depth: u8,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS), ts(optional_fields))]
 #[serde(deny_unknown_fields)]

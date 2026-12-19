@@ -77,7 +77,7 @@ function defersImposeWork(modal: StudioModalKind | undefined): boolean {
 
 export type LayoutSliceActions = Pick<
   StudioActions,
-  'updateTypography' | 'stageImposition' | 'updateImposition' | 'resetPagePaper' | 'nudgeTrailingPages'
+  'updateTypography' | 'stageImposition' | 'updateImposition' | 'resetSettings' | 'nudgeTrailingPages'
 >;
 
 export function createLayoutSlice(
@@ -262,6 +262,29 @@ export function createLayoutSlice(
     });
   };
 
+  // Keep diagnostics signature_plan synced so the Signatures Map, preview and Status Bar
+  // update live without a background re-impose. The engine replans the compiled book from its
+  // real page count; the word-count estimate is never a stand-in for it. Its warnings come
+  // along so page-range / custom-signature warnings never go stale.
+  const syncCompiledPlan = (updated: VolumeSettingsView) => {
+    const compiledPlan = updated.compiled_signature_plan;
+    if (!compiledPlan) return;
+    const compiledSpine = updated.compiled_spine_mm;
+    const compiledWarnings = updated.compiled_warnings;
+    const compiledStructuredWarnings = updated.compiled_structured_warnings;
+    set((s) => ({
+      diagnostics: s.diagnostics
+        ? {
+            ...s.diagnostics,
+            signature_plan: compiledPlan,
+            estimated_spine_mm: compiledSpine ?? s.diagnostics.estimated_spine_mm,
+            warnings: compiledWarnings ?? s.diagnostics.warnings,
+            structured_warnings: compiledStructuredWarnings ?? s.diagnostics.structured_warnings,
+          }
+        : s.diagnostics,
+    }));
+  };
+
   const flushImposition = async () => {
     if (!rt.impPendingByVol.size) return;
     for (const queue of rt.impPendingByVol.values()) {
@@ -348,28 +371,7 @@ export function createLayoutSlice(
               return get().projectGen === entryGen;
             }
 
-            // Keep diagnostics signature_plan synced so the Signatures Map, preview and Status Bar
-            // update live without a background re-impose. The engine replans the compiled book
-            // from its real page count; the word-count estimate is never a stand-in for it.
-            // Its warnings come along so page-range / custom-signature warnings never go stale.
-            const compiledPlan = updated.compiled_signature_plan;
-            if (compiledPlan) {
-              const compiledSpine = updated.compiled_spine_mm;
-              const compiledWarnings = updated.compiled_warnings;
-              const compiledStructuredWarnings = updated.compiled_structured_warnings;
-              set((s) => ({
-                diagnostics: s.diagnostics
-                  ? {
-                      ...s.diagnostics,
-                      signature_plan: compiledPlan,
-                      estimated_spine_mm: compiledSpine ?? s.diagnostics.estimated_spine_mm,
-                      warnings: compiledWarnings ?? s.diagnostics.warnings,
-                      structured_warnings:
-                        compiledStructuredWarnings ?? s.diagnostics.structured_warnings,
-                    }
-                  : s.diagnostics,
-              }));
-            }
+            syncCompiledPlan(updated);
 
             if (isCaliperOnlyPatch(nextPatch) && updated.imposition.creep_mode !== 'auto') {
               if (state.imposedOutput && !state.reimposeOwed) {
@@ -742,27 +744,56 @@ export function createLayoutSlice(
       return result;
     },
 
-    resetPagePaper: async () => {
+    resetSettings: async (fields) => {
       const { projectGen: gen, activeVolumeId: volId } = get();
+      // A reset runs after every edit already sent or staged, so none of them lands on top of it.
       await h.waitForPendingPatches();
-      if (!h.isStillActive(gen, volId) || !get().volumeSettings) return false;
+      const current = get().volumeSettings;
+      if (!h.isStillActive(gen, volId) || !current) return false;
+      // Only settings core reports away from their default go out, whole coupled groups at a
+      // time, so a PDF book never sends the typography it cannot have.
+      const changed = {
+        typography: (fields.typography ?? []).filter((key) => current.non_default.typography.includes(key)),
+        imposition: (fields.imposition ?? []).filter((key) => current.non_default.imposition.includes(key)),
+      };
+      if (changed.typography.length === 0 && changed.imposition.length === 0) return true;
       const ok = await h.runAction(async (client) => {
         const before = get().volumeSettings;
-        const updated = await h.writeBook(client, () => client.resetPagePaper(volId));
+        const updated = await h.writeBook(client, () => client.resetSettings(volId, changed));
         if (gen !== get().projectGen) return false;
         publishSettings(volId, updated);
+        // Settings already at their default leave the book and its history as they were.
         if (before?.volume_id === volId && before.state_version === updated.state_version) return true;
-        retireLayoutOutput(volId, 'idle');
+        const pageMoved = before?.volume_id !== volId ||
+          JSON.stringify(before.layout) !== JSON.stringify(updated.layout) ||
+          JSON.stringify(before.toc) !== JSON.stringify(updated.toc);
+        const typeset = get().capabilities.can_preview_chapter;
         rt.compiledByVol.delete(volId);
+        if (pageMoved && typeset) retireLayoutOutput(volId, 'idle');
         const inspected = await inspectAfterWrite(client, gen);
         if (gen !== get().projectGen) return false;
         if (!inspected) advanceLayoutHistory(updated.state_version);
         markLayoutUnsaved();
-        if (get().activeVolumeId !== volId || !get().capabilities.can_preview_chapter) return true;
-        if (defersTypographyPreview(get().activeModal?.kind)) {
-          rt.pendingPreviewRefresh = true;
+        if (get().activeVolumeId !== volId) return true;
+        const modal = get().activeModal?.kind;
+        if (pageMoved && typeset) {
+          if (defersTypographyPreview(modal)) {
+            rt.pendingPreviewRefresh = true;
+          } else {
+            internals.scheduleQuickPreview(volId, get().selectedNodeId, 0);
+          }
+          return true;
+        }
+        // Only the sheets changed: the canvas re-imposes, as after an imposition edit.
+        h.retireInspectorPages();
+        syncCompiledPlan(updated);
+        if (!get().imposedOutput && !get().reimposeOwed) return true;
+        rt.imposeSeq += 1;
+        set({ reimposeOwed: true });
+        if (defersImposeWork(modal)) {
+          rt.pendingReimpose = true;
         } else {
-          internals.scheduleQuickPreview(volId, get().selectedNodeId, 0);
+          internals.scheduleAutoImpose(volId);
         }
         return true;
       });

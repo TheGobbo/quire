@@ -244,6 +244,15 @@ export interface OptionsSectionDef<
   items: readonly OptionsSheetItem<V, TPart, TView>[];
   /** Optional content rendered at the bottom of the section sheet. */
   after?: (values: V) => ReactNode;
+  /** Puts this section's settings back to their defaults from the footer's reset button. */
+  reset?: OptionsSectionReset;
+}
+
+/** One section's reset: the footer shows it while the section is active. */
+export interface OptionsSectionReset {
+  /** Disabled while every setting of the section is at its default (owner decision: no per-row changed dots). */
+  atDefaults: boolean;
+  onReset: () => void | Promise<void>;
 }
 
 export interface OptionsPreviewViewDef<TView extends string = string> {
@@ -363,12 +372,16 @@ export interface OptionsSubjectsConfig<V> {
   phoneRail?: ReactNode;
 }
 
+/** How the footer shows the active section's reset; the section owns what it resets. */
 export interface OptionsResetConfig {
-  label: string;
+  /** The button label for the active section's label. */
+  label: (sectionLabel: string) => string;
+  /**
+   * The label on a phone, where the section name already heads the sheet and the full label
+   * would wrap the footer. The full label stays the button's accessible name.
+   */
+  compactLabel?: string;
   icon?: ReactNode;
-  onReset: () => void | Promise<void>;
-  /** Disabled while every setting is at its default (owner decision: no per-row changed dots). */
-  atDefaults: boolean;
   testId?: string;
   title?: string;
 }

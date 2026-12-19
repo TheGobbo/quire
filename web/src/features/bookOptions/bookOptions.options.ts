@@ -8,6 +8,7 @@ import type {
   ContractBounds,
   ImageDiagnostic,
   PageNumberPosition,
+  SettingResetFields,
   TocConfig,
   TypographyPatch,
 } from '@/client/types';
@@ -54,6 +55,61 @@ export const PAGE_NUMBER_POSITIONS = [
   { value: 'bottom_outer', label: 'typeset.pageNumberBottomOuter' },
   { value: 'top_outer', label: 'typeset.pageNumberTopOuter' },
 ] as const satisfies readonly { value: PageNumberPosition; label: MessageKey }[];
+
+/**
+ * What each section's reset puts back, by section id: the settings its fields edit. The binding
+ * direction resets under its imposition name, the one core keeps for it.
+ */
+export const BOOK_OPTIONS_RESET_FIELDS: Readonly<Record<string, SettingResetFields>> = {
+  opener: {
+    typography: [
+      'chapter_start',
+      'chapter_top_space_mm',
+      'chapter_break_space_mm',
+      'chapter_heading_style',
+      'chapter_heading_font',
+      'chapter_label_mode',
+      'chapter_label_text',
+      'chapter_title_size_pt',
+      'chapter_title_case',
+      'chapter_title_tracking_em',
+      'chapter_heading_ornament_asset',
+      'chapter_heading_ornament_position',
+      'chapter_heading_ornament_height_mm',
+      'chapter_heading_ornament_opacity',
+      'chapter_ornament_gap_mm',
+      'chapter_after_space_mm',
+    ],
+  },
+  accent: { typography: ['accent_color', 'accent_targets'] },
+  heads: {
+    typography: [
+      'running_headers',
+      'running_head_recto',
+      'running_head_size_pt',
+      'running_head_case',
+      'running_head_tracking_em',
+      'running_head_italic',
+      'page_number_position',
+    ],
+  },
+  openings: {
+    typography: [
+      'drop_cap',
+      'opening_lead_in',
+      'opening_lead_in_style',
+      'opening_lead_in_words',
+      'scene_break_asset',
+      'scene_break_height_mm',
+      'scene_break_glyph',
+    ],
+  },
+  pre: { typography: ['monospace_font'] },
+  pages: {
+    typography: ['text_direction', 'language', 'include_title_page', 'toc', 'include_end_page'],
+    imposition: ['page_direction'],
+  },
+};
 
 function changedMembers<T extends object>(before: T, after: T): Partial<T> | null {
   const changed: Partial<T> = {};

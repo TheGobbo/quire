@@ -5,6 +5,7 @@ import {
   expectShellPinned,
   importEpubFromWelcome,
   openOptionsSection,
+  openPagePaper,
   openStudio,
   readDownloadBuffer,
   settleEdit,
@@ -776,6 +777,79 @@ for (const locale of ['de', 'fr'] as const) {
         await page.setViewportSize({ width: 1366, height: 768 });
         await page.keyboard.press('Escape');
         await expect(dialog).toBeHidden();
+      }
+    });
+
+    test('the footer names each section in its reset, whole, and Close never moves', async ({ page }) => {
+      await openStudio(page, { width: 1366, height: 768 });
+      await importEpubFromWelcome(page, 'buttons.epub', SAMPLE_EPUB, 'Dialog Exit Rules');
+      const dialogs = [
+        {
+          open: openBookOptions,
+          dialog: 'typeset-craft-dialog',
+          reset: 'book-options-reset',
+          close: 'book-options-close',
+          sections: ['opener', 'accent', 'heads', 'openings', 'pre', 'pages'],
+        },
+        {
+          open: async (p: Page) => {
+            await p.getByTestId('ribbon-tab-impose').click();
+            await p.getByTestId('ribbon-impose-options').click();
+          },
+          dialog: 'impose-options-dialog',
+          reset: 'impose-options-reset',
+          close: 'impose-options-close',
+          sections: ['signatures', 'layout', 'duplex', 'creep', 'marks'],
+        },
+        {
+          open: async (p: Page) => void (await openPagePaper(p)),
+          dialog: 'page-paper-dialog',
+          reset: 'page-paper-reset',
+          close: 'page-paper-close',
+          sections: [],
+        },
+      ];
+      // The full label at Web wide; a phone shows the short one and keeps this as the name.
+      const fullLabels = new Map<string, string>();
+      for (const screen of [
+        { name: 'Web wide', width: 1366, height: 768 },
+        { name: 'Phone', width: 390, height: 844 },
+      ]) {
+        await page.setViewportSize({ width: screen.width, height: screen.height });
+        for (const row of dialogs) {
+          await row.open(page);
+          const dialog = page.getByTestId(row.dialog);
+          await expect(dialog).toBeVisible();
+          let closeAt: { x: number; y: number } | null = null;
+          for (const section of row.sections.length ? row.sections : [null]) {
+            if (section) await openOptionsSection(page, section, row.dialog);
+            const at = `${row.dialog} ${section ?? ''}, ${screen.name}`;
+            const reset = page.getByTestId(row.reset);
+            const close = page.getByTestId(row.close);
+            await expect(reset, at).toBeVisible();
+            const key = `${row.dialog} ${section ?? ''}`;
+            if (screen.name === 'Web wide') fullLabels.set(key, (await reset.textContent())!.trim());
+            else await expect(reset, at).toHaveAccessibleName(fullLabels.get(key)!);
+            const measured = await reset.evaluate((el, closeId) => {
+              const box = el.getBoundingClientRect();
+              const closeBox = document.querySelector(`[data-testid="${closeId}"]`)!.getBoundingClientRect();
+              const footerBox = el.closest('[role="dialog"]')!.getBoundingClientRect();
+              return {
+                clipped: [el, ...el.querySelectorAll<HTMLElement>('*')].some((n) => n.scrollWidth > n.clientWidth + 1),
+                inside: box.left >= footerBox.left - 0.5 && box.right <= footerBox.right + 0.5,
+                apart: box.right <= closeBox.left + 0.5 || box.bottom <= closeBox.top + 0.5,
+              };
+            }, row.close);
+            expect(measured.clipped, `${at}: the reset label shows whole`).toBe(false);
+            expect(measured.inside, `${at}: the reset fits the dialog`).toBe(true);
+            expect(measured.apart, `${at}: the reset stays clear of Close`).toBe(true);
+            const box = (await close.boundingBox())!;
+            closeAt ??= { x: box.x, y: box.y };
+            expect({ x: box.x, y: box.y }, `${at}: Close keeps its place`).toEqual(closeAt);
+          }
+          await page.keyboard.press('Escape');
+          await expect(dialog).toBeHidden();
+        }
       }
     });
   });

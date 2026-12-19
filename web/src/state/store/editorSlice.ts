@@ -79,7 +79,7 @@ import type {
 const HISTORY_ACTION_MAP = {
   set_typography: 'toast.action.set_typography',
   set_imposition: 'toast.action.set_imposition',
-  reset_page_paper: 'toast.action.reset_page_paper',
+  reset_settings: 'toast.action.reset_settings',
   nudge_trailing_pages: 'toast.action.nudge_trailing_pages',
   group_literary: 'toast.action.group_literary',
   ungroup_literary: 'toast.action.ungroup_literary',

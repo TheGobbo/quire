@@ -125,18 +125,31 @@ test.describe('Bindery Marks, Test Print, Signatures Map Dialog & Batch ZIP', ()
     await expect(station).toHaveCSS('background-color', 'rgb(158, 158, 158)');
     await expect(block).toHaveCSS('background-color', 'rgb(158, 158, 158)');
 
-    // Live schematic preview renders the figure with updated marks; Reset Defaults drops refused
-    // drafts at once, as Book Options does, without colliding keys or duplicating either field.
+    // Live schematic preview renders the figure with updated marks; the Signatures reset drops
+    // refused drafts at once, as Book Options does, without colliding keys or duplicating either field.
     await expect(page.getByTestId('impose-options-preview').locator('[data-tab]').first()).toBeVisible();
     await openOptionsSection(page, 'signatures', 'impose-options-dialog');
+    const reset = page.getByTestId('impose-options-reset');
+    await expect(reset).toBeDisabled();
     await page.getByTestId('input-custom-signatures').fill('999-bad');
     await page.getByTestId('input-page-range').fill('999-bad');
-    await page.getByTestId('impose-options-reset').click();
+    await expect(reset).toBeEnabled();
+    await reset.click();
     await expect(impDialog.getByTestId('dialog-dirty-guard')).toHaveCount(0);
     await expect(page.getByTestId('input-custom-signatures')).toHaveCount(1);
     await expect(page.getByTestId('input-page-range')).toHaveCount(1);
     await expect(page.getByTestId('input-custom-signatures')).toHaveValue('');
     await expect(page.getByTestId('input-page-range')).toHaveValue('');
+    await expect(reset).toBeDisabled();
+
+    // The marks kept their tone, line and sewing until the Marks reset puts them back.
+    await openOptionsSection(page, 'marks', 'impose-options-dialog');
+    await expect(page.getByTestId('select-mark-tone')).toContainText(/Light gray/i);
+    await expect(reset).toBeEnabled();
+    await reset.click();
+    await expect(page.getByTestId('select-mark-tone')).not.toContainText(/Light gray/i);
+    await expect(page.getByTestId('select-sewing-mode')).not.toContainText(/Outside spine/i);
+    await expect(reset).toBeDisabled();
     await impDialog.getByRole('button', { name: 'Close' }).click();
   });
 

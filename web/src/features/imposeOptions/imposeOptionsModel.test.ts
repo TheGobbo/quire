@@ -15,11 +15,9 @@ import { formatDimMm } from './imposeDiagramGeometry';
 import { buildImposeOptionsSections } from './imposeOptions.options';
 import {
   buildDefaultSewing,
-  buildImposeDialogResetPatch,
   canStageImposition,
   IMPOSE_PREVIEW_LINKS,
   type ImposeOptionsFormValues,
-  isImposeOptionsAtDefaults,
   markPrinterChecked,
   parseCustomSigDraft,
   resolveSigPreset,
@@ -29,9 +27,6 @@ import {
 
 const bounds = TEST_CONTRACT_BOUNDS.imposition;
 const defaults = TEST_IMPOSITION_DEFAULTS;
-const resetPatch = () => buildImposeDialogResetPatch(defaults, bounds);
-const atDefaults = (imp: ImpositionSpec, caliper: number) =>
-  isImposeOptionsAtDefaults(imp, caliper, defaults, bounds);
 const t = (key: string, params?: Record<string, string | number>) =>
   params ? `${key}:${JSON.stringify(params)}` : key;
 const noopTextField = {
@@ -46,7 +41,7 @@ function defaultSpec(): ImpositionSpec {
   const base = makeTestVolumeSettings().imposition;
   return {
     ...base,
-    ...resetPatch(),
+    ...defaults,
     sewing_marks: buildDefaultSewing(bounds),
   } as ImpositionSpec;
 }
@@ -84,100 +79,6 @@ function buildTestSectionsContext(uprightSource = true, translate: SectionsConte
     onPrinterTrue: () => {},
   };
 }
-
-describe('Impose Options Reset Defaults invariants', () => {
-  it('returns true at defaults and false whenever any single resettable field is perturbed', () => {
-    const def = defaultSpec();
-    const defCaliper = bounds.paper_caliper_mm.default;
-    expect(atDefaults(def, defCaliper)).toBe(true);
-    expect(atDefaults(def, defCaliper + 0.02)).toBe(false);
-
-    const patch = resetPatch();
-    const mutate = (key: string, val: unknown): unknown => {
-      if (typeof val === 'number') return val + 1;
-      if (typeof val === 'boolean') return !val;
-      if (val === null) return key === 'custom_signatures' ? [4, 4] : '1-8';
-      if (typeof val === 'string') return `${val}-alt`;
-      return val;
-    };
-
-    for (const [key, defVal] of Object.entries(patch)) {
-      if (defVal === undefined || key === 'paper_caliper_mm') continue;
-      if (key === 'sewing_marks') {
-        const baseSewing = buildDefaultSewing(bounds);
-        for (const [sKey, sVal] of Object.entries(baseSewing)) {
-          const mutated: ImpositionSpec = {
-            ...def,
-            sewing_marks: { ...baseSewing, [sKey]: mutate(sKey, sVal) } as ImpositionSpec['sewing_marks'],
-          };
-          expect(atDefaults(mutated, defCaliper), `sewing_marks.${sKey}`).toBe(
-            false,
-          );
-        }
-        continue;
-      }
-      const mutated = { ...def, [key]: mutate(key, defVal) } as ImpositionSpec;
-      expect(atDefaults(mutated, defCaliper), key).toBe(false);
-    }
-  });
-
-  it('resets every setting a field of the dialog edits, and nothing else', () => {
-    const values = { ...defaultSpec(), paper_caliper_mm: bounds.paper_caliper_mm.default };
-    const edited = new Set<string>();
-    walkSectionFields(buildTestSections(), ({ field }) => {
-      const key = field.id.split('.')[0];
-      if (key in values) edited.add(key);
-    });
-    expect(new Set(Object.keys(resetPatch()))).toEqual(edited);
-  });
-
-  it('resets each imposition field to the core imposition_defaults, never a copy of them', () => {
-    const turned: ImpositionSpec = {
-      ...defaults,
-      sheet_width_mm: 210,
-      sheet_height_mm: 297,
-      format: 'octavo',
-      fold_marks: true,
-      sheet_margin_mm: 7,
-      sewing_marks: { ...defaults.sewing_marks, stations: 3 },
-    };
-    for (const spec of [defaults, turned]) {
-      const { paper_caliper_mm: caliper, ...patch } = buildImposeDialogResetPatch(spec, bounds);
-      expect(caliper).toBe(bounds.paper_caliper_mm.default);
-      for (const [key, value] of Object.entries(patch)) {
-        expect(value, key).toEqual(spec[key as keyof ImpositionSpec] ?? null);
-      }
-    }
-  });
-
-  it('ignores Signatures Map fields when checking at-defaults state', () => {
-    const def = defaultSpec();
-    const defCaliper = bounds.paper_caliper_mm.default;
-    const mutated: ImpositionSpec = {
-      ...def,
-      uniform_signatures: !def.uniform_signatures,
-      balance_signatures: !def.balance_signatures,
-      blank_placement: 'all_at_front',
-      front_flyleaves: 2,
-      back_flyleaves: 2,
-    };
-    expect(atDefaults(mutated, defCaliper)).toBe(true);
-  });
-
-  it('builds fresh enum defaults without sharing mutable sewing objects', () => {
-    const a = buildDefaultSewing(bounds);
-    const b = buildDefaultSewing(bounds);
-    expect(a).toEqual({
-      mode: bounds.default_sewing_mode,
-      style: bounds.default_sewing_style,
-      stations: bounds.sewing_stations.default,
-      margin_mm: bounds.sewing_margin_mm.default,
-      tape_width_mm: bounds.sewing_tape_width_mm.default,
-    });
-    expect(a).not.toBe(b);
-    expect(resetPatch().sewing_marks).not.toBe(defaults.sewing_marks);
-  });
-});
 
 describe('Impose Options blur-commit draft validation invariants', () => {
   it('parses custom signature schedules strictly against core sheets_per_signature bounds', () => {
@@ -400,13 +301,6 @@ describe('the printer check in Printer & duplex', () => {
   it('never overrides a printer check the patch already states', () => {
     const reset = { print_offset_x_mm: 0, back_offset_y_mm: 0, printer_checked: false };
     expect(markPrinterChecked(reset)).toEqual(reset);
-  });
-
-  it('Reset Defaults leaves the printer unchecked, so a checked book is not at defaults', () => {
-    expect(resetPatch().printer_checked).toBe(false);
-    const caliper = bounds.paper_caliper_mm.default;
-    expect(atDefaults({ ...defaultSpec(), printer_checked: true }, caliper)).toBe(false);
-    expect(atDefaults({ ...defaultSpec(), printer_checked: false }, caliper)).toBe(true);
   });
 
   it('offers "prints true" under the calibration sheet only while the printer is unchecked', () => {
