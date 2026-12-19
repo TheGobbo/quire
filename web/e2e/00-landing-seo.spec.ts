@@ -69,10 +69,10 @@ test.describe('SEO Static Landing Page & Route Split', () => {
     expect(seoMeta.ogTitle).toContain('Quire');
     expect(seoMeta.ogImage).toBe(`${SITE}/og-image.png`);
     expect(seoMeta.twitterCard).toBe('summary_large_image');
-    // No inline code (the CSP forbids it); the only scripts are the same-origin theme, locale and
-    // hero stage glue.
+    // No inline code (the CSP forbids it); the only scripts are the same-origin theme and locale
+    // glue.
     expect(seoMeta.inlineScripts).toBe(0);
-    expect(seoMeta.execScriptSrcs).toEqual(['/theme-init.js', '/landing-locale.js', '/landing-wipe.js']);
+    expect(seoMeta.execScriptSrcs).toEqual(['/theme-init.js', '/landing-locale.js']);
     expect(seoMeta.ldTypes).toContain('SoftwareApplication');
     expect(seoMeta.ldTypes).toContain('FAQPage');
 
@@ -128,7 +128,7 @@ test.describe('SEO Static Landing Page & Route Split', () => {
     await expect(page).toHaveURL(/\/studio$/);
   });
 
-  test('hero stage keeps both drawings on one flat paper box with endpaper band, hard seam without blur, and fits above the fold (Browser Mode)', async ({
+  test('hero stage stacks both flat plates inside the endpaper band without clipping or chrome and fits above the fold (Browser Mode)', async ({
     page,
   }, testInfo) => {
     test.skip(testInfo.project.name !== 'browser-wasm', 'Landing page is hosted on web/Cloudflare Pages');
@@ -154,20 +154,27 @@ test.describe('SEO Static Landing Page & Route Split', () => {
       const layout = await page.evaluate(() => {
         const box = (el: Element | null) => {
           const r = el?.getBoundingClientRect();
-          return r ? { x: r.x, y: r.y, width: r.width, height: r.height, bottom: r.bottom } : null;
+          return r ? { x: r.x, y: r.y, right: r.right, bottom: r.bottom, width: r.width, height: r.height } : null;
         };
         const blurred = Array.from(document.querySelectorAll('*'))
           .filter((el) => getComputedStyle(el).backdropFilter !== 'none')
           .map((el) => el.getAttribute('class'));
+        const stageEl = document.querySelector('[data-hero-stage]');
         return {
-          papers: Array.from(document.querySelectorAll('[data-paper]')).map((el) => {
-            const img = el as HTMLImageElement;
-            return { ...box(el)!, naturalWidth: img.naturalWidth, naturalHeight: img.naturalHeight };
+          plates: Array.from(document.querySelectorAll('[data-hero-stage] figure.plate')).map((el) => {
+            const img = el.querySelector('img') as HTMLImageElement;
+            return {
+              ...box(el)!,
+              naturalWidth: img.naturalWidth,
+              naturalHeight: img.naturalHeight,
+              zIndex: Number(getComputedStyle(el).zIndex) || 0,
+            };
           }),
-          pills: document.querySelectorAll('[data-wipe-to], .wp-pill, [data-wipe] [aria-pressed]').length,
+          stageControls: stageEl?.querySelectorAll('button, a, input, [role="slider"], [tabindex]').length ?? 0,
           blurred,
           hasEndpaper: !!document.querySelector('.hero-band.q-ground-endpaper'),
-          stage: box(document.querySelector('[data-wipe]')),
+          band: box(document.querySelector('.hero-band')),
+          stage: box(stageEl),
           copy: ['h1', '.lead', '.note'].map((s) => box(document.querySelector(s))),
           ctas: ['landing-open-studio', 'landing-download-app'].map((id) =>
             box(document.querySelector(`[data-testid="${id}"]`)),
@@ -177,16 +184,24 @@ test.describe('SEO Static Landing Page & Route Split', () => {
       });
       const label = `${width}x${height}`;
 
-      // The spread and the imposed sheet share one pixel frame and one rendered box so the wipe
-      // compares like with like.
-      const [spread, sheet] = layout.papers;
+      // The spread sits above and to the left of the imposed sheet, overlapping only a corner so
+      // both plates remain clearly visible and stay inside the bench band.
+      const [spread, sheet] = layout.plates;
       expect(spread!.naturalWidth, `${label}: natural width parity`).toBe(sheet!.naturalWidth);
       expect(spread!.naturalHeight, `${label}: natural height parity`).toBe(sheet!.naturalHeight);
-      for (const key of ['x', 'y', 'width', 'height'] as const) {
-        expect(Math.abs(spread![key] - sheet![key]), `${label}: paper ${key}`).toBeLessThanOrEqual(0.5);
-      }
-      expect(layout.pills, `${label}: no seam buttons`).toBe(0);
-      expect(layout.blurred, `${label}: hard seam uses no backdrop blur`).toEqual([]);
+      expect(spread!.zIndex, `${label}: spread sits in front of sheet`).toBeGreaterThan(sheet!.zIndex);
+      expect(sheet!.y, `${label}: sheet sits lower than spread`).toBeGreaterThan(spread!.y);
+      expect(sheet!.x, `${label}: sheet sits right of spread`).toBeGreaterThan(spread!.x);
+      expect(sheet!.bottom, `${label}: sheet extends clearly below spread`).toBeGreaterThan(
+        spread!.bottom + sheet!.height * 0.45,
+      );
+      expect(spread!.x, `${label}: spread inside band left`).toBeGreaterThanOrEqual(layout.band!.x);
+      expect(spread!.y, `${label}: spread inside band top`).toBeGreaterThanOrEqual(layout.band!.y);
+      expect(sheet!.right, `${label}: sheet inside band right`).toBeLessThanOrEqual(layout.band!.right + 0.5);
+      expect(sheet!.bottom, `${label}: sheet inside band bottom`).toBeLessThanOrEqual(layout.band!.bottom + 0.5);
+
+      expect(layout.stageControls, `${label}: static stage has no interactive controls`).toBe(0);
+      expect(layout.blurred, `${label}: flat plates use no backdrop blur`).toEqual([]);
       expect(layout.hasEndpaper, `${label}: bench band carries endpaper ground`).toBe(true);
       expect(layout.scrollWidth, `${label}: no horizontal scroll`).toBeLessThanOrEqual(width);
       if (stageAboveFold) {
@@ -300,219 +315,7 @@ test.describe('SEO Static Landing Page & Route Split', () => {
     ]);
   });
 
-  test('hero seam reaches both ends of its range by pointer and by keyboard (Browser Mode)', async ({
-    page,
-  }, testInfo) => {
-    test.skip(testInfo.project.name !== 'browser-wasm', 'Landing page is hosted on web/Cloudflare Pages');
-
-    await page.setViewportSize({ width: 1366, height: 768 });
-    await page.goto('/');
-    const stage = page.locator('[data-wipe]');
-    const frame = page.locator('[data-wipe-frame]');
-    const handle = page.locator('[data-wipe-handle]');
-    const grip = handle.locator('.seam-grip');
-    const min = Number(await handle.getAttribute('aria-valuemin'));
-    const max = Number(await handle.getAttribute('aria-valuemax'));
-    expect([min, max]).toEqual([10, 90]);
-
-    const valueNow = () => handle.evaluate((el) => Number(el.getAttribute('aria-valuenow')));
-    const wipe = () => stage.evaluate((el) => el.style.getPropertyValue('--wipe'));
-    const paper = (await frame.boundingBox())!;
-    // Drag well past each paper edge: the seam stops exactly at the end of its range.
-    for (const [past, end] of [
-      [paper.x - paper.width, min],
-      [paper.x + paper.width * 2, max],
-    ] as const) {
-      const box = (await grip.boundingBox())!;
-      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-      await page.mouse.down();
-      await page.mouse.move(past, box.y + box.height / 2, { steps: 8 });
-      await page.mouse.up();
-      expect(await valueNow(), `pointer reaches ${end}`).toBe(end);
-      expect(await wipe()).toBe(`${end}%`);
-    }
-
-    await handle.focus();
-    await page.keyboard.press('Home');
-    expect(await valueNow(), 'Home reaches the minimum').toBe(min);
-    for (let i = 0; i < 20; i++) await page.keyboard.press('ArrowRight');
-    expect(await valueNow(), 'arrow steps stop at the maximum').toBe(max);
-    for (let i = 0; i < 20; i++) await page.keyboard.press('ArrowLeft');
-    expect(await valueNow(), 'arrow steps stop at the minimum').toBe(min);
-    await page.keyboard.press('End');
-    expect(await valueNow(), 'End reaches the maximum').toBe(max);
-  });
-
-  test('hero seam slider moves only by click-and-drag or keyboard and shows focus ring for keyboard only (Browser Mode)', async ({
-    page,
-  }, testInfo) => {
-    test.skip(testInfo.project.name !== 'browser-wasm', 'Landing page is hosted on web/Cloudflare Pages');
-
-    await page.setViewportSize({ width: 1366, height: 768 });
-    await page.goto('/');
-    const stage = page.locator('[data-wipe]');
-    const frame = page.locator('[data-wipe-frame]');
-    const handle = page.locator('[data-wipe-handle]');
-    const grip = handle.locator('.seam-grip');
-    const spreadAlt = await page.locator('figure.shot-frame img').getAttribute('alt');
-    const sheetAlt = await page.locator('figure.sheet-frame img').getAttribute('alt');
-    expect(spreadAlt).toBeTruthy();
-    expect(sheetAlt).toBeTruthy();
-
-    // Stage is not focusable and has no live status region; the seam handle is the slider stop.
-    await expect(stage).not.toHaveAttribute('role');
-    await expect(stage).not.toHaveAttribute('tabindex');
-    await expect(page.locator('[data-wipe-status]')).toHaveCount(0);
-
-    await expect(handle).toHaveAttribute('role', 'slider');
-    await expect(handle).toHaveAttribute('tabindex', '0');
-    await expect(handle).toHaveAttribute('aria-orientation', 'horizontal');
-    await expect(handle).toHaveAttribute('aria-valuemin', '10');
-    await expect(handle).toHaveAttribute('aria-valuemax', '90');
-    await expect(handle).toHaveAttribute('aria-valuenow', '50');
-    await expect(handle).toHaveAttribute('aria-valuetext', `${spreadAlt} ${sheetAlt}`);
-    await expect(handle).toHaveAccessibleName('Compare spread and sheet');
-    await expect(handle).toHaveAttribute('title', 'Drag to compare');
-
-    const valueNow = () => handle.evaluate((el) => Number(el.getAttribute('aria-valuenow')));
-    const focusRings = () =>
-      handle.evaluate((el) => {
-        const g = el.querySelector('.seam-grip')!;
-        return {
-          isPointer: el.classList.contains('is-pointer'),
-          hitOutline: getComputedStyle(el).outlineStyle,
-          gripOutline: getComputedStyle(g).outlineStyle,
-          gripOutlineWidth: getComputedStyle(g).outlineWidth,
-        };
-      });
-
-    // Hover across the stage moves nothing; press off the seam moves nothing.
-    const paperBox = (await frame.boundingBox())!;
-    await page.mouse.move(paperBox.x + paperBox.width * 0.2, paperBox.y + paperBox.height * 0.5);
-    await page.mouse.move(paperBox.x + paperBox.width * 0.8, paperBox.y + paperBox.height * 0.5);
-    expect(await valueNow()).toBe(50);
-
-    await page.mouse.move(paperBox.x + paperBox.width * 0.2, paperBox.y + paperBox.height * 0.5);
-    await page.mouse.down();
-    await page.mouse.move(paperBox.x + paperBox.width * 0.1, paperBox.y + paperBox.height * 0.5);
-    await page.mouse.up();
-    expect(await valueNow()).toBe(50);
-
-    // Dragging the handle left moves the seam and leaves it there without a stuck focus ring.
-    const gripBox = (await grip.boundingBox())!;
-    const cx = gripBox.x + gripBox.width / 2;
-    const cy = gripBox.y + gripBox.height / 2;
-    await page.mouse.move(cx, cy);
-    await page.mouse.down();
-    await page.mouse.move(cx - paperBox.width * 0.15, cy + 120);
-    await page.mouse.up();
-
-    const afterDrag = await valueNow();
-    expect(afterDrag).toBeCloseTo(35, 0);
-    expect(await focusRings()).toMatchObject({
-      isPointer: true,
-      hitOutline: 'none',
-      gripOutline: 'none',
-    });
-
-    // Pressing an arrow key after a drag clears is-pointer and shows the focus ring on the grip only.
-    await page.keyboard.press('ArrowRight');
-    expect(await valueNow()).toBeCloseTo(afterDrag + 8, 1);
-    expect(await focusRings()).toMatchObject({
-      isPointer: false,
-      hitOutline: 'none',
-      gripOutline: 'solid',
-      gripOutlineWidth: '2px',
-    });
-
-    await page.keyboard.press('ArrowLeft');
-    expect(await valueNow()).toBeCloseTo(afterDrag, 1);
-    await page.keyboard.press('ArrowUp');
-    expect(await valueNow()).toBeCloseTo(afterDrag + 8, 1);
-    await page.keyboard.press('ArrowDown');
-    expect(await valueNow()).toBeCloseTo(afterDrag, 1);
-
-    // Home and End clamp to 10 and 90 and update aria-valuetext; slider keys do not scroll.
-    await page.keyboard.press('Home');
-    expect(await valueNow()).toBe(10);
-    await expect(handle).toHaveAttribute('aria-valuetext', sheetAlt!);
-
-    await page.keyboard.press('End');
-    expect(await valueNow()).toBe(90);
-    await expect(handle).toHaveAttribute('aria-valuetext', spreadAlt!);
-    expect(await page.evaluate(() => window.scrollY), 'Slider keys do not scroll the page').toBe(0);
-
-    // Space is not handled by the slider (no Space-cycle).
-    await page.keyboard.press('Space');
-    expect(await valueNow()).toBe(90);
-
-    // Escape releases focus cleanly.
-    await page.keyboard.press('Escape');
-    await expect(handle).not.toBeFocused();
-    expect(await focusRings()).toMatchObject({
-      isPointer: false,
-      hitOutline: 'none',
-      gripOutline: 'none',
-    });
-
-    // Tabbing from Download reaches the slider with its keyboard focus ring visible on the grip.
-    await page.getByTestId('landing-download-app').focus();
-    await page.keyboard.press('Tab');
-    await expect(handle).toBeFocused();
-    expect(await focusRings()).toMatchObject({
-      isPointer: false,
-      hitOutline: 'none',
-      gripOutline: 'solid',
-      gripOutlineWidth: '2px',
-    });
-  });
-
-  test.describe('coarse pointer seam slider', () => {
-    test.use({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
-
-    test('widens hit strip to 44px on coarse pointers and drags by touch without stuck focus ring (Browser Mode)', async ({
-      page,
-    }, testInfo) => {
-      test.skip(testInfo.project.name !== 'browser-wasm', 'Landing page is hosted on web/Cloudflare Pages');
-
-      await page.goto('/');
-      const frame = page.locator('[data-wipe-frame]');
-      const handle = page.locator('[data-wipe-handle]');
-      const grip = handle.locator('.seam-grip');
-
-      const hitWidth = await handle.evaluate((el) => getComputedStyle(el).width);
-      expect(hitWidth).toBe('44px');
-
-      const paperBox = (await frame.boundingBox())!;
-      const gripBox = (await grip.boundingBox())!;
-      const startX = Math.round(gripBox.x + gripBox.width / 2);
-      const startY = Math.round(gripBox.y + gripBox.height / 2);
-      const endX = Math.round(startX - paperBox.width * 0.15);
-
-      const cdp = await page.context().newCDPSession(page);
-      await cdp.send('Input.dispatchTouchEvent', {
-        type: 'touchStart',
-        touchPoints: [{ x: startX, y: startY, id: 1 }],
-      });
-      await cdp.send('Input.dispatchTouchEvent', {
-        type: 'touchMove',
-        touchPoints: [{ x: endX, y: startY, id: 1 }],
-      });
-      await cdp.send('Input.dispatchTouchEvent', {
-        type: 'touchEnd',
-        touchPoints: [],
-      });
-
-      const afterTouch = await handle.evaluate((el) => ({
-        value: Number(el.getAttribute('aria-valuenow')),
-        gripOutline: getComputedStyle(el.querySelector('.seam-grip')!).outlineStyle,
-      }));
-      expect(afterTouch.value).toBeCloseTo(35, 0);
-      expect(afterTouch.gripOutline).toBe('none');
-    });
-  });
-
-  test('hero stage rests still at 50 % with no animation at rest or under reduced motion (Browser Mode)', async ({
+  test('hero plates rest still with no animation and carry accessible alt text (Browser Mode)', async ({
     page,
   }, testInfo) => {
     test.skip(testInfo.project.name !== 'browser-wasm', 'Landing page is hosted on web/Cloudflare Pages');
@@ -521,15 +324,15 @@ test.describe('SEO Static Landing Page & Route Split', () => {
       await page.emulateMedia({ reducedMotion });
       await page.clock.install();
       await page.goto('/');
-      const stage = page.locator('[data-wipe]');
-      const handle = page.locator('[data-wipe-handle]');
+      const stage = page.locator('[data-hero-stage]');
       await page.clock.runFor(5_000);
       const rest = await stage.evaluate((el) => ({
-        wipe: getComputedStyle(el).getPropertyValue('--wipe').trim(),
-        animations: el.getAnimations().length,
+        animations: [el, ...el.querySelectorAll('*')].reduce((n, node) => n + node.getAnimations().length, 0),
+        alts: Array.from(el.querySelectorAll('img')).map((img) => img.getAttribute('alt') ?? ''),
       }));
-      expect(rest, `reducedMotion=${reducedMotion}`).toEqual({ wipe: '50%', animations: 0 });
-      await expect(handle).toHaveAttribute('aria-valuenow', '50');
+      expect(rest.animations, `reducedMotion=${reducedMotion}`).toBe(0);
+      expect(rest.alts).toHaveLength(2);
+      for (const alt of rest.alts) expect(alt.length).toBeGreaterThan(20);
     }
   });
 

@@ -4,7 +4,6 @@ const PRECACHE_URLS = [
   '/studio',
   '/download',
   '/landing-locale.js',
-  '/landing-wipe.js',
   '/theme-init.js',
   '/favicon.svg',
   '/icon-192.png',
