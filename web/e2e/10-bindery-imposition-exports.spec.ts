@@ -781,7 +781,7 @@ test('inspect keeps the reprint page when the book clips a different page', asyn
   await id('preflight-inspect').click();
   const inspector = id('craft-inspector-body');
   await expect(inspector).toContainText('Signature 3 PDF');
-  await expect(inspector).toContainText('The print shift clips a page on the back');
+  await expect(id('inspector-info-notes')).toContainText('The print shift clips a page on the back');
   const links = inspector.getByTestId('inspector-warning-page');
   await expect(links.filter({ hasText: /\b2$/ }).first()).toBeVisible();
   await links.filter({ hasText: /\b10$/ }).first().click();
