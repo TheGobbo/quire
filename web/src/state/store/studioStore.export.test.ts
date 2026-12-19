@@ -847,6 +847,82 @@ const PREFLIGHT_EXITS: Record<string, (s: StudioStore) => Promise<unknown>> = {
     s.importManuscript(makeFile('other.epub', [0x50, 0x4b, 0x03, 0x04])),
 };
 
+describe('a late export never closes or replaces a dialog opened while it ran', () => {
+  const held = () => {
+    let release!: () => void;
+    const reply = new Promise<void>((resolve) => { release = resolve; });
+    return { reply, release };
+  };
+
+  async function openBook() {
+    const client = createMockClient();
+    const triggerDownload = vi.fn();
+    const handle = createStudioStore({
+      createClient: async () => client, localStorage: null, sessionStorage: null, triggerDownload,
+    });
+    const state = handle.store.getState;
+    await state().connectClient();
+    await state().importManuscript(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
+    return { client, handle, state, triggerDownload };
+  }
+
+  it.each([
+    ['no dialog', false],
+    ['Book Options', true],
+  ] as const)('an Imposed PDF download shows the sheets only when no dialog opened meanwhile (%s)', async (_name, dialog) => {
+    const { client, handle, state, triggerDownload } = await openBook();
+    const check = held();
+    try {
+      expect(state().ribbonTab).toBe('design');
+      await state().requestExportPdf('imposed');
+      expect(state().exportPreflight).toMatchObject({ kind: 'imposed' });
+      client.checkLibrary = () => check.reply;
+      const confirm = state().confirmExportPreflight();
+      if (dialog) state().setBookOptionsOpen(true);
+      check.release();
+      await confirm;
+      expect(triggerDownload).toHaveBeenCalledOnce();
+      if (dialog) {
+        expect(state().activeModal).toEqual({ kind: 'bookOptions' });
+        expect(state().ribbonTab).toBe('design');
+        expect(state().canvasView).toBe('spread');
+      } else {
+        expect(state().activeModal).toBeNull();
+        expect(state().ribbonTab).toBe('print');
+        expect(state().canvasView).toBe('imposed');
+      }
+    } finally {
+      check.release();
+      handle.dispose();
+    }
+  });
+
+  it.each([null, 'bookOptions', 'signatures'] as const)(
+    'a missing signature opens the Signatures dialog only when no other dialog opened meanwhile (%s)',
+    async (opened) => {
+      const { client, handle, state, triggerDownload } = await openBook();
+      const check = held();
+      try {
+        client.checkLibrary = () => check.reply;
+        const request = state().downloadSignaturePdf(BASE_SIGNATURE_PLAN.sheets_per_sig.length + 1);
+        if (opened === 'bookOptions') state().setBookOptionsOpen(true);
+        if (opened === 'signatures') state().setSignaturesDialogOpen(true);
+        check.release();
+        await request;
+        expect(triggerDownload).not.toHaveBeenCalled();
+        expect(state().exportPreflight).toBeNull();
+        expect(state().activeModal?.kind).toBe(opened ?? 'signatures');
+        if (opened === 'bookOptions') {
+          expect(state().lastToast).toBe(defaultTranslator.t('toast.exportInterrupted'));
+        }
+      } finally {
+        check.release();
+        handle.dispose();
+      }
+    },
+  );
+});
+
 describe('an Imposed PDF preflight holds the sheets it decided from only while it is open', () => {
   it('never renders a new, unreviewed file on confirmation if the sheets have gone away', async () => {
     const { client } = versionedEngine();

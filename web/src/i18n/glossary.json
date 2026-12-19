@@ -4085,12 +4085,13 @@
           "Biblioteca"
         ],
         "fr": [
-          "Bibliothèque"
+          "Réserve"
         ],
         "de": [
           "Bibliothek"
         ]
-      }
+      },
+      "notes": "In French, 'Bibliothèque' is the Bookshelf; the asset library is the 'Réserve' ('réserve de polices', 'réserve de ressources') so the two stay distinct."
     },
     {
       "id": "settings",

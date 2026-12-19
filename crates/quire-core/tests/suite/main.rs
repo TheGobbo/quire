@@ -1,6 +1,7 @@
 #[path = "../common/mod.rs"]
 mod common;
 
+mod archive_compat;
 mod book_language;
 mod import_and_cleanup;
 mod imposition_and_calibration;

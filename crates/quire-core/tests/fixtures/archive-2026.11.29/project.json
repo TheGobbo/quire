@@ -1,0 +1,386 @@
+{
+  "version": "2026.11.29",
+  "work": {
+    "metadata": {
+      "title": "Poems",
+      "authors": [
+        "Emily Dickinson"
+      ],
+      "language": "en",
+      "identifier": "urn:uuid:fixture"
+    },
+    "tree": [
+      {
+        "id": 1,
+        "kind": "front_matter",
+        "title": "Preface",
+        "blocks": [
+          {
+            "type": "paragraph",
+            "data": [
+              {
+                "type": "text",
+                "data": "A preface."
+              }
+            ]
+          }
+        ],
+        "children": []
+      },
+      {
+        "id": 2,
+        "kind": "part",
+        "title": "Part One",
+        "blocks": [],
+        "children": [
+          {
+            "id": 3,
+            "kind": "chapter",
+            "title": "Because I could not stop for Death",
+            "blocks": [
+              {
+                "type": "paragraph",
+                "data": [
+                  {
+                    "type": "text",
+                    "data": "Because I could not stop for Death,"
+                  }
+                ]
+              },
+              {
+                "type": "paragraph",
+                "data": [
+                  {
+                    "type": "text",
+                    "data": "He kindly stopped for me "
+                  },
+                  {
+                    "type": "emphasis",
+                    "data": [
+                      {
+                        "type": "text",
+                        "data": "the Carriage"
+                      }
+                    ]
+                  },
+                  {
+                    "type": "text",
+                    "data": " held but just "
+                  },
+                  {
+                    "type": "strong",
+                    "data": [
+                      {
+                        "type": "text",
+                        "data": "Ourselves"
+                      }
+                    ]
+                  },
+                  {
+                    "type": "line_break"
+                  },
+                  {
+                    "type": "text",
+                    "data": "And Immortality"
+                  },
+                  {
+                    "type": "superscript",
+                    "data": "1"
+                  },
+                  {
+                    "type": "subscript",
+                    "data": "2"
+                  },
+                  {
+                    "type": "ruby",
+                    "data": {
+                      "base": "漢",
+                      "annotation": "かん"
+                    }
+                  },
+                  {
+                    "type": "footnote",
+                    "data": [
+                      {
+                        "type": "text",
+                        "data": "A note."
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "type": "scene_break"
+              },
+              {
+                "type": "block_quote",
+                "data": [
+                  {
+                    "type": "paragraph",
+                    "data": [
+                      {
+                        "type": "text",
+                        "data": "We slowly drove."
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "type": "list",
+                "data": {
+                  "ordered": true,
+                  "items": [
+                    [
+                      {
+                        "type": "text",
+                        "data": "one"
+                      }
+                    ],
+                    [
+                      {
+                        "type": "text",
+                        "data": "two"
+                      }
+                    ]
+                  ]
+                }
+              },
+              {
+                "type": "table",
+                "data": {
+                  "headers": [
+                    [
+                      {
+                        "type": "text",
+                        "data": "A"
+                      }
+                    ]
+                  ],
+                  "rows": [
+                    [
+                      [
+                        {
+                          "type": "text",
+                          "data": "1"
+                        }
+                      ]
+                    ]
+                  ]
+                }
+              },
+              {
+                "type": "image",
+                "data": {
+                  "asset_id": "images/plate.png",
+                  "alt": "Plate",
+                  "caption": "A plate"
+                }
+              }
+            ],
+            "children": []
+          },
+          {
+            "id": 4,
+            "kind": "chapter",
+            "title": "II",
+            "blocks": [
+              {
+                "type": "heading",
+                "data": {
+                  "level": 2,
+                  "content": [
+                    {
+                      "type": "text",
+                      "data": "II"
+                    }
+                  ]
+                }
+              },
+              {
+                "type": "paragraph",
+                "data": [
+                  {
+                    "type": "text",
+                    "data": "We passed the School, where Children strove"
+                  }
+                ]
+              },
+              {
+                "type": "list",
+                "data": {
+                  "ordered": false,
+                  "items": [
+                    [
+                      {
+                        "type": "text",
+                        "data": "bullet"
+                      }
+                    ]
+                  ]
+                }
+              }
+            ],
+            "children": []
+          }
+        ]
+      },
+      {
+        "id": 5,
+        "kind": "back_matter",
+        "title": "Notes",
+        "blocks": [
+          {
+            "type": "paragraph",
+            "data": [
+              {
+                "type": "text",
+                "data": "Notes."
+              }
+            ]
+          }
+        ],
+        "children": []
+      }
+    ],
+    "assets": {
+      "items": {
+        "images/plate.png": {
+          "mime": "image/png"
+        }
+      }
+    },
+    "import_warnings": [
+      "Image images/missing.png was not found"
+    ]
+  },
+  "volumes": [
+    {
+      "id": 1,
+      "title": "Poems",
+      "subtitle": "Selected",
+      "author_line": "E. D.",
+      "node_ids": [
+        1,
+        3,
+        4,
+        5
+      ],
+      "toc": {
+        "enabled": true,
+        "title": "Index of Poems",
+        "style": "compact",
+        "depth": 2
+      },
+      "layout": {
+        "trim_width_mm": 140.0,
+        "trim_height_mm": 216.0,
+        "margin_inner_mm": 18.0,
+        "margin_outer_mm": 14.0,
+        "margin_top_mm": 16.0,
+        "margin_bottom_mm": 20.0,
+        "font_family": "EB Garamond",
+        "font_size_pt": 10.5,
+        "leading_pt": 13.5,
+        "indent_em": 1.2,
+        "text_direction": "ltr",
+        "page_direction": "ltr",
+        "chapter_start": "next_page",
+        "chapter_break_space_mm": 30.0,
+        "chapter_top_space_mm": 25.0,
+        "chapter_heading_style": "ornamental",
+        "include_title_page": false,
+        "justify": false,
+        "hyphenate": false,
+        "widow_orphan_control": false,
+        "running_headers": false,
+        "folio_position": "top_outer",
+        "scene_break_glyph": "~",
+        "scene_break_asset": "ornament.png",
+        "scene_break_height_mm": 9.0,
+        "title_page_asset": "ornament.png",
+        "divider_page_assets": {
+          "2": "ornament.png"
+        },
+        "include_end_page": true,
+        "end_page_title": "Finis",
+        "end_page_subtitle": "Printed by hand",
+        "end_page_asset": "ornament.png",
+        "drop_cap": {
+          "mode": "typographic",
+          "font_family": "EB Garamond",
+          "lines": 3,
+          "gap_mm": 1.5
+        },
+        "chapter_overrides": {
+          "3": {
+            "leading_delta_pt": 0.5,
+            "tracking_em": 0.02,
+            "drop_cap_asset": null
+          }
+        },
+        "keep_with_next_blocks": {
+          "3": [
+            0
+          ]
+        }
+      },
+      "imposition": {
+        "sheet_width_mm": 297.0,
+        "sheet_height_mm": 420.0,
+        "format": "octavo",
+        "sheets_per_signature": 2,
+        "balance_signatures": false,
+        "uniform_signatures": true,
+        "custom_signatures": null,
+        "flip_edge": "short_edge",
+        "duplex_mode": "manual_duplex",
+        "reverse_manual_backs": false,
+        "creep_mm": 0.2,
+        "back_offset_x_mm": 0.5,
+        "back_offset_y_mm": -0.3,
+        "sheet_margin_mm": 6.0,
+        "scaling_mode": "fit",
+        "page_positioning": "centered",
+        "fold_marks": false,
+        "trim_marks": true,
+        "collation_marks": true,
+        "spine_bounds_marks": true,
+        "mark_tone": "dark_gray",
+        "mark_line_style": "dashed",
+        "sewing_marks": {
+          "mode": "signature_center",
+          "stations": 4,
+          "margin_mm": 20.0,
+          "tape_width_mm": 12.0,
+          "style": "tick"
+        },
+        "page_direction": "ltr",
+        "blank_placement": "split",
+        "front_flyleaves": 1,
+        "back_flyleaves": 2,
+        "page_range": "1-200",
+        "source_rotation": "none"
+      },
+      "paper_caliper_mm": 0.12
+    }
+  ],
+  "custom_assets": {
+    "items": {
+      "ornament.png": {
+        "mime": "image/png"
+      }
+    }
+  },
+  "image_overrides": {
+    "images/plate.png": {
+      "placement": "full_page_plate",
+      "grayscale": true,
+      "contrast": 1.2,
+      "brightness": 0.1,
+      "width_percent": 80.0,
+      "cap_to_natural_size": false,
+      "caption_override": "Plate I"
+    }
+  }
+}

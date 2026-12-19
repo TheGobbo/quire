@@ -2036,3 +2036,73 @@ fn boilerplate_toc_child_splits_out_pgheader_footer_stays_footer_and_front_root_
     assert_eq!(d.part_count, 2);
     assert_eq!(d.chapter_count, 2);
 }
+
+/// A chapter's first paragraph is its text unless it repeats the chapter's contents title word
+/// for word. A first line that matches the title only once case or punctuation is folded (a
+/// poem titled by its first line) stays, with no warning. An exact repeat, spaces aside, is
+/// removed so the title prints once, and the import reports it by the chapter's title.
+#[test]
+fn a_first_paragraph_is_removed_only_when_it_repeats_the_title_exactly_and_is_reported() {
+    const LINES: &[&str] = &[
+        "Because I could not stop for Death",
+        "I heard a Fly buzz when I died",
+        "Hope is the thing with feathers",
+        "The Soul selects her own Society",
+    ];
+    fn fold_variant(line: &str, rng: &mut SeededRng) -> String {
+        match rng.range(4) {
+            0 => format!("{line},"),
+            1 => format!("{line} -"),
+            2 => line.to_uppercase(),
+            _ => format!("{}!", line.to_lowercase()),
+        }
+    }
+    let removed = |work: &Work| -> Vec<String> {
+        work.structured_import_warnings
+            .iter()
+            .filter_map(|w| match &w.detail {
+                Some(WarningDetail::ImportTitleParagraphRemoved { title }) => Some(title.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    run_seeded("epub_title_paragraph_repeat", 64, |seed, rng| {
+        let title = *rng.choose(LINES);
+        let exact = rng.bool_pct(50);
+        let first = if exact {
+            format!("  {}\n ", title.replace(' ', "  "))
+        } else {
+            fold_variant(title, rng)
+        };
+        let book = Book::new(
+            &[
+                (
+                    "c1.xhtml",
+                    &body(&format!("<p>{first}</p><p>He kindly stopped for me.</p>")),
+                ),
+                ("c2.xhtml", &body("<h1>Two</h1><p>Second.</p>")),
+            ],
+            vec![e(1, title, "c1.xhtml"), e(1, "Two", "c2.xhtml")],
+            TocDoc::Ncx,
+        );
+        let work = import(&book, StructurePolicy::Auto);
+        let ctx = format!("seed {seed:#x}: {first:?}\n{:#?}", outline(&work));
+        let chapter = work
+            .tree
+            .iter()
+            .find(|n| n.title == title)
+            .unwrap_or_else(|| panic!("{ctx}"));
+        let opening: Vec<String> = chapter.blocks.iter().map(Block::plain_text).collect();
+        if exact {
+            assert_eq!(opening, ["He kindly stopped for me."], "{ctx}");
+            assert_eq!(removed(&work), [title], "{ctx}");
+        } else {
+            assert_eq!(
+                opening,
+                [first.as_str(), "He kindly stopped for me."],
+                "{ctx}"
+            );
+            assert!(removed(&work).is_empty(), "{ctx}");
+        }
+    });
+}

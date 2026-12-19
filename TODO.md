@@ -124,4 +124,23 @@ record of finished work here. New features go in [docs/IDEAS.md](docs/IDEAS.md).
   `16-image-framing.spec.ts:1791` (slider width endpoint), `11-dogfooding.spec.ts:119` (Hyphenate clicks
   against a 3.5 s budget), and vitest `tutorial/ledger.test.ts`, which times out under parallel load.
   `spacingPractice.test.tsx` is under Release checks.
-- **Studio first-visit bundle.** 1452.7 KiB, past the near-budget mark of 1445 KiB. The gate is 1520 KiB.
+- **Studio first-visit bundle.** 1451.0 KiB, past the near-budget mark of 1445 KiB. The gate is 1520 KiB.
+- **Error codes for a missing node.** `SessionError::NodeNotFound` reports one `node_not_found` code for
+  every kind of node, so a caller cannot tell a missing chapter from a missing block.
+- **Fixed to Fit re-anchor rounding.** Switching the page from Fixed to Fit re-anchors it with a rounding
+  step. Pin the round trip in a test.
+- **Refusal names.** The empty-patch refusal and the `DA-15` transport refusals name their reason unlike the
+  other refusals.
+- **The `httpClient` relayout mirror.** `httpClient.ts` repeats relayout handling that the core could return.
+- **Policy constants.** Some limits are still declared outside the core policy module, without a calibration
+  note.
+- **Page metadata.** Check the title, description and manifest fields in `web/studio.html` and
+  `web/public/manifest.webmanifest` against the current product.
+- **Unused WASM export.** No Studio code calls `admit_font_upload` from `quire-wasm`. Use it or remove it.
+- **The `sha2` dependency.** It comes in through `lopdf`. Check whether Quire can build without it.
+- **Text direction reset per volume.** A section reset should put back each volume's own text direction in a
+  combined book.
+- **Bookshelf and library wording.** Some strings say "library" for the Bookshelf, such as English
+  `canvas.discardDraftTip` and `canvas.shelfCountNative`. Keep Bookshelf for books and Library for fonts,
+  ornaments and presets.
+- **Small accessibility polish.** Three small items from the release audit.

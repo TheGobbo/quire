@@ -6,6 +6,7 @@ import {
   closeTutorialGuide,
   dismissVisibleNotices,
   exerciseWidows,
+  showSignaturesView,
   turnOnWidowGuard,
   expectBackLayerReleased,
   expectOverrideInReach,
@@ -558,6 +559,7 @@ test.describe('Mobile & phone UX invariants', () => {
     await openTab(page, 'print');
     await page.getByTestId('ribbon-signatures-map').click();
     await expect(page.getByTestId('signatures-dialog')).toBeVisible();
+    await showSignaturesView(page, 'map');
     const sigOverlap = await page.evaluate(() => {
       const row = document.querySelector('[data-testid="sig-dialog-row-1"]');
       const main = row?.querySelector('[class*="rowMain"]')?.getBoundingClientRect();

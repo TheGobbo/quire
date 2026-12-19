@@ -101,7 +101,7 @@ export function TestPrintDialog({
             testId="test-print-open-signatures-map"
             onClick={() => {
               onOpenChange(false);
-              setSignaturesDialogOpen(true);
+              setSignaturesDialogOpen(true, { view: 'map' });
             }}
           >
             {t('canvas.testPrintCheckOrder')}

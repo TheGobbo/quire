@@ -11,14 +11,14 @@ use std::io::Cursor;
 use zip::ZipArchive;
 
 use quire_core::diagnostics::{ImportSplitRule, StructuredWarning};
-use quire_core::importer::budget::{ImportContentBudget, short_path};
+use quire_core::importer::budget::{ImportContentBudget, ImportWarningLog, short_path};
 use quire_core::importer::outline::{
     OutlineMeta, PreambleDecision, StructureDecision, StructurePolicy, build_outline_tree,
     policy_levels_notice, split_heading_title_and_footnotes,
 };
 use quire_core::importer::postprocess::{
     classify_node, duplicate_leading_heading_range, is_toc_title, normalize_heading_compare,
-    remove_title_repeat, strip_duplicate_leading_heading,
+    remove_title_repeat, title_repeat_has_paragraph,
 };
 use quire_core::importer::zip_io::{
     ZipBudget, ZipIndex, decode_xml_bytes, is_xhtml_media_type, parent_dir, read_zip_into,
@@ -600,7 +600,7 @@ impl Importer for EpubImporter {
         // stripped title paragraphs never inflate dominant-class suppression thresholds.
         for (idx, pn) in pending_nodes.iter_mut().enumerate() {
             if Some(idx) != lone_chapter {
-                strip_duplicate_leading_headings(std::slice::from_mut(pn));
+                strip_duplicate_leading_headings(std::slice::from_mut(pn), import_warnings);
             }
         }
 
@@ -630,6 +630,7 @@ impl Importer for EpubImporter {
                 idx,
                 &heading_lead_images[idx],
                 content_budget,
+                import_warnings,
             )?,
             None => None,
         };
@@ -833,6 +834,7 @@ fn split_lone_chapter_at_headings(
     idx: usize,
     lead_images: &[usize],
     content_budget: &mut ImportContentBudget,
+    warnings: &mut ImportWarningLog,
 ) -> Result<Option<HeadingSplit>, ImportError> {
     let book_title = work.metadata.title.as_str();
     let node = &mut work.tree[idx];
@@ -887,8 +889,7 @@ fn split_lone_chapter_at_headings(
         }
     }
     let Some(built) = chosen else {
-        node.blocks =
-            strip_duplicate_leading_heading(std::mem::take(&mut node.blocks), &node.title);
+        strip_title_repeats(std::slice::from_mut(node), 0, warnings);
         return Ok(None);
     };
     fn count(nodes: &[LiteraryNode]) -> usize {
@@ -897,7 +898,7 @@ fn split_lone_chapter_at_headings(
     content_budget.add_nodes(count(&built.tree))?;
     let lone_chapter_untitled = usize::from(node.title.is_empty());
     let mut split = built.tree;
-    strip_title_repeats(&mut split);
+    strip_title_repeats(&mut split, usize::MAX, warnings);
     work.tree.splice(idx..=idx, split);
     let mut next_id = 1u32;
     assign_preorder_ids(&mut work.tree, &mut next_id);
@@ -915,19 +916,30 @@ fn splits_at_level(decision: &StructureDecision, level: u8) -> bool {
 }
 
 /// Strips the block that repeats a node's title right after its heading (`<h2>Chapter One</h2>
-/// <p>Chapter One</p>`), as every other EPUB chapter strips it, past the images that opened the
-/// heading.
-fn strip_title_repeats(nodes: &mut [LiteraryNode]) {
+/// <p>Chapter One</p>`), as every other EPUB chapter strips it, past up to `max_lead_images`
+/// images that opened the heading. A removed paragraph is reported in `warnings`.
+fn strip_title_repeats(
+    nodes: &mut [LiteraryNode],
+    max_lead_images: usize,
+    warnings: &mut ImportWarningLog,
+) {
     for node in nodes {
         let lead = node
             .blocks
             .iter()
+            .take(max_lead_images)
             .take_while(|b| matches!(b, Block::Image { .. }))
             .count();
         if let Some(range) = duplicate_leading_heading_range(&node.blocks[lead..], &node.title) {
-            remove_title_repeat(&mut node.blocks, range.start + lead..range.end + lead);
+            let range = range.start + lead..range.end + lead;
+            if title_repeat_has_paragraph(&node.blocks, &range) {
+                warnings.push_structured_with(|| {
+                    StructuredWarning::import_title_paragraph_removed(node.title.clone())
+                });
+            }
+            remove_title_repeat(&mut node.blocks, range);
         }
-        strip_title_repeats(&mut node.children);
+        strip_title_repeats(&mut node.children, max_lead_images, warnings);
     }
 }
 

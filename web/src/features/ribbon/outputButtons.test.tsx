@@ -52,8 +52,13 @@ async function mount() {
     </I18nProvider>,
   ));
   const button = (id: string) => document.querySelector<HTMLElement>(`[data-testid="${id}"]`)!;
+  /** Opens the Signatures dialog where the button is: a signature's own PDF is on its map row. */
+  const showDialogFor = async (id: string) => {
+    await act(async () => store.getState().setSignaturesDialogOpen(true));
+    if (id.startsWith('sig-dialog-download-')) await act(async () => button('signatures-view-map').click());
+  };
   vi.useFakeTimers();
-  return { store, queue: createReplyQueue(client), button, triggerDownload, unmount };
+  return { store, queue: createReplyQueue(client), button, showDialogFor, triggerDownload, unmount };
 }
 
 const RIBBON = 'ribbon-impose-download';
@@ -69,7 +74,7 @@ async function during(id: string, wait: number) {
   await act(async () => void app.store.getState().updateImposition({ creep_mm: 0.2 }));
   let more = true;
   for (let i = 0; i < wait && more; i += 1) more = await act(() => app.queue.step());
-  if (id !== RIBBON) await act(async () => app.store.getState().setSignaturesDialogOpen(true));
+  if (id !== RIBBON) await app.showDialogFor(id);
   return { ...app, more };
 }
 
@@ -101,8 +106,8 @@ describe('buttons that make a file while the sheets refresh on their own', () =>
 
 describe('buttons that make a file while the user changes the book', () => {
   it.each(BUTTONS)('%s waits for a change that shows no busy label, then makes one file', async (id) => {
-    const { store, queue, button, triggerDownload } = await mount();
-    if (id !== RIBBON) await act(async () => store.getState().setSignaturesDialogOpen(true));
+    const { store, queue, button, showDialogFor, triggerDownload } = await mount();
+    if (id !== RIBBON) await showDialogFor(id);
     const chapter = store.getState().structure!.tree[0]!.id;
     let grouped: Promise<boolean> | undefined;
     await act(async () => {

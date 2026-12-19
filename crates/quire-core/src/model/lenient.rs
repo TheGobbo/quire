@@ -370,6 +370,7 @@ impl Compound for WarningDetail {
             chapter_count: usize,
             untitled_chapters: usize,
             untitled_parts: usize,
+            title: String,
             right_bound: bool,
             family: String,
             reason: TypstFontSkipReason,
@@ -661,6 +662,9 @@ impl Compound for WarningDetail {
                 }
                 _ => None,
             },
+            Some("import_title_paragraph_removed") => {
+                title.map(|title| WarningDetail::ImportTitleParagraphRemoved { title })
+            }
             Some("epub_remote_spine_item_omitted") => idref
                 .zip(url)
                 .map(|(idref, url)| WarningDetail::EpubRemoteSpineItemOmitted { idref, url }),

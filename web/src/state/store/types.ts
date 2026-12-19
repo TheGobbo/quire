@@ -152,7 +152,8 @@ export type StudioModal =
    * Print Sheets PDF, or the Signatures download `delivery` names.
    */
   | { kind: 'imposeOptions'; returnToPrintCheck?: true; delivery?: SignaturesDelivery }
-  | { kind: 'signatures' }
+  /** `view: 'map'` opens on the map of every signature, for a way in that promises it. */
+  | { kind: 'signatures'; view?: 'map' }
   | { kind: 'pageDesign'; target: PageDesignTarget }
   /** Split into Books, with an optional suggested pages-per-book target. */
   | { kind: 'splitBooks'; targetPages?: number }
@@ -652,7 +653,7 @@ export interface StudioActions {
    */
   setPagePaperOpen: (open: boolean, options?: PrintCheckReturn) => void;
   setImposeOptionsOpen: (open: boolean, options?: PrintCheckReturn) => void;
-  setSignaturesDialogOpen: (open: boolean) => void;
+  setSignaturesDialogOpen: (open: boolean, options?: { view: 'map' }) => void;
   setPageDesignTarget: (
     target: PageDesignTarget | null,
     opts?: { skipReturnToBookOptions?: boolean },

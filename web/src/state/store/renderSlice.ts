@@ -381,10 +381,10 @@ export function createRenderSlice(
 
   /** Shows the sheets and downloads `imposed`, the last step of an Imposed PDF export. */
   const deliverImposedPdf = (imposed: ImposedOutput, volId: number) => {
-    if (get().ribbonTab !== 'print') {
-      get().switchCanvasView('imposed');
-    } else {
-      get().setCanvasView('imposed');
+    // A dialog the user opened while the file was being made keeps its tab and the view behind it.
+    if (!get().activeModal) {
+      if (get().ribbonTab !== 'print') get().switchCanvasView('imposed');
+      else get().setCanvasView('imposed');
     }
     const fname = imposedDownloadName(volId);
     deps.triggerDownload(imposed.pdfBytes, fname, 'application/pdf');
@@ -626,7 +626,10 @@ export function createRenderSlice(
         // the Signatures dialog maps the ones the book has now.
         const signatures = get().diagnostics?.signature_plan.sheets_per_sig.length;
         if (delivery?.type === 'signature' && signatures !== undefined && delivery.signatureIndex > signatures) {
-          get().setSignaturesDialogOpen(true);
+          // Never replace a dialog the user opened while the book was being made.
+          const open = get().activeModal?.kind;
+          if (open && open !== 'signatures') interrupted();
+          else get().setSignaturesDialogOpen(true, { view: 'map' });
           return;
         }
         if (delivery) {

@@ -13,6 +13,7 @@ import {
   openStudio,
   openTab,
   readDownloadBuffer,
+  showSignaturesView,
   startTutorialFromWelcome,
 } from './helpers';
 
@@ -798,6 +799,8 @@ for (const locale of ['pt-BR', 'es', 'fr', 'de'] as const) {
       const signatures = page.getByTestId('signatures-dialog');
       await expect(signatures).toBeVisible();
       expect((await auditLayout(page)).clippedControls, 'signatures: clipped controls').toEqual([]);
+      await showSignaturesView(page, 'map');
+      expect((await auditLayout(page)).clippedControls, 'signatures map: clipped controls').toEqual([]);
       // The longest labels wrap in the label column and never reach their field.
       await openOptionsSection(page, 'gatherings', 'signatures-dialog');
       for (const [key, input] of [

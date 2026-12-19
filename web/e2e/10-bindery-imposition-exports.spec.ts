@@ -20,6 +20,7 @@ import {
   openTab,
   readDownloadBuffer,
   ribbonControl,
+  showSignaturesView,
   startTutorialFromWelcome,
 } from './helpers';
 import { withImpositionReplies } from './impositionReplies';
@@ -219,6 +220,7 @@ test.describe('Bindery Marks, Test Print, Signatures Map Dialog & Batch ZIP', ()
       await id('command-palette-input').fill('reprint');
       await id('palette-item-signatures-map').click();
       await expect(id('signatures-dialog')).toBeVisible();
+      await showSignaturesView(page, 'map');
     };
     await openMap();
     await expect(id('sig-dialog-row-1')).toBeInViewport({ ratio: 1 });
@@ -248,6 +250,7 @@ test.describe('Bindery Marks, Test Print, Signatures Map Dialog & Batch ZIP', ()
 
     const expectPlan = async () => {
       await expect(id('signatures-dialog')).toBeVisible();
+      await showSignaturesView(page, 'map');
       await expect(page.getByRole('dialog')).toHaveCount(1);
       await expect(id('test-print-dialog')).toBeHidden();
       await expect(id('command-palette')).toBeHidden();
@@ -327,6 +330,7 @@ test.describe('Bindery Marks, Test Print, Signatures Map Dialog & Batch ZIP', ()
 
     const sigDialog = page.getByTestId('signatures-dialog');
     await expect(sigDialog).toBeVisible();
+    await showSignaturesView(page, 'map');
     await expect(page.getByTestId('sig-dialog-row-1')).toBeVisible();
     await expect(page.getByTestId('sig-dialog-row-10')).toBeVisible();
 
@@ -358,6 +362,7 @@ test.describe('Bindery Marks, Test Print, Signatures Map Dialog & Batch ZIP', ()
     await expect(sigDialog).toBeVisible();
     await page.getByTestId('input-page-range').fill('10-25');
     await page.getByTestId('input-page-range').press('Enter');
+    await showSignaturesView(page, 'map');
     await expect(page.getByTestId('sig-dialog-legend')).toContainText('Text (16)', { timeout: 20_000 });
     await expect(page.getByTestId('sig-dialog-row-1')).toContainText(/10–25/);
     await page.getByTestId('signatures-close').click();
@@ -570,6 +575,7 @@ test('the signature map and PDF sidebar reveal the current gathering without fol
   await last.click();
   await expect(last).toHaveAttribute('aria-current', 'true');
   await id('status-open-signatures-map').click();
+  await showSignaturesView(page, 'map');
   await expect(mapRow).toHaveAttribute('aria-current', 'true');
   await expect(mapRow).toBeInViewport({ ratio: 1 });
   await id('sig-dialog-jump-2').click();
@@ -590,6 +596,7 @@ test('the signature map and PDF sidebar reveal the current gathering without fol
   await expect(id('left-pane')).toBeHidden();
   await id('ribbon-tab-print').click();
   await id('ribbon-signatures-map').click();
+  await showSignaturesView(page, 'map');
   await id('sig-dialog-jump-20').click();
   await expect(id('signatures-dialog')).toBeHidden();
   await expectBackLayerReleased(page);
@@ -843,6 +850,7 @@ test('a blank print pass warns only on the affected reprint and locates its sour
   await expect(id('impose-options-warnings')).toContainText(message);
   await id('impose-options-close').click();
   await id('ribbon-signatures-map').click();
+  await showSignaturesView(page, 'map');
   const [first] = await Promise.all([page.waitForEvent('download'), id('sig-dialog-download-1').click()]);
   expectValidPdfBuffer(await readDownloadBuffer(first));
   await id('sig-dialog-download-2').click();
@@ -1034,6 +1042,7 @@ test('the last signature opens on the right sheet when the printer mode changes 
     await pickOption(page, 'select-duplex-mode-dialog', mode);
     await page.getByTestId('impose-options-close').click();
     await page.getByTestId('ribbon-signatures-map').click();
+    await showSignaturesView(page, 'map');
     await page.getByTestId('sig-dialog-jump-10').click();
     await expect(page.getByTestId('imposed-toolbar')).toContainText('Sig 10');
     if (mode === 'Both sides by hand') {
@@ -1042,6 +1051,7 @@ test('the last signature opens on the right sheet when the printer mode changes 
     }
     await expect(page.getByTestId('pdf-sig-jump-10')).toHaveAttribute('aria-current', 'true');
     await page.getByTestId('status-open-signatures-map').click();
+    await showSignaturesView(page, 'map');
     await expect(page.getByTestId('sig-dialog-row-10')).toHaveAttribute('aria-current', 'true');
     const pass = page.getByTestId('sig-dialog-pass');
     if (mode === 'Both sides') {
@@ -1302,6 +1312,7 @@ test.describe('Impose & Sewing Options figures', () => {
     await expect(id('impose-options-warnings')).toContainText(warning);
     await id('impose-options-close').click();
     await id('status-open-signatures-map').click();
+    await showSignaturesView(page, 'map');
     await id('sig-dialog-download-6').click();
     await expect(id('preflight-findings')).toContainText(/1\s*layout or binding warning/);
     await id('preflight-inspect').click();
@@ -1380,6 +1391,7 @@ test.describe('Impose & Sewing Options figures', () => {
     await expect(id('impose-options-warnings')).toHaveCount(0);
     await id('impose-options-close').click();
     await openSignatures(page);
+    await showSignaturesView(page, 'map');
     await expect(id('status-warnings')).toHaveCount(0);
     const [download] = await Promise.all([
       page.waitForEvent('download'),
@@ -2374,6 +2386,7 @@ for (const width of [390, 1366]) {
     await importEpubFromWelcome(page, 'missing-mark.epub', MISSING_GLYPH_EPUB, 'Missing Mark Codex');
     await openTab(page, 'print');
     await page.getByTestId('ribbon-signatures-map').click();
+    await showSignaturesView(page, 'map');
     await page.getByTestId('sig-dialog-download-1').click();
     const preflight = page.getByTestId('export-preflight-dialog');
     await expect(preflight).toHaveAccessibleDescription(/Signature 1 PDF.*sheets?/);
@@ -2477,6 +2490,7 @@ test.describe('Signatures map says an unsaved text draft is left out of its down
     const sigDialog = page.getByTestId('signatures-dialog');
     const note = page.getByTestId('signatures-map-drafts-note');
     await expect(sigDialog).toBeVisible();
+    await showSignaturesView(page, 'map');
     await expect(page.getByTestId('sig-dialog-row-1')).toBeVisible();
     await expect(note).toHaveText(draftNote);
     await expect(note).toBeInViewport({ ratio: 1 });

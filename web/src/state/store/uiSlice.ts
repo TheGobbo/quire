@@ -281,6 +281,44 @@ export function createUiSlice(
     return tracked;
   };
 
+  /**
+   * Selects `tab` and the view it pairs with. Only a tab the user chose unfolds a folded ribbon:
+   * a view switch (Text, Spread, Sheets) changes the tab but leaves the ribbon as the user set it.
+   */
+  const selectRibbonTab = (tab: RibbonTabId, unfold: boolean, opts?: { syncPosition?: boolean }) => {
+    const state = get();
+    if (!ribbonTabEnabled(tab, state)) return;
+
+    // Close Book Options cleanly (flushing any deferred preview refresh) when leaving Design.
+    if (tab !== 'design' && state.activeModal?.kind === 'bookOptions') {
+      get().setBookOptionsOpen(false);
+    }
+    // Page & Paper sets the page and the sheet: it opens from Design and from Print.
+    if (tab !== 'design' && tab !== 'print' && state.activeModal?.kind === 'pagePaper') {
+      get().setPagePaperOpen(false);
+    }
+    // Close Impose Options cleanly (flushing any deferred preview or re-impose) when leaving Print.
+    if (tab !== 'print' && state.activeModal?.kind === 'imposeOptions') {
+      get().setImposeOptionsOpen(false);
+    }
+
+    const prevCanvasView = state.canvasView;
+    const nextCanvasView = tab === 'file' ? prevCanvasView : TAB_VIEW[tab];
+
+    if (unfold) writeRibbonCollapsed(deps.localStorage, false);
+    // Find & Replace and Smart Typography open from Manuscript, so leaving it closes them.
+    const leavingEdit = tab !== 'manuscript';
+    set({
+      ribbonTab: tab,
+      ...(unfold && { ribbonCollapsed: false }),
+      ...(leavingEdit ? closeEditToolPatch(state, { closeQuickFind: true }) : {}),
+      canvasView: nextCanvasView,
+    });
+    if (opts?.syncPosition !== false && prevCanvasView !== nextCanvasView) {
+      internals.syncReadingPosition(prevCanvasView, nextCanvasView);
+    }
+  };
+
   return {
     setMemoryProfile: (memoryProfile) => changeLimit({ memoryProfile }),
     setMaxCompilePagesOverride: (maxCompilePagesOverride) => changeLimit({ maxCompilePagesOverride }),
@@ -339,39 +377,7 @@ export function createUiSlice(
         };
       }),
 
-    setRibbonTab: (tab: RibbonTabId, opts?: { syncPosition?: boolean }) => {
-      const state = get();
-      if (!ribbonTabEnabled(tab, state)) return;
-
-      // Close Book Options cleanly (flushing any deferred preview refresh) when leaving Design.
-      if (tab !== 'design' && state.activeModal?.kind === 'bookOptions') {
-        get().setBookOptionsOpen(false);
-      }
-      // Page & Paper sets the page and the sheet: it opens from Design and from Print.
-      if (tab !== 'design' && tab !== 'print' && state.activeModal?.kind === 'pagePaper') {
-        get().setPagePaperOpen(false);
-      }
-      // Close Impose Options cleanly (flushing any deferred preview or re-impose) when leaving Print.
-      if (tab !== 'print' && state.activeModal?.kind === 'imposeOptions') {
-        get().setImposeOptionsOpen(false);
-      }
-
-      const prevCanvasView = state.canvasView;
-      const nextCanvasView = tab === 'file' ? prevCanvasView : TAB_VIEW[tab];
-
-      writeRibbonCollapsed(deps.localStorage, false);
-      // Find & Replace and Smart Typography open from Manuscript, so leaving it closes them.
-      const leavingEdit = tab !== 'manuscript';
-      set({
-        ribbonTab: tab,
-        ribbonCollapsed: false,
-        ...(leavingEdit ? closeEditToolPatch(state, { closeQuickFind: true }) : {}),
-        canvasView: nextCanvasView,
-      });
-      if (opts?.syncPosition !== false && prevCanvasView !== nextCanvasView) {
-        internals.syncReadingPosition(prevCanvasView, nextCanvasView);
-      }
-    },
+    setRibbonTab: (tab: RibbonTabId, opts?: { syncPosition?: boolean }) => selectRibbonTab(tab, true, opts),
 
     setCanvasView: (view: CanvasViewMode, opts?: { syncPosition?: boolean }) => {
       const state = get();
@@ -392,7 +398,7 @@ export function createUiSlice(
       set({ ribbonSheetOpen: false });
       // An imported PDF has no Design tab: its Spread view keeps the tab it was on.
       if (ribbonTabEnabled(VIEW_TAB[view], get())) {
-        get().setRibbonTab(VIEW_TAB[view], opts);
+        selectRibbonTab(VIEW_TAB[view], false, opts);
       } else {
         get().setCanvasView(view, opts);
       }
@@ -681,10 +687,10 @@ export function createUiSlice(
       requestPrintCheckAgain(closed);
     },
 
-    setSignaturesDialogOpen: (open: boolean) => {
+    setSignaturesDialogOpen: (open, options) => {
       if (open) {
         internals.flushImposition();
-        set({ activeModal: { kind: 'signatures' } });
+        set({ activeModal: { kind: 'signatures', ...options } });
         return;
       }
       if (closeModal('signatures')) flushDeferredImposeWork();

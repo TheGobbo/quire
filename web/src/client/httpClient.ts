@@ -731,9 +731,19 @@ export class LocalHttpQuireClient implements QuireClient {
     return result;
   }
 
-  private async uploadFile(filename: string, data: Uint8Array | Blob): Promise<string> {
+  /**
+   * `opensProject` marks an upload whose command opens a new project, which a fresh session can
+   * take after the old one expired. Every other upload belongs to the open project, which went
+   * with the expired session: it reports the loss like any other call instead of landing in an
+   * empty session.
+   */
+  private async uploadFile(
+    filename: string,
+    data: Uint8Array | Blob,
+    opensProject = false,
+  ): Promise<string> {
     try {
-      return await this.sendUpload(filename, data);
+      return await this.sendUpload(filename, data, opensProject);
     } catch (error) {
       throw new BeforeCommandError(error);
     }
@@ -742,6 +752,7 @@ export class LocalHttpQuireClient implements QuireClient {
   private async sendUpload(
     filename: string,
     data: Uint8Array | Blob,
+    opensProject: boolean,
     allowRetry = true,
   ): Promise<string> {
     if (allowRetry) await this.waitForSessionReady();
@@ -768,9 +779,10 @@ export class LocalHttpQuireClient implements QuireClient {
     });
     if (!resp.ok) {
       const raw = await resp.text().catch(() => resp.statusText);
-      if (isSessionExpiredError(resp.status, raw) && allowRetry) {
+      if (isSessionExpiredError(resp.status, raw)) {
         await this.initializeSession(sentSid);
-        return this.sendUpload(filename, data, false);
+        if (opensProject && allowRetry) return this.sendUpload(filename, data, opensProject, false);
+        throw this.sessionLost(sentSid);
       }
       throw buildHttpQuireError(
         raw,
@@ -822,14 +834,14 @@ export class LocalHttpQuireClient implements QuireClient {
     bytes: Uint8Array,
     structurePolicy?: StructurePolicy,
   ): Promise<StructureReport> {
-    const uploadId = await this.uploadFile(filename, bytes);
+    const uploadId = await this.uploadFile(filename, bytes, true);
     const args: Record<string, unknown> = { upload_id: uploadId, filename };
     if (structurePolicy) args.structure_policy = structurePolicy;
     return this.callTool<StructureReport>('import_source', args);
   }
 
   async importPdf(filename: string, bytes: Uint8Array): Promise<StructureReport> {
-    const uploadId = await this.uploadFile(filename, bytes);
+    const uploadId = await this.uploadFile(filename, bytes, true);
     return this.callTool<StructureReport>('import_source', { upload_id: uploadId, filename });
   }
 
@@ -854,12 +866,13 @@ export class LocalHttpQuireClient implements QuireClient {
       const manifestBytes = new TextEncoder().encode(JSON.stringify({ files: manifestEntries }));
       zipEntries.unshift({ name: '0000-manifest.json', bytes: manifestBytes });
       const bundleZip = buildStoredZip(zipEntries);
-      const bundleUploadId = await this.uploadFile('combine-batch.zip', bundleZip);
+      const bundleUploadId = await this.uploadFile('combine-batch.zip', bundleZip, true);
       args.bundle_upload_id = bundleUploadId;
     } else {
       const uploaded: Array<{ upload_id: string; filename: string }> = [];
       for (const f of files) {
-        const uploadId = await this.uploadFile(f.filename, f.bytes);
+        // The files uploaded before an expiry went with that session, so only the first may retry.
+        const uploadId = await this.uploadFile(f.filename, f.bytes, uploaded.length === 0);
         uploaded.push({ upload_id: uploadId, filename: f.filename });
       }
       args.files = uploaded;
@@ -1664,7 +1677,7 @@ export class LocalHttpQuireClient implements QuireClient {
   }
 
   async loadProjectArchive(filename: string, bytes: Uint8Array): Promise<StructureReport> {
-    const uploadId = await this.uploadFile(filename, bytes);
+    const uploadId = await this.uploadFile(filename, bytes, true);
     return this.callTool<StructureReport>('load_project_archive', { upload_id: uploadId });
   }
 

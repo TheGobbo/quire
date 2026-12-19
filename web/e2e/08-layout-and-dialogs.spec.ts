@@ -11,6 +11,7 @@ import {
   openTab,
   readDownloadBuffer,
   settleEdit,
+  showSignaturesView,
 } from './helpers';
 
 const GRAND_CHRONICLE = loadGrandChronicleEpub();
@@ -1593,6 +1594,8 @@ test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, C
     const signatures = page.getByTestId('signatures-dialog');
     await expect(signatures).toBeVisible();
     await expectZeroContrast('signatures dialog');
+    await showSignaturesView(page, 'map');
+    await expectZeroContrast('signatures map');
     await signatures.getByTestId('signatures-close').click();
     await expect(signatures).toBeHidden();
 
