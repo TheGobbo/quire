@@ -237,8 +237,6 @@ describe('Book Options definition contract', () => {
         page_number_position: ['bottom_center', 'bottom_outer', 'top_outer'],
         opening_lead_in: ['none', 'first_line', 'words'],
         opening_lead_in_style: ['small_caps', 'uppercase', 'bold_uppercase'],
-        page_direction: ['ltr', 'rtl'],
-        text_direction: ['ltr', 'rtl'],
         'toc.style': ['classic', 'clean', 'compact'],
         'toc.depth': ['1', '2', '3'],
       }),
@@ -284,9 +282,7 @@ describe('Book Options definition contract', () => {
         ['[data-testid="switch-headers"]', 'heads', 'body'],
         ['[data-testid="select-drop-cap"]', 'openings', 'chapter'],
         ['[data-testid="input-scene-break-glyph"]', 'openings', 'body'],
-        ['[data-testid="select-page-direction"]', 'pages', 'pages'],
         ['[data-testid="switch-toc-enabled"]', 'pages', 'pages'],
-        ['[data-testid="select-text-direction"]', 'pages', 'chapter'],
         ['[data-testid="select-book-language"]', 'pages', 'pages'],
       ]),
     ).toEqual([]);

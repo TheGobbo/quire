@@ -61,22 +61,20 @@ import {
 } from './imposeDiagramGeometry';
 import { type CreepView, renderCreepDiagram } from './ImposeCreepFigures';
 import { ImposeSheetFigure, SheetGuides, SheetNumber } from './ImposeFigure';
+import { faceForImposeLink, gatheringMode, type ImposeFigureValues } from './imposeFigureModel';
 import {
-  faceForImposeLink,
-  gatheringMode,
-  type ImposeOptionsFormValues,
   type ImposePreviewLink,
   type ImposePreviewSide,
   type ImposePreviewTab,
-} from './imposeOptionsModel';
-import { linkOf } from './imposePreviewStage';
+  linkOf,
+} from './imposePreviewStage';
 import {
   SignatureDiagram3D,
   type SignatureDiagram3DProps,
   SignatureDiagramHead,
   signatureWordsTooSmall,
 } from './SignatureDiagram3D';
-import styles from './ImposeOptions.module.css';
+import styles from './ImposeFigures.module.css';
 
 export type { CreepView };
 
@@ -358,7 +356,7 @@ function SignaturesFigure({
 }
 
 export interface ImposePreviewRenderInput {
-  ctx: OptionsPreviewRenderContext<ImposeOptionsFormValues, ImposePreviewLink, ImposePreviewTab>;
+  ctx: OptionsPreviewRenderContext<ImposeFigureValues, ImposePreviewLink, ImposePreviewTab>;
   imp: ImpositionSpec;
   bounds: ContractBounds['imposition'];
   preview: ImpositionPreviewResult | null;
@@ -372,7 +370,7 @@ export interface ImposePreviewRenderInput {
   side: ImposePreviewSide;
   onSideChange: (side: ImposePreviewSide) => void;
   innerSheet: boolean;
-  /** Picks the sheet Sheet layout shows when the previewed signature has more than one. */
+  /** Picks the sheet the Sheet figure shows when the previewed signature has more than one. */
   onInnerSheetChange: (inner: boolean) => void;
   rotated: boolean;
   onToggleRotated: () => void;
@@ -387,7 +385,7 @@ export interface ImposePreviewRenderInput {
 }
 
 /** The 3D gathering and the sheet schematic share the core's sewing layout. */
-export function renderImposeOptionsPreview({
+export function renderImposePreview({
   ctx,
   imp,
   bounds,

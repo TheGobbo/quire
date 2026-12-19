@@ -867,7 +867,7 @@ test.describe('Craft Dialogs, Previews, Custom Pages & Perf Coalescing', () => {
 
     // Each section fits its pane at this size, so no scroll cue shows and no control is covered.
     const scrollCue = imposeDialog.getByTestId('dialog-scroll-cue');
-    for (const section of ['signatures', 'layout', 'duplex', 'creep', 'marks']) {
+    for (const section of ['signatures', 'duplex', 'creep', 'marks']) {
       await openOptionsSection(page, section, 'impose-options-dialog');
       await expect(scrollCue, section).toHaveCount(0);
       const imposeAudit = await page.evaluate(() =>
@@ -1194,19 +1194,12 @@ test.describe('Craft Dialogs, Previews, Custom Pages & Perf Coalescing', () => {
     await bookDialog.getByRole('button', { name: 'Close Book Options' }).click();
     await expect(bookDialog).toBeHidden();
 
-    // 2. Disabled select (Source rotation is PDF-only on EPUB) ignores Ctrl+wheel without calling preventDefault.
+    // 2. A read-only QNumberInput (`input-creep-mm` in Auto creep mode) ignores Ctrl+wheel without
+    // calling preventDefault. (A disabled select does too: QSelect.wheel.test.tsx.)
     await page.getByTestId('ribbon-tab-impose').click();
     await page.getByTestId('ribbon-impose-options').click();
     const imposeDialog = page.getByTestId('impose-options-dialog');
     await expect(imposeDialog).toBeVisible();
-    await openOptionsSection(page, 'layout', 'impose-options-dialog');
-    const sourceRot = page.getByTestId('select-source-rotation');
-    await expect(sourceRot).toBeDisabled();
-    const beforeDisabled = (await sourceRot.textContent()) ?? '';
-    expect(await dispatchWheel(sourceRot, { deltaY: 120, ctrlKey: true })).toBe(false);
-    await expect(sourceRot).toHaveText(beforeDisabled);
-
-    // Read-only QNumberInput (`input-creep-mm` in Auto creep mode) also ignores Ctrl+wheel.
     await openOptionsSection(page, 'creep', 'impose-options-dialog');
     await page.getByTestId('creep-mode-control').getByRole('radio', { name: /Auto/i }).click();
     const creepInput = page.getByTestId('input-creep-mm');

@@ -52,16 +52,28 @@ export async function openImposeOptions(page: Page, sectionId: string): Promise<
 }
 
 /**
- * Opens Page & Paper from the Typeset ribbon, or the phone's Typeset sheet, and returns the
- * dialog. The page size and the margins live there, not on the ribbon.
+ * Opens Page & Paper from the Typeset ribbon, or the phone's Typeset sheet, on `section` when one
+ * is named, and returns the dialog. The page size and the margins live there, not on the ribbon.
  */
-export async function openPagePaper(page: Page): Promise<Locator> {
+export async function openPagePaper(page: Page, section?: 'paper' | 'margins'): Promise<Locator> {
   const button = page.getByTestId('ribbon-page-paper');
   if (!(await button.isVisible())) await page.getByTestId('ribbon-tab-typeset').click();
   await button.click();
   const dialog = page.getByTestId('page-paper-dialog');
   await expect(dialog).toBeVisible();
+  if (section) await openOptionsSection(page, section, 'page-paper-dialog');
   return dialog;
+}
+
+/**
+ * A control on the ribbon tab `tab`, on screen: a phone keeps the ribbon in a sheet that the
+ * selected tab toggles, so the tab is pressed only while the control is out of sight.
+ */
+export async function ribbonControl(page: Page, tab: string, testId: string): Promise<Locator> {
+  const control = page.getByTestId(testId);
+  if (!(await control.isVisible())) await page.getByTestId(`ribbon-tab-${tab}`).click();
+  await expect(control).toBeVisible();
+  return control;
 }
 
 /** Downloads the calibration sheet from Impose Options > Printer & duplex and closes the dialog. */

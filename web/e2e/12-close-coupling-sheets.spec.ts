@@ -262,7 +262,7 @@ test.describe('Close Book, ribbon/canvas coupling, Sheets impose card & Physical
     ] as const;
     for (const [testId, value] of edits) {
       const inPagePaper = testId.endsWith('-dialog');
-      if (inPagePaper) await openPagePaper(page);
+      if (inPagePaper) await openPagePaper(page, 'margins');
       const field = page.getByTestId(testId);
       await field.fill(value);
       await field.press('Enter');

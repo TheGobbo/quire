@@ -109,11 +109,11 @@ test.describe('RTL Isolation & @ui-sdk/react/agent Bridge', () => {
     }));
     expect(docAttrs).toEqual({ lang: 'en', dir: 'ltr' });
 
-    // The book's own direction is its default: a reset of Binding & Book Pages binds it right again.
+    // The book's own direction is its default: a reset of Paper & Fit binds it right again.
     await page.getByTestId('ribbon-tab-typeset').click();
-    await page.getByTestId('btn-more-typeset-options').click();
-    await openOptionsSection(page, 'pages');
-    const reset = page.getByTestId('book-options-reset');
+    await page.getByTestId('ribbon-page-paper').click();
+    await openOptionsSection(page, 'paper', 'page-paper-dialog');
+    const reset = page.getByTestId('page-paper-reset');
     await expect(reset).toBeDisabled();
     await page.getByTestId('select-page-direction').click();
     await page.getByRole('option', { name: /Left-bound/ }).click();
@@ -121,7 +121,7 @@ test.describe('RTL Isolation & @ui-sdk/react/agent Bridge', () => {
     await reset.click();
     await expect(studio).toHaveAttribute('data-quire-page-direction', 'rtl');
     await expect(reset).toBeDisabled();
-    await page.getByTestId('book-options-close').click();
+    await page.getByTestId('page-paper-close').click();
 
     await page.getByTestId('ribbon-compile-book').click();
     await expect(studio).toHaveAttribute('data-quire-compile-state', 'ready', { timeout: 40_000 });

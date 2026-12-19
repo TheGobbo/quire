@@ -3,50 +3,110 @@ import { inchesFromMm } from '@/client/sheetPresets';
 import { marginsHeldText } from '@/client/humanizeError';
 import type {
   ImpositionFormat,
+  ImpositionSpec,
   ImpositionSummary,
   LayoutSpec,
   MarginsHeld,
+  PageDirection,
   PageFitFixes,
+  PagePositioning,
   ScalingMode,
   SettingResetFields,
+  SourceRotation,
+  TextDirection,
   TrimPreset,
   TrimPresetFit,
   VolumeSettingsView,
 } from '@/client/types';
 import { type MarginLink, MARGIN_LINKS } from '@/features/bookOptions/bookOptionsModel';
+import { pageFit, printMm, printMmPrecision, sheetAndFold } from '@/features/printSummary';
+import type { I18nContextValue, MessageKey } from '@/i18n';
+import type { OptionsFieldDef, OptionsNote, OptionsSectionDef, QSelectOption } from '@/ui';
+import { PageFrame, SheetFold } from '@/ui/icons';
 import {
   buildSheetFields,
   type SheetFieldPart,
   type SheetFieldsContext,
   type SheetFieldValues,
-} from '@/features/imposeOptions/sheetFields';
-import { pageFit, printMm, sheetAndFold } from '@/features/printSummary';
-import type { I18nContextValue, MessageKey } from '@/i18n';
-import type { OptionsFieldDef, OptionsNote, OptionsSectionDef, QSelectOption } from '@/ui';
-import { PageFrame } from '@/ui/icons';
+} from './sheetFields';
 
 export type PagePaperView = 'sheet' | 'pages';
 
-/** The parts the fields light up: the paper and fold, the page in its cell, and the margins. */
-export type PagePaperPart = SheetFieldPart | 'cells' | MarginLink;
+/**
+ * The parts the fields light up: on the sheet, the paper and fold, its margin and the page cells;
+ * on the page spread, the spine, the text blocks and the page margins.
+ */
+export type PagePaperPart = SheetFieldPart | 'sheetMargin' | 'cells' | 'binding' | 'textFlow' | MarginLink;
 
-export const PAGE_PAPER_PARTS: readonly PagePaperPart[] = ['sheet', 'format', 'cells', ...MARGIN_LINKS];
+export const PAGE_PAPER_PARTS: readonly PagePaperPart[] = [
+  'sheet',
+  'format',
+  'sheetMargin',
+  'cells',
+  'binding',
+  'textFlow',
+  ...MARGIN_LINKS,
+];
 
-/** What the dialog's reset puts back: the paper, its fold, the page size and the margins. */
+const PAGES_PARTS: readonly PagePaperPart[] = ['textFlow', ...MARGIN_LINKS];
+
+/**
+ * The view to outline while a field's part is pointed at from the other view, or `null` when the
+ * current view draws it. The binding shows on both: the spine of the spread, and the page order
+ * of the fold on the sheet.
+ */
+export function viewForPagePaperPart(part: PagePaperPart, currentView: PagePaperView): PagePaperView | null {
+  if (part === 'binding') return null;
+  const home: PagePaperView = PAGES_PARTS.includes(part) ? 'pages' : 'sheet';
+  return home === currentView ? null : home;
+}
+
+/** The labels a PDF's source pages turn by, in the order Page & Paper lists them. */
+export const SOURCE_ROTATION_LABELS = {
+  none: 'impose.rotNone',
+  cw90: 'impose.rotCw',
+  ccw90: 'impose.rotCcw',
+  odd_cw_even_ccw: 'impose.rotOddCw',
+  odd_ccw_even_cw: 'impose.rotOddCcw',
+} as const satisfies Record<SourceRotation, MessageKey>;
+
+const PAPER_FIT_IMPOSITION = [
+  'sheet_width_mm',
+  'sheet_height_mm',
+  'format',
+  'sheet_margin_mm',
+  'scaling_mode',
+  'page_positioning',
+  'page_direction',
+] as const;
+
+/**
+ * What each section's reset puts back. A PDF's page is its source's: it has no page size, text
+ * direction or margins to reset, and turns its source pages instead.
+ */
 export const PAGE_PAPER_RESET_FIELDS = {
-  typography: [
-    'page_size',
-    'trim_width_mm',
-    'trim_height_mm',
-    'margin_inner_mm',
-    'margin_outer_mm',
-    'margin_top_mm',
-    'margin_bottom_mm',
-  ],
-  imposition: ['sheet_width_mm', 'sheet_height_mm', 'format'],
-} as const satisfies SettingResetFields;
+  paper: {
+    imposition: PAPER_FIT_IMPOSITION,
+    typography: ['page_size', 'trim_width_mm', 'trim_height_mm', 'text_direction'],
+  },
+  paperPdf: {
+    imposition: [...PAPER_FIT_IMPOSITION, 'source_rotation'],
+    typography: [],
+  },
+  margins: {
+    typography: ['margin_inner_mm', 'margin_outer_mm', 'margin_top_mm', 'margin_bottom_mm'],
+  },
+} as const satisfies Record<string, SettingResetFields>;
+
+/** The reset of the section `id`, for a manuscript or for a PDF. */
+export function pagePaperResetFields(id: string, canTypeset: boolean): SettingResetFields | null {
+  if (id === 'paper') return canTypeset ? PAGE_PAPER_RESET_FIELDS.paper : PAGE_PAPER_RESET_FIELDS.paperPdf;
+  if (id === 'margins') return PAGE_PAPER_RESET_FIELDS.margins;
+  return null;
+}
 
 export type PagePaperValues = SheetFieldValues &
+  Pick<ImpositionSpec, 'sheet_margin_mm' | 'page_positioning' | 'page_direction' | 'source_rotation'> &
   Pick<
     LayoutSpec,
     | 'trim_width_mm'
@@ -56,8 +116,8 @@ export type PagePaperValues = SheetFieldValues &
     | 'margin_top_mm'
     | 'margin_bottom_mm'
     | 'page_size'
+    | 'text_direction'
   >;
-
 
 const NUM_EPS = 1e-6;
 
@@ -211,6 +271,8 @@ export function pageRoomNote(
 
 export interface PagePaperBuilderContext
   extends Omit<SheetFieldsContext<PagePaperValues, PagePaperView>, 'summary' | 'formatView'> {
+  /** A manuscript: Quire sets its pages, so it has a page size, a text direction and margins. */
+  canTypeset: boolean;
   summary: Pick<ImpositionSummary, 'page_scale' | 'page_room_width_mm' | 'page_room_height_mm'> | null;
   trimPresets: readonly TrimPresetFit[];
   /** What the core found would print the current page at its own size, when it does not. */
@@ -222,6 +284,8 @@ export interface PagePaperBuilderContext
   pageFloor: { width_mm: number; height_mm: number };
   /** The margin pairs a Fit page holds back for its text block, from the core. */
   marginsHeld: MarginsHeld | null;
+  /** The core's warning that the text runs against the binding, shown under the pair. */
+  directionNote: string | null;
 }
 
 /**
@@ -274,15 +338,19 @@ const MARGINS: readonly MarginField[] = [
 ];
 
 /**
- * Page & Paper: the paper and its fold, the page size on it, then the page's margins, in the
- * order a binder decides them. Paper and page show the sheet; margins show the page spread.
+ * Page & Paper: the paper, its fold and how the pages sit on it, then the page's margins, in the
+ * order a binder decides them. Paper & Fit shows the sheet; Margins shows the page spread. A PDF
+ * brings its own pages: it has no page size, text direction or margins, and can turn its source
+ * pages instead.
  */
 export function buildPagePaperSections(
   ctx: PagePaperBuilderContext,
 ): readonly OptionsSectionDef<PagePaperValues, PagePaperPart, PagePaperView>[] {
   const {
-    t, formatNumber, summary, trimPresets, pageFitFixes, customTrimForced, onSelectTrim, pageFloor, marginsHeld,
+    t, formatNumber, canTypeset, summary, trimPresets, pageFitFixes, customTrimForced, onSelectTrim, pageFloor,
+    marginsHeld, directionNote,
   } = ctx;
+  const unit = t('unit.mm');
   const fit = (v: PagePaperValues) => v.page_size === 'fit_sheet';
   const custom = (v: PagePaperValues) =>
     customTrimForced || (!fit(v) && matchedTrimPreset(trimPresets, v) === null);
@@ -297,7 +365,7 @@ export function buildPagePaperSections(
     title: t(title),
     control: 'number',
     step: 1,
-    unit: t('unit.mm'),
+    unit,
     part: 'cells',
     testId,
     show: custom,
@@ -315,71 +383,158 @@ export function buildPagePaperSections(
           testId: 'margins-held-note',
         }
       : null;
-  return [
-    {
-      id: 'page-paper',
-      label: t('typeset.pagePaper'),
-      icon: createElement(PageFrame, { size: 15, 'aria-hidden': true }),
-      view: 'sheet',
-      items: [
-        {
-          kind: 'group',
-          id: 'paper',
-          label: t('pagePaper.paper'),
-          fields: buildSheetFields<PagePaperValues, PagePaperView>({ ...ctx, formatView: 'sheet' }),
-        },
-        {
-          kind: 'group',
-          id: 'page',
-          label: t('pagePaper.page'),
-          fields: [
-            {
-              id: 'trim_preset',
-              label: t('pagePaper.pageSize'),
-              title: t('tip.trimPreset'),
-              control: 'select',
-              part: 'cells',
-              partTarget: true,
-              view: 'sheet',
-              testId: 'select-trim-preset-dialog',
-              // The fit after each size changes its label's length.
-              fitOptions: true,
-              get: (v) => (custom(v) ? 'custom' : fit(v) ? FIT_PAGE_SIZE : matchedTrimPreset(trimPresets, v)),
-              set: (next) => {
-                onSelectTrim(next as PageSizePick);
-                return {};
-              },
-              options: (v) => trimPresetOptions({ t, formatNumber }, trimPresets, v, summary),
-              notePlacement: 'below',
-              note: (v) =>
-                summary ? pageRoomNote({ t, formatNumber }, v, summary, trimPresets, pageFitFixes) : null,
-              sub: [
-                trimSide('trim_width_mm', 'common.width', 'tip.trimWidth', 'input-trim-width-dialog'),
-                trimSide('trim_height_mm', 'typeset.trimHeight', 'tip.trimHeight', 'input-trim-height-dialog'),
-              ],
-            },
-          ],
-        },
-        {
-          kind: 'group',
-          id: 'margins',
-          label: t('pagePaper.margins'),
-          fields: MARGINS.map(({ id, part, label, title, ariaLabel, testId }, i): PagePaperField => ({
-            id,
-            label: t(label),
-            ariaLabel: t(ariaLabel),
-            title: t(title),
+  const pageSize: PagePaperField = {
+    id: 'trim_preset',
+    label: t('pagePaper.pageSize'),
+    title: t('tip.trimPreset'),
+    control: 'select',
+    part: 'cells',
+    partTarget: true,
+    testId: 'select-trim-preset-dialog',
+    // The fit after each size changes its label's length.
+    fitOptions: true,
+    get: (v) => (custom(v) ? 'custom' : fit(v) ? FIT_PAGE_SIZE : matchedTrimPreset(trimPresets, v)),
+    set: (next) => {
+      onSelectTrim(next as PageSizePick);
+      return {};
+    },
+    options: (v) => trimPresetOptions({ t, formatNumber }, trimPresets, v, summary),
+    notePlacement: 'below',
+    note: (v) =>
+      summary ? pageRoomNote({ t, formatNumber }, v, summary, trimPresets, pageFitFixes) : null,
+    sub: [
+      trimSide('trim_width_mm', 'common.width', 'tip.trimWidth', 'input-trim-width-dialog'),
+      trimSide('trim_height_mm', 'typeset.trimHeight', 'tip.trimHeight', 'input-trim-height-dialog'),
+    ],
+  };
+  // Both drawings show the binding, so pointing at it keeps the view the user is on.
+  const bindingDirection: PagePaperField = {
+    id: 'page_direction',
+    label: t('impose.bindingDirection'),
+    title: t('impose.bindingDirectionHint'),
+    control: 'select',
+    part: 'binding',
+    partTarget: true,
+    view: (_v, current) => current,
+    testId: 'select-page-direction',
+    options: [
+      { value: 'ltr', label: t('typeset.dirLtr') },
+      { value: 'rtl', label: t('typeset.dirRtl') },
+    ] satisfies readonly QSelectOption<PageDirection>[],
+  };
+  // Independent of the binding: the core sets left-to-right text in a right-bound book.
+  const textDirection: PagePaperField = {
+    id: 'text_direction',
+    label: t('typeset.textDirection'),
+    title: t('bookOpt.textDirHint'),
+    control: 'select',
+    part: 'textFlow',
+    partTarget: true,
+    view: 'pages',
+    testId: 'select-text-direction',
+    options: [
+      { value: 'ltr', label: t('typeset.textLtr') },
+      { value: 'rtl', label: t('typeset.textRtl') },
+    ] satisfies readonly QSelectOption<TextDirection>[],
+    notePlacement: 'below',
+    note: () => (directionNote ? { text: directionNote, tone: 'warn', testId: 'direction-mismatch-note' } : null),
+  };
+  const sourceRotation: PagePaperField = {
+    id: 'source_rotation',
+    label: t('impose.sourceRotation'),
+    title: t('palette.cmd.sourceRotation.hint'),
+    control: 'select',
+    part: 'cells',
+    testId: 'select-source-rotation',
+    get: (v) => v.source_rotation ?? 'none',
+    options: (Object.keys(SOURCE_ROTATION_LABELS) as SourceRotation[]).map((value) => ({
+      value,
+      label: t(SOURCE_ROTATION_LABELS[value]),
+    })),
+  };
+  const paper: OptionsSectionDef<PagePaperValues, PagePaperPart, PagePaperView> = {
+    id: 'paper',
+    label: t('pagePaper.sectionPaperFit'),
+    icon: createElement(SheetFold, { size: 15, 'aria-hidden': true }),
+    view: 'sheet',
+    items: [
+      {
+        kind: 'group',
+        id: 'paper-fold',
+        label: t('pagePaper.paperFold'),
+        fields: buildSheetFields<PagePaperValues, PagePaperView>({ ...ctx, formatView: 'sheet' }),
+      },
+      {
+        kind: 'group',
+        id: 'page-fit',
+        label: t('pagePaper.pageFit'),
+        fields: [
+          {
+            id: 'sheet_margin_mm',
+            label: t('impose.sheetMargin'),
+            title: t('impose.sheetMarginHint'),
             control: 'number',
+            boundKey: 'sheet_margin_mm',
+            precision: printMmPrecision,
             step: 0.5,
-            unit: t('unit.mm'),
-            part,
+            unit,
+            part: 'sheetMargin',
             partTarget: true,
-            view: 'pages',
-            testId,
-            ...(i === MARGINS.length - 1 ? { note: heldNote, notePlacement: 'below' as const } : {}),
-          })),
-        },
-      ],
+            testId: 'input-sheet-margin',
+          },
+          ...(canTypeset ? [pageSize] : []),
+          {
+            id: 'scaling_mode',
+            label: t('impose.scalingMode'),
+            title: t('impose.scalingHint'),
+            control: 'select',
+            part: 'cells',
+            partTarget: true,
+            testId: 'select-scaling-mode',
+            options: [
+              { value: 'original', label: t('impose.scalingOriginal') },
+              { value: 'fit', label: t('impose.scalingFit') },
+            ] satisfies readonly QSelectOption<ScalingMode>[],
+          },
+          {
+            id: 'page_positioning',
+            label: t('impose.pagePositioning'),
+            title: t('impose.posHint'),
+            control: 'select',
+            part: 'cells',
+            testId: 'select-page-positioning',
+            options: [
+              { value: 'spine_aligned', label: t('impose.posSpine') },
+              { value: 'centered', label: t('impose.posCentered') },
+            ] satisfies readonly QSelectOption<PagePositioning>[],
+          },
+          bindingDirection,
+          ...(canTypeset ? [textDirection] : [sourceRotation]),
+        ],
+      },
+    ],
+  };
+  if (!canTypeset) return [paper];
+  return [
+    paper,
+    {
+      id: 'margins',
+      label: t('pagePaper.margins'),
+      icon: createElement(PageFrame, { size: 15, 'aria-hidden': true }),
+      view: 'pages',
+      items: MARGINS.map(({ id, part, label, title, ariaLabel, testId }, i): PagePaperField => ({
+        id,
+        label: t(label),
+        ariaLabel: t(ariaLabel),
+        title: t(title),
+        control: 'number',
+        step: 0.5,
+        unit,
+        part,
+        partTarget: true,
+        testId,
+        ...(i === MARGINS.length - 1 ? { note: heldNote, notePlacement: 'below' as const } : {}),
+      })),
     },
   ];
 }

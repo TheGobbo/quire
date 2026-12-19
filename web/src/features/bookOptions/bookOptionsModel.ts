@@ -17,6 +17,12 @@ export type BookPreviewTab = 'chapter' | 'body' | 'pages';
 export const MARGIN_LINKS = ['marginInner', 'marginOuter', 'marginTop', 'marginBottom'] as const;
 export type MarginLink = (typeof MARGIN_LINKS)[number];
 
+/**
+ * The parts of the body spread Page & Paper's fields own, with the margins: the spine for the
+ * binding direction and the text blocks for the text direction.
+ */
+export type SpreadDirectionLink = 'binding' | 'textFlow';
+
 export type BookPreviewLink =
   | 'chapterStart'
   | 'chapterHeading'
@@ -25,8 +31,6 @@ export type BookPreviewLink =
   | 'chapterHeadingOrnament'
   | 'chapterGap'
   | 'chapterAfter'
-  | 'binding'
-  | 'textFlow'
   | 'pageNumbers'
   | 'chapterSink'
   | 'inlineGap'
@@ -40,6 +44,7 @@ export type BookPreviewLink =
   | 'sceneBreak'
   | 'runningHeaders'
   | MarginLink
+  | SpreadDirectionLink
   | 'titlePage'
   | 'toc'
   | 'tocTitle'
@@ -56,8 +61,6 @@ export const BOOK_PREVIEW_LINKS: readonly BookPreviewLink[] = [
   'chapterHeadingOrnament',
   'chapterGap',
   'chapterAfter',
-  'binding',
-  'textFlow',
   'pageNumbers',
   'chapterSink',
   'inlineGap',
@@ -172,16 +175,8 @@ export function accentPresetFor(color: string | null | undefined): AccentInkPres
  * Returns the preview view that owns `link` when a control takes focus, changes, or is spotlit,
  * or `null` when the link is visible on the current view and should not switch views.
  */
-export function viewForBookLink(
-  link: BookPreviewLink,
-  currentMode: BookPreviewTab,
-  tocEnabled: boolean,
-): BookPreviewTab | null {
+export function viewForBookLink(link: BookPreviewLink, currentMode: BookPreviewTab): BookPreviewTab | null {
   switch (link) {
-    case 'binding':
-      return null;
-    case 'textFlow':
-      return currentMode === 'pages' && !tocEnabled ? 'chapter' : null;
     // Ink and rules print on both spread views.
     case 'accentInk':
     case 'accentRules':
@@ -208,6 +203,8 @@ export function viewForBookLink(
     case 'marginOuter':
     case 'marginTop':
     case 'marginBottom':
+    case 'binding':
+    case 'textFlow':
       return currentMode === 'body' ? null : 'body';
     case 'titlePage':
     case 'toc':

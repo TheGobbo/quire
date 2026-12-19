@@ -540,15 +540,14 @@ test('focus-visible rings never clip on the sheet orientation pair and the Impos
   await page.getByTestId('ribbon-impose-options').click();
   const dialog = page.getByTestId('impose-options-dialog');
   await expect(dialog).toBeVisible();
-  await openOptionsSection(page, 'layout', 'impose-options-dialog');
   await page.getByTestId('impose-preview-sheet').click();
-  for (const id of [
-    'toggle-print-guides-dialog',
-    'btn-rotate-preview',
-    'impose-preview-side',
-    'sheet-orientation-portrait-dialog',
-    'sheet-orientation-landscape-dialog',
-  ]) {
+  for (const id of ['toggle-print-guides-dialog', 'btn-rotate-preview', 'impose-preview-side']) {
+    await expectUnclippedFocusRing(page, page.getByTestId(id), id);
+  }
+  await page.getByTestId('impose-options-close').click();
+  await page.getByTestId('ribbon-impose-page-paper').click();
+  await expect(page.getByTestId('page-paper-dialog')).toBeVisible();
+  for (const id of ['sheet-orientation-portrait-dialog', 'sheet-orientation-landscape-dialog']) {
     await expectUnclippedFocusRing(page, page.getByTestId(id), id);
   }
 });

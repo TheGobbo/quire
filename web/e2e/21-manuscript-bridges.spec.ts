@@ -322,8 +322,7 @@ test.describe('Style & Imposition Presets and Staged Replace Manuscript Source',
     await importMarkdownFromWelcome(page, 'target-codex.md', dstMd, 'Target Codex');
 
     await page.getByTestId('ribbon-tab-typeset').click();
-    await page.getByTestId('btn-more-typeset-options').click();
-    await openOptionsSection(page, 'pages');
+    await page.getByTestId('ribbon-page-paper').click();
     await page.getByTestId('select-page-direction').click();
     await page.getByRole('option', { name: /RTL|Right/i }).click();
     await expect

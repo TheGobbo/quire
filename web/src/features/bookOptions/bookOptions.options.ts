@@ -56,10 +56,7 @@ export const PAGE_NUMBER_POSITIONS = [
   { value: 'top_outer', label: 'typeset.pageNumberTopOuter' },
 ] as const satisfies readonly { value: PageNumberPosition; label: MessageKey }[];
 
-/**
- * What each section's reset puts back, by section id: the settings its fields edit. The binding
- * direction resets under its imposition name, the one core keeps for it.
- */
+/** What each section's reset puts back, by section id: the settings its fields edit. */
 export const BOOK_OPTIONS_RESET_FIELDS: Readonly<Record<string, SettingResetFields>> = {
   opener: {
     typography: [
@@ -105,10 +102,7 @@ export const BOOK_OPTIONS_RESET_FIELDS: Readonly<Record<string, SettingResetFiel
     ],
   },
   pre: { typography: ['monospace_font'] },
-  pages: {
-    typography: ['text_direction', 'language', 'include_title_page', 'toc', 'include_end_page'],
-    imposition: ['page_direction'],
-  },
+  pages: { typography: ['language', 'include_title_page', 'toc', 'include_end_page'] },
 };
 
 function changedMembers<T extends object>(before: T, after: T): Partial<T> | null {
@@ -1178,33 +1172,6 @@ export function buildBookOptionsSections(
       icon: createElement(PageFrame, { size: 15, 'aria-hidden': 'true' }),
       view: 'pages',
       items: [
-        {
-          id: 'page_direction',
-          label: t('typeset.direction'),
-          title: t('bookOpt.directionHint'),
-          control: 'select',
-          part: 'binding',
-          partTarget: true,
-          testId: 'select-page-direction',
-          options: [
-            { value: 'ltr', label: t('typeset.dirLtr') },
-            { value: 'rtl', label: t('typeset.dirRtl') },
-          ],
-        },
-        {
-          id: 'text_direction',
-          label: t('typeset.textDirection'),
-          title: t('bookOpt.textDirHint'),
-          control: 'select',
-          part: 'textFlow',
-          partTarget: true,
-          view: (v, cur) => (cur === 'pages' && !v.toc.enabled ? 'chapter' : null),
-          testId: 'select-text-direction',
-          options: [
-            { value: 'ltr', label: t('typeset.textLtr') },
-            { value: 'rtl', label: t('typeset.textRtl') },
-          ],
-        },
         ...(language ? [bookLanguageField(language, locale, t)] : []),
         {
           id: 'include_title_page',

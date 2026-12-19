@@ -10,18 +10,16 @@ import {
   walkSectionFields,
 } from '@/ui';
 import { verifyOptionsHelp } from '@/ui/options/definitionContract';
-import { creepMmText } from './ImposeCreepFigures';
-import { formatDimMm } from './imposeDiagramGeometry';
+import type { ImposeFigureValues } from '@/features/imposeFigures/imposeFigureModel';
+import { IMPOSE_PREVIEW_LINKS } from '@/features/imposeFigures/imposePreviewStage';
+import { canStageImposition } from '@/features/imposeFigures/useImpositionPreview';
+import { PAGE_PAPER_PARTS } from '@/features/pagePaper/pagePaper.options';
 import { buildImposeOptionsSections } from './imposeOptions.options';
 import {
   buildDefaultSewing,
-  canStageImposition,
-  IMPOSE_PREVIEW_LINKS,
-  type ImposeOptionsFormValues,
   markPrinterChecked,
   parseCustomSigDraft,
   resolveSigPreset,
-  snapCreepMm,
   viewForImposeLink,
 } from './imposeOptionsModel';
 
@@ -48,18 +46,16 @@ function defaultSpec(): ImpositionSpec {
 
 type SectionsContext = Parameters<typeof buildImposeOptionsSections>[0];
 
-function buildTestSections(uprightSource = true, translate: SectionsContext['t'] = t) {
-  return buildImposeOptionsSections(buildTestSectionsContext(uprightSource, translate));
+function buildTestSections(translate: SectionsContext['t'] = t) {
+  return buildImposeOptionsSections(buildTestSectionsContext(translate));
 }
 
-function buildTestSectionsContext(uprightSource = true, translate: SectionsContext['t'] = t): SectionsContext {
+function buildTestSectionsContext(translate: SectionsContext['t'] = t): SectionsContext {
   return {
     bounds,
     summary: null,
     minimumSheets: 8,
     previewFresh: true,
-    uprightSource,
-    customSheetForced: false,
     stackSheets: 500,
     stackMm: 52.5,
     stackNote: null,
@@ -68,8 +64,6 @@ function buildTestSectionsContext(uprightSource = true, translate: SectionsConte
     t: translate,
     formatNumber: (n) => String(n),
     onSelectPreset: () => {},
-    onSelectSheetPreset: () => {},
-    onSelectOrientation: () => {},
     onEditStack: () => {},
     onCaliperChange: () => {},
     onCustomSigsDraftChange: () => {},
@@ -147,48 +141,24 @@ describe('Impose Options presets, snapping, and section contracts', () => {
     }
   });
 
-  it("snaps creep to the field's 0.001 mm and rounds both pages of a bifolium alike", () => {
-    expect(snapCreepMm(0.105 * 3)).toBe(0.315);
-    expect(snapCreepMm(0.6)).toBe(0.6);
-    expect(snapCreepMm(0.0857142857)).toBe(0.086);
-    expect(snapCreepMm(0)).toBe(0);
-    expect(snapCreepMm(-0.0857142857)).toBe(-0.086);
-    expect(snapCreepMm(0.5249999999999999)).toBe(snapCreepMm(0.5250000000000001));
-    expect(snapCreepMm(0.1575 - 1e-15)).toBe(0.158);
-    expect(snapCreepMm(0.1575 + 1e-15)).toBe(0.158);
-  });
-
-  it.each(['en', 'de', 'fr', 'pt-BR', 'es'])('keeps print dimensions readable at field precision in %s', (locale) => {
-    const { formatNumber } = createTranslator(locale, null);
-    for (const mm of [0, 0.0004, 0.001, 0.004, 0.105, 0.5, 2]) {
-      const expected = formatNumber(mm, 4, 2);
-      expect(creepMmText(formatNumber, mm)).toBe(expected);
-      expect(formatDimMm(mm, 'mm', formatNumber, 2)).toBe(`${expected} mm`);
-      expect(formatDimMm(-mm, 'mm', formatNumber, 2)).toBe(`${formatNumber(-mm, 4, 2)} mm`);
-    }
-    for (const size of [0.0004, 0.012, 210, 297.123]) {
-      expect(formatDimMm(size, 'mm', formatNumber)).toBe(`${formatNumber(size, 4)} mm`);
-    }
-  });
-
   const catalogs = import.meta.glob<{ default: LocaleMessages }>('../../i18n/locales/*.json', { eager: true });
   it.each(Object.entries(catalogs).map(([file, catalog]) => [file.split('/').at(-1)!.replace('.json', ''), catalog.default] as const))(
     'keeps each select help free of its own option names in %s',
     (locale, messages) => {
-      const sections = buildTestSections(false, createTranslator(locale, messages).t);
-      const values: ImposeOptionsFormValues = { ...defaultSpec(), paper_caliper_mm: bounds.paper_caliper_mm.default };
-      expect(verifyOptionsHelp(sections, values, ['sheet_orientation', 'source_rotation'])).toEqual([]);
+      const sections = buildTestSections(createTranslator(locale, messages).t);
+      const values: ImposeFigureValues = { ...defaultSpec(), paper_caliper_mm: bounds.paper_caliper_mm.default };
+      expect(verifyOptionsHelp(sections, values)).toEqual([]);
     },
   );
 
   it('covers every preview link part, binds every numeric field to ContractBounds, and routes every Command Palette spotlight', () => {
-    const sections = buildTestSections(false);
-    const values: ImposeOptionsFormValues = {
+    const sections = buildTestSections();
+    const values: ImposeFigureValues = {
       ...defaultSpec(),
       paper_caliper_mm: bounds.paper_caliper_mm.default,
     };
 
-    expect(verifyOptionsHelp(sections, values, ['sheet_orientation', 'source_rotation'])).toEqual([]);
+    expect(verifyOptionsHelp(sections, values)).toEqual([]);
 
     const usedParts = new Set<string>();
     walkSectionFields(sections, ({ field }) => {
@@ -201,8 +171,10 @@ describe('Impose Options presets, snapping, and section contracts', () => {
         expect(getOptionsBound(bounds, key), `missing ContractBound for ${key}`).toBeDefined();
       }
     });
+    // The paper, its fold and the page cells belong to Page & Paper, which draws the same sheet.
     for (const link of IMPOSE_PREVIEW_LINKS) {
-      expect(usedParts.has(link), `preview link part "${link}" has no owning control`).toBe(true);
+      const paper = (PAGE_PAPER_PARTS as readonly string[]).includes(link);
+      expect(usedParts.has(link), `preview link part "${link}" is owned by exactly one dialog`).toBe(!paper);
       const owner = viewForImposeLink(link, 'signatures') ?? 'signatures';
       expect(['signatures', 'sheet', 'duplex', 'creep']).toContain(owner);
       expect(viewForImposeLink(link, owner), link).toBeNull();
@@ -213,14 +185,6 @@ describe('Impose Options presets, snapping, and section contracts', () => {
       ['[data-testid="input-sheets-per-sig"]', 'signatures', 'signatures'],
       ['[data-testid="input-custom-signatures"]', 'signatures', 'signatures'],
       ['[data-testid="input-page-range"]', 'signatures', 'signatures'],
-      ['[data-testid="select-sheet-preset-dialog"]', 'layout', 'sheet'],
-      ['[data-testid="sheet-orientation-control-dialog"]', 'layout', 'sheet'],
-      ['[data-testid="select-impose-format-dialog"]', 'layout', 'sheet'],
-      ['[data-testid="select-impose-page-direction"]', 'layout', 'sheet'],
-      ['[data-testid="input-sheet-margin"]', 'layout', 'sheet'],
-      ['[data-testid="select-scaling-mode"]', 'layout', 'sheet'],
-      ['[data-testid="select-page-positioning"]', 'layout', 'sheet'],
-      ['[data-testid="select-source-rotation"]', 'layout', 'sheet'],
       ['[data-testid="select-duplex-mode-dialog"]', 'duplex', 'duplex'],
       ['[data-testid="select-flip-edge-dialog"]', 'duplex', 'duplex'],
       ['[data-testid="creep-mode-control"]', 'creep', 'creep'],

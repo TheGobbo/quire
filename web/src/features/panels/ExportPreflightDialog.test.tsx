@@ -251,11 +251,11 @@ describe('the check before a Print Sheets PDF', () => {
   });
 
   it.each([
-    ['sides', 'Sides', 'select-duplex-mode-dialog'],
-    ['paper', 'Paper', 'select-sheet-preset-dialog'],
-    ['fold', 'Fold', 'select-impose-format-dialog'],
-    ['printer', 'Printer', 'input-print-offset-x'],
-  ])('Change beside %s points Impose & Sewing Options at that setting and keeps the way back', async (row, label, control) => {
+    ['sides', 'Sides', 'select-duplex-mode-dialog', 'imposeOptions'],
+    ['paper', 'Paper', 'select-sheet-preset-dialog', 'pagePaper'],
+    ['fold', 'Fold', 'select-impose-format-dialog', 'pagePaper'],
+    ['printer', 'Printer', 'input-print-offset-x', 'imposeOptions'],
+  ] as const)('Change beside %s points the dialog that holds that setting at it and keeps the way back', async (row, label, control, dialog) => {
     const book = await openBook(USUAL);
     await book.request((s) => s.requestExportPdf('imposed'));
     const button = book.byTestId(`preflight-change-${row}`)!;
@@ -263,7 +263,18 @@ describe('the check before a Print Sheets PDF', () => {
     await act(async () => button.click());
     expect(book.read()).toBeNull();
     expect(book.store.getState().spotlight?.selector).toBe(`[data-testid="${control}"]`);
-    expect(book.store.getState().activeModal).toEqual({ kind: 'imposeOptions', returnToPrintCheck: true });
+    expect(book.store.getState().activeModal).toEqual({ kind: dialog, returnToPrintCheck: true });
+  });
+
+  it('comes back with the new paper after Change and Page & Paper close', async () => {
+    const book = await openBook(USUAL);
+    await book.request((s) => s.requestExportPdf('imposed'));
+    await act(async () => book.byTestId('preflight-change-fold')!.click());
+    expect(book.read()).toBeNull();
+    await book.request((s) => s.updateImposition({ format: 'quarto' }));
+    await book.request(async (s) => s.setPagePaperOpen(false));
+    await vi.waitFor(() => expect(book.read()?.rows.Fold).toMatch(/^Quarto/));
+    expect(book.triggerDownload).not.toHaveBeenCalled();
   });
 
   it('comes back with the new choices after Change and Impose & Sewing Options close', async () => {

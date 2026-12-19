@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react';
 import { matchedSheetPresetId, SHEET_PRESETS } from '@/client/sheetPresets';
-import { sheetPresetOptions, turnSheet } from '@/features/imposeOptions/sheetFields';
+import { sheetPresetOptions, turnSheet } from '@/features/pagePaper/sheetFields';
 import type {
   ImpositionBounds,
   ImpositionFormat,
@@ -25,9 +25,9 @@ export interface SheetControlsProps {
 }
 
 /**
- * The Impose ribbon's sheet size, orientation, custom width and height, and fold. Impose Options
- * and Page & Paper edit the same settings through the field definitions in
- * `imposeOptions/sheetFields.ts`, which share this file's paper size list.
+ * The Impose ribbon's sheet size, orientation, custom width and height, and fold. Page & Paper
+ * edits the same settings through the field definitions in `pagePaper/sheetFields.ts`, which share
+ * this file's paper size list.
  */
 export function SheetControls({
   imp,

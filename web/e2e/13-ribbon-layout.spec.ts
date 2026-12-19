@@ -419,15 +419,10 @@ test('reopened fractional values fit each ribbon and survive leaving the fields'
     await trimWidth.hover();
     await expect(id('hover-tooltip')).toContainText('130.37525');
     await trimWidth.press('Tab');
+    await expect(id('input-sheet-width-dialog')).toHaveValue('297.625');
+    await expectNumbersFit(pagePaper, 'input-sheet-width-dialog', `${width}px sheet dialog`);
     await id('page-paper-close').click();
     await expect(pagePaper).toBeHidden();
-    await id('ribbon-tab-impose').click();
-    await id('ribbon-impose-options').click();
-    await openOptionsSection(page, 'layout', 'impose-options-dialog');
-    await expect(id('input-sheet-width-dialog')).toHaveValue('297.625');
-    await expectNumbersFit(id('impose-options-dialog'), 'input-sheet-width-dialog', `${width}px sheet dialog`);
-    await id('impose-options-close').click();
-    await expect(id('impose-options-dialog')).toBeHidden();
   }
   await openPagePaper(page);
   await id('input-trim-width-dialog').fill(String(volume.layout.trim_width_mm));
@@ -743,17 +738,25 @@ for (const locale of ['pt-BR', 'es', 'fr', 'de'] as const) {
         ).toBeLessThanOrEqual(0);
         await expect(page.getByTestId('ribbon-signatures-map')).toBeInViewport({ ratio: 1 });
       }
+      // Page & Paper opens from the Sheet group's label row, which costs the track no width.
+      const launcher = page.getByTestId('ribbon-impose-page-paper');
+      await expect(launcher).toBeInViewport({ ratio: 1 });
+      await expect(launcher).toHaveAccessibleName(cat['typeset.pagePaper']);
+      await launcher.click();
+      const paper = page.getByTestId('page-paper-dialog');
+      await expect(paper).toBeVisible();
+      expect((await auditLayout(page)).clippedControls, 'page & paper: clipped controls').toEqual([]);
+      // A segmented control scrolls instead of clipping, so the audit cannot see it overflow.
+      const orientation = paper.getByTestId('sheet-orientation-control-dialog');
+      await expect
+        .poll(() => orientation.evaluate((el) => el.scrollWidth - el.clientWidth), 'orientation pair fits its field')
+        .toBeLessThanOrEqual(0);
+      await page.getByTestId('page-paper-close').click();
+      await expect(paper).toBeHidden();
       await page.getByTestId('ribbon-impose-options').click();
       const dialog = page.getByTestId('impose-options-dialog');
       await expect(dialog).toBeVisible();
       expect((await auditLayout(page)).clippedControls, 'impose options: clipped controls').toEqual([]);
-      await openOptionsSection(page, 'layout', 'impose-options-dialog');
-      expect((await auditLayout(page)).clippedControls, 'impose sheet layout: clipped controls').toEqual([]);
-      // A segmented control scrolls instead of clipping, so the audit cannot see it overflow.
-      const orientation = dialog.getByTestId('sheet-orientation-control-dialog');
-      await expect
-        .poll(() => orientation.evaluate((el) => el.scrollWidth - el.clientWidth), 'orientation pair fits its field')
-        .toBeLessThanOrEqual(0);
       // The longest labels wrap in the label column and never reach their field.
       await openOptionsSection(page, 'signatures', 'impose-options-dialog');
       for (const [key, input] of [
@@ -869,10 +872,9 @@ test.describe('sheet orientation pair', () => {
     await expect(sheetSelect(page)).toContainText('210 × 297 mm');
 
     // The dialog is modal, so the ribbon is checked again once it closes.
-    await page.getByTestId('ribbon-impose-options').click();
-    const dialog = page.getByTestId('impose-options-dialog');
+    await page.getByTestId('ribbon-impose-page-paper').click();
+    const dialog = page.getByTestId('page-paper-dialog');
     await expect(dialog).toBeVisible();
-    await openOptionsSection(page, 'layout', 'impose-options-dialog');
     await expect(page.getByTestId('sheet-orientation-portrait-dialog')).toHaveAttribute('aria-checked', 'true');
     await page.getByTestId('sheet-orientation-landscape-dialog').click();
     await expect(page.getByTestId('sheet-orientation-landscape-dialog')).toHaveAttribute('aria-checked', 'true');
@@ -916,23 +918,21 @@ test.describe('sheet orientation pair', () => {
     await width.press('Enter');
     await expect(width).toHaveValue('297.4');
 
-    await page.getByTestId('ribbon-impose-options').click();
-    await openOptionsSection(page, 'layout', 'impose-options-dialog');
+    await page.getByTestId('ribbon-impose-page-paper').click();
     await expect(page.getByTestId('input-sheet-width-dialog')).toHaveValue('297.4');
     const height = page.getByTestId('input-sheet-height-dialog');
     await height.fill('209.8');
     await height.press('Enter');
     await expect(height).toHaveValue('209.8');
-    await page.getByTestId('impose-options-close').click();
+    await page.getByTestId('page-paper-close').click();
     await expect(page.getByTestId('input-sheet-height')).toHaveValue('209.8');
     const download = await downloadCalibrationSheet(page);
     expect(download.suggestedFilename()).toBe('quire-calibration-297.4x209.8mm.pdf');
 
-    await page.getByTestId('ribbon-impose-options').click();
-    await openOptionsSection(page, 'layout', 'impose-options-dialog');
+    await page.getByTestId('ribbon-impose-page-paper').click();
     await page.getByTestId('select-sheet-preset-dialog').click();
     await page.getByRole('option', { name: /^A4 / }).click();
-    await page.getByTestId('impose-options-close').click();
+    await page.getByTestId('page-paper-close').click();
     await expect(sheetSelect(page)).toContainText('297 × 210 mm');
     await expect(width).toBeHidden();
   });

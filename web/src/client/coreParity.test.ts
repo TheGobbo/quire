@@ -33,8 +33,8 @@ import { getOptionsBound, walkSectionFields } from '@/ui';
 import { buildDefaultSewing, buildImposeOptionsSections } from '@/features/imposeOptions';
 import { IMPOSE_OPTIONS_RESET_FIELDS } from '@/features/imposeOptions/imposeOptions.options';
 import { PAGE_PAPER_RESET_FIELDS } from '@/features/pagePaper/pagePaper.options';
-import { markDash, markInk } from '@/features/imposeOptions/ImposePreview';
-import { frameAt } from '@/features/imposeOptions/imposePreviewStage';
+import { markDash, markInk } from '@/features/imposeFigures/ImposePreview';
+import { frameAt } from '@/features/imposeFigures/imposePreviewStage';
 import { buildSignaturesMapSettingsSections } from '@/features/panels/SignaturesMapDialog';
 import { BOOKLESS_IMPOSITION, BOOKLESS_SHEET_RANGE } from '@/features/ribbon/booklessImposition';
 import {
@@ -431,32 +431,36 @@ describe('quire-core mirror parity', () => {
       const start = run(fresh, { get_volume_settings: { volume_id: 1 } }) as VolumeSettingsView;
       expect(start.non_default).toEqual({ typography: [], imposition: [] });
       expect(usesDefaultTocTitle(start.toc.title)).toBe(true);
-      // The fresh book with the two settings Page & Paper does not reset: the reset must give it.
-      run(fresh, { set_imposition: { volume_id: 1, patch: { sheet_margin_mm: 8 } } });
+      // The fresh book with the two settings Paper & Fit does not reset, its margins and its
+      // opener: the reset must give it.
       const expected = run(fresh, {
-        set_typography: { volume_id: 1, patch: { chapter_start: 'next_page' } },
+        set_typography: { volume_id: 1, patch: { margin_inner_mm: 12, chapter_start: 'next_page' } },
       }) as VolumeSettingsView;
 
-      run(s, {
+      // The margins are set on the same page as in the fresh book, so they anchor alike.
+      run(s, { set_typography: { volume_id: 1, patch: { margin_inner_mm: 12, chapter_start: 'next_page' } } });
+      const changed = run(s, {
         set_imposition: {
           volume_id: 1,
           patch: { format: 'octavo', sheet_width_mm: 279.4, sheet_height_mm: 215.9, sheet_margin_mm: 8 },
         },
-      });
-      const changed = run(s, {
-        set_typography: { volume_id: 1, patch: { margin_inner_mm: 12, chapter_start: 'next_page' } },
       }) as VolumeSettingsView;
       expect(changed.non_default.typography).toEqual(expect.arrayContaining(['margin_inner_mm', 'chapter_start']));
       expect(changed.non_default.imposition).toEqual(
         expect.arrayContaining(['sheet_width_mm', 'sheet_height_mm', 'format', 'sheet_margin_mm']),
       );
 
-      // Page & Paper's reset leaves the opener and the sheet margin to their own sections.
+      // Paper & Fit's reset leaves the margins and the opener to their own sections.
       const before = depth(s);
-      const reset = run(s, { reset_settings: { volume_id: 1, ...PAGE_PAPER_RESET_FIELDS } }) as VolumeSettingsView;
+      const paperFit = PAGE_PAPER_RESET_FIELDS.paper;
+      const reset = run(s, { reset_settings: { volume_id: 1, ...paperFit } }) as VolumeSettingsView;
       expect(depth(s)).toBe(before + 1);
       expect(reset.layout.page_size).toBe('fit_sheet');
-      expect(reset.non_default).toEqual({ typography: ['chapter_start'], imposition: ['sheet_margin_mm'] });
+      expect({ ...reset.non_default, typography: [...reset.non_default.typography].sort() }).toEqual({
+        // The core reports the four margins together.
+        typography: ['chapter_start', 'margin_bottom_mm', 'margin_inner_mm', 'margin_outer_mm', 'margin_top_mm'],
+        imposition: [],
+      });
       expect(reset.layout).toEqual(expected.layout);
       expect(reset.imposition).toEqual(expected.imposition);
       expect((run(s, 'undo') as { reverted_action: string }).reverted_action).toBe('reset_settings');
@@ -465,12 +469,28 @@ describe('quire-core mirror parity', () => {
       // A reset of settings already at their default leaves the book and its history alone.
       run(s, 'redo');
       const redone = run(s, { get_volume_settings: { volume_id: 1 } }) as VolumeSettingsView;
-      const again = run(s, { reset_settings: { volume_id: 1, ...PAGE_PAPER_RESET_FIELDS } }) as VolumeSettingsView;
+      const again = run(s, { reset_settings: { volume_id: 1, ...paperFit } }) as VolumeSettingsView;
       expect(again.state_version).toBe(redone.state_version);
       expect(depth(s)).toBe(before + 1);
     } finally {
       fresh.free();
       s.free();
+    }
+
+    // A right-to-left book's Paper & Fit reset puts both directions back to right to left.
+    const rtl = new WasmQuireSession();
+    try {
+      rtl.import_source_named('book.md', new TextEncoder().encode('---\nlang: he\n---\n\n# One\n\nText.\n'));
+      const run = (cmd: unknown) => JSON.parse(rtl.execute_command(JSON.stringify(cmd))) as VolumeSettingsView;
+      const start = run({ get_volume_settings: { volume_id: 1 } });
+      expect([start.layout.text_direction, start.imposition.page_direction]).toEqual(['rtl', 'rtl']);
+      run({ set_typography: { volume_id: 1, patch: { text_direction: 'ltr' } } });
+      run({ set_imposition: { volume_id: 1, patch: { page_direction: 'ltr' } } });
+      const back = run({ reset_settings: { volume_id: 1, ...PAGE_PAPER_RESET_FIELDS.paper } });
+      expect([back.layout.text_direction, back.imposition.page_direction]).toEqual(['rtl', 'rtl']);
+      expect(back.non_default).toEqual({ typography: [], imposition: [] });
+    } finally {
+      rtl.free();
     }
 
     // Both clients send that one call: the browser as a core command, Local Native as the MCP tool.
@@ -481,8 +501,15 @@ describe('quire-core mirror parity', () => {
   it('resets every dialog setting in core, and names the settings no dialog resets yet', () => {
     initSync({ module: readFileSync(path.join(REPO_ROOT, 'web/src/wasm-pkg/quire_wasm_bg.wasm')) });
     const core: Record<keyof SettingFields, string[]> = JSON.parse(resettable_settings());
+    // Paper & Fit resets the same imposition for a manuscript and a PDF, which also has its
+    // source rotation, and only a manuscript's typography.
+    const { paper, paperPdf, margins } = PAGE_PAPER_RESET_FIELDS;
+    expect(paperPdf.imposition.filter((key) => key !== 'source_rotation')).toEqual(paper.imposition);
+    expect(paperPdf.typography).toEqual([]);
     const dialogs: SettingResetFields[] = [
-      PAGE_PAPER_RESET_FIELDS,
+      paperPdf,
+      { typography: paper.typography },
+      margins,
       ...Object.values(BOOK_OPTIONS_RESET_FIELDS),
       ...Object.values(IMPOSE_OPTIONS_RESET_FIELDS),
     ];
@@ -501,15 +528,14 @@ describe('quire-core mirror parity', () => {
     expect(core.imposition.filter((key) => !named.imposition.has(key)).sort()).toEqual([
       'back_flyleaves', 'balance_signatures', 'blank_placement', 'front_flyleaves', 'uniform_signatures',
     ]);
-    // Page & Paper and Impose Options both reset the paper, the fold and (with Book Options) the
-    // binding direction until those settings have one home.
+    // Each setting has one home, so one section resets it.
     const twice = (side: 'typography' | 'imposition') => {
       const seen = new Map<string, number>();
       for (const key of dialogs.flatMap((fields) => fields[side] ?? [])) seen.set(key, (seen.get(key) ?? 0) + 1);
       return [...seen].filter(([, count]) => count > 1).map(([key]) => key).sort();
     };
     expect(twice('typography')).toEqual([]);
-    expect(twice('imposition')).toEqual(['format', 'page_direction', 'sheet_height_mm', 'sheet_width_mm']);
+    expect(twice('imposition')).toEqual([]);
   });
 
   it('withholds oversized rasters from WASM previews while retaining the original files', () => {
@@ -1073,8 +1099,6 @@ describe('quire-core mirror parity', () => {
       summary: null,
       minimumSheets: 8,
       previewFresh: true,
-      uprightSource: true,
-      customSheetForced: false,
       stackSheets: 500,
       stackMm: 52.5,
       stackNote: null,
@@ -1083,8 +1107,6 @@ describe('quire-core mirror parity', () => {
       t: (k) => k,
       formatNumber: (n) => String(n),
       onSelectPreset: () => {},
-      onSelectSheetPreset: () => {},
-      onSelectOrientation: () => {},
       onEditStack: () => {},
       onCaliperChange: () => {},
       onCustomSigsDraftChange: () => {},
@@ -1107,9 +1129,6 @@ describe('quire-core mirror parity', () => {
     expect(numericImposeBounds).toEqual(
       expect.arrayContaining([
         'sheets_per_signature',
-        'sheet_width_mm',
-        'sheet_height_mm',
-        'sheet_margin_mm',
         'print_offset_x_mm',
         'print_offset_y_mm',
         'back_offset_x_mm',

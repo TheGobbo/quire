@@ -74,6 +74,8 @@ const INLINE_CONTEXT_LINES = 2;
 const DIMENSION_BAND_PX = 80;
 /** Room for a margin's dimension line and its longest value, such as 18.125 mm. */
 const MARGIN_LABEL_PX = 64;
+/** Width of the spine's pointer target, centred on the fold. */
+const SPINE_PART_PX = 10;
 
 export interface BookScaleSpecs {
   readonly sink: DiagramScaleSpec;
@@ -325,7 +327,7 @@ export function resolveBookOffView(
   if (part === 'pageNumbers') {
     return currentView === 'pages' ? 'body' : null;
   }
-  const owner = viewForBookLink(part, currentView, values.toc.enabled);
+  const owner = viewForBookLink(part, currentView);
   return owner && owner !== currentView ? owner : null;
 }
 
@@ -1331,10 +1333,12 @@ function renderChapterDiagram(args: RenderChapterArgs): ReactNode {
 }
 
 /**
- * The four page margins as bands around the text block of both facing pages. Only the recto carries
- * the true value: side by side at the spine, two labels would collide.
+ * The parts of the spread Page & Paper's fields own: the four page margins as bands around the text
+ * block of both facing pages, each text block for the text direction, and the spine for the
+ * binding direction. Only the recto carries a margin's true value: side by side at the spine, two
+ * labels would collide.
  */
-function renderMarginParts(
+function renderPagePaperParts(
   ctx: RenderBodyArgs['ctx'],
   scale: DiagramScale,
   g: SpreadGeometry,
@@ -1345,7 +1349,7 @@ function renderMarginParts(
   const blockH = g.BOTTOM - g.top;
   // On a small spread, a label inside the page would cover the running head or the page number.
   const roomBeside = (scale.u(ctx.box.w) - 2 * g.PW) / 2 >= scale.u(MARGIN_LABEL_PX);
-  return (['verso', 'recto'] as const).map((side) => {
+  const pages = (['verso', 'recto'] as const).flatMap((side) => {
     const x = side === 'verso' ? g.versoX : g.rectoX;
     const outerAtStart = outerEdge(g, side) === 'start';
     const innerAnchor = outerAtStart ? 'end' : 'start';
@@ -1379,21 +1383,46 @@ function renderMarginParts(
       { part: 'marginTop', mm: layout.margin_top_mm, ...across, t: 0, h: g.top },
       { part: 'marginBottom', mm: layout.margin_bottom_mm, ...across, t: g.BOTTOM, h: g.bottom },
     ] as const;
-    return bands.map(({ mm, ...band }) => (
+    return [
+      ...bands.map(({ mm, ...band }) => (
+        <DiagramPart
+          key={`part-${side}-${band.part}`}
+          {...band}
+          linked={ctx.isLinked(band.part)}
+          dimValue={side === 'recto' ? formatMm(mm, unitMm, locale) : undefined}
+          onClick={ctx.partClick(band.part)}
+        />
+      )),
       <DiagramPart
-        key={`part-${side}-${band.part}`}
-        {...band}
-        linked={ctx.isLinked(band.part)}
-        dimValue={side === 'recto' ? formatMm(mm, unitMm, locale) : undefined}
-        onClick={ctx.partClick(band.part)}
-      />
-    ));
+        key={`part-${side}-textFlow`}
+        part="textFlow"
+        l={x}
+        t={g.top}
+        w={g.BW}
+        h={blockH}
+        linked={ctx.isLinked('textFlow')}
+        onClick={ctx.partClick('textFlow')}
+      />,
+    ];
   });
+  return [
+    ...pages,
+    <DiagramPart
+      key="part-binding"
+      part="binding"
+      l={g.spineX - scale.u(SPINE_PART_PX) / 2}
+      t={0}
+      w={scale.u(SPINE_PART_PX)}
+      h={PAGE_H}
+      linked={ctx.isLinked('binding')}
+      onClick={ctx.partClick('binding')}
+    />,
+  ];
 }
 
 interface RenderBodyArgs {
   ctx: OptionsPreviewRenderContext<BookOptionsFormValues, BookPreviewLink, BookPreviewTab>;
-  marginParts: boolean;
+  pagePaperParts: boolean;
   bounds: ContractBounds['layout'];
   specs: BookScaleSpecs;
   texts: BookPreviewTexts;
@@ -1408,7 +1437,7 @@ interface RenderBodyArgs {
 /** Body spread diagram (`Body Spread` view): margins, running heads, folios, and scene break. */
 function renderBodyDiagram({
   ctx,
-  marginParts,
+  pagePaperParts,
   bounds,
   specs,
   texts,
@@ -1555,7 +1584,7 @@ function renderBodyDiagram({
       {renderFolio('body-verso-folio', layout, g, 'verso', VX, 24, false)}
       {renderFolio('body-recto-folio', layout, g, 'recto', RX, 25, false)}
 
-      {marginParts && renderMarginParts(ctx, scale, g, unitMm, locale)}
+      {pagePaperParts && renderPagePaperParts(ctx, scale, g, unitMm, locale)}
       {layout.running_headers && (
         <>
           <DiagramPart
@@ -1652,11 +1681,10 @@ function renderPagesDiagram({ ctx, texts, PW, t }: PagesDiagramArgs): ReactNode 
   const rtlBook = layout.page_direction === 'rtl';
   const rtlText = layout.text_direction === 'rtl';
 
+  // The chapter page shows where the text starts; no Book Options field sets it.
   interface PageCard {
     readonly id: 'titlePage' | 'toc' | 'textFlow' | 'endPage';
-    readonly part: string;
-    readonly links: readonly BookPreviewLink[];
-    readonly primary: BookPreviewLink;
+    readonly link: { readonly part: string; readonly links: readonly BookPreviewLink[]; readonly primary: BookPreviewLink } | null;
     readonly on: boolean;
     readonly name: string;
   }
@@ -1664,33 +1692,25 @@ function renderPagesDiagram({ ctx, texts, PW, t }: PagesDiagramArgs): ReactNode 
   const list: PageCard[] = [
     {
       id: 'titlePage',
-      part: 'titlePage binding',
-      links: ['titlePage', 'binding'],
-      primary: 'titlePage',
+      link: { part: 'titlePage', links: ['titlePage'], primary: 'titlePage' },
       on: layout.include_title_page,
       name: t('typeset.titlePage'),
     },
     {
       id: 'toc',
-      part: 'toc tocTitle tocStyle tocDepth binding',
-      links: ['toc', 'tocTitle', 'tocStyle', 'tocDepth', 'binding'],
-      primary: 'toc',
+      link: { part: 'toc tocTitle tocStyle tocDepth', links: ['toc', 'tocTitle', 'tocStyle', 'tocDepth'], primary: 'toc' },
       on: toc.enabled,
       name: t('typeset.toc'),
     },
     {
       id: 'textFlow',
-      part: 'textFlow binding',
-      links: ['textFlow', 'binding'],
-      primary: 'textFlow',
+      link: null,
       on: true,
       name: t('bookOpt.previewChapter'),
     },
     {
       id: 'endPage',
-      part: 'endPage binding',
-      links: ['endPage', 'binding'],
-      primary: 'endPage',
+      link: { part: 'endPage', links: ['endPage'], primary: 'endPage' },
       on: Boolean(layout.include_end_page),
       name: t('bookOpt.endPageLabel'),
     },
@@ -1855,15 +1875,17 @@ function renderPagesDiagram({ ctx, texts, PW, t }: PagesDiagramArgs): ReactNode 
             ) : (
               <DiagramGhost l={x} t={y0} w={PW} h={PAGE_H} />
             )}
-            <DiagramPart
-              part={card.part}
-              l={x}
-              t={y0}
-              w={PW}
-              h={PAGE_H}
-              linked={ctx.isLinked(card.links)}
-              onClick={ctx.partClick(card.primary)}
-            />
+            {card.link && (
+              <DiagramPart
+                part={card.link.part}
+                l={x}
+                t={y0}
+                w={PW}
+                h={PAGE_H}
+                linked={ctx.isLinked(card.link.links)}
+                onClick={ctx.partClick(card.link.primary)}
+              />
+            )}
             {card.id === 'toc' && card.on && (
               <DiagramPart
                 part="tocTitle"
@@ -1903,8 +1925,8 @@ export interface BookOptionsPreviewRendererInput {
   headingAspect: number | null;
   sceneArtUrl: string | null;
   sceneAspect: number | null;
-  /** The body spread draws the margins as linked, measured parts (Page & Paper owns them). */
-  marginParts?: boolean;
+  /** The body spread draws the margins, text blocks and spine as linked parts (Page & Paper owns them). */
+  pagePaperParts?: boolean;
   t: Translate;
   locale: Locale;
 }
@@ -1925,7 +1947,7 @@ export function renderBookOptionsPreview({
   headingAspect,
   sceneArtUrl,
   sceneAspect,
-  marginParts = false,
+  pagePaperParts = false,
   t,
   locale,
 }: BookOptionsPreviewRendererInput): OptionsPreviewRenderResult {
@@ -1996,7 +2018,7 @@ export function renderBookOptionsPreview({
       {ctx.view === 'body'
         ? renderBodyDiagram({
             ctx,
-            marginParts,
+            pagePaperParts,
             bounds,
             specs,
             texts,

@@ -23,7 +23,7 @@ import studioStyles from '@/components/studio.module.css';
 import styles from './SignaturesMapDialog.module.css';
 import { buildSignatureRuns, signatureSlot } from '@/features/canvas/signatureRuns';
 import { revealCurrentSignature, useActiveSignature } from '@/features/canvas/useActiveSignature';
-import { gatheringMode, hasCustomSignatures } from '@/features/imposeOptions/imposeOptionsModel';
+import { gatheringMode, hasCustomSignatures } from '@/features/imposeFigures/imposeFigureModel';
 import { printPass } from '@/features/printSummary';
 
 export { signatureOfSheet } from '@/features/canvas/signatureRuns';

@@ -346,14 +346,18 @@ test.describe('Direct PDF Import & Imposition Workflow (Dual Runtime)', () => {
     await expect(page.getByTestId('spread-stage')).toBeVisible();
     await expect(page.getByTestId('text-edit-view')).toHaveCount(0);
 
-    // 4. Binding direction toggle (LTR -> RTL) inside Impose Options flips spread & sheets
-    await page.getByTestId('ribbon-impose-options').click();
-    await expect(page.getByTestId('impose-options-dialog')).toBeVisible();
-    await openOptionsSection(page, 'layout', 'impose-options-dialog');
-    await page.getByTestId('select-impose-page-direction').click();
+    // 4. Binding direction toggle (LTR -> RTL) inside Page & Paper flips spread & sheets
+    await page.getByTestId('ribbon-impose-page-paper').click();
+    const pagePaper = page.getByTestId('page-paper-dialog');
+    await expect(pagePaper).toBeVisible();
+    // A PDF keeps its own page: no page size, text direction or margins, and its sheet alone.
+    for (const id of ['select-trim-preset-dialog', 'select-text-direction', 'options-section-margins', 'page-paper-preview-pages']) {
+      await expect(pagePaper.getByTestId(id)).toHaveCount(0);
+    }
+    await page.getByTestId('select-page-direction').click();
     await page.getByRole('option', { name: /Right-bound/i }).click();
-    await page.getByTestId('impose-options-dialog').getByRole('button', { name: 'Close' }).click();
-    await expect(page.getByTestId('impose-options-dialog')).toBeHidden();
+    await page.getByTestId('page-paper-close').click();
+    await expect(pagePaper).toBeHidden();
 
     await expect(studio).toHaveAttribute('data-quire-page-direction', 'rtl');
     await expect(page.getByTestId('spread-toolbar')).toHaveAttribute(
@@ -398,9 +402,10 @@ test.describe('Direct PDF Import & Imposition Workflow (Dual Runtime)', () => {
     await expect(page.getByTestId('palette-item-source-rotation')).toHaveAttribute('aria-selected', 'true');
     await search.press('Enter');
     await expect(page.getByTestId('select-source-rotation')).toBeFocused();
-    await expect(page.getByTestId('impose-preview-sheet')).toHaveAttribute('aria-checked', 'true');
+    // A PDF has only the Sheet view, so the preview shows no view switch.
+    await expect(page.getByTestId('page-paper-preview')).toHaveAttribute('data-view', 'sheet');
     await page.keyboard.press('Escape');
-    await expect(page.getByTestId('impose-options-dialog')).toBeHidden();
+    await expect(page.getByTestId('page-paper-dialog')).toBeHidden();
 
     // 7. Download Imposed Sheets PDF through its check
     const imposedDlPromise = page.waitForEvent('download');
@@ -447,7 +452,7 @@ test.describe('Direct PDF Import & Imposition Workflow (Dual Runtime)', () => {
     await expect(page.getByTestId('imposed-sheet-stage')).toBeVisible({ timeout: 30_000 });
   });
 
-  test('rejects invalid PDF cleanly and routes oversized PDF scale warning to Impose Options', async ({
+  test('rejects invalid PDF cleanly and routes oversized PDF scale warning to Page & Paper', async ({
     page,
   }) => {
     await page.goto('/studio');
@@ -461,7 +466,7 @@ test.describe('Direct PDF Import & Imposition Workflow (Dual Runtime)', () => {
     });
     await expect(page.getByTestId('toast-danger')).toContainText(/not a valid PDF/i);
 
-    // 2. Oversized PDF (220×290 mm onto A4 landscape Folio) displays scale warning that opens Impose Options
+    // 2. Oversized PDF (220×290 mm onto A4 landscape Folio) displays scale warning that opens Page & Paper
     await page.getByTestId('input-import-file').setInputFiles({
       name: 'oversize-plate.pdf',
       mimeType: 'application/pdf',
@@ -481,8 +486,9 @@ test.describe('Direct PDF Import & Imposition Workflow (Dual Runtime)', () => {
     ).toBeVisible();
     await page.getByTestId('status-inspector-toggle').click();
 
-    await warnBanner.getByRole('button', { name: /Impose Options/i }).click();
-    await expect(page.getByTestId('impose-options-dialog')).toBeVisible();
+    await warnBanner.getByRole('button', { name: 'Page & Paper' }).click();
+    await expect(page.getByTestId('page-paper-dialog')).toBeVisible();
+    await expect(page.getByTestId('select-scaling-mode')).toBeFocused();
   });
 
   test('preserves non-ASCII PDF filenames, maps page_range in sidebar, closes EPUB modals on switch, and formats diagnostic report', async ({
@@ -600,13 +606,13 @@ test.describe('Direct PDF Import & Imposition Workflow (Dual Runtime)', () => {
     expect(replies.map(({ ok }) => ok)).toEqual([false, true, true, true]);
   });
 
-  test('source rotation is off for an EPUB and says why on hover', async ({
+  test('Page & Paper offers source rotation for a PDF only', async ({
     page,
   }) => {
     await page.goto('/studio');
     await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
 
-    // EPUB pages are typeset upright: the select is off and says why on hover.
+    // EPUB pages are typeset upright: there is no source to turn, but there is a page size.
     await page.getByTestId('input-import-file').setInputFiles({
       name: 'crossmode.epub',
       mimeType: 'application/epub+zip',
@@ -614,16 +620,11 @@ test.describe('Direct PDF Import & Imposition Workflow (Dual Runtime)', () => {
     });
     await expect(page.getByTestId('project-title')).toHaveText('Crossmode Test Book');
     await page.getByTestId('ribbon-tab-impose').click();
-    await page.getByTestId('ribbon-impose-options').click();
-    const epubDialog = page.getByTestId('impose-options-dialog');
+    await page.getByTestId('ribbon-impose-page-paper').click();
+    const epubDialog = page.getByTestId('page-paper-dialog');
     await expect(epubDialog).toBeVisible();
-    await openOptionsSection(page, 'layout', 'impose-options-dialog');
-    const epubRotation = epubDialog.getByTestId('select-source-rotation');
-    await expect(epubRotation).toBeDisabled();
-    await expect(epubRotation.locator('xpath=ancestor::*[@data-q-tip][1]')).toHaveAttribute(
-      'data-q-tip',
-      'PDF imports only',
-    );
+    await expect(epubDialog.getByTestId('select-trim-preset-dialog')).toBeVisible();
+    await expect(epubDialog.getByTestId('select-source-rotation')).toHaveCount(0);
   });
 
   test('turning a landscape PDF 90° from the scale-down banner prints it 1:1', async ({ page }) => {
@@ -644,9 +645,8 @@ test.describe('Direct PDF Import & Imposition Workflow (Dual Runtime)', () => {
     await expect(warnBanner).toContainText('Turned 90°, pages print at 100%.');
     await expect(page.getByTestId('source-turn-guidance')).toHaveCount(0);
 
-    await page.getByTestId('ribbon-impose-options').click();
-    const pdfDialog = page.getByTestId('impose-options-dialog');
-    await openOptionsSection(page, 'layout', 'impose-options-dialog');
+    await page.getByTestId('ribbon-impose-page-paper').click();
+    const pdfDialog = page.getByTestId('page-paper-dialog');
     await expect(pdfDialog.getByTestId('select-source-rotation')).toBeEnabled();
     await expect(pdfDialog.getByTestId('select-source-rotation')).toContainText('None');
     await page.keyboard.press('Escape');
@@ -656,10 +656,9 @@ test.describe('Direct PDF Import & Imposition Workflow (Dual Runtime)', () => {
     await expect(page.getByTestId('imposed-sheet-stage')).toBeVisible({ timeout: 30_000 });
     await expect(warnBanner).toBeHidden({ timeout: 30_000 });
     await expect(page.getByTestId('source-turn-guidance')).toHaveCount(0);
-    await page.getByTestId('ribbon-impose-options').click();
-    await openOptionsSection(page, 'layout', 'impose-options-dialog');
+    await page.getByTestId('ribbon-impose-page-paper').click();
     await expect(
-      page.getByTestId('impose-options-dialog').getByTestId('select-source-rotation'),
+      page.getByTestId('page-paper-dialog').getByTestId('select-source-rotation'),
     ).toContainText('90° clockwise');
   });
 });

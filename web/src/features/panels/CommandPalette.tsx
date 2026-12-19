@@ -144,7 +144,6 @@ export function CommandPalette() {
 
   const hasBook = Boolean(structure);
   const hasPdf = structure?.source_kind === 'pdf' && Boolean(structure.pdf_source);
-  const canTypeset = capabilities.can_typeset;
 
   const commands = useMemo<CommandItem[]>(() => {
     // Supply the selector on the first render so the dialog opens directly on its destination.
@@ -153,6 +152,7 @@ export function CommandPalette() {
       setBookOptionsOpen(true);
       pulseSpotlight(selector, label);
     };
+    const goPaper = (selector: string, label: string) => goPagePaper({ selector, label });
     const goSigMap = (selector: string, label: string) => {
       setSignaturesDialogOpen(true);
       pulseSpotlight(selector, label);
@@ -192,17 +192,11 @@ export function CommandPalette() {
       {
         id: 'direction',
         label: t('palette.cmd.direction.label'),
-        group: canTypeset ? gBookOptions : gImpose,
+        group: gPagePaper,
         hint: t('palette.cmd.direction.hint'),
         keywords: 'rtl ltr right to left manga arabic hebrew binding direction imposition',
         requiresBook: true,
-        run: () =>
-          canTypeset
-            ? goBookOpt('[data-testid="select-page-direction"]', t('palette.cmd.direction.beacon'))
-            : goImposeOpt(
-                '[data-testid="select-impose-page-direction"]',
-                t('palette.cmd.direction.beaconPdf'),
-              ),
+        run: () => goPaper('[data-testid="select-page-direction"]', t('palette.cmd.direction.beacon')),
       },
       {
         id: 'pageNumbers',
@@ -247,12 +241,12 @@ export function CommandPalette() {
       {
         id: 'text-direction',
         label: t('palette.cmd.textDirection.label'),
-        group: gBookOptions,
+        group: gPagePaper,
         hint: t('palette.cmd.textDirection.hint'),
         keywords: 'text direction rtl ltr horizontal manga arabic hebrew',
         requiresBook: true,
         requiresCapability: 'can_typeset',
-        run: () => goBookOpt('[data-testid="select-text-direction"]', t('palette.cmd.textDirection.beacon')),
+        run: () => goPaper('[data-testid="select-text-direction"]', t('palette.cmd.textDirection.beacon')),
       },
       {
         id: 'widow-control',
@@ -318,7 +312,7 @@ export function CommandPalette() {
         requiresBook: true,
         requiresCapability: 'can_typeset',
         run: () =>
-          goPagePaper('[data-testid="input-margin-inner-dialog"]', t('palette.cmd.marginInner.beacon')),
+          goPaper('[data-testid="input-margin-inner-dialog"]', t('palette.cmd.marginInner.beacon')),
       },
       {
         id: 'margin-outer',
@@ -329,7 +323,7 @@ export function CommandPalette() {
         requiresBook: true,
         requiresCapability: 'can_typeset',
         run: () =>
-          goPagePaper('[data-testid="input-margin-outer-dialog"]', t('palette.cmd.marginOuter.beacon')),
+          goPaper('[data-testid="input-margin-outer-dialog"]', t('palette.cmd.marginOuter.beacon')),
       },
       {
         id: 'margin-top',
@@ -340,7 +334,7 @@ export function CommandPalette() {
         requiresBook: true,
         requiresCapability: 'can_typeset',
         run: () =>
-          goPagePaper('[data-testid="input-margin-top-dialog"]', t('palette.cmd.marginTop.beacon')),
+          goPaper('[data-testid="input-margin-top-dialog"]', t('palette.cmd.marginTop.beacon')),
       },
       {
         id: 'margin-bottom',
@@ -351,7 +345,7 @@ export function CommandPalette() {
         requiresBook: true,
         requiresCapability: 'can_typeset',
         run: () =>
-          goPagePaper('[data-testid="input-margin-bottom-dialog"]', t('palette.cmd.marginBottom.beacon')),
+          goPaper('[data-testid="input-margin-bottom-dialog"]', t('palette.cmd.marginBottom.beacon')),
       },
       {
         id: 'trim',
@@ -361,7 +355,7 @@ export function CommandPalette() {
         keywords: 'trim size page size fit paper fold a5 trade pocket royal custom mm width height page dimensions',
         requiresBook: true,
         requiresCapability: 'can_typeset',
-        run: () => goPagePaper('[data-testid="select-trim-preset-dialog"]', t('pagePaper.pageSize')),
+        run: () => goPaper('[data-testid="select-trim-preset-dialog"]', t('pagePaper.pageSize')),
       },
       // After the fields it opens, so a search for one of them ("page size") lands on that field.
       {
@@ -371,11 +365,7 @@ export function CommandPalette() {
         hint: t('tip.pagePaper'),
         keywords: 'page paper trim size page size margins sheet size paper size fold dialog',
         requiresBook: true,
-        requiresCapability: 'can_typeset',
-        run: () => {
-          setRibbonTab('typeset');
-          storeApi.getState().setPagePaperOpen(true);
-        },
+        run: () => goPagePaper(),
       },
       setting('typeset', '[data-testid="select-font-family"]', {
         id: 'font',
@@ -427,21 +417,24 @@ export function CommandPalette() {
       },
 
       // Imposition
-      setting('impose', '[data-testid="select-sheet-preset-dialog"]', {
+      {
         id: 'sheet-size',
         label: t('impose.sheetPreset'),
+        group: gPagePaper,
         hint: t('tip.sheetPreset'),
         keywords: 'sheet size paper printer a4 letter a3 custom width height',
-      }),
+        requiresBook: true,
+        run: () => goPaper('[data-testid="select-sheet-preset-dialog"]', t('impose.sheetPreset')),
+      },
       {
         id: 'sheet-orientation',
         label: t('palette.cmd.sheetOrientation.label'),
-        group: gImpose,
+        group: gPagePaper,
         hint: t('palette.cmd.sheetOrientation.hint'),
         keywords: 'rotate 90 landscape portrait orientation paper sheet',
         requiresBook: true,
         run: () =>
-          goImposeOpt(
+          goPaper(
             '[data-testid="sheet-orientation-control-dialog"]',
             t('palette.cmd.sheetOrientation.beacon'),
           ),
@@ -449,11 +442,11 @@ export function CommandPalette() {
       {
         id: 'impose-format',
         label: t('palette.cmd.imposeFormat.label'),
-        group: gImpose,
+        group: gPagePaper,
         hint: t('palette.cmd.imposeFormat.hint'),
         keywords: 'folio quarto octavo sextodecimo 16mo 2-up 4-up 8-up 16-up fold format bookbinder',
         requiresBook: true,
-        run: () => goImposeOpt('[data-testid="select-impose-format-dialog"]', t('palette.cmd.imposeFormat.beacon')),
+        run: () => goPaper('[data-testid="select-impose-format-dialog"]', t('palette.cmd.imposeFormat.beacon')),
       },
       {
         id: 'signatures',
@@ -603,22 +596,22 @@ export function CommandPalette() {
       {
         id: 'page-scaling',
         label: t('palette.cmd.pageScaling.label'),
-        group: gImpose,
+        group: gPagePaper,
         hint: t('palette.cmd.pageScaling.hint'),
         keywords: 'page scaling 1:1 original fit proportional shrink enlarge',
         requiresBook: true,
         run: () =>
-          goImposeOpt('[data-testid="select-scaling-mode"]', t('palette.cmd.pageScaling.beacon')),
+          goPaper('[data-testid="select-scaling-mode"]', t('palette.cmd.pageScaling.beacon')),
       },
       {
         id: 'page-positioning',
         label: t('palette.cmd.pagePositioning.label'),
-        group: gImpose,
+        group: gPagePaper,
         hint: t('palette.cmd.pagePositioning.hint'),
         keywords: 'cell alignment page positioning placement spine aligned centered fold',
         requiresBook: true,
         run: () =>
-          goImposeOpt(
+          goPaper(
             '[data-testid="select-page-positioning"]',
             t('palette.cmd.pagePositioning.beacon'),
           ),
@@ -626,12 +619,12 @@ export function CommandPalette() {
       {
         id: 'sheet-margin',
         label: t('palette.cmd.sheetMargin.label'),
-        group: gImpose,
+        group: gPagePaper,
         hint: t('impose.sheetMarginHint'),
         keywords: 'outer sheet margin border printer edge non-printable press mm',
         requiresBook: true,
         run: () =>
-          goImposeOpt('[data-testid="input-sheet-margin"]', t('palette.cmd.sheetMargin.beacon')),
+          goPaper('[data-testid="input-sheet-margin"]', t('palette.cmd.sheetMargin.beacon')),
       },
       {
         id: 'sewing-margin',
@@ -653,11 +646,11 @@ export function CommandPalette() {
       {
         id: 'source-rotation',
         label: t('palette.cmd.sourceRotation.label'),
-        group: gImpose,
+        group: gPagePaper,
         hint: t('palette.cmd.sourceRotation.hint'),
         keywords: 'rotate source pages 90 calendar landscape top binding pdf',
         requiresPdf: true,
-        run: () => goImposeOpt('[data-testid="select-source-rotation"]', t('palette.cmd.sourceRotation.beacon')),
+        run: () => goPaper('[data-testid="select-source-rotation"]', t('palette.cmd.sourceRotation.beacon')),
       },
       {
         id: 'page-range',
@@ -936,7 +929,6 @@ export function CommandPalette() {
     ];
   }, [
     t, tp,
-    canTypeset,
     isLocalBookshelf,
     draftCount,
     customSignatures,

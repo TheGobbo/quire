@@ -1,9 +1,9 @@
 import { type ReactNode, type RefObject, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { ImpositionFormat, SewingLayout } from '@/client/types';
 import { type I18nContextValue, useI18n } from '@/i18n';
-import type { GatheringMode } from './imposeOptionsModel';
+import type { GatheringMode } from './imposeFigureModel';
 import type { ImposePreviewLink } from './imposePreviewStage';
-import styles from './ImposeOptions.module.css';
+import styles from './ImposeFigures.module.css';
 
 export interface SignatureDiagram3DProps {
   /** Total signatures in the volume. */
