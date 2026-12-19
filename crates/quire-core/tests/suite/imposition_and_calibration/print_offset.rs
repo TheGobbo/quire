@@ -567,6 +567,33 @@ fn imported_pages_warn_on_the_face_the_print_correction_pushes_past_the_edge() {
     }
 }
 
+/// A shift that moves an imported page fully off the sheet hides it, which
+/// counts even though the page's ink is unknown.
+#[test]
+fn an_imported_page_the_print_correction_hides_still_counts() {
+    // Sixteen 25 mm cells on a 100 mm sheet. The back moves by 25 + 5 = 30 mm,
+    // which clears its outer column.
+    let pdf = synthetic_pdf(32, 25.0, 25.0);
+    let spec = ImpositionSpec {
+        format: ImpositionFormat::Sextodecimo,
+        sheet_width_mm: 100.0,
+        sheet_height_mm: 100.0,
+        sheet_margin_mm: 0.0,
+        sheets_per_signature: 1,
+        print_offset_x_mm: -5.0,
+        back_offset_x_mm: 25.0,
+        ..Default::default()
+    };
+    let imposed = impose_folio_pdf(&pdf, &spec).unwrap();
+    let clip = imposed
+        .structured_warnings
+        .iter()
+        .find(|w| w.code == WarningCode::BackPageClipped)
+        .unwrap();
+    assert!(!clip.hidden_page_signatures().is_empty(), "{clip:?}");
+    assert!(!clip.is_informational());
+}
+
 fn long_book(plate: bool) -> Work {
     let prose = (0..40)
         .map(|i| {
