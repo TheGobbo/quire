@@ -6,6 +6,7 @@ import {
   importEpubFromWelcome,
   openOptionsSection,
   openPagePaper,
+  openSignatures,
   openStudio,
   readDownloadBuffer,
   settleEdit,
@@ -571,8 +572,6 @@ interface HandOff {
   opener: string;
   child: string;
   childCloseName: string;
-  /** A window short enough that this section's sheet scrolls; 400 when unset. */
-  height?: number;
 }
 
 const openBookOptions = async (page: Page) => {
@@ -597,19 +596,6 @@ const HAND_OFFS: readonly HandOff[] = [
     child: 'page-design-dialog',
     childCloseName: 'Close',
   },
-  {
-    openParent: async (page) => {
-      await page.getByTestId('ribbon-tab-impose').click();
-      await page.getByTestId('ribbon-impose-options').click();
-    },
-    parent: 'impose-options-dialog',
-    section: 'signatures',
-    opener: 'impose-options-open-signatures-map',
-    child: 'signatures-dialog',
-    childCloseName: 'Close',
-    // The Signatures sheet fits a 400 px window whole.
-    height: 320,
-  },
 ];
 
 /**
@@ -619,7 +605,7 @@ const HAND_OFFS: readonly HandOff[] = [
  */
 async function expectReturnWhereLeft(page: Page, handOff: HandOff) {
   // A short window, so the sheet scrolls.
-  await page.setViewportSize({ width: 1280, height: handOff.height ?? 400 });
+  await page.setViewportSize({ width: 1280, height: 400 });
   await handOff.openParent(page);
   const parent = page.getByTestId(handOff.parent);
   await expect(parent).toBeVisible();
@@ -727,15 +713,6 @@ for (const locale of ['de', 'fr'] as const) {
           section: 'pages',
           button: 'book-options-customize-pages',
         },
-        {
-          open: async (p: Page) => {
-            await p.getByTestId('ribbon-tab-impose').click();
-            await p.getByTestId('ribbon-impose-options').click();
-          },
-          dialog: 'impose-options-dialog',
-          section: 'signatures',
-          button: 'impose-options-open-signatures-map',
-        },
       ];
       for (const row of rows) {
         await page.setViewportSize({ width: 1366, height: 768 });
@@ -799,7 +776,14 @@ for (const locale of ['de', 'fr'] as const) {
           dialog: 'impose-options-dialog',
           reset: 'impose-options-reset',
           close: 'impose-options-close',
-          sections: ['signatures', 'duplex', 'creep', 'marks'],
+          sections: ['duplex', 'creep', 'marks'],
+        },
+        {
+          open: async (p: Page) => void (await openSignatures(p)),
+          dialog: 'signatures-dialog',
+          reset: 'signatures-reset',
+          close: 'signatures-close',
+          sections: ['gatherings', 'blanks'],
         },
         {
           open: async (p: Page) => void (await openPagePaper(p)),
@@ -878,22 +862,16 @@ test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, C
         },
       },
       {
-        dialog: 'impose-options-dialog',
+        dialog: 'signatures-dialog',
         input: 'input-sheets-per-sig',
         values: ['3', '5'],
-        open: async () => {
-          await page.getByTestId('ribbon-tab-impose').click();
-          await page.getByTestId('ribbon-impose-options').click();
-        },
+        open: async () => void (await openSignatures(page, 'gatherings')),
       },
       {
         dialog: 'signatures-dialog',
         input: 'sig-dialog-front-flyleaves',
         values: ['2', '3'],
-        open: async () => {
-          await page.getByTestId('ribbon-tab-impose').click();
-          await page.getByTestId('ribbon-signatures-map').click();
-        },
+        open: async () => void (await openSignatures(page, 'blanks')),
       },
     ];
 
@@ -1186,56 +1164,54 @@ test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, C
     await images.getByRole('button', { name: 'Close' }).click();
     await expect(images).toBeHidden();
 
-    // Impose Options (hybrid): a refused custom signatures draft asks on Close and on a backdrop
+    // Signatures (hybrid): a refused custom signatures draft asks on Close and on a backdrop
     // press; a valid draft commits on close instead.
-    await page.getByTestId('ribbon-tab-impose').click();
-    await page.getByTestId('ribbon-impose-options').click();
-    const impose = page.getByTestId('impose-options-dialog');
-    await expect(impose).toBeVisible();
+    const signatures = await openSignatures(page);
+    const closeSignatures = signatures.getByTestId('signatures-close');
     const customSigs = page.getByTestId('input-custom-signatures');
     await customSigs.fill('4, x');
-    await impose.getByRole('button', { name: 'Close' }).click();
-    await expectGuardKeeps(page, impose, customSigs, '4, x');
-    await clickBackdrop(page, impose);
-    await discardFromGuard(impose);
-    await page.getByTestId('ribbon-impose-options').click();
+    await closeSignatures.click();
+    await expectGuardKeeps(page, signatures, customSigs, '4, x');
+    await clickBackdrop(page, signatures);
+    await discardFromGuard(signatures);
+    await openSignatures(page);
     await expect(customSigs).toHaveValue('');
     await customSigs.fill('4, 4');
-    await impose.getByRole('button', { name: 'Close' }).click();
-    await expect(impose).toBeHidden();
-    await page.getByTestId('ribbon-impose-options').click();
+    await closeSignatures.click();
+    await expect(signatures).toBeHidden();
+    await openSignatures(page);
     await expect(customSigs).toHaveValue('4, 4');
     await customSigs.fill('');
     await customSigs.press('Enter');
-    await impose.getByRole('button', { name: 'Close' }).click();
-    await expect(impose).toBeHidden();
+    await closeSignatures.click();
+    await expect(signatures).toBeHidden();
 
-    // Signatures Map asks first while an entry is refused, with the same bar: Keep editing stays
-    // on the entry; Discard drops it and opens the Map, so a jump from the Map never loses one.
-    // A valid entry applies on the way to the Map without a question.
-    const signaturesMap = page.getByTestId('signatures-dialog');
-    const openMap = page.getByTestId('impose-options-open-signatures-map');
-    await page.getByTestId('ribbon-impose-options').click();
+    // View Sheet asks first while an entry is refused, with the same bar: Keep editing stays on
+    // the entry; Discard drops it and opens the sheet, so a jump from the map never loses one.
+    // A valid entry applies on the way to the sheet without a question.
+    const viewMap = signatures.getByTestId('signatures-view-map');
+    const viewSheet = signatures.getByTestId('sig-dialog-jump-1');
+    await openSignatures(page);
     await customSigs.fill('4, x');
-    await openMap.click();
-    await expectGuardKeeps(page, impose, customSigs, '4, x');
-    await expect(signaturesMap).toBeHidden();
-    await openMap.click();
-    await discardFromGuard(impose);
-    await expect(signaturesMap).toBeVisible();
-    await signaturesMap.getByRole('button', { name: 'Close', exact: true }).click();
-    await expect(impose).toBeVisible();
+    await viewMap.click();
+    await viewSheet.click();
+    await expectGuardKeeps(page, signatures, customSigs, '4, x');
+    await viewSheet.click();
+    await discardFromGuard(signatures);
+    await expect(page.getByTestId('imposed-sheet-stage')).toBeVisible({ timeout: 40_000 });
+    await openSignatures(page);
     await expect(customSigs).toHaveValue('');
     await customSigs.fill('4, 4');
-    await openMap.click();
-    await expect(signaturesMap).toBeVisible();
-    await signaturesMap.getByRole('button', { name: 'Close', exact: true }).click();
-    await expect(impose).toBeVisible();
+    await viewMap.click();
+    await viewSheet.click();
+    await expect(signatures).toBeHidden();
+    await openSignatures(page);
     await expect(customSigs).toHaveValue('4, 4');
     await customSigs.fill('');
     await customSigs.press('Enter');
-    await impose.getByRole('button', { name: 'Close' }).click();
-    await expect(impose).toBeHidden();
+    await closeSignatures.click();
+    await expect(signatures).toBeHidden();
+    await page.getByTestId('view-mode-spread').click();
 
     // Rename Node (pure form): Cancel and Escape ask; Discard leaves the tree unchanged.
     await page.getByTestId('ribbon-tab-structure').click();
@@ -1298,13 +1274,11 @@ test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, C
   }) => {
     await openStudio(page, { width: 1366, height: 768 });
     await importEpubFromWelcome(page, 'notes.epub', SAMPLE_EPUB, 'Dialog Exit Rules');
-    await page.getByTestId('ribbon-tab-impose').click();
-    await page.getByTestId('ribbon-impose-options').click();
-    const impose = page.getByTestId('impose-options-dialog');
-    await expect(impose).toBeVisible();
+    const signatures = await openSignatures(page, 'gatherings');
     const customSigs = page.getByTestId('input-custom-signatures');
     const note = page.getByTestId('custom-sigs-error');
-    const openMap = page.getByTestId('impose-options-open-signatures-map');
+    const uniform = page.getByTestId('sig-dialog-uniform-sigs');
+    const below = page.getByTestId('input-page-range');
 
     for (const screen of [
       { name: 'Web wide', width: 1366, height: 768 },
@@ -1312,44 +1286,47 @@ test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, C
       { name: 'Phone', width: 390, height: 844 },
     ]) {
       await page.setViewportSize({ width: screen.width, height: screen.height });
-      // Leaving the field for the button below refuses the entry, so its note is due.
+      await expect(uniform, screen.name).not.toBeChecked();
+      // Leaving the field for the switch below refuses the entry, so its note is due.
       await customSigs.fill('4, x');
-      await openMap.scrollIntoViewIfNeeded();
-      const row = impose.getByTestId('impose-gathering-banner');
-      const rowBefore = await row.boundingBox();
-      const before = await openMap.boundingBox();
-      expect(rowBefore, screen.name).not.toBeNull();
+      await uniform.scrollIntoViewIfNeeded();
+      const belowBefore = await below.boundingBox();
+      const before = await uniform.boundingBox();
+      expect(belowBefore, screen.name).not.toBeNull();
       expect(before, screen.name).not.toBeNull();
       await page.mouse.move(before!.x + before!.width / 2, before!.y + before!.height / 2);
       await page.mouse.down();
       await expect(customSigs, screen.name).not.toBeFocused();
       await expect(note, `${screen.name}: no note while the press is down`).toHaveCount(0);
-      expect(await row.boundingBox(), `${screen.name}: the row stays put`).toEqual(rowBefore);
-      const after = await openMap.boundingBox();
+      expect(await below.boundingBox(), `${screen.name}: the fields below stay put`).toEqual(belowBefore);
+      const after = await uniform.boundingBox();
       expect(after, screen.name).not.toBeNull();
       // Chromium can round a transformed edge a few ten-thousandths of a pixel differently.
       for (const axis of ['x', 'width', 'height'] as const) {
-        expect(after![axis], `${screen.name}: the button keeps its ${axis}`).toBeCloseTo(before![axis], 2);
+        expect(after![axis], `${screen.name}: the switch keeps its ${axis}`).toBeCloseTo(before![axis], 2);
       }
-      // Allow only the button's 1px :active press-shift transform while proving no layout shift.
-      expect(after!.y, `${screen.name}: the button stays under the pointer`).toBeGreaterThanOrEqual(
+      // Allow at most a 1px :active press-shift transform while proving no layout shift.
+      expect(after!.y, `${screen.name}: the switch stays under the pointer`).toBeGreaterThanOrEqual(
         before!.y,
       );
-      expect(after!.y, `${screen.name}: the button stays under the pointer`).toBeLessThanOrEqual(
+      expect(after!.y, `${screen.name}: the switch stays under the pointer`).toBeLessThanOrEqual(
         before!.y + 1.05,
       );
       await page.mouse.up();
-      // The click landed on the button (it asks before leaving the refused entry), then the note shows.
-      await expectGuardKeeps(page, impose, customSigs, '4, x');
+      // The click landed on the switch, then the note shows.
+      await expect(uniform, screen.name).toBeChecked();
       await expect(note, screen.name).toBeVisible();
+      await expect(customSigs, screen.name).toHaveValue('4, x');
       await customSigs.fill('');
       await customSigs.press('Enter');
       await expect(note, screen.name).toHaveCount(0);
+      await uniform.click();
+      await expect(uniform, screen.name).not.toBeChecked();
     }
 
     await page.setViewportSize({ width: 1366, height: 768 });
-    await impose.getByRole('button', { name: 'Close' }).click();
-    await expect(impose).toBeHidden();
+    await signatures.getByTestId('signatures-close').click();
+    await expect(signatures).toBeHidden();
   });
 
   test('Style Presets and Replace Source ask before dropping typed or picked input on every exit', async ({
@@ -1609,12 +1586,12 @@ test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, C
     await impose.getByRole('button', { name: 'Close' }).click();
     await expect(impose).toBeHidden();
 
-    // 6. Signatures Map dialog.
+    // 6. Signatures dialog.
     await page.getByTestId('ribbon-signatures-map').click();
     const signatures = page.getByTestId('signatures-dialog');
     await expect(signatures).toBeVisible();
-    await expectZeroContrast('signatures map dialog');
-    await signatures.getByRole('button', { name: 'Close' }).click();
+    await expectZeroContrast('signatures dialog');
+    await signatures.getByTestId('signatures-close').click();
     await expect(signatures).toBeHidden();
 
     // 7. Split into Books and Group Nodes dialogs (volume bar + chapter rows + word counts).

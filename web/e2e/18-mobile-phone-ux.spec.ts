@@ -558,8 +558,8 @@ test.describe('Mobile & phone UX invariants', () => {
     await expect(page.getByTestId('signatures-dialog')).toBeVisible();
     const sigOverlap = await page.evaluate(() => {
       const row = document.querySelector('[data-testid="sig-dialog-row-1"]');
-      const main = row?.querySelector('[class*="sigDialogRowMain"]')?.getBoundingClientRect();
-      const acts = row?.querySelector('[class*="sigDialogRowActions"]')?.getBoundingClientRect();
+      const main = row?.querySelector('[class*="rowMain"]')?.getBoundingClientRect();
+      const acts = row?.querySelector('[class*="rowActions"]')?.getBoundingClientRect();
       if (!main || !acts) return true;
       return !(
         main.right <= acts.left + 1 ||
@@ -1793,7 +1793,9 @@ test.describe('French on a narrow touch screen', () => {
     };
 
     await setFold(/octavo/i, 8);
+    // Impose Options opens on Printer & duplex, where the Sheet tab was chosen: go back to Duplex.
     await openOptionsSection(page, 'duplex', 'impose-options-dialog');
+    await id('impose-preview-duplex').tap();
     const table = 'impose-preview-light-table';
     const pages = await readNumbers(table);
     const rotate = id('btn-rotate-preview');

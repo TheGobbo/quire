@@ -7,16 +7,11 @@ import { createStudioStore } from '@/state/store/createStudioStore';
 import { createMockClient, createReplyQueue, makeFile, setInputValue } from '@/state/store/testHarness';
 import { StudioStoreContext } from '@/state/studioStore';
 import { BookOptionsDialog } from './bookOptions/BookOptionsDialog';
-import { ImposeOptionsDialog } from './imposeOptions/ImposeOptionsDialog';
+import { SignaturesDialog } from './signatures/SignaturesDialog';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const routes = [
-  {
-    parent: 'imposeOptions', child: 'signatures', section: 'signatures', next: 'marks',
-    field: 'input-page-range', value: '1-8', preview: 'impose-preview-sheet',
-    leave: 'impose-options-open-signatures-map', prefix: 'impose-options',
-  },
   {
     parent: 'bookOptions', child: 'assets', section: 'openings', next: 'heads',
     field: 'input-scene-break-glyph', value: '***', preview: 'book-preview-toc',
@@ -29,6 +24,11 @@ const routes = [
   },
 ] as const;
 
+/** The Signatures dialog hands off to nothing: its rows leave it for the sheet in the canvas. */
+const signatures = {
+  parent: 'signatures', section: 'gatherings', field: 'input-page-range', value: '1-8', prefix: 'signatures',
+} as const;
+
 function control(id: string) {
   const element = document.querySelector<HTMLInputElement>(`[data-testid="${id}"]`);
   if (!element) throw new Error(`Missing control ${id}`);
@@ -38,7 +38,7 @@ function control(id: string) {
 const click = (id: string) => act(async () => control(id).click());
 const edit = (id: string, value: string) => act(async () => setInputValue(control(id), value));
 
-async function open(route: (typeof routes)[number], refuse = false) {
+async function open(route: (typeof routes)[number] | typeof signatures, refuse = false) {
   const book = route.parent === 'bookOptions';
   const client = createMockClient();
   const write = book ? 'setTypography' : 'setImposition';
@@ -59,14 +59,14 @@ async function open(route: (typeof routes)[number], refuse = false) {
   await state.connectClient();
   await state.importManuscript(makeFile('book.md', '# Chapter\n\nText'));
   if (book) await state.updateTypography({ toc: { enabled: true } });
-  const show = () => book ? state.setBookOptionsOpen(true) : state.setImposeOptionsOpen(true);
+  const show = () => book ? state.setBookOptionsOpen(true) : state.setSignaturesDialogOpen(true);
   const modal = () => store.getState().activeModal;
   show();
   await act(async () => {
     root.render(
       <I18nProvider initialLocale="en">
         <StudioStoreContext.Provider value={store}>
-          {book ? <BookOptionsDialog fontFamilies={[]} /> : <ImposeOptionsDialog />}
+          {book ? <BookOptionsDialog fontFamilies={[]} /> : <SignaturesDialog />}
         </StudioStoreContext.Provider>
       </I18nProvider>,
     );
@@ -167,10 +167,6 @@ describe.each(routes)('draft ownership on the way to $child', (route) => {
     expect(modal()?.kind).toBe(route.parent);
     expect(control(route.field).value).toBe(route.value);
     expect(control(route.field).getAttribute('aria-invalid')).toBe('true');
-    if (route.child === 'signatures') {
-      await click('dialog-dirty-discard');
-      expect(modal()?.kind).toBe(route.child);
-    }
   });
 
   it('keeps editing in a new opening even if a held write fails', async () => {
@@ -195,9 +191,9 @@ describe.each(routes)('draft ownership on the way to $child', (route) => {
 });
 
 it.each([
-  { route: routes[0], other: 'input-custom-signatures', text: '2, 1' },
-  { route: routes[0], other: 'input-custom-signatures', text: '2, x' },
-  { route: routes[1], other: 'input-toc-title', text: 'New contents' },
+  { route: signatures, other: 'input-custom-signatures', text: '2, 1' },
+  { route: signatures, other: 'input-custom-signatures', text: '2, x' },
+  { route: routes[0], other: 'input-toc-title', text: 'New contents' },
 ])('preserves a new $other draft "$text" while Close is pending', async ({ route, other, text }) => {
   const { modal, release, close, writes } = await open(route);
   await click(close);
@@ -210,11 +206,42 @@ it.each([
 });
 
 it('keeps a newer field visible when a previous section reports a refusal', async () => {
-  const { modal, release } = await open(routes[1], true);
-  await click(routes[1].leave);
+  const { modal, release } = await open(routes[0], true);
+  await click(routes[0].leave);
   await click('options-section-pages');
   await edit('input-toc-title', 'Still typing');
   await release();
   expect(modal()?.kind).toBe('bookOptions');
   expect(control('input-toc-title').value).toBe('Still typing');
+});
+
+describe('a Signatures row that leaves for its sheet', () => {
+  it('leaves once the draft it saved first is current', async () => {
+    const { modal, writes, release } = await open(signatures);
+    await click('sig-dialog-jump-1');
+    expect(modal()?.kind).toBe('signatures');
+    expect(writes()).toHaveLength(1);
+    await release();
+    expect(modal()).toBeNull();
+    expect(writes()).toHaveLength(1);
+  });
+
+  it('asks before discarding a refused draft, and leaves only on Discard', async () => {
+    const { modal, release } = await open(signatures, true);
+    await click('sig-dialog-jump-1');
+    await release();
+    expect(modal()?.kind).toBe('signatures');
+    expect(control(signatures.field).getAttribute('aria-invalid')).toBe('true');
+    await click('dialog-dirty-discard');
+    expect(modal()).toBeNull();
+  });
+
+  it('stays for a newer edit made while the draft was saving', async () => {
+    const { modal, release } = await open(signatures);
+    await click('sig-dialog-jump-1');
+    await edit('input-custom-signatures', '2, 1');
+    await release();
+    expect(modal()?.kind).toBe('signatures');
+    expect(control('input-custom-signatures').value).toBe('2, 1');
+  });
 });

@@ -39,7 +39,10 @@
   display: block;
 }
 
-.sig3dWrap [data-link] {
+/* Only a part with a field in this dialog takes a click. */
+.sig3dWrap[data-links~='gathering'] [data-link='gathering'],
+.sig3dWrap[data-links~='collation'] [data-link='collation'],
+.sig3dWrap[data-links~='sewing'] [data-link='sewing'] {
   cursor: pointer;
 }
 

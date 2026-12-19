@@ -736,3 +736,27 @@
     grid-template-columns: repeat(auto-fill, minmax(92px, 1fr));
   }
 }
+
+/* QOptionsDialog list stage: rows taller together than the stage, under a fixed head. */
+.stageListHead {
+  font-size: var(--q-text-xs);
+  color: var(--q-ink-secondary);
+}
+
+.stageList {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.stageListRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--q-space-3);
+  padding: var(--q-space-2) var(--q-space-3);
+  border-radius: var(--q-radius-sm);
+  border: var(--q-border-w) solid var(--q-border-subtle);
+  background: var(--q-bg-surface-subtle);
+  font-size: var(--q-text-sm);
+}

@@ -127,12 +127,11 @@ export function activeModalOf<K extends StudioModalKind>(
  */
 export function suspendedModalOf(
   s: Pick<StudioState, 'activeModal'>,
-): 'bookOptions' | 'imposeOptions' | null {
+): 'bookOptions' | null {
   const modal = s.activeModal;
   if (!modal) return null;
   if (modal.kind === 'assets' && modal.returnToBookOptions) return 'bookOptions';
   if (modal.kind === 'pageDesign' && modal.target.returnToBookOptions) return 'bookOptions';
-  if (modal.kind === 'signatures' && modal.returnToImposeOptions) return 'imposeOptions';
   return null;
 }
 

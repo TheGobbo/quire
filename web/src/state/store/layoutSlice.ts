@@ -262,7 +262,7 @@ export function createLayoutSlice(
     });
   };
 
-  // Keep diagnostics signature_plan synced so the Signatures Map, preview and Status Bar
+  // Keep diagnostics signature_plan synced so the Signatures dialog, preview and Status Bar
   // update live without a background re-impose. The engine replans the compiled book from its
   // real page count; the word-count estimate is never a stand-in for it. Its warnings come
   // along so page-range / custom-signature warnings never go stale.

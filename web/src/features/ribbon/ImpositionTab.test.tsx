@@ -47,25 +47,17 @@ async function mount() {
 
 /** The Impose Options fields for the printer, with the dialog's own option words. */
 function dialogPrinterFields() {
-  const noopText = { draft: null, error: null, setDraft: () => {}, commit: async () => {}, cancel: () => {} };
   const noop = () => {};
   const duplex = buildImposeOptionsSections({
     bounds: TEST_CONTRACT_BOUNDS.imposition,
     summary: null,
-    minimumSheets: 0,
-    previewFresh: true,
     stackSheets: 500,
     stackMm: 52.5,
     stackNote: null,
-    customSigsField: noopText,
-    pageRangeField: noopText,
     t: defaultTranslator.t,
     formatNumber: defaultTranslator.formatNumber,
-    onSelectPreset: noop,
     onEditStack: noop,
     onCaliperChange: noop,
-    onCustomSigsDraftChange: noop,
-    onOpenSignaturesMap: noop,
     outputHeld: false,
     onDownloadCalibrationSheet: noop,
     onPrinterTrue: noop,

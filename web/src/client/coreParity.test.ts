@@ -39,7 +39,8 @@ import { PAGE_PAPER_RESET_FIELDS } from '@/features/pagePaper/pagePaper.options'
 import { markDash, markInk } from '@/features/imposeFigures/ImposePreview';
 import { frameAt } from '@/features/imposeFigures/imposePreviewStage';
 import { collectEngineWarnings } from '@/features/panels/inspectorWarnings';
-import { buildSignaturesMapSettingsSections } from '@/features/panels/SignaturesMapDialog';
+import { buildSignaturesSections } from '@/features/signatures/signatures.options';
+import { SIGNATURES_RESET_FIELDS } from '@/features/signatures/signaturesModel';
 import { defaultTranslator } from '@/i18n';
 import { BOOKLESS_IMPOSITION, BOOKLESS_SHEET_RANGE } from '@/features/ribbon/booklessImposition';
 import {
@@ -551,6 +552,7 @@ describe('quire-core mirror parity', () => {
       margins,
       ...Object.values(BOOK_OPTIONS_RESET_FIELDS),
       ...Object.values(IMPOSE_OPTIONS_RESET_FIELDS),
+      ...Object.values(SIGNATURES_RESET_FIELDS),
     ];
     const named = {
       typography: new Set<string>(dialogs.flatMap((fields) => fields.typography ?? [])),
@@ -560,13 +562,11 @@ describe('quire-core mirror parity', () => {
     for (const side of ['typography', 'imposition'] as const) {
       expect([...named[side]].filter((key) => !core[side].includes(key)), side).toEqual([]);
     }
-    // What no dialog resets yet: the body type on the Typeset ribbon, and the Signatures Map.
+    // What no dialog resets: the body type, which the Typeset ribbon sets inline.
     expect(core.typography.filter((key) => !named.typography.has(key)).sort()).toEqual([
       'font_family', 'font_size_pt', 'hyphenate', 'indent_em', 'justify', 'leading_pt', 'widow_orphan_control',
     ]);
-    expect(core.imposition.filter((key) => !named.imposition.has(key)).sort()).toEqual([
-      'back_flyleaves', 'balance_signatures', 'blank_placement', 'front_flyleaves', 'uniform_signatures',
-    ]);
+    expect(core.imposition.filter((key) => !named.imposition.has(key))).toEqual([]);
     // Each setting has one home, so one section resets it.
     const twice = (side: 'typography' | 'imposition') => {
       const seen = new Map<string, number>();
@@ -1119,7 +1119,7 @@ describe('quire-core mirror parity', () => {
     );
 
     // SheetControls.tsx reads sheet_width_mm and sheet_height_mm from ContractBounds['imposition'],
-    // while Impose Options & Signatures Map bind every core numeric field through QOptionsField.
+    // while Impose Options & Signatures bind every core numeric field through QOptionsField.
     const sheetControlsSrc = readRust('web/src/features/ribbon/SheetControls.tsx');
     expect(sheetControlsSrc).toContain('bounds?.sheet_width_mm.min');
     expect(sheetControlsSrc).toContain('bounds?.sheet_width_mm.max');
@@ -1136,20 +1136,13 @@ describe('quire-core mirror parity', () => {
     const imposeSections = buildImposeOptionsSections({
       bounds: TEST_CONTRACT_BOUNDS.imposition,
       summary: null,
-      minimumSheets: 8,
-      previewFresh: true,
       stackSheets: 500,
       stackMm: 52.5,
       stackNote: null,
-      customSigsField: noopTextField,
-      pageRangeField: noopTextField,
       t: (k) => k,
       formatNumber: (n) => String(n),
-      onSelectPreset: () => {},
       onEditStack: () => {},
       onCaliperChange: () => {},
-      onCustomSigsDraftChange: () => {},
-      onOpenSignaturesMap: () => {},
       outputHeld: false,
       onDownloadCalibrationSheet: () => {},
       onPrinterTrue: () => {},
@@ -1167,7 +1160,6 @@ describe('quire-core mirror parity', () => {
     });
     expect(numericImposeBounds).toEqual(
       expect.arrayContaining([
-        'sheets_per_signature',
         'print_offset_x_mm',
         'print_offset_y_mm',
         'back_offset_x_mm',
@@ -1179,25 +1171,32 @@ describe('quire-core mirror parity', () => {
         'sewing_tape_width_mm',
       ]),
     );
-    const sigMapSections = buildSignaturesMapSettingsSections((k) => k);
-    const numericSigMapBounds: string[] = [];
-    walkSectionFields(sigMapSections, ({ field }) => {
+    const signaturesSections = buildSignaturesSections({
+      bounds: TEST_CONTRACT_BOUNDS.imposition,
+      minimumSheets: 8,
+      previewFresh: true,
+      customSigsField: noopTextField,
+      pageRangeField: noopTextField,
+      t: (k) => k,
+      onSelectPreset: () => {},
+      onCustomSigsDraftChange: () => {},
+    });
+    const numericSignaturesBounds: string[] = [];
+    walkSectionFields(signaturesSections, ({ field }) => {
       if (field.control === 'number' || field.boundKey) {
         const key = field.boundKey ?? field.id;
         expect(
           getOptionsBound(TEST_CONTRACT_BOUNDS.imposition, key),
-          `Signatures Map bound ${key}`,
+          `Signatures bound ${key}`,
         ).toBeDefined();
-        numericSigMapBounds.push(key);
+        numericSignaturesBounds.push(key);
       }
     });
-    expect(numericSigMapBounds).toEqual(
-      expect.arrayContaining(['front_flyleaves', 'back_flyleaves']),
-    );
+    expect(numericSignaturesBounds.sort()).toEqual(['back_flyleaves', 'front_flyleaves', 'sheets_per_signature']);
     const imposeControlsSrc = readRust('web/src/features/imposeOptions/ImposeOptionsControls.tsx');
     expect(imposeControlsSrc).toContain('min={bounds.creep_mm.min}');
     expect(imposeControlsSrc).toContain('max={bounds.creep_mm.max}');
-    expect(readRust('web/src/features/imposeOptions/imposeOptionsModel.ts')).toContain(
+    expect(readRust('web/src/features/signatures/signaturesModel.ts')).toContain(
       'if (n < sheetsBounds.min || n > sheetsBounds.max)',
     );
     const imposeDialogSrc = readRust('web/src/features/imposeOptions/ImposeOptionsDialog.tsx');

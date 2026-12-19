@@ -530,7 +530,7 @@ test.describe('Direct PDF Import & Imposition Workflow (Dual Runtime)', () => {
 
     // Reject repeated open ranges that overflow the selection budget. The corrected
     // signed bounds must use the engine's source order in the sidebar and spread.
-    await page.getByTestId('ribbon-impose-options').click();
+    await page.getByTestId('ribbon-signatures-map').click();
     const range = page.getByTestId('input-page-range');
     await range.fill('1-,'.repeat(400) + '1-');
     await range.press('Enter');
@@ -538,7 +538,8 @@ test.describe('Direct PDF Import & Imposition Workflow (Dual Runtime)', () => {
     await range.fill('+17-+32');
     await range.press('Enter');
     await expect(page.getByTestId('page-range-error')).toHaveCount(0);
-    await page.getByTestId('impose-options-dialog').getByRole('button', { name: 'Close' }).click();
+    await page.getByTestId('signatures-close').click();
+    await expect(page.getByTestId('signatures-dialog')).toBeHidden();
     await expect(page.getByTestId('pdf-sig-jump-1')).toContainText('pp. 17–32');
     await page.getByTestId('view-mode-spread').click();
     await page.getByTestId('pdf-sig-jump-1').click();
@@ -578,7 +579,7 @@ test.describe('Direct PDF Import & Imposition Workflow (Dual Runtime)', () => {
     await page.goto('/studio');
     await importPdfFromWelcome(page, 'book.pdf', SAMPLE_PDF_16, 'The Typeset Monograph');
     await expect(id('imposed-sheet-stage')).toBeVisible();
-    await id('ribbon-impose-options').click();
+    await id('ribbon-signatures-map').click();
     const input = id('input-page-range');
     const replies = await withImpositionReplies(page, async (hold) => {
       const retype = (range: string, next = range) => hold(async () => {
@@ -594,12 +595,12 @@ test.describe('Direct PDF Import & Imposition Workflow (Dual Runtime)', () => {
       await retype('1-21');
       await expect(id('page-range-error')).toContainText('exceeds');
       await retype('7-8');
-      await expect(id('impose-options-warnings')).toContainText('2 of 16');
-      await expect(id('impose-options-warnings')).not.toContainText('estimates until the book is typeset');
+      await expect(id('signatures-warnings')).toContainText('2 of 16');
+      await expect(id('signatures-warnings')).not.toContainText('estimates until the book is typeset');
       await expect(id('page-range-error')).toHaveCount(0);
       await retype('1-4', '7-8');
-      await id('impose-options-close').click();
-      await expect(id('impose-options-dialog')).toBeHidden();
+      await id('signatures-close').click();
+      await expect(id('signatures-dialog')).toBeHidden();
       await expect(id('pdf-sig-jump-1')).toContainText('7–8');
     });
     expect(replies.map(({ patch }) => patch.page_range)).toEqual(['1-21', '7-8', '1-4', '7-8']);

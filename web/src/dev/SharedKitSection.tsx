@@ -31,6 +31,8 @@ import { Layers, Ruler, SlidersHorizontal } from '@/ui/icons';
 import styles from './KitchenSink.module.css';
 
 type StageTab = 'chapter' | 'spread' | 'pages';
+/** The options dialog's drawings: two figures and a long list that scrolls inside the stage. */
+type OptionsDemoView = 'chapter' | 'spread' | 'list';
 
 interface OptionsDemoValues {
   style: 'classic' | 'modern';
@@ -67,6 +69,8 @@ export function SharedKitSection() {
   const [sheetDemo, setSheetDemo] = useState<'auto' | 'full' | null>(null);
   const [optionsDialogOpen, setOptionsDialogOpen] = useState(false);
   const [optionsRailMode, setOptionsRailMode] = useState<'sections' | 'subjects'>('sections');
+  const [optionsStartView, setOptionsStartView] = useState<OptionsDemoView | undefined>(undefined);
+  const [listPressed, setListPressed] = useState<number | null>(null);
   const [demoSubjectId, setDemoSubjectId] = useState<string>('title');
   const [checks, setChecks] = useState<[boolean, boolean]>([true, false]);
   const [textCase, setTextCase] = useState<QTextCase>('small_caps');
@@ -84,7 +88,7 @@ export function SharedKitSection() {
     },
     'Enter at least one visible glyph',
   );
-  const optionsDemoSection: OptionsSectionDef<OptionsDemoValues, 'heading' | 'heads', 'chapter' | 'spread'> = {
+  const optionsDemoSection: OptionsSectionDef<OptionsDemoValues, 'heading' | 'heads', OptionsDemoView> = {
     id: 'ks-options-demo',
     label: 'QOptionsSheet & QOptionsField (property sheet, in-row cut)',
     icon: <SlidersHorizontal size={14} aria-hidden="true" />,
@@ -227,7 +231,7 @@ export function SharedKitSection() {
   const optionsDialogSections: readonly OptionsSectionDef<
     OptionsDemoValues,
     'heading' | 'heads',
-    'chapter' | 'spread'
+    OptionsDemoView
   >[] = [
     {
       id: 'opener',
@@ -582,6 +586,7 @@ export function SharedKitSection() {
               testId="ks-open-options-dialog"
               onClick={() => {
                 setOptionsRailMode('sections');
+                setOptionsStartView(undefined);
                 setOptionsDialogOpen(true);
               }}
             >
@@ -590,9 +595,22 @@ export function SharedKitSection() {
             <QButton
               variant="secondary"
               size="xs"
+              testId="ks-open-options-list"
+              onClick={() => {
+                setOptionsRailMode('sections');
+                setOptionsStartView('list');
+                setOptionsDialogOpen(true);
+              }}
+            >
+              Open QOptionsDialog (scrolling list stage)
+            </QButton>
+            <QButton
+              variant="secondary"
+              size="xs"
               testId="ks-open-options-subjects"
               onClick={() => {
                 setOptionsRailMode('subjects');
+                setOptionsStartView(undefined);
                 setOptionsDialogOpen(true);
               }}
             >
@@ -615,6 +633,7 @@ export function SharedKitSection() {
             }
             testId="ks-options-dialog"
             sections={optionsDialogSections}
+            initialView={optionsStartView}
             values={optValues}
             bounds={OPTIONS_DEMO_BOUNDS}
             onChange={(patch) => setOptValues((prev) => ({ ...prev, ...patch }))}
@@ -643,8 +662,35 @@ export function SharedKitSection() {
               views: [
                 { id: 'chapter', label: 'Chapter' },
                 { id: 'spread', label: 'Body Spread' },
+                { id: 'list', label: 'List', testId: 'ks-opt-view-list' },
               ],
-              render: ({ view, values: v, activePart, linkPartProps }) => ({
+              render: ({ view, values: v, activePart, linkPartProps }) => view === 'list' ? {
+                // A list longer than the stage scrolls inside it, under a scroll cue.
+                scroll: true,
+                head: (
+                  <span className={styles.stageListHead} data-testid="ks-opt-list-head">
+                    40 signatures · the head stays above the rows
+                  </span>
+                ),
+                caption: `Pressed: ${listPressed ?? 'none'}`,
+                figure: (
+                  <div role="list" aria-label="Signatures" className={styles.stageList} data-testid="ks-opt-list">
+                    {Array.from({ length: 40 }, (_, i) => (
+                      <div key={i} role="listitem" className={styles.stageListRow}>
+                        <span>Signature {i + 1}</span>
+                        <QButton
+                          variant="secondary"
+                          size="xs"
+                          testId={`ks-opt-list-row-${i + 1}`}
+                          onClick={() => setListPressed(i + 1)}
+                        >
+                          PDF
+                        </QButton>
+                      </div>
+                    ))}
+                  </div>
+                ),
+              } : ({
                 notToScale: true,
                 notToScaleLabel: 'Not to scale',
                 notToScaleTip: 'Schematic preview showing linked part state.',

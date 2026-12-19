@@ -357,7 +357,7 @@ export function createRenderSlice(
   const reviewExport = (preflight: ExportPreflightState) => {
     const sources = preflightSources(get());
     const { count, blocked } = printPreflight(preflight, sources, deps.i18n);
-    // The Signatures Map already lists drafts beside its download controls.
+    // The Signatures dialog already lists drafts beside its download controls.
     const showDrafts = !preflight.delivery || get().activeModal?.kind !== 'signatures';
     // The whole sheets PDF always shows the print choices it was made with before it downloads.
     const sheets = preflight.kind === 'imposed' && !preflight.delivery;
@@ -623,7 +623,7 @@ export function createRenderSlice(
         if (!(await ensureExportCompile(volId, current, fetchPdf)) || !current()) return;
         const preflight: ExportPreflightState = { kind, delivery };
         // A changed setting can leave fewer signatures than when the download was asked for:
-        // the Signatures Map shows the ones the book has now.
+        // the Signatures dialog maps the ones the book has now.
         const signatures = get().diagnostics?.signature_plan.sheets_per_sig.length;
         if (delivery?.type === 'signature' && signatures !== undefined && delivery.signatureIndex > signatures) {
           get().setSignaturesDialogOpen(true);

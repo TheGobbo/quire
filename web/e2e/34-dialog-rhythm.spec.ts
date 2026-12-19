@@ -150,15 +150,15 @@ test.describe('narrow touch dialogs', () => {
     await importEpubFromWelcome(page, 'prueba.epub', book, 'Prueba');
     await page.getByTestId('ribbon-tab-impose').click();
     await expectHeaderCurve(page.getByTestId('phone-ribbon-sheet'));
-    await page.getByTestId('ribbon-impose-options').click();
-    const sheet = page.getByTestId('impose-options-dialog').locator('[data-q-slot="options-sheet"]');
+    await page.getByTestId('ribbon-signatures-map').click();
+    const sheet = page.getByTestId('signatures-dialog').locator('[data-q-slot="options-sheet"]');
     await expect(sheet).toBeVisible();
-    await expectHeaderCurve(page.getByTestId('impose-options-dialog'));
-    for (const id of ['input-custom-signatures', 'input-page-range', 'impose-options-open-signatures-map']) {
+    await expectHeaderCurve(page.getByTestId('signatures-dialog'));
+    for (const id of ['input-custom-signatures', 'input-page-range']) {
       const control = (await sheet.getByTestId(id).boundingBox())!;
       const area = (await sheet.boundingBox())!;
       expect(control.x + control.width, id).toBeLessThanOrEqual(area.x + area.width + 0.5);
-      if (id.startsWith('input-')) expect(control.width, id).toBeCloseTo(area.width, 0);
+      expect(control.width, id).toBeCloseTo(area.width, 0);
     }
   });
 });

@@ -13,7 +13,7 @@ import { blocksPrint, imageWarningHint, isOversizedImage } from './inspectorWarn
 
 /**
  * The last check before a PDF download. Print Sheets PDF always opens it, to confirm the print
- * choices the sheets were made with. The Reading PDF and the Signatures Map downloads open it
+ * choices the sheets were made with. The Reading PDF and the Signatures downloads open it
  * when Craft Inspector has findings, a finding blocks the print, or Text view has unsaved drafts
  * the PDF leaves out.
  */
@@ -101,8 +101,8 @@ export function ExportPreflightDialog() {
     </div>
   );
   // Each Change opens Impose Options or Page & Paper on the section that holds its setting, and
-  // closing the dialog asks for the same file again. A Signatures Map download offers no Change, except to check
-  // a printer that was never checked: that closes the Signatures Map first.
+  // closing the dialog asks for the same file again. A Signatures download offers no Change, except to check
+  // a printer that was never checked: that closes the Signatures dialog first.
   const choice = (
     row: string, label: string, value: string, selector: string,
     { action = t('preflight.change'), beacon = label, always = false, paper = false } = {},
@@ -119,7 +119,7 @@ export function ExportPreflightDialog() {
             ariaDescribedBy={`${rowId}-${row}`}
             onClick={() => {
               cancelExportPreflight();
-              if (delivery) setSignaturesDialogOpen(false, { returnToImposeOptions: false });
+              if (delivery) setSignaturesDialogOpen(false);
               const back = { returnToPrintCheck: true, delivery: requested };
               if (paper) showPagePaperControl({ selector, label: beacon }, back);
               else showImposeControl(selector, beacon, back);
@@ -164,7 +164,7 @@ export function ExportPreflightDialog() {
               onClick={() => {
                 cancelExportPreflight();
                 if (delivery) {
-                  setSignaturesDialogOpen(false, { returnToImposeOptions: false });
+                  setSignaturesDialogOpen(false);
                 }
                 openInspector({
                   sections: listedSections,

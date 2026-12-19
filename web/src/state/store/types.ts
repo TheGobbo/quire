@@ -91,12 +91,12 @@ export interface PrintCheckReturn {
   delivery?: SignaturesDelivery;
 }
 
-/** A Signatures Map download: one signature's PDF or the ZIP of all of them. */
+/** A Signatures download: one signature's PDF or the ZIP of all of them. */
 export type SignaturesDelivery =
   | { type: 'signature'; signatureIndex: number }
   | { type: 'all_signatures_zip' };
 
-/** Non-default download target gated by the export preflight (e.g. Signatures Map downloads). */
+/** Non-default download target gated by the export preflight (e.g. Signatures downloads). */
 export type ExportPreflightDelivery = SignaturesDelivery & {
   /** Absent until the initial safety checks allow rendering the requested file. */
   file?: PrintExport;
@@ -109,7 +109,7 @@ export type ExportPreflightDelivery = SignaturesDelivery & {
 export interface ExportPreflightState {
   kind: 'reading' | 'imposed';
   imposed?: HeldExportImposed;
-  /** Present when confirming the preflight delivers a Signatures Map export instead of the full PDF. */
+  /** Present when confirming the preflight delivers a Signatures export instead of the full PDF. */
   delivery?: ExportPreflightDelivery;
 }
 
@@ -148,14 +148,10 @@ export type StudioModal =
   | { kind: 'pagePaper'; returnToPrintCheck?: true; delivery?: SignaturesDelivery }
   /**
    * `returnToPrintCheck` asks for the same file again when it closes, which opens its check:
-   * Print Sheets PDF, or the Signatures Map download `delivery` names.
+   * Print Sheets PDF, or the Signatures download `delivery` names.
    */
   | { kind: 'imposeOptions'; returnToPrintCheck?: true; delivery?: SignaturesDelivery }
-  /**
-   * `returnToImposeOptions` reopens Impose Options when the Signatures Map closes, with the
-   * `returnToPrintCheck` and `delivery` it had.
-   */
-  | { kind: 'signatures'; returnToImposeOptions: boolean; returnToPrintCheck?: true; delivery?: SignaturesDelivery }
+  | { kind: 'signatures' }
   | { kind: 'pageDesign'; target: PageDesignTarget }
   /** Split into Books, with an optional suggested pages-per-book target. */
   | { kind: 'splitBooks'; targetPages?: number }
@@ -654,7 +650,7 @@ export interface StudioActions {
    */
   setPagePaperOpen: (open: boolean, options?: PrintCheckReturn) => void;
   setImposeOptionsOpen: (open: boolean, options?: PrintCheckReturn) => void;
-  setSignaturesDialogOpen: (open: boolean, options?: { returnToImposeOptions?: boolean }) => void;
+  setSignaturesDialogOpen: (open: boolean) => void;
   setPageDesignTarget: (
     target: PageDesignTarget | null,
     opts?: { skipReturnToBookOptions?: boolean },

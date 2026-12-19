@@ -170,23 +170,15 @@ describe('createStudioStore (workspace dialogs never stack)', () => {
     handle.dispose();
   });
 
-  it('hands Impose Options to the Signatures Map and gets it back on close', async () => {
+  it('replaces Impose Options with Signatures and closes Signatures to the canvas', async () => {
     const handle = await openBook();
     const { store } = handle;
 
-    // Impose Options opens the map first, then closes itself; that close is a no-op.
     store.getState().setImposeOptionsOpen(true);
-    store.getState().setSignaturesDialogOpen(true, { returnToImposeOptions: true });
-    store.getState().setImposeOptionsOpen(false);
-    expect(store.getState().activeModal).toEqual({
-      kind: 'signatures',
-      returnToImposeOptions: true,
-    });
-    store.getState().setSignaturesDialogOpen(false);
-    expect(store.getState().activeModal).toEqual({ kind: 'imposeOptions' });
-
-    // A map opened directly closes to the canvas.
     store.getState().setSignaturesDialogOpen(true);
+    // Closing a dialog that is no longer active changes nothing.
+    store.getState().setImposeOptionsOpen(false);
+    expect(store.getState().activeModal).toEqual({ kind: 'signatures' });
     store.getState().setSignaturesDialogOpen(false);
     expect(store.getState().activeModal).toBeNull();
 
@@ -216,7 +208,6 @@ describe('createStudioStore (workspace dialogs never stack)', () => {
     const handOffs: Array<(s: StudioStore) => void> = [
       (s) => s.setAssetsOpen(true, { returnToBookOptions: true }),
       (s) => s.setPageDesignTarget({ kind: 'title_page', returnToBookOptions: true }),
-      (s) => s.setSignaturesDialogOpen(true, { returnToImposeOptions: true }),
       ...KINDS.map((kind) => OPEN[kind]),
     ];
     for (const open of handOffs) {

@@ -11,7 +11,7 @@ import styles from './SpreadView.module.css';
 
 /**
  * Test Print samples one page or groups nearby pages on a single sheet.
- * The Signatures Map offers the book's imposed signatures in their actual page order.
+ * The Signatures dialog maps the book's imposed signatures in their actual page order.
  */
 export function TestPrintDialog({
   open,

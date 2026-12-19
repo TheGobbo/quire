@@ -81,9 +81,9 @@ const AssetsDialog = lazy(() =>
 const CommandPalette = lazy(() =>
   import('@/features/panels/CommandPalette').then((m) => ({ default: m.CommandPalette })),
 );
-const SignaturesMapDialog = lazy(() =>
-  import('@/features/panels/SignaturesMapDialog').then((m) => ({
-    default: m.SignaturesMapDialog,
+const SignaturesDialog = lazy(() =>
+  import('@/features/signatures').then((m) => ({
+    default: m.SignaturesDialog,
   })),
 );
 const BookshelfDialog = lazy(() =>
@@ -786,11 +786,11 @@ function StudioOverlays() {
       {activeModal === 'signatures' && (
         <LazyDialogSlot
           resetKey={activeModal}
-          title={t('impose.signaturesMap')}
+          title={t('impose.section.signatures')}
           onClose={() => store.getState().setSignaturesDialogOpen(false)}
           onError={notifyLoadError}
         >
-          <SignaturesMapDialog />
+          <SignaturesDialog />
         </LazyDialogSlot>
       )}
       {commandPaletteOpen && (

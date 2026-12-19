@@ -7,6 +7,7 @@ import ts from 'typescript';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { TestPrintDialog } from '@/features/canvas/TestPrintDialog';
 import { ExportManuscriptDialog } from '@/features/exportManuscript';
+import { SignaturesDialog } from '@/features/signatures';
 import { I18nProvider } from '@/i18n';
 import { createStudioStore } from '@/state/store/createStudioStore';
 import { createMockClient, makeFile } from '@/state/store/testHarness';
@@ -14,7 +15,6 @@ import type { StudioStore } from '@/state/store/types';
 import { StudioStoreContext } from '@/state/studioStore';
 import { BookshelfDialog } from './BookshelfDialog';
 import { ExportPreflightDialog } from './ExportPreflightDialog';
-import { SignaturesMapDialog } from './SignaturesMapDialog';
 
 // React only flushes act() updates where the environment says it supports them.
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -100,12 +100,12 @@ const printExport =
     expect(triggerDownload).toHaveBeenCalledTimes(1);
   };
 
-/** The Signatures map carries the note above its plan, so it is read before either download. */
+/** The Signatures dialog carries the note beside its settings, so it is read before either download. */
 const signaturesMapDownload =
   (control: string): Surface =>
   async ({ store, triggerDownload, render, byTestId }, withDraft) => {
     act(() => store.getState().setSignaturesDialogOpen(true));
-    render(<SignaturesMapDialog />);
+    render(<SignaturesDialog />);
     expect(byTestId('signatures-dialog')).not.toBeNull();
     const note = byTestId('signatures-map-drafts-note');
     if (withDraft) expect(note?.textContent).toContain(NOTE);

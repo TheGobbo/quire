@@ -120,6 +120,9 @@ export function warningActionsFor(
   function imposeOption(label: string, testId: string, beaconLabel = label): GuidedWarningAction {
     return { label, tab: 'impose', selector: `[data-testid="${testId}"]`, beaconLabel, dialog: 'imposeOptions' };
   }
+  function signaturesOption(label: string, testId: string, beaconLabel = label): GuidedWarningAction {
+    return { label, tab: 'impose', selector: `[data-testid="${testId}"]`, beaconLabel, dialog: 'signatures' };
+  }
   function typesetControl(label: string, testId: string): GuidedWarningAction {
     return { label, tab: 'typeset', selector: `[data-testid="${testId}"]`, beaconLabel: label };
   }
@@ -262,7 +265,7 @@ export function warningActionsFor(
       return {
         text: formatStructuredWarning(warn, i18n),
         actions: warn.detail?.kind === 'printed_spine_thick'
-          ? [imposeOption(t('impose.pageRange'), 'input-page-range')]
+          ? [signaturesOption(t('impose.pageRange'), 'input-page-range')]
           : [],
       };
     case 'general':
@@ -354,8 +357,8 @@ export function warningActionsFor(
       return {
         text: formatStructuredWarning(warn, i18n),
         actions: [opts.customSignatures
-          ? imposeOption(t('impose.customSigs'), 'input-custom-signatures')
-          : imposeOption(t('impose.sheetsPerSig'), 'input-sheets-per-sig')],
+          ? signaturesOption(t('impose.customSigs'), 'input-custom-signatures')
+          : signaturesOption(t('impose.sheetsPerSig'), 'input-sheets-per-sig')],
       };
     case 'creep_clips_page':
     case 'creep_excessive':
@@ -375,7 +378,7 @@ export function warningActionsFor(
     case 'page_range_invalid':
       return {
         text: formatStructuredWarning(warn, i18n),
-        actions: [imposeOption(t('impose.pageRange'), 'input-page-range', t('inspector.beaconPageRange'))],
+        actions: [signaturesOption(t('impose.pageRange'), 'input-page-range', t('inspector.beaconPageRange'))],
       };
     case 'empty_signature_pass':
       if (warn.detail?.kind === 'blank_signature_selection') {
@@ -395,19 +398,13 @@ export function warningActionsFor(
     case 'uniform_signature_padding':
       return {
         text: formatStructuredWarning(warn, i18n),
-        actions: [{
-          label: t('sig.uniform'),
-          tab: 'impose',
-          selector: '[data-testid="sig-dialog-uniform-sigs"]',
-          beaconLabel: t('sig.uniform'),
-          dialog: 'signatures',
-        }],
+        actions: [signaturesOption(t('sig.uniform'), 'sig-dialog-uniform-sigs')],
       };
     case 'custom_signatures_mismatch':
       return {
         text: formatStructuredWarning(warn, i18n),
         actions: [
-          imposeOption(t('impose.customSigs'), 'input-custom-signatures', t('inspector.beaconCustomSigs')),
+          signaturesOption(t('impose.customSigs'), 'input-custom-signatures', t('inspector.beaconCustomSigs')),
         ],
       };
     case 'sheet_orientation_mismatch':

@@ -959,11 +959,11 @@ describe('Impose Options preview edits', () => {
     }
   });
 
-  it('keeps a successful Map handoff edit dirty if the structure refresh fails', async () => {
+  it('keeps a staged edit that opening Signatures saves dirty if the structure refresh fails', async () => {
     const { handle, client, state } = await openImposeOptions();
     vi.mocked(client.inspectStructure).mockRejectedValueOnce(new Error('report unavailable'));
     state().stageImposition({ creep_mm: 0.2 });
-    state().setSignaturesDialogOpen(true, { returnToImposeOptions: true });
+    state().setSignaturesDialogOpen(true);
     expect(state().impositionPending).toBe(true);
     await vi.waitFor(() => expect(handle.hasPendingPatches()).toBe(false));
     expect(state().impositionPending).toBe(false);
@@ -1688,39 +1688,6 @@ describe('createStudioStore (layout, compile & dialog handoffs)', () => {
     await store.getState().compileActiveVolume();
     expect(store.getState().volumeSettings?.toc_preview).toEqual([exactEntry]);
     expect(store.getState().volumeSettings?.compiled_signature_plan).toEqual(BASE_SIGNATURE_PLAN);
-
-    handle.dispose();
-  });
-
-  it('reopens Impose Options after closing Signatures Map when opened via handoff, unless dismissed directly', async () => {
-    const mockClient = createMockClient();
-    const handle = createStudioStore({
-      createClient: async () => mockClient,
-      localStorage: null,
-      sessionStorage: null,
-      triggerDownload: vi.fn(),
-    });
-    const { store } = handle;
-    await store.getState().connectClient();
-    await store.getState().importManuscript(makeFile('sigs.epub', [0x50, 0x4b, 0x03, 0x04]));
-
-    store.getState().setImposeOptionsOpen(true);
-    store.getState().setSignaturesDialogOpen(true, { returnToImposeOptions: true });
-    store.getState().setImposeOptionsOpen(false);
-    expect(store.getState().activeModal?.kind === 'signatures').toBe(true);
-    expect(store.getState().activeModal?.kind === 'imposeOptions').toBe(false);
-
-    // Normal close returns to Impose Options.
-    store.getState().setSignaturesDialogOpen(false);
-    expect(store.getState().activeModal?.kind === 'signatures').toBe(false);
-    expect(store.getState().activeModal?.kind === 'imposeOptions').toBe(true);
-
-    // Explicit opt-out (e.g. View Sheet jump) closes Signatures Map without reopening Impose Options.
-    store.getState().setSignaturesDialogOpen(true, { returnToImposeOptions: true });
-    store.getState().setImposeOptionsOpen(false);
-    store.getState().setSignaturesDialogOpen(false, { returnToImposeOptions: false });
-    expect(store.getState().activeModal?.kind === 'signatures').toBe(false);
-    expect(store.getState().activeModal?.kind === 'imposeOptions').toBe(false);
 
     handle.dispose();
   });

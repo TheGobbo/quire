@@ -4,7 +4,14 @@ export {
   type QOptionsDialogProps,
   type RovingKeyEvent,
 } from './QOptionsDialog';
-export { QOptionsField, QOptionsNote, type QOptionsFieldProps, type QOptionsNoteProps } from './QOptionsField';
+export { QBlurCommitInput, type QBlurCommitInputProps } from './QBlurCommitInput';
+export {
+  QOptionsField,
+  QOptionsNote,
+  useOptionsDialogActions,
+  type QOptionsFieldProps,
+  type QOptionsNoteProps,
+} from './QOptionsField';
 export { QOptionsSheet, type QOptionsSheetProps } from './QOptionsSheet';
 export {
   getOptionsBound,
