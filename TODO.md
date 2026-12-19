@@ -125,8 +125,7 @@ record of finished work here. New features go in [docs/IDEAS.md](docs/IDEAS.md).
   against a 3.5 s budget), and vitest `tutorial/ledger.test.ts`, which times out under parallel load.
   `spacingPractice.test.tsx` is under Release checks.
 - **Studio first-visit bundle.** 1451.0 KiB, past the near-budget mark of 1445 KiB. The gate is 1520 KiB.
-- **Error codes for a missing node.** `SessionError::NodeNotFound` reports one `node_not_found` code for
-  every kind of node, so a caller cannot tell a missing chapter from a missing block.
+- **Error codes for a missing node.** `update_node`, `preview_chapter`, and sibling handlers return `invalid_input` instead of `SessionError::NodeNotFound` (`node_not_found`) for a missing node.
 - **Fixed to Fit re-anchor rounding.** Switching the page from Fixed to Fit re-anchors it with a rounding
   step. Pin the round trip in a test.
 - **Refusal names.** The empty-patch refusal and the `DA-15` transport refusals name their reason unlike the
@@ -137,10 +136,29 @@ record of finished work here. New features go in [docs/IDEAS.md](docs/IDEAS.md).
 - **Page metadata.** Check the title, description and manifest fields in `web/studio.html` and
   `web/public/manifest.webmanifest` against the current product.
 - **Unused WASM export.** No Studio code calls `admit_font_upload` from `quire-wasm`. Use it or remove it.
-- **The `sha2` dependency.** It comes in through `lopdf`. Check whether Quire can build without it.
+- **Hand-rolled SHA-256.** `crates/quire-core/src/sha256.rs` duplicates `sha2`, which is already in
+  `Cargo.lock` through `lopdf`. Switch to `sha2` or record why not.
 - **Text direction reset per volume.** A section reset should put back each volume's own text direction in a
   combined book.
 - **Bookshelf and library wording.** Some strings say "library" for the Bookshelf, such as English
   `canvas.discardDraftTip` and `canvas.shelfCountNative`. Keep Bookshelf for books and Library for fonts,
-  ornaments and presets.
-- **Small accessibility polish.** Three small items from the release audit.
+  ornaments and presets. Also lowercase the "o" in `pt-BR.json:2362` and `es.json:2362` to match the dialog
+  title.
+- **Small accessibility polish.** Name the Print tab's Printer group launcher (`PrintTab.tsx`) after Impose
+  Options, raise the coarse-pointer group launcher hit area (`buttons.module.css`) from 36×24 px to 44 px,
+  and include the signature number in each row's `Jump to sheet` `aria-label` (`SignatureMap.tsx`).
+- **Library upload on Welcome after session expiry.** In Local Native (`httpClient.ts`), uploading a font or
+  ornament from Welcome after the 15-minute empty-session TTL throws `sessionLost` on the first attempt
+  instead of retrying silently. Track `projectOpen` on `HttpClient` so `!projectOpen` retries.
+- **Summary warning for removed title paragraphs.** `import_title_paragraph_removed` is emitted per chapter
+  and shares the 256-warning cap; fold it into a single `push_structured_summary` with count and first title.
+- **Broader `2026.11.29` archive fixture.** Add a second frozen `2026.11.29` fixture covering a PDF-source
+  book, `woodcut_images` drop caps, `custom_signatures`, and `custom_fonts`.
+- **Calibration sheet guidance & verification.** Update `BACK_HINTS[2]` (`calibration.rs:101`) to name
+  **Back X and Y** explicitly, state that a verification reprint must be refolded (light-table dot alignment
+  only checks front-to-back registration and is blind to Paper middle ΔX/ΔY), and consider optional 1/4 and
+  3/4 fold rulers for Octavo and Sextodecimo scale checks.
+- **Stamp print settings into generated PDF metadata.** Write a compact summary (Quire version, fold format,
+  sheet size, flip edge, middle/back offsets, creep, caliper) into `/Info` (`/Keywords` or `/Subject`) in
+  `render_sheets` and `generate_calibration_sheet` so any printed PDF can be inspected later in PDF
+  Properties or `pdfinfo`.
