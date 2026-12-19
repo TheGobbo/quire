@@ -1107,7 +1107,7 @@
   "preflight.backsOnlyNote": "This file has one side of each sheet. Download the fronts separately.",
   "preflight.manualDuplexNote": "Print the fronts first, put the stack back in the printer, then print the backs.",
   "preflight.reversedBacksNote": "The backs come in reverse order, to match the stack as it comes out of the printer.",
-  "preflight.printerNote": "Use the same sides and paper in your printer, at actual size (100%). Print one sheet first to check.",
+  "preflight.printerNote": "Use the same sides and paper at actual size (100%), never Fit to page (scaling shifts folds). If edges clip, raise Outer sheet margin or page margins.",
   "preflight.fixFirst": "Fix this first",
   "preflight.inspectorShows": "Craft Inspector still shows",
   "preflight.gistLayout.one": "layout or binding warning",

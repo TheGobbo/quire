@@ -8,7 +8,7 @@ use super::geometry::{SourceFit, cell_origin, effective_creep_mm};
 pub(super) struct PlacementGrid<'a> {
     pub(super) spec: &'a ImpositionSpec,
     max_sheets: usize,
-    total_creep: f64,
+    pub(super) total_creep: f64,
     pub cell_w: f64,
     pub cell_h: f64,
 }

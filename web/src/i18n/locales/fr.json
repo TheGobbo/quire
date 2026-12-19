@@ -1107,7 +1107,7 @@
   "preflight.backsOnlyNote": "Ce fichier contient une seule face de chaque feuille. Téléchargez les rectos séparément.",
   "preflight.manualDuplexNote": "Imprimez d'abord les rectos, remettez la pile dans l'imprimante, puis imprimez les versos.",
   "preflight.reversedBacksNote": "Les versos sont dans l'ordre inverse, pour correspondre à la pile telle qu'elle sort de l'imprimante.",
-  "preflight.printerNote": "Utilisez les mêmes faces et le même papier dans l'imprimante, à taille réelle (100 %). Imprimez d'abord une feuille pour vérifier.",
+  "preflight.printerNote": "Utilisez les mêmes faces et le même papier à taille réelle (100 %), jamais Ajuster à la page (la mise à l'échelle décale les plis). Si les bords sont coupés, augmentez la Marge extérieure de feuille ou les marges de la page.",
   "preflight.fixFirst": "Corrigez d'abord ceci",
   "preflight.inspectorShows": "L'Inspecteur éditorial signale encore",
   "preflight.gistLayout.one": "alerte de mise en page ou de reliure",
