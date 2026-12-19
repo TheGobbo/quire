@@ -405,6 +405,7 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
       name: 'outline.md', mimeType: 'text/markdown', buffer: Buffer.from(manuscript),
     });
     await id('btn-load-more-nodes').click();
+    await expect(id('btn-load-more-nodes')).toBeHidden();
     await id('status-inspector-toggle').click();
     await id('inspector-tab-overrides').click();
     for (const [node, value] of [[61, '0.5'], [62, '1.25']] as const) {
@@ -993,7 +994,7 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
 
     await openStudio(page, { width: 1366, height: 860 });
 
-    // 1. Craft Assets & Fonts: Google Fonts link + direct .zip extraction + conflict overwrite + cleanup
+    // 1. Fonts & Ornaments: Google Fonts link + direct .zip extraction + conflict overwrite + cleanup
     await openAssetsFromPalette(page);
     const assetsDialog = page.getByTestId('assets-dialog');
     await expect(assetsDialog).toBeVisible();
@@ -1557,7 +1558,7 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     { width: 1366, height: 768 },
     { width: 390, height: 844 },
   ]) {
-    test(`a notice raised inside Craft Assets sits in its footer row beside Close and is dismissable at ${viewport.width}x${viewport.height}`, async ({
+    test(`a notice raised inside Fonts & Ornaments sits in its footer row beside Close and is dismissable at ${viewport.width}x${viewport.height}`, async ({
       page,
     }) => {
       await openStudio(page, viewport);

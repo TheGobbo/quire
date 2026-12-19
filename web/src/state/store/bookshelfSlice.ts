@@ -1,4 +1,5 @@
 import { createBrowserShelf } from '@/client/draftStore';
+import { openedBookToast } from '@/client/humanizeError';
 import { QuireError } from '@/client/types';
 import { parseDraftKey } from '@/features/canvas/readingSync';
 import { matchesTutorialBook } from '@/features/tutorial/progress';
@@ -93,7 +94,9 @@ export function createBookshelfSlice(
             await h.refreshShelfState();
             set({ bookshelfOpen: false });
           }
-          h.pushToast('ok', deps.i18n.t(opts.toastKey, { title: res.report.title }));
+          const loaded = deps.i18n.t(opts.toastKey, { title: res.report.title });
+          const toast = openedBookToast(res.report.structured_warnings, loaded, deps.i18n);
+          h.pushToast(toast.tone, toast.message);
           return true;
         },
         opts.busyLabel,

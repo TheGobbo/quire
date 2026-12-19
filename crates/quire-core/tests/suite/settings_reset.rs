@@ -615,9 +615,19 @@ fn a_reset_refuses_unknown_unresettable_partial_and_pdf_typography_fields() {
     );
     assert_eq!(view(&session).state_version, version, "nothing applied");
 
+    // A PDF refuses a typography reset with the code every other typography change gives it.
     let mut pdf = pdf_book();
-    let message = refused(reset(&mut pdf, &["font_size_pt"], &[]), "pdf typography");
-    assert!(message.contains("sheets_per_signature"), "{message}");
+    let result = reset(&mut pdf, &["font_size_pt"], &[]);
+    assert!(
+        matches!(result, Err(SessionError::UnsupportedForPdf(_))),
+        "pdf typography: {result:?}"
+    );
+    let set = pdf.set_typography(1, Default::default());
+    assert_eq!(
+        set.err().map(|e| e.code()),
+        result.err().map(|e| e.code()),
+        "reset and set refuse a PDF alike"
+    );
 }
 
 #[test]

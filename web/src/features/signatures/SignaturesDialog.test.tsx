@@ -75,11 +75,26 @@ async function mount(
   return { store, byId, shown, open, close, resetSettings };
 }
 
-it('opens on the map, or on the section and drawing of the setting it was sent to', async () => {
-  const { byId, shown, open, close } = await mount();
+it('opens Gatherings on its folding, a way in that promises the map or a signature row on the map, and a setting on its own section and drawing', async () => {
+  const { byId, shown, open, close, store } = await mount();
   await open();
+  expect(shown()).toEqual({ section: 'options-section-gatherings', view: 'signatures-view-folding' });
+  expect(byId('sig-dialog-row-1')).toBeNull();
+  // The map is one press away, and it lists the signatures.
+  await act(async () => byId('signatures-view-map')!.click());
   expect(shown()).toEqual({ section: 'options-section-gatherings', view: 'signatures-view-map' });
   expect(byId('sig-dialog-row-1')).not.toBeNull();
+  await close();
+
+  // The status bar, Test Print and a missing signature promise the map, so they open on it.
+  await act(async () => store.getState().setSignaturesDialogOpen(true, { view: 'map' }));
+  expect(shown()).toEqual({ section: 'options-section-gatherings', view: 'signatures-view-map' });
+  await close();
+
+  // Blanks & flyleaves draws on the map.
+  await open();
+  await act(async () => byId('options-section-blanks')!.click());
+  expect(shown()).toEqual({ section: 'options-section-blanks', view: 'signatures-view-map' });
   await close();
 
   for (const [selector, section, view] of [
@@ -87,7 +102,6 @@ it('opens on the map, or on the section and drawing of the setting it was sent t
     ['[data-testid="input-page-range"]', 'gatherings', 'map'],
     ['[data-testid="sig-map-blank-placement"]', 'blanks', 'map'],
     ['[data-testid="sig-dialog-back-flyleaves"]', 'blanks', 'map'],
-    // A signature row names no setting: the map shows it.
     ['[data-testid="sig-dialog-row-1"]', 'gatherings', 'map'],
   ] as const) {
     await open(selector);
@@ -128,6 +142,8 @@ it('asks before a signature PDF or the ZIP leaves with a refused Gatherings draf
   const downloadAllSignaturesZip = vi.fn(async () => {});
   store.setState({ downloadSignaturePdf, downloadAllSignaturesZip });
   await open();
+  // The signature PDFs are on the map.
+  await act(async () => byId('signatures-view-map')!.click());
   await act(async () => setInputValue(byId<HTMLInputElement>('input-custom-signatures')!, '2, x'));
 
   for (const [button, download] of [

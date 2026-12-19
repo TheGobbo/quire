@@ -225,7 +225,7 @@ export function StatusBar() {
                       className={`${styles.statusLink} ${styles.statusLinkOpen}`}
                       data-testid="status-open-signatures-map"
                       data-q-tip={t('sig.openMapTip')}
-                      onClick={() => setSignaturesDialogOpen(true)}
+                      onClick={() => setSignaturesDialogOpen(true, { view: 'map' })}
                     >
                       {tp('status.sigs', sigCount)}
                     </button>

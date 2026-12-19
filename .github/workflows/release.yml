@@ -260,7 +260,7 @@ jobs:
           BODY_PATH: ${{ runner.temp }}/RELEASE_BODY.md
         run: |
           python3 - <<'PY'
-          import datetime, glob, hashlib, json, os, subprocess, tomllib
+          import datetime, glob, hashlib, json, os, re, subprocess, tomllib
 
           tag = os.environ["GITHUB_REF_NAME"]
           repo = os.environ["GITHUB_REPOSITORY"]
@@ -317,12 +317,34 @@ jobs:
             json.dump(manifest, f, indent=2)
             f.write("\n")
 
-          # Build clean GitHub Release body (optional tag-body highlights + collapsible commit log).
+          # Build the GitHub Release body: the tag's CHANGELOG.md section, then the latest commits.
+          # GitHub refuses a body over 125,000 characters, and a year of commits passes 100,000, so
+          # the commit list is capped and the whole body is cut below the limit as a backstop.
+          MAX_COMMITS = 80
+          MAX_BODY_CHARS = 120_000
+
           def git(*args):
             r = subprocess.run(["git", *args], capture_output=True, text=True)
             return r.stdout.strip() if r.returncode == 0 else ""
 
-          tag_body = git("tag", "-l", "--format=%(contents:body)", tag)
+          def changelog_section(version):
+            # `make release` copies this section into the tag; read it here for a tag made without it.
+            lines = git("show", f"{version}:CHANGELOG.md").split("\n")
+            if f"## {version}" not in lines:
+              return ""
+            start = lines.index(f"## {version}") + 1
+            end = next((i for i in range(start, len(lines)) if lines[i].startswith("## ")), len(lines))
+            out = []
+            for line in lines[start:end]:
+              # Join wrapped lines, as scripts/changelog.mjs does: GitHub shows each newline as a break.
+              starts_block = not line.strip() or re.match(r"\s*([-*] |\d+\. |#)", line)
+              if starts_block or not out or not out[-1].strip() or out[-1].startswith("#"):
+                out.append(line)
+              else:
+                out[-1] = f"{out[-1]} {line.strip()}"
+            return "\n".join(out).strip()
+
+          notes = git("tag", "-l", "--format=%(contents:body)", tag) or changelog_section(tag)
           prev_tag = git(
             "describe", "--tags", "--abbrev=0",
             "--match", "20[0-9][0-9].[0-9][0-9].[0-9][0-9]*",
@@ -338,6 +360,13 @@ jobs:
             if subj == f"release: {tag}":
               continue
             commits.append(f"- `{sha}` {subj}")
+          shown = commits[:MAX_COMMITS]
+          noun = "commit" if len(commits) == 1 else "commits"
+          summary = (
+            f"Latest {len(shown)} of {len(commits)} commits"
+            if len(shown) < len(commits)
+            else f"{len(commits)} {noun}"
+          )
 
           compare_url = (
             f"https://github.com/{repo}/compare/{prev_tag}...{tag}"
@@ -350,23 +379,31 @@ jobs:
             f"- **Browser app (offline PWA):** {homepage}/download",
             f"- **Open Studio directly:** {homepage}/studio",
           ]
-          if tag_body:
-            sections += ["", tag_body]
+          if notes:
+            sections += ["", notes]
           sections += [
             "",
             "> **First-run notes (unsigned community builds):** On macOS, open `Quire.app` once, then allow it under *System Settings -> Privacy & Security -> Open Anyway*. On Windows SmartScreen, click **More info -> Run anyway**. On Linux, extract the tarball and run `./quire` (requires glibc 2.39+ / Ubuntu 24.04 or newer). Verify your download against `SHA256SUMS.txt` (`sha256sum --ignore-missing -c SHA256SUMS.txt` on Linux, `shasum -a 256` on macOS, or `Get-FileHash` on Windows).",
             "",
-            f"<details>",
-            f"<summary>Full changelog ({len(commits)} {'commit' if len(commits) == 1 else 'commits'})</summary>",
+            f"**Full changelog:** {compare_url}",
             "",
-            *(commits or ["- Initial release."]),
+            "<details>",
+            f"<summary>{summary}</summary>",
             "",
-            f"**Full Changelog:** {compare_url}",
+            *(shown or ["- Initial release."]),
+            "",
             "</details>",
             "",
           ]
+          body = "\n".join(sections)
+          if len(body) > MAX_BODY_CHARS:
+            tail = f"\n\nThese notes were cut to fit GitHub. Full changelog: {compare_url}\n"
+            body = body[: MAX_BODY_CHARS - len(tail) - len("\n</details>")].rsplit("\n", 1)[0]
+            if body.count("<details>") > body.count("</details>"):
+              body += "\n</details>"
+            body += tail
           with open(body_path, "w", encoding="utf-8") as f:
-            f.write("\n".join(sections))
+            f.write(body)
           PY
 
       - name: Publish GitHub Release

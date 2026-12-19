@@ -1,7 +1,7 @@
 use super::*;
 use crate::opf::parse_ncx;
 use quire_core::importer::budget;
-use quire_core::importer::postprocess::{is_text_scene_break, strip_duplicate_leading_heading};
+use quire_core::importer::postprocess::{duplicate_leading_heading_range, is_text_scene_break};
 use quire_core::importer::zip_io::resolve_path;
 use quire_core::model::Inline;
 
@@ -49,8 +49,10 @@ fn scene_breaks_and_heading_dedup_recognized() {
         Block::paragraph(vec![Inline::Text("Chapter 224: Title".into())]),
         Block::paragraph(vec![Inline::Text("Story begins.".into())]),
     ];
-    let deduped = strip_duplicate_leading_heading(blocks, "Chapter 224: Title");
-    assert_eq!(deduped.len(), 1);
+    assert_eq!(
+        duplicate_leading_heading_range(&blocks, "Chapter 224: Title"),
+        Some(0..1)
+    );
 }
 
 #[test]
@@ -64,9 +66,10 @@ fn duplicate_heading_variants_half_title_cleanup_and_single_file_h2_splitting() 
         Block::heading(2, vec![Inline::Text("Chapter 1 — The Beginning".into())]),
         Block::paragraph(vec![Inline::Text("Actual opening paragraph.".into())]),
     ];
-    let deduped_punct = strip_duplicate_leading_heading(blocks_punct, "Chapter 1: The Beginning");
-    assert_eq!(deduped_punct.len(), 1);
-    assert_eq!(deduped_punct[0].plain_text(), "Actual opening paragraph.");
+    assert_eq!(
+        duplicate_leading_heading_range(&blocks_punct, "Chapter 1: The Beginning"),
+        Some(0..2)
+    );
 
     let blocks_two_part = vec![
         Block::heading(1, vec![Inline::Text("Chapter I.".into())]),
@@ -75,12 +78,9 @@ fn duplicate_heading_variants_half_title_cleanup_and_single_file_h2_splitting() 
             "Alice was beginning to get tired.".into(),
         )]),
     ];
-    let deduped_two_part =
-        strip_duplicate_leading_heading(blocks_two_part, "Chapter I: Down the Rabbit-Hole");
-    assert_eq!(deduped_two_part.len(), 1);
     assert_eq!(
-        deduped_two_part[0].plain_text(),
-        "Alice was beginning to get tired."
+        duplicate_leading_heading_range(&blocks_two_part, "Chapter I: Down the Rabbit-Hole"),
+        Some(0..2)
     );
 
     // 2. Single-file EPUB without TOC fragments splits cleanly on `<h2>` headings,

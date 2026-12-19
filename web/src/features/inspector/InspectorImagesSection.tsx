@@ -64,10 +64,15 @@ export function InspectorImagesSection({
     onPeek(items, items.findIndex((item) => item.row === row));
   };
 
-  const openArtwork = (target: PageDesignTarget) =>
-    store.getState().setPageDesignTarget({ ...target, openArtwork: true });
+  // Book Options and Book Pages belong to Design, the tab they open from everywhere else.
+  const openArtwork = (target: PageDesignTarget) => {
+    const state = store.getState();
+    state.setRibbonTab('design');
+    state.setPageDesignTarget({ ...target, openArtwork: true });
+  };
   const openOption = (control: string, label: string) => {
     const state = store.getState();
+    state.setRibbonTab('design');
     state.setBookOptionsOpen(true);
     state.pulseSpotlight(`[data-testid="${control}"]`, label);
   };

@@ -13,6 +13,7 @@ import {
   readDownloadBuffer,
   revealTreeRow,
   settleEdit,
+  showSignaturesView,
   startTutorialFromWelcome,
   TUTORIAL_STEP_COUNT,
 } from './helpers';
@@ -363,6 +364,7 @@ test.describe('Close Book, ribbon/canvas coupling, Sheets impose card & Physical
     await id('book-pages-close').click();
 
     const expectSourceOrder = async () => {
+      await showSignaturesView(page, 'map');
       const row = id('sig-dialog-row-1');
       await expect(row).toContainText('pp. 7–8, 3, 5–6');
       const slots = row.locator('[data-q-tip^="Page "]');
@@ -404,6 +406,7 @@ test.describe('Close Book, ribbon/canvas coupling, Sheets impose card & Physical
     await expect(id('pdf-sig-jump-2')).toHaveCount(0);
     await expectCleanAudit(page, 'PDF sidebar with a long source range');
     await id('ribbon-signatures-map').click();
+    await showSignaturesView(page, 'map');
     const row = id('sig-dialog-row-1');
     await expect(row).toContainText(range);
     await expect(row.locator('[data-q-tip^="Page "]')).toHaveCount(pages.length);
@@ -441,7 +444,8 @@ test.describe('Close Book, ribbon/canvas coupling, Sheets impose card & Physical
     await expect(page.locator('[data-quire-studio]')).toHaveAttribute('data-quire-canvas-view', 'spread');
     await page.getByTestId('status-open-signatures-map').click();
     await expect(sigMap).toBeVisible();
-    // A plain opening shows the map on Gatherings; blank placement is one section away.
+    // The Status Bar promises the signature map, so Gatherings opens on it; blank placement is
+    // one section away.
     await expect(sigMap.getByTestId('options-section-gatherings')).toHaveAttribute('aria-selected', 'true');
     await expect(sigMap.getByTestId('signatures-view-map')).toHaveAttribute('aria-checked', 'true');
     await expect(page.getByTestId('sig-dialog-row-1')).toBeVisible();
@@ -455,6 +459,10 @@ test.describe('Close Book, ribbon/canvas coupling, Sheets impose card & Physical
     await openTab(page, 'print');
     await page.getByTestId('ribbon-signatures-map').click();
     await expect(sigMap).toBeVisible();
+    // A plain opening shows Gatherings on its folding; the map is its view tab away.
+    await expect(sigMap.getByTestId('signatures-view-folding')).toHaveAttribute('aria-checked', 'true');
+    await expect(page.getByTestId('sig-dialog-row-1')).toHaveCount(0);
+    await showSignaturesView(page, 'map');
     // View Sheet imposes on demand and lands on the Sheets view.
     await page.getByTestId('sig-dialog-jump-1').click();
     await expect(sigMap).toBeHidden();

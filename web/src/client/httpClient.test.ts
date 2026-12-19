@@ -805,6 +805,76 @@ describe('LocalHttpQuireClient', () => {
     }
   });
 
+  /** A native server whose upload number `expiresAt` finds the session expired. */
+  function expiredUploadServer(expiresAt = 1) {
+    const uploads: Array<string | undefined> = [];
+    const toolNames: string[] = [];
+    let initCalls = 0;
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith('/mcp') && init?.method === 'DELETE') return new Response(null, { status: 204 });
+      if (url.includes('/api/upload')) {
+        uploads.push((init?.headers as Record<string, string> | undefined)?.['Mcp-Session-Id']);
+        return uploads.length === expiresAt ? sessionExpiredResponse() : jsonResponse({ upload_id: `up-${uploads.length}` });
+      }
+      const req = JSON.parse(String(init?.body ?? '{}')) as { id: number; method: string; params?: { name?: string } };
+      if (req.method === 'initialize') {
+        initCalls += 1;
+        return jsonResponse({ jsonrpc: '2.0', id: req.id, result: {} }, 200, { 'Mcp-Session-Id': `sid-${initCalls}` });
+      }
+      toolNames.push(req.params?.name ?? '');
+      return jsonResponse(toolReply({ volumes: [] }));
+    }));
+    return { uploads, toolNames };
+  }
+
+  it.each([
+    ['import', (c: LocalHttpQuireClient, bytes: Uint8Array) => c.importManuscript('a.md', bytes), 'import_source'],
+    ['PDF import', (c: LocalHttpQuireClient, bytes: Uint8Array) => c.importPdf('a.pdf', bytes), 'import_source'],
+    ['archive', (c: LocalHttpQuireClient, bytes: Uint8Array) => c.loadProjectArchive('a.quire', bytes), 'load_project_archive'],
+  ] as const)('an upload that opens a project (%s) sends again on the new session after an expiry', async (_name, run, tool) => {
+    const server = expiredUploadServer();
+    const client = makeClient();
+    const onSessionLost = vi.fn();
+    client.onSessionLost(onSessionLost);
+    try {
+      await client.init();
+      await run(client, new Uint8Array([1, 2]));
+      expect(server.uploads).toEqual(['sid-1', 'sid-2']);
+      expect(server.toolNames).toEqual([tool]);
+      expect(onSessionLost).not.toHaveBeenCalled();
+    } finally {
+      await client.dispose();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it.each([
+    ['append', (c: LocalHttpQuireClient, bytes: Uint8Array) => c.appendManuscript('b.md', bytes)],
+    ['replace manuscript', (c: LocalHttpQuireClient, bytes: Uint8Array) => c.stageReplaceManuscript('b.md', bytes)],
+    ['book asset', (c: LocalHttpQuireClient, bytes: Uint8Array) => c.replaceBookAsset('img', 'b.png', bytes)],
+    ['font', (c: LocalHttpQuireClient, bytes: Uint8Array) => c.registerUserFont('b.ttf', bytes)],
+    ['second file of a batch', (c: LocalHttpQuireClient, bytes: Uint8Array) =>
+      c.importManuscripts([{ filename: 'a.md', bytes }, { filename: 'b.md', bytes }]), 2],
+  ] as const)('an upload that joins an open project or batch (%s) reports the lost session instead of filling an empty one', async (_name, run, expiresAt: number = 1) => {
+    const server = expiredUploadServer(expiresAt);
+    const client = makeClient();
+    const onSessionLost = vi.fn();
+    client.onSessionLost(onSessionLost);
+    try {
+      await client.init();
+      const result = await run(client, new Uint8Array([1, 2])).catch((e: unknown) => e);
+      expect(result).toBeInstanceOf(BeforeCommandError);
+      expect(result).toMatchObject({ code: 'session_expired' });
+      expect(server.uploads).toEqual(Array(expiresAt).fill('sid-1'));
+      expect(server.toolNames).toEqual([]);
+      expect(onSessionLost).toHaveBeenCalledOnce();
+    } finally {
+      await client.dispose();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('lists quarantined fonts with file digests and re-enables one through reenable_font', async () => {
     const digest = 'f'.repeat(64);
     const systemDigest = 'c'.repeat(64);

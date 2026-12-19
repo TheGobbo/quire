@@ -5,6 +5,13 @@ import type { I18nContextValue } from '@/i18n';
 /** The two drawings of the Signatures dialog: the folded gathering and the map of every signature. */
 export type SignaturesView = 'folding' | 'map';
 
+/** The test id prefix of a signature's row on the map, which a warning about it spotlights. */
+export const SIGNATURE_ROW_TESTID = 'sig-dialog-row-';
+
+export function signatureRowTestId(sig: number): string {
+  return `${SIGNATURE_ROW_TESTID}${sig}`;
+}
+
 /**
  * The parts the fields light up: the gathered sheets on the folding, and on the map the blank
  * pages the printer adds and the flyleaves at each end of the book.

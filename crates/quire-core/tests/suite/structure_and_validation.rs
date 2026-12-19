@@ -591,13 +591,12 @@ fn boundary_validation_and_tampered_archive_rejection() {
     let mut fresh = QuireSession::new();
     assert!(fresh.load_project_archive(&bad_archive).is_err());
 
-    let mut bad_ver = Project::from_work(make_flat_work(2, 20));
-    bad_ver.version = "2099.01.01".into();
-    assert!(
-        fresh
-            .load_project_archive(&export_project_archive(&bad_ver).unwrap())
-            .is_err()
+    // A save always stamps this release, so the bad version is written into the manifest.
+    let bad_ver = with_manifest_version(
+        &export_project_archive(&Project::from_work(make_flat_work(2, 20))).unwrap(),
+        "2099.01.01",
     );
+    assert!(fresh.load_project_archive(&bad_ver).is_err());
 
     let mut overlap = Project::from_work(make_flat_work(2, 20));
     let mut vol2 = overlap.volumes[0].clone();
@@ -9099,4 +9098,26 @@ fn edit_block_invalid_markup_returns_typed_error_reason_and_detail() {
             expected: "</i>".into(),
         })
     );
+}
+
+/// `archive` with its manifest's `version` replaced, as a hand-edited file would carry it.
+fn with_manifest_version(archive: &[u8], version: &str) -> Vec<u8> {
+    use std::io::{Cursor, Read, Write};
+    let mut src = zip::ZipArchive::new(Cursor::new(archive)).unwrap();
+    let mut out = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for i in 0..src.len() {
+        let mut entry = src.by_index(i).unwrap();
+        let name = entry.name().unwrap().to_string();
+        let mut bytes = Vec::new();
+        entry.read_to_end(&mut bytes).unwrap();
+        if name == "project.json" {
+            let mut manifest: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            manifest["version"] = version.into();
+            bytes = serde_json::to_vec(&manifest).unwrap();
+        }
+        out.start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        out.write_all(&bytes).unwrap();
+    }
+    out.finish().unwrap().into_inner()
 }

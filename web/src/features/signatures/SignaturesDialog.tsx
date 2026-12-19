@@ -38,6 +38,7 @@ import {
   PRESET_PERFECT_SHEETS,
   PRESET_STANDARD_SHEETS,
   resolveSigPreset,
+  SIGNATURE_ROW_TESTID,
   SIGNATURES_RESET_FIELDS,
   type SignaturesPart,
   type SignaturesView,
@@ -85,6 +86,7 @@ export function SignaturesDialog() {
     held,
     canvasView,
     spotlight,
+    opensOnMap,
     open,
     setOpen,
     jumpToSignature,
@@ -105,6 +107,10 @@ export function SignaturesDialog() {
     canvasView: s.canvasView,
     spotlight: s.spotlight,
     open: s.activeModal?.kind === 'signatures',
+    // The map holds the signature rows, so a way in that promises it or names a row opens there.
+    opensOnMap:
+      (s.activeModal?.kind === 'signatures' && s.activeModal.view === 'map') ||
+      Boolean(s.spotlight?.selector.includes(SIGNATURE_ROW_TESTID)),
     setOpen: s.setSignaturesDialogOpen,
     jumpToSignature: s.jumpToSignature,
     switchCanvasView: s.switchCanvasView,
@@ -332,8 +338,7 @@ export function SignaturesDialog() {
       onChange={handlePatch}
       dirtyGuard={dirtyGuard}
       initialSectionId="gatherings"
-      // Every way in that names no setting comes to see the signatures, so it opens on the map.
-      initialView="map"
+      initialView={opensOnMap ? 'map' : undefined}
       revealSelector={spotlight?.selector ?? null}
       onFlushDrafts={flushAllTextDrafts}
       sideNotice={sideNotice}
