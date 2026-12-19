@@ -536,6 +536,25 @@ test('focus-visible rings never clip on the sheet orientation pair and the Impos
   for (const id of ['sheet-orientation-portrait', 'sheet-orientation-landscape']) {
     await expectUnclippedFocusRing(page, page.getByTestId(id), `ribbon ${id}`);
   }
+  // The Sheet group's launcher is 14px tall: its ring clears the icon and stands out on the ribbon.
+  const launcher = page.getByTestId('ribbon-impose-page-paper');
+  const ring = await expectUnclippedFocusRing(page, launcher, 'Page & Paper launcher');
+  const fit = await launcher.evaluate((el, offset) => {
+    const box = el.getBoundingClientRect();
+    const icon = el.querySelector('svg')!.getBoundingClientRect();
+    let bg = 'rgba(0, 0, 0, 0)';
+    for (let node: Element | null = el.parentElement; node && /rgba\(0, 0, 0, 0\)|transparent/.test(bg); node = node.parentElement) {
+      bg = getComputedStyle(node).backgroundColor;
+    }
+    return {
+      // The ring's inner edge is the box grown by the offset; the icon stays within it.
+      clear: icon.top >= box.top - offset && icon.bottom <= box.bottom + offset
+        && icon.left >= box.left - offset && icon.right <= box.right + offset,
+      bg,
+    };
+  }, ring.outlineOffset);
+  expect(fit.clear, 'launcher ring clears its icon').toBe(true);
+  expect(ring.outlineColor, 'launcher ring differs from the ribbon').not.toBe(fit.bg);
 
   await page.getByTestId('ribbon-impose-options').click();
   const dialog = page.getByTestId('impose-options-dialog');

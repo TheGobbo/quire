@@ -56,13 +56,15 @@ async function checkControls(page: Page, message: string, ribbon: string) {
     const problems: unknown[] = [
       ...clippedControls, ...horizontalOverflows, ...overlappingControls, ...offCentreControls, ...runtimeErrors,
     ];
-    // A switch can cover a group caption without overlapping another interactive control.
+    // A switch can cover a group caption without overlapping another interactive control. A
+    // launcher belongs to the caption row, so only the body's controls are checked.
     for (const group of document.querySelectorAll('[data-q-slot="ribbon-group"]')) {
       const caption = group.querySelector('[data-q-slot="ribbon-group-label"]')!;
       const text = document.createRange();
-      text.selectNodeContents(caption);
+      text.selectNodeContents(caption.firstChild!);
       const top = text.getBoundingClientRect().top;
-      for (const control of group.querySelectorAll('button, [data-q-slot="switch"]')) {
+      const body = '[data-q-slot="ribbon-group-body"]';
+      for (const control of group.querySelectorAll(`${body} button, ${body} [data-q-slot="switch"]`)) {
         const gap = top - control.getBoundingClientRect().bottom;
         if (gap < 0) {
           const label = control.getAttribute('aria-label') || control.textContent;

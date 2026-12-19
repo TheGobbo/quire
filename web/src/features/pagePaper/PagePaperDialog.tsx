@@ -181,7 +181,6 @@ export function PagePaperDialog() {
   // The sheet figure reads the book as Impose Options does: a PDF's pages and their boxes come
   // from the session, a manuscript sends its page size, page count and margins.
   const pdf = structure?.source_kind === 'pdf' ? structure.pdf_source : null;
-  const caliperMm = volumeSettings?.paper_caliper_mm ?? 0;
   const vol = structure?.volumes.find((v) => v.volume_id === activeVolumeId);
   const compiledPages = diagnostics?.total_pages ?? structure?.pdf_source?.page_count ?? null;
   const sourcePage = pdf ? null : layout;
@@ -190,7 +189,7 @@ export function PagePaperDialog() {
     source_page_w_mm: sourcePage?.trim_width_mm ?? null,
     source_page_h_mm: sourcePage?.trim_height_mm ?? null,
     upright_source: !pdf,
-    caliper_mm: caliperMm,
+    caliper_mm: volumeSettings?.paper_caliper_mm,
     margin_inner_mm: canTypeset && layout ? layout.margin_inner_mm : null,
     margin_outer_mm: canTypeset && layout ? layout.margin_outer_mm : null,
     include_light_table: false,
@@ -207,6 +206,7 @@ export function PagePaperDialog() {
   if (!open && showGuides) setShowGuides(false);
 
   if (!imp || !layout || !volumeSettings) return null;
+  const caliperMm = volumeSettings.paper_caliper_mm;
 
   const summary = sheet.preview?.summary ?? volumeSettings.imposition_summary;
   const mismatch = canTypeset

@@ -295,7 +295,7 @@ example top bar tabs over the title at narrow widths. Look at the screenshot for
 | `images-dialog` | Edit | `ribbon-open-images` (opens `image-inspect-lightbox` via `image-inspect-original`) |
 | `images-replace-all-dialog` | Edit | inside `images-dialog` |
 | `typeset-craft-dialog` (Book Options) | Typeset | `btn-more-typeset-options` |
-| `page-design-dialog` (Book Pages) | Edit, Typeset | `ribbon-book-pages`, Book Options > Book Pages > Book Pages (`book-options-customize-pages`), or `btn-customize-special-page` / `btn-customize-divider-page` on the canvas |
+| `page-design-dialog` (Book Pages) | Edit, Typeset | `ribbon-book-pages`, Book Options > Front & Back Matter > Book Pages (`book-options-customize-pages`), or `btn-customize-special-page` / `btn-customize-divider-page` on the canvas |
 | `page-design-overwrite-confirm` | Edit, Typeset | inside `page-design-dialog` |
 | `quarantined-font-remove-confirm`, `assets-quarantined-font-remove-confirm` | canvas, File | `btn-quarantined-font-remove` on `quarantined-font-banner`, or inside `assets-dialog` |
 | `impose-options-dialog` | Impose | `ribbon-impose-options` |
@@ -441,7 +441,7 @@ previews, and anything a bookbinder would not trust.
      back, and check the reading position is kept (`getCraftTelemetry().textScrollTop` and
      `activeSpreadPage`).
    - Zoom the Spread view on a single page and on a double spread.
-   - Open Book Pages from Book Options > Book Pages and press Escape once: only the
+   - Open Book Pages from Book Options > Front & Back Matter and press Escape once: only the
      inner dialog closes.
    - Page through a long chapter to the end and back, make several Text view edits, undo them
      all, redo them all, and check the text and page count after each step.
