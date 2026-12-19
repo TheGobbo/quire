@@ -611,6 +611,27 @@ test.describe('focus in the touch ribbon', () => {
     await expect(page.getByTestId('impose-options-dialog')).toBeVisible();
   });
 
+  test('a tablet opens Page & Paper from a 36x24 launcher that leaves the Impose ribbon its width', async ({ page }) => {
+    await openTutorial(page, { width: 1024, height: 768 });
+    await page.getByTestId('ribbon-tab-impose').tap();
+    await settleRibbon(page);
+    const launcher = page.getByTestId('ribbon-impose-page-paper');
+    for (const custom of [false, true]) {
+      if (custom) {
+        await page.getByTestId('select-sheet-preset').tap();
+        await page.getByRole('option', { name: 'Custom (mm)' }).tap();
+        await expect(page.getByTestId('input-sheet-width')).toBeVisible();
+      }
+      const box = (await launcher.boundingBox())!;
+      expect(box.width, `custom ${custom}: width`).toBeGreaterThanOrEqual(36);
+      expect(box.height, `custom ${custom}: height`).toBeGreaterThanOrEqual(24);
+      expect((await measureTab(page, 'impose')).overflow, `custom ${custom}: track`).toBe(0);
+      await expectCleanBars(page, `touch impose, custom ${custom}`);
+    }
+    await launcher.tap();
+    await expect(page.getByTestId('page-paper-dialog')).toBeVisible();
+  });
+
   test('tapping a number field at the track edge leaves its caret under the pointer', async ({ page }) => {
     await openTutorial(page, { width: 880, height: 768 });
     await page.getByTestId('ribbon-tab-typeset').tap();

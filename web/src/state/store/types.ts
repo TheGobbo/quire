@@ -648,7 +648,10 @@ export interface StudioActions {
   /** Opening the Illustrations gallery re-reads the image list first. */
   setImagesModalOpen: (open: boolean, focusAssetId?: string | null, focusOccurrenceKey?: string) => void;
   setBookOptionsOpen: (open: boolean) => void;
-  /** Manuscripts only: a PDF keeps its own page size. */
+  /**
+   * Any book: a PDF gets the paper and how its pages fit the sheet, a manuscript also its page
+   * size, text direction and margins.
+   */
   setPagePaperOpen: (open: boolean, options?: PrintCheckReturn) => void;
   setImposeOptionsOpen: (open: boolean, options?: PrintCheckReturn) => void;
   setSignaturesDialogOpen: (open: boolean, options?: { returnToImposeOptions?: boolean }) => void;

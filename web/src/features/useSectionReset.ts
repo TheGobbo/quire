@@ -33,6 +33,12 @@ export function useSectionReset(): (
       if (pending.current) return;
       pending.current = true;
       const drafts = options.drafts ?? [];
+      // The drafts belong to the book and volume open when they are held.
+      const { projectGen, activeVolumeId } = store.getState();
+      const moved = () => {
+        const now = store.getState();
+        return now.projectGen !== projectGen || now.activeVolumeId !== activeVolumeId;
+      };
       // A blur during the reset must not write a draft over it.
       const releases = drafts.map((field) => field.hold());
       let confirmed = false;
@@ -41,15 +47,14 @@ export function useSectionReset(): (
         // button is pressed, and its later blur would write the typed value over the reset.
         flushFocusedNumberInput(document.activeElement?.closest('[role="dialog"]') ?? null);
         options.onBeforeReset?.();
-        const { projectGen, activeVolumeId } = store.getState();
-        if (!(await store.getState().resetSettings(fields))) return;
-        const now = store.getState();
-        if (now.projectGen !== projectGen || now.activeVolumeId !== activeVolumeId) return;
+        if (!(await store.getState().resetSettings(fields)) || moved()) return;
         confirmed = true;
         options.onAfterReset?.();
       } finally {
-        // Core confirmed the reset: the section's drafts go with it. Otherwise they stay.
-        for (const release of releases) release(confirmed);
+        // Core confirmed the reset: the section's drafts go with it. Otherwise they stay, unless
+        // another book or volume opened meanwhile: a held blur or Close would write them there.
+        const discard = confirmed || moved();
+        for (const release of releases) release(discard);
         pending.current = false;
       }
     },

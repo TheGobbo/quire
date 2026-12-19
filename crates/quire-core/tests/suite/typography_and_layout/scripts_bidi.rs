@@ -54,6 +54,7 @@ fn rtl_books_report_each_direction_conflict_once_from_structure_through_print() 
                     page_rtl: Some(page_rtl),
                 });
             for warnings in [
+                session.get_volume_settings(1).unwrap().structured_warnings,
                 session.inspect_structure(0, 0).unwrap().structured_warnings,
                 session.compile_and_inspect(1).unwrap().structured_warnings,
             ] {
@@ -72,6 +73,70 @@ fn rtl_books_report_each_direction_conflict_once_from_structure_through_print() 
                 assert_eq!(directions, expected.iter().collect::<Vec<_>>());
             }
         }
+    }
+}
+
+#[test]
+fn volume_settings_report_text_against_the_binding_before_any_compile() {
+    use quire_core::diagnostics::WarningDetail;
+
+    for (lang, text, page, expected) in [
+        ("en", TextDirection::Rtl, PageDirection::Ltr, Some(true)),
+        ("en", TextDirection::Ltr, PageDirection::Rtl, Some(false)),
+        ("en", TextDirection::Rtl, PageDirection::Rtl, None),
+        // A Japanese book is bound on the right with horizontal text as a matter of course.
+        ("ja", TextDirection::Ltr, PageDirection::Rtl, None),
+    ] {
+        let work = Work {
+            metadata: WorkMetadata {
+                title: "Directions".into(),
+                language: Some(lang.into()),
+                ..Default::default()
+            },
+            tree: vec![LiteraryNode {
+                id: NodeId(1),
+                kind: NodeKind::Chapter,
+                title: "One".into(),
+                blocks: vec![Block::paragraph(vec![Inline::Text("Text".into())])],
+                children: vec![],
+            }],
+            ..Default::default()
+        };
+        // No compile runs, so the session needs no font.
+        let mut session = common::make_session(work, false).expect("session");
+        session
+            .set_typography(
+                1,
+                TypographyPatch {
+                    text_direction: Some(text),
+                    page_direction: Some(page),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let view = session.get_volume_settings(1).unwrap();
+        assert!(
+            view.compiled_structured_warnings.is_none(),
+            "{lang}: nothing compiled yet"
+        );
+        let found = view
+            .structured_warnings
+            .iter()
+            .filter_map(|w| match w.detail {
+                Some(WarningDetail::TextPageDirectionMismatch { rtl_text }) => Some(rtl_text),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            found,
+            expected.into_iter().collect::<Vec<_>>(),
+            "{lang} {text:?} {page:?}"
+        );
+        assert_eq!(
+            view.warnings.len(),
+            view.structured_warnings.len(),
+            "{lang}: every structured warning has its message"
+        );
     }
 }
 

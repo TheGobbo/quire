@@ -7,11 +7,14 @@ import { DEFAULT_FONT_FAMILY } from '@/client/fontSummary';
 import { matchedSheetPresetId, SHEET_PRESETS } from '@/client/sheetPresets';
 import { buildSignatureRuns, signatureSlot } from '@/features/canvas/signatureRuns';
 import type {
+  BookDiagnostics,
   DuplexMode,
   ImpositionPreviewResult,
   SettingFields,
   SettingResetFields,
   SignaturePlan,
+  StructuredWarning,
+  StructureReport,
   VolumeSettingsView,
 } from '@/client/types';
 import {
@@ -35,7 +38,9 @@ import { IMPOSE_OPTIONS_RESET_FIELDS } from '@/features/imposeOptions/imposeOpti
 import { PAGE_PAPER_RESET_FIELDS } from '@/features/pagePaper/pagePaper.options';
 import { markDash, markInk } from '@/features/imposeFigures/ImposePreview';
 import { frameAt } from '@/features/imposeFigures/imposePreviewStage';
+import { collectEngineWarnings } from '@/features/panels/inspectorWarnings';
 import { buildSignaturesMapSettingsSections } from '@/features/panels/SignaturesMapDialog';
+import { defaultTranslator } from '@/i18n';
 import { BOOKLESS_IMPOSITION, BOOKLESS_SHEET_RANGE } from '@/features/ribbon/booklessImposition';
 import {
   DEFAULT_IMPORT_BOUNDS,
@@ -496,6 +501,40 @@ describe('quire-core mirror parity', () => {
     // Both clients send that one call: the browser as a core command, Local Native as the MCP tool.
     expect(readRust('web/src/client/wasmClient.ts')).toContain('reset_settings: {');
     expect(readRust('web/src/client/httpClient.ts')).toContain("callTool<VolumeSettingsView>('reset_settings', {");
+  });
+
+  it('reports text against the binding from the volume settings before a compile, and lists it once after', () => {
+    initSync({ module: readFileSync(path.join(REPO_ROOT, 'web/src/wasm-pkg/quire_wasm_bg.wasm')) });
+    const s = new WasmQuireSession();
+    try {
+      s.add_font_bytes(readFileSync(path.join(REPO_ROOT, 'web/public/fonts/LiberationSerif-Regular.ttf')));
+      s.import_source_named('book.md', new TextEncoder().encode('# One\n\nPlain prose.\n'));
+      const run = <T,>(cmd: unknown) => JSON.parse(s.execute_command(JSON.stringify(cmd))) as T;
+      const settings = () => run<VolumeSettingsView>({ get_volume_settings: { volume_id: 1 } });
+      const mismatches = (warnings: readonly Pick<StructuredWarning, 'detail'>[] | undefined) =>
+        (warnings ?? []).filter((w) => w.detail?.kind === 'text_page_direction_mismatch');
+      expect(mismatches(settings().structured_warnings)).toEqual([]);
+      for (const [text, page, rtlText] of [['rtl', 'ltr', true], ['ltr', 'rtl', false]] as const) {
+        run({ set_typography: { volume_id: 1, patch: { text_direction: text } } });
+        run({ set_imposition: { volume_id: 1, patch: { page_direction: page } } });
+        const view = settings();
+        expect(view.compiled_structured_warnings ?? null, `${text}/${page}: not compiled`).toBeNull();
+        expect(mismatches(view.structured_warnings).map((w) => w.detail), `${text}/${page}`).toEqual([
+          { kind: 'text_page_direction_mismatch', rtl_text: rtlText },
+        ]);
+      }
+      // After a compile the book's diagnostics carry the same warning; the Inspector lists it once.
+      const diagnostics = run<BookDiagnostics>({ compile_book: { volume_id: 1 } });
+      expect(mismatches(diagnostics.structured_warnings)).toHaveLength(1);
+      const structure = run<StructureReport>({ inspect_structure: { tree_offset: 0, tree_limit: 10 } });
+      const listed = collectEngineWarnings({ structure, volumeSettings: settings(), diagnostics }, defaultTranslator);
+      expect(mismatches(listed)).toHaveLength(1);
+      // Agreeing directions clear it from the settings at once.
+      run({ set_typography: { volume_id: 1, patch: { text_direction: 'rtl' } } });
+      expect(mismatches(settings().structured_warnings)).toEqual([]);
+    } finally {
+      s.free();
+    }
   });
 
   it('resets every dialog setting in core, and names the settings no dialog resets yet', () => {

@@ -1,17 +1,29 @@
 // @vitest-environment happy-dom
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { expect, it, onTestFinished, vi } from 'vitest';
-import type { SettingFields, SettingResetFields, StructuredWarning, TypographyPatch } from '@/client/types';
+import type {
+  ImpositionPatch,
+  SettingFields,
+  SettingResetFields,
+  StructuredWarning,
+  TypographyPatch,
+  VolumeSettingsView,
+} from '@/client/types';
 import { I18nProvider } from '@/i18n';
 import { createStudioStore } from '@/state/store/createStudioStore';
 import { applyOptimisticImposition, applyOptimisticTypography } from '@/state/store/helpers';
 import { createMockClient, makeFile, setInputValue } from '@/state/store/testHarness';
 import { StudioStoreContext } from '@/state/studioStore';
 import { PagePaperDialog } from './PagePaperDialog';
+import { initSync, WasmQuireSession } from '@/wasm-pkg/quire_wasm.js';
 import { PAGE_PAPER_PARTS, PAGE_PAPER_RESET_FIELDS } from './pagePaper.options';
 
 /** The settings core changes and reports together, as `non_default` lists them. */
+const WEB_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 const COUPLED: readonly (readonly string[])[] = [
   ['margin_inner_mm', 'margin_outer_mm', 'margin_top_mm', 'margin_bottom_mm'],
   ['page_size', 'trim_width_mm', 'trim_height_mm'],
@@ -468,26 +480,41 @@ it('sets the binding direction as the imposition and the text direction as its o
   expect(client.setImposition).toHaveBeenCalledTimes(1);
 });
 
+/** The warnings the real core's volume settings carry for a Markdown book after these patches. */
+function coreVolumeWarnings(markdown: string, typography: TypographyPatch, imposition: ImpositionPatch) {
+  initSync({ module: readFileSync(path.join(WEB_ROOT, 'src/wasm-pkg/quire_wasm_bg.wasm')) });
+  const session = new WasmQuireSession();
+  try {
+    session.import_source_named('book.md', new TextEncoder().encode(markdown));
+    const run = (cmd: unknown) => JSON.parse(session.execute_command(JSON.stringify(cmd))) as VolumeSettingsView;
+    run({ set_typography: { volume_id: 1, patch: typography } });
+    return run({ set_imposition: { volume_id: 1, patch: imposition } }).structured_warnings ?? [];
+  } finally {
+    session.free();
+  }
+}
+
 it('notes under the text direction the mismatch the core reports, and only that', async () => {
   const { store, byId } = await mount();
-  const warn = (detail: StructuredWarning['detail']): StructuredWarning =>
-    ({ code: 'general', message: '', detail, informational: false });
   const show = (structured_warnings: StructuredWarning[]) => act(async () => store.setState({
     volumeSettings: { ...store.getState().volumeSettings!, structured_warnings },
   }));
   expect(byId('direction-mismatch-note')).toBeNull();
-  await show([warn({ kind: 'text_page_direction_mismatch', rtl_text: true })]);
+  await show(coreVolumeWarnings('# One\n\nText.\n', { text_direction: 'rtl' }, { page_direction: 'ltr' }));
   expect(byId('direction-mismatch-note')!.textContent).toBe(
     'Text direction is right-to-left while page direction is left-to-right; right-to-left books normally use right-bound pages.',
   );
   // A right-to-left language warning counts for this book only.
-  const rtlBook = (volume_id: number) =>
-    warn({ kind: 'book_rtl_direction_mismatch', lang: 'he', volume_id, text_rtl: false, page_rtl: true });
-  await show([rtlBook(2)]);
+  const rtlBook = coreVolumeWarnings('---\nlang: he\n---\n\n# One\n\nText.\n', { text_direction: 'ltr' }, {});
+  const own = rtlBook.find((w) => w.detail?.kind === 'book_rtl_direction_mismatch');
+  expect(own?.detail).toMatchObject({ volume_id: 1, text_rtl: false, page_rtl: true });
+  const otherBook = { ...own!, detail: { ...own!.detail!, volume_id: 2 } } as StructuredWarning;
+  await show(rtlBook.map((w) => (w === own ? otherBook : w)));
   expect(byId('direction-mismatch-note')).toBeNull();
-  await show([rtlBook(store.getState().activeVolumeId)]);
+  expect(store.getState().activeVolumeId).toBe(1);
+  await show(rtlBook);
   expect(byId('direction-mismatch-note')).not.toBeNull();
-  await show([]);
+  await show(coreVolumeWarnings('# One\n\nText.\n', { text_direction: 'rtl' }, { page_direction: 'rtl' }));
   expect(byId('direction-mismatch-note')).toBeNull();
 });
 

@@ -42,6 +42,7 @@ import {
   Creep,
   FileDown,
   FileEdit,
+  FileText,
   FolderOpen,
   FolderTree,
   Layers,
@@ -350,7 +351,7 @@ export function PatternsAndBehaviorSection({ onRaiseToast, replay }: PatternsAnd
               </QTabs>
             </div>
 
-            {/* Real production QToolbar + SheetControls + PrinterControls + pinned trailing Output group */}
+            {/* Real production QToolbar + SheetControls (with the group launcher) + PrinterControls + pinned trailing Output group */}
             <div
               className={styles.ribbonWrap}
               data-testid="ks-ribbon-toolbar-wrap"
@@ -362,7 +363,16 @@ export function PatternsAndBehaviorSection({ onRaiseToast, replay }: PatternsAnd
                 scrollLeftLabel={t('ribbon.scrollLeft')}
                 scrollRightLabel={t('ribbon.scrollRight')}
               >
-                <QToolbarGroup label={t('impose.group.sheet')}>
+                <QToolbarGroup
+                  label={t('impose.group.sheet')}
+                  launcher={{
+                    label: t('typeset.pagePaper'),
+                    title: t('tip.pagePaper'),
+                    icon: <FileText />,
+                    testId: 'ks-ribbon-sheet-launcher',
+                    onClick: () => onRaiseToast('ok', t('typeset.pagePaper')),
+                  }}
+                >
                   <SheetControls imp={imp} onPatch={patchImp} />
                 </QToolbarGroup>
                 <QToolbarSeparator />

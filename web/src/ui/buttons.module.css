@@ -488,6 +488,12 @@
   height: 12px;
 }
 
+/* The ribbon draws rings inside its controls; inside a 14px launcher that ring would cross the
+   icon, so this one sits just outside the button instead. */
+.toolbar .toolbarGroupLabel .toolbarGroupLauncher:focus-visible {
+  outline-offset: 0;
+}
+
 .toolbarSeparator {
   width: 1px;
   align-self: stretch;
@@ -576,11 +582,17 @@
     min-height: 28px;
   }
 
+  /* A touch target 36px wide and 24px tall: it reaches up into the clear band between the group
+     body's last field row and the label (the body reserves three switch rows, the fields fill
+     two), and keeps its icon on the label's line. */
   .toolbarGroupLabel[data-launcher] {
     padding-inline: 36px;
   }
   .toolbar .toolbarGroupLabel .toolbarGroupLauncher.btn-iconOnly {
     width: 36px;
+    inset-block-start: -10px;
+    align-items: flex-end;
+    padding-block-end: 1px;
   }
 }
 

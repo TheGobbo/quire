@@ -69,11 +69,16 @@ describe('useSectionReset and section text drafts', () => {
       non_default: { typography: [], imposition: [] },
       state_version: version,
     });
+    let mounted = true;
+    const unmount = () => {
+      if (mounted) act(() => root.unmount());
+      mounted = false;
+    };
     const dispose = () => {
-      act(() => root.unmount());
+      unmount();
       handle.dispose();
     };
-    return { client, store, now, saveOwn, saveOther, ownChanged, done, dispose };
+    return { client, store, now, saveOwn, saveOther, ownChanged, done, unmount, dispose };
   }
 
   it('keeps every draft when the reset fails, and a held blur saves the draft only after it', async () => {
@@ -136,6 +141,70 @@ describe('useSectionReset and section text drafts', () => {
     expect(saveOther).not.toHaveBeenCalled();
     expect(ownChanged).toHaveBeenCalledTimes(changes);
     expect(now().reset.atDefaults).toBe(true);
+    dispose();
+  });
+
+  /** Starts a reset that waits for `settle`, and a blur held behind it. */
+  async function heldReset(ctx: Awaited<ReturnType<typeof mount>>) {
+    let settle!: (outcome: VolumeSettingsView | Error) => void;
+    vi.mocked(ctx.client.resetSettings).mockImplementationOnce(() => new Promise((resolve, reject) => {
+      settle = (outcome) => (outcome instanceof Error ? reject(outcome) : resolve(outcome));
+    }));
+    let reset!: Promise<void>;
+    act(() => { reset = Promise.resolve(ctx.now().reset.onReset()); });
+    await vi.waitFor(() => expect(ctx.client.resetSettings).toHaveBeenCalledTimes(1));
+    let blurred!: Promise<boolean>;
+    act(() => { blurred = ctx.now().own.commit(); });
+    return { settle: (outcome: VolumeSettingsView | Error) => settle(outcome), reset, blurred };
+  }
+
+  for (const outcome of ['confirmed', 'refused'] as const) {
+    it(`drops the drafts when another volume opens during a ${outcome} reset, so the held blur writes nothing`, async () => {
+      const ctx = await mount();
+      const { store, now, saveOwn, done, dispose } = ctx;
+      const { settle, reset, blurred } = await heldReset(ctx);
+      act(() => store.setState({ activeVolumeId: store.getState().activeVolumeId + 1 }));
+      await act(async () => {
+        settle(outcome === 'confirmed' ? done(store.getState().volumeSettings!.state_version + 1) : new Error('refused'));
+        await reset;
+        expect(await blurred).toBe(true);
+      });
+      expect(now().own.draft).toBeNull();
+      expect(saveOwn).not.toHaveBeenCalled();
+      // Only the section's own drafts were held.
+      expect(now().other.draft).toBe('Index');
+      dispose();
+    });
+  }
+
+  it('releases the held blur when the dialog closes during the reset', async () => {
+    const ctx = await mount();
+    const { store, saveOwn, done, unmount, dispose } = ctx;
+    const { settle, reset, blurred } = await heldReset(ctx);
+    unmount();
+    await act(async () => {
+      settle(done(store.getState().volumeSettings!.state_version + 1));
+      await reset;
+      expect(await blurred).toBe(true);
+    });
+    expect(saveOwn).not.toHaveBeenCalled();
+    dispose();
+  });
+
+  it('keeps the drafts and takes the next reset when resetting throws', async () => {
+    const { client, store, now, saveOwn, done, dispose } = await mount();
+    const resetSettings = store.getState().resetSettings;
+    act(() => store.setState({ resetSettings: vi.fn(async () => { throw new Error('worker lost'); }) }));
+    await act(async () => {
+      await expect(Promise.resolve(now().reset.onReset())).rejects.toThrow('worker lost');
+    });
+    expect(now().own.draft).toBe('Book');
+    expect(saveOwn).not.toHaveBeenCalled();
+    act(() => store.setState({ resetSettings }));
+    vi.mocked(client.resetSettings).mockResolvedValueOnce(done(store.getState().volumeSettings!.state_version + 1));
+    await act(async () => { await now().reset.onReset(); });
+    expect(client.resetSettings).toHaveBeenCalledTimes(1);
+    expect(now().own.draft).toBeNull();
     dispose();
   });
 });

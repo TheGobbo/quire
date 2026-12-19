@@ -114,13 +114,19 @@ test.describe('RTL Isolation & @ui-sdk/react/agent Bridge', () => {
     await page.getByTestId('ribbon-page-paper').click();
     await openOptionsSection(page, 'paper', 'page-paper-dialog');
     const reset = page.getByTestId('page-paper-reset');
+    const mismatch = page.getByTestId('direction-mismatch-note');
     await expect(reset).toBeDisabled();
+    await expect(mismatch).toHaveCount(0);
     await page.getByTestId('select-page-direction').click();
     await page.getByRole('option', { name: /Left-bound/ }).click();
     await expect(studio).toHaveAttribute('data-quire-page-direction', 'ltr');
+    // The core reports right-to-left text on left-bound pages from the settings, before any compile.
+    await expect(studio).not.toHaveAttribute('data-quire-compile-state', 'ready');
+    await expect(mismatch).toBeVisible();
     await reset.click();
     await expect(studio).toHaveAttribute('data-quire-page-direction', 'rtl');
     await expect(reset).toBeDisabled();
+    await expect(mismatch).toHaveCount(0);
     await page.getByTestId('page-paper-close').click();
 
     await page.getByTestId('ribbon-compile-book').click();
