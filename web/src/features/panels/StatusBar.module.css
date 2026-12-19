@@ -39,16 +39,25 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  min-width: 0;
-  /* The heavy shrink weight cuts every readout before the findings beside it. */
-  flex: 1 1000 auto;
-  overflow: hidden;
+  /* Never narrower than the compile state; the readouts beside it take only spare room. */
+  flex: 1 1 auto;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
+}
+
+/* Zero width of its own, so every readout gives way before the findings and the compile state. */
+.statusReadouts {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 auto;
+  width: 0;
+  min-width: 0;
+  overflow: hidden;
   mask-image: linear-gradient(to right, black calc(100% - 24px), transparent);
 }
 
-/* Short endings and widows: the findings the warnings count leaves out, cut last. */
+/* Short endings and widows: the findings the warnings count leaves out. Only the compile state outlasts them. */
 .statusFindings {
   display: inline-flex;
   align-items: center;
@@ -154,8 +163,15 @@
   display: inline-flex;
   align-items: center;
   gap: 7px;
+  /* Unlike the compile state it replaces, a long task name may end in an ellipsis. */
+  max-width: 50cqi;
   color: var(--q-accent);
   font-weight: 600;
+}
+
+.statusBusyText {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* Spinner used by busy states (inherits currentColor). */
@@ -187,6 +203,7 @@
 /* Declared after base rules so compact narrow overrides win the cascade. */
 @container (max-width: 480px) {
   .statusMetrics,
+  .statusReadouts,
   .statusSeg {
     gap: 5px;
   }
@@ -211,7 +228,7 @@
     padding-inline: 8px 4px;
   }
 
-  .statusMetrics {
+  .statusReadouts {
     flex-wrap: wrap;
     align-content: flex-start;
     height: var(--q-statusbar-h);
@@ -221,7 +238,7 @@
     -webkit-mask-image: none;
   }
 
-  .statusMetrics > * {
+  .statusReadouts > * {
     height: var(--q-statusbar-h);
     display: inline-flex;
     align-items: center;

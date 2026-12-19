@@ -84,53 +84,97 @@ test('Inspector returns to the last visited page or text action beyond the first
 });
 
 /**
- * The short endings and widows readout is the Status Bar's one finding outside the warnings count,
- * so it shows on every layout and every other readout gives way before it does.
+ * The Status Bar keeps the compile state whole on every bar. The short endings and widows readout,
+ * its one finding outside the warnings count, comes next and may lose only its end. Every other
+ * readout gives way before either, and a phone bottom sheet makes the whole bar inert.
  */
-test('the short endings readout stays whole from desktop to phone while other readouts give way', async ({ page }) => {
-  const id = (name: string) => page.getByTestId(name);
-  await openStudio(page, { width: 1366, height: 768 });
-  await id('input-import-file').setInputFiles({
-    name: 'short-ends.epub', mimeType: 'application/epub+zip',
-    buffer: buildSampleEpub({ chapters: 58, paragraphsPerChapter: 8 }),
+for (const locale of ['en', 'de'] as const) {
+  test(`${locale}: the compile state stays whole, then the findings, while other readouts give way first`, async ({ page }) => {
+    const id = (name: string) => page.getByTestId(name);
+    await page.addInitScript((code) => localStorage.setItem('quire.locale', code), locale);
+    await openStudio(page, { width: 1366, height: 768 });
+    await id('input-import-file').setInputFiles({
+      name: 'short-ends.epub', mimeType: 'application/epub+zip',
+      buffer: buildSampleEpub({ chapters: 58, paragraphsPerChapter: 8 }),
+    });
+    await id('preview-svg-page-1').waitFor();
+    await id('ribbon-tab-typeset').click();
+    // Isolated lines only show with the widow guard off.
+    if ((await id('switch-widow-control').getAttribute('aria-checked')) === 'true') {
+      await id('switch-widow-control').click();
+    }
+    await id('ribbon-compile-book').click();
+    const studio = page.locator('[data-quire-studio]');
+    await expect(studio).toHaveAttribute('data-quire-compile-state', 'ready', { timeout: 60_000 });
+    await expect(studio).toHaveAttribute('data-quire-widows', /^[1-9]\d*$/, { timeout: 60_000 });
+    await expect(id('status-short-ends')).toBeVisible();
+    await expect(id('status-widows')).toBeVisible();
+    const bar = id('status-bar');
+    for (const [width, height] of [[1366, 768], [1024, 768], [844, 390], [390, 844], [320, 844]] as const) {
+      const where = `${locale} ${width}x${height}`;
+      await page.setViewportSize({ width, height });
+      // The portrait phone bar makes each link a full-height target.
+      const linkHeight = width <= 640 ? 36 : 26;
+      await expect.poll(() => bar.evaluate((el, minHeight) => {
+        // Whole: inside every clipping box around it, clear of a fade that marks a cut.
+        const whole = (node: Element) => {
+          const box = node.getBoundingClientRect();
+          if (box.width === 0) return false;
+          for (let a = node.parentElement; a && a !== el.parentElement; a = a.parentElement) {
+            const style = getComputedStyle(a);
+            const clip = a.getBoundingClientRect();
+            const fade = style.maskImage !== 'none' ? 24 : 0;
+            if ((style.overflowX !== 'visible' || fade) && (box.left < clip.left - 0.5
+              || box.right > clip.right - fade + 0.5 || box.top < clip.top - 0.5
+              || box.bottom > clip.bottom + 0.5)) return false;
+          }
+          return true;
+        };
+        const telemetry = el.querySelector('[data-testid="status-telemetry"]')!;
+        const badge = telemetry.querySelector('[data-testid="status-compile-badge"]')!;
+        const findings = el.querySelector('[data-seg="layout"]')!;
+        const links = [...findings.querySelectorAll('button')];
+        const findingsCut = findings.scrollWidth > findings.clientWidth + 0.5;
+        // Readouts after the badge that still show any part of themselves.
+        const readoutsShown = [...telemetry.querySelectorAll('[data-seg]')]
+          .filter((seg) => seg.getClientRects().length && seg.getBoundingClientRect().width > 0)
+          .some((seg) => {
+            const box = seg.getBoundingClientRect();
+            for (let a = seg.parentElement; a && a !== telemetry.parentElement; a = a.parentElement) {
+              const clip = a.getBoundingClientRect();
+              if (getComputedStyle(a).overflowX !== 'visible' && (box.left >= clip.right - 0.5 || box.top >= clip.bottom - 0.5)) return false;
+            }
+            return true;
+          });
+        return {
+          badge: whole(badge) && badge.scrollWidth <= badge.clientWidth + 0.5,
+          // The first finding always starts on the bar. Its end goes only once no readout is left.
+          findings: links.length === 2
+            && links[0]!.getBoundingClientRect().left < findings.getBoundingClientRect().right - 1,
+          order: !findingsCut || !readoutsShown,
+          wide: findingsCut ? 'cut' : 'whole',
+          links: links.every((b) => b.getBoundingClientRect().height >= minHeight),
+        };
+      }, linkHeight), where).toMatchObject({
+        badge: true, findings: true, order: true, links: true, ...(width >= 1024 ? { wide: 'whole' } : {}),
+      });
+      // A finding cut at the bar's end is covered by its own box; nothing else may cover a control.
+      const findings = page.locator('[data-seg="layout"]');
+      const cut = await findings.evaluate((el) => el.scrollWidth > el.clientWidth + 0.5);
+      const audit = await auditLayout(page);
+      const inBar = (testId: string | null) => Boolean(testId?.startsWith('status-'));
+      expect([
+        ...audit.horizontalOverflows.filter((o) => inBar(o.testId)),
+        ...audit.occludedControls.filter((o) => inBar(o.testId) && !(cut && o.testId === 'status-widows')),
+      ], where).toEqual([]);
+    }
+    // A phone bottom sheet covers the bar, so nothing on it takes focus or a tap.
+    await page.setViewportSize({ width: 390, height: 844 });
+    await id('ribbon-tab-typeset').click();
+    await expect(page.locator('#phone-ribbon-sheet')).toBeVisible();
+    expect(await bar.evaluate((el) => [...el.children].every((child) => child.closest('[inert]')))).toBe(true);
   });
-  await id('preview-svg-page-1').waitFor();
-  await id('ribbon-tab-typeset').click();
-  await id('ribbon-compile-book').click();
-  await expect(page.locator('[data-quire-studio]')).toHaveAttribute('data-quire-compile-state', 'ready', {
-    timeout: 60_000,
-  });
-  const readout = page.locator('[data-seg="layout"]');
-  for (const [width, height] of [[1366, 768], [1024, 768], [844, 390], [390, 844]] as const) {
-    const where = `${width}x${height}`;
-    await page.setViewportSize({ width, height });
-    await expect(readout, where).toContainText(/\d+ short ends/);
-    // The portrait phone bar makes each link a full-height target.
-    const minHeight = width < 640 ? 36 : 26;
-    // Whole: inside every clipping box around it, and clear of a fade that marks a cut.
-    await expect.poll(() => readout.evaluate((el, linkHeight) => {
-      const box = el.getBoundingClientRect();
-      if (box.width === 0) return false;
-      for (let a = el.parentElement; a; a = a.parentElement) {
-        const style = getComputedStyle(a);
-        const clip = a.getBoundingClientRect();
-        const fade = style.maskImage !== 'none' ? 24 : 0;
-        if ((style.overflowX !== 'visible' || fade) &&
-          (box.left < clip.left - 0.5 || box.right > clip.right - fade + 0.5
-            || box.top < clip.top - 0.5 || box.bottom > clip.bottom + 0.5)) return false;
-        if (a.dataset.testid === 'status-bar') break;
-      }
-      return [...el.querySelectorAll('button')].every((b) => b.getBoundingClientRect().height >= linkHeight);
-    }, minHeight), where).toBe(true);
-    const audit = await auditLayout(page);
-    const inBar = (testId: string | null) => Boolean(testId?.startsWith('status-'));
-    expect([
-      ...audit.clippedControls.filter((c) => inBar(c.testId)),
-      ...audit.horizontalOverflows.filter((o) => inBar(o.testId)),
-      ...audit.occludedControls.filter((o) => inBar(o.testId)),
-    ], where).toEqual([]);
-  }
-});
+}
 
 interface AuditReport {
   offCentreControls: Array<{ testId: string | null; dx: number; dy: number }>;
