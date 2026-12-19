@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 import { humanizeError } from '@/client/humanizeError';
 import type {
+  ImpositionPatch,
   ImpositionPreviewQuery,
   ImpositionPreviewResult,
   ImpositionSpec,
@@ -59,4 +60,18 @@ export function useImpositionPreview(
     retry: () => { if (request) run(request); },
     fresh: data?.key === request && error == null,
   };
+}
+
+// These controls are independently bounded and the live geometry reports their effects.
+// Sheet fit, page ranges and signature plans need validation against the rest of the book.
+const PREVIEW_FIELDS = new Set<string>([
+  'creep_mm', 'creep_mode', 'paper_caliper_mm',
+  'print_offset_x_mm', 'print_offset_y_mm', 'back_offset_x_mm', 'back_offset_y_mm', 'printer_checked',
+  'flip_edge', 'duplex_mode', 'reverse_manual_backs',
+  'fold_marks', 'trim_marks', 'collation_marks', 'spine_bounds_marks',
+  'mark_tone', 'mark_line_style', 'sewing_marks', 'page_positioning',
+] satisfies (keyof ImpositionPatch)[]);
+
+export function canStageImposition(patch: ImpositionPatch): boolean {
+  return Object.keys(patch).every((field) => PREVIEW_FIELDS.has(field));
 }

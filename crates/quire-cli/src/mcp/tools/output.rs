@@ -8,8 +8,8 @@ use serde_json::{Value, json};
 use quire_core::command::{
     ApplyPresetArgs, CompileBookArgs, CoreCommand, CoreOutput, ExportPresetArgs,
     ExportTestPrintArgs, GenerateCalibrationSheetArgs, ImposePdfArgs, NudgeTrailingPagesArgs,
-    PreviewChapterArgs, PreviewImpositionArgs, SetImpositionArgs, SetTypographyArgs,
-    default_volume_id,
+    PreviewChapterArgs, PreviewImpositionArgs, ResetSettingsArgs, SetImpositionArgs,
+    SetTypographyArgs, default_volume_id,
 };
 use quire_core::diagnostics::StructuredWarning;
 use quire_core::export::{
@@ -115,8 +115,15 @@ impl McpServer {
             .execute(CoreCommand::SetImposition(Box::new(SetImpositionArgs {
                 volume_id,
                 patch,
-                reset_page_paper: parsed.reset_page_paper,
             })))? {
+            CoreOutput::VolumeSettings(updated) => to_json(*updated),
+            _ => unreachable!(),
+        }
+    }
+
+    pub(super) fn tool_reset_settings(&mut self, args: &Value) -> Result<Value, McpToolError> {
+        let parsed: ResetSettingsArgs = parse_args(args)?;
+        match self.session.execute(CoreCommand::ResetSettings(parsed))? {
             CoreOutput::VolumeSettings(updated) => to_json(*updated),
             _ => unreachable!(),
         }

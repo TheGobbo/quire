@@ -27,7 +27,7 @@ export function useImposeOptionsSpotlight() {
   return useCallback(
     (selector: string, label: string, options?: PrintCheckReturn) => {
       const studio = store.getState();
-      studio.setRibbonTab('impose');
+      studio.setRibbonTab('print');
       studio.setImposeOptionsOpen(true, options);
       studio.pulseSpotlight(selector, label);
     },
@@ -35,15 +35,35 @@ export function useImposeOptionsSpotlight() {
   );
 }
 
-/** Opens Page & Paper on the field the selector names. */
-export function usePagePaperSpotlight() {
+/** Opens the Signatures dialog on the setting or signature row the selector names. */
+export function useSignaturesSpotlight() {
   const store = useStudioStoreApi();
   return useCallback(
     (selector: string, label: string) => {
       const studio = store.getState();
-      studio.setRibbonTab('typeset');
-      studio.setPagePaperOpen(true);
+      studio.setRibbonTab('print');
+      studio.setSignaturesDialogOpen(true);
       studio.pulseSpotlight(selector, label);
+    },
+    [store],
+  );
+}
+
+/**
+ * Opens Page & Paper on the field the selector names. The dialog belongs to both the Design and
+ * Print tabs, so it stays on either one; from any other tab it goes to Design for a manuscript and
+ * to Print for a PDF, which cannot typeset. Without a target it opens the dialog alone.
+ */
+export function usePagePaperSpotlight() {
+  const store = useStudioStoreApi();
+  return useCallback(
+    (target?: { selector: string; label: string }, options?: PrintCheckReturn) => {
+      const studio = store.getState();
+      if (studio.ribbonTab !== 'design' && studio.ribbonTab !== 'print') {
+        studio.setRibbonTab(studio.capabilities.can_typeset ? 'design' : 'print');
+      }
+      studio.setPagePaperOpen(true, options);
+      if (target) studio.pulseSpotlight(target.selector, target.label);
     },
     [store],
   );

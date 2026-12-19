@@ -17,7 +17,7 @@ record of finished work here. New features go in [docs/IDEAS.md](docs/IDEAS.md).
 
 - **Fold order for a stack folded together.** The sheets PDF is right for "fold each sheet, then nest", but a
   stack folded together scrambles Quarto and up with more than one sheet per signature. The owner chose to do
-  nothing this release. Lean: fold steps in the print check and next to the Signatures Map, a printed sheet
+  nothing this release. Lean: fold steps in the print check and next to the Signatures dialog's Map view, a printed sheet
   label ("Sig 2, sheet 3 of 4, front"), and one sheet per signature by default for Quarto, Octavo and
   Sextodecimo. A "fold the stack together" method can come later; it takes days (core, creep, sewing marks,
   proofs, presets, sheet cap). Report: `/mnt/storage/quire-bizarro/fold-order-report.md` on bizarro, with the
@@ -86,8 +86,6 @@ record of finished work here. New features go in [docs/IDEAS.md](docs/IDEAS.md).
   hand. The split that follows a contents list already avoids this.
 - **An emptied first paragraph removes the drop cap.** `opening_paragraph` should skip invisible
   paragraphs. Share the visibility walk between `quire-core` and the EPUB importer.
-- **Contents depth for books with parts.** The Studio picks depth 2 and the core picks 1, so an agent gets a
-  contents page with only the parts. Move the rule into the core.
 - **Replace by number without a version.** `replace_text` with `only` or `skip` should require
   `expected_state_version`, or an agent can replace the wrong match.
 - **Tutorial: Skip step during a write.** A change still being written when the learner presses Skip step
@@ -107,7 +105,7 @@ record of finished work here. New features go in [docs/IDEAS.md](docs/IDEAS.md).
 - **Ribbon and agent gaps.** Export cards and the dialog section rail show agents no selected state, so
   `query()` for "Quire book" or "Printed marks" returns nothing: register them as a radio group and tabs in
   the shared primitives. Agent `setOpen(false)` on the Export dialog reports "didn't take", and the dialog
-  stays open. Ctrl+K "trim" ranks marks above Page size. Fonts & Ornaments is greyed out with no book open.
+  stays open. Ctrl+K "trim" ranks marks above Page size.
 - **PDF clip note and short-ends readout.** Built choices kept under the release freeze, each with an
   alternative to weigh:
   - The quiet note keys on "ink unknown", not on a PDF source, so a typeset book shows it before its first

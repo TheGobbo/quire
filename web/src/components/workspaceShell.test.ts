@@ -7,7 +7,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { LeftPane } from '@/components/LeftPane';
 import { CanvasViewSwitch, TopBarEnd, TopBarStart } from '@/components/TopBar';
 import { StatusBar } from '@/features/panels/StatusBar';
-import { ImpositionTab } from '@/features/ribbon/ImpositionTab';
+import { PrintTab } from '@/features/ribbon/PrintTab';
 import { I18nProvider } from '@/i18n';
 import { createStudioStore } from '@/state/store/createStudioStore';
 import { createMockClient, makeFile } from '@/state/store/testHarness';
@@ -123,10 +123,10 @@ describe('workspace shell visual refresh invariants', () => {
     expect(inspectorBtn).toContain('<svg');
     expect(inspectorBtn).toContain('aria-label="Craft Inspector"');
 
-    // Signatures Map on the Impose ribbon wears the Sheets view's glyph: both show the same pages.
-    const imposeHtml = renderWithStore(store, createElement(ImpositionTab));
+    // Signatures on the Print ribbon wears the Sheets view's glyph: both show the same pages.
+    const imposeHtml = renderWithStore(store, createElement(PrintTab));
     const sigMapBtn = extractElement(imposeHtml, 'ribbon-signatures-map');
-    expect(sigMapBtn).toContain('Signatures Map');
+    expect(sigMapBtn).toContain('>Signatures<');
     expect(sigMapBtn).toContain('<svg');
     expect(sigMapBtn).toContain('aria-hidden="true"');
 

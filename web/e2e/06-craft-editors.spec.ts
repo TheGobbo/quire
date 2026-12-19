@@ -17,6 +17,7 @@ import {
   openAssetsFromPalette,
   openOptionsSection,
   openStudio,
+  openTab,
   readDownloadBuffer,
   startTutorialFromWelcome,
 } from './helpers';
@@ -41,7 +42,7 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     await openStudio(page);
     await importEpubFromWelcome(page, 'many.epub', MANY_CHAPTERS_EPUB, 'Two Hundred Thirty Chapters');
     await page.getByTestId('tree-node-2').click();
-    await page.getByTestId('ribbon-tab-structure').click();
+    await openTab(page, 'manuscript');
     await page.getByTestId('ribbon-group-nodes').click();
     await page.getByTestId('group-member-7').click();
     await page.getByTestId('btn-fill-group-range').click();
@@ -150,7 +151,7 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     await expect(firstOverrideRow).toContainText('initial init-a');
 
     // A mismatched illustration preserves the text and leads back to the affected chapter.
-    await page.getByTestId('ribbon-tab-typeset').click();
+    await openTab(page, 'design');
     await page.getByTestId('ribbon-compile-book').click();
     await expect(page.locator('[data-quire-studio]')).toHaveAttribute(
       'data-quire-compile-state',
@@ -168,7 +169,7 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     await expect(page.getByTestId('override-dropcap-select')).toContainText('init-a');
 
     // Deleting an in-use initial warns, cleanly unlinks from typography, and keeps compile green.
-    await page.getByTestId('ribbon-tab-file').click();
+    await openTab(page, 'file');
     await page.getByTestId('ribbon-manage-assets').click();
     await expect(page.getByTestId('assets-dialog')).toBeVisible();
     await page.getByRole('button', { name: 'Remove initial init-a' }).click();
@@ -177,7 +178,7 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     await expect(page.getByTestId('assets-remove-inuse-confirm')).toBeHidden();
     await page.getByTestId('assets-dialog').getByRole('button', { name: 'Close' }).click();
 
-    await page.getByTestId('ribbon-tab-typeset').click();
+    await openTab(page, 'design');
     await page.getByTestId('ribbon-compile-book').click();
     await expect(page.locator('[data-quire-studio]')).toHaveAttribute(
       'data-quire-compile-state',
@@ -192,7 +193,7 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     await page.getByTestId('status-inspector-toggle').click();
 
     // 3. Group Nodes Visual Picker: enforces contiguity + one-click Fill range
-    await page.getByTestId('ribbon-tab-structure').click();
+    await openTab(page, 'manuscript');
     await page.getByTestId('ribbon-group-nodes').click();
     await expect(page.getByTestId('group-nodes-dialog')).toBeVisible();
 
@@ -294,7 +295,7 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     test('every editable field says what it does on hover, keyboard focus, and a long press', async ({ page }) => {
       await openStudio(page, { width: 1366, height: 860 });
       await importEpubFromWelcome(page, 'short-trailing.epub', buildShortTrailingEpub(), 'Short Trailing Study');
-      await page.getByTestId('ribbon-tab-typeset').click();
+      await openTab(page, 'design');
       await page.getByTestId('ribbon-compile-book').click();
       await expect(page.locator('[data-quire-studio]')).toHaveAttribute('data-quire-compile-state', 'ready', {
         timeout: 45_000,
@@ -366,7 +367,7 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     await id('override-apply-btn').click();
     await expect(row).toContainText('+0.040 em');
     await expect(studio).toHaveAttribute('data-quire-busy', '');
-    await id('ribbon-tab-structure').click();
+    await id('ribbon-tab-manuscript').click();
     await id('ribbon-split-here').click();
     await expect(id('book-folder-2')).toBeVisible();
     await id('tree-node-1').click();
@@ -474,13 +475,13 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     await openStudio(page, { width: 1366, height: 768 });
     await importEpubFromWelcome(page, 'inserts.epub', SAMPLE_EPUB, 'The Bindery Chronicles');
     const id = (key: string) => page.getByTestId(key);
-    await id('ribbon-tab-edit').click();
+    await id('ribbon-tab-design').click();
     await id('ribbon-book-pages').click();
     await id('book-pages-add-btn').click();
     await id('book-pages-add-kind-blank_leaf').click();
     await id('book-pages-add-confirm').click();
     await id('book-pages-close').click();
-    await id('ribbon-tab-structure').click();
+    await id('ribbon-tab-manuscript').click();
     for (const extra of [true, false]) {
       await id('ribbon-split-books').click();
       await expect(id('split-book-1')).toBeVisible();
@@ -542,7 +543,7 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     await expect(page.getByTestId('craft-inspector')).toBeVisible();
     await checkHeaders();
     await page.getByTestId('craft-inspector-close').click();
-    await page.getByTestId('ribbon-tab-edit').click();
+    await openTab(page, 'manuscript');
     await page.getByTestId('ribbon-smart-typography').click();
     await expect(page.getByTestId('text-result-view')).toBeVisible();
     await checkHeaders();
@@ -568,7 +569,7 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
       const firstPart = page.getByTestId('tree-node-1');
       const chapter = page.getByTestId('tree-node-2');
       await expect(firstPart).toContainText('Part One...');
-      await page.getByTestId('ribbon-tab-edit').click();
+      await openTab(page, 'manuscript');
       if (mode === 'smart') {
         await page.getByTestId('ribbon-smart-typography').click();
       } else {
@@ -611,7 +612,7 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     const groupToggles = (panel: ReturnType<typeof page.getByTestId>) =>
       panel.locator('[data-testid^="edit-group-"][aria-expanded]');
 
-    await page.getByTestId('ribbon-tab-edit').click();
+    await openTab(page, 'manuscript');
     await page.getByTestId('ribbon-smart-typography').click();
     const smart = page.getByTestId('smart-typography-dialog');
     await expect(smart).toBeVisible();
@@ -686,7 +687,7 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     await expect(lateBlock).toContainText(/craftsperson/);
 
     // Apply Smart Typography -> block 85 refreshes live via refreshLoadedChapter.
-    await page.getByTestId('ribbon-tab-edit').click();
+    await openTab(page, 'manuscript');
     await page.getByTestId('ribbon-smart-typography').click();
     const smart = page.getByTestId('smart-typography-dialog');
     await expect(smart).toBeVisible();
@@ -721,7 +722,7 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     const view = (name: 'After' | 'Now') =>
       id('text-result-view').getByRole('radio', { name, exact: true });
     await id('view-mode-edit').click();
-    await id('ribbon-tab-edit').click();
+    await id('ribbon-tab-manuscript').click();
     await id('ribbon-find-replace').click();
     await id('input-find-text').fill('h');
     await id('input-replace-text').fill('X');
@@ -780,7 +781,7 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
 
     // Smart Typography opens on Now: the current text, where every paragraph with a straight
     // quote carries a mark, the ones past the review list's first page included.
-    await page.getByTestId('ribbon-tab-edit').click();
+    await openTab(page, 'manuscript');
     await page.getByTestId('ribbon-smart-typography').click();
     const smart = page.getByTestId('smart-typography-dialog');
     await expect(smart.getByTestId('edit-totals')).toContainText(/changes/, { timeout: 20_000 });
@@ -924,7 +925,7 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
       await dismissVisibleNotices(page);
 
       // Marks in both blocks: the Smart Typography review on the web, Quick Find on the phone.
-      await page.getByTestId('ribbon-tab-edit').click();
+      await openTab(page, 'manuscript');
       if (phone) {
         await page.getByTestId('ribbon-find-replace').click();
         await page.getByTestId('input-find-text').fill('short');
@@ -1039,7 +1040,7 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     // 1b. Mismatched-filename font overwrite drops replaced family & removal triggers in-use confirm on BOTH WASM and Local Native
     await importEpubFromWelcome(page, 'inspector-resize.epub', SAMPLE_EPUB, 'The Bindery Chronicles');
     const mysteryName = `mystery-${Date.now().toString(36)}.ttf`;
-    await page.getByTestId('ribbon-tab-file').click();
+    await openTab(page, 'file');
     await page.getByTestId('ribbon-manage-assets').click();
     await expect(assetsDialog).toBeVisible();
     await page.getByTestId('assets-font-file').setInputFiles({
@@ -1065,7 +1066,7 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     await assetsDialog.getByRole('button', { name: 'Close' }).click();
     await expect(assetsDialog).toBeHidden();
 
-    await page.getByTestId('ribbon-tab-typeset').click();
+    await openTab(page, 'design');
     await page.getByTestId('select-font-family').click();
     await expect(page.getByRole('option', { name: 'Quire Book Serif' })).toHaveCount(0);
     await page.getByRole('option', { name: 'Quire Test Serif' }).click();
@@ -1073,7 +1074,7 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     // Removal refuses until the font choice, this book's first edit, has reached the engine.
     await expect(page.getByTestId('btn-undo')).toBeEnabled();
 
-    await page.getByTestId('ribbon-tab-file').click();
+    await openTab(page, 'file');
     await page.getByTestId('ribbon-manage-assets').click();
     await expect(assetsDialog).toBeVisible();
     await page.getByRole('button', { name: 'Remove font Quire Test Serif' }).click();
@@ -1085,7 +1086,7 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     await assetsDialog.getByRole('button', { name: 'Close' }).click();
     await expect(assetsDialog).toBeHidden();
 
-    await page.getByTestId('ribbon-tab-typeset').click();
+    await openTab(page, 'design');
     await expect(page.getByTestId('select-font-family')).toContainText('Liberation Serif');
 
     // 2. Right-hand Craft Inspector dock sits beside the canvas and shares its slot with EditToolPanel
@@ -1098,7 +1099,7 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
 
     // Opening Smart Typography replaces Craft Inspector in the shared right-hand workspace slot
     await page.getByTestId('view-mode-edit').click();
-    await page.getByTestId('ribbon-tab-edit').click();
+    await openTab(page, 'manuscript');
     await page.getByTestId('ribbon-smart-typography').click();
     await expect(page.getByTestId('smart-typography-dialog')).toBeVisible();
     await expect(inspector).toBeHidden();
@@ -1267,7 +1268,7 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     await expect(apply).toBeVisible();
     const before = await page.evaluate(() => window.__quireAgent.getCraftTelemetry());
 
-    await id('ribbon-tab-impose').click();
+    await id('ribbon-tab-print').click();
     await id('select-flip-edge').getByRole('radio', { name: 'Short edge' }).click();
     await expect(apply).toHaveCount(0);
     await expect(id('nudge-preview-summary')).toBeEmpty();
@@ -1275,7 +1276,7 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     const after = await page.evaluate(() => window.__quireAgent.getCraftTelemetry());
     expect(after).toMatchObject({ pages: before.pages, sheets: before.sheets, dryRunSummary: null });
 
-    await id('ribbon-tab-typeset').click();
+    await id('ribbon-tab-design').click();
     await id('inspector-nudge-preview').click();
     await apply.click();
     await expect(id('nudge-preview-summary')).toContainText('Done:');
@@ -1357,7 +1358,7 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
       await expect(id(`asset-thumb-initials-init-${letter}`)).toBeVisible();
       await page.keyboard.press('Escape');
       // Chapters that start on the next page give a whole page back, so the result has a total.
-      await id('ribbon-tab-typeset').click();
+      await id('ribbon-tab-design').click();
       await id('btn-more-typeset-options').click();
       await openOptionsSection(page, 'opener');
       await id('select-chapter-start').click();
@@ -1411,7 +1412,7 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     const id = (name: string) => page.getByTestId(name);
     await openStudio(page, { width: 1366, height: 860 });
     await importEpubFromWelcome(page, 'short-trailing.epub', buildShortTrailingEpub(), 'Short Trailing Study');
-    await id('ribbon-tab-typeset').click();
+    await id('ribbon-tab-design').click();
     await id('ribbon-compile-book').click();
     await expect(page.locator('[data-quire-studio]')).toHaveAttribute('data-quire-compile-state', 'ready', { timeout: 45_000 });
     await page.setViewportSize({ width: 390, height: 844 });
@@ -1437,7 +1438,7 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     await importEpubFromWelcome(page, 'short-trailing.epub', trailingEpub, 'Short Trailing Study');
 
     const studio = page.locator('[data-quire-studio]');
-    await page.getByTestId('ribbon-tab-typeset').click();
+    await openTab(page, 'design');
     await page.getByTestId('ribbon-compile-book').click();
     await expect(studio).toHaveAttribute('data-quire-compile-state', 'ready', {
       timeout: 45_000,
@@ -1986,7 +1987,7 @@ test.describe('Bulk text scope', () => {
     await expect(studio).toHaveAttribute('data-quire-busy', '');
     await id('tree-node-4').click();
     await expect(studio).toHaveAttribute('data-quire-busy', '');
-    await id('ribbon-tab-structure').click();
+    await id('ribbon-tab-manuscript').click();
     await id('ribbon-split-here').click();
     await expect(id('book-folder-2')).toBeVisible();
     await id('tree-node-1').click();
@@ -1997,7 +1998,7 @@ test.describe('Bulk text scope', () => {
   test('Quick Find and Review use the printed chapter IDs and undo the entire selection once', async ({ page }) => {
     const id = (name: string) => page.getByTestId(name);
     const count = id('quick-find-count');
-    await id('ribbon-tab-edit').click();
+    await id('ribbon-tab-manuscript').click();
     await id('ribbon-find-replace').click();
     await id('input-find-text').fill('harbour');
     await id('input-replace-text').fill('harbor');
@@ -2044,7 +2045,7 @@ test.describe('Bulk text scope', () => {
   test('a rule name selects exactly that rule for the phone preview and Apply', async ({ page }) => {
     const id = (name: string) => page.getByTestId(name);
     await page.setViewportSize({ width: 390, height: 844 });
-    await id('ribbon-tab-edit').click();
+    await id('ribbon-tab-manuscript').click();
     await id('ribbon-smart-typography').click();
     const apply = id('btn-smart-apply');
     await expect(apply).toHaveText('Apply 15 changes');

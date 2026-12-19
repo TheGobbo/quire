@@ -56,13 +56,15 @@ async function checkControls(page: Page, message: string, ribbon: string) {
     const problems: unknown[] = [
       ...clippedControls, ...horizontalOverflows, ...overlappingControls, ...offCentreControls, ...runtimeErrors,
     ];
-    // A switch can cover a group caption without overlapping another interactive control.
+    // A switch can cover a group caption without overlapping another interactive control. A
+    // launcher belongs to the caption row, so only the body's controls are checked.
     for (const group of document.querySelectorAll('[data-q-slot="ribbon-group"]')) {
       const caption = group.querySelector('[data-q-slot="ribbon-group-label"]')!;
       const text = document.createRange();
-      text.selectNodeContents(caption);
+      text.selectNodeContents(caption.firstChild!);
       const top = text.getBoundingClientRect().top;
-      for (const control of group.querySelectorAll('button, [data-q-slot="switch"]')) {
+      const body = '[data-q-slot="ribbon-group-body"]';
+      for (const control of group.querySelectorAll(`${body} button, ${body} [data-q-slot="switch"]`)) {
         const gap = top - control.getBoundingClientRect().bottom;
         if (gap < 0) {
           const label = control.getAttribute('aria-label') || control.textContent;
@@ -284,5 +286,110 @@ test('Imported page notices keep the title and plural readable and the action re
       await expect(trigger).toBeFocused();
       await check();
     });
+  }
+});
+
+test('the options dialog footer resets only the active section', async ({ page }) => {
+  await page.goto(new URL('kitchen-sink', server.resolvedUrls!.local[0]).href);
+  await page.getByTestId('ks-open-options-dialog').click();
+  const dialog = page.getByTestId('ks-options-dialog');
+  const reset = dialog.getByTestId('ks-opt-dialog-reset');
+  const style = dialog.getByTestId('ks-opt-style');
+  const heads = dialog.getByTestId('ks-opt-running-heads');
+  await expect(reset).toHaveText('Reset Chapter Opener');
+  await expect(reset).toBeDisabled();
+  await style.click();
+  await page.getByRole('option', { name: 'Modern Flush-Left' }).click();
+  await expect(reset).toBeEnabled();
+
+  // Running Heads is still at its defaults, so its reset waits until one of its settings changes.
+  await dialog.getByTestId('options-section-heads').click();
+  await expect(reset).toHaveText('Reset Running Heads');
+  await expect(reset).toBeDisabled();
+  await heads.click();
+  await expect(heads).toHaveAttribute('aria-checked', 'false');
+  await reset.click();
+  await expect(heads).toHaveAttribute('aria-checked', 'true');
+  await expect(reset).toBeDisabled();
+  await expect(dialog.getByTestId('ks-opt-dialog-close')).toBeFocused();
+
+  // The opener kept its style until its own reset.
+  await dialog.getByTestId('options-section-opener').click();
+  await expect(style).toContainText('Modern Flush-Left');
+  await reset.click();
+  await expect(style).toContainText('Classic Editorial Centered Ornament');
+  await expect(reset).toBeDisabled();
+});
+
+test('a refused ornament glyph holds the list rows behind the dialog guard until it is kept or discarded', async ({
+  page,
+}) => {
+  await page.goto(new URL('kitchen-sink', server.resolvedUrls!.local[0]).href);
+  await page.getByTestId('ks-open-options-list').click();
+  const dialog = page.getByTestId('ks-options-dialog');
+  const glyph = dialog.getByTestId('ks-opt-ornament-glyph');
+  const error = dialog.getByTestId('ks-opt-ornament-glyph-error');
+  const guard = dialog.getByTestId('dialog-dirty-guard');
+  const row = dialog.getByTestId('ks-opt-list-row-3');
+  await expect(dialog).toContainText('Pressed: none');
+
+  // QBlurCommitInput: a blank glyph is refused on Enter, and the draft stays for the reader to fix.
+  await glyph.fill('   ');
+  await glyph.press('Enter');
+  await expect(error).toBeVisible();
+  await expect(glyph).toHaveValue('   ');
+
+  // The field showed its own drawing; back on the list, a row's action leaves through
+  // requestGuard, so the refused draft asks first.
+  await dialog.getByTestId('ks-opt-view-list').click();
+  await row.click();
+  await expect(guard).toBeVisible();
+  await dialog.getByTestId('dialog-dirty-keep').click();
+  await expect(guard).toBeHidden();
+  await expect(dialog).toContainText('Pressed: none');
+  await expect(error).toBeVisible();
+
+  await row.click();
+  await expect(guard).toBeVisible();
+  await dialog.getByTestId('dialog-dirty-discard').click();
+  await expect(guard).toBeHidden();
+  await expect(dialog).toContainText('Pressed: 3');
+  await expect(glyph).toHaveValue('* * *');
+  await expect(error).toHaveCount(0);
+});
+
+test('an options dialog list stage scrolls its rows under a cue and keeps each one reachable', async ({ page }) => {
+  for (const [width, height] of [[1366, 768], [390, 844]] as const) {
+    await page.setViewportSize({ width, height });
+    await page.goto(new URL('kitchen-sink', server.resolvedUrls!.local[0]).href);
+    await page.getByTestId('ks-open-options-list').click();
+    const dialog = page.getByTestId('ks-options-dialog');
+    // The opening shows the view it asked for, not its section's own.
+    await expect(dialog.getByTestId('ks-opt-view-list')).toHaveAttribute('aria-checked', 'true');
+    const scroller = dialog.locator('[data-q-slot="options-figure-scroll"]');
+    const cue = dialog.locator('[data-q-slot="options-stage"]').getByTestId('dialog-scroll-cue');
+    await expect(cue).toBeVisible();
+    // A portrait phone gives the list several rows, not the figure height of a drawing.
+    const rows = await scroller.evaluate((el) => el.clientHeight);
+    expect(rows, `${width}x${height}`).toBeGreaterThan(width < 640 ? 240 : 300);
+
+    // Keyboard focus walks the rows and the stage scrolls each one into view above the cue.
+    const last = dialog.getByTestId('ks-opt-list-row-40');
+    await expect(last).not.toBeInViewport();
+    await dialog.getByTestId('ks-opt-list-row-1').focus();
+    for (let i = 1; i < 40; i += 1) await page.keyboard.press('Tab');
+    await expect(last).toBeFocused();
+    await expect(last).toBeInViewport({ ratio: 1 });
+    await expect(cue).toHaveCount(0);
+    // The head stays above the rows, whatever row is in view.
+    await expect(dialog.getByTestId('ks-opt-list-head')).toBeInViewport({ ratio: 1 });
+    await page.keyboard.press('Enter');
+    await expect(dialog).toContainText('Pressed: 40');
+
+    const audit = await page.evaluate(() =>
+      (window as unknown as { __quireAgent: { auditLayout(): LayoutAudit } }).__quireAgent.auditLayout());
+    expect([
+      ...audit.clippedControls, ...audit.overlappingControls, ...audit.horizontalOverflows, ...audit.runtimeErrors,
+    ], `${width}x${height}`).toEqual([]);
   }
 });

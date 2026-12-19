@@ -1,7 +1,7 @@
 import type { ContractBounds, ImageDiagnostic } from '@/client/types';
 import { dpiSeverityLabel, imageWarningHint } from '@/features/panels/inspectorWarnings';
 import type { useI18n } from '@/i18n';
-import { QBadge, QButton, QInput, QNumberInput, QSwatchPicker, type TextCommitField } from '@/ui';
+import { QBadge, QButton, QNumberInput, QSwatchPicker, type TextCommitField } from '@/ui';
 import { Palette } from '@/ui/icons';
 import { QFieldNote } from '@/ui/options/QOptionsFieldNote';
 import {
@@ -82,45 +82,6 @@ export function AccentInkControl({
         testId="accent-custom-error"
       />
     </div>
-  );
-}
-
-export interface BlurCommitTextControlProps {
-  field: TextCommitField;
-  committedValue: string;
-  ariaLabel: string;
-  title?: string;
-  placeholder?: string;
-  disabled?: boolean;
-  testId: string;
-  errorTestId: string;
-}
-
-/** Single-line text input backed by `useBlurCommitField` (commits on blur/Enter, shows alert on error). */
-export function BlurCommitTextControl({
-  field,
-  committedValue,
-  ariaLabel,
-  title,
-  placeholder,
-  disabled = false,
-  testId,
-  errorTestId,
-}: BlurCommitTextControlProps) {
-  return (
-    <QInput
-      ariaLabel={ariaLabel}
-      title={title}
-      placeholder={placeholder}
-      value={field.draft ?? committedValue}
-      disabled={disabled}
-      inputRef={field.inputRef}
-      error={{ text: field.error, testId: errorTestId }}
-      testId={testId}
-      onChange={(val) => field.setDraft(val)}
-      onBlur={() => void field.commit()}
-      onEnter={() => void field.commit()}
-    />
   );
 }
 

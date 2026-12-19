@@ -5,7 +5,7 @@ import { expect, it, onTestFinished, vi } from 'vitest';
 import { I18nProvider } from '@/i18n';
 import { createStudioStore } from '@/state/store/createStudioStore';
 import { applyOptimisticImposition } from '@/state/store/helpers';
-import { createMockClient, makeFile, setInputValue } from '@/state/store/testHarness';
+import { createMockClient, makeFile } from '@/state/store/testHarness';
 import { StudioStoreContext } from '@/state/studioStore';
 import { ImposeOptionsDialog } from './ImposeOptionsDialog';
 
@@ -45,17 +45,20 @@ async function mount() {
   return { store, byId };
 }
 
-it('keeps the typed sheet size when the orientation flips before the field is left', async () => {
-  const { store, byId } = await mount();
-  await act(async () => void store.getState().updateImposition({ sheet_width_mm: 300, sheet_height_mm: 200 }));
-  await act(async () => byId('options-section-layout')!.click());
-  const height = byId<HTMLInputElement>('input-sheet-height-dialog')!;
-  // Some browsers leave focus in the field when a button is clicked, so no blur saves it first.
-  await act(async () => {
-    height.focus();
-    setInputValue(height, '180');
-  });
-  await act(async () => byId('sheet-orientation-portrait-dialog')!.click());
-  await vi.waitFor(() => expect(store.getState().impositionPending).toBe(false));
-  expect(store.getState().volumeSettings!.imposition).toMatchObject({ sheet_width_mm: 180, sheet_height_mm: 300 });
+it('leaves the paper, fold, fit and binding direction to Page & Paper', async () => {
+  const { byId } = await mount();
+  const rail = [...document.querySelectorAll<HTMLElement>('[data-testid^="options-section-"]')];
+  const sections = [...new Set(rail.map((el) => el.dataset.testid))];
+  expect(sections).toEqual([
+    'options-section-duplex', 'options-section-creep', 'options-section-marks',
+  ]);
+  const paperFields = [
+    'select-sheet-preset-dialog', 'sheet-orientation-control-dialog', 'select-impose-format-dialog',
+    'input-sheet-margin', 'select-scaling-mode', 'select-page-positioning', 'select-page-direction',
+    'select-impose-page-direction', 'select-source-rotation',
+  ];
+  for (const section of sections) {
+    await act(async () => byId(section!)!.click());
+    for (const id of paperFields) expect(byId(id), `${section} ${id}`).toBeNull();
+  }
 });

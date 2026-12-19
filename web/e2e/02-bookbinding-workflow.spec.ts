@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises';
 import type { Page } from '@playwright/test';
 import { expect, test } from './test';
 import { buildSampleEpub } from './fixtures';
-import { chooseExport, downloadCalibrationSheet, openOptionsSection, openStudio, startTutorialFromWelcome, waitForDraftSaved } from './helpers';
+import { chooseExport, downloadCalibrationSheet, openOptionsSection, openStudio, openTab, startTutorialFromWelcome, waitForDraftSaved } from './helpers';
 
 const SAMPLE_EPUB = buildSampleEpub();
 
@@ -52,7 +52,7 @@ test.describe('Craft Bookbinding Workflow (Dual Runtime)', () => {
     await expect(page.getByTestId('smart-typography-dialog')).toBeHidden();
 
     // 4. Compile Book -> PDF spreads + telemetry numbers + Craft Inspector traces
-    await page.getByTestId('ribbon-tab-typeset').click();
+    await openTab(page, 'design');
     await page.getByTestId('ribbon-compile-book').click();
     await expect(studio).toHaveAttribute('data-quire-compile-state', 'ready', { timeout: 40_000 });
     expect(Number(await studio.getAttribute('data-quire-pages'))).toBeGreaterThanOrEqual(4);
@@ -80,7 +80,7 @@ test.describe('Craft Bookbinding Workflow (Dual Runtime)', () => {
     await page.getByTestId('settings-dialog').getByRole('button', { name: 'Close' }).click();
 
     // 5. Images Gallery renders real thumbnail and mutating image invalidates stale compileState
-    await page.getByTestId('ribbon-tab-edit').click();
+    await openTab(page, 'manuscript');
     await page.getByTestId('ribbon-open-images').click();
     await expect(page.getByTestId('images-dialog')).toBeVisible();
     const imgEl = page.getByTestId('images-dialog').locator('img').first();
@@ -94,7 +94,7 @@ test.describe('Craft Bookbinding Workflow (Dual Runtime)', () => {
     await page.getByTestId('images-dialog').getByRole('button', { name: 'Close' }).click();
 
     // 6. Split Physical Volumes in unified Split into Books editor
-    await page.getByTestId('ribbon-tab-structure').click();
+    await openTab(page, 'manuscript');
     await page.getByTestId('ribbon-split-books').click();
     const splitDialog = page.getByTestId('split-books-dialog');
     await expect(splitDialog).toBeVisible();
@@ -104,7 +104,7 @@ test.describe('Craft Bookbinding Workflow (Dual Runtime)', () => {
     await expect(splitDialog).toBeHidden();
 
     // 7. Impose Sheets (front + back), Bookbinder-JS parity (Quarto, Sewing, Manual Duplex, Per-Sig PDF), & Calibration Sheet
-    await page.getByTestId('ribbon-tab-impose').click();
+    await openTab(page, 'print');
     // Regression check: Impose Options & Print Output buttons all fit cleanly at 1280×720 AND 1024×680
     const optBtnBox = await page.getByTestId('ribbon-impose-options').boundingBox();
     const viewBtnBox = await page.getByTestId('ribbon-impose-view').boundingBox();
@@ -135,7 +135,7 @@ test.describe('Craft Bookbinding Workflow (Dual Runtime)', () => {
     await page.getByTestId('select-impose-format').click();
     await page.getByRole('option', { name: /Quarto/ }).click();
 
-    // Open Impose Options dialog: verify the Quarto schematic, enable Sewing Marks & Manual Duplex, and page_range validation
+    // Open Impose Options dialog: verify the Quarto schematic, enable Sewing Marks & Manual Duplex
     await page.getByTestId('ribbon-impose-options').click();
     await expect(page.getByTestId('impose-options-dialog')).toBeVisible();
     // Quarto backs print head-to-head: turned page numbers carry a baseline rule (6 vs 9).
@@ -144,21 +144,7 @@ test.describe('Craft Bookbinding Workflow (Dual Runtime)', () => {
     await expect
       .poll(() => page.getByTestId('impose-preview-turned-baseline').count())
       .toBeGreaterThan(0);
-    // The page range commits on Enter; a refused range keeps its text with the reason.
-    const pageRange = page.getByTestId('input-page-range');
-    await pageRange.fill('8-4');
-    await pageRange.press('Enter');
-    await expect(page.getByTestId('page-range-error')).toBeVisible();
-    await expect(pageRange).toHaveValue('8-4');
-    await pageRange.fill('1-999');
-    await pageRange.press('Enter');
-    await expect(page.getByTestId('page-range-error')).toContainText('exceeds');
-    await pageRange.fill('');
-    await pageRange.press('Enter');
-    await expect(page.getByTestId('page-range-error')).toHaveCount(0);
 
-    await openOptionsSection(page, 'layout', 'impose-options-dialog');
-    await expect(page.getByTestId('select-impose-format-dialog')).toContainText('Quarto');
     await openOptionsSection(page, 'marks', 'impose-options-dialog');
     await page.getByTestId('select-sewing-mode').click();
     await page.getByRole('option', { name: /Signature centerfold/ }).click();
@@ -170,10 +156,22 @@ test.describe('Craft Bookbinding Workflow (Dual Runtime)', () => {
     await page.getByTestId('impose-options-dialog').getByRole('button', { name: 'Close' }).click();
     await expect(page.getByTestId('impose-options-dialog')).toBeHidden();
 
-    // Per-signature PDF download from the Signatures Map (opened from the ribbon)
+    // Page range validation and a per-signature PDF download from the Signatures dialog (opened from the ribbon)
     await page.getByTestId('ribbon-signatures-map').click();
     const sigMap = page.getByTestId('signatures-dialog');
     await expect(sigMap).toBeVisible();
+    // The page range commits on Enter; a refused range keeps its text with the reason.
+    const pageRange = sigMap.getByTestId('input-page-range');
+    await pageRange.fill('8-4');
+    await pageRange.press('Enter');
+    await expect(sigMap.getByTestId('page-range-error')).toBeVisible();
+    await expect(pageRange).toHaveValue('8-4');
+    await pageRange.fill('1-999');
+    await pageRange.press('Enter');
+    await expect(sigMap.getByTestId('page-range-error')).toContainText('exceeds');
+    await pageRange.fill('');
+    await pageRange.press('Enter');
+    await expect(sigMap.getByTestId('page-range-error')).toHaveCount(0);
     await expect(page.getByTestId('sig-dialog-legend')).toContainText('Quarto 4-up · 8 pp/sh');
     const sigDownloadPromise = page.waitForEvent('download');
     await page.getByTestId('sig-dialog-download-1').click();
@@ -183,7 +181,7 @@ test.describe('Craft Bookbinding Workflow (Dual Runtime)', () => {
     expect(sigDownload.suggestedFilename()).toMatch(/-sig1-manual\.pdf$/);
     const sigBytes = await readFile((await sigDownload.path())!);
     expect(sigBytes.subarray(0, 5).toString('ascii')).toBe('%PDF-');
-    await sigMap.getByRole('button', { name: 'Close' }).last().click();
+    await sigMap.getByTestId('signatures-close').click();
     await expect(sigMap).toBeHidden();
 
     const calBytes = await readFile((await (await downloadCalibrationSheet(page)).path())!);
@@ -320,7 +318,7 @@ test.describe('Notices beside docked panels', () => {
         { open: ['ribbon-smart-typography'], panel: 'smart-typography-dialog', apply: 'btn-smart-apply' },
         { open: ['ribbon-find-replace', 'btn-quick-find-review'], panel: 'find-replace-dialog', apply: 'btn-replace-apply' },
       ]) {
-        await page.getByTestId('ribbon-tab-edit').click();
+        await openTab(page, 'manuscript');
         for (const id of open) await page.getByTestId(id).click();
         await expect(page.getByTestId(panel)).toBeVisible();
         // Copy Report raises a notice; it outlives Settings and lands beside the open panel.

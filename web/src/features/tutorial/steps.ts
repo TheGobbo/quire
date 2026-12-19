@@ -484,7 +484,7 @@ function guardCues(s: TutorialSlice, env: RingEnv, enabled: boolean): readonly C
   const ready = s.volumeSettings?.layout.widow_orphan_control === enabled;
   const toggle = cue('switch-widow-control', enabled ? 'tutorial.row.enableWidowControl' : 'tutorial.row.disableWidowControl',
     { value: 'typeset.widowControl' });
-  return ribbonCommand(s, env, 'typeset', ready ? compile('ribbon-compile-book') : toggle);
+  return ribbonCommand(s, env, 'design', ready ? compile('ribbon-compile-book') : toggle);
 }
 
 // The core chooses which face carries the centre fold. A one-sided print pass can omit it.
@@ -672,7 +672,7 @@ export const STEPS: readonly TutorialStep[] = [
                 }),
                 named: 'tutorial.row.compare',
               }]
-            : ribbonCommand(s, env, 'edit', open('ribbon-smart-typography', 'edit.smartTypography')),
+            : ribbonCommand(s, env, 'manuscript', open('ribbon-smart-typography', 'edit.smartTypography')),
       },
       {
         id: 'quotes.backToSpread',
@@ -697,7 +697,7 @@ export const STEPS: readonly TutorialStep[] = [
       {
         id: 'typeset.openBookOptions',
         done: (s) => s.activeModal?.kind === 'bookOptions',
-        cues: (s, env) => ribbonCommand(s, env, 'typeset', BOOK_OPTIONS),
+        cues: (s, env) => ribbonCommand(s, env, 'design', BOOK_OPTIONS),
       },
       {
         id: 'typeset.setPageNumbers',
@@ -711,7 +711,7 @@ export const STEPS: readonly TutorialStep[] = [
                   s.volumeSettings?.layout.page_number_position, SAMPLE_MANIFEST.expected.pageNumberPosition),
                 open('options-section-heads', 'bookOpt.sectionRunningHeads'),
               ]
-            : ribbonCommand(s, env, 'typeset', BOOK_OPTIONS),
+            : ribbonCommand(s, env, 'design', BOOK_OPTIONS),
       },
       {
         // A layout change clears `diagnostics`, so diagnostics present after row 2 latched come
@@ -722,7 +722,7 @@ export const STEPS: readonly TutorialStep[] = [
         cues: (s, env) =>
           s.activeModal?.kind === 'bookOptions'
             ? [press('book-options-close', 'common.close')]
-            : ribbonCommand(s, env, 'typeset', compile('ribbon-compile-book')),
+            : ribbonCommand(s, env, 'design', compile('ribbon-compile-book')),
       },
     ],
   },
@@ -862,7 +862,7 @@ export const STEPS: readonly TutorialStep[] = [
       {
         id: 'impose.openImposeOptions',
         done: (s) => s.activeModal?.kind === 'imposeOptions',
-        cues: (s, env) => ribbonCommand(s, env, 'impose', IMPOSE_OPTIONS),
+        cues: (s, env) => ribbonCommand(s, env, 'print', IMPOSE_OPTIONS),
       },
       {
         id: 'impose.setSewingMarks',
@@ -876,7 +876,7 @@ export const STEPS: readonly TutorialStep[] = [
                   s.volumeSettings?.imposition.sewing_marks.mode, SAMPLE_MANIFEST.expected.sewingMode),
                 open('options-section-marks', 'impose.section.marks'),
               ]
-            : ribbonCommand(s, env, 'impose', IMPOSE_OPTIONS),
+            : ribbonCommand(s, env, 'print', IMPOSE_OPTIONS),
       },
       {
         id: 'impose.imposeSheets',
@@ -888,7 +888,7 @@ export const STEPS: readonly TutorialStep[] = [
         cues: (s, env) =>
           s.activeModal?.kind === 'imposeOptions'
             ? [press('impose-options-close', 'common.close')]
-            : ribbonCommand(s, env, 'impose', press('ribbon-impose-view', 'impose.imposeAndView', ['btn-impose-from-canvas'])),
+            : ribbonCommand(s, env, 'print', press('ribbon-impose-view', 'impose.imposeAndView', ['btn-impose-from-canvas'])),
       },
     ],
   },

@@ -8,6 +8,7 @@ import { makeTestVolumeSettings, TEST_CONTRACT_BOUNDS } from '@/state/store/test
 import {
   extractCoreStructKeys,
   verifyOptionsBounds,
+  verifyOptionsEnumSets,
   verifyOptionsFields,
   verifyOptionsHelp,
   verifyOptionsParts,
@@ -19,13 +20,16 @@ import {
   buildPagePaperSections,
   FIT_PAGE_SIZE,
   PAGE_PAPER_PARTS,
+  PAGE_PAPER_RESET_FIELDS,
   pagePaperBounds,
+  pagePaperResetFields,
   type PagePaperField,
   type PagePaperValues,
   pageFloorNote,
   pageRoomNote,
   trimFitWord,
   trimPresetOptions,
+  viewForPagePaperPart,
 } from './pagePaper.options';
 
 const settings = makeTestVolumeSettings();
@@ -38,6 +42,7 @@ function build(overrides: Partial<Parameters<typeof buildPagePaperSections>[0]> 
   const sections = buildPagePaperSections({
     t: defaultTranslator.t,
     formatNumber: defaultTranslator.formatNumber,
+    canTypeset: true,
     summary: settings.imposition_summary,
     trimPresets: settings.trim_presets,
     pageFitFixes: null,
@@ -48,6 +53,7 @@ function build(overrides: Partial<Parameters<typeof buildPagePaperSections>[0]> 
     onSelectTrim: () => {},
     pageFloor: { width_mm: settings.page_floor_width_mm, height_mm: settings.page_floor_height_mm },
     marginsHeld: null,
+    directionNote: null,
     ...overrides,
   });
   const fields = new Map<string, PagePaperField>();
@@ -62,17 +68,71 @@ const optionLabels = (values: PagePaperValues, presets: readonly TrimPresetFit[]
 const catalogs = import.meta.glob<{ default: LocaleMessages }>('../../i18n/locales/*.json', { eager: true });
 
 describe('Page & Paper definition contract', () => {
-  it('reads paper, page and margins in that order over two drawings', () => {
-    const { sections } = build();
+  it('reads Paper & Fit, then Margins, for a manuscript', () => {
+    const { sections, fields } = build();
     expect(verifyOptionsStructure(sections, VALUES)).toEqual([]);
-    expect(sections).toHaveLength(1);
-    expect(sections[0].items.map((item) => item.id)).toEqual(['paper', 'page', 'margins']);
+    expect(sections.map((section) => [section.id, section.view])).toEqual([['paper', 'sheet'], ['margins', 'pages']]);
+    expect(sections[0].items.map((item) => item.id)).toEqual(['paper-fold', 'page-fit']);
     const bounds = { ...TEST_CONTRACT_BOUNDS.imposition, ...TEST_CONTRACT_BOUNDS.layout };
     expect(verifyOptionsBounds(sections, bounds).violations).toEqual([]);
     const res = verifyOptionsParts(sections, VALUES, PAGE_PAPER_PARTS);
     expect(res.violations).toEqual([]);
     expect(res.seenParts.size).toBe(PAGE_PAPER_PARTS.length);
     expect(verifyOptionsHelp(sections, VALUES, ['sheet_orientation'])).toEqual([]);
+    // The text direction sits right under the binding direction.
+    const pageFit = sections[0].items[1];
+    const order = 'fields' in pageFit ? pageFit.fields.map((field) => field.id) : [];
+    expect(order.indexOf('text_direction')).toBe(order.indexOf('page_direction') + 1);
+    expect(fields.has('source_rotation')).toBe(false);
+  });
+
+  it('keeps a PDF to the paper, fold, fit, binding and source rotation on the sheet', () => {
+    const { sections, fields } = build({ canTypeset: false });
+    expect(verifyOptionsStructure(sections, VALUES)).toEqual([]);
+    expect(sections.map((section) => [section.id, section.view])).toEqual([['paper', 'sheet']]);
+    const res = verifyOptionsParts(sections, VALUES, PAGE_PAPER_PARTS);
+    expect(res.violations).toEqual([]);
+    expect([...res.seenParts].sort()).toEqual(['binding', 'cells', 'format', 'sheet', 'sheetMargin']);
+    expect(verifyOptionsHelp(sections, VALUES, ['sheet_orientation'])).toEqual([]);
+    for (const id of ['trim_preset', 'text_direction', 'margin_inner_mm']) expect(fields.has(id), id).toBe(false);
+    for (const id of ['page_direction', 'scaling_mode', 'sheet_margin_mm', 'source_rotation']) {
+      expect(fields.has(id), id).toBe(true);
+    }
+  });
+
+  it('offers every core value of each choice, and nothing else', () => {
+    const fit = { scaling_mode: ['original', 'fit'], page_positioning: ['spine_aligned', 'centered'], page_direction: ['ltr', 'rtl'] };
+    expect(verifyOptionsEnumSets(build().sections, VALUES, { ...fit, text_direction: ['ltr', 'rtl'] })).toEqual([]);
+    expect(verifyOptionsEnumSets(build({ canTypeset: false }).sections, VALUES, {
+      ...fit,
+      source_rotation: ['none', 'cw90', 'ccw90', 'odd_cw_even_ccw', 'odd_ccw_even_cw'],
+    })).toEqual([]);
+  });
+
+  it('resets each section through its own fields, a PDF without typography', () => {
+    expect(pagePaperResetFields('paper', true)).toBe(PAGE_PAPER_RESET_FIELDS.paper);
+    expect(pagePaperResetFields('paper', false)).toBe(PAGE_PAPER_RESET_FIELDS.paperPdf);
+    expect(pagePaperResetFields('margins', true)).toBe(PAGE_PAPER_RESET_FIELDS.margins);
+    expect(PAGE_PAPER_RESET_FIELDS.paperPdf.typography).toEqual([]);
+    const paperKeys: string[] = [...PAGE_PAPER_RESET_FIELDS.paper.imposition, ...PAGE_PAPER_RESET_FIELDS.paper.typography];
+    for (const key of PAGE_PAPER_RESET_FIELDS.margins.typography) expect(paperKeys).not.toContain(key);
+  });
+
+  it('notes a text and binding direction that disagree under the text direction only', () => {
+    const note = 'The text runs right to left but the pages bind on the left.';
+    const { fields } = build({ directionNote: note });
+    expect(fields.get('text_direction')!.note!(VALUES)).toEqual({ text: note, tone: 'warn', testId: 'direction-mismatch-note' });
+    expect(fields.get('page_direction')!.note?.(VALUES) ?? null).toBeNull();
+    expect(build().fields.get('text_direction')!.note!(VALUES)).toBeNull();
+  });
+
+  it('outlines a part from the other drawing, and the binding on neither', () => {
+    expect(viewForPagePaperPart('binding', 'sheet')).toBeNull();
+    expect(viewForPagePaperPart('binding', 'pages')).toBeNull();
+    expect(viewForPagePaperPart('textFlow', 'sheet')).toBe('pages');
+    expect(viewForPagePaperPart('marginInner', 'sheet')).toBe('pages');
+    expect(viewForPagePaperPart('cells', 'pages')).toBe('sheet');
+    expect(viewForPagePaperPart('sheetMargin', 'sheet')).toBeNull();
   });
 
   it.each(Object.entries(catalogs).map(([file, catalog]) => [file.split('/').at(-1)!.replace('.json', ''), catalog.default] as const))(
@@ -102,14 +162,19 @@ describe('Page & Paper definition contract', () => {
     const { sections } = build({ customTrimForced: true });
     expect(
       verifyOptionsRevealSelectors(sections, VALUES, ['sheet', 'pages'], 'sheet', [
-        ['[data-testid="select-sheet-preset-dialog"]', 'page-paper', 'sheet'],
-        ['[data-testid="select-impose-format-dialog"]', 'page-paper', 'sheet'],
-        ['[data-testid="select-trim-preset-dialog"]', 'page-paper', 'sheet'],
-        ['[data-testid="input-trim-width-dialog"]', 'page-paper', 'sheet'],
-        ['[data-testid="input-margin-inner-dialog"]', 'page-paper', 'pages'],
-        ['[data-testid="input-margin-outer-dialog"]', 'page-paper', 'pages'],
-        ['[data-testid="input-margin-top-dialog"]', 'page-paper', 'pages'],
-        ['[data-testid="input-margin-bottom-dialog"]', 'page-paper', 'pages'],
+        ['[data-testid="select-sheet-preset-dialog"]', 'paper', 'sheet'],
+        ['[data-testid="select-impose-format-dialog"]', 'paper', 'sheet'],
+        ['[data-testid="select-trim-preset-dialog"]', 'paper', 'sheet'],
+        ['[data-testid="input-trim-width-dialog"]', 'paper', 'sheet'],
+        ['[data-testid="input-sheet-margin"]', 'paper', 'sheet'],
+        ['[data-testid="select-scaling-mode"]', 'paper', 'sheet'],
+        ['[data-testid="select-page-positioning"]', 'paper', 'sheet'],
+        ['[data-testid="select-page-direction"]', 'paper', 'sheet'],
+        ['[data-testid="select-text-direction"]', 'paper', 'pages'],
+        ['[data-testid="input-margin-inner-dialog"]', 'margins', 'pages'],
+        ['[data-testid="input-margin-outer-dialog"]', 'margins', 'pages'],
+        ['[data-testid="input-margin-top-dialog"]', 'margins', 'pages'],
+        ['[data-testid="input-margin-bottom-dialog"]', 'margins', 'pages'],
       ]),
     ).toEqual([]);
   });

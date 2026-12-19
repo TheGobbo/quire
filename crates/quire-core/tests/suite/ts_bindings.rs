@@ -277,6 +277,7 @@ fn render_core_ts() -> String {
     export_decl::<ImpositionPatch>(&cfg, &mut out);
     export_decl::<TrimPresetFit>(&cfg, &mut out);
     export_decl::<quire_core::session::MarginsHeld>(&cfg, &mut out);
+    export_decl::<quire_core::session::SettingFields>(&cfg, &mut out);
     export_decl::<VolumeSettingsView>(&cfg, &mut out);
     export_decl::<TypographyPreviewReport>(&cfg, &mut out);
     export_decl::<NudgeAction>(&cfg, &mut out);
@@ -375,6 +376,7 @@ fn render_core_ts() -> String {
     export_decl::<DiscardReplaceManuscriptArgs>(&cfg, &mut out);
     export_decl::<SetTypographyArgs>(&cfg, &mut out);
     export_decl::<SetImpositionArgs>(&cfg, &mut out);
+    export_decl::<quire_core::command::ResetSettingsArgs>(&cfg, &mut out);
     export_decl::<PreviewImpositionArgs>(&cfg, &mut out);
     export_decl::<NudgeTrailingPagesArgs>(&cfg, &mut out);
     export_decl::<PreviewChapterArgs>(&cfg, &mut out);

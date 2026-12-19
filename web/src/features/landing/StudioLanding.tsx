@@ -6,7 +6,7 @@ import { useShelfOrder } from '@/features/useShelfOrder';
 import { useI18n } from '@/i18n';
 import { useStudioShallow } from '@/state/studioStore';
 import { QButton } from '@/ui';
-import { BookMarked, GraduationCap, TriangleAlert } from '@/ui/icons';
+import { Assets, BookMarked, GraduationCap, TriangleAlert } from '@/ui/icons';
 import { FirstVisit } from './FirstVisit';
 import { FormatGuide } from './FormatGuide';
 import { deriveLanding } from './landingModel';
@@ -27,6 +27,7 @@ export function StudioLanding({ fileDragActive }: { fileDragActive: boolean }) {
     recoveredDraft,
     tutorialProgress,
     setBookshelfOpen,
+    setAssetsOpen,
     requestTutorial,
   } = useStudioShallow((s) => ({
     native: s.runtime?.capabilities.bookshelf ?? false,
@@ -35,6 +36,7 @@ export function StudioLanding({ fileDragActive }: { fileDragActive: boolean }) {
     recoveredDraft: s.recoveredDraft,
     tutorialProgress: s.tutorialProgress,
     setBookshelfOpen: s.setBookshelfOpen,
+    setAssetsOpen: s.setAssetsOpen,
     requestTutorial: s.requestTutorial,
   }));
   const pickerRef = useRef<HTMLInputElement | null>(null);
@@ -48,7 +50,6 @@ export function StudioLanding({ fileDragActive }: { fileDragActive: boolean }) {
     native,
   });
   const firstVisit = model.mode === 'first-visit';
-  const hasHeadActions = model.head.formatGuide || model.head.tutorial || model.head.manage;
   const pick = () => pickerRef.current?.click();
 
   let usageLine: ReactNode;
@@ -84,39 +85,50 @@ export function StudioLanding({ fileDragActive }: { fileDragActive: boolean }) {
             <p className={styles.usage} data-testid="welcome-shelf-usage">
               {usageLine}
             </p>
-            {hasHeadActions && (
-              <div className={styles.actions}>
-                {model.head.formatGuide && <FormatGuide />}
-                {model.head.tutorial && (
-                  <QButton
-                    variant="ghost"
-                    size="sm"
-                    icon={<GraduationCap size={16} />}
-                    className={styles.quiet}
-                    ariaLabel={t('bookshelf.tutorialHead')}
-                    title={t('bookshelf.tutorialHeadTip')}
-                    testId="welcome-tutorial-replay"
-                    onClick={requestTutorial}
-                  >
-                    <span className={styles.actionLabel}>{t('bookshelf.tutorialHead')}</span>
-                  </QButton>
-                )}
-                {model.head.manage && (
-                  <QButton
-                    variant="ghost"
-                    size="sm"
-                    icon={<BookMarked size={16} />}
-                    className={styles.quiet}
-                    ariaLabel={t('bookshelf.manage')}
-                    title={t('bookshelf.manage')}
-                    testId="welcome-shelf-manage"
-                    onClick={() => setBookshelfOpen(true)}
-                  >
-                    <span className={styles.actionLabel}>{t('bookshelf.manage')}</span>
-                  </QButton>
-                )}
-              </div>
-            )}
+            <div className={styles.actions}>
+              {model.head.formatGuide && <FormatGuide />}
+              {model.head.tutorial && (
+                <QButton
+                  variant="ghost"
+                  size="sm"
+                  icon={<GraduationCap size={16} />}
+                  className={styles.quiet}
+                  ariaLabel={t('bookshelf.tutorialHead')}
+                  title={t('bookshelf.tutorialHeadTip')}
+                  testId="welcome-tutorial-replay"
+                  onClick={requestTutorial}
+                >
+                  <span className={styles.actionLabel}>{t('bookshelf.tutorialHead')}</span>
+                </QButton>
+              )}
+              {model.head.manage && (
+                <QButton
+                  variant="ghost"
+                  size="sm"
+                  icon={<BookMarked size={16} />}
+                  className={styles.quiet}
+                  ariaLabel={t('bookshelf.manage')}
+                  title={t('bookshelf.manage')}
+                  testId="welcome-shelf-manage"
+                  onClick={() => setBookshelfOpen(true)}
+                >
+                  <span className={styles.actionLabel}>{t('bookshelf.manage')}</span>
+                </QButton>
+              )}
+              {/* File > Library on the ribbon: the fonts and ornaments every book can use. */}
+              <QButton
+                variant="ghost"
+                size="sm"
+                icon={<Assets size={16} />}
+                className={styles.quiet}
+                ariaLabel={t('file.manageAssets')}
+                title={t('tip.assets')}
+                testId="welcome-library"
+                onClick={() => setAssetsOpen(true)}
+              >
+                <span className={styles.actionLabel}>{t('file.manageAssets')}</span>
+              </QButton>
+            </div>
           </div>
 
           {model.recovered && <RecoveryBar draft={model.recovered} native={native} />}

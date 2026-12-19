@@ -1,6 +1,6 @@
 import type { Locator } from '@playwright/test';
 import { buildSampleEpub, buildZip, extractZipEntries } from './fixtures';
-import { chooseExport, importEpubFromWelcome, openStudio, readDownloadBuffer, waitForDraftSaved } from './helpers';
+import { chooseExport, importEpubFromWelcome, openStudio, openTab, readDownloadBuffer, waitForDraftSaved } from './helpers';
 import { whilePending } from './pendingOperation';
 import { expect, test } from './test';
 
@@ -36,7 +36,7 @@ test('a backup disables dismissal only while the archive is pending', async ({ p
 });
 
 test('slow chapter loading stays centered and a late reply respects Escape', async ({ page }) => {
-  await page.getByTestId('ribbon-tab-structure').click();
+  await openTab(page, 'manuscript');
   const dialog = page.getByTestId('split-books-dialog');
   const stage = dialog.getByTestId('split-books-loading');
   const card = stage.getByRole('status', { name: /Loading chapters/ });
@@ -55,14 +55,14 @@ test('slow chapter loading stays centered and a late reply respects Escape', asy
     await expect(dialog).toBeHidden();
   });
   // A subsequent engine round trip must complete without the old dialog reclaiming focus.
-  await page.getByTestId('ribbon-tab-edit').click();
+  await openTab(page, 'manuscript');
   await page.getByTestId('ribbon-smart-typography').click();
   await expect(page.getByTestId('edit-review-tree')).toBeVisible();
   await expect(dialog).toBeHidden();
 });
 
 test('Include all uses the current exclusions while the split preview is pending', async ({ page }) => {
-  await page.getByTestId('ribbon-tab-structure').click();
+  await openTab(page, 'manuscript');
   await page.getByTestId('ribbon-split-books').click();
   const dialog = page.getByTestId('split-books-dialog');
   const note = dialog.getByTestId('splits-unassigned-note');
@@ -82,7 +82,7 @@ test('Include all uses the current exclusions while the split preview is pending
 
 test('editing a book again while its preview is pending keeps the latest title and subtitle', async ({ page }) => {
   const id = (name: string) => page.getByTestId(name);
-  await id('ribbon-tab-structure').click();
+  await id('ribbon-tab-manuscript').click();
   await id('ribbon-split-books').click();
   await id('split-here-4').click();
   const apply = id('confirm-split-books');
@@ -135,7 +135,7 @@ test('a missing book title stays empty until the binder corrects it and retries 
   manifest.data = Buffer.from(JSON.stringify(project));
   await id('ribbon-close-book').click();
   await id('input-import-file').setInputFiles({ name: 'missing.quire', mimeType: 'application/zip', buffer: buildZip(entries) });
-  await id('ribbon-tab-structure').click();
+  await id('ribbon-tab-manuscript').click();
   await id('ribbon-split-books').click();
   await expect(id('splits-preview-error')).toBeVisible();
   await id('split-rename-1').click();
@@ -154,7 +154,7 @@ test('a missing book title stays empty until the binder corrects it and retries 
 
 test('merging by handle keeps an open rename with its original book', async ({ page }) => {
   const id = (name: string) => page.getByTestId(name);
-  await id('ribbon-tab-structure').click();
+  await id('ribbon-tab-manuscript').click();
   await id('ribbon-split-books').click();
   for (const chapter of [3, 5, 7]) await id(`split-here-${chapter}`).click();
   const rename = async (book: number, name: string) => {
@@ -208,7 +208,7 @@ for (const [action, dialogId, fieldId, submitId] of [
       await id('ribbon-tab-file').click();
       await id('ribbon-style-presets').click();
     } else {
-      await id('ribbon-tab-structure').click();
+      await id('ribbon-tab-manuscript').click();
       await id('ribbon-split-books').click();
       await id('split-toggle-2').click();
       await id('split-here-4').click();
@@ -253,7 +253,7 @@ for (const action of ['rename-node', 'group-nodes']) {
   test(`${action} accepts no further edits or dismissals during a save`, async ({ page }) => {
     const id = (name: string) => page.getByTestId(name);
     await id('tree-node-2').click();
-    await id('ribbon-tab-structure').click();
+    await id('ribbon-tab-manuscript').click();
     await id(`ribbon-${action}`).click();
     const dialog = id(`${action}-dialog`);
     const title = dialog.getByRole('textbox', { name: 'Section title' });
@@ -316,7 +316,7 @@ test('manuscript export keeps both exits locked until the report arrives', async
 });
 
 test('initial scan has one status and a rescan never blanks the refresh button', async ({ page }) => {
-  await page.getByTestId('ribbon-tab-edit').click();
+  await openTab(page, 'manuscript');
   const panel = page.getByTestId('smart-typography-dialog');
   const refresh = panel.getByTestId('btn-smart-dry-run');
   await whilePending(page, 'scan', () => page.getByTestId('ribbon-smart-typography').click(), async () => {

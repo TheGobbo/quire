@@ -29,7 +29,7 @@ test('3,000 chapters as one volume', async ({ page, browser, nativeWorkerUrl, ru
   const inBrowser = testInfo.project.name === 'browser-wasm';
   if (inBrowser) await waitForDraftSaved(page, BOOK_TITLE);
 
-  await page.getByTestId('ribbon-tab-typeset').click();
+  await page.getByTestId('ribbon-tab-design').click();
   const startedAt = Date.now();
   await page.getByTestId('ribbon-compile-book').click();
   const outOfMemory = page.getByTestId('welcome-oom-note');

@@ -7683,6 +7683,7 @@ fn core_command_wire_name(cmd: &CoreCommand) -> &'static str {
         CoreCommand::DiscardReplaceManuscript(_) => "discard_replace_manuscript",
         CoreCommand::SetTypography(_) => "set_typography",
         CoreCommand::SetImposition(_) => "set_imposition",
+        CoreCommand::ResetSettings(_) => "reset_settings",
         CoreCommand::PreviewImposition(_) => "preview_imposition",
         CoreCommand::NudgeTrailingPages(_) => "nudge_trailing_pages",
         CoreCommand::PreviewChapter(_) => "preview_chapter",
@@ -7738,7 +7739,8 @@ fn every_json_core_command_parses_from_its_wire_form_and_byte_commands_do_not() 
         r#"{"apply_replace_manuscript":{"stage_id":"s","expected_state_version":1,"source_digest":"d"}}"#,
         r#"{"discard_replace_manuscript":{"stage_id":"s"}}"#,
         r#"{"set_typography":{"volume_id":1,"patch":{},"dry_run":true,"expected_state_version":3}}"#,
-        r#"{"set_imposition":{"volume_id":1,"patch":{},"reset_page_paper":true}}"#,
+        r#"{"set_imposition":{"volume_id":1,"patch":{}}}"#,
+        r#"{"reset_settings":{"volume_id":1,"typography":["toc"],"imposition":["format"],"expected_state_version":2}}"#,
         &preview_imposition,
         r#"{"nudge_trailing_pages":{"volume_id":1,"max_leading_delta_pt":0.5,"max_tracking_em":0.01,"dry_run":true}}"#,
         r#"{"preview_chapter":{"volume_id":1,"node_id":2,"max_pages":4,"page_offset":0,"allow_unassigned":false,"format":"svg","page_kind":"added_page","added_page_id":"x"}}"#,
@@ -7769,7 +7771,7 @@ fn every_json_core_command_parses_from_its_wire_form_and_byte_commands_do_not() 
     );
     assert_eq!(
         seen.len(),
-        30,
+        31,
         "every JSON command variant has a wire sample"
     );
 
@@ -7784,6 +7786,7 @@ fn every_json_core_command_parses_from_its_wire_form_and_byte_commands_do_not() 
         r#"{"toggle_node_excluded":{"node_id":1}}"#,
         r#"{"undo_at":null}"#,
         r#"{"redo_at":-1}"#,
+        r#"{"set_imposition":{"volume_id":1,"patch":{},"reset_page_paper":true}}"#,
         r#"{"edit_text":{"delete_block":{"node_id":1,"block_index":0}}}"#,
         r#"{"organize_literary":{"update":{"node_id":1,"extra":true}}}"#,
     ] {

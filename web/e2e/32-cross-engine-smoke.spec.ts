@@ -5,6 +5,7 @@ import {
   importEpubFromWelcome,
   importPdfFromWelcome,
   openStudio,
+  openTab,
 } from './helpers';
 import { expect, type Locator, test } from './test';
 
@@ -222,14 +223,14 @@ test.describe('Cross-engine Studio smoke', () => {
     await expect(page.getByTestId('preview-svg-page-1')).toBeVisible({ timeout: 40_000 });
 
     // Full compile settles to ready with real page counts.
-    await page.getByTestId('ribbon-tab-typeset').click();
+    await openTab(page, 'design');
     await page.getByTestId('ribbon-compile-book').click();
     const compiled = await page.evaluate(() => window.__quireAgent.waitForCompile(45_000));
     expect(compiled.compileState).toBe('ready');
     expect(compiled.pages).toBeGreaterThan(0);
 
     // Imposed Sheets view renders cleanly across all browser engines.
-    await page.getByTestId('ribbon-tab-impose').click();
+    await openTab(page, 'print');
     await page.getByTestId('ribbon-impose-view').click();
     await expect(page.getByTestId('imposed-sheet-stage')).toBeVisible({ timeout: 40_000 });
     const sheetsTelemetry = await page.evaluate(() => window.__quireAgent.getCraftTelemetry());

@@ -5,7 +5,10 @@ import {
   expectShellPinned,
   importEpubFromWelcome,
   openOptionsSection,
+  openPagePaper,
+  openSignatures,
   openStudio,
+  openTab,
   readDownloadBuffer,
   settleEdit,
 } from './helpers';
@@ -77,7 +80,7 @@ test.describe('Layout Invariants, Dialog Geometry & Unsaved-Work Guards', () => 
     // jumping across distant chapters must NEVER push the ribbon off-screen or create a void below Inspector.
     await page.getByTestId('status-inspector-toggle').click();
     await expect(page.getByTestId('craft-inspector')).toBeVisible();
-    await page.getByTestId('ribbon-tab-edit').click();
+    await openTab(page, 'manuscript');
     await page.getByTestId('ribbon-smart-typography').click();
     const smartPanel = page.getByTestId('smart-typography-dialog');
     await expect(smartPanel).toBeVisible();
@@ -98,12 +101,12 @@ test.describe('Layout Invariants, Dialog Geometry & Unsaved-Work Guards', () => 
     await expectShellPinned(page);
 
     // 3. Leaving Edit auto-closes Smart Typography right panel cleanly
-    await page.getByTestId('ribbon-tab-typeset').click();
+    await openTab(page, 'design');
     await expect(smartPanel).toHaveCount(0);
     await page.getByTestId('status-inspector-toggle').click();
 
     // 4. Pressing Escape with Settings open over Find & Replace closes only Settings; next Escape returns to Quick Find, then closes it.
-    await page.getByTestId('ribbon-tab-edit').click();
+    await openTab(page, 'manuscript');
     await page.getByTestId('ribbon-find-replace').click();
     await expect(page.getByTestId('quick-find-bar')).toBeVisible();
     await page.getByTestId('btn-quick-find-review').click();
@@ -144,7 +147,7 @@ test.describe('Layout Invariants, Dialog Geometry & Unsaved-Work Guards', () => 
     );
 
     // 1. Illustrations Studio: locked size across placements, centered slider thumb, zoom pill visible
-    await page.getByTestId('ribbon-tab-edit').click();
+    await openTab(page, 'manuscript');
     await page.getByTestId('ribbon-open-images').click();
     const imgDialog = page.getByTestId('images-dialog');
     await expect(imgDialog).toBeVisible();
@@ -177,7 +180,7 @@ test.describe('Layout Invariants, Dialog Geometry & Unsaved-Work Guards', () => 
     await page.setViewportSize({ width: 1280, height: 800 });
 
     // 2. Book Options: Reset Defaults, Fonts & Ornaments shortcut, and compact viewport full-screen sheet
-    await page.getByTestId('ribbon-tab-typeset').click();
+    await openTab(page, 'design');
     await page.getByTestId('btn-more-typeset-options').click();
     const bookOptDialog = page.getByTestId('typeset-craft-dialog');
     await expect(bookOptDialog).toBeVisible();
@@ -189,7 +192,7 @@ test.describe('Layout Invariants, Dialog Geometry & Unsaved-Work Guards', () => 
 
     // Compact monitor (1000x650) -> full-screen responsive sheet
     await page.setViewportSize({ width: 1000, height: 650 });
-    await page.getByTestId('ribbon-tab-typeset').click();
+    await openTab(page, 'design');
     await page.getByTestId('btn-more-typeset-options').click();
     await expect(bookOptDialog).toBeVisible();
     const compactBox = await bookOptDialog.boundingBox();
@@ -202,7 +205,7 @@ test.describe('Layout Invariants, Dialog Geometry & Unsaved-Work Guards', () => 
 
     // 3. Returning from Impose to Typeset leaves the Sheets view & edits stay in fast preview (no surprise full recompile)
     // Split first so Vol 1 is quick (~100 pp) for fast compile/impose toggle verification
-    await page.getByTestId('ribbon-tab-structure').click();
+    await openTab(page, 'manuscript');
     await page.getByTestId('ribbon-split-books').click();
     await expect(page.getByTestId('split-books-dialog')).toBeVisible();
     await page.getByTestId('split-target-pages').fill('80');
@@ -217,14 +220,14 @@ test.describe('Layout Invariants, Dialog Geometry & Unsaved-Work Guards', () => 
     });
     await expect(studio).toHaveAttribute('data-quire-busy', '');
 
-    await page.getByTestId('ribbon-tab-typeset').click();
+    await openTab(page, 'design');
     await page.getByTestId('ribbon-compile-book').click();
     await expect(studio).toHaveAttribute('data-quire-compile-state', 'ready', { timeout: 60_000 });
-    await page.getByTestId('ribbon-tab-impose').click();
+    await openTab(page, 'print');
     await page.getByTestId('ribbon-impose-view').click();
     await expect(page.getByTestId('imposed-sheet-stage')).toBeVisible({ timeout: 40_000 });
 
-    await page.getByTestId('ribbon-tab-typeset').click();
+    await openTab(page, 'design');
     await expect(studio).toHaveAttribute('data-quire-canvas-view', 'spread');
     await expect(page.getByTestId('imposed-sheet-stage')).toHaveCount(0);
 
@@ -293,7 +296,7 @@ test.describe('Layout Invariants, Dialog Geometry & Unsaved-Work Guards', () => 
       await page.addInitScript((l) => window.localStorage.setItem('quire.locale', l), locale);
       await openStudio(page, { width: 1366, height: 768 });
       await importEpubFromWelcome(page, 'dialog-exit-rules.epub', SAMPLE_EPUB, 'Dialog Exit Rules');
-      await page.getByTestId('ribbon-tab-edit').click();
+      await openTab(page, 'manuscript');
       await page.getByTestId('ribbon-smart-typography').click();
       const rules = page.getByTestId('edit-rules-pane');
       await expect(rules).toBeVisible();
@@ -343,7 +346,7 @@ test.describe('Layout Invariants, Dialog Geometry & Unsaved-Work Guards', () => 
 
     // Keep the book on the shelf: the browser shelf autosaves it, and Local Native, which deletes an
     // unsaved draft on Close Book, needs it saved to the library.
-    await page.getByTestId('ribbon-tab-file').click();
+    await openTab(page, 'file');
     if (testInfo.project.name === 'local-native') {
       await page.getByTestId('ribbon-open-bookshelf').click();
       await page.getByTestId('bookshelf-save-btn').click();
@@ -365,7 +368,7 @@ test.describe('Layout Invariants, Dialog Geometry & Unsaved-Work Guards', () => 
     await card.click();
     await expect(page.getByTestId('project-title')).toHaveText(title);
 
-    await page.getByTestId('ribbon-tab-file').click();
+    await openTab(page, 'file');
     await page.getByTestId('ribbon-manage-assets').click();
     const assets = page.getByTestId('assets-dialog');
     await expect(assets).toBeVisible();
@@ -379,7 +382,7 @@ test.describe('Layout Invariants, Dialog Geometry & Unsaved-Work Guards', () => 
     await assets.getByRole('button', { name: 'Close' }).click();
     await expect(assets).toBeHidden();
 
-    await page.getByTestId('ribbon-tab-typeset').click();
+    await openTab(page, 'design');
     await page.getByTestId('btn-more-typeset-options').click();
     await openOptionsSection(page, 'opener');
     const select = page.getByTestId('select-heading-ornament');
@@ -484,7 +487,7 @@ test.describe('Layout Invariants, Dialog Geometry & Unsaved-Work Guards', () => 
     expect(armed).toBe(true);
 
     // Attempt to import another book over the active project via File ribbon
-    await page.getByTestId('ribbon-tab-file').click();
+    await openTab(page, 'file');
     await page.getByTestId('input-import-file').setInputFiles({
       name: 'replacement.pdf',
       mimeType: 'application/pdf',
@@ -570,12 +573,10 @@ interface HandOff {
   opener: string;
   child: string;
   childCloseName: string;
-  /** A window short enough that this section's sheet scrolls; 400 when unset. */
-  height?: number;
 }
 
 const openBookOptions = async (page: Page) => {
-  await page.getByTestId('ribbon-tab-typeset').click();
+  await openTab(page, 'design');
   await page.getByTestId('btn-more-typeset-options').click();
 };
 
@@ -596,19 +597,6 @@ const HAND_OFFS: readonly HandOff[] = [
     child: 'page-design-dialog',
     childCloseName: 'Close',
   },
-  {
-    openParent: async (page) => {
-      await page.getByTestId('ribbon-tab-impose').click();
-      await page.getByTestId('ribbon-impose-options').click();
-    },
-    parent: 'impose-options-dialog',
-    section: 'signatures',
-    opener: 'impose-options-open-signatures-map',
-    child: 'signatures-dialog',
-    childCloseName: 'Close',
-    // The Signatures sheet fits a 400 px window whole.
-    height: 320,
-  },
 ];
 
 /**
@@ -618,7 +606,7 @@ const HAND_OFFS: readonly HandOff[] = [
  */
 async function expectReturnWhereLeft(page: Page, handOff: HandOff) {
   // A short window, so the sheet scrolls.
-  await page.setViewportSize({ width: 1280, height: handOff.height ?? 400 });
+  await page.setViewportSize({ width: 1280, height: 400 });
   await handOff.openParent(page);
   const parent = page.getByTestId(handOff.parent);
   await expect(parent).toBeVisible();
@@ -726,15 +714,6 @@ for (const locale of ['de', 'fr'] as const) {
           section: 'pages',
           button: 'book-options-customize-pages',
         },
-        {
-          open: async (p: Page) => {
-            await p.getByTestId('ribbon-tab-impose').click();
-            await p.getByTestId('ribbon-impose-options').click();
-          },
-          dialog: 'impose-options-dialog',
-          section: 'signatures',
-          button: 'impose-options-open-signatures-map',
-        },
       ];
       for (const row of rows) {
         await page.setViewportSize({ width: 1366, height: 768 });
@@ -778,6 +757,86 @@ for (const locale of ['de', 'fr'] as const) {
         await expect(dialog).toBeHidden();
       }
     });
+
+    test('the footer names each section in its reset, whole, and Close never moves', async ({ page }) => {
+      await openStudio(page, { width: 1366, height: 768 });
+      await importEpubFromWelcome(page, 'buttons.epub', SAMPLE_EPUB, 'Dialog Exit Rules');
+      const dialogs = [
+        {
+          open: openBookOptions,
+          dialog: 'typeset-craft-dialog',
+          reset: 'book-options-reset',
+          close: 'book-options-close',
+          sections: ['opener', 'accent', 'heads', 'openings', 'pre', 'pages'],
+        },
+        {
+          open: async (p: Page) => {
+            await openTab(p, 'print');
+            await p.getByTestId('ribbon-impose-options').click();
+          },
+          dialog: 'impose-options-dialog',
+          reset: 'impose-options-reset',
+          close: 'impose-options-close',
+          sections: ['duplex', 'creep', 'marks'],
+        },
+        {
+          open: async (p: Page) => void (await openSignatures(p)),
+          dialog: 'signatures-dialog',
+          reset: 'signatures-reset',
+          close: 'signatures-close',
+          sections: ['gatherings', 'blanks'],
+        },
+        {
+          open: async (p: Page) => void (await openPagePaper(p)),
+          dialog: 'page-paper-dialog',
+          reset: 'page-paper-reset',
+          close: 'page-paper-close',
+          sections: ['paper', 'margins'],
+        },
+      ];
+      // The full label at Web wide; a phone shows the short one and keeps this as the name.
+      const fullLabels = new Map<string, string>();
+      for (const screen of [
+        { name: 'Web wide', width: 1366, height: 768 },
+        { name: 'Phone', width: 390, height: 844 },
+      ]) {
+        await page.setViewportSize({ width: screen.width, height: screen.height });
+        for (const row of dialogs) {
+          await row.open(page);
+          const dialog = page.getByTestId(row.dialog);
+          await expect(dialog).toBeVisible();
+          let closeAt: { x: number; y: number } | null = null;
+          for (const section of row.sections.length ? row.sections : [null]) {
+            if (section) await openOptionsSection(page, section, row.dialog);
+            const at = `${row.dialog} ${section ?? ''}, ${screen.name}`;
+            const reset = page.getByTestId(row.reset);
+            const close = page.getByTestId(row.close);
+            await expect(reset, at).toBeVisible();
+            const key = `${row.dialog} ${section ?? ''}`;
+            if (screen.name === 'Web wide') fullLabels.set(key, (await reset.textContent())!.trim());
+            else await expect(reset, at).toHaveAccessibleName(fullLabels.get(key)!);
+            const measured = await reset.evaluate((el, closeId) => {
+              const box = el.getBoundingClientRect();
+              const closeBox = document.querySelector(`[data-testid="${closeId}"]`)!.getBoundingClientRect();
+              const footerBox = el.closest('[role="dialog"]')!.getBoundingClientRect();
+              return {
+                clipped: [el, ...el.querySelectorAll<HTMLElement>('*')].some((n) => n.scrollWidth > n.clientWidth + 1),
+                inside: box.left >= footerBox.left - 0.5 && box.right <= footerBox.right + 0.5,
+                apart: box.right <= closeBox.left + 0.5 || box.bottom <= closeBox.top + 0.5,
+              };
+            }, row.close);
+            expect(measured.clipped, `${at}: the reset label shows whole`).toBe(false);
+            expect(measured.inside, `${at}: the reset fits the dialog`).toBe(true);
+            expect(measured.apart, `${at}: the reset stays clear of Close`).toBe(true);
+            const box = (await close.boundingBox())!;
+            closeAt ??= { x: box.x, y: box.y };
+            expect({ x: box.x, y: box.y }, `${at}: Close keeps its place`).toEqual(closeAt);
+          }
+          await page.keyboard.press('Escape');
+          await expect(dialog).toBeHidden();
+        }
+      }
+    });
   });
 }
 
@@ -799,27 +858,21 @@ test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, C
         input: 'input-chapter-top-space',
         values: ['20', '24'],
         open: async () => {
-          await page.getByTestId('ribbon-tab-typeset').click();
+          await openTab(page, 'design');
           await page.getByTestId('btn-more-typeset-options').click();
         },
       },
       {
-        dialog: 'impose-options-dialog',
+        dialog: 'signatures-dialog',
         input: 'input-sheets-per-sig',
         values: ['3', '5'],
-        open: async () => {
-          await page.getByTestId('ribbon-tab-impose').click();
-          await page.getByTestId('ribbon-impose-options').click();
-        },
+        open: async () => void (await openSignatures(page, 'gatherings')),
       },
       {
         dialog: 'signatures-dialog',
         input: 'sig-dialog-front-flyleaves',
         values: ['2', '3'],
-        open: async () => {
-          await page.getByTestId('ribbon-tab-impose').click();
-          await page.getByTestId('ribbon-signatures-map').click();
-        },
+        open: async () => void (await openSignatures(page, 'blanks')),
       },
     ];
 
@@ -851,7 +904,7 @@ test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, C
     await importEpubFromWelcome(page, 'numeric-snap.epub', SAMPLE_EPUB, 'Dialog Exit Rules');
 
     // 1. Book Options: chapter top space (step={2}) preserves off-step value 41 across blur, Enter, Escape, and reopen.
-    await page.getByTestId('ribbon-tab-typeset').click();
+    await openTab(page, 'design');
     await page.getByTestId('btn-more-typeset-options').click();
     const bookOptions = page.getByTestId('typeset-craft-dialog');
     await expect(bookOptions).toBeVisible();
@@ -891,7 +944,7 @@ test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, C
 
     // 2. Split into Books: target pages (step={16}, integer) clamps 9999 -> 1200, keeps 100 (not 104),
     //    and rounds typed decimals cleanly.
-    await page.getByTestId('ribbon-tab-structure').click();
+    await openTab(page, 'manuscript');
     await page.getByTestId('ribbon-split-books').click();
     const splitDialog = page.getByTestId('split-books-dialog');
     await expect(splitDialog).toBeVisible();
@@ -916,7 +969,7 @@ test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, C
     await expect(splitDialog).toBeHidden();
 
     // 3. Impose Options: caliper (step={0.005}) keeps 0.108 and 0.107 (never snaps to 0.11 or 0.105).
-    await page.getByTestId('ribbon-tab-impose').click();
+    await openTab(page, 'print');
     await page.getByTestId('ribbon-impose-options').click();
     const impose = page.getByTestId('impose-options-dialog');
     await expect(impose).toBeVisible();
@@ -982,8 +1035,11 @@ test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, C
     await page.getByTestId('impose-preview-turn-edge').hover();
     await expect(page.getByTestId('hover-tooltip')).toBeVisible({ timeout: 2_000 });
 
+    await impose.getByRole('button', { name: 'Close' }).last().click();
+    await expect(impose).toBeHidden();
+
     // A pasted decimal can be in range even when reading the separator as grouping is not.
-    await openOptionsSection(page, 'layout', 'impose-options-dialog');
+    const paper = await openPagePaper(page);
     await page.getByTestId('select-sheet-preset-dialog').click();
     await page.getByRole('option', { name: 'Custom (mm)' }).click();
     const width = page.getByTestId('input-sheet-width-dialog');
@@ -1006,8 +1062,8 @@ test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, C
       .click();
     await expect(width).toHaveValue('308');
 
-    await impose.getByRole('button', { name: 'Close' }).last().click();
-    await expect(impose).toBeHidden();
+    await page.getByTestId('page-paper-close').click();
+    await expect(paper).toBeHidden();
   });
 
   test('Apply/Save dialogs ask before discarding unsaved edits on every exit, and close at once when clean', async ({
@@ -1017,7 +1073,7 @@ test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, C
     await importEpubFromWelcome(page, 'guard.epub', SAMPLE_EPUB, 'Dialog Exit Rules');
 
     // Book Pages (live commit-on-blur): subtitle saves on blur/close with no dirty guard and returns to Book Options.
-    await page.getByTestId('ribbon-tab-typeset').click();
+    await openTab(page, 'design');
     await page.getByTestId('btn-more-typeset-options').click();
     const bookOptions = page.getByTestId('typeset-craft-dialog');
     await openOptionsSection(page, 'pages');
@@ -1094,7 +1150,7 @@ test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, C
     await expect(bookOptions).toBeHidden();
 
     // Illustrations (live commit-on-blur): caption commits cleanly on close with no dirty guard.
-    await page.getByTestId('ribbon-tab-edit').click();
+    await openTab(page, 'manuscript');
     await page.getByTestId('ribbon-open-images').click();
     const images = page.getByTestId('images-dialog');
     await expect(images).toBeVisible();
@@ -1109,59 +1165,57 @@ test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, C
     await images.getByRole('button', { name: 'Close' }).click();
     await expect(images).toBeHidden();
 
-    // Impose Options (hybrid): a refused custom signatures draft asks on Close and on a backdrop
+    // Signatures (hybrid): a refused custom signatures draft asks on Close and on a backdrop
     // press; a valid draft commits on close instead.
-    await page.getByTestId('ribbon-tab-impose').click();
-    await page.getByTestId('ribbon-impose-options').click();
-    const impose = page.getByTestId('impose-options-dialog');
-    await expect(impose).toBeVisible();
+    const signatures = await openSignatures(page);
+    const closeSignatures = signatures.getByTestId('signatures-close');
     const customSigs = page.getByTestId('input-custom-signatures');
     await customSigs.fill('4, x');
-    await impose.getByRole('button', { name: 'Close' }).click();
-    await expectGuardKeeps(page, impose, customSigs, '4, x');
-    await clickBackdrop(page, impose);
-    await discardFromGuard(impose);
-    await page.getByTestId('ribbon-impose-options').click();
+    await closeSignatures.click();
+    await expectGuardKeeps(page, signatures, customSigs, '4, x');
+    await clickBackdrop(page, signatures);
+    await discardFromGuard(signatures);
+    await openSignatures(page);
     await expect(customSigs).toHaveValue('');
     await customSigs.fill('4, 4');
-    await impose.getByRole('button', { name: 'Close' }).click();
-    await expect(impose).toBeHidden();
-    await page.getByTestId('ribbon-impose-options').click();
+    await closeSignatures.click();
+    await expect(signatures).toBeHidden();
+    await openSignatures(page);
     await expect(customSigs).toHaveValue('4, 4');
     await customSigs.fill('');
     await customSigs.press('Enter');
-    await impose.getByRole('button', { name: 'Close' }).click();
-    await expect(impose).toBeHidden();
+    await closeSignatures.click();
+    await expect(signatures).toBeHidden();
 
-    // Signatures Map asks first while an entry is refused, with the same bar: Keep editing stays
-    // on the entry; Discard drops it and opens the Map, so a jump from the Map never loses one.
-    // A valid entry applies on the way to the Map without a question.
-    const signaturesMap = page.getByTestId('signatures-dialog');
-    const openMap = page.getByTestId('impose-options-open-signatures-map');
-    await page.getByTestId('ribbon-impose-options').click();
+    // View Sheet asks first while an entry is refused, with the same bar: Keep editing stays on
+    // the entry; Discard drops it and opens the sheet, so a jump from the map never loses one.
+    // A valid entry applies on the way to the sheet without a question.
+    const viewMap = signatures.getByTestId('signatures-view-map');
+    const viewSheet = signatures.getByTestId('sig-dialog-jump-1');
+    await openSignatures(page);
     await customSigs.fill('4, x');
-    await openMap.click();
-    await expectGuardKeeps(page, impose, customSigs, '4, x');
-    await expect(signaturesMap).toBeHidden();
-    await openMap.click();
-    await discardFromGuard(impose);
-    await expect(signaturesMap).toBeVisible();
-    await signaturesMap.getByRole('button', { name: 'Close', exact: true }).click();
-    await expect(impose).toBeVisible();
+    await viewMap.click();
+    await viewSheet.click();
+    await expectGuardKeeps(page, signatures, customSigs, '4, x');
+    await viewSheet.click();
+    await discardFromGuard(signatures);
+    await expect(page.getByTestId('imposed-sheet-stage')).toBeVisible({ timeout: 40_000 });
+    await openSignatures(page);
     await expect(customSigs).toHaveValue('');
     await customSigs.fill('4, 4');
-    await openMap.click();
-    await expect(signaturesMap).toBeVisible();
-    await signaturesMap.getByRole('button', { name: 'Close', exact: true }).click();
-    await expect(impose).toBeVisible();
+    await viewMap.click();
+    await viewSheet.click();
+    await expect(signatures).toBeHidden();
+    await openSignatures(page);
     await expect(customSigs).toHaveValue('4, 4');
     await customSigs.fill('');
     await customSigs.press('Enter');
-    await impose.getByRole('button', { name: 'Close' }).click();
-    await expect(impose).toBeHidden();
+    await closeSignatures.click();
+    await expect(signatures).toBeHidden();
+    await page.getByTestId('view-mode-spread').click();
 
     // Rename Node (pure form): Cancel and Escape ask; Discard leaves the tree unchanged.
-    await page.getByTestId('ribbon-tab-structure').click();
+    await openTab(page, 'manuscript');
     await page.getByTestId('ribbon-rename-node').click();
     const rename = page.getByTestId('rename-node-dialog');
     await expect(rename).toBeVisible();
@@ -1221,13 +1275,11 @@ test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, C
   }) => {
     await openStudio(page, { width: 1366, height: 768 });
     await importEpubFromWelcome(page, 'notes.epub', SAMPLE_EPUB, 'Dialog Exit Rules');
-    await page.getByTestId('ribbon-tab-impose').click();
-    await page.getByTestId('ribbon-impose-options').click();
-    const impose = page.getByTestId('impose-options-dialog');
-    await expect(impose).toBeVisible();
+    const signatures = await openSignatures(page, 'gatherings');
     const customSigs = page.getByTestId('input-custom-signatures');
     const note = page.getByTestId('custom-sigs-error');
-    const openMap = page.getByTestId('impose-options-open-signatures-map');
+    const uniform = page.getByTestId('sig-dialog-uniform-sigs');
+    const below = page.getByTestId('input-page-range');
 
     for (const screen of [
       { name: 'Web wide', width: 1366, height: 768 },
@@ -1235,44 +1287,47 @@ test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, C
       { name: 'Phone', width: 390, height: 844 },
     ]) {
       await page.setViewportSize({ width: screen.width, height: screen.height });
-      // Leaving the field for the button below refuses the entry, so its note is due.
+      await expect(uniform, screen.name).not.toBeChecked();
+      // Leaving the field for the switch below refuses the entry, so its note is due.
       await customSigs.fill('4, x');
-      await openMap.scrollIntoViewIfNeeded();
-      const row = impose.getByTestId('impose-gathering-banner');
-      const rowBefore = await row.boundingBox();
-      const before = await openMap.boundingBox();
-      expect(rowBefore, screen.name).not.toBeNull();
+      await uniform.scrollIntoViewIfNeeded();
+      const belowBefore = await below.boundingBox();
+      const before = await uniform.boundingBox();
+      expect(belowBefore, screen.name).not.toBeNull();
       expect(before, screen.name).not.toBeNull();
       await page.mouse.move(before!.x + before!.width / 2, before!.y + before!.height / 2);
       await page.mouse.down();
       await expect(customSigs, screen.name).not.toBeFocused();
       await expect(note, `${screen.name}: no note while the press is down`).toHaveCount(0);
-      expect(await row.boundingBox(), `${screen.name}: the row stays put`).toEqual(rowBefore);
-      const after = await openMap.boundingBox();
+      expect(await below.boundingBox(), `${screen.name}: the fields below stay put`).toEqual(belowBefore);
+      const after = await uniform.boundingBox();
       expect(after, screen.name).not.toBeNull();
       // Chromium can round a transformed edge a few ten-thousandths of a pixel differently.
       for (const axis of ['x', 'width', 'height'] as const) {
-        expect(after![axis], `${screen.name}: the button keeps its ${axis}`).toBeCloseTo(before![axis], 2);
+        expect(after![axis], `${screen.name}: the switch keeps its ${axis}`).toBeCloseTo(before![axis], 2);
       }
-      // Allow only the button's 1px :active press-shift transform while proving no layout shift.
-      expect(after!.y, `${screen.name}: the button stays under the pointer`).toBeGreaterThanOrEqual(
+      // Allow at most a 1px :active press-shift transform while proving no layout shift.
+      expect(after!.y, `${screen.name}: the switch stays under the pointer`).toBeGreaterThanOrEqual(
         before!.y,
       );
-      expect(after!.y, `${screen.name}: the button stays under the pointer`).toBeLessThanOrEqual(
+      expect(after!.y, `${screen.name}: the switch stays under the pointer`).toBeLessThanOrEqual(
         before!.y + 1.05,
       );
       await page.mouse.up();
-      // The click landed on the button (it asks before leaving the refused entry), then the note shows.
-      await expectGuardKeeps(page, impose, customSigs, '4, x');
+      // The click landed on the switch, then the note shows.
+      await expect(uniform, screen.name).toBeChecked();
       await expect(note, screen.name).toBeVisible();
+      await expect(customSigs, screen.name).toHaveValue('4, x');
       await customSigs.fill('');
       await customSigs.press('Enter');
       await expect(note, screen.name).toHaveCount(0);
+      await uniform.click();
+      await expect(uniform, screen.name).not.toBeChecked();
     }
 
     await page.setViewportSize({ width: 1366, height: 768 });
-    await impose.getByRole('button', { name: 'Close' }).click();
-    await expect(impose).toBeHidden();
+    await signatures.getByTestId('signatures-close').click();
+    await expect(signatures).toBeHidden();
   });
 
   test('Style Presets and Replace Source ask before dropping typed or picked input on every exit', async ({
@@ -1280,7 +1335,7 @@ test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, C
   }) => {
     await openStudio(page, { width: 1366, height: 860 });
     await importEpubFromWelcome(page, 'drafts.epub', SAMPLE_EPUB, 'Dialog Exit Rules');
-    await page.getByTestId('ribbon-tab-file').click();
+    await openTab(page, 'file');
 
     /** Each exit a person can take from a dialog; every one must reach the guard. */
     const exits: Array<[string, (dialog: Locator) => Promise<void>]> = [
@@ -1359,7 +1414,7 @@ test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, C
   }) => {
     await openStudio(page, { width: 1366, height: 860 });
     await importEpubFromWelcome(page, 'enter.epub', SAMPLE_EPUB, 'Dialog Exit Rules');
-    await page.getByTestId('ribbon-tab-structure').click();
+    await openTab(page, 'manuscript');
     const tree = page.getByTestId('literary-tree');
 
     // Rename Node: Enter on an unchanged or an empty title keeps the dialog open and saves nothing.
@@ -1405,7 +1460,7 @@ test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, C
   }) => {
     const studio = await openStudio(page, { width: 1366, height: 860 });
     await importEpubFromWelcome(page, 'return.epub', SAMPLE_EPUB, 'Dialog Exit Rules');
-    await page.getByTestId('ribbon-tab-typeset').click();
+    await openTab(page, 'design');
     await page.getByTestId('btn-more-typeset-options').click();
     const bookOptions = page.getByTestId('typeset-craft-dialog');
     const pageDesign = page.getByTestId('page-design-dialog');
@@ -1486,7 +1541,7 @@ test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, C
     // 2. Text view + Smart Typography side panel (diffs & rule counts).
     await page.getByTestId('view-mode-edit').click();
     await expect(page.getByTestId('text-edit-view')).toBeVisible();
-    await page.getByTestId('ribbon-tab-edit').click();
+    await openTab(page, 'manuscript');
     await page.getByTestId('ribbon-smart-typography').click();
     const smartPanel = page.getByTestId('smart-typography-dialog');
     await expect(smartPanel).toBeVisible();
@@ -1494,7 +1549,7 @@ test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, C
       timeout: 20_000,
     });
     await expectZeroContrast('text view + smart typography');
-    await page.getByTestId('ribbon-tab-typeset').click();
+    await openTab(page, 'design');
     await expect(smartPanel).toHaveCount(0);
 
     // 3. Book Options dialog (including "Live Preview" label on workbench).
@@ -1507,7 +1562,7 @@ test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, C
     await expect(bookOptions).toBeHidden();
 
     // 4. Illustrations Studio (DPI badges inside selected rail items + warning hints).
-    await page.getByTestId('ribbon-tab-edit').click();
+    await openTab(page, 'manuscript');
     await page.getByTestId('ribbon-open-images').click();
     const images = page.getByTestId('images-dialog');
     await expect(images).toBeVisible();
@@ -1515,7 +1570,8 @@ test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, C
     await images.getByRole('button', { name: 'Close' }).click();
     await expect(images).toBeHidden();
 
-    // 4b. Book Pages dialog.
+    // 4b. Book Pages dialog, on the Design ribbon.
+    await openTab(page, 'design');
     await page.getByTestId('ribbon-book-pages').click();
     const bookPages = page.getByTestId('page-design-dialog');
     await expect(bookPages).toBeVisible();
@@ -1524,7 +1580,7 @@ test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, C
     await expect(bookPages).toBeHidden();
 
     // 5. Impose Options dialog.
-    await page.getByTestId('ribbon-tab-impose').click();
+    await openTab(page, 'print');
     await page.getByTestId('ribbon-impose-options').click();
     const impose = page.getByTestId('impose-options-dialog');
     await expect(impose).toBeVisible();
@@ -1532,16 +1588,16 @@ test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, C
     await impose.getByRole('button', { name: 'Close' }).click();
     await expect(impose).toBeHidden();
 
-    // 6. Signatures Map dialog.
+    // 6. Signatures dialog.
     await page.getByTestId('ribbon-signatures-map').click();
     const signatures = page.getByTestId('signatures-dialog');
     await expect(signatures).toBeVisible();
-    await expectZeroContrast('signatures map dialog');
-    await signatures.getByRole('button', { name: 'Close' }).click();
+    await expectZeroContrast('signatures dialog');
+    await signatures.getByTestId('signatures-close').click();
     await expect(signatures).toBeHidden();
 
     // 7. Split into Books and Group Nodes dialogs (volume bar + chapter rows + word counts).
-    await page.getByTestId('ribbon-tab-structure').click();
+    await openTab(page, 'manuscript');
     await page.getByTestId('ribbon-split-books').click();
     const splits = page.getByTestId('split-books-dialog');
     await expect(splits).toBeVisible();

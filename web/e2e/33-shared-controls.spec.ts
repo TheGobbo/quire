@@ -1,6 +1,6 @@
 import { expect, test, type Page } from './test';
 import { buildSampleEpub } from './fixtures';
-import { dismissVisibleNotices, importEpubFromWelcome, openOptionsSection, openStudio } from './helpers';
+import { dismissVisibleNotices, importEpubFromWelcome, openStudio } from './helpers';
 
 const title = 'The Bindery Chronicles';
 const book = buildSampleEpub({ title, chapters: 4, paragraphsPerChapter: 4 });
@@ -80,14 +80,15 @@ test.describe('narrow touch dialogs', () => {
     test(`a carried confirmation leaves settings reachable from a ${width}px start`, async ({ page }) => {
       await openBook(page, width);
       await expect(page.getByTestId('toast-ok')).toBeVisible();
-      await page.getByTestId('ribbon-tab-impose').tap();
-      await page.getByTestId('ribbon-impose-options').tap();
-      await openOptionsSection(page, 'layout', 'impose-options-dialog');
+      await page.getByTestId('ribbon-tab-print').tap();
+      await page.getByTestId('ribbon-impose-page-paper').tap();
       if (width > 390) {
         await expect(page.getByTestId('toast-ok')).toBeVisible();
         await page.setViewportSize({ width: 390, height: 844 });
       }
+      // Cell alignment sits low in Page & Paper, so the pane scrolls to it, as a reader would.
       const field = page.getByTestId('select-page-positioning');
+      await field.scrollIntoViewIfNeeded();
       await expect(field).toBeInViewport();
       // A click alone would silently wait for an obstructing notice to expire.
       await expect.poll(() => field.evaluate((button) => {
@@ -130,7 +131,7 @@ test.describe('narrow touch dialogs', () => {
       await openTool('file', 'replace-source');
       await expectWholeLabels('replace-source-dialog', '[data-slot="select-value"]');
       await page.keyboard.press('Escape');
-      await openTool('structure', 'group-nodes');
+      await openTool('manuscript', 'group-nodes');
       await expectWholeLabels('group-node-picker', '[data-q-slot="checkbox"] > span');
       const members = page.locator('[data-testid^="group-member-"]');
       await members.nth(1).tap();

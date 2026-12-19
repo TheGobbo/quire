@@ -127,7 +127,7 @@ describe('createStudioStore (lifecycle & capabilities)', () => {
     }
   });
 
-  it('separates preview busy from structural busy so chapter clicks never disable StructureTab', async () => {
+  it('separates preview busy from structural busy so chapter clicks never disable the Manuscript tab', async () => {
     let releaseChapter!: () => void;
     let releaseSplit!: () => void;
     const mockClient = createMockClient({
@@ -266,11 +266,11 @@ describe('createStudioStore (lifecycle & capabilities)', () => {
     expect(store.getState().isPdfProject).toBe(true);
     expect(store.getState().capabilities.can_edit_text).toBe(false);
     expect(store.getState().capabilities.can_impose).toBe(true);
-    expect(store.getState().ribbonTab).toBe('impose');
+    expect(store.getState().ribbonTab).toBe('print');
 
-    // Trying to switch to Typeset / Edit tab on a PDF project is ignored by capability guard.
-    store.getState().setRibbonTab('typeset');
-    expect(store.getState().ribbonTab).toBe('impose');
+    // Trying to switch to Design or Manuscript tab on a PDF project is ignored by capability guard.
+    store.getState().setRibbonTab('design');
+    expect(store.getState().ribbonTab).toBe('print');
     store.getState().setCanvasView('edit');
     expect(store.getState().canvasView).toBe('imposed');
 
@@ -513,7 +513,7 @@ describe('createStudioStore (lifecycle & capabilities)', () => {
     await store.getState().connectClient();
     await store.getState().importManuscript(makeFile('active.epub', [0x50, 0x4b, 0x03, 0x04]));
 
-    store.getState().setRibbonTab('impose');
+    store.getState().setRibbonTab('print');
     store.setState({
       activeModal: { kind: 'pageDesign', target: { kind: 'title_page' } },
       exportPreflight: { kind: 'reading' },
@@ -525,7 +525,7 @@ describe('createStudioStore (lifecycle & capabilities)', () => {
     expect(store.getState().projectGen).toBe(genBefore);
     expect(store.getState().structure?.title).toBe('Bindery Test Book');
     expect(store.getState().canvasView).toBe('imposed');
-    expect(store.getState().ribbonTab).toBe('impose');
+    expect(store.getState().ribbonTab).toBe('print');
     expect(store.getState().activeModal).toBeNull();
     expect(store.getState().exportPreflight).toBeNull();
     expect(store.getState().lastError).toBe('network offline');

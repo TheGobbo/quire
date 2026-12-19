@@ -244,6 +244,15 @@ export interface OptionsSectionDef<
   items: readonly OptionsSheetItem<V, TPart, TView>[];
   /** Optional content rendered at the bottom of the section sheet. */
   after?: (values: V) => ReactNode;
+  /** Puts this section's settings back to their defaults from the footer's reset button. */
+  reset?: OptionsSectionReset;
+}
+
+/** One section's reset: the footer shows it while the section is active. */
+export interface OptionsSectionReset {
+  /** Disabled while every setting of the section is at its default (owner decision: no per-row changed dots). */
+  atDefaults: boolean;
+  onReset: () => void | Promise<void>;
 }
 
 export interface OptionsPreviewViewDef<TView extends string = string> {
@@ -298,6 +307,13 @@ export interface OptionsPreviewRenderResult {
   notToScaleTip?: string;
   notToScaleTestId?: string;
   below?: ReactNode;
+  /**
+   * The figure is a list longer than the stage, such as one row per signature: the stage scrolls
+   * it under a scroll cue, and a portrait phone gives it a taller stage.
+   */
+  scroll?: boolean;
+  /** With `scroll`, what stays above the list as it scrolls, such as the key to its rows. */
+  head?: ReactNode;
 }
 
 export type OptionsPreviewViewChangeReason = 'manual' | 'follow';
@@ -363,12 +379,16 @@ export interface OptionsSubjectsConfig<V> {
   phoneRail?: ReactNode;
 }
 
+/** How the footer shows the active section's reset; the section owns what it resets. */
 export interface OptionsResetConfig {
-  label: string;
+  /** The button label for the active section's label. */
+  label: (sectionLabel: string) => string;
+  /**
+   * The label on a phone, where the section name already heads the sheet and the full label
+   * would wrap the footer. The full label stays the button's accessible name.
+   */
+  compactLabel?: string;
   icon?: ReactNode;
-  onReset: () => void | Promise<void>;
-  /** Disabled while every setting is at its default (owner decision: no per-row changed dots). */
-  atDefaults: boolean;
   testId?: string;
   title?: string;
 }
@@ -428,6 +448,11 @@ export interface OptionsDialogConfig<
   ariaBusy?: boolean;
   /** Initial section id when opening the dialog. */
   initialSectionId?: string;
+  /**
+   * The view an opening shows in place of its section's own, unless the revealed field asks for
+   * its own view.
+   */
+  initialView?: TView;
   /** Controlled active section id (optional; defaults to internal `useOptionsState`). */
   sectionId?: string;
   /** Called whenever the active section changes. */

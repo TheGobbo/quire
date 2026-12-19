@@ -319,10 +319,30 @@ pub struct SetImpositionArgs {
     pub volume_id: u32,
     #[serde(default)]
     pub patch: ImpositionPatch,
-    /// Puts the paper, fold, page size and margins back to their defaults before `patch`, in the
-    /// same undo step.
+}
+
+/// Puts the named settings back to the book's defaults, as listed in
+/// `VolumeSettingsView.non_default`, in one undo step.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct ResetSettingsArgs {
+    #[serde(default = "default_volume_id")]
+    #[cfg_attr(feature = "schemars", schemars(range(min = 1)))]
+    pub volume_id: u32,
+    // Field names of `set_typography` and `set_imposition` patches. The tool description names
+    // `non_default`, which lists them, so the schema spends no bytes repeating it.
     #[serde(default)]
-    pub reset_page_paper: bool,
+    #[cfg_attr(feature = "ts-rs", ts(type = "Array<keyof TypographyPatch>"))]
+    pub typography: Vec<String>,
+    #[serde(default)]
+    #[cfg_attr(feature = "ts-rs", ts(type = "Array<keyof ImpositionPatch>"))]
+    pub imposition: Vec<String>,
+    // Optimistic lock on `state_version` (`StalePreview` on mismatch).
+    #[serde(default)]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub expected_state_version: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -560,6 +580,7 @@ pub enum CoreCommand {
     DiscardReplaceManuscript(DiscardReplaceManuscriptArgs),
     SetTypography(Box<SetTypographyArgs>),
     SetImposition(Box<SetImpositionArgs>),
+    ResetSettings(ResetSettingsArgs),
     PreviewImposition(Box<PreviewImpositionArgs>),
     NudgeTrailingPages(NudgeTrailingPagesArgs),
     PreviewChapter(PreviewChapterArgs),
@@ -1032,8 +1053,17 @@ impl QuireSession {
             CoreCommand::SetImposition(args) => {
                 let vid = require_positive_volume_id(args.volume_id)?;
                 Ok(CoreOutput::VolumeSettings(Box::new(
-                    self.set_imposition_after_reset(vid, args.patch, args.reset_page_paper)?,
+                    self.set_imposition(vid, args.patch)?,
                 )))
+            }
+            CoreCommand::ResetSettings(args) => {
+                let vid = require_positive_volume_id(args.volume_id)?;
+                Ok(CoreOutput::VolumeSettings(Box::new(self.reset_settings(
+                    vid,
+                    &args.typography,
+                    &args.imposition,
+                    args.expected_state_version,
+                )?)))
             }
             CoreCommand::PreviewImposition(args) => Ok(CoreOutput::ImpositionPreview(Box::new(
                 self.preview_imposition(&args)?,

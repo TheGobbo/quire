@@ -99,7 +99,7 @@ describe('ribbon two-line label formatting', () => {
       'Opções de\u00A0imposição',
     );
     // Spanish "de cuadernillos" exceeds the 82px standard label box and stays unglued.
-    expect(formatRibbonLabel(esMessages['impose.signaturesMap'], 'es').text).toBe(
+    expect(formatRibbonLabel('Mapa de cuadernillos', 'es').text).toBe(
       'Mapa de cuadernillos',
     );
     // Function-word binding respects word boundaries ("e substituir" must not match inside "de substituir").

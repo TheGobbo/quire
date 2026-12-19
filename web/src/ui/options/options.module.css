@@ -776,6 +776,31 @@
   overflow: visible;
 }
 
+/* A list figure fills the stage under its head and scrolls inside it. The inset keeps focus rings
+   off its edge. */
+.optFigure[data-scroll] {
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
+  gap: var(--q-space-3);
+}
+
+.optFigureHead {
+  flex: none;
+  min-width: 0;
+}
+
+.optFigureScroll {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: calc(var(--q-focus-w) + var(--q-focus-offset));
+  margin: calc(-1 * (var(--q-focus-w) + var(--q-focus-offset)));
+  scroll-padding-block: var(--q-space-2) calc(var(--q-scroll-cue-h) + var(--q-space-2));
+}
+
 .optStagePending {
   position: absolute;
   inset-block-start: var(--q-space-1);
@@ -1448,6 +1473,14 @@
   }
 }
 
+/* A list needs several rows in view: it takes the larger share of a portrait phone, and the
+   settings below scroll with the body when they no longer fit. */
+@media (max-width: 640px) and (min-height: 501px) {
+  .optFigure[data-scroll] {
+    height: min(22rem, 40dvh);
+  }
+}
+
 /* Portrait phone with soft keyboard open: single vertical scroller, stage unpinned. */
 @media (max-width: 640px) and (min-height: 501px) {
   :global(:root[data-kb-open='true']) .optBody {
@@ -1476,6 +1509,10 @@
 @media (max-width: 900px) and (max-height: 500px) {
   .optFigure {
     height: 132px;
+  }
+
+  .optFigure[data-scroll] {
+    height: 60dvh;
   }
 }
 

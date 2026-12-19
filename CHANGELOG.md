@@ -65,6 +65,8 @@ into the release tag, which is where the GitHub release notes come from.
 
 - See the front and back of a sheet side by side, and how creep builds up inside a signature.
 - Let Quire work out creep from your paper's thickness.
+- Set how sheets gather in one place, Signatures: presets and sizes, the page range, blank pages and
+  flyleaves, beside the folded signature and a map of every signature, each with its own PDF.
 - Print Sheets PDF opens a short check first: your sides, paper and fold, each with a Change button,
   and what Craft Inspector still shows.
 - Print the test sheet and fold it to find where your printer puts the page. Move the whole print with
@@ -91,8 +93,10 @@ into the release tag, which is where the GitHub release notes come from.
 - The dialogs share one layout, and their diagrams show what each setting does.
 - The tutorial now takes you from a sample book to a finished print file. It shows one task at a time,
   points at the button it names, marks what changed on the page, and lets you repeat a step.
-- The File and Impose ribbons are regrouped. Export offers the `.quire` file and the Reading PDF beside
-  the manuscript formats.
+- The ribbon has four tabs, File, Manuscript, Design and Print, and each working tab opens its own view
+  of the book. A PDF you only impose opens on Print. Export offers the `.quire` file and the Reading PDF
+  beside the manuscript formats.
+- Fonts & Ornaments opens from the welcome screen too, with no book open.
 - Some labels use plainer words: Tracking is now Letter spacing, and Leading is Line spacing. Ctrl+K
   still finds the trade words.
 - Messages stay on screen long enough to read.

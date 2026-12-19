@@ -12,6 +12,7 @@ import {
   markPrinterChecked,
   openOptionsSection,
   openStudio,
+  openTab,
   readDownloadBuffer,
 } from './helpers';
 
@@ -127,7 +128,7 @@ test.describe('Preformatted text keeps its spaces and line breaks', () => {
     await expect(editor).toHaveValue(cSource.join('\n'));
     await card.locator('[data-testid^="cancel-block-"]').click();
 
-    await page.getByTestId('ribbon-tab-typeset').click();
+    await openTab(page, 'design');
     await page.getByTestId('ribbon-compile-book').click();
     const telemetry = await page.evaluate(() => window.__quireAgent.waitForCompile(60_000));
     expect(telemetry.compileState).toBe('ready');
@@ -142,7 +143,7 @@ test.describe('Book Options code font', () => {
     await importMarkdown(page);
 
     const openBookOptions = async () => {
-      await page.getByTestId('ribbon-tab-typeset').click();
+      await openTab(page, 'design');
       await page.getByTestId('btn-more-typeset-options').click();
       await expect(page.getByTestId('typeset-craft-dialog')).toBeVisible();
       await openOptionsSection(page, 'pre');
@@ -172,7 +173,7 @@ test.describe('Book Options code font', () => {
     await page.getByTestId('craft-inspector-close').click();
 
     // A PDF project cannot typeset, so Book Options and its code font stay out of reach.
-    await page.getByTestId('ribbon-tab-file').click();
+    await openTab(page, 'file');
     await page.getByTestId('input-import-file').setInputFiles({
       name: 'scan.pdf',
       mimeType: 'application/pdf',
@@ -181,7 +182,7 @@ test.describe('Book Options code font', () => {
     // Only Local Native needs confirmation to leave the edited book.
     if (testInfo.project.name === 'local-native') await page.getByTestId('confirm-replace-book').click();
     await expect(page.locator('[data-quire-studio]')).toHaveAttribute('data-quire-source-kind', 'pdf');
-    await expect(page.getByTestId('ribbon-tab-typeset')).toBeDisabled();
+    await expect(page.getByTestId('ribbon-tab-design')).toBeDisabled();
     await expect(page.getByTestId('select-code-font')).toHaveCount(0);
   });
 });
@@ -301,12 +302,12 @@ for (const locale of ['en-US', 'pt-BR', 'es', 'fr', 'de'] as const) {
         ]) {
           await page.setViewportSize(size);
           const at = `${locale} ${size.width}x${size.height} ${theme}`;
-          // Opening Book Options from the Typeset tab leaves Text view, so come back each pass.
+          // Opening Book Options from the Design tab leaves Text view, so come back each pass.
           const card = await openTextView(page);
           await card.scrollIntoViewIfNeeded();
           await auditClean(page, `Text view ${at}`);
 
-          await page.getByTestId('ribbon-tab-typeset').click();
+          await openTab(page, 'design');
           await page.getByTestId('btn-more-typeset-options').click();
           const dialog = page.getByTestId('typeset-craft-dialog');
           await expect(dialog).toBeVisible();

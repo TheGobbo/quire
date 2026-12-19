@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   BeforeCommandError,
   QuireError,
+  type SettingResetFields,
   type StructuredWarning,
   type TypographyPatch,
   type VolumeSettingsView,
@@ -689,10 +690,42 @@ describe('A refused margin offers the margins that fit', () => {
   );
 });
 
-describe('Page & Paper reset', () => {
+describe('Section reset', () => {
+  /** Marks settings away from their default, as the core reports them. */
+  const markChanged = (
+    handle: Awaited<ReturnType<typeof openImposeOptions>>['handle'],
+    nonDefault: SettingResetFields,
+  ) => {
+    const settings = handle.store.getState().volumeSettings!;
+    handle.store.setState({
+      volumeSettings: {
+        ...settings,
+        non_default: { typography: [...nonDefault.typography ?? []], imposition: [...nonDefault.imposition ?? []] },
+      },
+    });
+  };
+
+  it('sends only the settings away from their default, and nothing when none are', async () => {
+    const { handle, client, state } = await openImposeOptions();
+    try {
+      expect(await state().resetSettings({ imposition: ['format', 'creep_mm'] })).toBe(true);
+      expect(client.resetSettings).not.toHaveBeenCalled();
+      markChanged(handle, { imposition: ['format', 'fold_marks'] });
+      const before = state().volumeSettings!;
+      const reply = { ...before, non_default: { typography: [], imposition: ['fold_marks' as const] }, state_version: before.state_version + 1 };
+      vi.mocked(client.resetSettings).mockResolvedValueOnce(reply);
+      expect(await state().resetSettings({ imposition: ['format', 'creep_mm'] })).toBe(true);
+      expect(client.resetSettings).toHaveBeenCalledWith(state().activeVolumeId, { typography: [], imposition: ['format'] });
+      expect(state().volumeSettings?.non_default).toEqual(reply.non_default);
+    } finally {
+      handle.dispose();
+    }
+  });
+
   it('does nothing when the volume changes while earlier edits land', async () => {
     const { handle, client, state, calls } = await openTypographyQueue(() => false);
     try {
+      markChanged(handle, { typography: ['margin_inner_mm', 'margin_outer_mm', 'margin_top_mm', 'margin_bottom_mm'] });
       let release!: () => void;
       const held = new Promise<void>((resolve) => { release = resolve; });
       calls.mockImplementationOnce(async (_id, patch) => {
@@ -700,12 +733,58 @@ describe('Page & Paper reset', () => {
         return { ...applyOptimisticTypography(state().volumeSettings!, patch), state_version: state().volumeSettings!.state_version + 1 };
       });
       const edit = state().updateTypography({ margin_inner_mm: 21 }, false);
-      const reset = state().resetPagePaper();
+      const reset = state().resetSettings({ typography: ['margin_inner_mm', 'margin_outer_mm', 'margin_top_mm', 'margin_bottom_mm'] });
       handle.store.setState({ activeVolumeId: state().activeVolumeId + 1 });
       release();
       await edit;
       expect(await reset).toBe(false);
-      expect(client.resetPagePaper).not.toHaveBeenCalled();
+      expect(client.resetSettings).not.toHaveBeenCalled();
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  it('drops a reply that arrives after another book opened', async () => {
+    const { handle, client, state } = await openImposeOptions();
+    try {
+      markChanged(handle, { imposition: ['format'] });
+      const before = state().volumeSettings!;
+      let answer!: () => void;
+      vi.mocked(client.resetSettings).mockImplementationOnce(async () => {
+        await new Promise<void>((resolve) => { answer = resolve; });
+        return { ...before, imposition: { ...before.imposition, format: 'folio' }, state_version: before.state_version + 1 };
+      });
+      const reset = state().resetSettings({ imposition: ['format'] });
+      await vi.waitFor(() => expect(client.resetSettings).toHaveBeenCalledTimes(1));
+      handle.store.setState({ projectGen: state().projectGen + 1 });
+      const shown = state().volumeSettings;
+      answer();
+      expect(await reset).toBe(false);
+      expect(state().volumeSettings).toBe(shown);
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  it('reads the book back once when the reply is lost, and never sends the reset again', async () => {
+    const { handle, client, state } = await openImposeOptions();
+    try {
+      markChanged(handle, { imposition: ['format'] });
+      const before = state().volumeSettings!;
+      // The core applied the reset; only its reply went missing.
+      const applied = {
+        ...before,
+        imposition: { ...before.imposition, format: 'folio' as const },
+        non_default: { typography: [], imposition: [] },
+        state_version: before.state_version + 1,
+      };
+      vi.mocked(client.getVolumeSettings).mockResolvedValue(applied);
+      vi.mocked(client.inspectStructure).mockResolvedValue({ ...state().structure!, state_version: applied.state_version });
+      vi.mocked(client.resetSettings).mockRejectedValueOnce(new QuireError('offline', 'network_error'));
+      expect(await state().resetSettings({ imposition: ['format'] })).toBe(false);
+      await vi.waitFor(() => expect(state().volumeSettings?.state_version).toBe(applied.state_version));
+      expect(state().volumeSettings?.non_default).toEqual({ typography: [], imposition: [] });
+      expect(client.resetSettings).toHaveBeenCalledTimes(1);
     } finally {
       handle.dispose();
     }
@@ -880,11 +959,11 @@ describe('Impose Options preview edits', () => {
     }
   });
 
-  it('keeps a successful Map handoff edit dirty if the structure refresh fails', async () => {
+  it('keeps a staged edit that opening Signatures saves dirty if the structure refresh fails', async () => {
     const { handle, client, state } = await openImposeOptions();
     vi.mocked(client.inspectStructure).mockRejectedValueOnce(new Error('report unavailable'));
     state().stageImposition({ creep_mm: 0.2 });
-    state().setSignaturesDialogOpen(true, { returnToImposeOptions: true });
+    state().setSignaturesDialogOpen(true);
     expect(state().impositionPending).toBe(true);
     await vi.waitFor(() => expect(handle.hasPendingPatches()).toBe(false));
     expect(state().impositionPending).toBe(false);
@@ -1396,7 +1475,7 @@ describe('createStudioStore (layout, compile & dialog handoffs)', () => {
     handle.dispose();
   });
 
-  it('closes Impose Options when leaving the Impose ribbon tab', async () => {
+  it('closes Impose Options when leaving the Print ribbon tab', async () => {
     const mockClient = createMockClient();
     const handle = createStudioStore({
       createClient: async () => mockClient,
@@ -1408,11 +1487,11 @@ describe('createStudioStore (layout, compile & dialog handoffs)', () => {
     await store.getState().connectClient();
     await store.getState().importManuscript(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
 
-    store.getState().setRibbonTab('impose');
+    store.getState().setRibbonTab('print');
     store.getState().setImposeOptionsOpen(true);
     expect(store.getState().activeModal?.kind === 'imposeOptions').toBe(true);
 
-    store.getState().setRibbonTab('typeset');
+    store.getState().setRibbonTab('design');
     expect(store.getState().activeModal?.kind === 'imposeOptions').toBe(false);
 
     handle.dispose();
@@ -1609,39 +1688,6 @@ describe('createStudioStore (layout, compile & dialog handoffs)', () => {
     await store.getState().compileActiveVolume();
     expect(store.getState().volumeSettings?.toc_preview).toEqual([exactEntry]);
     expect(store.getState().volumeSettings?.compiled_signature_plan).toEqual(BASE_SIGNATURE_PLAN);
-
-    handle.dispose();
-  });
-
-  it('reopens Impose Options after closing Signatures Map when opened via handoff, unless dismissed directly', async () => {
-    const mockClient = createMockClient();
-    const handle = createStudioStore({
-      createClient: async () => mockClient,
-      localStorage: null,
-      sessionStorage: null,
-      triggerDownload: vi.fn(),
-    });
-    const { store } = handle;
-    await store.getState().connectClient();
-    await store.getState().importManuscript(makeFile('sigs.epub', [0x50, 0x4b, 0x03, 0x04]));
-
-    store.getState().setImposeOptionsOpen(true);
-    store.getState().setSignaturesDialogOpen(true, { returnToImposeOptions: true });
-    store.getState().setImposeOptionsOpen(false);
-    expect(store.getState().activeModal?.kind === 'signatures').toBe(true);
-    expect(store.getState().activeModal?.kind === 'imposeOptions').toBe(false);
-
-    // Normal close returns to Impose Options.
-    store.getState().setSignaturesDialogOpen(false);
-    expect(store.getState().activeModal?.kind === 'signatures').toBe(false);
-    expect(store.getState().activeModal?.kind === 'imposeOptions').toBe(true);
-
-    // Explicit opt-out (e.g. View Sheet jump) closes Signatures Map without reopening Impose Options.
-    store.getState().setSignaturesDialogOpen(true, { returnToImposeOptions: true });
-    store.getState().setImposeOptionsOpen(false);
-    store.getState().setSignaturesDialogOpen(false, { returnToImposeOptions: false });
-    expect(store.getState().activeModal?.kind === 'signatures').toBe(false);
-    expect(store.getState().activeModal?.kind === 'imposeOptions').toBe(false);
 
     handle.dispose();
   });

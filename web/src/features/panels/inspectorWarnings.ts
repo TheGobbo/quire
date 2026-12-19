@@ -118,22 +118,29 @@ export function warningActionsFor(
 ): ParsedWarning {
   const { t } = i18n;
   function imposeOption(label: string, testId: string, beaconLabel = label): GuidedWarningAction {
-    return { label, tab: 'impose', selector: `[data-testid="${testId}"]`, beaconLabel, dialog: 'imposeOptions' };
+    return { label, tab: 'print', selector: `[data-testid="${testId}"]`, beaconLabel, dialog: 'imposeOptions' };
   }
-  function typesetControl(label: string, testId: string): GuidedWarningAction {
-    return { label, tab: 'typeset', selector: `[data-testid="${testId}"]`, beaconLabel: label };
+  function signaturesOption(label: string, testId: string, beaconLabel = label): GuidedWarningAction {
+    return { label, tab: 'print', selector: `[data-testid="${testId}"]`, beaconLabel, dialog: 'signatures' };
+  }
+  function designControl(label: string, testId: string): GuidedWarningAction {
+    return { label, tab: 'design', selector: `[data-testid="${testId}"]`, beaconLabel: label };
   }
   function bookOption(label: string, testId: string): GuidedWarningAction {
-    return { ...typesetControl(label, testId), dialog: 'bookOptions' };
+    return { ...designControl(label, testId), dialog: 'bookOptions' };
   }
   function pagePaper(label: string, testId: string, beaconLabel = label): GuidedWarningAction {
-    return { ...typesetControl(label, testId), beaconLabel, dialog: 'pagePaper' };
+    return { ...designControl(label, testId), beaconLabel, dialog: 'pagePaper' };
+  }
+  /** A Page & Paper field that a PDF has too, so the action opens it from Print. */
+  function paperFit(label: string, testId: string, beaconLabel = label): GuidedWarningAction {
+    return { ...pagePaper(label, testId, beaconLabel), tab: 'print' };
   }
   function guided(...actions: GuidedWarningAction[]): ParsedWarning {
     return { text: formatStructuredWarning(warn, i18n), actions };
   }
-  const pageDirection = () => bookOption(t('typeset.direction'), 'select-page-direction');
-  const textDirection = () => bookOption(t('palette.cmd.textDirection.beacon'), 'select-text-direction');
+  const pageDirection = () => pagePaper(t('typeset.direction'), 'select-page-direction');
+  const textDirection = () => pagePaper(t('palette.cmd.textDirection.beacon'), 'select-text-direction');
   const bookLanguage = () => bookOption(t('bookOpt.language'), 'select-book-language');
   const codeFont = () => bookOption(t('bookOpt.monospaceFont'), 'select-code-font');
 
@@ -149,7 +156,7 @@ export function warningActionsFor(
     }
     case 'narrow_text_column':
       return guided(
-        typesetControl(t('errors.field.fontSize'), 'input-font-size'),
+        designControl(t('errors.field.fontSize'), 'input-font-size'),
         pagePaper(t('pagePaper.margins'), 'input-margin-inner-dialog'),
       );
     case 'margins_held_for_text': {
@@ -164,14 +171,14 @@ export function warningActionsFor(
     case 'printer_not_checked':
       return guided(imposeOption(t('impose.checkPrinter'), 'input-print-offset-x', t('impose.printOffsetX')));
     case 'mixed_page_sizes':
-      return guided(imposeOption(t('impose.scalingMode'), 'select-scaling-mode'));
+      return guided(paperFit(t('impose.scalingMode'), 'select-scaling-mode'));
     case 'vertical_writing_fallback':
       return guided(pageDirection());
     case 'line_overflow':
       if (warn.detail?.kind === 'added_page_text_overflow') {
         const label = t(ADDED_KIND_LABEL_KEYS[warn.detail.page_kind]);
         return guided({
-          label, tab: 'edit', selector: '[data-testid="page-design-added-text"]', beaconLabel: label,
+          label, tab: 'design', selector: '[data-testid="page-design-added-text"]', beaconLabel: label,
           dialog: 'bookPages', bookPage: { kind: 'added_page', id: warn.detail.added_page_id },
         });
       }
@@ -192,7 +199,7 @@ export function warningActionsFor(
       return {
         text: formatStructuredWarning(warn, i18n),
         actions: [
-          imposeOption(t('impose.sheetMargin'), 'input-sheet-margin'),
+          paperFit(t('impose.sheetMargin'), 'input-sheet-margin'),
           imposeOption(t('inspector.actTrimMarks'), 'switch-trim-marks-dialog', t('inspector.beaconTrimMarks')),
         ],
       };
@@ -208,7 +215,7 @@ export function warningActionsFor(
     case 'spine_bounds_suppressed':
       return {
         text: formatStructuredWarning(warn, i18n),
-        actions: [imposeOption(t('impose.sheetMargin'), 'input-sheet-margin')],
+        actions: [paperFit(t('impose.sheetMargin'), 'input-sheet-margin')],
       };
     case 'collation_marks_obscured':
       return {
@@ -230,17 +237,11 @@ export function warningActionsFor(
           pagePaper(t('pagePaper.pageSize'), 'select-trim-preset-dialog', t('pagePaper.adjustPageSize')),
           {
             label: t('inspector.actSheetSize'),
-            tab: 'impose',
+            tab: 'print',
             selector: '[data-testid="select-sheet-preset"]',
             beaconLabel: t('inspector.beaconLargerSheet'),
           },
-          {
-            label: t('impose.scalingMode'),
-            tab: 'impose',
-            selector: '[data-testid="select-scaling-mode"]',
-            beaconLabel: t('inspector.beaconScalingMode'),
-            dialog: 'imposeOptions',
-          },
+          paperFit(t('impose.scalingMode'), 'select-scaling-mode', t('inspector.beaconScalingMode')),
         ],
       };
     case 'inner_gutter_narrow': {
@@ -255,7 +256,7 @@ export function warningActionsFor(
             ? pagePaper(t('palette.cmd.marginOuter.beacon'), 'input-margin-outer-dialog')
             : pagePaper(t('inspector.actInnerMargin'), 'input-margin-inner-dialog', t('inspector.beaconInnerMargin')),
           ...(printed
-            ? [imposeOption(t('impose.scalingMode'), 'select-scaling-mode')]
+            ? [paperFit(t('impose.scalingMode'), 'select-scaling-mode')]
             : []),
         ],
       };
@@ -264,7 +265,7 @@ export function warningActionsFor(
       return {
         text: formatStructuredWarning(warn, i18n),
         actions: warn.detail?.kind === 'printed_spine_thick'
-          ? [imposeOption(t('impose.pageRange'), 'input-page-range')]
+          ? [signaturesOption(t('impose.pageRange'), 'input-page-range')]
           : [],
       };
     case 'general':
@@ -273,14 +274,14 @@ export function warningActionsFor(
       const kind = warn.detail?.kind;
       switch (warn.detail?.kind) {
         case 'body_font_no_coverage':
-          return guided(typesetControl(t('tip.fontFamily'), 'select-font-family'));
+          return guided(designControl(t('tip.fontFamily'), 'select-font-family'));
         case 'chapter_heading_font_missing_glyphs':
           return guided(bookOption(t('bookOpt.headingFont'), 'select-heading-font'));
         case 'monospace_font_missing_glyphs':
         case 'monospace_font_not_fixed_pitch':
           return guided(codeFont());
         case 'preformatted_lines_exceed_measure':
-          return guided(codeFont(), typesetControl(t('errors.field.fontSize'), 'input-font-size'));
+          return guided(codeFont(), designControl(t('errors.field.fontSize'), 'input-font-size'));
         case 'running_head_truncated':
           return guided(bookOption(t('errors.field.runningHeadSize'), 'input-running-head-size'));
         case 'chapter_title_exceeds_sink':
@@ -356,8 +357,8 @@ export function warningActionsFor(
       return {
         text: formatStructuredWarning(warn, i18n),
         actions: [opts.customSignatures
-          ? imposeOption(t('impose.customSigs'), 'input-custom-signatures')
-          : imposeOption(t('impose.sheetsPerSig'), 'input-sheets-per-sig')],
+          ? signaturesOption(t('impose.customSigs'), 'input-custom-signatures')
+          : signaturesOption(t('impose.sheetsPerSig'), 'input-sheets-per-sig')],
       };
     case 'creep_clips_page':
     case 'creep_excessive':
@@ -377,7 +378,7 @@ export function warningActionsFor(
     case 'page_range_invalid':
       return {
         text: formatStructuredWarning(warn, i18n),
-        actions: [imposeOption(t('impose.pageRange'), 'input-page-range', t('inspector.beaconPageRange'))],
+        actions: [signaturesOption(t('impose.pageRange'), 'input-page-range', t('inspector.beaconPageRange'))],
       };
     case 'empty_signature_pass':
       if (warn.detail?.kind === 'blank_signature_selection') {
@@ -385,7 +386,7 @@ export function warningActionsFor(
         return {
           text: formatStructuredWarning(warn, i18n),
           actions: [{
-            label, tab: 'impose', dialog: 'signatures', beaconLabel: label,
+            label, tab: 'print', dialog: 'signatures', beaconLabel: label,
             selector: `[data-testid="sig-dialog-row-${warn.detail.signatures[0]}"]`,
           }],
         };
@@ -397,19 +398,13 @@ export function warningActionsFor(
     case 'uniform_signature_padding':
       return {
         text: formatStructuredWarning(warn, i18n),
-        actions: [{
-          label: t('sig.uniform'),
-          tab: 'impose',
-          selector: '[data-testid="sig-dialog-uniform-sigs"]',
-          beaconLabel: t('sig.uniform'),
-          dialog: 'signatures',
-        }],
+        actions: [signaturesOption(t('sig.uniform'), 'sig-dialog-uniform-sigs')],
       };
     case 'custom_signatures_mismatch':
       return {
         text: formatStructuredWarning(warn, i18n),
         actions: [
-          imposeOption(t('impose.customSigs'), 'input-custom-signatures', t('inspector.beaconCustomSigs')),
+          signaturesOption(t('impose.customSigs'), 'input-custom-signatures', t('inspector.beaconCustomSigs')),
         ],
       };
     case 'sheet_orientation_mismatch':
@@ -418,7 +413,7 @@ export function warningActionsFor(
         actions: [
           {
             label: t('impose.orientation'),
-            tab: 'impose',
+            tab: 'print',
             selector: '[data-testid="sheet-orientation-control"]',
             beaconLabel: t('inspector.beaconPortraitSheet'),
           },

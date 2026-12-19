@@ -1,7 +1,7 @@
 import { expect, type Page, test } from './test';
 import { whilePending } from './pendingOperation';
 import { buildSampleEpub } from './fixtures';
-import { dismissVisibleNotices, importEpubFromWelcome, openOptionsSection, openPagePaper, openStudio } from './helpers';
+import { dismissVisibleNotices, importEpubFromWelcome, openOptionsSection, openPagePaper, openStudio, openTab } from './helpers';
 
 const CRAFT_EPUB = buildSampleEpub({ title: 'Chapter Craft', chapters: 3, paragraphsPerChapter: 6 });
 
@@ -16,7 +16,7 @@ interface AuditReport {
 async function openBookPages(page: Page, viewport?: { width: number; height: number }) {
   await openStudio(page, viewport);
   await importEpubFromWelcome(page, 'chapter-craft.epub', CRAFT_EPUB, 'Chapter Craft');
-  await page.getByTestId('ribbon-tab-edit').click();
+  await openTab(page, 'design');
   await page.getByTestId('ribbon-book-pages').click();
 }
 
@@ -35,7 +35,7 @@ async function setNumber(page: Page, testId: string, value: string) {
 async function openHeads(page: Page) {
   await openStudio(page, { width: 1366, height: 800 });
   await importEpubFromWelcome(page, 'chapter-craft.epub', CRAFT_EPUB, 'Chapter Craft');
-  await page.getByTestId('ribbon-tab-typeset').click();
+  await openTab(page, 'design');
   await page.getByTestId('btn-more-typeset-options').click();
   await openOptionsSection(page, 'heads');
 }
@@ -60,7 +60,7 @@ test.describe('Book Options chapter craft', () => {
   }) => {
     await openStudio(page);
     await importEpubFromWelcome(page, 'chapter-craft.epub', CRAFT_EPUB, 'Chapter Craft');
-    await page.getByTestId('ribbon-tab-typeset').click();
+    await openTab(page, 'design');
     await page.getByTestId('btn-more-typeset-options').click();
     for (const [section, field, next, valid, reason] of [
       ['openings', 'input-scene-break-glyph', 'pages', '* * *', 'scene-break-glyph-error'],
@@ -100,7 +100,7 @@ test.describe('Book Options chapter craft', () => {
   test('after a choice, moving over the field links its preview part again and leaving unlinks it', async ({ page }) => {
     await openStudio(page, { width: 1366, height: 800 });
     await importEpubFromWelcome(page, 'chapter-craft.epub', CRAFT_EPUB, 'Chapter Craft');
-    await page.getByTestId('ribbon-tab-typeset').click();
+    await openTab(page, 'design');
     await page.getByTestId('btn-more-typeset-options').click();
     await openOptionsSection(page, 'heads');
     const linked = page.locator('[data-testid="book-options-preview"] [data-active-link]');
@@ -185,7 +185,7 @@ test.describe('Book Options chapter craft', () => {
     const id = (name: string) => page.getByTestId(name);
     await openStudio(page, { width: 390, height: 844 });
     await importEpubFromWelcome(page, 'contents.epub', CRAFT_EPUB, 'Chapter Craft');
-    await id('ribbon-tab-typeset').click();
+    await id('ribbon-tab-design').click();
     await id('btn-more-typeset-options').click();
     await openOptionsSection(page, 'pages');
     await id('switch-toc-enabled').click();
@@ -282,7 +282,7 @@ test.describe('Book Options chapter craft', () => {
     await title.fill('Alder');
     await id('book-pages-close').click();
     await expect(id('page-design-dialog')).toBeHidden();
-    await id('ribbon-tab-edit').click();
+    await id('ribbon-tab-design').click();
     await id('ribbon-book-pages').click();
     await expect(title).toHaveValue('Alder');
     await expect(title).not.toHaveAttribute('aria-invalid', 'true');
@@ -334,7 +334,7 @@ test.describe('Book Options chapter craft', () => {
     await openStudio(page, { width: 1366, height: 768 });
     const epub = buildSampleEpub({ title: 'Chapter Craft', chapters: 3, lang: 'vi' });
     await importEpubFromWelcome(page, 'chapter-craft.epub', epub, 'Chapter Craft');
-    await page.getByTestId('ribbon-tab-typeset').click();
+    await openTab(page, 'design');
     await page.getByTestId('btn-more-typeset-options').click();
     await pickNth(page, 'select-chapter-label-mode', 3);
     const label = page.getByTestId('book-preview-chapter-label');
@@ -461,7 +461,7 @@ test.describe('Book Options chapter craft', () => {
     }) => {
       await openStudio(page, { width: 1366, height: 768 });
       await importEpubFromWelcome(page, 'chapter-craft.epub', CRAFT_EPUB, 'Chapter Craft');
-      await openPagePaper(page);
+      await openPagePaper(page, 'margins');
       for (const side of ['inner', 'top']) {
         const input = page.getByTestId(`input-margin-${side}-dialog`);
         await input.fill('2');
@@ -505,7 +505,7 @@ test.describe('Book Options chapter craft', () => {
       await input.press('Enter');
       await expect(input).toHaveValue(value);
     };
-    await openPagePaper(page);
+    await openPagePaper(page, 'margins');
     await commit('input-margin-inner-dialog', '7');
     await commit('input-margin-outer-dialog', '6');
     await page.getByTestId('page-paper-close').click();
@@ -521,7 +521,7 @@ test.describe('Book Options chapter craft', () => {
     await expect(reset).toBeDisabled();
     await expectAuditClean(page);
     await page.getByTestId('book-options-close').click();
-    await openPagePaper(page);
+    await openPagePaper(page, 'margins');
     await expect(page.getByTestId('input-margin-inner-dialog')).toHaveValue('7');
     await expect(page.getByTestId('input-margin-outer-dialog')).toHaveValue('6');
     await page.getByTestId('page-paper-close').click();
@@ -536,12 +536,12 @@ test.describe('Book Options chapter craft', () => {
   }) => {
     await openStudio(page, { width: 1366, height: 768 });
     await importEpubFromWelcome(page, 'chapter-craft.epub', CRAFT_EPUB, 'Chapter Craft');
-    await page.getByTestId('ribbon-tab-typeset').click();
+    await openTab(page, 'design');
     await page.getByTestId('btn-more-typeset-options').click();
     const dialog = page.getByTestId('typeset-craft-dialog');
     await expect(dialog).toBeVisible();
 
-    // Reset Defaults starts disabled when every craft setting is at its core default.
+    // The opener's reset starts disabled while each of its settings is at its core default.
     await expect(page.getByTestId('book-options-reset')).toBeDisabled();
 
     // Section 1 (Chapter Opener): label line, gap, and title type drive the Chapter diagram.
@@ -665,8 +665,9 @@ test.describe('Book Options chapter craft', () => {
 
     await expectAuditClean(page);
 
-    // Reset Defaults clears every craft setting back to core defaults, disables itself, and hands focus to Close.
+    // Each section's reset puts back only its own settings, disables itself, and hands focus to Close.
     const resetBtn = page.getByTestId('book-options-reset');
+    await expect(resetBtn).toHaveText('Reset Drop Caps, Lead-In & Breaks');
     await expect(resetBtn).toBeEnabled();
     await resetBtn.click();
     await expect(resetBtn).toBeDisabled();
@@ -674,12 +675,26 @@ test.describe('Book Options chapter craft', () => {
     await expect(page.getByTestId('input-lead-in-words')).toBeDisabled();
     await expect(leadIn).toHaveCount(0);
 
+    // The opener kept its label line and title type until its own reset.
     await openOptionsSection(page, 'opener');
+    await expect(resetBtn).toHaveText('Reset Chapter Opener');
+    await expect(page.getByTestId('select-chapter-label-mode')).not.toContainText('Off');
+    await expect(resetBtn).toBeEnabled();
+    await resetBtn.click();
+    await expect(resetBtn).toBeDisabled();
     await expect(page.getByTestId('select-chapter-label-mode')).toContainText('Off');
     await expect(labelEl).toHaveCount(0);
     await expect(page.getByTestId('input-chapter-title-size')).toHaveValue('15');
 
+    // The ink is still custom: the opener reset left the Accent Ink section alone.
     await openOptionsSection(page, 'accent');
+    await expect(page.getByTestId('accent-swatch-none')).toHaveAttribute('aria-checked', 'false');
+    await resetBtn.click();
     await expect(page.getByTestId('accent-swatch-none')).toHaveAttribute('aria-checked', 'true');
+    await expect(resetBtn).toBeDisabled();
+
+    // The running heads were changed too, and still are.
+    await openOptionsSection(page, 'heads');
+    await expect(resetBtn).toBeEnabled();
   });
 });

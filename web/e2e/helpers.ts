@@ -12,6 +12,36 @@ export async function openOptionsSection(page: Page, sectionId: string, dialogTe
   await expect(tab).toHaveAttribute('aria-selected', 'true');
 }
 
+/**
+ * Waits for every running animation that ends, such as a sheet or dialog sliding in, so a box is
+ * measured, or a control scrolled to, where it comes to rest. Endless ones, such as a pulsing
+ * ring, never finish and are left out.
+ */
+export async function settleAnimations(page: Page) {
+  await page.evaluate(() =>
+    Promise.all(
+      document
+        .getAnimations()
+        .filter((animation) => animation.effect?.getComputedTiming().endTime !== Infinity)
+        .map((animation) => animation.finished.catch(() => undefined)),
+    ),
+  );
+}
+
+/** A Ribbon tab, as its `ribbon-tab-*` test id names it. */
+export type RibbonTab = 'file' | 'manuscript' | 'design' | 'print';
+
+/**
+ * Presses the Ribbon tab `tab` and waits until it is selected. Manuscript, Design and Print each
+ * open their own view of the book; File leaves the view alone. On a phone, pressing the tab that
+ * is already selected opens or closes its sheet, as it does for a person.
+ */
+export async function openTab(page: Page, tab: RibbonTab) {
+  const button = page.getByTestId(`ribbon-tab-${tab}`);
+  await button.click();
+  await expect(button).toHaveAttribute('aria-selected', 'true');
+}
+
 export async function openStudio(
   page: Page,
   viewport: { width: number; height: number } = { width: 1280, height: 800 },
@@ -30,7 +60,7 @@ export type ExportChoice = 'quire' | 'reading_pdf' | 'epub' | 'docx' | 'markdown
  * caller can click it inside `Promise.all([page.waitForEvent('download'), button.click()])`.
  */
 export async function chooseExport(page: Page, choice: ExportChoice): Promise<Locator> {
-  await page.getByTestId('ribbon-tab-file').click();
+  await openTab(page, 'file');
   await page.getByTestId('ribbon-export').click();
   const card = page.getByTestId('export-manuscript-dialog').getByTestId(`export-format-${choice}`);
   await card.click();
@@ -39,11 +69,11 @@ export async function chooseExport(page: Page, choice: ExportChoice): Promise<Lo
 }
 
 /**
- * Opens Impose & Sewing Options from the Impose ribbon on `sectionId` and returns the dialog. The
+ * Opens Impose & Sewing Options from the Print ribbon on `sectionId` and returns the dialog. The
  * mark switches and the calibration sheet live there, not on the ribbon.
  */
 export async function openImposeOptions(page: Page, sectionId: string): Promise<Locator> {
-  await page.getByTestId('ribbon-tab-impose').click();
+  await openTab(page, 'print');
   await page.getByTestId('ribbon-impose-options').click();
   const dialog = page.getByTestId('impose-options-dialog');
   await expect(dialog).toBeVisible();
@@ -52,16 +82,43 @@ export async function openImposeOptions(page: Page, sectionId: string): Promise<
 }
 
 /**
- * Opens Page & Paper from the Typeset ribbon, or the phone's Typeset sheet, and returns the
- * dialog. The page size and the margins live there, not on the ribbon.
+ * Opens the Signatures dialog from the Print ribbon, or the phone's Print sheet, on `section`
+ * when one is named, and returns the dialog. The gathering fields, the page range, blank
+ * placement and the flyleaves live there, beside the folding and the map of every signature.
  */
-export async function openPagePaper(page: Page): Promise<Locator> {
+export async function openSignatures(page: Page, section?: 'gatherings' | 'blanks'): Promise<Locator> {
+  const button = page.getByTestId('ribbon-signatures-map');
+  if (!(await button.isVisible())) await openTab(page, 'print');
+  await button.click();
+  const dialog = page.getByTestId('signatures-dialog');
+  await expect(dialog).toBeVisible();
+  if (section) await openOptionsSection(page, section, 'signatures-dialog');
+  return dialog;
+}
+
+/**
+ * Opens Page & Paper from the Design ribbon, or the phone's Design sheet, on `section` when one
+ * is named, and returns the dialog. The page size and the margins live there, not on the ribbon.
+ */
+export async function openPagePaper(page: Page, section?: 'paper' | 'margins'): Promise<Locator> {
   const button = page.getByTestId('ribbon-page-paper');
-  if (!(await button.isVisible())) await page.getByTestId('ribbon-tab-typeset').click();
+  if (!(await button.isVisible())) await openTab(page, 'design');
   await button.click();
   const dialog = page.getByTestId('page-paper-dialog');
   await expect(dialog).toBeVisible();
+  if (section) await openOptionsSection(page, section, 'page-paper-dialog');
   return dialog;
+}
+
+/**
+ * A control on the ribbon tab `tab`, on screen: a phone keeps the ribbon in a sheet that the
+ * selected tab toggles, so the tab is pressed only while the control is out of sight.
+ */
+export async function ribbonControl(page: Page, tab: RibbonTab, testId: string): Promise<Locator> {
+  const control = page.getByTestId(testId);
+  if (!(await control.isVisible())) await openTab(page, tab);
+  await expect(control).toBeVisible();
+  return control;
 }
 
 /** Downloads the calibration sheet from Impose Options > Printer & duplex and closes the dialog. */
@@ -79,7 +136,7 @@ export async function downloadCalibrationSheet(page: Page): Promise<Download> {
 /**
  * Marks the printer checked the way an agent would: Impose Options > Printer & duplex > My
  * printer prints true. A new book warns until its printer is checked, so a test that expects a
- * clean book, or a Signatures Map download with no check, starts here. A book already checked is
+ * clean book, or a signature PDF download with no check, starts here. A book already checked is
  * left alone. Returns once the Status Bar counts the change, with the Ribbon on the tab it showed
  * before and no phone sheet open.
  */
@@ -110,7 +167,7 @@ export async function markPrinterChecked(page: Page) {
   // The check is saved when the dialog closes; the Status Bar counted the warning until then.
   if (unchecked && before !== null) await expect.poll(statusWarnings).not.toBe(before);
   // Clicking the selected tab on a phone opens its sheet, so only a different tab is clicked.
-  if (previous && previous !== 'ribbon-tab-impose') await page.getByTestId(previous).click();
+  if (previous && previous !== 'ribbon-tab-print') await page.getByTestId(previous).click();
   const sheet = page.getByTestId('phone-ribbon-sheet');
   if (await sheet.isVisible()) {
     await selectedTab.first().click();
@@ -120,8 +177,8 @@ export async function markPrinterChecked(page: Page) {
 }
 
 /**
- * Opens the asset library through the Command Palette. It is the one route that also exists
- * on the empty shell, which has no Ribbon.
+ * Opens the asset library through the Command Palette. The welcome screen's Library button and
+ * File > Library reach it too; the palette is the route every screen shares.
  */
 export async function openAssetsFromPalette(page: Page) {
   await expect(page.locator('[data-quire-studio]')).toBeVisible();
@@ -674,7 +731,7 @@ function activeSpreadPage(page: Page) {
  * opens with it off, and without it Tighten spacing cannot fix both short endings.
  */
 export async function turnOnWidowGuard(page: Page) {
-  const tab = page.getByTestId('ribbon-tab-typeset');
+  const tab = page.getByTestId('ribbon-tab-design');
   const guard = page.getByTestId('switch-widow-control');
   if (!(await guard.isVisible())) await tab.click();
   await guard.click();
@@ -729,9 +786,9 @@ export async function exerciseWidows(page: Page, expectedPages?: readonly [numbe
   await follow('tutorial-next');
   if (phone) {
     await follow('craft-inspector-close');
-    await follow('ribbon-tab-typeset');
+    await follow('ribbon-tab-design');
   } else if (!(await id('switch-widow-control').isVisible())) {
-    await follow('ribbon-tab-typeset');
+    await follow('ribbon-tab-design');
   }
   await follow('switch-widow-control');
   await follow('ribbon-compile-book');

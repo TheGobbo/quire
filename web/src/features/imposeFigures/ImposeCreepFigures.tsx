@@ -34,13 +34,9 @@ import {
   type SheetRect,
 } from './imposeDiagramGeometry';
 import { ImposeFigure, ImposeSheetFigure, SheetGuides, SheetNumber } from './ImposeFigure';
-import {
-  type ImposeOptionsFormValues,
-  type ImposePreviewLink,
-  type ImposePreviewTab,
-  snapCreepMm,
-} from './imposeOptionsModel';
-import styles from './ImposeOptions.module.css';
+import { type ImposeFigureValues, snapCreepMm } from './imposeFigureModel';
+import type { ImposePreviewLink, ImposePreviewTab } from './imposePreviewStage';
+import styles from './ImposeFigures.module.css';
 
 export type CreepView = 'sheet' | 'stacked' | 'edge';
 
@@ -89,7 +85,7 @@ function boxVars(r: SheetRect): CssVars {
 }
 
 export interface RenderCreepFigureInput {
-  ctx: OptionsPreviewRenderContext<ImposeOptionsFormValues, ImposePreviewLink, ImposePreviewTab>;
+  ctx: OptionsPreviewRenderContext<ImposeFigureValues, ImposePreviewLink, ImposePreviewTab>;
   imp: ImpositionSpec;
   model: SheetGeometry | null;
   summary: ImpositionSummary | null;

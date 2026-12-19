@@ -1,5 +1,6 @@
 import { expect, test } from './test';
 import { buildSampleEpub, buildSamplePng } from './fixtures';
+import { openOptionsSection, openTab } from './helpers';
 
 const SAMPLE_EPUB = buildSampleEpub({ chapters: 2, paragraphsPerChapter: 10 });
 const RTL_EPUB = buildSampleEpub({
@@ -107,6 +108,26 @@ test.describe('RTL Isolation & @ui-sdk/react/agent Bridge', () => {
       dir: document.documentElement.dir,
     }));
     expect(docAttrs).toEqual({ lang: 'en', dir: 'ltr' });
+
+    // The book's own direction is its default: a reset of Paper & Fit binds it right again.
+    await openTab(page, 'design');
+    await page.getByTestId('ribbon-page-paper').click();
+    await openOptionsSection(page, 'paper', 'page-paper-dialog');
+    const reset = page.getByTestId('page-paper-reset');
+    const mismatch = page.getByTestId('direction-mismatch-note');
+    await expect(reset).toBeDisabled();
+    await expect(mismatch).toHaveCount(0);
+    await page.getByTestId('select-page-direction').click();
+    await page.getByRole('option', { name: /Left-bound/ }).click();
+    await expect(studio).toHaveAttribute('data-quire-page-direction', 'ltr');
+    // The core reports right-to-left text on left-bound pages from the settings, before any compile.
+    await expect(studio).not.toHaveAttribute('data-quire-compile-state', 'ready');
+    await expect(mismatch).toBeVisible();
+    await reset.click();
+    await expect(studio).toHaveAttribute('data-quire-page-direction', 'rtl');
+    await expect(reset).toBeDisabled();
+    await expect(mismatch).toHaveCount(0);
+    await page.getByTestId('page-paper-close').click();
 
     await page.getByTestId('ribbon-compile-book').click();
     await expect(studio).toHaveAttribute('data-quire-compile-state', 'ready', { timeout: 40_000 });
@@ -518,7 +539,7 @@ test.describe('RTL Isolation & @ui-sdk/react/agent Bridge', () => {
     await id('input-import-file').setInputFiles({
       name: 'layout.epub', mimeType: 'application/epub+zip', buffer: SAMPLE_EPUB,
     });
-    await id('ribbon-tab-typeset').click();
+    await id('ribbon-tab-design').click();
     const field = id('input-font-size');
     await expect(field).toBeEnabled();
     await page.evaluate(() => document.fonts.ready);
@@ -569,7 +590,7 @@ test.describe('RTL Isolation & @ui-sdk/react/agent Bridge', () => {
       mimeType: 'application/epub+zip',
       buffer: buildSampleEpub({ illustration: buildSamplePng(480, 120) }),
     });
-    await id('ribbon-tab-edit').click();
+    await id('ribbon-tab-manuscript').click();
     await id('ribbon-open-images').click();
     await id('image-placement-control').getByRole('radio', { name: 'Plate' }).click();
     await id('image-plate-fit-control').getByRole('radio', { name: 'Fill page' }).click();

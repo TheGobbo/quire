@@ -6,7 +6,6 @@ import type {
   NodeSummary,
   TocConfig,
   TocPreviewEntry,
-  TypographyPatch,
 } from '@/client/types';
 
 export type BookPreviewTab = 'chapter' | 'body' | 'pages';
@@ -18,6 +17,12 @@ export type BookPreviewTab = 'chapter' | 'body' | 'pages';
 export const MARGIN_LINKS = ['marginInner', 'marginOuter', 'marginTop', 'marginBottom'] as const;
 export type MarginLink = (typeof MARGIN_LINKS)[number];
 
+/**
+ * The parts of the body spread Page & Paper's fields own, with the margins: the spine for the
+ * binding direction and the text blocks for the text direction.
+ */
+export type SpreadDirectionLink = 'binding' | 'textFlow';
+
 export type BookPreviewLink =
   | 'chapterStart'
   | 'chapterHeading'
@@ -26,8 +31,6 @@ export type BookPreviewLink =
   | 'chapterHeadingOrnament'
   | 'chapterGap'
   | 'chapterAfter'
-  | 'binding'
-  | 'textFlow'
   | 'pageNumbers'
   | 'chapterSink'
   | 'inlineGap'
@@ -41,6 +44,7 @@ export type BookPreviewLink =
   | 'sceneBreak'
   | 'runningHeaders'
   | MarginLink
+  | SpreadDirectionLink
   | 'titlePage'
   | 'toc'
   | 'tocTitle'
@@ -57,8 +61,6 @@ export const BOOK_PREVIEW_LINKS: readonly BookPreviewLink[] = [
   'chapterHeadingOrnament',
   'chapterGap',
   'chapterAfter',
-  'binding',
-  'textFlow',
   'pageNumbers',
   'chapterSink',
   'inlineGap',
@@ -90,44 +92,10 @@ export const ACCENT_TARGET_LINKS = {
 export type AccentTargetLink = keyof typeof ACCENT_TARGET_LINKS;
 
 /**
- * Non-numeric defaults for Reset Defaults (numeric defaults come from `ContractBounds`).
- * // mirrors crates/quire-core/src/model/layout.rs (LayoutSpec::default, TocConfig::default,
- * // AccentTargets::default)
+ * The untouched Contents heading, which core prints in the book's language.
+ * // mirrors crates/quire-core/src/model/layout.rs (DEFAULT_TOC_TITLE)
  */
-export const BOOK_OPTIONS_ENUM_DEFAULTS = {
-  language: null,
-  chapter_start: 'recto',
-  chapter_heading_style: 'centered',
-  chapter_heading_font: null,
-  monospace_font: null,
-  chapter_title_case: 'as_written',
-  accent_color: null,
-  accent_targets: { headings: true, drop_cap: true, rules: true, running_head: false },
-  chapter_label_mode: 'none',
-  chapter_label_text: null,
-  opening_lead_in: 'none',
-  opening_lead_in_style: 'small_caps',
-  chapter_heading_ornament_asset: null,
-  chapter_heading_ornament_position: 'below',
-  page_direction: 'ltr',
-  text_direction: 'ltr',
-  page_number_position: 'bottom_center',
-  running_head_case: 'as_written',
-  running_head_italic: true,
-  running_head_recto: 'chapter',
-  scene_break_glyph: '* * *',
-  scene_break_asset: null,
-  drop_cap: { mode: 'none' },
-  running_headers: true,
-  include_title_page: true,
-  include_end_page: false,
-  toc: {
-    enabled: false,
-    title: 'Contents',
-    style: 'classic',
-    depth: 1,
-  },
-} as const satisfies TypographyPatch & { toc: TocConfig };
+const DEFAULT_TOC_TITLE = 'Contents';
 
 /** Combined form values bound by Book Options (`LayoutSpec` + `TocConfig`). */
 export function hasInlineChapterGap(layout: Pick<LayoutSpec, 'chapter_start'>): boolean {
@@ -135,86 +103,6 @@ export function hasInlineChapterGap(layout: Pick<LayoutSpec, 'chapter_start'>): 
 }
 
 export type BookOptionsFormValues = LayoutSpec & { toc: TocConfig };
-
-const NUM_EPS = 1e-6;
-function sameResetValue(actual: unknown, expected: unknown, key: string): boolean {
-  if (typeof expected === 'number') {
-    const num = typeof actual === 'number' ? actual : undefined;
-    return num !== undefined && Math.abs(num - expected) <= NUM_EPS;
-  }
-  if (expected === null) {
-    if (key === 'chapter_label_text' && typeof actual === 'string') {
-      return actual.trim() === '';
-    }
-    return actual === null || actual === undefined;
-  }
-  if (typeof expected === 'boolean') {
-    return Boolean(actual) === expected;
-  }
-  if (typeof expected === 'object') {
-    if (typeof actual !== 'object' || actual === null) return false;
-    const actObj = actual as Record<string, unknown>;
-    for (const [k, v] of Object.entries(expected as Record<string, unknown>)) {
-      if (!sameResetValue(actObj[k], v, `${key}.${k}`)) return false;
-    }
-    return true;
-  }
-  return actual === expected;
-}
-
-/**
- * True while every Book Options setting matches `buildBookOptionsResetPatch(...)` (disables Reset
- * Defaults). Derived directly from the reset patch so no key can drift out of sync.
- */
-export function isBookOptionsAtDefaults(
-  layout: LayoutSpec,
-  toc: TocConfig,
-  bounds: ContractBounds['layout'],
-  bookHasGroups: boolean,
-): boolean {
-  const def = buildBookOptionsResetPatch(bounds, bookHasGroups);
-  const current: Record<string, unknown> = {
-    ...layout,
-    // `scene_break_height_mm` is optional in `LayoutSpec` and defaults to core's bound default.
-    scene_break_height_mm: layout.scene_break_height_mm ?? bounds.scene_break_height_mm.default,
-    toc,
-  };
-  for (const [key, expected] of Object.entries(def)) {
-    if (expected === undefined) continue;
-    if (!sameResetValue(current[key], expected, key)) return false;
-  }
-  return true;
-}
-
-/**
- * Builds the Reset Defaults patch from the enum defaults and core `ContractBounds`. It covers the
- * fields Book Options shows; the page size and margins belong to Page & Paper's Reset.
- */
-export function buildBookOptionsResetPatch(
-  bounds: ContractBounds['layout'],
-  bookHasGroups: boolean,
-): TypographyPatch {
-  return {
-    ...BOOK_OPTIONS_ENUM_DEFAULTS,
-    accent_targets: { ...BOOK_OPTIONS_ENUM_DEFAULTS.accent_targets },
-    chapter_top_space_mm: bounds.chapter_top_space_mm.default,
-    chapter_break_space_mm: bounds.chapter_break_space_mm.default,
-    chapter_after_space_mm: bounds.chapter_after_space_mm.default,
-    chapter_title_size_pt: bounds.chapter_title_size_pt.default,
-    chapter_title_tracking_em: bounds.chapter_title_tracking_em.default,
-    chapter_ornament_gap_mm: bounds.chapter_ornament_gap_mm.default,
-    chapter_heading_ornament_height_mm: bounds.chapter_heading_ornament_height_mm.default,
-    chapter_heading_ornament_opacity: bounds.chapter_heading_ornament_opacity.default,
-    opening_lead_in_words: bounds.opening_lead_in_words.default,
-    running_head_size_pt: bounds.running_head_size_pt.default,
-    running_head_tracking_em: bounds.running_head_tracking_em.default,
-    scene_break_height_mm: bounds.scene_break_height_mm.default,
-    toc: {
-      ...BOOK_OPTIONS_ENUM_DEFAULTS.toc,
-      depth: bookHasGroups ? Math.min(2, bounds.toc_depth.max) : bounds.toc_depth.default,
-    },
-  };
-}
 
 /**
  * Opacity art starts at when it first moves behind the heading while still printing at full
@@ -287,16 +175,8 @@ export function accentPresetFor(color: string | null | undefined): AccentInkPres
  * Returns the preview view that owns `link` when a control takes focus, changes, or is spotlit,
  * or `null` when the link is visible on the current view and should not switch views.
  */
-export function viewForBookLink(
-  link: BookPreviewLink,
-  currentMode: BookPreviewTab,
-  tocEnabled: boolean,
-): BookPreviewTab | null {
+export function viewForBookLink(link: BookPreviewLink, currentMode: BookPreviewTab): BookPreviewTab | null {
   switch (link) {
-    case 'binding':
-      return null;
-    case 'textFlow':
-      return currentMode === 'pages' && !tocEnabled ? 'chapter' : null;
     // Ink and rules print on both spread views.
     case 'accentInk':
     case 'accentRules':
@@ -323,6 +203,8 @@ export function viewForBookLink(
     case 'marginOuter':
     case 'marginTop':
     case 'marginBottom':
+    case 'binding':
+    case 'textFlow':
       return currentMode === 'body' ? null : 'body';
     case 'titlePage':
     case 'toc':
@@ -349,7 +231,7 @@ export function hasBookContainers(nodes: readonly NodeSummary[]): boolean {
  */
 export function usesDefaultTocTitle(title: string): boolean {
   const text = title.trim();
-  return !text || text === BOOK_OPTIONS_ENUM_DEFAULTS.toc.title;
+  return !text || text === DEFAULT_TOC_TITLE;
 }
 
 /** Highest outline level present in `toc_preview` (0 when empty). */

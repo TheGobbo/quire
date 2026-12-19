@@ -854,6 +854,19 @@
   gap: 6px;
 }
 
+/* A field with one icon command beside it (Design's font list and Fonts & Ornaments). The field
+   takes the width; on a phone sheet the command sits on the field's input line, under its label. */
+.ribbonFieldAction {
+  display: flex;
+  align-items: flex-end;
+  gap: 4px;
+}
+
+.ribbonFieldAction > :first-child {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
 /* Two rows of ribbon fields whose first column shares one width: the selects in that column
    stretch to the widest of them, extra controls sit beside the first row. */
 .ribbonGrid {
@@ -1879,7 +1892,7 @@
   align-items: end;
 }
 
-/* Three-column row for Size (pt), Leading (pt), Indent (em) in Typeset sheet (§2.2.2). */
+/* Three-column row for Size (pt), Leading (pt), Indent (em) in the Design sheet (§2.2.2). */
 [data-q-slot='sheet-toolbar'] .ribbonRow:has(> :nth-child(3)) {
   grid-template-columns: repeat(3, minmax(0, 1fr));
 }

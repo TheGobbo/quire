@@ -12,6 +12,7 @@ import {
   writeShowPrintGuides,
   writeStoredProblems,
 } from './helpers';
+import { ribbonTabEnabled, TAB_VIEW, VIEW_TAB } from './ribbonTabs';
 import type { RuntimeHelpers } from './runtimeHelpers';
 import type {
   AppRoute,
@@ -169,6 +170,15 @@ export function createUiSlice(
     rt.pendingReimpose = false;
     const s = get();
     if (s.reimposeOwed) internals.scheduleAutoImpose(s.activeVolumeId, 0);
+  };
+
+  /** The new request waits for the changed settings and renders the sheets they make. */
+  const requestPrintCheckAgain = (closed: PrintCheckReturn) => {
+    if (!closed.returnToPrintCheck) return;
+    const { delivery } = closed;
+    if (delivery?.type === 'signature') void get().downloadSignaturePdf(delivery.signatureIndex);
+    else if (delivery) void get().downloadAllSignaturesZip();
+    else void get().requestExportPdf('imposed');
   };
 
   /** Shared reducer patch for every path that closes Edit Review or Quick Find cleanly. */
@@ -331,39 +341,27 @@ export function createUiSlice(
 
     setRibbonTab: (tab: RibbonTabId, opts?: { syncPosition?: boolean }) => {
       const state = get();
-      if (!state.structure && tab !== 'file') return;
-      if (tab === 'structure' && !state.capabilities.can_edit_structure) return;
-      if (tab === 'edit' && !state.capabilities.can_edit_text) return;
-      if (tab === 'typeset' && !state.capabilities.can_typeset) return;
-      if (tab === 'impose' && !state.capabilities.can_impose) return;
+      if (!ribbonTabEnabled(tab, state)) return;
 
-      // Close Book Options and Page & Paper cleanly (flushing any deferred preview refresh) when
-      // leaving Typeset.
-      if (tab !== 'typeset' && state.activeModal?.kind === 'bookOptions') {
+      // Close Book Options cleanly (flushing any deferred preview refresh) when leaving Design.
+      if (tab !== 'design' && state.activeModal?.kind === 'bookOptions') {
         get().setBookOptionsOpen(false);
       }
-      if (tab !== 'typeset' && state.activeModal?.kind === 'pagePaper') {
+      // Page & Paper sets the page and the sheet: it opens from Design and from Print.
+      if (tab !== 'design' && tab !== 'print' && state.activeModal?.kind === 'pagePaper') {
         get().setPagePaperOpen(false);
       }
-      // Close Impose Options cleanly (flushing any deferred preview or re-impose) when leaving Impose.
-      if (tab !== 'impose' && state.activeModal?.kind === 'imposeOptions') {
+      // Close Impose Options cleanly (flushing any deferred preview or re-impose) when leaving Print.
+      if (tab !== 'print' && state.activeModal?.kind === 'imposeOptions') {
         get().setImposeOptionsOpen(false);
       }
 
       const prevCanvasView = state.canvasView;
-      let nextCanvasView = prevCanvasView;
-      if (tab === 'typeset' && state.capabilities.can_typeset) {
-        nextCanvasView = 'spread';
-      } else if (tab === 'edit' && state.capabilities.can_edit_text) {
-        nextCanvasView = 'edit';
-      } else if (tab === 'impose') {
-        nextCanvasView = 'imposed';
-      } else if (tab === 'structure' && prevCanvasView === 'imposed') {
-        nextCanvasView = 'spread';
-      }
+      const nextCanvasView = tab === 'file' ? prevCanvasView : TAB_VIEW[tab];
 
       writeRibbonCollapsed(deps.localStorage, false);
-      const leavingEdit = tab !== 'edit' || nextCanvasView !== 'edit';
+      // Find & Replace and Smart Typography open from Manuscript, so leaving it closes them.
+      const leavingEdit = tab !== 'manuscript';
       set({
         ribbonTab: tab,
         ribbonCollapsed: false,
@@ -392,16 +390,11 @@ export function createUiSlice(
 
     switchCanvasView: (view: CanvasViewMode, opts?: { syncPosition?: boolean }) => {
       set({ ribbonSheetOpen: false });
-      if (view === 'edit') {
-        get().setRibbonTab('edit', opts);
-      } else if (view === 'imposed') {
-        get().setRibbonTab('impose', opts);
+      // An imported PDF has no Design tab: its Spread view keeps the tab it was on.
+      if (ribbonTabEnabled(VIEW_TAB[view], get())) {
+        get().setRibbonTab(VIEW_TAB[view], opts);
       } else {
-        get().setCanvasView('spread', opts);
-        const state = get();
-        if (state.ribbonTab === 'impose' && state.capabilities.can_typeset) {
-          get().setRibbonTab('typeset', { syncPosition: false });
-        }
+        get().setCanvasView(view, opts);
       }
     },
 
@@ -656,13 +649,20 @@ export function createUiSlice(
       if (closeModal('bookOptions')) flushDeferredPreview();
     },
 
-    setPagePaperOpen: (open: boolean) => {
+    setPagePaperOpen: (open: boolean, options?: PrintCheckReturn) => {
       if (open) {
-        if (!get().capabilities.can_typeset) return;
-        set({ activeModal: { kind: 'pagePaper' } });
+        const delivery = options?.delivery;
+        set({
+          activeModal: options?.returnToPrintCheck
+            ? { kind: 'pagePaper', returnToPrintCheck: true, ...(delivery && { delivery }) }
+            : { kind: 'pagePaper' },
+        });
         return;
       }
-      if (closeModal('pagePaper')) flushDeferredImposeWork();
+      const closed = closeModal('pagePaper');
+      if (!closed) return;
+      flushDeferredImposeWork();
+      requestPrintCheckAgain(closed);
     },
 
     setImposeOptionsOpen: (open: boolean, options?: PrintCheckReturn) => {
@@ -675,43 +675,19 @@ export function createUiSlice(
         });
         return;
       }
-      // Handing off to the Signatures Map replaces this dialog first, so this close is then a
-      // no-op and the deferred work waits for the map to close.
       const closed = closeModal('imposeOptions');
       if (!closed) return;
       flushDeferredImposeWork();
-      // The new request waits for the changed settings and renders the sheets they make.
-      if (!closed.returnToPrintCheck) return;
-      const { delivery } = closed;
-      if (delivery?.type === 'signature') void get().downloadSignaturePdf(delivery.signatureIndex);
-      else if (delivery) void get().downloadAllSignaturesZip();
-      else void get().requestExportPdf('imposed');
+      requestPrintCheckAgain(closed);
     },
 
-    setSignaturesDialogOpen: (open: boolean, options?: { returnToImposeOptions?: boolean }) => {
+    setSignaturesDialogOpen: (open: boolean) => {
       if (open) {
         internals.flushImposition();
-        const back = Boolean(options?.returnToImposeOptions);
-        const from = back ? activeModalOf(get(), 'imposeOptions') : undefined;
-        const delivery = from?.delivery;
-        set({
-          activeModal: from?.returnToPrintCheck
-            ? { kind: 'signatures', returnToImposeOptions: back, returnToPrintCheck: true, ...(delivery && { delivery }) }
-            : { kind: 'signatures', returnToImposeOptions: back },
-        });
+        set({ activeModal: { kind: 'signatures' } });
         return;
       }
-      const closed = closeModal('signatures');
-      if (!closed) return;
-      if (options?.returnToImposeOptions !== false && closed.returnToImposeOptions) {
-        // Impose Options flushes any deferred preview refresh or re-impose when it closes itself.
-        get().setImposeOptionsOpen(true, {
-          returnToPrintCheck: closed.returnToPrintCheck,
-          delivery: closed.delivery,
-        });
-        return;
-      }
-      flushDeferredImposeWork();
+      if (closeModal('signatures')) flushDeferredImposeWork();
     },
 
     setPageDesignTarget: (
@@ -747,7 +723,7 @@ export function createUiSlice(
         const switchingMode = state.rightToolPanel !== panel;
         writeRibbonCollapsed(deps.localStorage, false);
         set((s) => ({
-          ribbonTab: 'edit',
+          ribbonTab: 'manuscript',
           ribbonCollapsed: false,
           ribbonSheetOpen: false,
           canvasView: 'edit',
@@ -785,7 +761,7 @@ export function createUiSlice(
       const prevCanvasView = state.canvasView;
       writeRibbonCollapsed(deps.localStorage, false);
       set((s) => ({
-        ribbonTab: 'edit',
+        ribbonTab: 'manuscript',
         ribbonCollapsed: false,
         ribbonSheetOpen: false,
         canvasView: 'edit',

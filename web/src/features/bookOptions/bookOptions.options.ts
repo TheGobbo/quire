@@ -8,22 +8,23 @@ import type {
   ContractBounds,
   ImageDiagnostic,
   PageNumberPosition,
+  SettingResetFields,
   TocConfig,
   TypographyPatch,
 } from '@/client/types';
 import type { MessageKey, useI18n } from '@/i18n';
 import { languageName } from '@/i18n/languageName';
-import type {
-  OptionsFieldDef,
-  OptionsSectionDef,
-  OptionsViewResolver,
-  QSelectOption,
-  TextCommitField,
+import {
+  type OptionsFieldDef,
+  type OptionsSectionDef,
+  type OptionsViewResolver,
+  QBlurCommitInput,
+  type QSelectOption,
+  type TextCommitField,
 } from '@/ui';
 import { BookOpen, Code2, DropCap, FileText, InkDrop, PageFrame, Palette } from '@/ui/icons';
 import {
   AccentInkControl,
-  BlurCommitTextControl,
   CustomPagesHint,
   HeadingOrnamentAccessory,
   OpacityPercentInput,
@@ -54,6 +55,55 @@ export const PAGE_NUMBER_POSITIONS = [
   { value: 'bottom_outer', label: 'typeset.pageNumberBottomOuter' },
   { value: 'top_outer', label: 'typeset.pageNumberTopOuter' },
 ] as const satisfies readonly { value: PageNumberPosition; label: MessageKey }[];
+
+/** What each section's reset puts back, by section id: the settings its fields edit. */
+export const BOOK_OPTIONS_RESET_FIELDS: Readonly<Record<string, SettingResetFields>> = {
+  opener: {
+    typography: [
+      'chapter_start',
+      'chapter_top_space_mm',
+      'chapter_break_space_mm',
+      'chapter_heading_style',
+      'chapter_heading_font',
+      'chapter_label_mode',
+      'chapter_label_text',
+      'chapter_title_size_pt',
+      'chapter_title_case',
+      'chapter_title_tracking_em',
+      'chapter_heading_ornament_asset',
+      'chapter_heading_ornament_position',
+      'chapter_heading_ornament_height_mm',
+      'chapter_heading_ornament_opacity',
+      'chapter_ornament_gap_mm',
+      'chapter_after_space_mm',
+    ],
+  },
+  accent: { typography: ['accent_color', 'accent_targets'] },
+  heads: {
+    typography: [
+      'running_headers',
+      'running_head_recto',
+      'running_head_size_pt',
+      'running_head_case',
+      'running_head_tracking_em',
+      'running_head_italic',
+      'page_number_position',
+    ],
+  },
+  openings: {
+    typography: [
+      'drop_cap',
+      'opening_lead_in',
+      'opening_lead_in_style',
+      'opening_lead_in_words',
+      'scene_break_asset',
+      'scene_break_height_mm',
+      'scene_break_glyph',
+    ],
+  },
+  pre: { typography: ['monospace_font'] },
+  pages: { typography: ['language', 'include_title_page', 'toc', 'include_end_page'] },
+};
 
 function changedMembers<T extends object>(before: T, after: T): Partial<T> | null {
   const changed: Partial<T> = {};
@@ -311,7 +361,7 @@ export function buildBookOptionsSections(
     testId: 'input-scene-break-glyph',
     show: (v) => !v.scene_break_asset,
     render: ({ values, disabled }) =>
-      createElement(BlurCommitTextControl, {
+      createElement(QBlurCommitInput, {
         field: sceneBreakField,
         committedValue: values.scene_break_glyph,
         ariaLabel: t('typeset.sceneBreak'),
@@ -459,7 +509,7 @@ export function buildBookOptionsSections(
                     }
                   : false,
               render: ({ values, disabled }) =>
-                createElement(BlurCommitTextControl, {
+                createElement(QBlurCommitInput, {
                   field: labelTextField,
                   committedValue: values.chapter_label_text ?? '',
                   ariaLabel: t('bookOpt.labelText'),
@@ -1122,33 +1172,6 @@ export function buildBookOptionsSections(
       icon: createElement(PageFrame, { size: 15, 'aria-hidden': 'true' }),
       view: 'pages',
       items: [
-        {
-          id: 'page_direction',
-          label: t('typeset.direction'),
-          title: t('bookOpt.directionHint'),
-          control: 'select',
-          part: 'binding',
-          partTarget: true,
-          testId: 'select-page-direction',
-          options: [
-            { value: 'ltr', label: t('typeset.dirLtr') },
-            { value: 'rtl', label: t('typeset.dirRtl') },
-          ],
-        },
-        {
-          id: 'text_direction',
-          label: t('typeset.textDirection'),
-          title: t('bookOpt.textDirHint'),
-          control: 'select',
-          part: 'textFlow',
-          partTarget: true,
-          view: (v, cur) => (cur === 'pages' && !v.toc.enabled ? 'chapter' : null),
-          testId: 'select-text-direction',
-          options: [
-            { value: 'ltr', label: t('typeset.textLtr') },
-            { value: 'rtl', label: t('typeset.textRtl') },
-          ],
-        },
         ...(language ? [bookLanguageField(language, locale, t)] : []),
         {
           id: 'include_title_page',
@@ -1189,7 +1212,7 @@ export function buildBookOptionsSections(
               partTarget: true,
               testId: 'input-toc-title',
               render: ({ values, disabled }) =>
-                createElement(BlurCommitTextControl, {
+                createElement(QBlurCommitInput, {
                   field: tocTitleField,
                   committedValue: values.toc.title,
                   ariaLabel: t('typeset.tocTitle'),

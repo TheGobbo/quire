@@ -14,8 +14,9 @@ import { BookFileInput } from '@/features/BookFileInput';
 import { TutorialToggle } from '@/features/tutorial/TutorialToggle';
 import { type MessageKey, useI18n } from '@/i18n';
 import { selectCurrentSheets, suspendedModalOf } from '@/state/store/helpers';
+import { ribbonTabEnabled } from '@/state/store/ribbonTabs';
 import { type RibbonTabId, useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
-import { ChevronDown, ChevronUp, FolderOpen, FolderTree, Pencil, Printer, Type } from '@/ui/icons';
+import { ChevronDown, ChevronUp, FileEdit, FolderOpen, Printer, Type } from '@/ui/icons';
 import {
   flushFocusedNumberInput,
   LazyDialogSlot,
@@ -29,16 +30,11 @@ import {
   useMediaQuery,
   usePhoneLayout,
 } from '@/ui';
-import { EditTab } from './EditTab';
+import { DesignTab } from './DesignTab';
 import { FileTab } from './FileTab';
-import { ImpositionTab } from './ImpositionTab';
-import {
-  type GroupKind,
-  type StructureDialogActions,
-  StructureDialogs,
-  StructureTab,
-} from './StructureTab';
-import { TypesetTab } from './TypesetTab';
+import { ManuscriptTab } from './ManuscriptTab';
+import { PrintTab } from './PrintTab';
+import { type GroupKind, type StructureDialogActions, StructureDialogs } from './StructureDialogs';
 
 const BookOptionsDialog = lazy(() =>
   import('@/features/bookOptions/BookOptionsDialog').then((m) => ({
@@ -58,10 +54,9 @@ const ImposeOptionsDialog = lazy(() =>
 
 const TABS: { id: RibbonTabId; label: MessageKey; icon: ReactNode }[] = [
   { id: 'file', label: 'ribbon.tab.file', icon: <FolderOpen size={15} /> },
-  { id: 'structure', label: 'ribbon.tab.structure', icon: <FolderTree size={15} /> },
-  { id: 'edit', label: 'ribbon.tab.edit', icon: <Pencil size={15} /> },
-  { id: 'typeset', label: 'ribbon.tab.typeset', icon: <Type size={15} /> },
-  { id: 'impose', label: 'ribbon.tab.impose', icon: <Printer size={15} /> },
+  { id: 'manuscript', label: 'ribbon.tab.manuscript', icon: <FileEdit size={15} /> },
+  { id: 'design', label: 'ribbon.tab.design', icon: <Type size={15} /> },
+  { id: 'print', label: 'ribbon.tab.print', icon: <Printer size={15} /> },
 ];
 
 /**
@@ -117,8 +112,7 @@ export function Ribbon() {
     bookOptionsMounted:
       s.activeModal?.kind === 'bookOptions' || suspendedModalOf(s) === 'bookOptions',
     pagePaperMounted: s.activeModal?.kind === 'pagePaper',
-    imposeOptionsMounted:
-      s.activeModal?.kind === 'imposeOptions' || suspendedModalOf(s) === 'imposeOptions',
+    imposeOptionsMounted: s.activeModal?.kind === 'imposeOptions',
     loadedStructureFonts: s.structure?.loaded_font_families,
     loadedAssetFonts: s.localAssets?.loaded_font_families,
     layoutFontFamily: s.volumeSettings?.layout.font_family,
@@ -143,7 +137,7 @@ export function Ribbon() {
   if (revealed && !shortWindow) setRevealed(false);
   const ribbonCollapsed = foldedByUser || (shortWindow && !revealed);
 
-  // Shell-mounted file inputs and Structure dialogs so closing a phone tab sheet never drops a pick or dialog.
+  // Shell-mounted file inputs and Manuscript dialogs so closing a phone tab sheet never drops a pick or dialog.
   const bookInputRef = useRef<HTMLInputElement | null>(null);
   const openFile = () => bookInputRef.current?.click();
   const [groupOpen, setGroupOpen] = useState(false);
@@ -195,7 +189,7 @@ export function Ribbon() {
   const activeTabMeta = TABS.find((tab) => tab.id === ribbonTab) ?? TABS[0];
 
   const phoneSheetReadout =
-    ribbonTab === 'typeset' && pages !== null && pages > 0 ? (
+    ribbonTab === 'design' && pages !== null && pages > 0 ? (
       <span
         className={styles.ribbonSheetReadout}
         aria-busy={typesetPending || undefined}
@@ -210,7 +204,7 @@ export function Ribbon() {
           })}
         </span>
       </span>
-    ) : ribbonTab === 'impose' && sheetCount > 0 ? (
+    ) : ribbonTab === 'print' && sheetCount > 0 ? (
       <span
         className={styles.ribbonSheetReadout}
         aria-busy={imposePending || undefined}
@@ -227,14 +221,12 @@ export function Ribbon() {
     switch (ribbonTab) {
       case 'file':
         return <FileTab onOpen={openFile} />;
-      case 'structure':
-        return <StructureTab dialogController={structureDialogActions} />;
-      case 'edit':
-        return <EditTab />;
-      case 'typeset':
-        return <TypesetTab fontFamilies={fontFamilies} />;
-      case 'impose':
-        return <ImpositionTab />;
+      case 'manuscript':
+        return <ManuscriptTab dialogController={structureDialogActions} />;
+      case 'design':
+        return <DesignTab fontFamilies={fontFamilies} />;
+      case 'print':
+        return <PrintTab />;
     }
   };
 
@@ -312,20 +304,13 @@ export function Ribbon() {
             scrollKey={`${compactTabs}:${hasStructure}`}
           >
             {TABS.map((tab) => {
-              // Without a book only File has anything to act on.
-              const noBook = !hasStructure && tab.id !== 'file';
-              const capabilityDisabled =
-                hasStructure &&
-                ((tab.id === 'structure' && !capabilities.can_edit_structure) ||
-                  (tab.id === 'edit' && !capabilities.can_edit_text) ||
-                  (tab.id === 'typeset' && !capabilities.can_typeset) ||
-                  (tab.id === 'impose' && !capabilities.can_impose));
-              const disabled = noBook || capabilityDisabled;
+              const disabled = !ribbonTabEnabled(tab.id, { structure, capabilities });
               const labelText = t(tab.label);
               const isSelected = ribbonTab === tab.id;
               const folded = !isPhone && ribbonCollapsed && isSelected;
               let hint = compactTabs ? labelText : undefined;
-              if (capabilityDisabled && tab.id !== 'impose') {
+              // An imported PDF keeps File and Print; the other tabs need a manuscript.
+              if (disabled && hasStructure) {
                 hint = t('ribbon.pdfOnlyEpub');
               } else if (!disabled && !isPhone && (folded || !compactTabs)) {
                 hint = ribbonCollapsed ? t('ribbon.expand') : t('ribbon.toggleHint');
@@ -391,17 +376,14 @@ export function Ribbon() {
             <QTabsPanel value="file" className={styles.fileCommands}>
               <FileTab onOpen={openFile} />
             </QTabsPanel>
-            <QTabsPanel value="structure">
-              <StructureTab dialogController={structureDialogActions} />
+            <QTabsPanel value="manuscript">
+              <ManuscriptTab dialogController={structureDialogActions} />
             </QTabsPanel>
-            <QTabsPanel value="edit">
-              <EditTab />
+            <QTabsPanel value="design">
+              <DesignTab fontFamilies={fontFamilies} />
             </QTabsPanel>
-            <QTabsPanel value="typeset">
-              <TypesetTab fontFamilies={fontFamilies} />
-            </QTabsPanel>
-            <QTabsPanel value="impose">
-              <ImpositionTab />
+            <QTabsPanel value="print">
+              <PrintTab />
             </QTabsPanel>
             <button
               type="button"

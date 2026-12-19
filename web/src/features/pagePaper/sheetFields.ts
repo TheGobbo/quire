@@ -31,7 +31,7 @@ type SheetSize = Pick<ImpositionSpec, 'sheet_width_mm' | 'sheet_height_mm'>;
 /**
  * The paper turned to `orientation`. A sheet width or height still being typed inside `root` is
  * saved first: some browsers keep focus in the field when a button is pressed, so the turn would
- * otherwise drop it. `readSheet` then reads the paper with that size saved. The Impose ribbon and
+ * otherwise drop it. `readSheet` then reads the paper with that size saved. The Print ribbon and
  * both dialogs turn the paper through this.
  */
 export function turnSheet(

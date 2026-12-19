@@ -4,7 +4,14 @@ export {
   type QOptionsDialogProps,
   type RovingKeyEvent,
 } from './QOptionsDialog';
-export { QOptionsField, QOptionsNote, type QOptionsFieldProps, type QOptionsNoteProps } from './QOptionsField';
+export { QBlurCommitInput, type QBlurCommitInputProps } from './QBlurCommitInput';
+export {
+  QOptionsField,
+  QOptionsNote,
+  useOptionsDialogActions,
+  type QOptionsFieldProps,
+  type QOptionsNoteProps,
+} from './QOptionsField';
 export { QOptionsSheet, type QOptionsSheetProps } from './QOptionsSheet';
 export {
   getOptionsBound,
@@ -36,6 +43,7 @@ export {
   type OptionsPreviewViewChangeReason,
   type OptionsPreviewViewDef,
   type OptionsResetConfig,
+  type OptionsSectionReset,
   type OptionsSectionDef,
   type OptionsSheetItem,
   type OptionsSubjectItem,
@@ -57,6 +65,7 @@ export {
 } from './useOptionsState';
 export {
   useBlurCommitField,
+  type BlurCommitField,
   type BlurCommitOptions,
   type TextCommitField,
 } from './useBlurCommitField';

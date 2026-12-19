@@ -1,6 +1,6 @@
 import { expect, type Page, test } from './test';
 import { buildSampleEpub } from './fixtures';
-import { dismissVisibleNotices, importEpubFromWelcome, openOptionsSection } from './helpers';
+import { dismissVisibleNotices, importEpubFromWelcome, openOptionsSection, openTab } from './helpers';
 
 const SMOKE_EPUB = buildSampleEpub({
   title: 'Matrix Smoke Monograph',
@@ -86,7 +86,7 @@ test.describe('L6 Matrix Smoke & Interaction Physics @matrix-smoke', () => {
       expect(mainAudit.runtimeErrors, 'main shell runtime errors').toEqual([]);
 
       // Also smoke-check Book Options dialog at this opposing extreme.
-      await page.getByTestId('ribbon-tab-typeset').click();
+      await openTab(page, 'design');
       const moreBtn = page.getByTestId('btn-more-typeset-options');
       await moreBtn.scrollIntoViewIfNeeded();
       await moreBtn.click();
@@ -119,7 +119,7 @@ test.describe('L6 Matrix Smoke & Interaction Physics @matrix-smoke', () => {
       // Split into Books: a footer whose Apply holds a slot for its busy spinner.
       await page.keyboard.press('Escape');
       await expect(bookDialog).toBeHidden();
-      await page.getByTestId('ribbon-tab-structure').click();
+      await openTab(page, 'manuscript');
       await page.getByTestId('ribbon-split-books').click();
       await expect(page.getByTestId('split-books-dialog')).toBeVisible();
       await dismissVisibleNotices(page);
@@ -136,7 +136,7 @@ test.describe('L6 Matrix Smoke & Interaction Physics @matrix-smoke', () => {
     await importEpubFromWelcome(page, 'physics-smoke.epub', SMOKE_EPUB, 'Matrix Smoke Monograph');
 
     // 1. Book Options setting-to-preview causality: controls visibly update the live SVG figure.
-    await page.getByTestId('ribbon-tab-typeset').click();
+    await openTab(page, 'design');
     await page.getByTestId('btn-more-typeset-options').click();
     const bookDialog = page.getByTestId('typeset-craft-dialog');
     await expect(bookDialog).toBeVisible();
@@ -163,7 +163,7 @@ test.describe('L6 Matrix Smoke & Interaction Physics @matrix-smoke', () => {
     await expect(bookDialog).toBeHidden();
 
     // 2. Impose Options causality, pointer-local hover-tip radius, and fast-reply anti-flicker.
-    await page.getByTestId('ribbon-tab-impose').click();
+    await openTab(page, 'print');
     await page.getByTestId('ribbon-impose-options').click();
     const imposeDialog = page.getByTestId('impose-options-dialog');
     await expect(imposeDialog).toBeVisible();

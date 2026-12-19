@@ -110,7 +110,7 @@ const NOT_FIELD_NOTES: Record<string, string> = {
   'features/importCombine/CombineImportBody.tsx': 'import errors, a banner over the file list',
   'features/presets/PresetBody.tsx': 'apply error, a banner after Apply',
   'features/canvas/TextEditView.tsx': 'block save error, shown after Save',
-  'features/ribbon/StructureTab.tsx': 'group gap warning over the node picker',
+  'features/ribbon/StructureDialogs.tsx': 'group gap warning over the node picker',
   'ui/QOverlays.tsx': 'the unsaved-change guard',
   'ui/options/QOptionsFieldNote.tsx': 'the shared field note itself',
 };
