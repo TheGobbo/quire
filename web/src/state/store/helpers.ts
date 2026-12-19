@@ -121,6 +121,25 @@ export function activeModalOf<K extends StudioModalKind>(
   return modal?.kind === kind ? (modal as Extract<StudioModal, { kind: K }>) : null;
 }
 
+/** Typeset dialogs: the preview behind them refreshes once they close. */
+export function defersTypographyPreview(modal: StudioModalKind | undefined): boolean {
+  return modal === 'bookOptions' || modal === 'pagePaper' || modal === 'pageDesign' || modal === 'assets';
+}
+
+/** Dialogs that change the sheets: the canvas behind them re-imposes once they close. */
+export function defersImposeWork(modal: StudioModalKind | undefined): boolean {
+  return modal === 'imposeOptions' || modal === 'signatures' || modal === 'pagePaper';
+}
+
+/**
+ * The open dialog holds back new sheets for the canvas behind it: it changes the sheets, or the
+ * pages they are made from. Imposing before it closes would render settings still being edited.
+ */
+export function holdsCanvasImpose(s: Pick<StudioState, 'activeModal'>): boolean {
+  const kind = s.activeModal?.kind;
+  return defersImposeWork(kind) || defersTypographyPreview(kind);
+}
+
 /**
  * The dialog that handed off to the active one and reopens when it closes. It stays mounted,
  * hidden, until then, so the user comes back to the section, view, and scroll they left.

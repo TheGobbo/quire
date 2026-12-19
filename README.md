@@ -59,7 +59,7 @@ If other drafts remain or a paragraph needs correction, choose **Review drafts**
   the remaining slots, with room for one backup even when all eight labels are in use.
   If you restore a checkpoint and save, you can still reopen the version you replaced.
 
-Reopen saved books from the start screen or Bookshelf. **File > Download .quire** makes a
+Reopen saved books from the start screen or Bookshelf. **File > Export > Quire book** makes a
 portable backup of the applied changes. It leaves the bookshelf and recovery draft unchanged.
 If the book changed in another tab, download your copy before discarding any edits.
 

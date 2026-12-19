@@ -1,16 +1,17 @@
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createStudioStore } from './createStudioStore';
+import { readRibbonCollapsed } from './helpers';
 import { TAB_VIEW, VIEW_TAB } from './ribbonTabs';
 import { createMockClient, makeFile } from './testHarness';
-import type { CanvasViewMode, RibbonTabId } from './types';
+import type { CanvasViewMode, RibbonTabId, StorageLike } from './types';
 
 const WORKING_TABS = ['manuscript', 'design', 'print'] as const;
 const VIEWS: readonly CanvasViewMode[] = ['edit', 'spread', 'imposed'];
 
-async function studio(book: 'manuscript' | 'pdf' | null) {
+async function studio(book: 'manuscript' | 'pdf' | null, localStorage: StorageLike | null = null) {
   const { store, dispose } = createStudioStore({
     createClient: async () => createMockClient(),
-    localStorage: null,
+    localStorage,
     sessionStorage: null,
     triggerDownload: vi.fn(),
   });
@@ -59,6 +60,28 @@ describe('ribbon tabs and canvas views', () => {
     expect(shown()).toEqual({ tab: 'print', view: 'spread' });
     store.getState().switchCanvasView('edit');
     expect(shown()).toEqual({ tab: 'print', view: 'spread' });
+  });
+
+  it('a folded ribbon stays folded when the canvas view changes, and a tab click unfolds it', async () => {
+    const saved = new Map<string, string>();
+    const storage: StorageLike = {
+      getItem: (key) => saved.get(key) ?? null,
+      setItem: (key, value) => void saved.set(key, value),
+      removeItem: (key) => void saved.delete(key),
+    };
+    const { store, shown } = await studio('manuscript', storage);
+    const folded = () => [store.getState().ribbonCollapsed, readRibbonCollapsed(storage)];
+    store.getState().setRibbonCollapsed(true);
+    for (const view of [...VIEWS, ...VIEWS]) {
+      store.getState().switchCanvasView(view);
+      expect(shown(), view).toEqual({ tab: VIEW_TAB[view], view });
+      expect(folded(), view).toEqual([true, true]);
+    }
+    for (const tab of [...WORKING_TABS, 'file'] as const) {
+      store.getState().setRibbonCollapsed(true);
+      store.getState().setRibbonTab(tab);
+      expect(folded(), tab).toEqual([false, false]);
+    }
   });
 
   it('keeps the selected section when Manuscript opens from the Spread, so Split Here acts on it', async () => {

@@ -1,4 +1,4 @@
-import { formatBookChanges } from '@/client/humanizeError';
+import { formatBookChanges, openedBookToast } from '@/client/humanizeError';
 import {
   type AppendInput,
   type ApplyReplaceManuscriptArgs,
@@ -809,7 +809,11 @@ export function createProjectLifecycleSlice(
       file,
       deps.i18n.t('busy.openArchive', { name: file.name }),
       (client, bytes) => client.loadProjectArchive(file.name, bytes),
-      (report) => h.pushToast('ok', deps.i18n.t('toast.loadedArchive', { title: report.title })),
+      (report) => {
+        const loaded = deps.i18n.t('toast.loadedArchive', { title: report.title });
+        const toast = openedBookToast(report.structured_warnings, loaded, deps.i18n);
+        h.pushToast(toast.tone, toast.message);
+      },
     );
 
   const tutorialDraftToReplace = ({ tutorialProgress, recoveredDraft }: StudioState) =>

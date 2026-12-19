@@ -216,9 +216,15 @@ it('keeps a newer field visible when a previous section reports a refusal', asyn
 });
 
 describe('a Signatures row that leaves for its sheet', () => {
+  // The rows are on the map; the user turns to it as they would.
+  const jumpFromMap = async () => {
+    await click('signatures-view-map');
+    await click('sig-dialog-jump-1');
+  };
+
   it('leaves once the draft it saved first is current', async () => {
     const { modal, writes, release } = await open(signatures);
-    await click('sig-dialog-jump-1');
+    await jumpFromMap();
     expect(modal()?.kind).toBe('signatures');
     expect(writes()).toHaveLength(1);
     await release();
@@ -228,7 +234,7 @@ describe('a Signatures row that leaves for its sheet', () => {
 
   it('asks before discarding a refused draft, and leaves only on Discard', async () => {
     const { modal, release } = await open(signatures, true);
-    await click('sig-dialog-jump-1');
+    await jumpFromMap();
     await release();
     expect(modal()?.kind).toBe('signatures');
     expect(control(signatures.field).getAttribute('aria-invalid')).toBe('true');
@@ -238,7 +244,7 @@ describe('a Signatures row that leaves for its sheet', () => {
 
   it('stays for a newer edit made while the draft was saving', async () => {
     const { modal, release } = await open(signatures);
-    await click('sig-dialog-jump-1');
+    await jumpFromMap();
     await edit('input-custom-signatures', '2, 1');
     await release();
     expect(modal()?.kind).toBe('signatures');

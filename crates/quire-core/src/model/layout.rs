@@ -1747,8 +1747,9 @@ pub struct LayoutSpec {
     pub widow_orphan_control: bool,
     #[serde(default = "default_true")]
     pub running_headers: bool,
-    /// Where the page number sits on each body page.
-    #[serde(default)]
+    /// Where the page number sits on each body page. Books saved before the rename stored it
+    /// as `folio_position`.
+    #[serde(default, alias = "folio_position")]
     pub page_number_position: PageNumberPosition,
     #[serde(default = "default_running_head_size_pt")]
     #[cfg_attr(feature = "schemars", schemars(range(min = 6.5, max = 12.0)))]

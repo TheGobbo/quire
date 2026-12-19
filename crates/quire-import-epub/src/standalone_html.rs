@@ -167,7 +167,7 @@ impl Importer for HtmlImporter {
         // boilerplate); body sections retain their headings so the shared Outline IR splits them.
         for (pn, &slot) in pending_nodes.iter_mut().zip(&section_slots) {
             if slot != HtmlSectionSlot::Body {
-                strip_duplicate_leading_headings(std::slice::from_mut(pn));
+                strip_duplicate_leading_headings(std::slice::from_mut(pn), ctx.warnings);
             }
         }
 

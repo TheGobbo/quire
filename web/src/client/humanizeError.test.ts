@@ -11,6 +11,7 @@ import {
   countReportWarnings,
   fitMarginsPatch,
   formatBookChanges,
+  openedBookToast,
   formatByteLimit,
   formatByteSize,
   formatStructuredWarning,
@@ -95,6 +96,19 @@ describe('humanizeError', () => {
     const error = new QuireError(raw, 'recovery_required');
     expectLocalized(error, (t) => t('errors.recoveryRequired'));
     expect(humanizeError(error, en.t).rawIsCause).toBe(true);
+  });
+
+  it('warns when a book a later release saved opens, and confirms any other book plainly', () => {
+    const newer: StructuredWarning = {
+      code: 'general', informational: false, message: '',
+      detail: { kind: 'archive_newer_version', found: '2027.06.01', supported: '2026.12.19' },
+    };
+    const other: StructuredWarning = { code: 'general', informational: false, message: 'Other.' };
+    expect(openedBookToast(undefined, 'Opened.', en)).toEqual({ tone: 'ok', message: 'Opened.' });
+    expect(openedBookToast([other], 'Opened.', en)).toEqual({ tone: 'ok', message: 'Opened.' });
+    const toast = openedBookToast([other, newer], 'Opened.', en);
+    expect(toast.tone).toBe('warn');
+    expect(toast.message).toMatch(/^Opened\. .*2027\.06\.01.*2026\.12\.19/);
   });
 
   it('names one affected book and keeps a many-book notice short without losing either print setting', () => {
@@ -987,6 +1001,8 @@ describe('humanizeError', () => {
       { kind: 'import_untitled_headings', untitled_chapters: 0, untitled_parts: 1 },
       { kind: 'import_untitled_headings', untitled_chapters: 0, untitled_parts: 2 },
       { kind: 'import_untitled_headings', untitled_chapters: 3, untitled_parts: 1 },
+      { kind: 'import_title_paragraph_removed', title: 'Because I could not stop for Death' },
+      { kind: 'archive_newer_version', found: '2027.06.01', supported: '2026.12.19' },
       { kind: 'epub_remote_spine_item_omitted', idref: 'remote1', url: 'https://example.test/ch.xhtml' },
       { kind: 'epub_complex_css_budget_reached', path: 'OEBPS/ch1.xhtml' },
       { kind: 'epub_css_rule_limit_reached', path: 'OEBPS/style.css' },

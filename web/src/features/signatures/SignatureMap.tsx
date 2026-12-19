@@ -5,7 +5,7 @@ import { revealCurrentSignature } from '@/features/canvas/useActiveSignature';
 import { pageRefFormatter, useI18n } from '@/i18n';
 import { QBadge, QButton } from '@/ui';
 import { Download } from '@/ui/icons';
-import type { SignaturesPart } from './signaturesModel';
+import { type SignaturesPart, signatureRowTestId } from './signaturesModel';
 import styles from './SignatureMap.module.css';
 
 const FORMAT_BADGE_KEY = {
@@ -170,7 +170,7 @@ export function SignatureMapRows({ plan, passId, busy, activeSig, pointer, onJum
               ref={current ? revealCurrentSignature : undefined}
               aria-current={current || undefined}
               className={`${styles.row} ${current ? styles.rowActive : ''}`}
-              data-testid={`sig-dialog-row-${row.sig}`}
+              data-testid={signatureRowTestId(row.sig)}
             >
               <div className={styles.rowMain}>
                 <span className={styles.range}>

@@ -772,10 +772,11 @@ fn mcp_schema_bounds_match_core_runtime_validation_at_edges() {
 
 #[test]
 fn mcp_tools_list_is_transport_clean_within_byte_budget_and_free_of_ticket_refs() {
-    // Ceiling for compact `tools/list` JSON. The 59 tools measure 41,845 B over stdio and 41,673 B
-    // over HTTP, so a new field has to shorten wording elsewhere. `reset_settings` (402 B) raised
-    // it from 41,600: the descriptions are about 9 KB of already terse text and the rest is schema
-    // structure, so 245 B more would cost meaning. Never raise it past `HARD_CEILING_BYTES`.
+    // Ceiling for compact `tools/list` JSON: 41,900 B. The 59 tools measure 41,845 B over stdio and
+    // 41,673 B over HTTP, so a new field has to shorten wording elsewhere. The ceiling was 41,600 B
+    // until `reset_settings` (402 B) arrived; the descriptions are about 9 KB of already terse text
+    // and the rest is schema structure, so cutting the other 245 B would have cost meaning. Never
+    // raise it past `HARD_CEILING_BYTES`.
     const MAX_TOOLS_LIST_BYTES: usize = 41_900;
     const HARD_CEILING_BYTES: usize = 42_000;
     const _: () = assert!(MAX_TOOLS_LIST_BYTES <= HARD_CEILING_BYTES);

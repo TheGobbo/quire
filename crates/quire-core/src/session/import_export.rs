@@ -39,7 +39,7 @@ use crate::impose::{
 use crate::model::layout::BUNDLED_DEFAULT_FONT;
 use crate::model::{
     Asset, AssetId, AssetStore, ChapterExclusions, ImagePlacement, NodeId, NodeKind, PhysicalBook,
-    Project, ProjectSource,
+    Project, ProjectSource, is_future_archive_version,
 };
 use crate::structure::estimate_volume_pagination;
 use crate::trace::Stopwatch;
@@ -652,6 +652,8 @@ impl QuireSession {
         let res = (|| {
             let imported = import_project_archive_with_metadata(bytes)?;
             let mut project = imported.project;
+            let newer = is_future_archive_version(&project.version)
+                .then(|| StructuredWarning::archive_newer_version(&project.version));
             for vol in &mut project.volumes {
                 vol.layout.drop_cap.normalize_keys();
             }
@@ -702,7 +704,12 @@ impl QuireSession {
             self.exclusions = imported.exclusions;
             self.merged_heading_kinds = imported.merged_heading_kinds;
             self.prune_structural_metadata();
-            self.inspect_structure(0, 40)
+            let mut report = self.inspect_structure(0, 40)?;
+            if let Some(warn) = newer {
+                report.warnings.push(warn.message.clone());
+                report.structured_warnings.push(warn);
+            }
+            Ok(report)
         })();
         self.record_result("load_project_archive", &sw, res, |r| {
             format!(

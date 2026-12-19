@@ -253,7 +253,7 @@ test.describe('Pending dialog ownership', () => {
       await expect(search).toBeFocused();
       await search.fill('assets');
       await page.keyboard.press('Enter');
-      await expect(loading).toHaveAccessibleName(/Assets/);
+      await expect(loading).toHaveAccessibleName(/Fonts & Ornaments/);
       await expect(loading).toBeFocused();
     };
 

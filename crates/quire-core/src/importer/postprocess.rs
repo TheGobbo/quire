@@ -72,6 +72,11 @@ pub fn looks_like_section_heading(title: &str) -> bool {
 /// Returns the exact contiguous block range of duplicate leading heading block(s) to remove for
 /// `title` so callers keeping parallel per-block metadata (such as CSS alignment origins) can
 /// drain the exact matching indices without shifting opener epigraphs or illustrations.
+///
+/// A heading matches the title after folding case and punctuation, or by a chapter label. A
+/// paragraph with no heading beside it matches only when its text equals the title once spaces
+/// are collapsed: the first line of a poem or of prose may share the title's words, and folding
+/// would delete it. Callers report a removed paragraph ([`title_repeat_has_paragraph`]).
 pub fn duplicate_leading_heading_range(
     blocks: &[Block],
     title: &str,
@@ -88,15 +93,19 @@ pub fn duplicate_leading_heading_range(
         && let Some(first) = block_heading_plain_text(&blocks[0], 120)
         && let Some(second) = block_heading_plain_text(&blocks[1], 140)
     {
-        let combined = normalize_heading_compare(&format!("{first} {second}"));
         let has_heading = matches!(
             (&blocks[0], &blocks[1]),
             (Block::Heading { .. }, _) | (_, Block::Heading { .. })
         );
-        if !combined.is_empty()
-            && (combined == norm_title
-                || headings_differ_only_by_chapter_label(&combined, &norm_title, has_heading))
-        {
+        let repeats_title = if has_heading {
+            let combined = normalize_heading_compare(&format!("{first} {second}"));
+            !combined.is_empty()
+                && (combined == norm_title
+                    || headings_differ_only_by_chapter_label(&combined, &norm_title, true))
+        } else {
+            paragraph_repeats_title(&format!("{first} {second}"), title)
+        };
+        if repeats_title {
             return Some(0..2);
         }
     }
@@ -111,10 +120,15 @@ pub fn duplicate_leading_heading_range(
     {
         let norm_first = normalize_heading_compare(&first);
         let is_heading = matches!(first_block, Block::Heading { .. });
-        let is_exact = !norm_first.is_empty() && norm_first == norm_title;
+        let is_exact = if is_heading {
+            !norm_first.is_empty() && norm_first == norm_title
+        } else {
+            paragraph_repeats_title(&first, title)
+        };
         let is_label_variant = !is_exact
+            && is_heading
             && !norm_first.is_empty()
-            && headings_differ_only_by_chapter_label(&norm_first, &norm_title, is_heading);
+            && headings_differ_only_by_chapter_label(&norm_first, &norm_title, true);
         let is_heading_suffix = !is_exact
             && !is_label_variant
             && is_heading
@@ -160,11 +174,18 @@ pub fn duplicate_leading_heading_range(
     None
 }
 
-pub fn strip_duplicate_leading_heading(mut blocks: Vec<Block>, title: &str) -> Vec<Block> {
-    if let Some(range) = duplicate_leading_heading_range(&blocks, title) {
-        remove_title_repeat(&mut blocks, range);
-    }
-    blocks
+/// Whether paragraph text repeats `title` exactly, spaces collapsed.
+fn paragraph_repeats_title(text: &str, title: &str) -> bool {
+    let text = collapse_ws(text);
+    !text.is_empty() && text == collapse_ws(title)
+}
+
+/// Whether the title repeat in `range` removes a paragraph, which import reports so a line of
+/// the text never disappears silently.
+pub fn title_repeat_has_paragraph(blocks: &[Block], range: &std::ops::Range<usize>) -> bool {
+    blocks[range.clone()]
+        .iter()
+        .any(|b| matches!(b, Block::Paragraph { .. }))
 }
 
 /// Removes the blocks in `range` that repeat a node's title, keeping their notes in a paragraph
@@ -710,6 +731,52 @@ mod tests {
         assert_eq!(
             duplicate_leading_heading_range(&subtitle, "Chapter 1"),
             None
+        );
+    }
+
+    /// A heading repeats a title once case and punctuation are folded; a paragraph only when its
+    /// text is the title with spaces collapsed, so a poem's first line is never taken for it.
+    #[test]
+    fn a_paragraph_repeats_a_title_only_exactly_while_a_heading_folds() {
+        use super::{duplicate_leading_heading_range, title_repeat_has_paragraph};
+        use crate::model::{Block, Inline};
+
+        let h1 = |s: &str| Block::heading(1, vec![Inline::Text(s.into())]);
+        let p = |s: &str| Block::paragraph(vec![Inline::Text(s.into())]);
+        let title = "Because I could not stop for Death";
+        for folded in [
+            "Because I could not stop for Death,",
+            "BECAUSE I COULD NOT STOP FOR DEATH",
+            "because i could not stop for death!",
+            "Because I could not stop - for Death",
+        ] {
+            let heading = [h1(folded), p("He kindly stopped for me.")];
+            assert_eq!(duplicate_leading_heading_range(&heading, title), Some(0..1));
+            let verse = [p(folded), p("He kindly stopped for me.")];
+            assert_eq!(
+                duplicate_leading_heading_range(&verse, title),
+                None,
+                "{folded}"
+            );
+        }
+        let exact = [
+            p("  Because I  could not stop\tfor Death "),
+            p("He kindly."),
+        ];
+        let range = duplicate_leading_heading_range(&exact, title).unwrap();
+        assert_eq!(range, 0..1);
+        assert!(title_repeat_has_paragraph(&exact, &range));
+
+        // Two paragraphs that only together fold to the title stay as well.
+        let split = [p("Chapter 1"), p("Loomings."), p("Call me Ishmael.")];
+        assert_eq!(
+            duplicate_leading_heading_range(&split, "Chapter 1: Loomings"),
+            None
+        );
+        let split_exact = [p("Chapter 1:"), p("Loomings"), p("Call me Ishmael.")];
+        assert_eq!(
+            duplicate_leading_heading_range(&split_exact, "Chapter 1: Loomings"),
+            Some(0..2)
         );
     }
 }

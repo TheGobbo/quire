@@ -14,12 +14,13 @@ use std::collections::{HashMap, HashSet};
 
 use quick_xml::escape::unescape;
 
+use quire_core::diagnostics::StructuredWarning;
 use quire_core::importer::ImportError;
 use quire_core::importer::budget::{ImportContentBudget, ImportWarningLog};
 use quire_core::importer::outline::{OutlineItem, split_heading_title_and_footnotes};
 use quire_core::importer::postprocess::{
     collapse_inline_ws, collapse_ws, duplicate_leading_heading_range, names_prose_matter,
-    remove_title_repeat,
+    remove_title_repeat, title_repeat_has_paragraph,
 };
 use quire_core::model::{
     AssetId, Block, Inline, LiteraryNode, NodeId, NodeKind, TextAlign, TextDirection,
@@ -138,13 +139,21 @@ impl PendingNode {
 
 /// Strips duplicate leading heading blocks from each pending node, keeping their notes, while
 /// keeping parallel `align_origins` synchronized and clearing any `HeadingLeadImage` markers
-/// that belonged to a removed heading.
-pub(crate) fn strip_duplicate_leading_headings(pending_nodes: &mut [PendingNode]) {
+/// that belonged to a removed heading. A removed paragraph is reported in `warnings`.
+pub(crate) fn strip_duplicate_leading_headings(
+    pending_nodes: &mut [PendingNode],
+    warnings: &mut ImportWarningLog,
+) {
     for pn in pending_nodes {
         if pn.has_quire_chapter_title {
             continue;
         }
         if let Some(range) = duplicate_leading_heading_range(&pn.blocks, &pn.title) {
+            if title_repeat_has_paragraph(&pn.blocks, &range) {
+                warnings.push_structured_with(|| {
+                    StructuredWarning::import_title_paragraph_removed(pn.title.clone())
+                });
+            }
             let mut prev = range.start.min(pn.align_origins.len());
             while prev > 0
                 && matches!(

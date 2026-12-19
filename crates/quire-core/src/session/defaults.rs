@@ -424,11 +424,9 @@ impl QuireSession {
                 imposition::KEYS,
                 IMPOSITION_GROUPS,
             )?;
+            // A PDF keeps its source's page and type: refused as `set_typography` refuses it.
             if !typography_fields.is_empty() && !project.capabilities().can_typeset {
-                return Err(SessionError::InvalidInput(format!(
-                    "a PDF keeps its source's page and type, so no typography field resets. Resettable imposition fields: {}",
-                    imposition::KEYS.join(", ")
-                )));
+                return Err(SessionError::UnsupportedForPdf("reset_settings typography"));
             }
             let off = non_default(project, vol);
             let reset = |named: &[String], off: &[String]| -> Vec<String> {

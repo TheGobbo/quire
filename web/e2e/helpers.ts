@@ -97,6 +97,16 @@ export async function openSignatures(page: Page, section?: 'gatherings' | 'blank
 }
 
 /**
+ * Shows `view` in the open Signatures dialog's preview by pressing its tab, as a user does.
+ * Gatherings opens on its folding; the map lists each signature with its sheet and PDF.
+ */
+export async function showSignaturesView(page: Page, view: 'folding' | 'map'): Promise<void> {
+  const tab = page.getByTestId('signatures-dialog').getByTestId(`signatures-view-${view}`);
+  if ((await tab.getAttribute('aria-checked')) !== 'true') await tab.click();
+  await expect(tab).toHaveAttribute('aria-checked', 'true');
+}
+
+/**
  * Opens Page & Paper from the Design ribbon, or the phone's Design sheet, on `section` when one
  * is named, and returns the dialog. The page size and the margins live there, not on the ribbon.
  */

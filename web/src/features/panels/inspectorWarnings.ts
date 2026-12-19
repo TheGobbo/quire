@@ -29,6 +29,7 @@ import type {
   WarningCode,
   WarningDetail,
 } from '@/client/types';
+import { signatureRowTestId } from '@/features/signatures/signaturesModel';
 import type { I18nContextValue, MessageKey } from '@/i18n';
 import { chapterLocation, nodeDisplayTitle } from '@/state/structureTree';
 import type { ExportPreflightDelivery, InspectorPrintReport, PageDesignTarget } from '@/state/store/types';
@@ -387,7 +388,7 @@ export function warningActionsFor(
           text: formatStructuredWarning(warn, i18n),
           actions: [{
             label, tab: 'print', dialog: 'signatures', beaconLabel: label,
-            selector: `[data-testid="sig-dialog-row-${warn.detail.signatures[0]}"]`,
+            selector: `[data-testid="${signatureRowTestId(warn.detail.signatures[0])}"]`,
           }],
         };
       }

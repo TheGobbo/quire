@@ -14,6 +14,7 @@ import {
   openSignatures,
   openStudio,
   openTab,
+  showSignaturesView,
   startTutorialFromWelcome,
 } from './helpers';
 
@@ -377,6 +378,7 @@ test.describe('Craft Dialogs, Previews, Custom Pages & Perf Coalescing', () => {
     await page.getByTestId('status-open-signatures-map').click();
     const sigDialog = page.getByTestId('signatures-dialog');
     await expect(sigDialog).toBeVisible();
+    await showSignaturesView(page, 'map');
     const lastRow = page.getByTestId('sig-dialog-row-19');
     await expect(lastRow).toContainText('3 sheets');
 
@@ -557,6 +559,7 @@ test.describe('Craft Dialogs, Previews, Custom Pages & Perf Coalescing', () => {
     await expect(telemetry).not.toContainText('blank');
 
     await page.getByTestId('status-open-signatures-map').click();
+    await showSignaturesView(page, 'map');
     await expect(page.getByTestId('sig-dialog-estimated-badge')).toBeVisible();
     await expect(page.getByTestId('sig-dialog-legend')).toContainText('Text (32)');
     await expect(page.getByTestId('sig-dialog-legend')).toContainText('Blank (printer adds) (0)');
