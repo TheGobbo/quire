@@ -1107,7 +1107,7 @@
   "preflight.backsOnlyNote": "Diese Datei enthält nur eine Seite jedes Bogens. Lade die Vorderseiten separat herunter.",
   "preflight.manualDuplexNote": "Drucke zuerst die Vorderseiten, lege den Stapel wieder in den Drucker und drucke dann die Rückseiten.",
   "preflight.reversedBacksNote": "Die Rückseiten kommen in umgekehrter Reihenfolge, passend zum Stapel, wie er aus dem Drucker kommt.",
-  "preflight.printerNote": "Nutze im Drucker dieselben Seiten und dasselbe Papier, in Originalgröße (100 %). Drucke zuerst einen Bogen zur Probe.",
+  "preflight.printerNote": "Nutze dieselben Seiten und dasselbe Papier in Originalgröße (100 %), nie An Seite anpassen (Skalieren verschiebt die Falze). Werden Ränder abgeschnitten, erhöhe den Äußeren Bogenrand oder die Seitenränder.",
   "preflight.fixFirst": "Zuerst beheben",
   "preflight.inspectorShows": "Der Satzprüfer zeigt noch",
   "preflight.gistLayout.one": "Satz- oder Bindewarnung",

@@ -1107,7 +1107,7 @@
   "preflight.backsOnlyNote": "Este arquivo tem um lado de cada folha. Baixe as frentes separadamente.",
   "preflight.manualDuplexNote": "Imprima primeiro as frentes, coloque a pilha de volta na impressora e depois imprima os versos.",
   "preflight.reversedBacksNote": "Os versos vêm em ordem inversa, para combinar com a pilha como ela sai da impressora.",
-  "preflight.printerNote": "Use os mesmos lados e papel na impressora, em tamanho real (100%). Imprima uma folha antes para conferir.",
+  "preflight.printerNote": "Use os mesmos lados e papel em tamanho real (100%), nunca Ajustar à página (a escala desloca as dobras). Se as bordas forem cortadas, aumente a Margem externa da folha ou as margens da página.",
   "preflight.fixFirst": "Corrija isto primeiro",
   "preflight.inspectorShows": "O Inspetor de Acabamento ainda mostra",
   "preflight.gistLayout.one": "aviso de layout ou encadernação",

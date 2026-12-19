@@ -83,6 +83,9 @@ into the release tag, which is where the GitHub release notes come from.
   Paper middle ΔX and ΔY, and Quire warns if the move would cut a page or a mark.
 - Enter the test sheet's readings in Impose Options, or say your printer prints true. Until you do,
   every sheets download warns you.
+- The test sheet prints the Paper middle and Back offsets it was made with and the size of its frame,
+  so a ruler shows it printed at 100%. Ticks at each paper edge show how much of the edge your printer
+  cannot print. Sheets and test sheet PDFs record their print settings in the PDF's keywords.
 - Warnings now say where the problem is and take you there: widows and orphans, cut-off text, low
   resolution, characters a font lacks, marks that do not fit, and text too long for an added page.
 - Short chapter endings show in the status bar on phones too.
