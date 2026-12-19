@@ -174,7 +174,7 @@ export function StatusBar() {
         {busyLabel ? (
           <span className={styles.statusBusy} data-testid="status-busy">
             <span className={styles.spinner} aria-hidden="true" />
-            {busyLabel}
+            <span className={styles.statusBusyText}>{busyLabel}</span>
           </span>
         ) : (
           <span
@@ -188,7 +188,7 @@ export function StatusBar() {
         )}
 
         {structure && (
-          <>
+          <div className={styles.statusReadouts}>
             {isPdfProject && structure.pdf_source ? (
               <span className={styles.statusSeg} data-seg="source">
                 {t('pane.pdfSize', {
@@ -263,14 +263,16 @@ export function StatusBar() {
                 {t('status.spine', { mm: formatNumber(spineMm, 1) })}
               </span>
             )}
-          </>
+          </div>
         )}
       </div>
 
-      {structure && diagnostics && !isPdfProject && (shortEnds > 0 || widows > 0 || warningCount === 0) && (
+      {structure && diagnostics && !isPdfProject &&
+        (shortEnds > 0 || widows > 0 || (!isPhone && warningCount === 0)) && (
         <span
           className={`${styles.statusFindings} ${shortEnds === 0 && widows === 0 && warningCount === 0 ? styles.statusSegClean : ''}`}
           data-seg="layout"
+          data-q-sheet-inert-target=""
         >
           {shortEnds === 0 && widows === 0 && warningCount === 0 ? (
             <span data-testid="status-layout-clean">{t('status.layoutClean')}</span>
@@ -280,6 +282,7 @@ export function StatusBar() {
                 <button
                   type="button"
                   className={`${styles.statusLink} ${styles.statusLinkWarn}`}
+                  data-testid="status-short-ends"
                   onClick={() => openInspector({ sections: ['trailing'], reveal: 'trailing' })}
                 >
                   {tp('status.shortEnds', shortEnds)}
@@ -294,6 +297,7 @@ export function StatusBar() {
                 <button
                   type="button"
                   className={`${styles.statusLink} ${styles.statusLinkWarn}`}
+                  data-testid="status-widows"
                   onClick={() => openInspector({ sections: ['widows'], reveal: 'widows' })}
                 >
                   {tp('status.widows', widows)}
