@@ -9,7 +9,7 @@ use crate::mcp::{HttpContext, McpServer, McpTransport};
 
 use super::temp_mcp_host;
 
-const EXPECTED_TOOL_COUNT: usize = 58;
+const EXPECTED_TOOL_COUNT: usize = 59;
 
 fn assert_clean_mcp_schema(val: &Value, path: &str) {
     match val {
@@ -772,10 +772,10 @@ fn mcp_schema_bounds_match_core_runtime_validation_at_edges() {
 
 #[test]
 fn mcp_tools_list_is_transport_clean_within_byte_budget_and_free_of_ticket_refs() {
-    // Ceiling for compact `tools/list` JSON. The 58 tools measure 41,544 B over stdio and 41,372 B
+    // Ceiling for compact `tools/list` JSON. The 59 tools measure 41,845 B over stdio and 41,673 B
     // over HTTP, so a new field has to shorten wording elsewhere. Never raise it past
     // `HARD_CEILING_BYTES`.
-    const MAX_TOOLS_LIST_BYTES: usize = 41_600;
+    const MAX_TOOLS_LIST_BYTES: usize = 41_900;
     const HARD_CEILING_BYTES: usize = 42_000;
     const _: () = assert!(MAX_TOOLS_LIST_BYTES <= HARD_CEILING_BYTES);
     const HTTP_FORBIDDEN: &[&str] = &[

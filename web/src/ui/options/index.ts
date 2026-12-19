@@ -36,6 +36,7 @@ export {
   type OptionsPreviewViewChangeReason,
   type OptionsPreviewViewDef,
   type OptionsResetConfig,
+  type OptionsSectionReset,
   type OptionsSectionDef,
   type OptionsSheetItem,
   type OptionsSubjectItem,

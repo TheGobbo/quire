@@ -1314,6 +1314,16 @@ impl Work {
         out
     }
 
+    /// Whether any part, volume, or book groups the chapters.
+    pub fn has_containers(&self) -> bool {
+        fn any(nodes: &[LiteraryNode]) -> bool {
+            nodes
+                .iter()
+                .any(|n| n.kind.is_container() || any(&n.children))
+        }
+        any(&self.tree)
+    }
+
     pub fn chapter_nodes(&self) -> Vec<&LiteraryNode> {
         self.reading_order_nodes()
             .into_iter()

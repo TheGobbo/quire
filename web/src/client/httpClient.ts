@@ -32,6 +32,7 @@ import {
   type ImageSpecPatch,
   type ImposedOutput,
   type ImpositionPatch,
+  type SettingResetFields,
   type ImpositionPreviewQuery,
   type ImpositionPreviewResult,
   type ImpositionSpec,
@@ -675,10 +676,18 @@ export class LocalHttpQuireClient implements QuireClient {
         if (args.memory_profile === 'low_memory') this.invalidateCompiledUrls();
         break;
       case 'set_imposition': {
-        // These change the typeset book like a page size or margin edit; so does a reset.
+        // These change the typeset book like a page size or margin edit.
         const patch = args.patch as Record<string, unknown> | undefined;
-        const movesPage = args.reset_page_paper === true ||
-          PAGE_MOVING_IMPOSITION_KEYS.some((k) => patch?.[k] !== undefined);
+        if (PAGE_MOVING_IMPOSITION_KEYS.some((k) => patch?.[k] !== undefined)) {
+          this.invalidateCompiledUrls(args.volume_id);
+        }
+        break;
+      }
+      case 'reset_settings': {
+        const typography = args.typography as readonly string[] | undefined;
+        const imposition = args.imposition as readonly string[] | undefined;
+        const movesPage = Boolean(typography?.length) ||
+          PAGE_MOVING_IMPOSITION_KEYS.some((k) => imposition?.includes(k));
         if (movesPage) this.invalidateCompiledUrls(args.volume_id);
         break;
       }
@@ -1260,8 +1269,12 @@ export class LocalHttpQuireClient implements QuireClient {
     return this.callTool<VolumeSettingsView>('set_imposition', { volume_id: volumeId, patch });
   }
 
-  async resetPagePaper(volumeId: number): Promise<VolumeSettingsView> {
-    return this.callTool<VolumeSettingsView>('set_imposition', { volume_id: volumeId, reset_page_paper: true });
+  async resetSettings(volumeId: number, fields: SettingResetFields): Promise<VolumeSettingsView> {
+    return this.callTool<VolumeSettingsView>('reset_settings', {
+      volume_id: volumeId,
+      typography: [...(fields.typography ?? [])],
+      imposition: [...(fields.imposition ?? [])],
+    });
   }
 
   async previewImposition(

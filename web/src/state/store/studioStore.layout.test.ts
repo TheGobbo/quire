@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   BeforeCommandError,
   QuireError,
+  type SettingResetFields,
   type StructuredWarning,
   type TypographyPatch,
   type VolumeSettingsView,
@@ -689,10 +690,42 @@ describe('A refused margin offers the margins that fit', () => {
   );
 });
 
-describe('Page & Paper reset', () => {
+describe('Section reset', () => {
+  /** Marks settings away from their default, as the core reports them. */
+  const markChanged = (
+    handle: Awaited<ReturnType<typeof openImposeOptions>>['handle'],
+    nonDefault: SettingResetFields,
+  ) => {
+    const settings = handle.store.getState().volumeSettings!;
+    handle.store.setState({
+      volumeSettings: {
+        ...settings,
+        non_default: { typography: [...nonDefault.typography ?? []], imposition: [...nonDefault.imposition ?? []] },
+      },
+    });
+  };
+
+  it('sends only the settings away from their default, and nothing when none are', async () => {
+    const { handle, client, state } = await openImposeOptions();
+    try {
+      expect(await state().resetSettings({ imposition: ['format', 'creep_mm'] })).toBe(true);
+      expect(client.resetSettings).not.toHaveBeenCalled();
+      markChanged(handle, { imposition: ['format', 'fold_marks'] });
+      const before = state().volumeSettings!;
+      const reply = { ...before, non_default: { typography: [], imposition: ['fold_marks' as const] }, state_version: before.state_version + 1 };
+      vi.mocked(client.resetSettings).mockResolvedValueOnce(reply);
+      expect(await state().resetSettings({ imposition: ['format', 'creep_mm'] })).toBe(true);
+      expect(client.resetSettings).toHaveBeenCalledWith(state().activeVolumeId, { typography: [], imposition: ['format'] });
+      expect(state().volumeSettings?.non_default).toEqual(reply.non_default);
+    } finally {
+      handle.dispose();
+    }
+  });
+
   it('does nothing when the volume changes while earlier edits land', async () => {
     const { handle, client, state, calls } = await openTypographyQueue(() => false);
     try {
+      markChanged(handle, { typography: ['margin_inner_mm', 'margin_outer_mm', 'margin_top_mm', 'margin_bottom_mm'] });
       let release!: () => void;
       const held = new Promise<void>((resolve) => { release = resolve; });
       calls.mockImplementationOnce(async (_id, patch) => {
@@ -700,12 +733,58 @@ describe('Page & Paper reset', () => {
         return { ...applyOptimisticTypography(state().volumeSettings!, patch), state_version: state().volumeSettings!.state_version + 1 };
       });
       const edit = state().updateTypography({ margin_inner_mm: 21 }, false);
-      const reset = state().resetPagePaper();
+      const reset = state().resetSettings({ typography: ['margin_inner_mm', 'margin_outer_mm', 'margin_top_mm', 'margin_bottom_mm'] });
       handle.store.setState({ activeVolumeId: state().activeVolumeId + 1 });
       release();
       await edit;
       expect(await reset).toBe(false);
-      expect(client.resetPagePaper).not.toHaveBeenCalled();
+      expect(client.resetSettings).not.toHaveBeenCalled();
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  it('drops a reply that arrives after another book opened', async () => {
+    const { handle, client, state } = await openImposeOptions();
+    try {
+      markChanged(handle, { imposition: ['format'] });
+      const before = state().volumeSettings!;
+      let answer!: () => void;
+      vi.mocked(client.resetSettings).mockImplementationOnce(async () => {
+        await new Promise<void>((resolve) => { answer = resolve; });
+        return { ...before, imposition: { ...before.imposition, format: 'folio' }, state_version: before.state_version + 1 };
+      });
+      const reset = state().resetSettings({ imposition: ['format'] });
+      await vi.waitFor(() => expect(client.resetSettings).toHaveBeenCalledTimes(1));
+      handle.store.setState({ projectGen: state().projectGen + 1 });
+      const shown = state().volumeSettings;
+      answer();
+      expect(await reset).toBe(false);
+      expect(state().volumeSettings).toBe(shown);
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  it('reads the book back once when the reply is lost, and never sends the reset again', async () => {
+    const { handle, client, state } = await openImposeOptions();
+    try {
+      markChanged(handle, { imposition: ['format'] });
+      const before = state().volumeSettings!;
+      // The core applied the reset; only its reply went missing.
+      const applied = {
+        ...before,
+        imposition: { ...before.imposition, format: 'folio' as const },
+        non_default: { typography: [], imposition: [] },
+        state_version: before.state_version + 1,
+      };
+      vi.mocked(client.getVolumeSettings).mockResolvedValue(applied);
+      vi.mocked(client.inspectStructure).mockResolvedValue({ ...state().structure!, state_version: applied.state_version });
+      vi.mocked(client.resetSettings).mockRejectedValueOnce(new QuireError('offline', 'network_error'));
+      expect(await state().resetSettings({ imposition: ['format'] })).toBe(false);
+      await vi.waitFor(() => expect(state().volumeSettings?.state_version).toBe(applied.state_version));
+      expect(state().volumeSettings?.non_default).toEqual({ typography: [], imposition: [] });
+      expect(client.resetSettings).toHaveBeenCalledTimes(1);
     } finally {
       handle.dispose();
     }

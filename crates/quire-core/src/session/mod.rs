@@ -1,5 +1,6 @@
 mod asset_replacements;
 mod changes;
+mod defaults;
 #[cfg(test)]
 mod edit_capacity;
 pub mod editing;
@@ -39,15 +40,16 @@ pub use crate::replace_plan::{
     ReplaceManuscriptStageReport, ReplaceMatchDecision, ReplaceMatchEvidence,
     ReplaceMatchReviewKind, ReplaceMatchReviewRow, SplitsMigrationStatus,
 };
+pub use defaults::{book_defaults, resettable_settings};
 pub use font_library::FontRemoval;
 use font_library::{BookFontKey, BookFontTier};
 pub use image_specs::ImageDpiCapsReport;
 pub use import_export::ArchiveExportResult;
 pub use patches::{
     ChapterOverridePatch, HistoryScope, ImpositionPatch, LiteraryMergeReport, LiterarySplitReport,
-    MarginsHeld, NodeSummary, NudgeAction, NudgeReport, RedoReport, SewingMarksPatch,
-    StructureReport, TocPatch, TrimPresetFit, TypographyPatch, TypographyPreviewReport, UndoReport,
-    VolumeSettingsView,
+    MarginsHeld, NodeSummary, NudgeAction, NudgeReport, RedoReport, SettingFields,
+    SewingMarksPatch, StructureReport, TocPatch, TrimPresetFit, TypographyPatch,
+    TypographyPreviewReport, UndoReport, VolumeSettingsView,
 };
 
 pub const MAX_READ_CHAPTER_BLOCKS: usize = 200;

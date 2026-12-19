@@ -1,5 +1,6 @@
 import { expect, test } from './test';
 import { buildSampleEpub, buildSamplePng } from './fixtures';
+import { openOptionsSection } from './helpers';
 
 const SAMPLE_EPUB = buildSampleEpub({ chapters: 2, paragraphsPerChapter: 10 });
 const RTL_EPUB = buildSampleEpub({
@@ -107,6 +108,20 @@ test.describe('RTL Isolation & @ui-sdk/react/agent Bridge', () => {
       dir: document.documentElement.dir,
     }));
     expect(docAttrs).toEqual({ lang: 'en', dir: 'ltr' });
+
+    // The book's own direction is its default: a reset of Binding & Book Pages binds it right again.
+    await page.getByTestId('ribbon-tab-typeset').click();
+    await page.getByTestId('btn-more-typeset-options').click();
+    await openOptionsSection(page, 'pages');
+    const reset = page.getByTestId('book-options-reset');
+    await expect(reset).toBeDisabled();
+    await page.getByTestId('select-page-direction').click();
+    await page.getByRole('option', { name: /Left-bound/ }).click();
+    await expect(studio).toHaveAttribute('data-quire-page-direction', 'ltr');
+    await reset.click();
+    await expect(studio).toHaveAttribute('data-quire-page-direction', 'rtl');
+    await expect(reset).toBeDisabled();
+    await page.getByTestId('book-options-close').click();
 
     await page.getByTestId('ribbon-compile-book').click();
     await expect(studio).toHaveAttribute('data-quire-compile-state', 'ready', { timeout: 40_000 });

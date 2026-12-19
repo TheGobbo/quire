@@ -1,23 +1,22 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useAssetObjectUrl } from '@/features/useAssetObjectUrl';
 import { useOptionDrafts } from '@/features/useOptionDrafts';
+import { useSectionReset } from '@/features/useSectionReset';
 import { useI18n } from '@/i18n';
 import { suspendedModalOf } from '@/state/store/helpers';
 import { useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
 import { QOptionsDialog, scrollElementIntoContainer, useBlurCommitField } from '@/ui';
 import { BookOpen, FileText, RotateCcw, StackedPages } from '@/ui/icons';
 import { woodcutAlphabet } from '@/features/panels/assetNames';
-import { buildBookOptionsSections, toTypographyPatch } from './bookOptions.options';
+import { BOOK_OPTIONS_RESET_FIELDS, buildBookOptionsSections, toTypographyPatch } from './bookOptions.options';
 import {
   type BookOptionsFormValues,
   type BookPreviewLink,
   type BookPreviewTab,
-  buildBookOptionsResetPatch,
   countCustomBookPages,
   customInkInput,
   hasBookContainers,
   highestTocLevel,
-  isBookOptionsAtDefaults,
 } from './bookOptionsModel';
 import { renderBookOptionsPreview, resolveBookOffView } from './BookOptionsPreview';
 
@@ -88,6 +87,7 @@ export function BookOptionsDialog({ fontFamilies }: { fontFamilies: string[] }) 
 
   const storeApi = useStudioStoreApi();
   const { flush, fieldOptions, invalidate } = useOptionDrafts('bookOptions');
+  const sectionReset = useSectionReset();
   const fallbackFieldError = t('errors.invalidSettings');
   const sceneBreakField = useBlurCommitField(
     layout?.scene_break_glyph ?? '',
@@ -162,10 +162,6 @@ export function BookOptionsDialog({ fontFamilies }: { fontFamilies: string[] }) 
     });
     return () => window.cancelAnimationFrame(frame);
   }, [bookOptionsOpen, refused]);
-
-  const cancelPendingTextDrafts = useCallback(() => {
-    for (const f of [sceneBreakField, tocTitleField, labelTextField, inkField]) f.cancel();
-  }, [sceneBreakField, tocTitleField, labelTextField, inkField]);
 
   const headingArtUrl = useAssetObjectUrl(
     layout?.chapter_heading_ornament_asset ?? null,
@@ -257,16 +253,28 @@ export function BookOptionsDialog({ fontFamilies }: { fontFamilies: string[] }) 
     toc: tocDraft !== null ? { ...toc, title: tocDraft } : toc,
   };
 
-  const resetToDefaults = () => {
-    cancelPendingTextDrafts();
-    void updateTypography(buildBookOptionsResetPatch(bounds, bookHasGroups), true);
+  // Each section resets its own settings and drops only its own text drafts.
+  const sectionDrafts: Readonly<Record<string, readonly (typeof sceneBreakField)[]>> = {
+    opener: [labelTextField],
+    accent: [inkField],
+    openings: [sceneBreakField],
+    pages: [tocTitleField],
   };
-
-  const hasTextDraft = [sceneBreakField, tocTitleField, labelTextField, inkField].some(
-    (f) => f.draft !== null,
-  );
-  const atDefaults =
-    !hasTextDraft && isBookOptionsAtDefaults(layout, toc, bounds, bookHasGroups);
+  const resetSections = sections.map((section) => {
+    const fields = BOOK_OPTIONS_RESET_FIELDS[section.id];
+    if (!fields) return section;
+    const drafts = sectionDrafts[section.id] ?? [];
+    return {
+      ...section,
+      reset: sectionReset(fields, {
+        hasDrafts: drafts.some((field) => field.draft !== null),
+        onBeforeReset: () => {
+          invalidate();
+          for (const field of drafts) field.cancel();
+        },
+      }),
+    };
+  });
 
   return (
     <QOptionsDialog<BookOptionsFormValues, BookPreviewLink, BookPreviewTab>
@@ -276,7 +284,7 @@ export function BookOptionsDialog({ fontFamilies }: { fontFamilies: string[] }) 
       title={t('typeset.bookOptionsTitle')}
       size="xl"
       testId="typeset-craft-dialog"
-      sections={sections}
+      sections={resetSections}
       values={formValues}
       bounds={bounds}
       onChange={handleChange}
@@ -336,11 +344,10 @@ export function BookOptionsDialog({ fontFamilies }: { fontFamilies: string[] }) 
       }}
       footer={{
         reset: {
-          label: t('bookOpt.resetDefaults'),
+          label: (section) => t('common.resetSection', { section }),
+          compactLabel: t('common.reset'),
           icon: <RotateCcw size={13} />,
-          atDefaults,
           testId: 'book-options-reset',
-          onReset: resetToDefaults,
         },
         closeLabel: t('common.close'),
         closeAriaLabel: t('bookOpt.closeAria'),

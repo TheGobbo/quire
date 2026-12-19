@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useState } from 'react';
 import type {
   ImpositionPatch,
   ImpositionPreviewQuery,
@@ -12,10 +12,10 @@ import { renderImposeOptionsPreview } from '@/features/imposeOptions/ImposePrevi
 import { useSheetPicks } from '@/features/imposeOptions/sheetFields';
 import { useImpositionPreview } from '@/features/imposeOptions/useImpositionPreview';
 import { useAssetObjectUrl } from '@/features/useAssetObjectUrl';
+import { useSectionReset } from '@/features/useSectionReset';
 import { useI18n } from '@/i18n';
 import { useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
 import {
-  flushFocusedNumberInput,
   normalizeLinkParts,
   type OptionsPreviewRenderContext,
   QOptionsDialog,
@@ -26,6 +26,7 @@ import {
   FIT_PAGE_SIZE,
   matchedTrimPreset,
   PAGE_PAPER_PARTS,
+  PAGE_PAPER_RESET_FIELDS,
   type PageSizePick,
   pagePaperBounds,
   type PagePaperPart,
@@ -100,7 +101,6 @@ export function PagePaperDialog() {
     setPagePaperOpen,
     updateTypography,
     updateImposition,
-    resetPagePaper,
   } = useStudioShallow((s) => ({
     open: s.activeModal?.kind === 'pagePaper',
     projectGen: s.projectGen,
@@ -113,7 +113,6 @@ export function PagePaperDialog() {
     setPagePaperOpen: s.setPagePaperOpen,
     updateTypography: s.updateTypography,
     updateImposition: s.updateImposition,
-    resetPagePaper: s.resetPagePaper,
   }));
 
   const imp = volumeSettings?.imposition;
@@ -125,7 +124,7 @@ export function PagePaperDialog() {
   const storeApi = useStudioStoreApi();
   const readSheet = useCallback(() => storeApi.getState().volumeSettings?.imposition, [storeApi]);
   const sheetPicks = useSheetPicks(imp, patchImposition, readSheet);
-  const resetPending = useRef(false);
+  const sectionReset = useSectionReset();
   // Custom shows the width and height of a preset size while the page size stays the one it was
   // chosen at, in the same book: an undo or any other change of size ends it, as on the sheet.
   const [customTrim, setCustomTrim] = useState<{
@@ -197,7 +196,15 @@ export function PagePaperDialog() {
       height_mm: volumeSettings.page_floor_height_mm,
     },
     marginsHeld: volumeSettings.margins_held ?? null,
-  });
+  }).map((section) => ({
+    ...section,
+    reset: sectionReset(PAGE_PAPER_RESET_FIELDS, {
+      onAfterReset: () => {
+        sheetPicks.clearCustom();
+        setCustomTrim(null);
+      },
+    }),
+  }));
 
   const values: PagePaperValues = {
     sheet_width_mm: imp.sheet_width_mm,
@@ -333,25 +340,10 @@ export function PagePaperDialog() {
       }}
       footer={{
         reset: {
-          label: t('bookOpt.resetDefaults'),
+          label: (section) => t('common.resetSection', { section }),
+          compactLabel: t('common.reset'),
           icon: <RotateCcw size={13} />,
-          atDefaults: volumeSettings.page_paper_at_defaults,
           testId: 'page-paper-reset',
-          onReset: async () => {
-            // One reset at a time. A size or margin still being typed is saved first: some
-            // browsers keep focus in the field when a button is pressed, and its later blur
-            // would write the typed value over the reset.
-            if (resetPending.current) return;
-            resetPending.current = true;
-            try {
-              flushFocusedNumberInput(document.activeElement?.closest('[role="dialog"]') ?? null);
-              if (!(await resetPagePaper())) return;
-              sheetPicks.clearCustom();
-              setCustomTrim(null);
-            } finally {
-              resetPending.current = false;
-            }
-          },
         },
         closeLabel: t('common.close'),
         closeTestId: 'page-paper-close',

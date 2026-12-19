@@ -2749,12 +2749,11 @@ fn mcp_parity_tools_output_path_guards_http_omissions_and_corrupt_zip_surfacing(
 }
 
 #[test]
-fn mcp_set_imposition_resets_page_and_paper_before_its_patch_in_one_undo_step() {
+fn mcp_reset_settings_runs_the_core_reset_in_one_undo_step_and_skips_settings_at_default() {
     use super::encode_base64;
-    use quire_core::command::{CoreCommand, SetImpositionArgs};
-    use quire_core::session::ImpositionPatch;
+    use quire_core::command::{CoreCommand, ResetSettingsArgs};
 
-    let (tmp, host) = temp_mcp_host("reset-page-paper");
+    let (tmp, host) = temp_mcp_host("reset-settings");
     fs::create_dir_all(&tmp).unwrap();
     let mut srv = McpServer::with_host(host, false);
     let files = Arc::new(FileStore::new().unwrap());
@@ -2779,26 +2778,38 @@ fn mcp_set_imposition_resets_page_and_paper_before_its_patch_in_one_undo_step() 
         Some(&http_ctx),
     )
     .expect("change the sheet");
-    srv.dispatch_tool(
-        "set_typography",
-        &json!({ "patch": { "margin_inner_mm": 12.0 } }),
-        Some(&http_ctx),
-    )
-    .expect("change a margin");
+    let changed = srv
+        .dispatch_tool(
+            "set_typography",
+            &json!({ "patch": { "margin_inner_mm": 12.0, "margin_outer_mm": 12.0, "margin_top_mm": 12.0, "margin_bottom_mm": 12.0 } }),
+            Some(&http_ctx),
+        )
+        .expect("change the margins");
+    assert_eq!(
+        changed["non_default"],
+        json!({
+            "typography": ["margin_inner_mm", "margin_outer_mm", "margin_top_mm", "margin_bottom_mm"],
+            "imposition": ["sheet_width_mm", "sheet_height_mm", "format", "sheet_margin_mm"],
+        })
+    );
 
     // The Studio's browser runtime sends the same core command to the same project.
     let archive = srv.session.export_project_archive().expect("archive");
     let mut studio = quire_core::session::QuireSession::new();
     studio.load_project_archive(&archive).expect("load archive");
+    let names = |fields: &[&str]| fields.iter().map(|f| (*f).to_string()).collect();
     let expected = match studio
-        .execute(CoreCommand::SetImposition(Box::new(SetImpositionArgs {
+        .execute(CoreCommand::ResetSettings(ResetSettingsArgs {
             volume_id: 1,
-            patch: ImpositionPatch {
-                format: Some(quire_core::model::ImpositionFormat::Quarto),
-                ..Default::default()
-            },
-            reset_page_paper: true,
-        })))
+            typography: names(&[
+                "margin_inner_mm",
+                "margin_outer_mm",
+                "margin_top_mm",
+                "margin_bottom_mm",
+            ]),
+            imposition: names(&["format"]),
+            expected_state_version: None,
+        }))
         .unwrap()
     {
         quire_core::command::CoreOutput::VolumeSettings(v) => *v,
@@ -2806,23 +2817,49 @@ fn mcp_set_imposition_resets_page_and_paper_before_its_patch_in_one_undo_step() 
     };
 
     let depth = srv.session.undo_depth();
+    let args = json!({
+        "typography": ["margin_inner_mm", "margin_outer_mm", "margin_top_mm", "margin_bottom_mm"],
+        "imposition": ["format"],
+    });
     let reset = srv
-        .dispatch_tool(
-            "set_imposition",
-            &json!({ "reset_page_paper": true, "patch": { "format": "quarto" } }),
-            Some(&http_ctx),
-        )
-        .expect("reset then quarto");
+        .dispatch_tool("reset_settings", &args, Some(&http_ctx))
+        .expect("reset the margins and the fold");
     assert_eq!(srv.session.undo_depth(), depth + 1, "one undo step");
     assert_eq!(reset["imposition"], json!(expected.imposition));
     assert_eq!(reset["layout"], json!(expected.layout));
-    assert_eq!(reset["imposition"]["format"], "quarto");
-    assert_eq!(reset["layout"]["page_size"], "fit_sheet");
+    assert_eq!(reset["imposition"]["format"], "folio");
+    assert_eq!(
+        reset["imposition"]["sheet_margin_mm"], 8.0,
+        "unnamed settings stay"
+    );
+    assert_eq!(
+        reset["non_default"],
+        json!({ "typography": [], "imposition": ["sheet_width_mm", "sheet_height_mm", "sheet_margin_mm"] })
+    );
+
+    let again = srv
+        .dispatch_tool("reset_settings", &args, Some(&http_ctx))
+        .expect("a second reset");
+    assert_eq!(
+        again["state_version"], reset["state_version"],
+        "nothing to reset"
+    );
+    assert_eq!(srv.session.undo_depth(), depth + 1);
+
+    let refused = srv
+        .dispatch_tool(
+            "reset_settings",
+            &json!({ "typography": ["margin_inner_mm"] }),
+            Some(&http_ctx),
+        )
+        .expect_err("one margin alone");
+    assert_eq!(refused.structured.code, "invalid_input");
+    assert!(refused.structured.message.contains("reset together"));
 
     let undone = srv
         .dispatch_tool("undo", &json!({}), Some(&http_ctx))
         .expect("undo");
-    assert_eq!(undone["reverted_action"], "reset_page_paper");
+    assert_eq!(undone["reverted_action"], "reset_settings");
     assert_eq!(srv.session.undo_depth(), depth);
 
     files.cleanup();

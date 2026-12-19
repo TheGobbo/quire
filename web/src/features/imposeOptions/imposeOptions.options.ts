@@ -8,6 +8,7 @@ import type {
   PageDirection,
   PagePositioning,
   ScalingMode,
+  SettingResetFields,
   SewingMarkStyle,
   SewingMarksMode,
   SourceRotation,
@@ -51,6 +52,50 @@ import { buildSheetFields } from './sheetFields';
 
 type Translate = I18nContextValue['t'];
 type FormatNumber = I18nContextValue['formatNumber'];
+
+/**
+ * What each section's reset puts back, by section id. Gathering, blank leaves and flyleaves
+ * belong to the Signatures Map, which has no reset yet.
+ */
+export const IMPOSE_OPTIONS_RESET_FIELDS: Readonly<Record<string, SettingResetFields>> = {
+  signatures: { imposition: ['sheets_per_signature', 'custom_signatures', 'page_range'] },
+  layout: {
+    imposition: [
+      'sheet_width_mm',
+      'sheet_height_mm',
+      'format',
+      'page_direction',
+      'sheet_margin_mm',
+      'scaling_mode',
+      'page_positioning',
+      'source_rotation',
+    ],
+  },
+  duplex: {
+    imposition: [
+      'duplex_mode',
+      'reverse_manual_backs',
+      'flip_edge',
+      'print_offset_x_mm',
+      'print_offset_y_mm',
+      'back_offset_x_mm',
+      'back_offset_y_mm',
+      'printer_checked',
+    ],
+  },
+  creep: { imposition: ['paper_caliper_mm', 'creep_mode', 'creep_mm'] },
+  marks: {
+    imposition: [
+      'fold_marks',
+      'trim_marks',
+      'collation_marks',
+      'spine_bounds_marks',
+      'mark_tone',
+      'mark_line_style',
+      'sewing_marks',
+    ],
+  },
+};
 
 /** The sewing mark choices and their labels, also named by the tutorial. */
 export const SEWING_MODES = [

@@ -229,6 +229,7 @@ export type {
   SampleWindow,
   ScalingMode,
   SetSessionLimitsArgs,
+  SettingFields,
   SewingLayout,
   SewingMarkStyle,
   SewingMarksMode,
@@ -286,6 +287,12 @@ export type {
   WarningDetail,
   WidowOrphanIssue,
 } from './generated/core';
+
+/** Settings named by `TypographyPatch` and `ImpositionPatch` field, as `SettingFields` lists them. */
+export interface SettingResetFields {
+  typography?: readonly (keyof TypographyPatch)[];
+  imposition?: readonly (keyof ImpositionPatch)[];
+}
 
 /** Core `BookDiagnostics` plus the optional HTTP download link attached by `quire serve`. */
 export type BookDiagnostics = CoreBookDiagnostics & {
@@ -818,8 +825,11 @@ export interface QuireClient {
     opts?: { expectedStateVersion?: number },
   ): Promise<TypographyPreviewReport>;
   setImposition(volumeId: number, patch: ImpositionPatch): Promise<VolumeSettingsView>;
-  /** Puts the sheet, fold, sheet margin, page size and margins back to a new book's, in one undo step. */
-  resetPagePaper(volumeId: number): Promise<VolumeSettingsView>;
+  /**
+   * Puts the named settings back to the book's defaults in one undo step. Settings already at
+   * their default change nothing.
+   */
+  resetSettings(volumeId: number, fields: SettingResetFields): Promise<VolumeSettingsView>;
   previewImposition(
     spec: ImpositionSpec,
     query: ImpositionPreviewQuery,

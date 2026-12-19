@@ -408,7 +408,6 @@ class Walk {
       set_imposition: {
         volume_id: this.book.volumeId,
         patch: { sewing_marks: { mode: M.expected.sewingMode } },
-        reset_page_paper: false,
       },
     });
     this.set({ volumeSettings: settings, reimposeOwed: this.s.imposedOutput !== null });

@@ -43,6 +43,7 @@ import type {
   ReplaceTextOptions,
   RuleSamplePair,
   RuntimeInfo,
+  SettingResetFields,
   SmartRule,
   SmartTypographyOptions,
   StructureReport,
@@ -791,10 +792,11 @@ export interface StudioActions {
   stageImposition: (patch: ImpositionPatch) => void;
   updateImposition: (patch: ImpositionPatch, onInvalid?: (message: string) => void) => Promise<boolean>;
   /**
-   * Puts the paper, fold, sheet margin, page size and margins back to a new book's in one core
-   * command and one undo step. True once the core confirmed it.
+   * Puts the named settings of the active book back to its defaults in one core command and one
+   * undo step, after every edit already sent or staged. Names already at their default are left
+   * out. True once the core confirmed it, or when nothing was left to reset.
    */
-  resetPagePaper: () => Promise<boolean>;
+  resetSettings: (fields: SettingResetFields) => Promise<boolean>;
   compileActiveVolume: (opts?: { preservePage?: boolean }) => Promise<BookDiagnostics | null>;
   imposeActiveVolume: () => Promise<RenderedSheets | null>;
   downloadSignaturePdf: (signatureIndex: number) => Promise<void>;

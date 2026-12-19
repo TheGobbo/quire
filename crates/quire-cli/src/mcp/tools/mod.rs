@@ -52,6 +52,7 @@ impl McpServer {
             "export_book_asset" => self.tool_export_book_asset(args, http_ctx),
             "set_typography" => self.tool_set_typography(args),
             "set_imposition" => self.tool_set_imposition(args),
+            "reset_settings" => self.tool_reset_settings(args),
             "preview_imposition" => self.tool_preview_imposition(args),
             "nudge_trailing_pages" => self.tool_nudge_trailing_pages(args),
             "preview_chapter" => self.tool_preview_chapter(args, http_ctx),

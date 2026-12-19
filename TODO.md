@@ -86,8 +86,6 @@ record of finished work here. New features go in [docs/IDEAS.md](docs/IDEAS.md).
   hand. The split that follows a contents list already avoids this.
 - **An emptied first paragraph removes the drop cap.** `opening_paragraph` should skip invisible
   paragraphs. Share the visibility walk between `quire-core` and the EPUB importer.
-- **Contents depth for books with parts.** The Studio picks depth 2 and the core picks 1, so an agent gets a
-  contents page with only the parts. Move the rule into the core.
 - **Replace by number without a version.** `replace_text` with `only` or `skip` should require
   `expected_state_version`, or an agent can replace the wrong match.
 - **Tutorial: Skip step during a write.** A change still being written when the learner presses Skip step

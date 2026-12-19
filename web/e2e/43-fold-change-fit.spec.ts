@@ -125,9 +125,11 @@ test.describe('Fit paper & fold through a fold change', () => {
     await expect(sheet).toContainText('Letter');
     await expect(page.getByTestId('select-trim-preset-dialog')).not.toContainText(FOLIO_PAGE);
     await typeMargin(page, 'top', '30');
+    await expect(reset).toHaveText('Reset Page & Paper');
     await expect(reset).toBeEnabled();
 
     await reset.click();
+    await expect(reset).toBeDisabled();
     await expect(sheet).toContainText('A4');
     await expect(page.getByTestId('select-trim-preset-dialog')).toContainText(FOLIO_PAGE);
     expect(await readMargins(page)).toEqual(defaults);

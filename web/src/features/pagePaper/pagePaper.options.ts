@@ -8,6 +8,7 @@ import type {
   MarginsHeld,
   PageFitFixes,
   ScalingMode,
+  SettingResetFields,
   TrimPreset,
   TrimPresetFit,
   VolumeSettingsView,
@@ -30,6 +31,20 @@ export type PagePaperView = 'sheet' | 'pages';
 export type PagePaperPart = SheetFieldPart | 'cells' | MarginLink;
 
 export const PAGE_PAPER_PARTS: readonly PagePaperPart[] = ['sheet', 'format', 'cells', ...MARGIN_LINKS];
+
+/** What the dialog's reset puts back: the paper, its fold, the page size and the margins. */
+export const PAGE_PAPER_RESET_FIELDS = {
+  typography: [
+    'page_size',
+    'trim_width_mm',
+    'trim_height_mm',
+    'margin_inner_mm',
+    'margin_outer_mm',
+    'margin_top_mm',
+    'margin_bottom_mm',
+  ],
+  imposition: ['sheet_width_mm', 'sheet_height_mm', 'format'],
+} as const satisfies SettingResetFields;
 
 export type PagePaperValues = SheetFieldValues &
   Pick<

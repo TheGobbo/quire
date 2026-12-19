@@ -252,6 +252,74 @@ impl ProjectSource {
             Self::PreTypesetPdf(p) => p.source_page_direction,
         }
     }
+
+    /// The settings a new book of this source starts with. A new project and a reset to defaults
+    /// both read them, so the two cannot drift.
+    pub fn book_defaults(&self) -> BookDefaults {
+        let (text_direction, page_direction, toc_depth) = match self {
+            Self::Literary(work) => {
+                let rtl_text = work.source_writing_mode == Some(SourceWritingMode::HorizontalRtl)
+                    || is_rtl_language(work.effective_language().unwrap_or(""));
+                let page_direction = if rtl_text {
+                    PageDirection::Rtl
+                } else {
+                    work.source_page_direction.unwrap_or(PageDirection::Ltr)
+                };
+                let text_direction = if rtl_text {
+                    TextDirection::Rtl
+                } else {
+                    TextDirection::Ltr
+                };
+                // With parts, a contents page one level deep lists only the parts.
+                let toc_depth = if work.has_containers() {
+                    2
+                } else {
+                    TocConfig::default().depth
+                };
+                (text_direction, page_direction, toc_depth)
+            }
+            Self::PreTypesetPdf(pdf) => (
+                TextDirection::Ltr,
+                pdf.source_page_direction.unwrap_or(PageDirection::Ltr),
+                TocConfig::default().depth,
+            ),
+        };
+        let layout = match self {
+            Self::Literary(_) => LayoutSpec {
+                text_direction,
+                page_direction,
+                ..LayoutSpec::default()
+            },
+            // The source sets the page size, and a fixed page keeps no margin anchor.
+            Self::PreTypesetPdf(_) => LayoutSpec {
+                page_direction,
+                page_size: PageSizeMode::Fixed,
+                margin_anchor: None,
+                ..LayoutSpec::default()
+            },
+        };
+        BookDefaults {
+            toc: TocConfig {
+                depth: toc_depth,
+                ..TocConfig::default()
+            },
+            layout,
+            imposition: ImpositionSpec {
+                page_direction,
+                ..ImpositionSpec::default()
+            },
+            paper_caliper_mm: DEFAULT_PAPER_CALIPER_MM,
+        }
+    }
+}
+
+/// The settings a new book starts with, from [`ProjectSource::book_defaults`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct BookDefaults {
+    pub toc: TocConfig,
+    pub layout: LayoutSpec,
+    pub imposition: ImpositionSpec,
+    pub paper_caliper_mm: f64,
 }
 
 /// A deliberate exclusion remains distinct from a gap in a split plan. A surviving
@@ -364,47 +432,7 @@ impl Project {
     /// Initializes a single-volume default project containing all non-boilerplate reading-order
     /// nodes (preserving real Preface, Author's Note, Glossary, Afterword, and Chapters).
     pub fn from_work(work: Work) -> Self {
-        let node_ids = work.default_book_node_ids();
-        let eff_lang = work.effective_language().unwrap_or("");
-        let (text_direction, page_direction) = if work.source_writing_mode
-            == Some(SourceWritingMode::HorizontalRtl)
-            || is_rtl_language(eff_lang)
-        {
-            (TextDirection::Rtl, PageDirection::Rtl)
-        } else if work.source_page_direction == Some(PageDirection::Rtl) {
-            (TextDirection::Ltr, PageDirection::Rtl)
-        } else {
-            (TextDirection::Ltr, PageDirection::Ltr)
-        };
-        let layout = LayoutSpec {
-            text_direction,
-            page_direction,
-            ..LayoutSpec::default()
-        };
-        let imposition = ImpositionSpec {
-            page_direction,
-            ..ImpositionSpec::default()
-        };
-        let default_book = PhysicalBook {
-            id: 1,
-            title: work.metadata.title.clone(),
-            subtitle: None,
-            subtitle_pattern: None,
-            author_line: work.metadata.authors.first().cloned(),
-            node_ids,
-            toc: TocConfig::default(),
-            layout,
-            imposition,
-            paper_caliper_mm: DEFAULT_PAPER_CALIPER_MM,
-        };
-        Self {
-            version: QUIRE_VERSION.to_string(),
-            source: ProjectSource::Literary(work),
-            volumes: vec![default_book],
-            custom_assets: AssetStore::default(),
-            custom_fonts: AssetStore::default(),
-            image_overrides: BTreeMap::new(),
-        }
+        Self::with_default_book(ProjectSource::Literary(work))
     }
 
     /// Initializes a single-volume imposition project from an imported pre-typeset PDF.
@@ -416,41 +444,42 @@ impl Project {
         pdf_info: PdfSourceInfo,
         pdf_bytes: Vec<u8>,
     ) -> Self {
-        let eff_dir = page_direction.unwrap_or(PageDirection::Ltr);
-        // The source sets the page size.
-        // A fixed page keeps no margin anchor.
-        let layout = LayoutSpec {
-            page_direction: eff_dir,
-            page_size: PageSizeMode::Fixed,
-            margin_anchor: None,
-            ..LayoutSpec::default()
+        Self::with_default_book(ProjectSource::PreTypesetPdf(PdfProject {
+            title,
+            authors,
+            info: pdf_info,
+            source_page_direction: page_direction,
+            import_warnings,
+            bytes: pdf_bytes,
+        }))
+    }
+
+    fn with_default_book(source: ProjectSource) -> Self {
+        let node_ids = match &source {
+            ProjectSource::Literary(work) => work.default_book_node_ids(),
+            ProjectSource::PreTypesetPdf(_) => Vec::new(),
         };
-        let imposition = ImpositionSpec {
-            page_direction: eff_dir,
-            ..ImpositionSpec::default()
-        };
-        let default_book = PhysicalBook {
-            id: 1,
-            title: title.clone(),
-            subtitle: None,
-            subtitle_pattern: None,
-            author_line: authors.first().cloned(),
-            node_ids: Vec::new(),
-            toc: TocConfig::default(),
+        let BookDefaults {
+            toc,
             layout,
             imposition,
-            paper_caliper_mm: DEFAULT_PAPER_CALIPER_MM,
+            paper_caliper_mm,
+        } = source.book_defaults();
+        let default_book = PhysicalBook {
+            id: 1,
+            title: source.title().to_string(),
+            subtitle: None,
+            subtitle_pattern: None,
+            author_line: source.authors().first().cloned(),
+            node_ids,
+            toc,
+            layout,
+            imposition,
+            paper_caliper_mm,
         };
         Self {
             version: QUIRE_VERSION.to_string(),
-            source: ProjectSource::PreTypesetPdf(PdfProject {
-                title,
-                authors,
-                info: pdf_info,
-                source_page_direction: page_direction,
-                import_warnings,
-                bytes: pdf_bytes,
-            }),
+            source,
             volumes: vec![default_book],
             custom_assets: AssetStore::default(),
             custom_fonts: AssetStore::default(),

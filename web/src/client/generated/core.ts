@@ -1662,6 +1662,8 @@ vertical: boolean,
  */
 text_mm: number, };
 
+export type SettingFields = { typography: Array<keyof TypographyPatch>, imposition: Array<keyof ImpositionPatch>, };
+
 export type VolumeSettingsView = { volume_id: number, title: string, subtitle?: string | null, author_line?: string | null, chapter_count: number, node_count: number, toc: TocConfig, layout: LayoutSpec, imposition: ImpositionSpec, paper_caliper_mm: number, warnings?: Array<string>, structured_warnings?: Array<StructuredWarning>, 
 /**
  * Precomputed imposition geometry summary so UI controls read engine truth directly.
@@ -1713,14 +1715,10 @@ toc_preview?: Array<TocPreviewEntry>,
  */
 bounds: ContractBounds, 
 /**
- * The imposition a new book starts with, for the Studio's reset controls.
+ * The settings that differ from this book's defaults, by `set_typography` and
+ * `set_imposition` patch field. `reset_settings` puts them back.
  */
-imposition_defaults: ImpositionSpec, 
-/**
- * Whether Page & Paper's reset would change nothing: the default paper, fold and sheet margin,
- * and for a manuscript a Fit page with the default margins.
- */
-page_paper_at_defaults: boolean, 
+non_default: SettingFields, 
 /**
  * The smallest page width the current margins allow: inner + outer + the 20 mm text block.
  */
@@ -2336,12 +2334,9 @@ dry_run: boolean,
  */
 expected_state_version?: number, };
 
-export type SetImpositionArgs = { volume_id: number, patch: ImpositionPatch, 
-/**
- * Puts the paper, fold, page size and margins back to their defaults before `patch`, in the
- * same undo step.
- */
-reset_page_paper: boolean, };
+export type SetImpositionArgs = { volume_id: number, patch: ImpositionPatch, };
+
+export type ResetSettingsArgs = { volume_id: number, typography: Array<keyof TypographyPatch>, imposition: Array<keyof ImpositionPatch>, expected_state_version?: number | null, };
 
 export type PreviewImpositionArgs = { spec: ImpositionSpec, query: ImpositionPreviewQuery, source_volume_id?: number, };
 
@@ -2396,5 +2391,5 @@ export type GetTracesArgs = {
  */
 clear: boolean, };
 
-export type CoreCommand = { "inspect_structure": InspectStructureArgs } | { "get_volume_settings": GetVolumeSettingsArgs } | { "organize_literary": OrganizeLiteraryCommand } | { "set_physical_splits": PhysicalSplitsCommand } | { "read_chapter": ReadChapterArgs } | { "edit_text": EditTextCommand } | "undo" | "redo" | { "undo_at": number } | { "redo_at": number } | { "inspect_images": InspectImagesArgs } | { "configure_image": ConfigureImageArgs } | { "set_image_dpi_caps": SetImageDpiCapsArgs } | { "apply_book_asset_batch": ApplyBookAssetBatchCommand } | { "discard_book_asset_batch": DiscardBookAssetBatchCommand } | { "export_preset": ExportPresetArgs } | { "inspect_preset": InspectPresetArgs } | { "apply_preset": ApplyPresetArgs } | { "apply_replace_manuscript": ApplyReplaceManuscriptArgs } | { "discard_replace_manuscript": DiscardReplaceManuscriptArgs } | { "set_typography": SetTypographyArgs } | { "set_imposition": SetImpositionArgs } | { "preview_imposition": PreviewImpositionArgs } | { "nudge_trailing_pages": NudgeTrailingPagesArgs } | { "preview_chapter": PreviewChapterArgs } | { "compile_book": CompileBookArgs } | { "impose_pdf": ImposePdfArgs } | { "set_session_limits": SetSessionLimitsArgs } | { "get_traces": GetTracesArgs } | "close_project";
+export type CoreCommand = { "inspect_structure": InspectStructureArgs } | { "get_volume_settings": GetVolumeSettingsArgs } | { "organize_literary": OrganizeLiteraryCommand } | { "set_physical_splits": PhysicalSplitsCommand } | { "read_chapter": ReadChapterArgs } | { "edit_text": EditTextCommand } | "undo" | "redo" | { "undo_at": number } | { "redo_at": number } | { "inspect_images": InspectImagesArgs } | { "configure_image": ConfigureImageArgs } | { "set_image_dpi_caps": SetImageDpiCapsArgs } | { "apply_book_asset_batch": ApplyBookAssetBatchCommand } | { "discard_book_asset_batch": DiscardBookAssetBatchCommand } | { "export_preset": ExportPresetArgs } | { "inspect_preset": InspectPresetArgs } | { "apply_preset": ApplyPresetArgs } | { "apply_replace_manuscript": ApplyReplaceManuscriptArgs } | { "discard_replace_manuscript": DiscardReplaceManuscriptArgs } | { "set_typography": SetTypographyArgs } | { "set_imposition": SetImpositionArgs } | { "reset_settings": ResetSettingsArgs } | { "preview_imposition": PreviewImpositionArgs } | { "nudge_trailing_pages": NudgeTrailingPagesArgs } | { "preview_chapter": PreviewChapterArgs } | { "compile_book": CompileBookArgs } | { "impose_pdf": ImposePdfArgs } | { "set_session_limits": SetSessionLimitsArgs } | { "get_traces": GetTracesArgs } | "close_project";
 

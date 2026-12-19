@@ -286,3 +286,35 @@ test('Imported page notices keep the title and plural readable and the action re
     });
   }
 });
+
+test('the options dialog footer resets only the active section', async ({ page }) => {
+  await page.goto(new URL('kitchen-sink', server.resolvedUrls!.local[0]).href);
+  await page.getByTestId('ks-open-options-dialog').click();
+  const dialog = page.getByTestId('ks-options-dialog');
+  const reset = dialog.getByTestId('ks-opt-dialog-reset');
+  const style = dialog.getByTestId('ks-opt-style');
+  const heads = dialog.getByTestId('ks-opt-running-heads');
+  await expect(reset).toHaveText('Reset Chapter Opener');
+  await expect(reset).toBeDisabled();
+  await style.click();
+  await page.getByRole('option', { name: 'Modern Flush-Left' }).click();
+  await expect(reset).toBeEnabled();
+
+  // Running Heads is still at its defaults, so its reset waits until one of its settings changes.
+  await dialog.getByTestId('options-section-heads').click();
+  await expect(reset).toHaveText('Reset Running Heads');
+  await expect(reset).toBeDisabled();
+  await heads.click();
+  await expect(heads).toHaveAttribute('aria-checked', 'false');
+  await reset.click();
+  await expect(heads).toHaveAttribute('aria-checked', 'true');
+  await expect(reset).toBeDisabled();
+  await expect(dialog.getByTestId('ks-opt-dialog-close')).toBeFocused();
+
+  // The opener kept its style until its own reset.
+  await dialog.getByTestId('options-section-opener').click();
+  await expect(style).toContainText('Modern Flush-Left');
+  await reset.click();
+  await expect(style).toContainText('Classic Editorial Centered Ornament');
+  await expect(reset).toBeDisabled();
+});
