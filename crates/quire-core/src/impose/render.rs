@@ -11,7 +11,8 @@ use crate::model::{
 };
 use crate::pdf::{
     ImposeError, LoadedPdf, SourceObjects, VisiblePage, annotations::collect_printable_annots,
-    contents::page_stream, load_pdf_for_imposition, page_resources, reparent_and_prune_catalog,
+    contents::page_stream, load_pdf_for_imposition, page_resources, preferences::PrintFile,
+    reparent_and_prune_catalog,
 };
 use crate::policy::PAGE_TREE_DEPTH;
 
@@ -120,6 +121,22 @@ pub(crate) fn impose_owned_pdf_with_options(
     let mut loaded = loaded;
     let doc = std::mem::take(&mut loaded.doc);
     ImpositionJob::new(&loaded, spec, paper_caliper_mm)?.render(Some(doc), signature_index)
+}
+
+/// Imposes a test print, whose `spec` the session rewrote for one sample sheet.
+/// Its file records that it is a test print. `owned_doc` is `loaded`'s document
+/// when the caller can give it up, which saves a copy.
+pub(crate) fn impose_test_print(
+    loaded: &LoadedPdf,
+    owned_doc: Option<Document>,
+    spec: &ImpositionSpec,
+    paper_caliper_mm: f64,
+) -> Result<ImposedResult, ImposeError> {
+    let job = ImpositionJob {
+        test_print: true,
+        ..ImpositionJob::new(loaded, spec, paper_caliper_mm)?
+    };
+    job.render(owned_doc, None)
 }
 
 fn push_object_refs(
@@ -422,6 +439,7 @@ pub(crate) struct ImpositionJob<'a> {
     plan: SignaturePlan,
     plan_warnings: Vec<StructuredWarning>,
     guides: PrintGuides<'a>,
+    test_print: bool,
 }
 
 impl<'a> ImpositionJob<'a> {
@@ -467,6 +485,7 @@ impl<'a> ImpositionJob<'a> {
             plan,
             plan_warnings,
             guides,
+            test_print: false,
         })
     }
 
@@ -803,6 +822,15 @@ fn render_sheets(
     // validators (Ghostscript, qpdf 12) accept partial/signature exports cleanly.
     doc.prune_objects();
     doc.renumber_objects();
+    crate::pdf::preferences::record_settings(
+        &mut doc,
+        spec,
+        &PrintFile::Sheets {
+            test_print: job.test_print,
+            creep_mm: grid.total_creep,
+            caliper_mm: paper_caliper_mm,
+        },
+    );
 
     let mut out = Vec::with_capacity(if signature_index.is_some() {
         (loaded.raw_len / num_sigs.max(1)).max(16_384)

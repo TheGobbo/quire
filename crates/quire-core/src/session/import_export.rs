@@ -2164,8 +2164,12 @@ impl QuireSession {
                 loaded.facing_margins_mm = Some(margins);
                 loaded.head_foot_clear_mm = Some(head_foot);
                 loaded.edge_art_pages = preview.edge_art_pages;
-                let mut imposed = crate::impose::render::impose_owned_pdf_with_options(
-                    loaded, &test_imp, caliper_mm, None,
+                let doc = std::mem::take(&mut loaded.doc);
+                let mut imposed = crate::impose::render::impose_test_print(
+                    &loaded,
+                    Some(doc),
+                    &test_imp,
+                    caliper_mm,
                 )?;
                 // The extracted chapter window restarts at 1. Link warnings
                 // to the chapter pages the user requested.
@@ -2191,7 +2195,7 @@ impl QuireSession {
                 check_page(total)?;
                 let end = start_page.saturating_add(sample_count - 1).min(total);
                 test_imp.page_range = Some(format!("{start_page}-{end}"));
-                impose_loaded_pdf_with_options(&loaded, &test_imp, caliper_mm, None)?
+                crate::impose::render::impose_test_print(&loaded, None, &test_imp, caliper_mm)?
             } else {
                 let loaded = self.load_book_pdf(volume_id)?;
                 check_page(loaded.page_count())?;
