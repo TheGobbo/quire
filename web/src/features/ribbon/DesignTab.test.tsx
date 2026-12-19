@@ -7,7 +7,7 @@ import { defaultTranslator, I18nProvider } from '@/i18n';
 import { createStudioStore } from '@/state/store/createStudioStore';
 import { createMockClient, createReplyQueue, makeFile, setInputValue } from '@/state/store/testHarness';
 import { StudioStoreContext } from '@/state/studioStore';
-import { TypesetTab } from './TypesetTab';
+import { DesignTab } from './DesignTab';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -31,7 +31,7 @@ async function mount() {
   await act(async () => root.render(
     <I18nProvider initialLocale="en">
       <StudioStoreContext.Provider value={store}>
-        <TypesetTab fontFamilies={['Liberation Serif']} />
+        <DesignTab fontFamilies={['Liberation Serif']} />
       </StudioStoreContext.Provider>
     </I18nProvider>,
   ));
@@ -165,4 +165,27 @@ it('drops a held adjustment when leaving the tab and preserves other notices', a
   });
   expect(notices()).toHaveLength(0);
   expect(store.getState().toasts.map((toast) => toast.message)).toContain('another action');
+});
+
+it('opens Fonts & Ornaments beside the font list, Book Pages from Page and Style Presets from Book', async () => {
+  const { store, host } = await mount();
+  const fonts = host.querySelector<HTMLButtonElement>('[data-testid="ribbon-design-fonts"]')!;
+  // The visible word is the icon's only name, so the button carries the library's name.
+  expect(fonts.getAttribute('aria-label')).toBe('Fonts & Ornaments');
+  expect(fonts.parentElement!.querySelector('[data-testid="select-font-family"]')).not.toBeNull();
+  await act(async () => fonts.click());
+  expect(store.getState().activeModal?.kind).toBe('assets');
+  await act(async () => store.getState().setAssetsOpen(false));
+
+  const group = (name: string) =>
+    [...host.querySelectorAll<HTMLElement>('[data-q-slot="ribbon-group-label"]')]
+      .find((label) => label.textContent === name)!.parentElement!;
+  await act(async () => group('Book').querySelector<HTMLElement>('[data-testid="ribbon-design-style-presets"]')!.click());
+  expect(store.getState().activeModal?.kind).toBe('preset');
+  await act(async () => store.getState().setPresetDialogOpen(false));
+  // Page holds what shapes the pages: their size and margins, and the book's own pages.
+  const page = group('Page');
+  expect(page.querySelector('[data-testid="ribbon-page-paper"]')).not.toBeNull();
+  await act(async () => page.querySelector<HTMLElement>('[data-testid="ribbon-book-pages"]')!.click());
+  expect(store.getState().activeModal?.kind).toBe('pageDesign');
 });

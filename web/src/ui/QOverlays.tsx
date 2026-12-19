@@ -24,7 +24,7 @@ import styles from './overlays.module.css';
 export interface QScrollCueProps {
   visible: boolean;
   /** Matches the scrollable container's surface so the fade dissolves cleanly into it. */
-  surface?: 'surface' | 'subtle';
+  surface?: 'surface' | 'subtle' | 'bench';
 }
 
 /**
@@ -35,7 +35,7 @@ export function QScrollCue({ visible, surface = 'surface' }: QScrollCueProps) {
   if (!visible) return null;
   return (
     <div
-      className={`${styles.scrollCue} ${surface === 'subtle' ? styles.scrollCueSubtle : ''}`}
+      className={`${styles.scrollCue} ${surface === 'subtle' ? styles.scrollCueSubtle : surface === 'bench' ? styles.scrollCueBench : ''}`}
       aria-hidden="true"
       data-testid="dialog-scroll-cue"
     >

@@ -344,7 +344,7 @@ export function createProjectLifecycleSlice(
         tutorialBookOpen,
         browserSave: h.browserAutosaves() ? (opts?.skipInitialDraft ? 'saved' : 'pending') : null,
         compileState: isPdf ? 'imposing' : 'idle',
-        ribbonTab: isPdf ? 'impose' : 'typeset',
+        ribbonTab: isPdf ? 'print' : 'design',
         canvasView: isPdf ? 'imposed' : 'spread',
       }),
     });
@@ -850,7 +850,7 @@ export function createProjectLifecycleSlice(
           printPreparations: 0,
           projectGen: s.projectGen + 1,
         }));
-        // switchCanvasView also leaves the Impose tab before import so ImposedSheetView
+        // switchCanvasView also leaves the Print tab before import so ImposedSheetView
         // cannot trigger a competing auto-impose while the tutorial book loads.
         get().switchCanvasView('spread', { syncPosition: false });
         if (await importTutorialBook(file)) {

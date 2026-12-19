@@ -2,7 +2,7 @@ import { ChevronLeft, ChevronRight, MoveHorizontal, Play, X } from '@/ui/icons';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { formatPrintScalePercent, formatStructuredWarning } from '@/client/humanizeError';
 import { FoldGuides } from '@/components/FoldGuides';
-import { useImposeOptionsSpotlight, usePagePaperSpotlight } from '@/features/ribbon/useRibbonSpotlight';
+import { usePagePaperSpotlight } from '@/features/ribbon/useRibbonSpotlight';
 import { signatureOfSheet } from './signatureRuns';
 import { printPass } from '@/features/printSummary';
 import { useI18n } from '@/i18n';
@@ -71,7 +71,6 @@ export function ImposedSheetView({ sewingSide }: { sewingSide?: number | null })
   const { t, formatNumber } = i18n;
   const isPhone = usePhoneLayout();
   const showPagePaperControl = usePagePaperSpotlight();
-  const showImposeControl = useImposeOptionsSpotlight();
   const {
     structure,
     isPdfProject,
@@ -171,7 +170,7 @@ export function ImposedSheetView({ sewingSide }: { sewingSide?: number | null })
       !signaturesDialogOpen &&
       structure &&
       !oversize &&
-      (ribbonTab === 'impose' || isPdfProject) &&
+      (ribbonTab === 'print' || isPdfProject) &&
       compileState !== 'imposing' &&
       compileState !== 'compiling' &&
       compileState !== 'error'
@@ -340,20 +339,14 @@ export function ImposedSheetView({ sewingSide }: { sewingSide?: number | null })
               variant="secondary"
               size="xs"
               onClick={() => {
-                if (isPdfProject) {
-                  showImposeControl(
-                    '[data-testid="select-scaling-mode"]',
-                    t('inspector.beaconScalingMode'),
-                  );
-                } else {
-                  showPagePaperControl(
-                    '[data-testid="select-trim-preset-dialog"]',
-                    t('pagePaper.adjustPageSize'),
-                  );
-                }
+                showPagePaperControl(
+                  isPdfProject
+                    ? { selector: '[data-testid="select-scaling-mode"]', label: t('inspector.beaconScalingMode') }
+                    : { selector: '[data-testid="select-trim-preset-dialog"]', label: t('pagePaper.adjustPageSize') },
+                );
               }}
             >
-              {isPdfProject ? t('warn.fixImpose') : t('pagePaper.adjustPageSize')}
+              {isPdfProject ? t('typeset.pagePaper') : t('pagePaper.adjustPageSize')}
             </QButton>
             <QButton
               variant="ghost"

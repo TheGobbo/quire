@@ -4,9 +4,10 @@ How common hand-binding structures map to Quire settings. The list follows the s
 families in BoekBindBoetiek's binding reference. Quire prints the text block and its marks;
 covers, boards, endbands, spine linings, and glue are bench work outside Quire (`DA-09`).
 
-Set the fold and sheet size on the **Impose** ribbon. **Impose & Sewing Options** contains
-signature presets, sewing marks, and creep. Set flyleaves and blank page placement in the
-**Signatures Map**.
+Set the fold and sheet size on the **Impose** ribbon, or in **Page & Paper** with how the pages
+fit the sheet and the binding direction. **Signatures** holds the signature presets and sizes, the
+page range, blank page placement, and flyleaves, beside the folded gathering and a map of every
+signature. **Impose & Sewing Options** contains the printer, sewing marks, and creep.
 
 ## Shared settings
 
@@ -24,7 +25,7 @@ signature presets, sewing marks, and creep. Set flyleaves and blank page placeme
 
 For a 56-page folio with no flyleaves, enter `4, 3, 3, 4` for four signatures covering
 pages 1–16, 17–28, 29–40, and 41–56. To check the fold and page order, download the first
-signature from **Signatures Map**. Print both sides at actual size, nest the sheets, and fold.
+signature from the map in **Signatures**. Print both sides at actual size, nest the sheets, and fold.
 **Test Print** makes a separate sample for checking size and alignment.
 
 To replace a spoiled signature, keep the original settings and download that signature

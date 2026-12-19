@@ -6,7 +6,7 @@ import { I18nProvider } from '@/i18n';
 import { createStudioStore } from '@/state/store/createStudioStore';
 import { createMockClient, makeFile } from '@/state/store/testHarness';
 import { StudioStoreContext } from '@/state/studioStore';
-import { StructureTab } from './StructureTab';
+import { ManuscriptTab } from './ManuscriptTab';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -42,7 +42,7 @@ it('counts only the boilerplate that leaving out all of it would take, never a t
   await act(async () => root.render(
     <I18nProvider initialLocale="en">
       <StudioStoreContext.Provider value={store}>
-        <StructureTab dialogController={{ openGroup: vi.fn(), openRename: vi.fn() }} />
+        <ManuscriptTab dialogController={{ openGroup: vi.fn(), openRename: vi.fn() }} />
       </StudioStoreContext.Provider>
     </I18nProvider>,
   ));

@@ -408,7 +408,6 @@ class Walk {
       set_imposition: {
         volume_id: this.book.volumeId,
         patch: { sewing_marks: { mode: M.expected.sewingMode } },
-        reset_page_paper: false,
       },
     });
     this.set({ volumeSettings: settings, reimposeOwed: this.s.imposedOutput !== null });
@@ -1078,11 +1077,11 @@ describe('tutorial steps on the real engine and the bundled sample', () => {
       // A book that already has the guard on is asked to turn it off only to show the lines.
       const show = row('inspect.showBreak');
       expect(show.done(w.s, ctx)).toBe(false);
-      const onTab = { ...w.s, ribbonTab: 'typeset' as const, ribbonSheetOpen: true };
+      const onTab = { ...w.s, ribbonTab: 'design' as const, ribbonSheetOpen: true };
       for (const phone of [false, true]) {
         expect(says(show, onTab, { phone })[0]).toBe('tutorial.row.disableWidowControl');
         const ring = targets(show, w.s, { phone });
-        expect(ring).toContain('ribbon-tab-typeset');
+        expect(ring).toContain('ribbon-tab-design');
         expect(ring).not.toContain('ribbon-compile-book');
       }
       for (const earlier of ['inspect.openInspector', 'inspect.expandWidows']) {
@@ -1473,7 +1472,7 @@ it('leads back through the row that opened a dialog while the dialog a row works
   };
   for (const [id, [opener, open]] of Object.entries(inside)) {
     for (const phone of [false, true]) {
-      for (const ribbonTab of ['edit', 'typeset', 'impose'] as const) {
+      for (const ribbonTab of ['manuscript', 'design', 'print'] as const) {
         const closed = { ...base, ribbonTab, ribbonSheetOpen: true };
         expect(row(id).cues(closed, { phone })).toEqual(row(opener).cues(closed, { phone }));
       }

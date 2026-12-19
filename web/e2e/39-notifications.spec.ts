@@ -194,7 +194,7 @@ test.describe('compact notifications', () => {
     const id = (name: string) => page.getByTestId(name);
     await openStudio(page, { width: 390, height: 844 });
     await importEpubFromWelcome(page, 'chapters.epub', buildSampleEpub());
-    await id('ribbon-tab-edit').tap();
+    await id('ribbon-tab-design').tap();
     await id('ribbon-book-pages').tap();
     const title = id('page-design-title-input');
     const error = id('toast-danger');

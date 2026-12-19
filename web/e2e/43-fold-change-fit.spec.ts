@@ -1,11 +1,12 @@
 import { expect, type Page, test } from './test';
 import { buildSampleEpub } from './fixtures';
-import { importEpubFromWelcome, openPagePaper, openStudio } from './helpers';
+import { importEpubFromWelcome, openOptionsSection, openPagePaper, openStudio, openTab } from './helpers';
 
 /**
  * A new book's page fits the paper and fold. A fold change turns the sheet to keep the book's
  * shape, refits the page and carries the margins at their share of the page, in one undo step.
- * Page & Paper Reset returns the paper, page and margins to the defaults in one undo step.
+ * Paper & Fit's reset returns the paper and page, and Margins' reset the margins, each to the
+ * defaults in one undo step.
  *
  * The default sheet margin is 0, so on A4 the Fit page is the fold cell: Folio 148.5 × 210 mm on
  * a landscape sheet, Quarto 105 × 148.5 mm on a portrait one.
@@ -23,6 +24,9 @@ async function openBook(page: Page) {
   await importEpubFromWelcome(page, 'fit.epub', SAMPLE_EPUB, 'The Bindery Chronicles');
 }
 
+/** Page & Paper shows the paper and page under Paper & Fit and the margins under Margins. */
+const section = (page: Page, id: 'paper' | 'margins') => openOptionsSection(page, id, 'page-paper-dialog');
+
 async function closePagePaper(page: Page) {
   await page.getByTestId('page-paper-close').click();
   await expect(page.getByTestId('page-paper-dialog')).toBeHidden();
@@ -38,14 +42,16 @@ async function typeMargin(page: Page, side: (typeof MARGINS)[number], mm: string
 /** Types 37 mm into all four margins on the Fit Folio page, as the owner did. */
 async function setMarginsOnFolio(page: Page) {
   await openPagePaper(page);
+  await section(page, 'paper');
   await expect(page.getByTestId('select-trim-preset-dialog')).toContainText(FOLIO_PAGE);
   await expect(page.getByTestId('sheet-orientation-landscape-dialog')).toHaveAttribute('aria-checked', 'true');
+  await section(page, 'margins');
   for (const side of MARGINS) await typeMargin(page, side, '37');
   await closePagePaper(page);
 }
 
 async function pickRibbonFold(page: Page, fold: RegExp) {
-  await page.getByTestId('ribbon-tab-impose').click();
+  await openTab(page, 'print');
   const select = page.getByTestId('select-impose-format');
   await select.click();
   await page.getByRole('option', { name: fold }).click();
@@ -59,9 +65,11 @@ async function readMargins(page: Page) {
 
 async function expectFolioWith37(page: Page) {
   await openPagePaper(page);
+  await section(page, 'paper');
   await expect(page.getByTestId('select-impose-format-dialog')).toContainText('Folio');
   await expect(page.getByTestId('sheet-orientation-landscape-dialog')).toHaveAttribute('aria-checked', 'true');
   await expect(page.getByTestId('select-trim-preset-dialog')).toContainText(FOLIO_PAGE);
+  await section(page, 'margins');
   for (const side of MARGINS) await expect(marginField(page, side)).toHaveValue('37');
 }
 
@@ -77,8 +85,10 @@ test.describe('Fit paper & fold through a fold change', () => {
     await expect(page.getByTestId('toast-danger')).toHaveCount(0);
 
     await openPagePaper(page);
+    await section(page, 'paper');
     await expect(page.getByTestId('sheet-orientation-portrait-dialog')).toHaveAttribute('aria-checked', 'true');
     await expect(page.getByTestId('select-trim-preset-dialog')).toContainText(QUARTO_PAGE);
+    await section(page, 'margins');
     await expect(marginField(page, 'inner')).not.toHaveValue('37');
     const m = await readMargins(page);
     // Each margin keeps its share of its page side: 37 / 148.5 of 105 and 37 / 210 of 148.5.
@@ -90,10 +100,12 @@ test.describe('Fit paper & fold through a fold change', () => {
     expect(148.5 - m.top - m.bottom).toBeGreaterThanOrEqual(20);
 
     // Back to Folio from the dialog: the margins typed on Folio return exactly.
+    await section(page, 'paper');
     await page.getByTestId('select-impose-format-dialog').click();
     await page.getByTestId('select-impose-format-dialog-folio').click();
     await expect(page.getByTestId('sheet-orientation-landscape-dialog')).toHaveAttribute('aria-checked', 'true');
     await expect(page.getByTestId('select-trim-preset-dialog')).toContainText(FOLIO_PAGE);
+    await section(page, 'margins');
     for (const side of MARGINS) await expect(marginField(page, side)).toHaveValue('37');
     await expect(page.getByTestId('toast-danger')).toHaveCount(0);
   });
@@ -109,39 +121,59 @@ test.describe('Fit paper & fold through a fold change', () => {
     await expectFolioWith37(page);
   });
 
-  test('Page & Paper Reset returns to Fit paper & fold at the defaults, and one Undo brings the edits back', async ({
+  test('Paper & Fit and Margins each reset to the defaults alone, and Undo brings each edit back', async ({
     page,
   }) => {
     await openBook(page);
     await openPagePaper(page);
     const reset = page.getByTestId('page-paper-reset');
     const sheet = page.getByTestId('select-sheet-preset-dialog');
+    await section(page, 'margins');
+    const defaults = await readMargins(page);
+    await section(page, 'paper');
     await expect(sheet).toContainText('A4');
     await expect(page.getByTestId('select-trim-preset-dialog')).toContainText(FOLIO_PAGE);
-    const defaults = await readMargins(page);
 
     await sheet.click();
     await page.getByRole('option', { name: /^Letter/ }).click();
     await expect(sheet).toContainText('Letter');
     await expect(page.getByTestId('select-trim-preset-dialog')).not.toContainText(FOLIO_PAGE);
+    await section(page, 'margins');
     await typeMargin(page, 'top', '30');
-    await expect(reset).toBeEnabled();
 
+    await section(page, 'paper');
+    await expect(reset).toHaveText('Reset Paper & Fit');
+    await expect(reset).toBeEnabled();
     await reset.click();
+    await expect(reset).toBeDisabled();
     await expect(sheet).toContainText('A4');
     await expect(page.getByTestId('select-trim-preset-dialog')).toContainText(FOLIO_PAGE);
+
+    // The margins kept their edit through the paper's reset, and reset on their own.
+    await section(page, 'margins');
+    await expect(reset).toHaveText('Reset Margins');
+    await expect(reset).toBeEnabled();
+    await reset.click();
+    await expect(reset).toBeDisabled();
     expect(await readMargins(page)).toEqual(defaults);
+    await section(page, 'paper');
+    await expect(sheet).toContainText('A4');
     await closePagePaper(page);
 
+    // Each reset was its own undo step.
+    await page.getByTestId('btn-undo').click();
     await page.getByTestId('btn-undo').click();
     await openPagePaper(page);
+    await section(page, 'paper');
     await expect(sheet).toContainText('Letter');
+    await section(page, 'margins');
     await expect(marginField(page, 'top')).toHaveValue('30');
   });
 
   test('a margin with no room left names the margins, not a range', async ({ page }) => {
     await openBook(page);
     await openPagePaper(page);
+    await section(page, 'margins');
     const inner = marginField(page, 'inner');
     const before = await inner.inputValue();
     await inner.fill('140');

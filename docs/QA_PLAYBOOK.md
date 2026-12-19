@@ -254,8 +254,9 @@ example top bar tabs over the title at narrow widths. Look at the screenshot for
   `subscribe()` listeners. Behind a modal those clicks would close it and drop its edits, so the
   bridge rejects the call while a modal is open.
 - Some openers depend on the canvas view. `btn-open-test-print` is on the Spread view toolbar,
-  so it needs Spread view. Impose Options opens from the Impose tab, which switches the canvas to
-  Sheets. Images opens from the Edit tab, which switches it to Text.
+  so it needs Spread view. Each working tab selects its canvas view: Impose Options opens from the
+  Print tab, which switches the canvas to Sheets; Images opens from the Manuscript tab, which
+  switches it to Text; Book Pages opens from the Design tab, which switches it to Spread.
 - `waitForCompile()` resolves on `ready` or `error` only. The `idle` state right after an
   import never resolves it. On timeout it returns the current telemetry without throwing.
   It can also resolve too early: a setting change that re-imposes after a short debounce leaves
@@ -276,7 +277,7 @@ example top bar tabs over the title at narrow widths. Look at the screenshot for
 | `quit-confirm-dialog` | top bar (Local Native) | `btn-quit-native` |
 | `bookshelf-dialog` | File | `ribbon-open-bookshelf` |
 | `bookshelf-delete-confirm` | File | delete inside `bookshelf-dialog` |
-| `assets-dialog` | File | `ribbon-manage-assets` |
+| `assets-dialog` | File, Design, landing | `ribbon-manage-assets` (always enabled), `ribbon-design-fonts`, or `welcome-library` (no book open) |
 | `assets-remove-inuse-confirm`, `assets-overwrite-confirm` | File | inside `assets-dialog` |
 | `tutorial-confirm-dialog` | File | `ribbon-tutorial-book` (book open) |
 | `tutorial-remove-dialog` | Landing, tutorial intro | `welcome-tutorial-remove` (tutorial in progress) or `tutorial-cancel` |
@@ -284,22 +285,22 @@ example top bar tabs over the title at narrow widths. Look at the screenshot for
 | `combine-import-dialog` (Combine Manuscripts) | File, landing | two or more files at once into `input-import-file` (landing or `ribbon-open-file`), or a drop |
 | `welcome-format-guide` | landing (first visit) | `welcome-format-guide-toggle` |
 | `replace-source-dialog` | File | `ribbon-replace-source` |
-| `preset-dialog` (Style & Imposition Presets) | File | `ribbon-style-presets` |
+| `preset-dialog` (Style & Imposition Presets) | File, Design | `ribbon-style-presets` or `ribbon-design-style-presets` |
 | `export-manuscript-dialog` (Export) | File | `ribbon-export` |
-| `export-preflight-dialog` | File, Impose | `ribbon-impose-download` (always), `export-format-reading_pdf` then `export-manuscript-submit` (when warnings exist) |
-| `split-books-dialog` (Split into Books) | Structure | `ribbon-split-books` |
-| `group-nodes-dialog` | Structure | `ribbon-group-nodes` |
-| `rename-node-dialog` | Structure | `ribbon-rename-node` |
-| `find-replace-dialog` (docked `<aside>`) | Edit | `ribbon-find-replace` opens `quick-find-bar`; its `btn-quick-find-review` opens the panel |
-| `smart-typography-dialog` (docked `<aside>`) | Edit | `ribbon-smart-typography` |
-| `images-dialog` | Edit | `ribbon-open-images` (opens `image-inspect-lightbox` via `image-inspect-original`) |
-| `images-replace-all-dialog` | Edit | inside `images-dialog` |
-| `typeset-craft-dialog` (Book Options) | Typeset | `btn-more-typeset-options` |
-| `page-design-dialog` (Book Pages) | Edit, Typeset | `ribbon-book-pages`, Book Options > Binding & Book Pages > Book Pages (`book-options-customize-pages`), or `btn-customize-special-page` / `btn-customize-divider-page` on the canvas |
-| `page-design-overwrite-confirm` | Edit, Typeset | inside `page-design-dialog` |
+| `export-preflight-dialog` | File, Print | `ribbon-impose-download` (always), `export-format-reading_pdf` then `export-manuscript-submit` (when warnings exist) |
+| `split-books-dialog` (Split into Books) | Manuscript | `ribbon-split-books` |
+| `group-nodes-dialog` | Manuscript | `ribbon-group-nodes` |
+| `rename-node-dialog` | Manuscript | `ribbon-rename-node` |
+| `find-replace-dialog` (docked `<aside>`) | Manuscript | `ribbon-find-replace` opens `quick-find-bar`; its `btn-quick-find-review` opens the panel |
+| `smart-typography-dialog` (docked `<aside>`) | Manuscript | `ribbon-smart-typography` |
+| `images-dialog` | Manuscript | `ribbon-open-images` (opens `image-inspect-lightbox` via `image-inspect-original`) |
+| `images-replace-all-dialog` | Manuscript | inside `images-dialog` |
+| `typeset-craft-dialog` (Book Options) | Design | `btn-more-typeset-options` |
+| `page-design-dialog` (Book Pages) | Design | `ribbon-book-pages`, Book Options > Front & Back Matter > Book Pages (`book-options-customize-pages`), or `btn-customize-special-page` / `btn-customize-divider-page` on the canvas |
+| `page-design-overwrite-confirm` | Design | inside `page-design-dialog` |
 | `quarantined-font-remove-confirm`, `assets-quarantined-font-remove-confirm` | canvas, File | `btn-quarantined-font-remove` on `quarantined-font-banner`, or inside `assets-dialog` |
-| `impose-options-dialog` | Impose | `ribbon-impose-options` |
-| `signatures-dialog` | Impose | `ribbon-signatures-map` |
+| `impose-options-dialog` | Print | `ribbon-impose-options`, or `ribbon-printer-options` (opens on Printer & duplex) |
+| `signatures-dialog` | Print | `ribbon-signatures-map` |
 | `test-print-dialog` | canvas | `btn-open-test-print` |
 
 Steps inside `data-agent-confirm` (for example Quit Local Quire) are refused by design. Do not
@@ -321,8 +322,8 @@ matrix sweeps on `{Browser WASM, Local Native} x {light, dark} x {en, pt-BR, es,
    dialogs, `QFilename`) across every locale in `web/src/i18n/registry.ts`, enlarged browser font
    sizes (such as `18px`), and adaptive boundary widths (just above and below what the controls
    measure), using URL-replayable cases to isolate failures fast.
-1. **Audit sweep & real input outcomes.** For each ribbon tab (`ribbon-tab-file`, `-structure`,
-   `-edit`, `-typeset`, `-impose`) and each canvas view (Spread, Text, Sheets), and with each
+1. **Audit sweep & real input outcomes.** For each ribbon tab (`ribbon-tab-file`, `-manuscript`,
+   `-design`, `-print`) and each canvas view (Spread, Text, Sheets), and with each
    dialog and docked panel open, record `auditLayout()`. Read `overlappingControls`,
    `belowFoldControls`, and `contrastIssues` (with `count`) on every screen. Pair `auditLayout()`
    with physical checks that DOM audits can miss: real tap targets (`elementsFromPoint` / real
@@ -441,7 +442,7 @@ previews, and anything a bookbinder would not trust.
      back, and check the reading position is kept (`getCraftTelemetry().textScrollTop` and
      `activeSpreadPage`).
    - Zoom the Spread view on a single page and on a double spread.
-   - Open Book Pages from Book Options > Binding & Book Pages and press Escape once: only the
+   - Open Book Pages from Book Options > Front & Back Matter and press Escape once: only the
      inner dialog closes.
    - Page through a long chapter to the end and back, make several Text view edits, undo them
      all, redo them all, and check the text and page count after each step.

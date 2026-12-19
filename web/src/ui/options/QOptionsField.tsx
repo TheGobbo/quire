@@ -38,6 +38,14 @@ export const UNGUARDED_DIALOG_ACTIONS: QDialogActions = {
 /** The options dialog's actions, for field actions that leave it (see `onAction`). */
 export const OptionsDialogActionsContext = createContext<QDialogActions>(UNGUARDED_DIALOG_ACTIONS);
 
+/**
+ * The actions of the options dialog around a control, for a control the dialog does not draw
+ * itself (a preview figure's button): an action that leaves the dialog goes through its guard.
+ */
+export function useOptionsDialogActions(): QDialogActions {
+  return useContext(OptionsDialogActionsContext);
+}
+
 /** Id of the field a preview part click led to, shown linked until focus or a press lands outside its row. */
 export const OptionsLinkedFieldContext = createContext<string | null>(null);
 

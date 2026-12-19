@@ -5,7 +5,7 @@ import { useStudioStoreApi } from '@/state/studioStore';
  * Field writes may finish after the user moves on. Only the latest flush in the
  * same opening may dismiss the dialog, hand off to another one or reveal an error.
  */
-export function useOptionDrafts(kind: 'bookOptions' | 'imposeOptions' | 'pageDesign') {
+export function useOptionDrafts(kind: 'bookOptions' | 'pageDesign' | 'signatures') {
   const store = useStudioStoreApi();
   const revision = useRef(0);
   const invalidate = useCallback(() => { revision.current++; }, []);

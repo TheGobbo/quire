@@ -7,6 +7,7 @@ import {
   importEpubFromWelcome,
   installWorkerOomInjector,
   openStudio,
+  openTab,
   readDownloadBuffer,
   readDraftMetas,
   seedBrowserShelfEntries,
@@ -31,7 +32,7 @@ const OVERFLOW_EPUB = buildSampleEpub({
 });
 
 async function changeSize(page: Page, size: string) {
-  await page.getByTestId('ribbon-tab-typeset').click();
+  await openTab(page, 'design');
   const input = page.getByTestId('input-font-size');
   await input.fill(size);
   await input.press('Enter');
@@ -40,7 +41,7 @@ async function changeSize(page: Page, size: string) {
 
 async function expectOpenSize(page: Page, title: string, size: string) {
   await expect(page.getByTestId('project-title')).toHaveText(title);
-  await page.getByTestId('ribbon-tab-typeset').click();
+  await openTab(page, 'design');
   await expect(page.getByTestId('input-font-size')).toHaveValue(size);
 }
 
@@ -99,7 +100,7 @@ test('a pending checkpoint accepts no edits to its submitted label', async ({ pa
   test.skip(testInfo.project.name !== 'local-native', 'Only local saves have checkpoint labels');
   await openStudio(page);
   await importEpubFromWelcome(page, 'first.epub', FIRST_EPUB, FIRST_TITLE);
-  await page.getByTestId('ribbon-tab-file').click();
+  await openTab(page, 'file');
   await page.getByTestId('ribbon-open-bookshelf').click();
   const label = page.getByTestId('bookshelf-label-input');
   const save = page.getByTestId('bookshelf-save-btn');
@@ -143,7 +144,7 @@ test.describe('Unified Browser Shelf, Multi-Tab Locks & Full-Storage Recovery', 
     await waitForDraftSaved(page, 'Bindery Shelf First Book');
 
     // Open Browser Storage from File ribbon and verify entry size, usage, and direct .quire download.
-    await page.getByTestId('ribbon-tab-file').click();
+    await openTab(page, 'file');
     await page.getByTestId('ribbon-open-bookshelf').click();
     const dialog = page.getByTestId('bookshelf-dialog');
     await expect(dialog).toBeVisible();
@@ -205,7 +206,7 @@ test.describe('Unified Browser Shelf, Multi-Tab Locks & Full-Storage Recovery', 
 
     // 3. Open a 13th book, make an edit -> storage-full toast appears with a Manage action button.
     await importEpubFromWelcome(page, 'overflow.epub', OVERFLOW_EPUB, 'Thirteenth Shelf Monograph');
-    await page.getByTestId('ribbon-tab-typeset').click();
+    await openTab(page, 'design');
     const fontSizeInput = page.getByTestId('input-font-size');
     await fontSizeInput.fill('12');
     await fontSizeInput.press('Enter');
@@ -273,7 +274,7 @@ test.describe('Unified Browser Shelf, Multi-Tab Locks & Full-Storage Recovery', 
 
       // Closing Tab 1 releases its lock; refreshing in Tab 2 unlocks Delete on Tab 1's entry.
       await tab1.close();
-      await tab2.getByTestId('ribbon-tab-file').click();
+      await openTab(tab2, 'file');
       await tab2.getByTestId('ribbon-open-bookshelf').click();
       await expect(dialog2).toBeVisible();
       await expect(dialog2.locator('[data-testid^="bookshelf-other-tab-"]')).toHaveCount(0);
@@ -292,7 +293,7 @@ test.describe('Unified Browser Shelf, Multi-Tab Locks & Full-Storage Recovery', 
     for (const [title, book] of [[FIRST_TITLE, FIRST_EPUB], [SECOND_TITLE, SECOND_EPUB]] as const) {
       await importEpubFromWelcome(page, title + '.epub', book, title);
       // Close without waiting for the initial snapshot timer.
-      await page.getByTestId('ribbon-tab-file').click();
+      await openTab(page, 'file');
       await page.getByTestId('ribbon-close-book').click();
       await expect(cards.first()).toHaveText(title);
     }
@@ -345,7 +346,7 @@ test.describe('Unified Browser Shelf, Multi-Tab Locks & Full-Storage Recovery', 
     await expectOpenSize(page, FIRST_TITLE, '12');
 
     await changeSize(page, '14');
-    await page.getByTestId('ribbon-tab-file').click();
+    await openTab(page, 'file');
     await page.getByTestId('ribbon-tutorial-book').click();
     await expect(page.getByTestId('tutorial-dock')).toBeVisible({ timeout: 30_000 });
     await closeTutorialGuide(page);
@@ -485,7 +486,7 @@ test.describe('Unified Browser Shelf, Multi-Tab Locks & Full-Storage Recovery', 
       await importEpubFromWelcome(page, 'audit.epub', FIRST_EPUB, 'Bindery Shelf First Book');
       await waitForDraftSaved(page, 'Bindery Shelf First Book');
 
-      await page.getByTestId('ribbon-tab-file').click();
+      await openTab(page, 'file');
       await page.getByTestId('ribbon-open-bookshelf').click();
       await expect(page.getByTestId('bookshelf-dialog')).toBeVisible();
       if (testInfo.project.name === 'local-native') {

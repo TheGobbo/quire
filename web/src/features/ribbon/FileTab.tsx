@@ -4,9 +4,9 @@ import {
   FileDown,
   FolderOpen,
   GraduationCap,
+  Palette,
   Replace,
   Save,
-  SlidersHorizontal,
   X,
 } from '@/ui/icons';
 import { useI18n } from '@/i18n';
@@ -110,7 +110,7 @@ export function FileTab({ onOpen }: { onOpen: () => void }) {
 
       <QToolbarSeparator />
 
-      <QToolbarGroup label={t('file.group.book')} disabled={!hasProject}>
+      <QToolbarGroup label={t('ribbon.group.book')} disabled={!hasProject}>
         <QButton
           variant="ribbon"
           icon={<Replace />}
@@ -126,13 +126,19 @@ export function FileTab({ onOpen }: { onOpen: () => void }) {
         />
         <QButton
           variant="ribbon"
-          icon={<SlidersHorizontal />}
-          title={t('tip.stylePresets')}
+          icon={<X />}
+          title={t('topbar.closeBookHome')}
           disabled={!hasProject}
-          testId="ribbon-style-presets"
-          onClick={() => setPresetDialogOpen(true)}
-          {...cmdLabel(t('file.stylePresets'))}
+          testId="ribbon-close-book"
+          onClick={requestCloseProject}
+          {...cmdLabel(t('file.closeBook'))}
         />
+      </QToolbarGroup>
+
+      <QToolbarSeparator />
+
+      {/* What every book draws on: fonts and ornaments, which open with no book too, and presets. */}
+      <QToolbarGroup label={t('file.group.library')}>
         <QButton
           variant="ribbon"
           icon={<Assets />}
@@ -143,12 +149,12 @@ export function FileTab({ onOpen }: { onOpen: () => void }) {
         />
         <QButton
           variant="ribbon"
-          icon={<X />}
-          title={t('topbar.closeBookHome')}
+          icon={<Palette />}
+          title={t('tip.stylePresets')}
           disabled={!hasProject}
-          testId="ribbon-close-book"
-          onClick={requestCloseProject}
-          {...cmdLabel(t('file.closeBook'))}
+          testId="ribbon-style-presets"
+          onClick={() => setPresetDialogOpen(true)}
+          {...cmdLabel(t('file.stylePresets'))}
         />
       </QToolbarGroup>
     </QToolbar>

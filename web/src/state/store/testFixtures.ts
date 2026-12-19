@@ -124,7 +124,7 @@ export const BASE_SIGNATURE_PLAN: SignaturePlan = {
   pages_per_sheet: 4,
 };
 
-/** `ImpositionSpec::default()` as the core reports it in `imposition_defaults`. */
+/** `ImpositionSpec::default()`, the imposition a new book starts with. */
 export const TEST_IMPOSITION_DEFAULTS: ImpositionSpec = {
   sheet_width_mm: 297,
   sheet_height_mm: 210,
@@ -289,8 +289,7 @@ export function makeTestVolumeSettings(): VolumeSettingsView {
       back_flyleaves: 0,
     },
     bounds: TEST_CONTRACT_BOUNDS,
-    imposition_defaults: TEST_IMPOSITION_DEFAULTS,
-    page_paper_at_defaults: false,
+    non_default: { typography: [], imposition: [] },
     page_floor_width_mm: 18 + 15 + 20,
     page_floor_height_mm: 16 + 20 + 20,
     effective_chapter_break_space_mm: 12,

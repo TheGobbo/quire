@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ImpositionFormat, PlacedCellGeometry, SheetGeometry } from '@/client/types';
-import { drawnShift, exaggerationFactor, offsetShift } from '@/features/imposeOptions/exaggeration';
+import { drawnShift, exaggerationFactor, offsetShift } from '@/features/imposeFigures/exaggeration';
 import {
   DottedBlock,
   HitArea,
@@ -18,7 +18,7 @@ import {
   labelSizeFor,
   layoutKey,
   pageBlock,
-} from '@/features/imposeOptions/imposePreviewStage';
+} from '@/features/imposeFigures/imposePreviewStage';
 import optStyles from '@/ui/options/options.module.css';
 import { useI18n } from '@/i18n';
 import {

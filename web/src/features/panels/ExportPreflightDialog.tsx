@@ -1,7 +1,7 @@
 import { type ReactNode, useId } from 'react';
 import { formatStructuredWarningAtPage } from '@/client/humanizeError';
 import { exportFileLine, printFold, printPaper, printPrinter, printSides, printSize } from '@/features/printSummary';
-import { useImposeOptionsSpotlight } from '@/features/ribbon/useRibbonSpotlight';
+import { useImposeOptionsSpotlight, usePagePaperSpotlight } from '@/features/ribbon/useRibbonSpotlight';
 import { useI18n } from '@/i18n';
 import { preflightSources, printPreflight } from './printPreflight';
 import type { SignaturesDelivery } from '@/state/store/types';
@@ -13,7 +13,7 @@ import { blocksPrint, imageWarningHint, isOversizedImage } from './inspectorWarn
 
 /**
  * The last check before a PDF download. Print Sheets PDF always opens it, to confirm the print
- * choices the sheets were made with. The Reading PDF and the Signatures Map downloads open it
+ * choices the sheets were made with. The Reading PDF and the Signatures downloads open it
  * when Craft Inspector has findings, a finding blocks the print, or Text view has unsaved drafts
  * the PDF leaves out.
  */
@@ -22,6 +22,7 @@ export function ExportPreflightDialog() {
   const { t, tp, formatNumber } = i18n;
   const rowId = useId();
   const showImposeControl = useImposeOptionsSpotlight();
+  const showPagePaperControl = usePagePaperSpotlight();
   const sources = useStudioShallow((s) => ({
     ...preflightSources(s),
     exportPreflight: s.exportPreflight,
@@ -99,12 +100,12 @@ export function ExportPreflightDialog() {
       {aside}
     </div>
   );
-  // Each Change opens Impose & Sewing Options on the section that holds its setting, and closing
-  // them asks for the same file again. A Signatures Map download offers no Change, except to check
-  // a printer that was never checked: that closes the Signatures Map first.
+  // Each Change opens Impose Options or Page & Paper on the section that holds its setting, and
+  // closing the dialog asks for the same file again. A Signatures download offers no Change, except to check
+  // a printer that was never checked: that closes the Signatures dialog first.
   const choice = (
     row: string, label: string, value: string, selector: string,
-    { action = t('preflight.change'), beacon = label, always = false } = {},
+    { action = t('preflight.change'), beacon = label, always = false, paper = false } = {},
   ) => (
     <>
       <dt id={`${rowId}-${row}`}>{label}</dt>
@@ -118,8 +119,10 @@ export function ExportPreflightDialog() {
             ariaDescribedBy={`${rowId}-${row}`}
             onClick={() => {
               cancelExportPreflight();
-              if (delivery) setSignaturesDialogOpen(false, { returnToImposeOptions: false });
-              showImposeControl(selector, beacon, { returnToPrintCheck: true, delivery: requested });
+              if (delivery) setSignaturesDialogOpen(false);
+              const back = { returnToPrintCheck: true, delivery: requested };
+              if (paper) showPagePaperControl({ selector, label: beacon }, back);
+              else showImposeControl(selector, beacon, back);
             }}
           >
             {action}
@@ -161,7 +164,7 @@ export function ExportPreflightDialog() {
               onClick={() => {
                 cancelExportPreflight();
                 if (delivery) {
-                  setSignaturesDialogOpen(false, { returnToImposeOptions: false });
+                  setSignaturesDialogOpen(false);
                 }
                 openInspector({
                   sections: listedSections,
@@ -221,8 +224,8 @@ export function ExportPreflightDialog() {
             {head(t('preflight.choices'))}
             <dl className={styles.rows}>
               {choice('sides', t('preflight.sides'), printSides(t, imposition), '[data-testid="select-duplex-mode-dialog"]')}
-              {choice('paper', t('preflight.paper'), printPaper(i18n, imposition), '[data-testid="select-sheet-preset-dialog"]')}
-              {choice('fold', t('impose.format'), printFold(t, imposition), '[data-testid="select-impose-format-dialog"]')}
+              {choice('paper', t('preflight.paper'), printPaper(i18n, imposition), '[data-testid="select-sheet-preset-dialog"]', { paper: true })}
+              {choice('fold', t('impose.format'), printFold(t, imposition), '[data-testid="select-impose-format-dialog"]', { paper: true })}
               {printerRow}
             </dl>
             <p className={styles.quiet}>{t('preflight.printerNote')}</p>

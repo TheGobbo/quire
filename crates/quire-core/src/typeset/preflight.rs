@@ -699,19 +699,8 @@ pub(super) fn collect_content_warnings(
         ));
     }
 
-    // Structure, preview and print should describe a single direction conflict identically.
-    if let Some(warning) = StructuredWarning::book_rtl_direction_mismatch(eff_lang, book) {
-        out.push(warning);
-    } else if layout.text_direction == TextDirection::Rtl
-        && layout.page_direction == PageDirection::Ltr
-    {
-        out.push(StructuredWarning::text_page_direction_mismatch(true));
-    } else if layout.text_direction == TextDirection::Ltr
-        && layout.page_direction == PageDirection::Rtl
-        && !is_cjk_traditionally_vertical_language(eff_lang)
-    {
-        out.push(StructuredWarning::text_page_direction_mismatch(false));
-    }
+    // Structure, preview, print and the volume settings describe a direction conflict identically.
+    out.extend(StructuredWarning::volume_direction_mismatch(eff_lang, book));
     if is_cjk_traditionally_vertical_language(eff_lang)
         && work.source_writing_mode != Some(SourceWritingMode::VerticalRl)
         && work.source_page_direction.is_none()

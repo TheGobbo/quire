@@ -231,13 +231,10 @@ pub struct VolumeSettingsView {
     /// Authoritative numeric validation ranges and defaults (`ContractBounds`).
     #[serde(default)]
     pub bounds: ContractBounds,
-    /// The imposition a new book starts with, for the Studio's reset controls.
+    /// The settings that differ from this book's defaults, by `set_typography` and
+    /// `set_imposition` patch field. `reset_settings` puts them back.
     #[serde(default)]
-    pub imposition_defaults: ImpositionSpec,
-    /// Whether Page & Paper's reset would change nothing: the default paper, fold and sheet margin,
-    /// and for a manuscript a Fit page with the default margins.
-    #[serde(default)]
-    pub page_paper_at_defaults: bool,
+    pub non_default: SettingFields,
     /// The smallest page width the current margins allow: inner + outer + the 20 mm text block.
     #[serde(default)]
     pub page_floor_width_mm: f64,
@@ -278,6 +275,18 @@ pub struct VolumeSettingsView {
     /// Monotonic session state version at the time this settings view was built.
     #[serde(default)]
     pub state_version: u64,
+}
+
+/// Settings named by their `TypographyPatch` and `ImpositionPatch` field. A nested patch such as
+/// `toc` counts as one setting.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+pub struct SettingFields {
+    #[cfg_attr(feature = "ts-rs", ts(type = "Array<keyof TypographyPatch>"))]
+    pub typography: Vec<String>,
+    #[cfg_attr(feature = "ts-rs", ts(type = "Array<keyof ImpositionPatch>"))]
+    pub imposition: Vec<String>,
 }
 
 fn default_chapter_label_word() -> ChapterLabelWord {
@@ -704,7 +713,7 @@ pub struct ChapterOverridePatch {
     pub drop_cap_asset: Option<Option<AssetId>>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS), ts(optional_fields))]
 #[serde(deny_unknown_fields)]

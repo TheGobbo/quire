@@ -146,6 +146,7 @@ export function QOptionsDialog<
   workspaceTestId,
   ariaBusy,
   initialSectionId,
+  initialView,
   sectionId: controlledSectionId,
   onSectionChange,
   revealSelector,
@@ -164,6 +165,7 @@ export function QOptionsDialog<
     values,
     preview,
     initialSectionId,
+    initialView,
     controlledSectionId,
     onSectionChange,
     revealSelector,
@@ -180,6 +182,7 @@ export function QOptionsDialog<
     setScrollEl(node);
   }, []);
   const [figureEl, setFigureEl] = useState<HTMLDivElement | null>(null);
+  const [figureScrollEl, setFigureScrollEl] = useState<HTMLDivElement | null>(null);
   const [box, setBox] = useState<{ w: number; h: number }>(() =>
     phone ? { w: 330, h: 138 } : { w: 560, h: 420 },
   );
@@ -198,7 +201,9 @@ export function QOptionsDialog<
   const jumpingRef = useRef(false);
   const closeButtonRef = useRef<HTMLDivElement | null>(null);
   const resetBtnWrapRef = useRef<HTMLSpanElement | null>(null);
-  const resetClickedRef = useRef(false);
+  /** The section whose reset was just pressed, until its focus hand-off runs or lapses. */
+  const resetClickedRef = useRef<string | null>(null);
+  const sectionReset = state.activeSection.reset;
 
   const tabsKey = `${open}:${narrowRail}:${phone}:${state.visibleSections.length}:${state.sectionId}`;
   const railScroll = useHorizontalScrollEdges(
@@ -208,6 +213,7 @@ export function QOptionsDialog<
   );
   const sideTabsScroll = useHorizontalScrollEdges(sideTabsRef, tabsKey, '[aria-selected="true"]');
   const sideScroll = useVerticalScrollEdges(scrollEl, open);
+  const figureScroll = useVerticalScrollEdges(figureScrollEl, open);
 
   // A taller preview or the keyboard can shrink the settings viewport. On short
   // phones the whole body scrolls and a field note only resizes its contents.
@@ -276,12 +282,17 @@ export function QOptionsDialog<
     // Not on return from a suspension: QDialog puts the remounted scroller back where it was.
   }, [alive, state.sectionId, focusRequest]);
 
-  // When Reset Defaults becomes disabled right after clicking it, hand focus to Close only if
-  // focus is still on the reset control or fell to document.body (never hijack mid-edit).
+  // When a section's reset becomes disabled right after clicking it, hand focus to Close only if
+  // focus is still on the reset control or fell to document.body (never hijack mid-edit). Another
+  // section's reset button is another control, so a section switch drops the hand-off.
   useEffect(() => {
-    if (!resetClickedRef.current) return;
-    if (footer?.reset?.atDefaults) {
-      resetClickedRef.current = false;
+    if (resetClickedRef.current === null) return;
+    if (resetClickedRef.current !== state.sectionId) {
+      resetClickedRef.current = null;
+      return;
+    }
+    if (sectionReset?.atDefaults) {
+      resetClickedRef.current = null;
       const active = document.activeElement;
       const onResetOrBody =
         !active ||
@@ -293,7 +304,7 @@ export function QOptionsDialog<
           ?.focus({ preventScroll: true });
       }
     }
-  }, [footer?.reset?.atDefaults]);
+  }, [sectionReset?.atDefaults, state.sectionId]);
 
   const handleOpenChange = useCallback(
     (next: boolean) => {
@@ -786,10 +797,25 @@ export function QOptionsDialog<
           data-agent-watch=""
           data-testid={preview.stageTestId}
           data-active-link={state.activePart ?? undefined}
+          data-scroll={previewResult.scroll ? '' : undefined}
           aria-busy={preview.pending ? true : undefined}
           onMouseDown={keepFocusOnPartPress}
         >
-          {previewResult.figure}
+          {previewResult.scroll ? (
+            <>
+              {previewResult.head && <div className={styles.optFigureHead}>{previewResult.head}</div>}
+              <div
+                ref={setFigureScrollEl}
+                className={styles.optFigureScroll}
+                data-q-slot="options-figure-scroll"
+              >
+                {previewResult.figure}
+              </div>
+              <QScrollCue visible={figureScroll.canScrollBottom} surface="bench" />
+            </>
+          ) : (
+            previewResult.figure
+          )}
           {preview.pending !== undefined && (
             <span className={styles.optStagePending}>
               <QPendingSpinner
@@ -894,7 +920,7 @@ export function QOptionsDialog<
             bounds={bounds}
             hideHeading={phone || Boolean(subjects) || state.visibleSections.length < 2}
             onChange={(patch, field?: OptionsFieldDef<V, TPart, TView>) => {
-              resetClickedRef.current = false;
+              resetClickedRef.current = null;
               if (field) state.handleFieldChange(patch, field, state.activeSection);
               else onChange(patch);
             }}
@@ -933,24 +959,30 @@ export function QOptionsDialog<
               <div className={styles.optFooter}>
                 <span className={styles.optFooterStart}>
                   {footer.start}
-                  {footer.reset && (
-                    <span ref={resetBtnWrapRef}>
-                      <QButton
-                        variant="ghost"
-                        size="sm"
-                        icon={footer.reset.icon}
-                        disabled={footer.reset.atDefaults}
-                        title={footer.reset.title}
-                        testId={footer.reset.testId}
-                        onClick={() => {
-                          resetClickedRef.current = true;
-                          void footer.reset?.onReset();
-                        }}
-                      >
-                        {footer.reset.label}
-                      </QButton>
-                    </span>
-                  )}
+                  {/* Close sits at the far end, so it keeps its place whether or not this section resets. */}
+                  <span ref={resetBtnWrapRef}>
+                    {footer.reset && sectionReset && (() => {
+                      const label = footer.reset.label(state.activeSection.label);
+                      const compact = phone && footer.reset.compactLabel;
+                      return (
+                        <QButton
+                          variant="ghost"
+                          size="sm"
+                          icon={footer.reset.icon}
+                          disabled={sectionReset.atDefaults}
+                          title={footer.reset.title ?? (compact ? label : undefined)}
+                          ariaLabel={compact ? label : undefined}
+                          testId={footer.reset.testId}
+                          onClick={() => {
+                            resetClickedRef.current = state.sectionId;
+                            void sectionReset.onReset();
+                          }}
+                        >
+                          {compact || label}
+                        </QButton>
+                      );
+                    })()}
+                  </span>
                 </span>
                 <span ref={closeButtonRef} className={styles.optFooterEnd}>
                   {footer.end ? (

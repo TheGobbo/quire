@@ -6,6 +6,7 @@ import {
   importEpubFromWelcome,
   openOptionsSection,
   openStudio,
+  openTab,
   startTutorialFromWelcome,
 } from './helpers';
 
@@ -294,7 +295,7 @@ test.describe('Pending dialog ownership', () => {
     const input = page.getByTestId('command-palette-input');
     let delivered: ReturnType<typeof finished>;
     const shelf = page.getByTestId('ribbon-open-bookshelf');
-    await page.getByTestId('ribbon-tab-file').click();
+    await openTab(page, 'file');
     await shelf.press('Enter');
     const loading = page.getByTestId('loading-dialog');
     try {
@@ -386,7 +387,7 @@ test('closing a panel leaves focus in a dialog opened before the next frame', as
   await openStudio(page);
   await importEpubFromWelcome(page, 'focus.epub', buildSampleEpub(), 'The Bindery Chronicles');
   const id = (name: string) => page.getByTestId(name);
-  await id('ribbon-tab-edit').click();
+  await id('ribbon-tab-manuscript').click();
   await page.clock.install();
   for (const [opener, panel] of [
     ['status-warnings', 'craft-inspector'],
@@ -442,23 +443,24 @@ test('focus-visible rings never clip in ribbons, segmented controls, filmstrips,
   await openTutorial(page);
 
   // File tab: leftmost and rightmost ribbon commands inside .toolbarTrack.
-  await page.getByTestId('ribbon-tab-file').click();
+  await openTab(page, 'file');
   await expectUnclippedFocusRing(page, page.getByTestId('ribbon-open-file'), 'File leftmost button');
-  await expectUnclippedFocusRing(page, page.getByTestId('ribbon-close-book'), 'File rightmost button');
+  await expectUnclippedFocusRing(page, page.getByTestId('ribbon-style-presets'), 'File rightmost button');
 
-  // Edit tab: leftmost and rightmost commands (including Illustrations, which previously clipped).
-  await page.getByTestId('ribbon-tab-edit').click();
-  await expectUnclippedFocusRing(page, page.getByTestId('ribbon-find-replace'), 'Edit leftmost button');
-  await expectUnclippedFocusRing(page, page.getByTestId('ribbon-open-images'), 'Edit rightmost button');
+  // Manuscript tab: leftmost and rightmost commands (including Illustrations, which previously clipped).
+  await openTab(page, 'manuscript');
+  await expectUnclippedFocusRing(page, page.getByTestId('ribbon-split-books'), 'Manuscript leftmost button');
+  await expectUnclippedFocusRing(page, page.getByTestId('ribbon-open-images'), 'Manuscript rightmost button');
 
-  // Typeset tab: top-row switch ring outside the track, inside .toolbarTrack.
-  await page.getByTestId('ribbon-tab-typeset').click();
+  // Design tab: top-row switch ring outside the track, inside .toolbarTrack.
+  await openTab(page, 'design');
   const topSwitch = await expectUnclippedFocusRing(
     page,
     page.getByTestId('switch-justify'),
-    'Typeset top-row switch',
+    'Design top-row switch',
   );
   expect(topSwitch.isInsetRing, 'switch keeps its focus ring outside the track').toBe(false);
+  await expectUnclippedFocusRing(page, page.getByTestId('ribbon-design-fonts'), 'Design Fonts & Ornaments button');
 
   // Header segmented control items inside .segRoot (overflow-x: auto) and .topBar (overflow-x: hidden).
   await expectUnclippedFocusRing(page, page.getByTestId('view-mode-edit'), 'View switch Edit');
@@ -472,7 +474,7 @@ test('focus-visible rings never clip in ribbons, segmented controls, filmstrips,
   );
 
   // Illustrations Studio: filmstrip cards inside .imageRail and placement segmented items.
-  await page.getByTestId('ribbon-tab-edit').click();
+  await openTab(page, 'manuscript');
   await page.getByTestId('ribbon-open-images').click();
   const imagesDialog = page.getByTestId('images-dialog');
   await expect(imagesDialog).toBeVisible();
@@ -503,7 +505,7 @@ test('focus-visible rings never clip in ribbons, segmented controls, filmstrips,
   await expect(imagesDialog).toBeHidden();
 
   // Book Options dialog: outward switch ring inside .optScroll (overflow-y: auto).
-  await page.getByTestId('ribbon-tab-typeset').click();
+  await openTab(page, 'design');
   await page.getByTestId('btn-more-typeset-options').click();
   const bookOptions = page.getByTestId('typeset-craft-dialog');
   await expect(bookOptions).toBeVisible();
@@ -532,23 +534,46 @@ test('focus-visible rings never clip on the sheet orientation pair and the Impos
   page,
 }) => {
   await openTutorial(page);
-  await page.getByTestId('ribbon-tab-impose').click();
+  await openTab(page, 'print');
   for (const id of ['sheet-orientation-portrait', 'sheet-orientation-landscape']) {
     await expectUnclippedFocusRing(page, page.getByTestId(id), `ribbon ${id}`);
+  }
+  // Group launchers are 14px tall: each ring clears its icon and stands out on the ribbon.
+  for (const [testId, name] of [
+    ['ribbon-impose-page-paper', 'Page & Paper launcher'],
+    ['ribbon-printer-options', 'Printer & duplex launcher'],
+  ] as const) {
+    const launcher = page.getByTestId(testId);
+    const ring = await expectUnclippedFocusRing(page, launcher, name);
+    const fit = await launcher.evaluate((el, offset) => {
+      const box = el.getBoundingClientRect();
+      const icon = el.querySelector('svg')!.getBoundingClientRect();
+      let bg = 'rgba(0, 0, 0, 0)';
+      for (let node: Element | null = el.parentElement; node && /rgba\(0, 0, 0, 0\)|transparent/.test(bg); node = node.parentElement) {
+        bg = getComputedStyle(node).backgroundColor;
+      }
+      return {
+        // The ring's inner edge is the box grown by the offset; the icon stays within it.
+        clear: icon.top >= box.top - offset && icon.bottom <= box.bottom + offset
+          && icon.left >= box.left - offset && icon.right <= box.right + offset,
+        bg,
+      };
+    }, ring.outlineOffset);
+    expect(fit.clear, `${name}: ring clears its icon`).toBe(true);
+    expect(ring.outlineColor, `${name}: ring differs from the ribbon`).not.toBe(fit.bg);
   }
 
   await page.getByTestId('ribbon-impose-options').click();
   const dialog = page.getByTestId('impose-options-dialog');
   await expect(dialog).toBeVisible();
-  await openOptionsSection(page, 'layout', 'impose-options-dialog');
   await page.getByTestId('impose-preview-sheet').click();
-  for (const id of [
-    'toggle-print-guides-dialog',
-    'btn-rotate-preview',
-    'impose-preview-side',
-    'sheet-orientation-portrait-dialog',
-    'sheet-orientation-landscape-dialog',
-  ]) {
+  for (const id of ['toggle-print-guides-dialog', 'btn-rotate-preview', 'impose-preview-side']) {
+    await expectUnclippedFocusRing(page, page.getByTestId(id), id);
+  }
+  await page.getByTestId('impose-options-close').click();
+  await page.getByTestId('ribbon-impose-page-paper').click();
+  await expect(page.getByTestId('page-paper-dialog')).toBeVisible();
+  for (const id of ['sheet-orientation-portrait-dialog', 'sheet-orientation-landscape-dialog']) {
     await expectUnclippedFocusRing(page, page.getByTestId(id), id);
   }
 });
@@ -558,7 +583,7 @@ test('a checked switch keeps its ring apart from the accent track, and fields sh
 }) => {
   await openTutorial(page);
 
-  await page.getByTestId('ribbon-tab-typeset').click();
+  await openTab(page, 'design');
   await page.getByTestId('btn-more-typeset-options').click();
   const bookOptions = page.getByTestId('typeset-craft-dialog');
   await expect(bookOptions).toBeVisible();
@@ -576,7 +601,7 @@ test('a checked switch keeps its ring apart from the accent track, and fields sh
   }
   await expect(bookOptions).toBeHidden();
 
-  await page.getByTestId('ribbon-tab-edit').click();
+  await openTab(page, 'manuscript');
   await page.getByTestId('ribbon-find-replace').click();
   const find = page.getByTestId('input-find-text');
   await expect(find).toBeVisible();
@@ -590,7 +615,7 @@ test('a checked switch keeps its ring apart from the accent track, and fields sh
 test('modal dialog shells suppress focus-visible outline on Shift', async ({ page }) => {
   await openTutorial(page);
 
-  await page.getByTestId('ribbon-tab-edit').click();
+  await openTab(page, 'manuscript');
   await page.getByTestId('ribbon-open-images').click();
   const dialog = page.locator('[data-q-slot="dialog"][data-testid="images-dialog"]');
   await expect(dialog).toBeVisible();
@@ -606,7 +631,7 @@ test('primary buttons paint a focus ring distinct from their fill in both light 
   page,
 }) => {
   await openTutorial(page);
-  await page.getByTestId('ribbon-tab-typeset').click();
+  await openTab(page, 'design');
 
   const checkedThemes = new Set<string>();
   for (let i = 0; i < 2; i += 1) {
@@ -625,7 +650,7 @@ test('primary buttons paint a focus ring distinct from their fill in both light 
     expect(ribbonPrimary.isInsetRing, `ribbonPrimary (${theme}): ring inside the ribbon`).toBe(true);
 
     // Check a standard .btn-primary in a dialog footer (Split into Books commit action).
-    await page.getByTestId('ribbon-tab-structure').click();
+    await openTab(page, 'manuscript');
     await page.getByTestId('ribbon-split-books').click();
     const splitDialog = page.getByTestId('split-books-dialog');
     await expect(splitDialog).toBeVisible();
@@ -649,7 +674,7 @@ test('primary buttons paint a focus ring distinct from their fill in both light 
       await splitDialog.getByTestId('dialog-dirty-discard').click();
     }
     await expect(splitDialog).toBeHidden();
-    await page.getByTestId('ribbon-tab-typeset').click();
+    await openTab(page, 'design');
 
     if (i === 0) {
       await page.getByTestId('btn-theme-toggle').click();

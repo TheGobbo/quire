@@ -2,8 +2,8 @@ import type { CSSProperties, ReactNode } from 'react';
 import { FoldGuides } from '@/components/FoldGuides';
 import { DiagramBook } from '@/ui/diagram';
 import type { SheetDiagramGeo } from './imposeDiagramGeometry';
-import type { ImposePreviewTab } from './imposeOptionsModel';
-import styles from './ImposeOptions.module.css';
+import type { ImposePreviewTab } from './imposePreviewStage';
+import styles from './ImposeFigures.module.css';
 
 type CssVars = CSSProperties & Record<`--${string}`, string | number | undefined>;
 type DataAttrs = Record<`data-${string}`, string | number | undefined>;

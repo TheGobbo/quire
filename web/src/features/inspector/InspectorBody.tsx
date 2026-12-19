@@ -20,7 +20,11 @@ import {
   warningActionsFor,
   warningChapter,
 } from '@/features/panels/inspectorWarnings';
-import { useImposeOptionsSpotlight, useRibbonSpotlight } from '@/features/ribbon/useRibbonSpotlight';
+import {
+  useImposeOptionsSpotlight,
+  usePagePaperSpotlight,
+  useRibbonSpotlight,
+} from '@/features/ribbon/useRibbonSpotlight';
 import { useTutorialSpacing } from '@/features/tutorial/TutorialRuntime';
 import { useI18n } from '@/i18n';
 import { nodeDisplayTitle } from '@/state/structureTree';
@@ -88,6 +92,7 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
   const i18n = useI18n();
   const showRibbonControl = useRibbonSpotlight();
   const showImposeControl = useImposeOptionsSpotlight();
+  const showPagePaperControl = usePagePaperSpotlight();
   const { t, formatNumber } = i18n;
   const {
     projectGen,
@@ -128,7 +133,6 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
     setSignaturesDialogOpen,
     selectVolume,
     setBookOptionsOpen,
-    setPagePaperOpen,
     setReplaceSourceOpen,
     setPageDesignTarget,
     setRibbonTab,
@@ -176,7 +180,6 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
     setSignaturesDialogOpen: s.setSignaturesDialogOpen,
     selectVolume: s.selectVolume,
     setBookOptionsOpen: s.setBookOptionsOpen,
-    setPagePaperOpen: s.setPagePaperOpen,
     setReplaceSourceOpen: s.setReplaceSourceOpen,
     setPageDesignTarget: s.setPageDesignTarget,
     setRibbonTab: s.setRibbonTab,
@@ -547,11 +550,13 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
   const runWarningAction = (act: GuidedWarningAction) => {
     if (act.dialog === 'imposeOptions') {
       showImposeControl(act.selector, act.beaconLabel);
+    } else if (act.dialog === 'pagePaper') {
+      // Page & Paper opens from Design and Print, so either tab stays put.
+      showPagePaperControl({ selector: act.selector, label: act.beaconLabel });
     } else if (act.dialog) {
       setRibbonTab(act.tab);
       if (act.dialog === 'signatures') setSignaturesDialogOpen(true);
       else if (act.dialog === 'bookOptions') setBookOptionsOpen(true);
-      else if (act.dialog === 'pagePaper') setPagePaperOpen(true);
       else if (act.dialog === 'replaceSource') setReplaceSourceOpen(true);
       else if (act.dialog === 'bookPages') setPageDesignTarget(act.bookPage);
       else setAssetsOpen(true);
@@ -572,7 +577,7 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
     });
     const settings = canTypeset
       ? actions
-      : actions.filter((act) => act.tab !== 'typeset' && act.tab !== 'edit' && act.tab !== 'structure');
+      : actions.filter((act) => act.tab !== 'design' && act.tab !== 'manuscript');
     const row = warningRowText(warn, settings, i18n);
     const page = warningPage(warn);
     const overrideNode = canTypeset ? overrideWarningNode(warn) : null;

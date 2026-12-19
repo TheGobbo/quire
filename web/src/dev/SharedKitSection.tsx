@@ -4,12 +4,13 @@ import {
   DRAG_HIT_TARGET_PX,
   type OptionsBoundsMap,
   type OptionsSectionDef,
+  type OptionsSectionReset,
   QBadge,
+  QBlurCommitInput,
   QButton,
   QCaseSegmented,
   QCheckbox,
   QCollapsibleSection,
-  QInput,
   QFilename,
   QOptionsDialog,
   QOptionsSheet,
@@ -21,15 +22,19 @@ import {
   QSheet,
   QSubGroup,
   QToggleChip,
+  type QDialogDirtyGuard,
   type QTextCase,
   useBlurCommitField,
   useDragFrame,
+  useOptionsDialogActions,
   useSingleFlightDryRun,
 } from '@/ui';
 import { Layers, Ruler, SlidersHorizontal } from '@/ui/icons';
 import styles from './KitchenSink.module.css';
 
 type StageTab = 'chapter' | 'spread' | 'pages';
+/** The options dialog's drawings: two figures and a long list that scrolls inside the stage. */
+type OptionsDemoView = 'chapter' | 'spread' | 'list';
 
 interface OptionsDemoValues {
   style: 'classic' | 'modern';
@@ -55,6 +60,31 @@ const OPTIONS_DEMO_DEFAULTS: OptionsDemoValues = {
   client: 'codex',
 };
 
+/**
+ * A preview figure's own buttons, like the Signatures map's PDF rows: each press leaves through the
+ * options dialog's guard, so a refused draft asks first.
+ */
+function GuardedListRows({ onPress }: { onPress: (row: number) => void }) {
+  const { requestGuard } = useOptionsDialogActions();
+  return (
+    <div role="list" aria-label="Signatures" className={styles.stageList} data-testid="ks-opt-list">
+      {Array.from({ length: 40 }, (_, i) => (
+        <div key={i} role="listitem" className={styles.stageListRow}>
+          <span>Signature {i + 1}</span>
+          <QButton
+            variant="secondary"
+            size="xs"
+            testId={`ks-opt-list-row-${i + 1}`}
+            onClick={() => requestGuard(() => onPress(i + 1))}
+          >
+            PDF
+          </QButton>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 export function SharedKitSection() {
   const { t } = useI18n();
   const [stageTab, setStageTab] = useState<StageTab>('chapter');
@@ -66,6 +96,8 @@ export function SharedKitSection() {
   const [sheetDemo, setSheetDemo] = useState<'auto' | 'full' | null>(null);
   const [optionsDialogOpen, setOptionsDialogOpen] = useState(false);
   const [optionsRailMode, setOptionsRailMode] = useState<'sections' | 'subjects'>('sections');
+  const [optionsStartView, setOptionsStartView] = useState<OptionsDemoView | undefined>(undefined);
+  const [listPressed, setListPressed] = useState<number | null>(null);
   const [demoSubjectId, setDemoSubjectId] = useState<string>('title');
   const [checks, setChecks] = useState<[boolean, boolean]>([true, false]);
   const [textCase, setTextCase] = useState<QTextCase>('small_caps');
@@ -83,7 +115,15 @@ export function SharedKitSection() {
     },
     'Enter at least one visible glyph',
   );
-  const optionsDemoSection: OptionsSectionDef<OptionsDemoValues, 'heading' | 'heads', 'chapter' | 'spread'> = {
+  // A refused glyph holds Close and every action that leaves the dialog, as the Studio dialogs do.
+  const ornamentGuard: QDialogDirtyGuard = {
+    dirty: Boolean(ornamentCommit.error),
+    message: t('dialog.unsavedChanges'),
+    keepLabel: t('dialog.keepEditing'),
+    discardLabel: t('common.discard'),
+    onDiscard: ornamentCommit.cancel,
+  };
+  const optionsDemoSection: OptionsSectionDef<OptionsDemoValues, 'heading' | 'heads', OptionsDemoView> = {
     id: 'ks-options-demo',
     label: 'QOptionsSheet & QOptionsField (property sheet, in-row cut)',
     icon: <SlidersHorizontal size={14} aria-hidden="true" />,
@@ -154,15 +194,13 @@ export function SharedKitSection() {
         label: 'Scene break glyph',
         control: 'custom',
         render: () => (
-          <QInput
-            ariaLabel="Commit-on-blur glyph (useBlurCommitField)"
-            value={ornamentCommit.draft ?? optValues.ornamentGlyph}
-            invalid={Boolean(ornamentCommit.error)}
-            title={ornamentCommit.error ?? 'Commits on blur or Enter; blank text is rejected.'}
+          <QBlurCommitInput
+            field={ornamentCommit}
+            committedValue={optValues.ornamentGlyph}
+            ariaLabel="Commit-on-blur glyph (QBlurCommitInput)"
+            title="Commits on blur or Enter; blank text is refused and held by the dialog guard."
             testId="ks-opt-ornament-glyph"
-            onChange={(val) => ornamentCommit.setDraft(val)}
-            onBlur={() => void ornamentCommit.commit()}
-            onEnter={() => void ornamentCommit.commit()}
+            errorTestId="ks-opt-ornament-glyph-error"
           />
         ),
       },
@@ -212,33 +250,37 @@ export function SharedKitSection() {
     ],
   };
 
+  // Each section resets only its own settings, as the Studio dialogs do through the core.
+  const demoSectionReset = (keys: readonly (keyof OptionsDemoValues)[]): OptionsSectionReset => ({
+    atDefaults: keys.every(
+      (key) => JSON.stringify(optValues[key]) === JSON.stringify(OPTIONS_DEMO_DEFAULTS[key]),
+    ),
+    onReset: () =>
+      setOptValues((prev) => ({
+        ...prev,
+        ...Object.fromEntries(keys.map((key) => [key, OPTIONS_DEMO_DEFAULTS[key]])),
+      })),
+  });
   const optionsDialogSections: readonly OptionsSectionDef<
     OptionsDemoValues,
     'heading' | 'heads',
-    'chapter' | 'spread'
+    OptionsDemoView
   >[] = [
     {
       id: 'opener',
       label: 'Chapter Opener',
       view: 'chapter',
       items: [optionsDemoSection.items[0], optionsDemoSection.items[2], optionsDemoSection.items[3]],
+      reset: demoSectionReset(['style', 'ornamentGlyph', 'accentTargets']),
     },
     {
       id: 'heads',
       label: 'Running Heads',
       view: 'spread',
       items: [optionsDemoSection.items[1]],
+      reset: demoSectionReset(['runningHeads', 'headSizePt', 'headCase']),
     },
   ];
-  const optAtDefaults =
-    optValues.style === OPTIONS_DEMO_DEFAULTS.style &&
-    optValues.runningHeads === OPTIONS_DEMO_DEFAULTS.runningHeads &&
-    optValues.headSizePt === OPTIONS_DEMO_DEFAULTS.headSizePt &&
-    optValues.headCase === OPTIONS_DEMO_DEFAULTS.headCase &&
-    optValues.ornamentGlyph === OPTIONS_DEMO_DEFAULTS.ornamentGlyph &&
-    optValues.accentTargets.headings === OPTIONS_DEMO_DEFAULTS.accentTargets.headings &&
-    optValues.accentTargets.rules === OPTIONS_DEMO_DEFAULTS.accentTargets.rules &&
-    optValues.client === OPTIONS_DEMO_DEFAULTS.client;
 
   const dryRun = useSingleFlightDryRun<number, { value: number; state_version: number }>({
     execute: (n) =>
@@ -577,6 +619,7 @@ export function SharedKitSection() {
               testId="ks-open-options-dialog"
               onClick={() => {
                 setOptionsRailMode('sections');
+                setOptionsStartView(undefined);
                 setOptionsDialogOpen(true);
               }}
             >
@@ -585,9 +628,22 @@ export function SharedKitSection() {
             <QButton
               variant="secondary"
               size="xs"
+              testId="ks-open-options-list"
+              onClick={() => {
+                setOptionsRailMode('sections');
+                setOptionsStartView('list');
+                setOptionsDialogOpen(true);
+              }}
+            >
+              Open QOptionsDialog (scrolling list stage)
+            </QButton>
+            <QButton
+              variant="secondary"
+              size="xs"
               testId="ks-open-options-subjects"
               onClick={() => {
                 setOptionsRailMode('subjects');
+                setOptionsStartView(undefined);
                 setOptionsDialogOpen(true);
               }}
             >
@@ -610,9 +666,11 @@ export function SharedKitSection() {
             }
             testId="ks-options-dialog"
             sections={optionsDialogSections}
+            initialView={optionsStartView}
             values={optValues}
             bounds={OPTIONS_DEMO_BOUNDS}
             onChange={(patch) => setOptValues((prev) => ({ ...prev, ...patch }))}
+            dirtyGuard={ornamentGuard}
             sideNotice={
               optionsRailMode === 'subjects' ? (
                 <QBadge tone="neutral">Editing subject: {demoSubjectId}</QBadge>
@@ -638,8 +696,19 @@ export function SharedKitSection() {
               views: [
                 { id: 'chapter', label: 'Chapter' },
                 { id: 'spread', label: 'Body Spread' },
+                { id: 'list', label: 'List', testId: 'ks-opt-view-list' },
               ],
-              render: ({ view, values: v, activePart, linkPartProps }) => ({
+              render: ({ view, values: v, activePart, linkPartProps }) => view === 'list' ? {
+                // A list longer than the stage scrolls inside it, under a scroll cue.
+                scroll: true,
+                head: (
+                  <span className={styles.stageListHead} data-testid="ks-opt-list-head">
+                    40 signatures · the head stays above the rows
+                  </span>
+                ),
+                caption: `Pressed: ${listPressed ?? 'none'}`,
+                figure: <GuardedListRows onPress={setListPressed} />,
+              } : ({
                 notToScale: true,
                 notToScaleLabel: 'Not to scale',
                 notToScaleTip: 'Schematic preview showing linked part state.',
@@ -692,10 +761,9 @@ export function SharedKitSection() {
             }}
             footer={{
               reset: {
-                label: 'Reset Defaults',
-                atDefaults: optAtDefaults,
+                label: (section) => t('common.resetSection', { section }),
+                compactLabel: t('common.reset'),
                 testId: 'ks-opt-dialog-reset',
-                onReset: () => setOptValues(OPTIONS_DEMO_DEFAULTS),
               },
               closeLabel: 'Close',
               closeTestId: 'ks-opt-dialog-close',

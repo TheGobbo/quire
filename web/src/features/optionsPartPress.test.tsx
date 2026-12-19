@@ -43,9 +43,8 @@ const dialogs: readonly {
   {
     name: 'Impose Options',
     stage: 'impose-preview-stage',
-    part: 'cells',
-    view: 'impose-preview-sheet',
-    list: true,
+    part: 'center',
+    view: 'impose-preview-duplex',
     show: (store) => store.getState().setImposeOptionsOpen(true),
     body: <ImposeOptionsDialog />,
   },

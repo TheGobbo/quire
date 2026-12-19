@@ -10,6 +10,7 @@ import { SheetControls } from '@/features/ribbon/SheetControls';
 import { trimClearanceLabels } from '@/features/printSummary';
 import { useDirtyGuard, useDirtyState } from '@/features/useDirtyGuard';
 import { useI18n } from '@/i18n';
+import type { RibbonTabId } from '@/state/studioStore';
 import {
   QBadge,
   QButton,
@@ -42,13 +43,12 @@ import {
   Creep,
   FileDown,
   FileEdit,
+  FileText,
   FolderOpen,
-  FolderTree,
   Layers,
   OrientLandscape,
   OrientPortrait,
   PanelLeft,
-  Pencil,
   Printer,
   RotateCcw,
   SheetFold,
@@ -58,7 +58,6 @@ import styles from './KitchenSink.module.css';
 import { sampleText, toolbarStyle, type KitchenCase } from './kitchenCase';
 
 type ContainerPreset = 'desktop' | 'compact' | 'phone';
-type RibbonDemoTab = 'file' | 'structure' | 'edit' | 'typeset' | 'impose';
 type PreviewDemoTab = 'signatures' | 'sheet' | 'duplex' | 'creep';
 type ViewDemoMode = 'edit' | 'spread' | 'imposed';
 
@@ -140,7 +139,7 @@ export function PatternsAndBehaviorSection({ onRaiseToast, replay }: PatternsAnd
   const narrowViewport = useMediaQuery('(max-width: 560px)');
   const [containerWidth, setContainerWidth] = useState<ContainerPreset>('desktop');
   const compactRibbonTabs = containerWidth === 'phone' || narrowViewport;
-  const [ribbonTab, setRibbonTab] = useState<RibbonDemoTab>('impose');
+  const [ribbonTab, setRibbonTab] = useState<RibbonTabId>('print');
   const [previewTab, setPreviewTab] = useState<PreviewDemoTab>('sheet');
   const [viewMode, setViewMode] = useState<ViewDemoMode>('spread');
   const [imp, setImp] = useState<ImpositionSpec>(INITIAL_IMP);
@@ -300,7 +299,7 @@ export function PatternsAndBehaviorSection({ onRaiseToast, replay }: PatternsAnd
             </div>
 
             <div className={styles.tabBarSurface}>
-              <QTabs<RibbonDemoTab> value={ribbonTab} onChange={setRibbonTab} testId="ks-ribbon-tabs">
+              <QTabs<RibbonTabId> value={ribbonTab} onChange={setRibbonTab} testId="ks-ribbon-tabs">
                 <QTabsList
                   compact={compactRibbonTabs}
                   ariaLabel={t('ribbon.tabsAria')}
@@ -315,58 +314,68 @@ export function PatternsAndBehaviorSection({ onRaiseToast, replay }: PatternsAnd
                     {t('ribbon.tab.file')}
                   </QTabsTab>
                   <QTabsTab
-                    value="structure"
-                    icon={<FolderTree size={15} />}
-                    ariaLabel={t('ribbon.tab.structure')}
-                    title={compactRibbonTabs ? t('ribbon.tab.structure') : undefined}
+                    value="manuscript"
+                    icon={<FileEdit size={15} />}
+                    ariaLabel={t('ribbon.tab.manuscript')}
+                    title={compactRibbonTabs ? t('ribbon.tab.manuscript') : undefined}
                   >
-                    {t('ribbon.tab.structure')}
+                    {t('ribbon.tab.manuscript')}
                   </QTabsTab>
                   <QTabsTab
-                    value="edit"
-                    icon={<Pencil size={15} />}
-                    ariaLabel={t('ribbon.tab.edit')}
-                    title={compactRibbonTabs ? t('ribbon.tab.edit') : undefined}
-                  >
-                    {t('ribbon.tab.edit')}
-                  </QTabsTab>
-                  <QTabsTab
-                    value="typeset"
+                    value="design"
                     icon={<Type size={15} />}
-                    ariaLabel={t('ribbon.tab.typeset')}
-                    title={compactRibbonTabs ? t('ribbon.tab.typeset') : undefined}
+                    ariaLabel={t('ribbon.tab.design')}
+                    title={compactRibbonTabs ? t('ribbon.tab.design') : undefined}
                   >
-                    {t('ribbon.tab.typeset')}
+                    {t('ribbon.tab.design')}
                   </QTabsTab>
                   <QTabsTab
-                    value="impose"
+                    value="print"
                     icon={<Printer size={15} />}
-                    ariaLabel={t('ribbon.tab.impose')}
-                    title={compactRibbonTabs ? t('ribbon.tab.impose') : undefined}
+                    ariaLabel={t('ribbon.tab.print')}
+                    title={compactRibbonTabs ? t('ribbon.tab.print') : undefined}
                   >
-                    {t('ribbon.tab.impose')}
+                    {t('ribbon.tab.print')}
                   </QTabsTab>
                 </QTabsList>
               </QTabs>
             </div>
 
-            {/* Real production QToolbar + SheetControls + PrinterControls + pinned trailing Output group */}
+            {/* Real production QToolbar + SheetControls (with the group launcher) + PrinterControls + pinned trailing Output group */}
             <div
               className={styles.ribbonWrap}
               data-testid="ks-ribbon-toolbar-wrap"
               style={toolbarStyle(replay?.sample === 'ribbon' ? replay.width : undefined)}
             >
               <QToolbar
-                ariaLabel={t('ribbon.tab.impose')}
+                ariaLabel={t('ribbon.tab.print')}
                 testId="ks-ribbon-toolbar"
                 scrollLeftLabel={t('ribbon.scrollLeft')}
                 scrollRightLabel={t('ribbon.scrollRight')}
               >
-                <QToolbarGroup label={t('impose.group.sheet')}>
+                <QToolbarGroup
+                  label={t('impose.group.sheet')}
+                  launcher={{
+                    label: t('typeset.pagePaper'),
+                    title: t('tip.pagePaper'),
+                    icon: <FileText />,
+                    testId: 'ks-ribbon-sheet-launcher',
+                    onClick: () => onRaiseToast('ok', t('typeset.pagePaper')),
+                  }}
+                >
                   <SheetControls imp={imp} onPatch={patchImp} />
                 </QToolbarGroup>
                 <QToolbarSeparator />
-                <QToolbarGroup label={t('impose.group.printer')}>
+                <QToolbarGroup
+                  label={t('impose.group.printer')}
+                  launcher={{
+                    label: t('impose.section.duplex'),
+                    title: `${t('impose.optionsButton')} · ${t('impose.section.duplex')}`,
+                    icon: <Printer />,
+                    testId: 'ks-ribbon-printer-launcher',
+                    onClick: () => onRaiseToast('ok', t('impose.section.duplex')),
+                  }}
+                >
                   <PrinterControls imp={imp} onPatch={patchImp} />
                 </QToolbarGroup>
                 <QToolbarSeparator />
@@ -445,7 +454,7 @@ export function PatternsAndBehaviorSection({ onRaiseToast, replay }: PatternsAnd
                 testId="ks-fit-segmented"
                 onChange={setPreviewTab}
                 options={[
-                  { value: 'signatures', label: t('impose.preview.tabSignatures'), icon: <Layers size={15} /> },
+                  { value: 'signatures', label: t('impose.preview.tabFolding'), icon: <Layers size={15} /> },
                   { value: 'sheet', label: t('impose.preview.tabSheet'), icon: <SheetFold size={15} /> },
                   { value: 'duplex', label: t('impose.preview.tabDuplex'), icon: <Printer size={15} /> },
                   { value: 'creep', label: t('impose.preview.tabCreep'), icon: <Creep size={15} /> },
@@ -805,7 +814,7 @@ export function PatternsAndBehaviorSection({ onRaiseToast, replay }: PatternsAnd
                 });
               }}
             >
-              {t('bookOpt.resetDefaults')}
+              {t('common.reset')}
             </QButton>
             <div className={styles.chipRow}>
               <QButton

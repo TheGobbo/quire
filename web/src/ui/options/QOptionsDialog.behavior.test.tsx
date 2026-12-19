@@ -181,3 +181,104 @@ describe('QOptionsDialog flush, subjects rail grouping, and controlled preview v
     act(() => root.unmount());
   });
 });
+
+describe('QOptionsDialog section reset', () => {
+  afterEach(() => {
+    document.body.innerHTML = '';
+  });
+
+  function renderResetDialog(onReset: (id: string) => void) {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    let atDefaults: Record<string, boolean> = { fonts: false, notes: true };
+    const sectionsFor = (): readonly OptionsSectionDef<Values>[] => [
+      {
+        id: 'fonts',
+        label: 'Fonts',
+        items: [{ id: 'title', label: 'Title', control: 'text' }],
+        reset: { atDefaults: atDefaults.fonts, onReset: () => onReset('fonts') },
+      },
+      { id: 'cover', label: 'Cover', items: [{ id: 'title', label: 'Title', control: 'text' }] },
+      {
+        id: 'notes',
+        label: 'Notes',
+        items: [{ id: 'title', label: 'Title', control: 'text' }],
+        reset: { atDefaults: atDefaults.notes, onReset: () => onReset('notes') },
+      },
+    ];
+    const render = () =>
+      act(() => {
+        root.render(
+          <QOptionsDialog<Values>
+            open
+            onOpenChange={() => {}}
+            title="Options"
+            sections={sectionsFor()}
+            values={{ title: 'Draft' }}
+            onChange={() => {}}
+            footer={{
+              reset: { label: (section) => `Reset ${section}`, testId: 'opt-reset' },
+              closeLabel: 'Close',
+              closeTestId: 'opt-close',
+            }}
+          />,
+        );
+      });
+    render();
+    const reset = () => document.querySelector<HTMLButtonElement>('[data-testid="opt-reset"]');
+    const close = () => document.querySelector<HTMLButtonElement>('[data-testid="opt-close"]')!;
+    const openSection = (id: string) =>
+      act(() => document.querySelector<HTMLElement>(`[data-testid="options-section-${id}"]`)!.click());
+    const setAtDefaults = (next: Record<string, boolean>) => {
+      atDefaults = next;
+      render();
+    };
+    return { root, reset, close, openSection, setAtDefaults };
+  }
+
+  it('names the active section, resets only it, and keeps Close in place where a section has no reset', () => {
+    const onReset = vi.fn();
+    const { root, reset, close, openSection } = renderResetDialog(onReset);
+
+    expect(reset()?.textContent).toBe('Reset Fonts');
+    expect(reset()?.getAttribute('aria-disabled')).not.toBe('true');
+    act(() => reset()!.click());
+    expect(onReset.mock.calls).toEqual([['fonts']]);
+
+    openSection('cover');
+    expect(reset()).toBeNull();
+    expect(close()).not.toBeNull();
+
+    openSection('notes');
+    expect(reset()?.textContent).toBe('Reset Notes');
+    expect(reset()?.getAttribute('aria-disabled')).toBe('true');
+
+    act(() => root.unmount());
+  });
+
+  it('hands focus to Close once the section is at its defaults, and drops the hand-off on a section switch', () => {
+    const { root, reset, close, openSection, setAtDefaults } = renderResetDialog(() => {});
+
+    act(() => {
+      reset()!.focus();
+      reset()!.click();
+    });
+    setAtDefaults({ fonts: true, notes: true });
+    expect(document.activeElement).toBe(close());
+
+    // A reset still waiting when the user moves on never pulls focus out of another section.
+    setAtDefaults({ fonts: false, notes: false });
+    act(() => {
+      reset()!.focus();
+      reset()!.click();
+    });
+    openSection('notes');
+    const notesReset = reset()!;
+    notesReset.focus();
+    setAtDefaults({ fonts: true, notes: true });
+    expect(document.activeElement).not.toBe(close());
+
+    act(() => root.unmount());
+  });
+});

@@ -51,6 +51,7 @@ import {
   type ImageSpecPatch,
   type ImposedOutput,
   type ImpositionPatch,
+  type SettingResetFields,
   type ImpositionPreviewQuery,
   type ImpositionPreviewResult,
   type ImpositionSpec,
@@ -1287,11 +1288,17 @@ export class WasmWorkerQuireClient implements QuireClient {
   }
 
   setImposition(volumeId: number, patch: ImpositionPatch): Promise<VolumeSettingsView> {
-    return this.command({ set_imposition: { volume_id: volumeId, patch, reset_page_paper: false } });
+    return this.command({ set_imposition: { volume_id: volumeId, patch } });
   }
 
-  resetPagePaper(volumeId: number): Promise<VolumeSettingsView> {
-    return this.command({ set_imposition: { volume_id: volumeId, patch: {}, reset_page_paper: true } });
+  resetSettings(volumeId: number, fields: SettingResetFields): Promise<VolumeSettingsView> {
+    return this.command({
+      reset_settings: {
+        volume_id: volumeId,
+        typography: [...(fields.typography ?? [])],
+        imposition: [...(fields.imposition ?? [])],
+      },
+    });
   }
 
   previewImposition(

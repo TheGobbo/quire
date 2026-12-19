@@ -23,7 +23,7 @@ use crate::images::{
     inspect_layout_artwork, measure_batch_dpi, resolve_asset, validate_and_decode_image_asset,
 };
 use crate::impose::{
-    ImpositionSpec, PageSource, book_print_preflight, page_fit_fixes, plan_signatures_for_document,
+    PageSource, book_print_preflight, page_fit_fixes, plan_signatures_for_document,
     upright_page_scale,
 };
 use crate::model::{
@@ -444,13 +444,18 @@ impl QuireSession {
             estimate = plan_signatures_for_document(page_basis, &vol.imposition);
             &estimate
         };
-        let (imposition_summary, structured_warnings) = book_print_preflight(
+        let (imposition_summary, mut structured_warnings) = book_print_preflight(
             page_basis,
             &vol.imposition,
             vol.paper_caliper_mm,
             active_plan,
             print_source,
         );
+        // A direction conflict follows from the settings alone, so it shows before any compile.
+        if let Some(work) = project.work() {
+            let lang = work.language_for(&vol.layout).unwrap_or("");
+            structured_warnings.extend(StructuredWarning::volume_direction_mismatch(lang, vol));
+        }
         let warnings = structured_warnings
             .iter()
             .map(|w| w.message.clone())
@@ -557,8 +562,7 @@ impl QuireSession {
             artwork_diagnostics,
             toc_preview,
             bounds: ContractBounds::current(),
-            imposition_defaults: ImpositionSpec::default(),
-            page_paper_at_defaults: super::layout_ops::page_paper_at_defaults(project, vol),
+            non_default: super::defaults::non_default(project, vol),
             page_floor_width_mm,
             page_floor_height_mm,
             margins_held: vol

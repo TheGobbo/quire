@@ -43,6 +43,7 @@ import type {
   ReplaceTextOptions,
   RuleSamplePair,
   RuntimeInfo,
+  SettingResetFields,
   SmartRule,
   SmartTypographyOptions,
   StructureReport,
@@ -57,7 +58,8 @@ import type { I18nContextValue } from '@/i18n';
 import type { ToastNotice } from '@/ui';
 import type { RenderedSheets } from './renderedSheets';
 
-export type RibbonTabId = 'file' | 'structure' | 'edit' | 'typeset' | 'impose';
+/** File holds book-level commands; each other tab works on one canvas view (`ribbonTabs.ts`). */
+export type RibbonTabId = 'file' | 'manuscript' | 'design' | 'print';
 export type CanvasViewMode = 'spread' | 'edit' | 'imposed';
 export type InspectorTabId = 'trailing' | 'widows' | 'images' | 'overrides' | 'warnings';
 export type LeftPaneTab = 'literary' | 'physical';
@@ -81,18 +83,21 @@ export interface HeldExportImposed {
   volId: number;
 }
 
-/** Where closing Impose Options leads: back to the check of the file it was opened from. */
+/**
+ * Where closing Impose Options or Page & Paper leads: back to the check of the file it was opened
+ * from.
+ */
 export interface PrintCheckReturn {
   returnToPrintCheck?: boolean;
   delivery?: SignaturesDelivery;
 }
 
-/** A Signatures Map download: one signature's PDF or the ZIP of all of them. */
+/** A Signatures download: one signature's PDF or the ZIP of all of them. */
 export type SignaturesDelivery =
   | { type: 'signature'; signatureIndex: number }
   | { type: 'all_signatures_zip' };
 
-/** Non-default download target gated by the export preflight (e.g. Signatures Map downloads). */
+/** Non-default download target gated by the export preflight (e.g. Signatures downloads). */
 export type ExportPreflightDelivery = SignaturesDelivery & {
   /** Absent until the initial safety checks allow rendering the requested file. */
   file?: PrintExport;
@@ -105,7 +110,7 @@ export type ExportPreflightDelivery = SignaturesDelivery & {
 export interface ExportPreflightState {
   kind: 'reading' | 'imposed';
   imposed?: HeldExportImposed;
-  /** Present when confirming the preflight delivers a Signatures Map export instead of the full PDF. */
+  /** Present when confirming the preflight delivers a Signatures export instead of the full PDF. */
   delivery?: ExportPreflightDelivery;
 }
 
@@ -137,18 +142,17 @@ export type StudioModal =
   | { kind: 'assets'; returnToBookOptions: boolean }
   | { kind: 'images'; target?: { assetId: string; occurrenceKey?: string } }
   | { kind: 'bookOptions' }
-  /** Page & Paper: the sheet, fold, page size and margins of a manuscript. */
-  | { kind: 'pagePaper' }
+  /**
+   * Page & Paper: the sheet, fold, fit and binding of any book, and the page size, text direction
+   * and margins of a manuscript. `returnToPrintCheck` works as it does for Impose Options.
+   */
+  | { kind: 'pagePaper'; returnToPrintCheck?: true; delivery?: SignaturesDelivery }
   /**
    * `returnToPrintCheck` asks for the same file again when it closes, which opens its check:
-   * Print Sheets PDF, or the Signatures Map download `delivery` names.
+   * Print Sheets PDF, or the Signatures download `delivery` names.
    */
   | { kind: 'imposeOptions'; returnToPrintCheck?: true; delivery?: SignaturesDelivery }
-  /**
-   * `returnToImposeOptions` reopens Impose Options when the Signatures Map closes, with the
-   * `returnToPrintCheck` and `delivery` it had.
-   */
-  | { kind: 'signatures'; returnToImposeOptions: boolean; returnToPrintCheck?: true; delivery?: SignaturesDelivery }
+  | { kind: 'signatures' }
   | { kind: 'pageDesign'; target: PageDesignTarget }
   /** Split into Books, with an optional suggested pages-per-book target. */
   | { kind: 'splitBooks'; targetPages?: number }
@@ -600,8 +604,9 @@ export interface StudioActions {
   returnToInspectorFromPeek: () => void;
   setCanvasView: (view: CanvasViewMode, opts?: { syncPosition?: boolean }) => void;
   /**
-   * Canvas view switcher (TopBar): Spread → spread view (and Impose tab falls back to Typeset);
-   * Text → Edit tab + edit view; Sheets → Impose tab + imposed view. Never auto-imposes.
+   * Canvas view switcher (TopBar): each view selects its own tab (Text → Manuscript, Spread →
+   * Design, Sheets → Print; `ribbonTabs.ts`). An imported PDF has no Design tab, so its Spread
+   * keeps the tab it was on. Never auto-imposes.
    */
   switchCanvasView: (view: CanvasViewMode, opts?: { syncPosition?: boolean }) => void;
   setLeftPaneTab: (tab: LeftPaneTab) => void;
@@ -641,10 +646,13 @@ export interface StudioActions {
   /** Opening the Illustrations gallery re-reads the image list first. */
   setImagesModalOpen: (open: boolean, focusAssetId?: string | null, focusOccurrenceKey?: string) => void;
   setBookOptionsOpen: (open: boolean) => void;
-  /** Manuscripts only: a PDF keeps its own page size. */
-  setPagePaperOpen: (open: boolean) => void;
+  /**
+   * Any book: a PDF gets the paper and how its pages fit the sheet, a manuscript also its page
+   * size, text direction and margins.
+   */
+  setPagePaperOpen: (open: boolean, options?: PrintCheckReturn) => void;
   setImposeOptionsOpen: (open: boolean, options?: PrintCheckReturn) => void;
-  setSignaturesDialogOpen: (open: boolean, options?: { returnToImposeOptions?: boolean }) => void;
+  setSignaturesDialogOpen: (open: boolean) => void;
   setPageDesignTarget: (
     target: PageDesignTarget | null,
     opts?: { skipReturnToBookOptions?: boolean },
@@ -791,10 +799,11 @@ export interface StudioActions {
   stageImposition: (patch: ImpositionPatch) => void;
   updateImposition: (patch: ImpositionPatch, onInvalid?: (message: string) => void) => Promise<boolean>;
   /**
-   * Puts the paper, fold, sheet margin, page size and margins back to a new book's in one core
-   * command and one undo step. True once the core confirmed it.
+   * Puts the named settings of the active book back to its defaults in one core command and one
+   * undo step, after every edit already sent or staged. Names already at their default are left
+   * out. True once the core confirmed it, or when nothing was left to reset.
    */
-  resetPagePaper: () => Promise<boolean>;
+  resetSettings: (fields: SettingResetFields) => Promise<boolean>;
   compileActiveVolume: (opts?: { preservePage?: boolean }) => Promise<BookDiagnostics | null>;
   imposeActiveVolume: () => Promise<RenderedSheets | null>;
   downloadSignaturePdf: (signatureIndex: number) => Promise<void>;

@@ -1317,7 +1317,7 @@
           "beidseitig"
         ]
       },
-      "notes": "The printer mode choices use the plain 'Both sides' and 'Both sides by hand' (the same words on the Impose ribbon and in Impose Options); 'duplex' stays in section titles, hints and Ctrl+K. In pt-BR and fr, 'frente e verso' / 'recto verso' are standard in prose and menus; compact 'Duplex' is retained in the 4-tab imposition preview switcher where 'Frente / Verso' / 'Recto / Verso' is the adjacent tab."
+      "notes": "The printer mode choices use the plain 'Both sides' and 'Both sides by hand' (the same words on the Print ribbon and in Impose Options); 'duplex' stays in section titles, hints and Ctrl+K. In pt-BR and fr, 'frente e verso' / 'recto verso' are standard in prose and menus; compact 'Duplex' is retained in the 4-tab imposition preview switcher where 'Frente / Verso' / 'Recto / Verso' is the adjacent tab."
     },
     {
       "id": "flip-edge",
@@ -1719,24 +1719,29 @@
     },
     {
       "id": "signatures-map",
-      "term": "Signatures Map",
+      "term": "Signatures (dialog) and its signature map",
       "domain": "imposition",
       "partOfSpeech": "noun",
-      "description": "Dialog showing the exact page order of every signature, gathering modes, blank placement, flyleaves, and per-signature PDF reprints.",
+      "description": "The Signatures dialog, named the same on the Print ribbon: gathering modes, page range, blank placement and flyleaves, beside its Map view with the page order of every signature and per-signature PDF reprints.",
       "preferred": {
         "en": [
-          "Signatures Map"
+          "Signatures",
+          "signature map"
         ],
         "pt-BR": [
-          "Mapa de cadernos"
+          "Cadernos",
+          "mapa de cadernos"
         ],
         "es": [
-          "Mapa de cuadernillos"
+          "Cuadernillos",
+          "mapa de cuadernillos"
         ],
         "fr": [
-          "Plan des cahiers"
+          "Cahiers",
+          "plan des cahiers"
         ],
         "de": [
+          "Lagen",
           "Lagenplan"
         ]
       }
@@ -3909,7 +3914,7 @@
       "term": "ribbon",
       "domain": "studio",
       "partOfSpeech": "noun",
-      "description": "Top tabbed workspace toolbar grouping File, Structure, Edit, Typeset, and Impose commands.",
+      "description": "Top tabbed workspace toolbar: File, then one tab per canvas view (Manuscript with Text, Design with Spread, Print with Sheets).",
       "preferred": {
         "en": [
           "ribbon"
@@ -3926,6 +3931,164 @@
         "de": [
           "Leiste",
           "Werkzeugleiste"
+        ]
+      },
+      "forbidden": {
+        "en": [
+          {
+            "pattern": "(?:Typeset|Impose|Structure|Edit) →",
+            "match": "regex",
+            "caseSensitive": true,
+            "reason": "The ribbon tabs are File, Manuscript, Design and Print; a menu path names one of them.",
+            "rejects": [
+              "select them under Typeset → Font",
+              "Use Impose → Options"
+            ]
+          }
+        ],
+        "pt-BR": [
+          {
+            "pattern": "(?:Diagramar|Impor|Estrutura|Editar) →",
+            "match": "regex",
+            "caseSensitive": true,
+            "reason": "As abas da faixa são Arquivo, Manuscrito, Design e Impressão; um caminho de menu nomeia uma delas.",
+            "rejects": [
+              "escolhê-los em Diagramar → Fonte",
+              "Use Impor → Opções"
+            ]
+          }
+        ],
+        "es": [
+          {
+            "pattern": "(?:Maquetar|Imponer|Estructura|Editar) →",
+            "match": "regex",
+            "caseSensitive": true,
+            "reason": "Las pestañas de la cinta son Archivo, Manuscrito, Diseño e Impresión; una ruta de menú nombra una de ellas.",
+            "rejects": [
+              "elegirlos en Maquetar → Fuente",
+              "Usa Imponer → Opciones"
+            ]
+          }
+        ],
+        "fr": [
+          {
+            "pattern": "(?:Composer|Imposer|Structure|Édition) →",
+            "match": "regex",
+            "caseSensitive": true,
+            "reason": "Les onglets du ruban sont Fichier, Manuscrit, Mise en page et Impression ; un chemin de menu en nomme un.",
+            "rejects": [
+              "les choisir dans Composer → Police",
+              "Utilisez Imposer → Options"
+            ]
+          }
+        ],
+        "de": [
+          {
+            "pattern": "(?:Satz|Ausschießen|Struktur|Bearbeiten) →",
+            "match": "regex",
+            "caseSensitive": true,
+            "reason": "Die Reiter der Leiste sind Datei, Manuskript, Gestaltung und Druck; ein Menüpfad nennt einen davon.",
+            "rejects": [
+              "unter Satz → Schrift auswählen",
+              "Nutze Ausschießen → Optionen"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "manuscript-tab",
+      "term": "Manuscript (ribbon tab)",
+      "domain": "studio",
+      "partOfSpeech": "noun",
+      "description": "Ribbon tab paired with the Text view: how the text splits into printed books, how chapters group into parts, and the text tools (Find & Replace, Smart Typography, Illustrations).",
+      "preferred": {
+        "en": [
+          "Manuscript"
+        ],
+        "pt-BR": [
+          "Manuscrito"
+        ],
+        "es": [
+          "Manuscrito"
+        ],
+        "fr": [
+          "Manuscrit"
+        ],
+        "de": [
+          "Manuskript"
+        ]
+      }
+    },
+    {
+      "id": "design-tab",
+      "term": "Design (ribbon tab)",
+      "domain": "studio",
+      "partOfSpeech": "noun",
+      "description": "Ribbon tab paired with the Spread view: the page (Page & Paper, Book Pages), type, paragraph, the book (Book Options, Style Presets), and the full typeset. Book design in the craft sense, not graphic decoration.",
+      "preferred": {
+        "en": [
+          "Design"
+        ],
+        "pt-BR": [
+          "Design"
+        ],
+        "es": [
+          "Diseño"
+        ],
+        "fr": [
+          "Mise en page"
+        ],
+        "de": [
+          "Gestaltung"
+        ]
+      }
+    },
+    {
+      "id": "print-tab",
+      "term": "Print (ribbon tab)",
+      "domain": "studio",
+      "partOfSpeech": "noun",
+      "description": "Ribbon tab paired with the Sheets view: sheet, printer, binding (Signatures, Impose Options), and the print output.",
+      "preferred": {
+        "en": [
+          "Print"
+        ],
+        "pt-BR": [
+          "Impressão"
+        ],
+        "es": [
+          "Impresión"
+        ],
+        "fr": [
+          "Impression"
+        ],
+        "de": [
+          "Druck"
+        ]
+      }
+    },
+    {
+      "id": "asset-library",
+      "term": "Library (File ribbon group)",
+      "domain": "studio",
+      "partOfSpeech": "noun",
+      "description": "What every book draws on: the fonts and ornaments (Fonts & Ornaments, also on the welcome screen with no book open) and the Style Presets.",
+      "preferred": {
+        "en": [
+          "Library"
+        ],
+        "pt-BR": [
+          "Biblioteca"
+        ],
+        "es": [
+          "Biblioteca"
+        ],
+        "fr": [
+          "Bibliothèque"
+        ],
+        "de": [
+          "Bibliothek"
         ]
       }
     },

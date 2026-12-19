@@ -4,6 +4,7 @@ import {
   importEpubFromWelcome,
   importPdfFromWelcome,
   openStudio,
+  openTab,
   readDownloadBuffer,
 } from './helpers';
 
@@ -53,7 +54,7 @@ test.describe('Exit Doors manuscript export (EPUB, DOCX, Markdown, Typst)', () =
     await importEpubFromWelcome(page, 'exit-doors-proof.epub', sample, 'Exit Doors Proof');
 
     // 1. Open from File ribbon and export Clean EPUB 3.3.
-    await page.getByTestId('ribbon-tab-file').click();
+    await openTab(page, 'file');
     const ribbonBtn = page.getByTestId('ribbon-export');
     await expect(ribbonBtn).toBeEnabled();
     await ribbonBtn.click();
@@ -259,7 +260,7 @@ test.describe('Exit Doors manuscript export (EPUB, DOCX, Markdown, Typst)', () =
     const sample = buildSampleEpub({ title, chapters: 240, paragraphsPerChapter: 1, includeBoilerplate: true });
     await importEpubFromWelcome(page, 'long.epub', sample, title);
     await expect(page.getByTestId('btn-load-more-nodes')).toHaveCount(1);
-    await page.getByTestId('ribbon-tab-file').click();
+    await openTab(page, 'file');
 
     const exportCount = async (includeExcluded: boolean) => {
       await page.getByTestId('ribbon-export').click();
@@ -289,7 +290,7 @@ test.describe('Exit Doors manuscript export (EPUB, DOCX, Markdown, Typst)', () =
     const dialog = page.getByTestId('export-manuscript-dialog');
     const card = (choice: string) => dialog.getByTestId(`export-format-${choice}`);
 
-    await page.getByTestId('ribbon-tab-file').click();
+    await openTab(page, 'file');
     await expect(page.getByTestId('ribbon-export')).toBeEnabled();
     await page.getByTestId('ribbon-export').click();
     await expect(dialog).toBeVisible();
@@ -331,7 +332,7 @@ test.describe('Exit Doors manuscript export (EPUB, DOCX, Markdown, Typst)', () =
     });
     await importEpubFromWelcome(page, 'audit-codex.epub', sample, 'Audit Codex');
 
-    await page.getByTestId('ribbon-tab-file').click();
+    await openTab(page, 'file');
     await page.getByTestId('ribbon-export').click();
     const dialog = page.getByTestId('export-manuscript-dialog');
     await expect(dialog).toBeVisible();
@@ -377,7 +378,7 @@ test.describe('Exit Doors manuscript export (EPUB, DOCX, Markdown, Typst)', () =
     await page.setViewportSize({ width: 1366, height: 768 });
     await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
     await importEpubFromWelcome(page, 'audit-codex-de.epub', sample, 'Audit Codex');
-    await page.getByTestId('ribbon-tab-file').click();
+    await openTab(page, 'file');
     await page.getByTestId('ribbon-export').click();
     await expect(dialog).toBeVisible();
 

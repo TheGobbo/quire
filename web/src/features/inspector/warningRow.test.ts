@@ -99,7 +99,7 @@ it('names the first setting the project can change', () => {
   }, 'pages_scaled_down');
   const { actions } = warningActionsFor(scaled, en);
   expect(warningRowText(scaled, actions, en).title).toBe('Page size');
-  expect(warningRowText(scaled, actions.filter((a) => a.tab !== 'typeset'), en).title).toBe('Sheet size');
+  expect(warningRowText(scaled, actions.filter((a) => a.tab !== 'design'), en).title).toBe('Sheet size');
 });
 
 it('tells settings that belong together from other ways to solve a warning', () => {

@@ -139,7 +139,7 @@ async function chooseFormat(agent: Agent, dialogRef: string, format: string, sub
   await expect.poll(() => agent.exportButton(), format).toBe(submit);
 }
 
-/** Opens Impose & Sewing Options from the Impose ribbon on `section`. */
+/** Opens Impose & Sewing Options from the Print ribbon on `section`. */
 async function openImposeSection(agent: Agent, section: string): Promise<string> {
   await agent.act({ ref: 'Impose Options', action: 'press' });
   const dialog = await agent.dialog('Impose & Sewing Options', section);
@@ -166,10 +166,11 @@ async function flipMark(agent: Agent, mark: string) {
   await agent.close(dialog);
 }
 
-/** Sets a field in Page & Paper and reads it back. */
-async function setPagePaper(agent: Agent, field: string, value: unknown) {
+/** Sets a field in a section of Page & Paper and reads it back. */
+async function setPagePaper(agent: Agent, field: string, value: unknown, section = 'Paper & Fit') {
   await agent.act({ ref: 'Page & Paper', action: 'press' });
-  const dialog = await agent.dialog('Page & Paper', 'Close');
+  const dialog = await agent.dialog('Page & Paper', section);
+  await agent.act({ ref: dialog, action: 'press', args: [section] });
   const [ref] = await agent.act({ ref: field, action: 'setValue', args: [value] });
   expect((await agent.component(ref))?.value).toBe(value);
   await agent.close(dialog);
@@ -258,10 +259,10 @@ const RIBBON_REACH: ReadonlyArray<{ was: string; reach: (agent: Agent) => Promis
     },
   },
   { was: 'Typeset > Trim size', reach: (agent) => setPagePaper(agent, 'Page size', 'pocket') },
-  { was: 'Typeset > Inner margin', reach: (agent) => setPagePaper(agent, 'Inner margin', 20) },
-  { was: 'Typeset > Outer margin', reach: (agent) => setPagePaper(agent, 'Outer margin', 15) },
-  { was: 'Typeset > Top margin', reach: (agent) => setPagePaper(agent, 'Top margin', 17) },
-  { was: 'Typeset > Bottom margin', reach: (agent) => setPagePaper(agent, 'Bottom margin', 19) },
+  { was: 'Typeset > Inner margin', reach: (agent) => setPagePaper(agent, 'Inner margin', 20, 'Margins') },
+  { was: 'Typeset > Outer margin', reach: (agent) => setPagePaper(agent, 'Outer margin', 15, 'Margins') },
+  { was: 'Typeset > Top margin', reach: (agent) => setPagePaper(agent, 'Top margin', 17, 'Margins') },
+  { was: 'Typeset > Bottom margin', reach: (agent) => setPagePaper(agent, 'Bottom margin', 19, 'Margins') },
 ];
 
 test.describe('Agent reach from the ribbon', () => {

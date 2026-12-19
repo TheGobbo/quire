@@ -232,6 +232,7 @@ export interface UseOptionsStateOptions<V, TPart extends string, TView extends s
   values: V;
   preview?: OptionsPreviewConfig<V, TPart, TView>;
   initialSectionId?: string;
+  initialView?: TView;
   controlledSectionId?: string;
   onSectionChange?: (id: string) => void;
   revealSelector?: string | null;
@@ -282,6 +283,7 @@ export function useOptionsState<V, TPart extends string = string, TView extends 
   values,
   preview,
   initialSectionId,
+  initialView,
   controlledSectionId,
   onSectionChange,
   revealSelector,
@@ -334,9 +336,12 @@ export function useOptionsState<V, TPart extends string = string, TView extends 
             ? { ...revealed.field, view: revealed.chipView }
             : revealed.field
           : null;
+      if (!revealField && initialView !== undefined && availableViewIds.includes(initialView)) {
+        return initialView;
+      }
       return resolveTargetView(values, null, sec, revealField, availableViewIds) ?? first;
     },
-    [availableViewIds, sections, values, revealSelector],
+    [availableViewIds, sections, values, revealSelector, initialView],
   );
 
   const [viewState, setViewState] = useState<TView>(() => computeInitialView(activeSection));

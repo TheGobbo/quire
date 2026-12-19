@@ -1,6 +1,6 @@
 import { expect, type Page, test } from './test';
 import { buildBrokenEpub, buildSamplePdf } from './fixtures';
-import { importPdfFromWelcome, openStudio } from './helpers';
+import { importPdfFromWelcome, openStudio, openTab } from './helpers';
 
 interface AuditReport {
   clippedControls: Array<{ testId: string | null; reason: string; text: string }>;
@@ -250,7 +250,7 @@ test.describe('Dual-door Welcome & manuscript importers (Markdown, Plain Text, H
     await expect(warningsSection).toContainText('# Chapter Title');
 
     // Close and import a .txt with explicit `# ` headings -> 2 chapters.
-    await page.getByTestId('ribbon-tab-file').click();
+    await openTab(page, 'file');
     await page.getByTestId('ribbon-close-book').click();
     await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
 
@@ -305,7 +305,7 @@ test.describe('Dual-door Welcome & manuscript importers (Markdown, Plain Text, H
     await expect(page.getByTestId('left-pane')).toContainText('Chapter 2: Second Watch');
 
     // Return to welcome and verify self-service errors on OLE2 .doc and HTML5 tag soup.
-    await page.getByTestId('ribbon-tab-file').click();
+    await openTab(page, 'file');
     await page.getByTestId('ribbon-close-book').click();
     await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
 

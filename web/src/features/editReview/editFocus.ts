@@ -5,7 +5,7 @@ export function restoreEditOpener(opener: HTMLElement | null, panel: 'smart' | '
   restoreFocusAfterClose(
     opener,
     `[data-testid="${button}"]`,
-    '[data-testid="ribbon-tab-edit"]',
+    '[data-testid="ribbon-tab-manuscript"]',
     '[data-testid="view-mode-edit"]',
     '[data-testid="canvas-area"] button:not(:disabled)',
   );

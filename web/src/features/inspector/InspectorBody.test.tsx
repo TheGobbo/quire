@@ -284,6 +284,19 @@ it('opens Book Pages on the added page whose text runs into the margin', async (
   });
 });
 
+it('opens Page & Paper on the direction from the tab the reader is on', async () => {
+  const layout = [notice('general', { kind: 'text_page_direction_mismatch', rtl_text: true })];
+  for (const tab of ['print', 'design'] as const) {
+    await withWarnings({ layout }, (host, store) => {
+      act(() => store.getState().setRibbonTab(tab));
+      expect(fixesOf(host).main).toEqual(['Text direction']);
+      act(() => host.querySelector<HTMLButtonElement>('[data-testid="inspector-warning-0"] button[aria-label="Text direction"]')!.click());
+      expect(store.getState().activeModal).toMatchObject({ kind: 'pagePaper' });
+      expect(store.getState().ribbonTab).toBe(tab);
+    });
+  }
+});
+
 it('names the offset that moved the back marks', async () => {
   const layout = [notice('back_marks_clipped', {
     kind: 'back_marks_clipped', side: 'back', fold: true, trim: true, sewing: false, spine_bounds: false, collation: false, fields: ['back_offset_y_mm'],

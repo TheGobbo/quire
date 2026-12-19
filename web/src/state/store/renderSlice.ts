@@ -357,7 +357,7 @@ export function createRenderSlice(
   const reviewExport = (preflight: ExportPreflightState) => {
     const sources = preflightSources(get());
     const { count, blocked } = printPreflight(preflight, sources, deps.i18n);
-    // The Signatures Map already lists drafts beside its download controls.
+    // The Signatures dialog already lists drafts beside its download controls.
     const showDrafts = !preflight.delivery || get().activeModal?.kind !== 'signatures';
     // The whole sheets PDF always shows the print choices it was made with before it downloads.
     const sheets = preflight.kind === 'imposed' && !preflight.delivery;
@@ -381,7 +381,7 @@ export function createRenderSlice(
 
   /** Shows the sheets and downloads `imposed`, the last step of an Imposed PDF export. */
   const deliverImposedPdf = (imposed: ImposedOutput, volId: number) => {
-    if (get().ribbonTab !== 'impose') {
+    if (get().ribbonTab !== 'print') {
       get().switchCanvasView('imposed');
     } else {
       get().setCanvasView('imposed');
@@ -532,7 +532,7 @@ export function createRenderSlice(
         const cur = get();
         const fetchPdf =
           cur.canvasView !== 'imposed' &&
-          cur.ribbonTab !== 'impose' &&
+          cur.ribbonTab !== 'print' &&
           !cur.isPdfProject &&
           cur.memoryProfile !== 'low_memory';
         if (!(await compileIfStale(client, volId, current, fetchPdf))) return null;
@@ -623,7 +623,7 @@ export function createRenderSlice(
         if (!(await ensureExportCompile(volId, current, fetchPdf)) || !current()) return;
         const preflight: ExportPreflightState = { kind, delivery };
         // A changed setting can leave fewer signatures than when the download was asked for:
-        // the Signatures Map shows the ones the book has now.
+        // the Signatures dialog maps the ones the book has now.
         const signatures = get().diagnostics?.signature_plan.sheets_per_sig.length;
         if (delivery?.type === 'signature' && signatures !== undefined && delivery.signatureIndex > signatures) {
           get().setSignaturesDialogOpen(true);
@@ -734,7 +734,7 @@ export function createRenderSlice(
       const sheets = completed() ?? await imposePrepared();
       const after = get();
       // A completed jump must not take a reader back from a later switch to Spread.
-      if (sheets && current() && !fromSheets && (after.ribbonTab === 'impose' || after.isPdfProject)) {
+      if (sheets && current() && !fromSheets && (after.ribbonTab === 'print' || after.isPdfProject)) {
         after.setCanvasView('imposed');
       }
       return sheets;

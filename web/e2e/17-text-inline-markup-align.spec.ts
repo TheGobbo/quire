@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises';
 import type { Page } from '@playwright/test';
 import { expect, test } from './test';
 import { buildFormattedInlineEpub, extractZipEntries } from './fixtures';
-import { chooseExport, importEpubFromWelcome, openStudio } from './helpers';
+import { chooseExport, importEpubFromWelcome, openStudio, openTab } from './helpers';
 
 const FORMATTED_EPUB = buildFormattedInlineEpub();
 
@@ -373,7 +373,7 @@ test.describe('Text View Inline Formatting, Canonical Markup & Block Alignment',
     await centeredEditor.fill(unsavedDraft);
 
     // Edit review tools disclose active unsaved drafts while a draft is open.
-    await page.getByTestId('ribbon-tab-edit').click();
+    await openTab(page, 'manuscript');
     await page.getByTestId('ribbon-smart-typography').click();
     await expect(page.getByTestId('edit-panel-drafts-note')).toBeVisible();
     await page.getByTestId('ribbon-smart-typography').click();
@@ -410,7 +410,7 @@ test.describe('Text View Inline Formatting, Canonical Markup & Block Alignment',
     await expect(centeredProse).toHaveAttribute('data-align', 'right');
 
     // 5. Compile to Typst PDF and round-trip through .quire archive.
-    await page.getByTestId('ribbon-tab-typeset').click();
+    await openTab(page, 'design');
     await page.getByTestId('ribbon-compile-book').click();
     await expect(page.locator('[data-quire-studio]')).toHaveAttribute(
       'data-quire-compile-state',

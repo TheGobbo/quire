@@ -162,7 +162,7 @@ impl Default for AccentTargets {
 }
 
 /// Partial patch for `AccentTargets`; omitted fields keep their value.
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "schemars", schemars(description = ""))]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS), ts(optional_fields))]
@@ -304,7 +304,7 @@ pub struct TocConfig {
     pub depth: u8,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS), ts(optional_fields))]
 #[serde(deny_unknown_fields)]
@@ -364,12 +364,18 @@ impl TocConfig {
     /// Returns the heading to print for the table of contents: preserves any user-customized
     /// title, and localizes the untouched default `"Contents"` (or blank title) to `lang`.
     pub fn effective_title(&self, lang: Option<&str>) -> &str {
-        let trimmed = self.title.trim();
-        if trimmed.is_empty() || trimmed == DEFAULT_TOC_TITLE {
+        if self.uses_default_title() {
             default_toc_title_for_language(lang)
         } else {
             self.title.as_str()
         }
+    }
+
+    /// True while the title is blank or the untouched default, which both print the default
+    /// heading in the book's language.
+    pub fn uses_default_title(&self) -> bool {
+        let trimmed = self.title.trim();
+        trimmed.is_empty() || trimmed == DEFAULT_TOC_TITLE
     }
 
     pub fn validate(&self) -> Result<(), SpecError> {

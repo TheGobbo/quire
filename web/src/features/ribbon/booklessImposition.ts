@@ -1,7 +1,7 @@
 import type { ImpositionSpec, NumericBound } from '@/client/types';
 
 /**
- * What the Impose ribbon shows, disabled, while no book is open. The core gives no defaults before
+ * What the Print ribbon shows, disabled, while no book is open. The core gives no defaults before
  * a book exists, so coreParity holds these to `ImpositionSpec::default()`.
  */
 export const BOOKLESS_IMPOSITION: Pick<

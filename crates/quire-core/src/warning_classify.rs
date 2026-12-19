@@ -4,7 +4,7 @@ use crate::images::ImageRole;
 use crate::importer::StructurePolicy;
 use crate::model::{
     AddedPageKind, ImpositionFormat, ImpositionSpec, NumericBound, PageDirection, PhysicalBook,
-    SourceFormat, TextDirection, is_rtl_language,
+    SourceFormat, TextDirection, is_cjk_traditionally_vertical_language, is_rtl_language,
 };
 
 /// Machine-readable warning classification emitted alongside human-readable warning strings
@@ -3111,6 +3111,28 @@ impl StructuredWarning {
             ),
             Some(WarningDetail::SourcePdfUndecodableStreams { page, count }),
         )
+    }
+
+    /// The one direction conflict a volume's settings show, if any: a right-to-left book language
+    /// set to anything but right-to-left text on right-bound pages, or text that runs against the
+    /// binding. Compile, preview and the volume settings all report it from here, so each describes
+    /// a conflict identically and Studio can show it as soon as a direction changes.
+    pub(crate) fn volume_direction_mismatch(lang: &str, book: &PhysicalBook) -> Option<Self> {
+        if let Some(warning) = Self::book_rtl_direction_mismatch(lang, book) {
+            return Some(warning);
+        }
+        match (book.layout.text_direction, book.layout.page_direction) {
+            (TextDirection::Rtl, PageDirection::Ltr) => {
+                Some(Self::text_page_direction_mismatch(true))
+            }
+            // Chinese, Japanese and Korean books are bound on the right with horizontal text too.
+            (TextDirection::Ltr, PageDirection::Rtl)
+                if !is_cjk_traditionally_vertical_language(lang) =>
+            {
+                Some(Self::text_page_direction_mismatch(false))
+            }
+            _ => None,
+        }
     }
 
     pub(crate) fn book_rtl_direction_mismatch(lang: &str, book: &PhysicalBook) -> Option<Self> {

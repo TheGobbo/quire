@@ -1,6 +1,6 @@
 import { expect, type Locator, type Page, test } from './test';
 import { buildSampleEpub } from './fixtures';
-import { importEpubFromWelcome, openStudio } from './helpers';
+import { importEpubFromWelcome, openStudio, openTab } from './helpers';
 
 interface AuditReport {
   clippedControls: Array<{ testId: string | null; reason: string; text: string }>;
@@ -132,9 +132,9 @@ test.describe('Chapter Boundaries, Untitled Labels & Structure Decision', () => 
     await page.getByTestId('btn-undo').click();
     await expect(treeNodes).toHaveCount(4);
 
-    // 4. Structure ribbon: Merge untitled Chapter 2 into untitled Chapter 1, verify compile,
+    // 4. Manuscript ribbon: Merge untitled Chapter 2 into untitled Chapter 1, verify compile,
     //    then Undo back to 4 chapters.
-    await page.getByTestId('ribbon-tab-structure').click();
+    await openTab(page, 'manuscript');
     const mergeBtn = page.getByTestId('ribbon-merge-previous');
     await expect(mergeBtn).toBeVisible();
 
@@ -149,7 +149,7 @@ test.describe('Chapter Boundaries, Untitled Labels & Structure Decision', () => 
 
     await mergeBtn.click();
     await expect(treeNodes).toHaveCount(3);
-    await page.getByTestId('ribbon-tab-typeset').click();
+    await openTab(page, 'design');
     await page.getByTestId('ribbon-compile-book').click();
     const afterMergeTelemetry = await page.evaluate(() =>
       window.__quireAgent.waitForCompile(30_000),
@@ -161,7 +161,7 @@ test.describe('Chapter Boundaries, Untitled Labels & Structure Decision', () => 
     await expect(treeNodes).toHaveCount(4);
 
     // 5. Matrix check across opposing extremes: Light + Dark, desktop + compact + phone,
-    //    and all 5 locales on the Structure ribbon & Text view.
+    //    and all 5 locales on the Manuscript ribbon & Text view.
     for (const locale of ['en', 'pt-BR', 'es', 'fr', 'de'] as const) {
       await page.evaluate((loc) => {
         window.localStorage.setItem('quire.locale', loc);
@@ -177,7 +177,7 @@ test.describe('Chapter Boundaries, Untitled Labels & Structure Decision', () => 
         timeout: 30_000,
       });
       await expect(page.getByTestId('busy-overlay')).toBeHidden({ timeout: 30_000 });
-      await page.getByTestId('ribbon-tab-structure').click();
+      await openTab(page, 'manuscript');
       await expect(page.getByTestId('ribbon-merge-previous')).toBeVisible();
 
       for (const vp of [
@@ -218,7 +218,7 @@ test.describe('Chapter Boundaries, Untitled Labels & Structure Decision', () => 
       title, chapters: 10, paragraphsPerChapter: 1,
     }), title);
     const id = (name: string) => page.getByTestId(name);
-    await id('ribbon-tab-structure').click();
+    await id('ribbon-tab-manuscript').click();
     await id('ribbon-split-books').click();
     await id('split-node-6').hover();
     await id('split-here-6').click();
@@ -249,7 +249,7 @@ test.describe('Chapter Boundaries, Untitled Labels & Structure Decision', () => 
       buildSampleEpub({ title, chapters: 240, paragraphsPerChapter: 2 }),
       title,
     );
-    await page.getByTestId('ribbon-tab-structure').click();
+    await openTab(page, 'manuscript');
     // The tree's first row states how many chapters the Studio has loaded, not how many it mounts.
     const firstTreeRow = page.getByTestId('literary-tree').locator('[role="treeitem"]').first();
     await expect(firstTreeRow).toBeVisible();
@@ -355,7 +355,7 @@ test.describe('Chapter Boundaries, Untitled Labels & Structure Decision', () => 
       buildSampleEpub({ title, chapters: 240, paragraphsPerChapter: 2 }),
       title,
     );
-    await page.getByTestId('ribbon-tab-structure').click();
+    await openTab(page, 'manuscript');
     await page.getByTestId('ribbon-split-books').click();
     const dialog = page.getByTestId('split-books-dialog');
     await expect(page.getByTestId('splits-summary')).toContainText('240 ch', { timeout: 30_000 });
@@ -511,7 +511,7 @@ test.describe('Chapter Boundaries, Untitled Labels & Structure Decision', () => 
       buildSampleEpub({ title, chapters: 3000, paragraphsPerChapter: 1 }),
       title,
     );
-    await page.getByTestId('ribbon-tab-structure').click();
+    await openTab(page, 'manuscript');
     const firstTreeRow = page.getByTestId('literary-tree').locator('[role="treeitem"]').first();
     await expect(firstTreeRow).toBeVisible({ timeout: 120_000 });
     const loadedChapters = () => firstTreeRow.getAttribute('aria-setsize').then(Number);
@@ -732,7 +732,7 @@ test.describe('Chapter Boundaries, Untitled Labels & Structure Decision', () => 
       title,
     );
 
-    await page.getByTestId('ribbon-tab-structure').click();
+    await openTab(page, 'manuscript');
     await page.getByTestId('ribbon-split-books').click();
     const dialog = page.getByTestId('split-books-dialog');
     await expect(dialog).toBeVisible();
@@ -786,7 +786,7 @@ test('Split into Books keeps actions in the list and gives Enter to the focused 
   await page.addInitScript(() => localStorage.setItem('quire.locale', 'de'));
   await openStudio(page, { width: 760, height: 700 });
   await importEpubFromWelcome(page, 'bounds.epub', buildSampleEpub(), 'The Bindery Chronicles');
-  await page.getByTestId('ribbon-tab-structure').click();
+  await openTab(page, 'manuscript');
   await page.getByTestId('ribbon-split-books').click();
   const list = page.getByTestId('split-chapters-list');
   const first = list.getByTestId('split-book-1');
@@ -833,7 +833,7 @@ test('Split into Books keeps one Tab stop in its grid through a scroll and keeps
     buildSampleEpub({ title, chapters: 240, paragraphsPerChapter: 2 }),
     title,
   );
-  await page.getByTestId('ribbon-tab-structure').click();
+  await openTab(page, 'manuscript');
   await page.getByTestId('ribbon-split-books').click();
   const dialog = page.getByTestId('split-books-dialog');
   await expect(page.getByTestId('splits-summary')).toContainText('240 ch', { timeout: 30_000 });

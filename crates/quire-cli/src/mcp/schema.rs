@@ -5,8 +5,8 @@ use serde_json::{Map, Value, json};
 
 use quire_core::command::{
     ConfigureImageArgs, EmptyArgs, GetTracesArgs, GetVolumeSettingsArgs, InspectImagesArgs,
-    InspectStructureArgs, NudgeTrailingPagesArgs, ReadChapterArgs, SetImageDpiCapsArgs,
-    SetSessionLimitsArgs,
+    InspectStructureArgs, NudgeTrailingPagesArgs, ReadChapterArgs, ResetSettingsArgs,
+    SetImageDpiCapsArgs, SetSessionLimitsArgs,
 };
 use quire_core::export::InspectPresetArgs;
 use quire_core::session::ApplyReplaceManuscriptArgs;
@@ -590,6 +590,12 @@ fn build_tool_definitions(transport: McpTransport) -> Value {
             transport,
             "set_imposition",
             "Update volume imposition and caliper.",
+            false,
+        ),
+        tool_def::<ResetSettingsArgs>(
+            transport,
+            "reset_settings",
+            "Reset fields listed in non_default to book defaults.",
             false,
         ),
         tool_def::<PreviewImpositionMcpArgs>(

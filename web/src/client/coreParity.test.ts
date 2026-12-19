@@ -6,7 +6,17 @@ import { buildSampleFontZip, buildSamplePdf } from '../../e2e/fixtures';
 import { DEFAULT_FONT_FAMILY } from '@/client/fontSummary';
 import { matchedSheetPresetId, SHEET_PRESETS } from '@/client/sheetPresets';
 import { buildSignatureRuns, signatureSlot } from '@/features/canvas/signatureRuns';
-import type { DuplexMode, ImpositionPreviewResult, SignaturePlan, VolumeSettingsView } from '@/client/types';
+import type {
+  BookDiagnostics,
+  DuplexMode,
+  ImpositionPreviewResult,
+  SettingFields,
+  SettingResetFields,
+  SignaturePlan,
+  StructuredWarning,
+  StructureReport,
+  VolumeSettingsView,
+} from '@/client/types';
 import {
   decodeOutputSide,
   encodeOutputSide,
@@ -15,18 +25,23 @@ import {
 import { MISSING_GLYPH_SAMPLE_CAP } from '@/features/canvas/textViewCues';
 import { imageResetDefaults } from '@/features/illustrations';
 import {
-  BOOK_OPTIONS_ENUM_DEFAULTS,
   buildBookOptionsSections,
   computeBookPreviewNotes,
 } from '@/features/bookOptions';
-import { accentPresetFor, customInkInput } from '@/features/bookOptions/bookOptionsModel';
+import { BOOK_OPTIONS_RESET_FIELDS } from '@/features/bookOptions/bookOptions.options';
+import { accentPresetFor, customInkInput, usesDefaultTocTitle } from '@/features/bookOptions/bookOptionsModel';
 import { chapterLabelText, labelLineType, labelWordFor } from '@/features/bookOptions/previewType';
 import { makeTestVolumeSettings } from '@/state/store/testFixtures';
 import { getOptionsBound, walkSectionFields } from '@/ui';
 import { buildDefaultSewing, buildImposeOptionsSections } from '@/features/imposeOptions';
-import { markDash, markInk } from '@/features/imposeOptions/ImposePreview';
-import { frameAt } from '@/features/imposeOptions/imposePreviewStage';
-import { buildSignaturesMapSettingsSections } from '@/features/panels/SignaturesMapDialog';
+import { IMPOSE_OPTIONS_RESET_FIELDS } from '@/features/imposeOptions/imposeOptions.options';
+import { PAGE_PAPER_RESET_FIELDS } from '@/features/pagePaper/pagePaper.options';
+import { markDash, markInk } from '@/features/imposeFigures/ImposePreview';
+import { frameAt } from '@/features/imposeFigures/imposePreviewStage';
+import { collectEngineWarnings } from '@/features/panels/inspectorWarnings';
+import { buildSignaturesSections } from '@/features/signatures/signatures.options';
+import { SIGNATURES_RESET_FIELDS } from '@/features/signatures/signaturesModel';
+import { defaultTranslator } from '@/i18n';
 import { BOOKLESS_IMPOSITION, BOOKLESS_SHEET_RANGE } from '@/features/ribbon/booklessImposition';
 import {
   DEFAULT_IMPORT_BOUNDS,
@@ -44,6 +59,7 @@ import {
   font_upload_name,
   initSync,
   normalized_asset_key,
+  resettable_settings,
   validate_font_upload,
 } from '@/wasm-pkg/quire_wasm.js';
 
@@ -279,76 +295,11 @@ describe('quire-core mirror parity', () => {
     }
   });
 
-  it('matches dialog Reset Defaults and DEFAULT_FONT_FAMILY against quire-core Default impls', () => {
+  it('matches DEFAULT_FONT_FAMILY and the image and sewing defaults against quire-core Default impls', () => {
     const layoutRust = readRust('crates/quire-core/src/model/layout.rs');
     const impositionRust = readRust('crates/quire-core/src/model/imposition.rs');
 
     expect(layoutRust).toContain(`pub const BUNDLED_DEFAULT_FONT: &str = "${DEFAULT_FONT_FAMILY}";`);
-    const layoutDefault = layoutRust.slice(layoutRust.indexOf('impl Default for LayoutSpec'));
-    expect(layoutDefault).toContain('font_family: BUNDLED_DEFAULT_FONT.to_string()');
-    expect(layoutDefault).toContain('chapter_start: ChapterStart::Recto');
-    expect(layoutDefault).toContain('chapter_heading_style: ChapterHeadingStyle::Centered');
-    expect(layoutDefault).toContain('chapter_heading_font: None');
-    expect(layoutDefault).toContain('monospace_font: None');
-    expect(layoutDefault).toContain('chapter_heading_ornament_asset: None');
-    expect(layoutDefault).toContain(
-      'chapter_heading_ornament_position: ChapterHeadingOrnamentPosition::Below',
-    );
-    expect(layoutDefault).toContain('page_direction: PageDirection::Ltr');
-    expect(layoutDefault).toContain('text_direction: TextDirection::Ltr');
-    expect(layoutDefault).toContain('page_number_position: PageNumberPosition::BottomCenter');
-    expect(layoutDefault).toContain(
-      `scene_break_glyph: "${BOOK_OPTIONS_ENUM_DEFAULTS.scene_break_glyph}".to_string()`,
-    );
-    expect(layoutDefault).toContain('scene_break_asset: None');
-    expect(layoutDefault).toContain('drop_cap: DropCapStyle::None');
-    expect(layoutDefault).toContain(`running_headers: ${BOOK_OPTIONS_ENUM_DEFAULTS.running_headers}`);
-    expect(layoutDefault).toContain(
-      `include_title_page: ${BOOK_OPTIONS_ENUM_DEFAULTS.include_title_page}`,
-    );
-    expect(layoutDefault).toContain(
-      `include_end_page: ${BOOK_OPTIONS_ENUM_DEFAULTS.include_end_page}`,
-    );
-
-    const d = BOOK_OPTIONS_ENUM_DEFAULTS;
-    expect(layoutDefault).toContain('chapter_title_case: TextCase::AsWritten');
-    expect(d.chapter_title_case).toBe('as_written');
-    expect(layoutDefault).toContain('accent_color: None');
-    expect(d.accent_color).toBeNull();
-    expect(layoutDefault).toContain('accent_targets: AccentTargets::default()');
-    const accentDefault = layoutRust.slice(
-      layoutRust.indexOf('impl Default for AccentTargets'),
-      layoutRust.indexOf('pub struct AccentTargetsPatch'),
-    );
-    for (const [field, on] of Object.entries(d.accent_targets)) {
-      expect(accentDefault).toContain(`${field}: ${on}`);
-    }
-    expect(layoutDefault).toContain('chapter_label_mode: ChapterLabelMode::None');
-    expect(d.chapter_label_mode).toBe('none');
-    expect(layoutDefault).toContain('chapter_label_text: None');
-    expect(d.chapter_label_text).toBeNull();
-    expect(layoutDefault).toContain('opening_lead_in: OpeningLeadIn::None');
-    expect(d.opening_lead_in).toBe('none');
-    expect(layoutDefault).toContain('opening_lead_in_style: OpeningLeadInStyle::SmallCaps');
-    expect(d.opening_lead_in_style).toBe('small_caps');
-    expect(layoutDefault).toContain('running_head_case: TextCase::AsWritten');
-    expect(d.running_head_case).toBe('as_written');
-    expect(layoutDefault).toContain(`running_head_italic: ${d.running_head_italic}`);
-    expect(layoutDefault).toContain('running_head_recto: RunningHeadRecto::Chapter');
-    expect(d.running_head_recto).toBe('chapter');
-
-    const tocDefault = layoutRust.slice(
-      layoutRust.indexOf('impl Default for TocConfig'),
-      layoutRust.indexOf('impl TocConfig'),
-    );
-    expect(tocDefault).toContain(`enabled: ${BOOK_OPTIONS_ENUM_DEFAULTS.toc.enabled}`);
-    expect(tocDefault).toContain('style: TocStyle::Classic');
-    expect(tocDefault).toContain(`depth: ${BOOK_OPTIONS_ENUM_DEFAULTS.toc.depth}`);
-    expect(layoutRust).toContain(
-      `pub const DEFAULT_TOC_TITLE: &str = "${BOOK_OPTIONS_ENUM_DEFAULTS.toc.title}";`,
-    );
-    expect(layoutRust).toContain('DEFAULT_TOC_TITLE.to_string()');
-
     const imageDefault = layoutRust.slice(
       layoutRust.indexOf('impl Default for ImageSpec'),
       layoutRust.indexOf('pub struct LayoutSpec'),
@@ -472,7 +423,7 @@ describe('quire-core mirror parity', () => {
     }
   });
 
-  it('resets page and paper through set_imposition as one undo step, the same call an MCP agent makes', () => {
+  it('resets settings through reset_settings as one undo step, the same call an MCP agent makes', () => {
     initSync({ module: readFileSync(path.join(REPO_ROOT, 'web/src/wasm-pkg/quire_wasm_bg.wasm')) });
     const fresh = new WasmQuireSession();
     const s = new WasmQuireSession();
@@ -483,41 +434,147 @@ describe('quire-core mirror parity', () => {
       const run = (session: WasmQuireSession, cmd: unknown) => JSON.parse(session.execute_command(JSON.stringify(cmd)));
       const depth = (session: WasmQuireSession) =>
         (run(session, { inspect_structure: { tree_offset: 0, tree_limit: 1 } }) as { undo_depth: number }).undo_depth;
-      // The fresh book, folded to quarto, is what a reset followed by the quarto patch gives.
+      const start = run(fresh, { get_volume_settings: { volume_id: 1 } }) as VolumeSettingsView;
+      expect(start.non_default).toEqual({ typography: [], imposition: [] });
+      expect(usesDefaultTocTitle(start.toc.title)).toBe(true);
+      // The fresh book with the two settings Paper & Fit does not reset, its margins and its
+      // opener: the reset must give it.
       const expected = run(fresh, {
-        set_imposition: { volume_id: 1, patch: { format: 'quarto' }, reset_page_paper: false },
+        set_typography: { volume_id: 1, patch: { margin_inner_mm: 12, chapter_start: 'next_page' } },
       }) as VolumeSettingsView;
 
-      run(s, {
+      // The margins are set on the same page as in the fresh book, so they anchor alike.
+      run(s, { set_typography: { volume_id: 1, patch: { margin_inner_mm: 12, chapter_start: 'next_page' } } });
+      const changed = run(s, {
         set_imposition: {
           volume_id: 1,
           patch: { format: 'octavo', sheet_width_mm: 279.4, sheet_height_mm: 215.9, sheet_margin_mm: 8 },
-          reset_page_paper: false,
         },
-      });
-      run(s, { set_typography: { volume_id: 1, patch: { margin_inner_mm: 12 } } });
-      const before = depth(s);
-      // The MCP tool's arguments, as the Local Native client sends them, run the same core command.
-      const reset = run(s, {
-        set_imposition: { volume_id: 1, patch: { format: 'quarto' }, reset_page_paper: true },
       }) as VolumeSettingsView;
+      expect(changed.non_default.typography).toEqual(expect.arrayContaining(['margin_inner_mm', 'chapter_start']));
+      expect(changed.non_default.imposition).toEqual(
+        expect.arrayContaining(['sheet_width_mm', 'sheet_height_mm', 'format', 'sheet_margin_mm']),
+      );
+
+      // Paper & Fit's reset leaves the margins and the opener to their own sections.
+      const before = depth(s);
+      const paperFit = PAGE_PAPER_RESET_FIELDS.paper;
+      const reset = run(s, { reset_settings: { volume_id: 1, ...paperFit } }) as VolumeSettingsView;
       expect(depth(s)).toBe(before + 1);
-      expect(reset.imposition).toEqual(expected.imposition);
-      expect(reset.layout).toEqual(expected.layout);
       expect(reset.layout.page_size).toBe('fit_sheet');
-      expect((run(s, 'undo') as { reverted_action: string }).reverted_action).toBe('reset_page_paper');
+      expect({ ...reset.non_default, typography: [...reset.non_default.typography].sort() }).toEqual({
+        // The core reports the four margins together.
+        typography: ['chapter_start', 'margin_bottom_mm', 'margin_inner_mm', 'margin_outer_mm', 'margin_top_mm'],
+        imposition: [],
+      });
+      expect(reset.layout).toEqual(expected.layout);
+      expect(reset.imposition).toEqual(expected.imposition);
+      expect((run(s, 'undo') as { reverted_action: string }).reverted_action).toBe('reset_settings');
       expect(depth(s)).toBe(before);
+
+      // A reset of settings already at their default leaves the book and its history alone.
+      run(s, 'redo');
+      const redone = run(s, { get_volume_settings: { volume_id: 1 } }) as VolumeSettingsView;
+      const again = run(s, { reset_settings: { volume_id: 1, ...paperFit } }) as VolumeSettingsView;
+      expect(again.state_version).toBe(redone.state_version);
+      expect(depth(s)).toBe(before + 1);
     } finally {
       fresh.free();
       s.free();
     }
 
+    // A right-to-left book's Paper & Fit reset puts both directions back to right to left.
+    const rtl = new WasmQuireSession();
+    try {
+      rtl.import_source_named('book.md', new TextEncoder().encode('---\nlang: he\n---\n\n# One\n\nText.\n'));
+      const run = (cmd: unknown) => JSON.parse(rtl.execute_command(JSON.stringify(cmd))) as VolumeSettingsView;
+      const start = run({ get_volume_settings: { volume_id: 1 } });
+      expect([start.layout.text_direction, start.imposition.page_direction]).toEqual(['rtl', 'rtl']);
+      run({ set_typography: { volume_id: 1, patch: { text_direction: 'ltr' } } });
+      run({ set_imposition: { volume_id: 1, patch: { page_direction: 'ltr' } } });
+      const back = run({ reset_settings: { volume_id: 1, ...PAGE_PAPER_RESET_FIELDS.paper } });
+      expect([back.layout.text_direction, back.imposition.page_direction]).toEqual(['rtl', 'rtl']);
+      expect(back.non_default).toEqual({ typography: [], imposition: [] });
+    } finally {
+      rtl.free();
+    }
+
     // Both clients send that one call: the browser as a core command, Local Native as the MCP tool.
-    const wasmClientTs = readRust('web/src/client/wasmClient.ts');
-    const httpClientTs = readRust('web/src/client/httpClient.ts');
-    expect(wasmClientTs).toContain('set_imposition: { volume_id: volumeId, patch: {}, reset_page_paper: true }');
-    expect(httpClientTs).toContain("callTool<VolumeSettingsView>('set_imposition', { volume_id: volumeId, reset_page_paper: true })");
-    expect(readRust('crates/quire-cli/src/mcp/args.rs')).toMatch(/pub\(super\) reset_page_paper: bool,/);
+    expect(readRust('web/src/client/wasmClient.ts')).toContain('reset_settings: {');
+    expect(readRust('web/src/client/httpClient.ts')).toContain("callTool<VolumeSettingsView>('reset_settings', {");
+  });
+
+  it('reports text against the binding from the volume settings before a compile, and lists it once after', () => {
+    initSync({ module: readFileSync(path.join(REPO_ROOT, 'web/src/wasm-pkg/quire_wasm_bg.wasm')) });
+    const s = new WasmQuireSession();
+    try {
+      s.add_font_bytes(readFileSync(path.join(REPO_ROOT, 'web/public/fonts/LiberationSerif-Regular.ttf')));
+      s.import_source_named('book.md', new TextEncoder().encode('# One\n\nPlain prose.\n'));
+      const run = <T,>(cmd: unknown) => JSON.parse(s.execute_command(JSON.stringify(cmd))) as T;
+      const settings = () => run<VolumeSettingsView>({ get_volume_settings: { volume_id: 1 } });
+      const mismatches = (warnings: readonly Pick<StructuredWarning, 'detail'>[] | undefined) =>
+        (warnings ?? []).filter((w) => w.detail?.kind === 'text_page_direction_mismatch');
+      expect(mismatches(settings().structured_warnings)).toEqual([]);
+      for (const [text, page, rtlText] of [['rtl', 'ltr', true], ['ltr', 'rtl', false]] as const) {
+        run({ set_typography: { volume_id: 1, patch: { text_direction: text } } });
+        run({ set_imposition: { volume_id: 1, patch: { page_direction: page } } });
+        const view = settings();
+        expect(view.compiled_structured_warnings ?? null, `${text}/${page}: not compiled`).toBeNull();
+        expect(mismatches(view.structured_warnings).map((w) => w.detail), `${text}/${page}`).toEqual([
+          { kind: 'text_page_direction_mismatch', rtl_text: rtlText },
+        ]);
+      }
+      // After a compile the book's diagnostics carry the same warning; the Inspector lists it once.
+      const diagnostics = run<BookDiagnostics>({ compile_book: { volume_id: 1 } });
+      expect(mismatches(diagnostics.structured_warnings)).toHaveLength(1);
+      const structure = run<StructureReport>({ inspect_structure: { tree_offset: 0, tree_limit: 10 } });
+      const listed = collectEngineWarnings({ structure, volumeSettings: settings(), diagnostics }, defaultTranslator);
+      expect(mismatches(listed)).toHaveLength(1);
+      // Agreeing directions clear it from the settings at once.
+      run({ set_typography: { volume_id: 1, patch: { text_direction: 'rtl' } } });
+      expect(mismatches(settings().structured_warnings)).toEqual([]);
+    } finally {
+      s.free();
+    }
+  });
+
+  it('resets every dialog setting in core, and names the settings no dialog resets yet', () => {
+    initSync({ module: readFileSync(path.join(REPO_ROOT, 'web/src/wasm-pkg/quire_wasm_bg.wasm')) });
+    const core: Record<keyof SettingFields, string[]> = JSON.parse(resettable_settings());
+    // Paper & Fit resets the same imposition for a manuscript and a PDF, which also has its
+    // source rotation, and only a manuscript's typography.
+    const { paper, paperPdf, margins } = PAGE_PAPER_RESET_FIELDS;
+    expect(paperPdf.imposition.filter((key) => key !== 'source_rotation')).toEqual(paper.imposition);
+    expect(paperPdf.typography).toEqual([]);
+    const dialogs: SettingResetFields[] = [
+      paperPdf,
+      { typography: paper.typography },
+      margins,
+      ...Object.values(BOOK_OPTIONS_RESET_FIELDS),
+      ...Object.values(IMPOSE_OPTIONS_RESET_FIELDS),
+      ...Object.values(SIGNATURES_RESET_FIELDS),
+    ];
+    const named = {
+      typography: new Set<string>(dialogs.flatMap((fields) => fields.typography ?? [])),
+      imposition: new Set<string>(dialogs.flatMap((fields) => fields.imposition ?? [])),
+    };
+    // Every name a dialog sends is one core resets.
+    for (const side of ['typography', 'imposition'] as const) {
+      expect([...named[side]].filter((key) => !core[side].includes(key)), side).toEqual([]);
+    }
+    // What no dialog resets: the body type, which the Design ribbon sets inline.
+    expect(core.typography.filter((key) => !named.typography.has(key)).sort()).toEqual([
+      'font_family', 'font_size_pt', 'hyphenate', 'indent_em', 'justify', 'leading_pt', 'widow_orphan_control',
+    ]);
+    expect(core.imposition.filter((key) => !named.imposition.has(key))).toEqual([]);
+    // Each setting has one home, so one section resets it.
+    const twice = (side: 'typography' | 'imposition') => {
+      const seen = new Map<string, number>();
+      for (const key of dialogs.flatMap((fields) => fields[side] ?? [])) seen.set(key, (seen.get(key) ?? 0) + 1);
+      return [...seen].filter(([, count]) => count > 1).map(([key]) => key).sort();
+    };
+    expect(twice('typography')).toEqual([]);
+    expect(twice('imposition')).toEqual([]);
   });
 
   it('withholds oversized rasters from WASM previews while retaining the original files', () => {
@@ -888,7 +945,7 @@ describe('quire-core mirror parity', () => {
     }
   });
 
-  it('keeps the bookless Impose ribbon placeholders equal to the core defaults and sheet range', () => {
+  it('keeps the bookless Print ribbon placeholders equal to the core defaults and sheet range', () => {
     initSync({ module: readFileSync(path.join(REPO_ROOT, 'web/src/wasm-pkg/quire_wasm_bg.wasm')) });
     const session = new WasmQuireSession();
     try {
@@ -896,7 +953,9 @@ describe('quire-core mirror parity', () => {
       const settings: VolumeSettingsView = JSON.parse(
         session.execute_command(JSON.stringify({ get_volume_settings: { volume_id: 1 } })),
       );
-      const { sheet_width_mm, sheet_height_mm, format, duplex_mode, flip_edge } = settings.imposition_defaults;
+      // A new book starts at the core's defaults.
+      expect(settings.non_default).toEqual({ typography: [], imposition: [] });
+      const { sheet_width_mm, sheet_height_mm, format, duplex_mode, flip_edge } = settings.imposition;
       expect(BOOKLESS_IMPOSITION).toEqual({ sheet_width_mm, sheet_height_mm, format, duplex_mode, flip_edge });
       for (const bound of [settings.bounds.imposition.sheet_width_mm, settings.bounds.imposition.sheet_height_mm]) {
         expect({ min: bound.min, max: bound.max }).toEqual(BOOKLESS_SHEET_RANGE);
@@ -1060,7 +1119,7 @@ describe('quire-core mirror parity', () => {
     );
 
     // SheetControls.tsx reads sheet_width_mm and sheet_height_mm from ContractBounds['imposition'],
-    // while Impose Options & Signatures Map bind every core numeric field through QOptionsField.
+    // while Impose Options & Signatures bind every core numeric field through QOptionsField.
     const sheetControlsSrc = readRust('web/src/features/ribbon/SheetControls.tsx');
     expect(sheetControlsSrc).toContain('bounds?.sheet_width_mm.min');
     expect(sheetControlsSrc).toContain('bounds?.sheet_width_mm.max');
@@ -1077,24 +1136,13 @@ describe('quire-core mirror parity', () => {
     const imposeSections = buildImposeOptionsSections({
       bounds: TEST_CONTRACT_BOUNDS.imposition,
       summary: null,
-      minimumSheets: 8,
-      previewFresh: true,
-      uprightSource: true,
-      customSheetForced: false,
       stackSheets: 500,
       stackMm: 52.5,
       stackNote: null,
-      customSigsField: noopTextField,
-      pageRangeField: noopTextField,
       t: (k) => k,
       formatNumber: (n) => String(n),
-      onSelectPreset: () => {},
-      onSelectSheetPreset: () => {},
-      onSelectOrientation: () => {},
       onEditStack: () => {},
       onCaliperChange: () => {},
-      onCustomSigsDraftChange: () => {},
-      onOpenSignaturesMap: () => {},
       outputHeld: false,
       onDownloadCalibrationSheet: () => {},
       onPrinterTrue: () => {},
@@ -1112,10 +1160,6 @@ describe('quire-core mirror parity', () => {
     });
     expect(numericImposeBounds).toEqual(
       expect.arrayContaining([
-        'sheets_per_signature',
-        'sheet_width_mm',
-        'sheet_height_mm',
-        'sheet_margin_mm',
         'print_offset_x_mm',
         'print_offset_y_mm',
         'back_offset_x_mm',
@@ -1127,25 +1171,32 @@ describe('quire-core mirror parity', () => {
         'sewing_tape_width_mm',
       ]),
     );
-    const sigMapSections = buildSignaturesMapSettingsSections((k) => k);
-    const numericSigMapBounds: string[] = [];
-    walkSectionFields(sigMapSections, ({ field }) => {
+    const signaturesSections = buildSignaturesSections({
+      bounds: TEST_CONTRACT_BOUNDS.imposition,
+      minimumSheets: 8,
+      previewFresh: true,
+      customSigsField: noopTextField,
+      pageRangeField: noopTextField,
+      t: (k) => k,
+      onSelectPreset: () => {},
+      onCustomSigsDraftChange: () => {},
+    });
+    const numericSignaturesBounds: string[] = [];
+    walkSectionFields(signaturesSections, ({ field }) => {
       if (field.control === 'number' || field.boundKey) {
         const key = field.boundKey ?? field.id;
         expect(
           getOptionsBound(TEST_CONTRACT_BOUNDS.imposition, key),
-          `Signatures Map bound ${key}`,
+          `Signatures bound ${key}`,
         ).toBeDefined();
-        numericSigMapBounds.push(key);
+        numericSignaturesBounds.push(key);
       }
     });
-    expect(numericSigMapBounds).toEqual(
-      expect.arrayContaining(['front_flyleaves', 'back_flyleaves']),
-    );
+    expect(numericSignaturesBounds.sort()).toEqual(['back_flyleaves', 'front_flyleaves', 'sheets_per_signature']);
     const imposeControlsSrc = readRust('web/src/features/imposeOptions/ImposeOptionsControls.tsx');
     expect(imposeControlsSrc).toContain('min={bounds.creep_mm.min}');
     expect(imposeControlsSrc).toContain('max={bounds.creep_mm.max}');
-    expect(readRust('web/src/features/imposeOptions/imposeOptionsModel.ts')).toContain(
+    expect(readRust('web/src/features/signatures/signaturesModel.ts')).toContain(
       'if (n < sheetsBounds.min || n > sheetsBounds.max)',
     );
     const imposeDialogSrc = readRust('web/src/features/imposeOptions/ImposeOptionsDialog.tsx');

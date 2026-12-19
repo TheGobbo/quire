@@ -61,22 +61,20 @@ import {
 } from './imposeDiagramGeometry';
 import { type CreepView, renderCreepDiagram } from './ImposeCreepFigures';
 import { ImposeSheetFigure, SheetGuides, SheetNumber } from './ImposeFigure';
+import { faceForImposeLink, gatheringMode, type ImposeFigureValues } from './imposeFigureModel';
 import {
-  faceForImposeLink,
-  gatheringMode,
-  type ImposeOptionsFormValues,
   type ImposePreviewLink,
   type ImposePreviewSide,
   type ImposePreviewTab,
-} from './imposeOptionsModel';
-import { linkOf } from './imposePreviewStage';
+  linkOf,
+} from './imposePreviewStage';
 import {
   SignatureDiagram3D,
   type SignatureDiagram3DProps,
   SignatureDiagramHead,
   signatureWordsTooSmall,
 } from './SignatureDiagram3D';
-import styles from './ImposeOptions.module.css';
+import styles from './ImposeFigures.module.css';
 
 export type { CreepView };
 
@@ -333,22 +331,30 @@ function ToolRow({ children }: { children: ReactNode }) {
  */
 function SignaturesFigure({
   activePart,
+  links,
   onPartClick,
   children,
 }: {
   activePart: ImposePreviewLink | null;
+  links: readonly ImposePreviewLink[];
   onPartClick: (link: ImposePreviewLink) => void;
   children: (linked: ImposePreviewLink | null) => ReactNode;
 }) {
   const [hovered, setHovered] = useState<ImposePreviewLink | null>(null);
+  // A part with no field in this dialog is drawn, but leads nowhere.
+  const owned = (target: EventTarget | null) => {
+    const link = linkOf(target);
+    return link && links.includes(link) ? link : null;
+  };
   return (
     <div
       className={styles.sig3dWrap}
       data-tab="signatures"
-      onPointerOver={(e) => setHovered(linkOf(e.target))}
+      data-links={links.join(' ')}
+      onPointerOver={(e) => setHovered(owned(e.target))}
       onPointerLeave={() => setHovered(null)}
       onClick={(e) => {
-        const link = linkOf(e.target);
+        const link = owned(e.target);
         if (link) onPartClick(link);
       }}
     >
@@ -357,8 +363,75 @@ function SignaturesFigure({
   );
 }
 
+export interface SignatureFoldingInput {
+  box: { w: number; h: number };
+  phone: boolean;
+  activePart: ImposePreviewLink | null;
+  /** The parts the dialog has a field for: only these light up under the pointer and take a click. */
+  links: readonly ImposePreviewLink[];
+  onPartClick: (link: ImposePreviewLink) => void;
+  imp: ImpositionSpec;
+  summary: ImpositionSummary | null;
+  sheetsPerSig: readonly number[];
+  t: I18nContextValue['t'];
+}
+
+/** The 3D gathering and bookblock, shared by Impose Options and the Signatures dialog. */
+export function renderSignatureFolding({
+  box,
+  phone,
+  activePart,
+  links,
+  onPartClick,
+  imp,
+  summary,
+  sheetsPerSig,
+  t,
+}: SignatureFoldingInput): OptionsPreviewRenderResult {
+  const numSigs = Math.max(1, sheetsPerSig.length);
+  const firstSigSheets = Math.max(1, sheetsPerSig[0] ?? imp.sheets_per_signature);
+  const totalSheets = sheetsPerSig.reduce((a, b) => a + b, 0) || firstSigSheets;
+  const diagram: SignatureDiagram3DProps = {
+    sigCount: numSigs,
+    sheetsPerSig: imp.sheets_per_signature,
+    sheetsPerSigList: [...sheetsPerSig],
+    totalSheets,
+    format: imp.format ?? 'folio',
+    pagesPerSheet: summary?.pages_per_sheet ?? 4,
+    spineFoldLayers: summary?.spine_fold_layers ?? 1,
+    gatheringMode: gatheringMode(imp),
+    sewingLayout: summary?.sewing_layout,
+    collationMarks: imp.collation_marks,
+    collationInk: markInk(imp.mark_tone ?? 'black'),
+    creepMm: summary?.effective_creep_mm ?? 0,
+  };
+  const fit = signatureWordsTooSmall(box);
+  // On a phone the stage's foot always shows (for "Not to scale"), so the title there costs little height.
+  const headOutside = fit && phone;
+
+  return {
+    figure: (
+      <SignaturesFigure activePart={activePart} links={links} onPartClick={onPartClick}>
+        {(linked) => (
+          <SignatureDiagram3D
+            {...diagram}
+            linked={linked}
+            className={styles.sig3dSvg}
+            fit={fit}
+            headOutside={headOutside}
+          />
+        )}
+      </SignaturesFigure>
+    ),
+    note: headOutside ? <SignatureDiagramHead {...diagram} /> : undefined,
+    notToScale: true,
+    notToScaleLabel: t('impose.preview.notToScale'),
+    notToScaleTestId: 'impose-preview-not-to-scale',
+  };
+}
+
 export interface ImposePreviewRenderInput {
-  ctx: OptionsPreviewRenderContext<ImposeOptionsFormValues, ImposePreviewLink, ImposePreviewTab>;
+  ctx: OptionsPreviewRenderContext<ImposeFigureValues, ImposePreviewLink, ImposePreviewTab>;
   imp: ImpositionSpec;
   bounds: ContractBounds['imposition'];
   preview: ImpositionPreviewResult | null;
@@ -372,7 +445,7 @@ export interface ImposePreviewRenderInput {
   side: ImposePreviewSide;
   onSideChange: (side: ImposePreviewSide) => void;
   innerSheet: boolean;
-  /** Picks the sheet Sheet layout shows when the previewed signature has more than one. */
+  /** Picks the sheet the Sheet figure shows when the previewed signature has more than one. */
   onInnerSheetChange: (inner: boolean) => void;
   rotated: boolean;
   onToggleRotated: () => void;
@@ -387,7 +460,7 @@ export interface ImposePreviewRenderInput {
 }
 
 /** The 3D gathering and the sheet schematic share the core's sewing layout. */
-export function renderImposeOptionsPreview({
+export function renderImposePreview({
   ctx,
   imp,
   bounds,
@@ -532,48 +605,19 @@ export function renderImposeOptionsPreview({
     />
   );
 
-  /* ---- Signatures: 3D gathering and bookblock ------------------------------------------------ */
+  /* ---- Folding: 3D gathering and bookblock, read here for the marks and sewing on it ---------- */
   if (ctx.view === 'signatures') {
-    const numSigs = Math.max(1, sheetsPerSig.length);
-    const firstSigSheets = Math.max(1, sheetsPerSig[0] ?? imp.sheets_per_signature);
-    const totalSheets = sheetsPerSig.reduce((a, b) => a + b, 0) || firstSigSheets;
-    const diagram: SignatureDiagram3DProps = {
-      sigCount: numSigs,
-      sheetsPerSig: imp.sheets_per_signature,
-      sheetsPerSigList: sheetsPerSig,
-      totalSheets,
-      format,
-      pagesPerSheet: effectiveSummary?.pages_per_sheet ?? 4,
-      spineFoldLayers: effectiveSummary?.spine_fold_layers ?? 1,
-      gatheringMode: gatheringMode(imp),
-      sewingLayout,
-      collationMarks: imp.collation_marks,
-      collationInk: markInk(imp.mark_tone ?? 'black'),
-      creepMm: effectiveSummary?.effective_creep_mm ?? 0,
-    };
-    const fit = signatureWordsTooSmall(ctx.box);
-    // On a phone the stage's foot always shows (for "Not to scale"), so the title there costs little height.
-    const headOutside = fit && ctx.phone;
-
-    return {
-      figure: (
-        <SignaturesFigure activePart={ctx.activePart} onPartClick={ctx.onPartClick}>
-          {(linked) => (
-            <SignatureDiagram3D
-              {...diagram}
-              linked={linked}
-              className={styles.sig3dSvg}
-              fit={fit}
-              headOutside={headOutside}
-            />
-          )}
-        </SignaturesFigure>
-      ),
-      note: headOutside ? <SignatureDiagramHead {...diagram} /> : undefined,
-      notToScale: true,
-      notToScaleLabel: t('impose.preview.notToScale'),
-      notToScaleTestId: 'impose-preview-not-to-scale',
-    };
+    return renderSignatureFolding({
+      box: ctx.box,
+      phone: ctx.phone,
+      activePart: ctx.activePart,
+      links: ['collation', 'sewing'],
+      onPartClick: ctx.onPartClick,
+      imp,
+      summary: effectiveSummary,
+      sheetsPerSig,
+      t,
+    });
   }
 
   /* ---- Creep: Sheet, Stacked, Edge on ui/diagram/ -------------------------------------------- */

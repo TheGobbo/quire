@@ -15,8 +15,11 @@ import {
   openImposeOptions,
   openOptionsSection,
   openPagePaper,
+  openSignatures,
   openStudio,
+  openTab,
   readDownloadBuffer,
+  ribbonControl,
   startTutorialFromWelcome,
 } from './helpers';
 import { withImpositionReplies } from './impositionReplies';
@@ -125,18 +128,38 @@ test.describe('Bindery Marks, Test Print, Signatures Map Dialog & Batch ZIP', ()
     await expect(station).toHaveCSS('background-color', 'rgb(158, 158, 158)');
     await expect(block).toHaveCSS('background-color', 'rgb(158, 158, 158)');
 
-    // Live schematic preview renders the figure with updated marks; Reset Defaults drops refused
-    // drafts at once, as Book Options does, without colliding keys or duplicating either field.
+    // Live schematic preview renders the figure with updated marks.
     await expect(page.getByTestId('impose-options-preview').locator('[data-tab]').first()).toBeVisible();
-    await openOptionsSection(page, 'signatures', 'impose-options-dialog');
+    await page.getByTestId('impose-options-close').click();
+    await expect(impDialog).toBeHidden();
+
+    // The Gatherings reset drops refused drafts at once, as Book Options does, without colliding
+    // keys or duplicating either field.
+    const sigDialog = await openSignatures(page, 'gatherings');
+    const sigReset = page.getByTestId('signatures-reset');
+    await expect(sigReset).toBeDisabled();
     await page.getByTestId('input-custom-signatures').fill('999-bad');
     await page.getByTestId('input-page-range').fill('999-bad');
-    await page.getByTestId('impose-options-reset').click();
-    await expect(impDialog.getByTestId('dialog-dirty-guard')).toHaveCount(0);
+    await expect(sigReset).toBeEnabled();
+    await sigReset.click();
+    await expect(sigDialog.getByTestId('dialog-dirty-guard')).toHaveCount(0);
     await expect(page.getByTestId('input-custom-signatures')).toHaveCount(1);
     await expect(page.getByTestId('input-page-range')).toHaveCount(1);
     await expect(page.getByTestId('input-custom-signatures')).toHaveValue('');
     await expect(page.getByTestId('input-page-range')).toHaveValue('');
+    await expect(sigReset).toBeDisabled();
+    await page.getByTestId('signatures-close').click();
+    await expect(sigDialog).toBeHidden();
+
+    // The marks kept their tone, line and sewing until the Marks reset puts them back.
+    await openImposeOptions(page, 'marks');
+    const reset = page.getByTestId('impose-options-reset');
+    await expect(page.getByTestId('select-mark-tone')).toContainText(/Light gray/i);
+    await expect(reset).toBeEnabled();
+    await reset.click();
+    await expect(page.getByTestId('select-mark-tone')).not.toContainText(/Light gray/i);
+    await expect(page.getByTestId('select-sewing-mode')).not.toContainText(/Outside spine/i);
+    await expect(reset).toBeDisabled();
     await impDialog.getByRole('button', { name: 'Close' }).click();
   });
 
@@ -217,10 +240,9 @@ test.describe('Bindery Marks, Test Print, Signatures Map Dialog & Batch ZIP', ()
     await expect(id('imposed-sheet-stage')).toBeVisible();
     await dismissVisibleNotices(page);
     await markPrinterChecked(page);
-    await id('ribbon-impose-options').click();
-    await openOptionsSection(page, 'signatures', 'impose-options-dialog');
+    await openSignatures(page, 'gatherings');
     await setField(page, 'input-custom-signatures', '4, 3, 3, 4');
-    await id('impose-options-dialog').getByRole('button', { name: 'Close' }).click();
+    await id('signatures-close').click();
     await id('view-mode-spread').click();
     await expect(id('spread-stage')).toBeVisible();
 
@@ -331,15 +353,15 @@ test.describe('Bindery Marks, Test Print, Signatures Map Dialog & Batch ZIP', ()
     await expect(sigDialog).toBeHidden();
     await expect(page.getByTestId('imposed-toolbar')).toContainText('Sig 7');
 
-    // Page range (10-25) updates Signatures Map Dialog labels to reflect true source page numbers (pp. 10–25)
-    await page.getByTestId('ribbon-impose-options').click();
+    // Page range (10-25) updates the Signatures map labels to reflect true source page numbers (pp. 10–25)
+    await page.getByTestId('ribbon-signatures-map').click();
+    await expect(sigDialog).toBeVisible();
     await page.getByTestId('input-page-range').fill('10-25');
     await page.getByTestId('input-page-range').press('Enter');
-    await page.getByTestId('impose-options-dialog').getByRole('button', { name: 'Close' }).click();
-    await page.getByTestId('ribbon-signatures-map').click();
     await expect(page.getByTestId('sig-dialog-legend')).toContainText('Text (16)', { timeout: 20_000 });
     await expect(page.getByTestId('sig-dialog-row-1')).toContainText(/10–25/);
-    await page.getByTestId('signatures-dialog').getByRole('button', { name: 'Close' }).click();
+    await page.getByTestId('signatures-close').click();
+    await expect(sigDialog).toBeHidden();
 
     // Test Print also works cleanly from Spread view on a PDF-imported book
     await page.getByTestId('view-mode-spread').click();
@@ -359,20 +381,24 @@ test.describe('Bindery Marks, Test Print, Signatures Map Dialog & Batch ZIP', ()
     await openStudio(page, { width: 1280, height: 800 });
     await importPdfFromWelcome(page, 'ten-signatures.pdf', BIG_PDF_160, 'Ten Signature Compendium');
     await expect(page.getByTestId('imposed-sheet-stage')).toBeVisible({ timeout: 30_000 });
-    await page.getByTestId('ribbon-tab-impose').click();
+    await openTab(page, 'print');
 
     const dialog = page.getByTestId('impose-options-dialog');
-    // Fold is set on the ribbon here, sheets per signature in Impose & Sewing Options.
+    // Fold is set on the ribbon here, sheets per signature in the Signatures dialog; both figures
+    // are read in Impose & Sewing Options.
     const setFormat = async (name: RegExp, sheetsPerSig: string) => {
       await page.getByTestId('select-impose-format').click();
       await page.getByRole('option', { name }).click();
       await expect(page.getByTestId('select-impose-format')).toContainText(name);
-      await page.getByTestId('ribbon-impose-options').click();
-      await expect(dialog).toBeVisible();
+      const signatures = await openSignatures(page, 'gatherings');
       const sheets = page.getByTestId('input-sheets-per-sig');
       await sheets.fill(sheetsPerSig);
       await sheets.press('Enter');
       await expect(sheets).toHaveValue(sheetsPerSig);
+      await page.getByTestId('signatures-close').click();
+      await expect(signatures).toBeHidden();
+      await page.getByTestId('ribbon-impose-options').click();
+      await expect(dialog).toBeVisible();
     };
     const gathering = page.getByTestId('impose-options-preview').locator('svg[data-drawn-bifolia]');
     const creep = page.getByTestId('impose-preview-creep');
@@ -456,7 +482,7 @@ test.describe('Bindery Marks, Test Print, Signatures Map Dialog & Batch ZIP', ()
     await openStudio(page, { width: 1280, height: 800 });
     await importPdfFromWelcome(page, 'ten-signatures.pdf', BIG_PDF_160, 'Ten Signature Compendium');
     await expect(page.getByTestId('imposed-sheet-stage')).toBeVisible({ timeout: 30_000 });
-    await page.getByTestId('ribbon-tab-impose').click();
+    await openTab(page, 'print');
     await page.getByTestId('ribbon-impose-options').click();
     await expect(page.getByTestId('impose-options-dialog')).toBeVisible();
     await openOptionsSection(page, 'creep', 'impose-options-dialog');
@@ -516,13 +542,13 @@ function turnsOf(elements: Locator) {
   );
 }
 
-/** Tutorial book open, tutorial closed, Impose tab shown; the fold is picked on the ribbon. */
+/** Tutorial book open, tutorial closed, Print tab shown; the fold is picked on the ribbon. */
 async function openTutorialImpose(page: Page, viewport: { width: number; height: number }, fold?: RegExp) {
   await openStudio(page, viewport);
   await startTutorialFromWelcome(page);
   await expect(page.getByTestId('preview-svg-page-1')).toBeVisible({ timeout: 30_000 });
   await closeTutorialGuide(page);
-  await page.getByTestId('ribbon-tab-impose').click();
+  await openTab(page, 'print');
   if (fold) {
     await page.getByTestId('select-impose-format').click();
     await page.getByRole('option', { name: fold }).click();
@@ -562,7 +588,7 @@ test('the signature map and PDF sidebar reveal the current gathering without fol
   // The phone drawer remounts each time it opens.
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(id('left-pane')).toBeHidden();
-  await id('ribbon-tab-impose').click();
+  await id('ribbon-tab-print').click();
   await id('ribbon-signatures-map').click();
   await id('sig-dialog-jump-20').click();
   await expect(id('signatures-dialog')).toBeHidden();
@@ -580,9 +606,10 @@ test('sheet and light table follow selected PDF page sizes, numbers and turns, l
   });
   await importPdfFromWelcome(page, 'plates.pdf', pdf, 'Plates');
   await expect(id('imposed-sheet-stage')).toBeVisible();
-  await id('ribbon-impose-options').click();
-  await openOptionsSection(page, 'signatures', 'impose-options-dialog');
+  await openSignatures(page, 'gatherings');
   await setField(page, 'input-page-range', '9,10');
+  await id('signatures-close').click();
+  await id('ribbon-impose-options').click();
   await id('impose-preview-sheet').click();
   const face = id('impose-preview-sheet-face');
   const labels = pageLabels(face);
@@ -599,8 +626,15 @@ test('sheet and light table follow selected PDF page sizes, numbers and turns, l
   await checkSide('9', 60 / 96);
   await id('impose-preview-side').click();
   await checkSide('10', 120 / 72);
-  await openOptionsSection(page, 'layout', 'impose-options-dialog');
+  // The source rotation is Page & Paper's; Impose Options draws the turn it sets.
+  await id('impose-options-close').click();
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await id('ribbon-impose-page-paper').click();
   await pickOption(page, 'select-source-rotation', 'Odd clockwise, even counter');
+  await id('page-paper-close').click();
+  await id('ribbon-impose-options').click();
+  await id('impose-preview-sheet').click();
+  if ((await id('impose-preview-side').getAttribute('aria-pressed')) !== 'true') await id('impose-preview-side').click();
   await checkSide('10', 72 / 120);
   await id('impose-preview-duplex').click();
   const front = pageLabels(id('impose-preview-front-blocks'));
@@ -642,12 +676,18 @@ test('trim guides protect the reverse side of the stack and return after excludi
   await id('ribbon-impose-options').click();
   await openOptionsSection(page, 'duplex', 'impose-options-dialog');
   await pickOption(page, 'select-duplex-mode-dialog', 'Fronts only');
-  await openOptionsSection(page, 'signatures', 'impose-options-dialog');
-  await setField(page, 'input-page-range', '1,6');
+  await id('impose-options-close').click();
+  const setRange = async (range: string) => {
+    await openSignatures(page, 'gatherings');
+    await setField(page, 'input-page-range', range);
+    await id('signatures-close').click();
+    await expect(id('signatures-dialog')).toBeHidden();
+  };
   const inspect = async () => {
-    await openOptionsSection(page, 'marks', 'impose-options-dialog');
+    await openImposeOptions(page, 'marks');
     await id('impose-preview-sheet').click();
   };
+  await setRange('1,6');
   await inspect();
   await id('switch-trim-marks-dialog').click();
   await id('switch-spine-bounds').click();
@@ -655,8 +695,8 @@ test('trim guides protect the reverse side of the stack and return after excludi
   await expect(id('trim-marks-suppressed-note')).toBeVisible();
   await expect(id('spine-ticks-suppressed-note')).toBeVisible();
   await expect(id('schematic-trim-marks')).toHaveCount(0);
-  await openOptionsSection(page, 'signatures', 'impose-options-dialog');
-  await setField(page, 'input-page-range', '1-4');
+  await id('impose-options-close').click();
+  await setRange('1-4');
   await inspect();
   await expect(id('schematic-trim-marks').first()).toBeVisible();
   await expect(id('trim-marks-suppressed-note')).toHaveCount(0);
@@ -672,9 +712,6 @@ test('Single Booklet removes custom padding even when Uniform was on and the old
   await id('status-open-signatures-map').click();
   await id('sig-dialog-uniform-sigs').click();
   await expect(id('sig-dialog-uniform-sigs')).toBeChecked();
-  await id('signatures-dialog').getByRole('button', { name: 'Close' }).click();
-  await id('ribbon-impose-options').click();
-  await openOptionsSection(page, 'signatures', 'impose-options-dialog');
   await setField(page, 'input-custom-signatures', '64, 1');
   const telemetry = () => page.evaluate(() => window.__quireAgent.getCraftTelemetry());
   await expect.poll(telemetry).toMatchObject({ sheets: 65, signatures: 2 });
@@ -686,8 +723,8 @@ test('Single Booklet removes custom padding even when Uniform was on and the old
   await expect(id('input-custom-signatures')).toHaveValue('');
   await expect(id('input-sheets-per-sig')).toHaveValue('5');
   await expect.poll(telemetry).toMatchObject({ sheets: 5, blanks: 3, signatures: 1 });
-  await id('impose-options-open-signatures-map').click();
   await expect(id('sig-dialog-uniform-sigs')).toBeChecked();
+  await id('signatures-view-map').click();
   await expect(id('sig-dialog-row-1')).toContainText('1–17');
   await expect(id('sig-dialog-row-2')).toHaveCount(0);
 });
@@ -702,7 +739,7 @@ test('a uniform schedule shows its extra paper and leads straight back to the sw
   await id('status-open-signatures-map').click();
   await id('sig-dialog-uniform-sigs').click();
   await expect(id('sig-dialog-uniform-sigs')).toBeChecked();
-  await id('signatures-dialog').getByRole('button', { name: 'Close' }).click();
+  await id('signatures-close').click();
   await id('ribbon-impose-download').click();
   await expect(id('preflight-findings')).toContainText(/1\s*layout or binding warning/);
   await id('preflight-inspect').click();
@@ -710,7 +747,7 @@ test('a uniform schedule shows its extra paper and leads straight back to the sw
   await id('craft-inspector-body').getByRole('button', { name: 'Uniform signatures' }).click();
   await expect(id('sig-dialog-uniform-sigs')).toBeInViewport({ ratio: 1 });
   await id('sig-dialog-uniform-sigs').click();
-  await id('signatures-dialog').getByRole('button', { name: 'Close' }).click();
+  await id('signatures-close').click();
   await expect.poll(() => page.evaluate(() => window.__quireAgent.getCraftTelemetry()))
     .toMatchObject({ sheets: 5, blanks: 3 });
   await expect(id('status-warnings')).toHaveCount(0);
@@ -731,6 +768,7 @@ test('signature downloads review only the printable annotations in that file whi
   // The new sheets are deferred until the dialog closes.
   await id('sig-dialog-uniform-sigs').click();
   await expect(id('sig-dialog-uniform-sigs')).toBeChecked();
+  await id('signatures-view-map').click();
   const downloads: string[] = [];
   page.on('download', (file) => downloads.push(file.suggestedFilename()));
   for (const target of ['sig-dialog-download-2', 'btn-download-all-sigs-zip']) {
@@ -751,7 +789,7 @@ test('signature downloads review only the printable annotations in that file whi
   expectValidPdfBuffer(await readDownloadBuffer(clean));
   await expect(id('export-preflight-dialog')).toHaveCount(0);
   expect(downloads).toHaveLength(3);
-  await id('signatures-dialog').getByRole('button', { name: 'Close' }).click();
+  await id('signatures-close').click();
   await id('ribbon-impose-download').click();
   await expect(id('preflight-findings')).toContainText(/2\s*layout and binding warnings/);
   await id('preflight-inspect').click();
@@ -772,9 +810,10 @@ test('inspect keeps the reprint page when the book clips a different page', asyn
   await openOptionsSection(page, 'duplex', 'impose-options-dialog');
   await setField(page, 'input-offset-x', '6');
   await setField(page, 'input-offset-y', '6');
-  await openOptionsSection(page, 'signatures', 'impose-options-dialog');
+  await id('impose-options-close').click();
+  await openSignatures(page, 'gatherings');
   await setField(page, 'input-custom-signatures', '1, 1, 1, 1');
-  await id('impose-options-open-signatures-map').click();
+  await id('signatures-view-map').click();
   await id('sig-dialog-download-3').click();
   // A PDF page's ink is unknown, so a shift that only overhangs its box is a note, not counted.
   await expect(id('preflight-findings')).toContainText(/2\s*layout and binding warnings/);
@@ -795,15 +834,15 @@ test('a blank print pass warns only on the affected reprint and locates its sour
   await importPdfFromWelcome(page, 'paired.pdf', pdf, 'Paired Pass');
   await expect(id('imposed-sheet-stage')).toBeVisible();
   await markPrinterChecked(page);
-  await id('ribbon-impose-options').click();
-  await openOptionsSection(page, 'signatures', 'impose-options-dialog');
+  await openSignatures(page, 'gatherings');
   await setField(page, 'input-custom-signatures', '2, 1');
-  await openOptionsSection(page, 'duplex', 'impose-options-dialog');
+  await id('signatures-close').click();
+  await openImposeOptions(page, 'duplex');
   await pickOption(page, 'select-duplex-mode-dialog', 'Backs only');
   const message = 'Backs only prints no book content for signature 2';
   await expect(id('impose-options-warnings')).toContainText(message);
-  await openOptionsSection(page, 'signatures', 'impose-options-dialog');
-  await id('impose-options-open-signatures-map').click();
+  await id('impose-options-close').click();
+  await id('ribbon-signatures-map').click();
   const [first] = await Promise.all([page.waitForEvent('download'), id('sig-dialog-download-1').click()]);
   expectValidPdfBuffer(await readDownloadBuffer(first));
   await id('sig-dialog-download-2').click();
@@ -825,10 +864,9 @@ test('blank-only signatures have a Sheets target but no source spread', async ({
   await openStudio(page);
   await importPdfFromWelcome(page, 'short.pdf', buildSamplePdf({ pages: 16, title: 'Padded' }), 'Padded');
   await expect(id('imposed-sheet-stage')).toBeVisible();
-  await id('ribbon-impose-options').click();
-  await openOptionsSection(page, 'signatures', 'impose-options-dialog');
+  await openSignatures(page, 'gatherings');
   await setField(page, 'input-custom-signatures', '4, 4');
-  await id('impose-options-dialog').getByRole('button', { name: 'Close' }).click();
+  await id('signatures-close').click();
   const blanks = id('pdf-sig-jump-2');
   await expect(blanks).toContainText('Blanks');
   await id('view-mode-spread').click();
@@ -887,19 +925,24 @@ test('Change on the print check comes back to it with the new choices, and Downl
   await id('ribbon-impose-download').click();
   await expect(id('preflight-choices')).toContainText(/Both sides, flip on (?:short|long) edge/);
   await expect(id('preflight-highlight')).toHaveCount(0);
-  // Each Change opens the section that holds its own setting, and closing comes back to the check.
-  for (const [row, section, control] of [
-    ['paper', 'layout', 'select-sheet-preset-dialog'],
-    ['fold', 'layout', 'select-impose-format-dialog'],
-    ['sides', 'duplex', 'select-duplex-mode-dialog'],
+  // Each Change opens the dialog and section that hold its own setting, and closing comes back to the check.
+  for (const [row, prefix, section, control] of [
+    ['paper', 'page-paper', 'paper', 'select-sheet-preset-dialog'],
+    ['fold', 'page-paper', 'paper', 'select-impose-format-dialog'],
+    ['sides', 'impose-options', 'duplex', 'select-duplex-mode-dialog'],
   ]) {
     await id(`preflight-change-${row}`).click();
     await expect(id('export-preflight-dialog')).toHaveCount(0);
-    const dialog = id('impose-options-dialog');
-    await expect(dialog.getByTestId(`options-section-${section}`)).toHaveAttribute('aria-selected', 'true');
+    const dialog = id(`${prefix}-dialog`);
+    // A PDF's Page & Paper holds one section, so it shows no section rail.
+    if (prefix === 'impose-options') {
+      await expect(dialog.getByTestId(`options-section-${section}`)).toHaveAttribute('aria-selected', 'true');
+    } else {
+      await expect(dialog.getByTestId('options-section-margins')).toHaveCount(0);
+    }
     await expect(dialog.getByTestId(control)).toBeInViewport();
     if (row === 'sides') break;
-    await id('impose-options-close').click();
+    await id(`${prefix}-close`).click();
     await expect(id('preflight-choices')).toBeVisible({ timeout: 60_000 });
   }
   await pickOption(page, 'select-duplex-mode-dialog', 'Fronts only');
@@ -951,7 +994,7 @@ test('the active print pass is visible before the first sheet or one-click expor
   await openStudio(page);
   const epub = buildSampleEpub({ title: 'Printer passes', chapters: 2, paragraphsPerChapter: 2 });
   await importEpubFromWelcome(page, 'passes.epub', epub, 'Printer passes');
-  await id('ribbon-tab-impose').click();
+  await id('ribbon-tab-print').click();
   for (const mode of ['Fronts only', 'Backs only', 'Both sides by hand', 'Both sides']) {
     await id('ribbon-impose-options').click();
     await openOptionsSection(page, 'duplex', 'impose-options-dialog');
@@ -970,7 +1013,7 @@ test('the active print pass is visible before the first sheet or one-click expor
     if (!auto) {
       await page.setViewportSize({ width: 390, height: 844 });
       await expect(id('view-mode-imposed')).toHaveAttribute('data-q-tip', `Sheets · ${mode}`);
-      await id('ribbon-tab-impose').click();
+      await id('ribbon-tab-print').click();
       const printer = id('phone-ribbon-sheet').getByTestId('select-duplex-mode');
       await expect(printer).toContainText(mode);
       await expect(printer).toBeInViewport();
@@ -989,8 +1032,8 @@ test('the last signature opens on the right sheet when the printer mode changes 
     await page.getByTestId('ribbon-impose-options').click();
     await openOptionsSection(page, 'duplex', 'impose-options-dialog');
     await pickOption(page, 'select-duplex-mode-dialog', mode);
-    await openOptionsSection(page, 'signatures', 'impose-options-dialog');
-    await page.getByTestId('impose-options-open-signatures-map').click();
+    await page.getByTestId('impose-options-close').click();
+    await page.getByTestId('ribbon-signatures-map').click();
     await page.getByTestId('sig-dialog-jump-10').click();
     await expect(page.getByTestId('imposed-toolbar')).toContainText('Sig 10');
     if (mode === 'Both sides by hand') {
@@ -1019,19 +1062,19 @@ test('Creep follows the innermost sheet when the largest signature moves or ties
   await importPdfFromWelcome(page, 'folio.pdf', buildSamplePdf({ pages: 16, title: 'Folio' }), 'Folio');
   await expect(page.getByTestId('imposed-sheet-stage')).toBeVisible();
   await dismissVisibleNotices(page);
-  await page.getByTestId('ribbon-impose-options').click();
-  await openOptionsSection(page, 'creep', 'impose-options-dialog');
-  await page.getByTestId('impose-preview-creep-view-stacked').click();
   const stacked = page.getByTestId('impose-preview-creep-stacked');
   for (const [sizes, pages] of [
     ['1, 2, 1', ['10', '7']],
     ['1, 1, 2', ['14', '11']],
     ['2, 2', ['6', '3']],
   ] as const) {
-    await openOptionsSection(page, 'signatures', 'impose-options-dialog');
+    await openSignatures(page, 'gatherings');
     await setField(page, 'input-custom-signatures', sizes);
-    await openOptionsSection(page, 'creep', 'impose-options-dialog');
+    await page.getByTestId('signatures-close').click();
+    await openImposeOptions(page, 'creep');
+    await page.getByTestId('impose-preview-creep-view-stacked').click();
     await expect(stacked.locator('[data-page-label]')).toHaveText([...pages]);
+    await page.getByTestId('impose-options-close').click();
   }
 });
 
@@ -1202,7 +1245,7 @@ test.describe('Impose & Sewing Options figures', () => {
     await expect(id('imposed-sheet-stage')).toBeVisible();
     await dismissVisibleNotices(page);
     await markPrinterChecked(page);
-    await id('ribbon-tab-impose').click();
+    await id('ribbon-tab-print').click();
     await id('ribbon-impose-options').click();
     await openOptionsSection(page, 'marks', 'impose-options-dialog');
     await pickOption(page, 'select-sewing-mode', 'Outside spine');
@@ -1222,7 +1265,7 @@ test.describe('Impose & Sewing Options figures', () => {
     await id('impose-options-close').click();
     await expect(id('impose-options-dialog')).toBeHidden();
     await expectBackLayerReleased(page);
-    await id('ribbon-tab-impose').click();
+    await id('ribbon-tab-print').click();
     await id('ribbon-impose-download').click();
     await expect(id('preflight-findings')).toContainText(/1\s*layout or binding warning/);
     await id('preflight-inspect').click();
@@ -1245,10 +1288,10 @@ test.describe('Impose & Sewing Options figures', () => {
     const pdf = buildSamplePdf({ pages: 44, widthMm: 32, heightMm: 30, title: 'Miniature' });
     await importPdfFromWelcome(page, 'miniature.pdf', pdf, 'Miniature');
     await expect(id('imposed-sheet-stage')).toBeVisible();
-    await id('ribbon-impose-options').click();
-    await openOptionsSection(page, 'signatures', 'impose-options-dialog');
+    await openSignatures(page, 'gatherings');
     await setField(page, 'input-custom-signatures', Array(11).fill(1).join(', '));
-    await openOptionsSection(page, 'marks', 'impose-options-dialog');
+    await id('signatures-close').click();
+    await openImposeOptions(page, 'marks');
     const collation = id('switch-collation-marks-dialog');
     if (!await collation.isChecked()) await collation.click();
     await pickOption(page, 'select-sewing-mode', 'Outside spine');
@@ -1279,7 +1322,7 @@ test.describe('Impose & Sewing Options figures', () => {
     await importPdfFromWelcome(page, 'marks.pdf', pdf, 'Registration');
     await expect(id('imposed-sheet-stage')).toBeVisible();
     await dismissVisibleNotices(page);
-    await id('ribbon-tab-impose').click();
+    await id('ribbon-tab-print').click();
     await id('ribbon-impose-options').click();
     await openOptionsSection(page, 'marks', 'impose-options-dialog');
     await id('switch-trim-marks-dialog').click();
@@ -1320,7 +1363,7 @@ test.describe('Impose & Sewing Options figures', () => {
     await expect(id('imposed-sheet-stage')).toBeVisible();
     await dismissVisibleNotices(page);
     await markPrinterChecked(page);
-    await id('ribbon-tab-impose').click();
+    await id('ribbon-tab-print').click();
     await id('ribbon-impose-options').click();
     await openOptionsSection(page, 'creep', 'impose-options-dialog');
     await setField(page, 'input-creep-mm', '15');
@@ -1335,8 +1378,8 @@ test.describe('Impose & Sewing Options figures', () => {
     await id('craft-inspector-body').getByRole('button', { name: 'Creep', exact: true }).click();
     await setField(page, 'input-creep-mm', '0');
     await expect(id('impose-options-warnings')).toHaveCount(0);
-    await openOptionsSection(page, 'signatures', 'impose-options-dialog');
-    await id('impose-options-open-signatures-map').click();
+    await id('impose-options-close').click();
+    await openSignatures(page);
     await expect(id('status-warnings')).toHaveCount(0);
     const [download] = await Promise.all([
       page.waitForEvent('download'),
@@ -1357,7 +1400,8 @@ test.describe('Impose & Sewing Options figures', () => {
     await toggle.click();
     await expect(guide).toBeVisible();
     await toggle.click();
-    await openOptionsSection(page, 'layout', 'impose-options-dialog');
+    await openOptionsSection(page, 'duplex', 'impose-options-dialog');
+    await page.getByTestId('impose-preview-sheet').click();
     await expect(guide).toBeVisible();
     await openOptionsSection(page, 'marks', 'impose-options-dialog');
     await expect(guide).toHaveCount(0);
@@ -1396,7 +1440,7 @@ test.describe('Impose & Sewing Options figures', () => {
     await expect(stations).toHaveCount(5);
     await page.keyboard.press('Escape');
     await expect(page.getByTestId('impose-options-dialog')).toBeHidden();
-    await page.getByTestId('ribbon-tab-impose').click();
+    await openTab(page, 'print');
     await page.getByTestId('ribbon-impose-options').click();
     await openOptionsSection(page, 'marks', 'impose-options-dialog');
     await expect(face).toHaveAttribute('data-side', 'back');
@@ -1409,8 +1453,11 @@ test.describe('Impose & Sewing Options figures', () => {
     await pickOption(page, 'select-sewing-mode', 'All folio folds');
     const face = page.getByTestId('impose-preview-sheet-face');
     for (const [fold, count] of [['Folio', 2], ['Quarto', 4], ['Octavo', 8], ['Sextodecimo', 16]] as const) {
-      await openOptionsSection(page, 'layout', 'impose-options-dialog');
-      await pickOption(page, 'select-impose-format-dialog', `${fold} (${count}-up)`);
+      // The fold is the ribbon's and Page & Paper's; the stations are drawn in Impose Options.
+      await page.getByTestId('impose-options-close').click();
+      await (await ribbonControl(page, 'print', 'select-impose-format')).click();
+      await page.getByRole('option', { name: new RegExp(`^${fold}`) }).click();
+      await (await ribbonControl(page, 'print', 'ribbon-impose-options')).click();
       await openOptionsSection(page, 'marks', 'impose-options-dialog');
       if (fold === 'Sextodecimo') {
         // A4 turns portrait for sixteen pages. On a phone its pages are too small to number,
@@ -1499,30 +1546,37 @@ test.describe('Impose & Sewing Options figures', () => {
     }
 
     // A portrait sheet is drawn standing, so its frame is the landscape frame turned; Rotate view
-    // turns it back.
-    await openOptionsSection(page, 'layout', 'impose-options-dialog');
-    await page.getByTestId('impose-preview-sheet').click();
+    // turns it back. Page & Paper turns the paper and draws the same sheet.
     const face = page.getByTestId('impose-preview-sheet-face');
+    const orient = async (to: 'portrait' | 'landscape') => {
+      await page.getByTestId('impose-options-close').click();
+      await page.getByTestId('ribbon-impose-page-paper').click();
+      await page.getByTestId(`sheet-orientation-${to}-dialog`).click();
+      await expect(face).toHaveAttribute('data-sheet-portrait', String(to === 'portrait'));
+    };
+    await page.getByTestId('impose-preview-sheet').click();
     await expect(face).toHaveAttribute('data-sheet-portrait', 'false');
     const landscapeFrame = (await face.getAttribute('data-frame'))!;
     const [w, h] = landscapeFrame.split(' ');
-    await page.getByTestId('sheet-orientation-portrait-dialog').click();
-    await expect(face).toHaveAttribute('data-sheet-portrait', 'true');
+    await orient('portrait');
     // The new layout swaps at once: nothing glides after an orientation change. Two frames give
     // a transition the style recalculation it needs to start, so a zero count is not luck.
     await nextFrames(page);
-    const transitions = await stage(page).evaluate(
+    const transitions = await page.getByTestId('page-paper-preview-stage').evaluate(
       (el) => el.getAnimations({ subtree: true }).filter((a) => a instanceof CSSTransition).length,
     );
     expect(transitions, 'transitions after an orientation change').toBe(0);
+    await expect(face).toHaveAttribute('data-frame', `${h} ${w}`);
+    await page.getByTestId('page-paper-close').click();
+    await page.getByTestId('ribbon-impose-options').click();
+    await page.getByTestId('impose-preview-sheet').click();
     await expect(face).toHaveAttribute('data-frame', `${h} ${w}`);
     await page.getByTestId('btn-rotate-preview').click();
     await expect(page.getByTestId('btn-rotate-preview')).toHaveAttribute('aria-pressed', 'true');
     await expect(face).toHaveAttribute('data-frame', landscapeFrame);
     await page.getByTestId('btn-rotate-preview').click();
     await expect(face).toHaveAttribute('data-frame', `${h} ${w}`);
-    await page.getByTestId('sheet-orientation-landscape-dialog').click();
-    await expect(face).toHaveAttribute('data-sheet-portrait', 'false');
+    await orient('landscape');
     await expect(face).toHaveAttribute('data-frame', landscapeFrame);
   });
 
@@ -1657,9 +1711,11 @@ test.describe('Impose & Sewing Options figures', () => {
     // German has the longest figure words.
     await page.addInitScript(() => window.localStorage.setItem('quire.locale', 'de'));
     await openTutorialImpose(page, { width: 390, height: 844 });
+    await page.getByTestId('impose-options-close').click();
+    // The Signatures dialog draws the folding beside the gathering fields.
     const signatures = page.getByTestId('impose-preview-signatures');
     const expectReadable = async (sigs: number) => {
-      await page.getByTestId('impose-preview-folding').click();
+      await page.getByTestId('signatures-view-folding').click();
       await expect(signatures).toHaveAttribute('data-signatures', String(sigs));
       // The figure fits its words to the stage once it has measured it, so the sizes are polled.
       await expect.poll(async () => (await figureWords(page)).small, `${sigs} signatures: words under 10 px`).toEqual([]);
@@ -1668,7 +1724,7 @@ test.describe('Impose & Sewing Options figures', () => {
       expect(words.overlaps, `${sigs} signatures: words over each other`).toEqual([]);
     };
 
-    await openOptionsSection(page, 'signatures', 'impose-options-dialog');
+    await openSignatures(page, 'gatherings');
     await setField(page, 'input-custom-signatures', '10');
     await expectReadable(1);
     await setField(page, 'input-custom-signatures', '4, 4, 4, 4');
@@ -1676,24 +1732,26 @@ test.describe('Impose & Sewing Options figures', () => {
     await setField(page, 'input-custom-signatures', '4, 4, 4, 4, 4, 4, 4, 4, 4, 3, 3, 3');
     await expectReadable(12);
 
-    // Octavo, sewn through the centerfold, with collation marks.
-    await openOptionsSection(page, 'layout', 'impose-options-dialog');
-    await page.getByTestId('select-impose-format-dialog').click();
-    await page.getByTestId('select-impose-format-dialog-octavo').click();
+    // Octavo, from the ribbon, sewn through the centerfold, with collation marks.
+    await page.getByTestId('signatures-close').click();
+    await (await ribbonControl(page, 'print', 'select-impose-format')).click();
+    await page.getByTestId('select-impose-format-octavo').click();
+    await (await ribbonControl(page, 'print', 'ribbon-impose-options')).click();
     await openOptionsSection(page, 'marks', 'impose-options-dialog');
     await page.getByTestId('select-sewing-mode').click();
     await page.getByTestId('select-sewing-mode-signature_center').click();
     const collation = page.getByTestId('switch-collation-marks-dialog');
     if (!(await collation.isChecked())) await collation.click();
     await expect(collation).toBeChecked();
-    await openOptionsSection(page, 'signatures', 'impose-options-dialog');
+    await page.getByTestId('impose-options-close').click();
+    await openSignatures(page, 'gatherings');
     await setField(page, 'input-custom-signatures', '2, 2, 2, 2, 2');
     await expect(signatures).toHaveAttribute('data-bifolia-per-sheet', '4');
     await expect(signatures).toHaveAttribute('data-sewing-margin', /\d/);
     await expectReadable(5);
   });
 
-  test('at 1024 the Sheet layout tools keep one row beside the view tabs in every language', async ({ page }) => {
+  test('at 1024 the Sheet view tools keep one row beside the view tabs in every language', async ({ page }) => {
     await openTutorialImpose(page, { width: 1024, height: 768 });
     for (const locale of ['en', 'pt-BR', 'es', 'fr', 'de']) {
       if (locale !== 'en') {
@@ -1729,9 +1787,12 @@ test.describe('Impose & Sewing Options figures', () => {
     await openTutorialImpose(page, { width: 390, height: 844 }, /Folio/);
     const id = (name: string) => page.getByTestId(name);
     const paper = id('impose-preview-paper');
+    // The sheet's own sizes are Page & Paper's; the creep is Impose Options'.
+    let shown = stage(page);
+    let drawn = figure(page);
     const check = async (part: string, input: string) => {
       const field = id(input);
-      const label = stage(page).locator(`[data-dim="${part}"] b`);
+      const label = shown.locator(`[data-dim="${part}"] b`);
       await page.mouse.move(0, 0);
       await field.blur();
       await expect(label).toBeHidden();
@@ -1743,12 +1804,12 @@ test.describe('Impose & Sewing Options figures', () => {
       await expect(label).toBeVisible();
       expect(await paper.boundingBox(), part).toEqual(before);
       const box = (await label.boundingBox())!;
-      const frame = (await stage(page).boundingBox())!;
+      const frame = (await shown.boundingBox())!;
       expect(box.x, part).toBeGreaterThanOrEqual(frame.x);
       expect(box.x + box.width, part).toBeLessThanOrEqual(frame.x + frame.width);
       expect(box.y, part).toBeGreaterThanOrEqual(frame.y);
       expect(box.y + box.height, part).toBeLessThanOrEqual(frame.y + frame.height);
-      const pages = pageLabels(figure(page));
+      const pages = pageLabels(drawn);
       await expect(pages).toHaveCount(2);
       for (const pageNumber of await pages.all()) {
         const p = (await pageNumber.boundingBox())!;
@@ -1758,10 +1819,17 @@ test.describe('Impose & Sewing Options figures', () => {
       await field.blur();
     };
 
-    await openOptionsSection(page, 'layout', 'impose-options-dialog');
+    await id('impose-options-close').click();
+    await (await ribbonControl(page, 'print', 'ribbon-impose-page-paper')).click();
+    shown = id('page-paper-preview-stage');
+    drawn = id('page-paper-preview').locator('[data-tab]');
     await setField(page, 'input-sheet-margin', '2');
     await check('sheet', 'select-sheet-preset-dialog');
     await check('sheetMargin', 'input-sheet-margin');
+    await id('page-paper-close').click();
+    await (await ribbonControl(page, 'print', 'ribbon-impose-options')).click();
+    shown = stage(page);
+    drawn = figure(page);
     await openOptionsSection(page, 'creep', 'impose-options-dialog');
     await id('impose-preview-creep-view-sheet').click();
     await setField(page, 'input-creep-mm', '0.004');
@@ -2018,8 +2086,10 @@ test.describe('Impose & Sewing Options figures', () => {
       await page.mouse.move(1, 1);
     };
 
-    // Front / Back draws one page block per placed page cell; the page cells' part lies on one of them.
-    await page.getByTestId('impose-preview-sheet').click();
+    // Front / Back draws one page block per placed page cell; the page cells' part lies on one of
+    // them, and leads to Page & Paper, which draws the same sheet.
+    await page.getByTestId('impose-options-close').click();
+    await page.getByTestId('ribbon-impose-page-paper').click();
     const sheetFace = page.getByTestId('impose-preview-sheet-face');
     const pageBlocks = sheetFace.getByTestId('impose-preview-page-block');
     await expect(pageBlocks).toHaveCount(2);
@@ -2028,6 +2098,8 @@ test.describe('Impose & Sewing Options figures', () => {
       await pageBlocks.last().boundingBox(),
     );
     await expectHoverOutlines(sheetFace, cellsPart);
+    await page.getByTestId('page-paper-close').click();
+    await page.getByTestId('ribbon-impose-options').click();
 
     // The creep part outlines under the pointer in all three views.
     await page.getByTestId('impose-preview-creep-tab').click();
@@ -2042,7 +2114,9 @@ test.describe('Impose & Sewing Options figures', () => {
 
     // Signatures: hovering empty canvas does not highlight; hovering or clicking the drawn
     // signature itself highlights it and focuses Sheets per signature.
-    await page.getByTestId('impose-preview-folding').click();
+    await page.getByTestId('impose-options-close').click();
+    await openSignatures(page, 'gatherings');
+    await page.getByTestId('signatures-view-folding').click();
     const gatherings = page.getByTestId('impose-preview-signatures');
     await expect(gatherings).not.toHaveAttribute('data-linked', '');
     await gatherings.hover({ position: { x: 24, y: 48 } });
@@ -2053,9 +2127,11 @@ test.describe('Impose & Sewing Options figures', () => {
     await gatheringShape.click();
     await expect(page.getByTestId('input-sheets-per-sig')).toBeFocused();
     await expect(gatherings).toHaveAttribute('data-linked', '');
+    await page.getByTestId('signatures-close').click();
+    await page.getByTestId('ribbon-impose-options').click();
 
-    // Staying on Signatures: editing printed marks or fold keeps Signatures active and syncs live.
-    // A section opens on its own view, so Signatures is picked again after each section change.
+    // Staying on Folding in Impose Options: editing printed marks or fold keeps Folding active and
+    // syncs live. A section opens on its own view, so Folding is picked again after each section change.
     await openOptionsSection(page, 'marks', 'impose-options-dialog');
     await page.getByTestId('impose-preview-folding').click();
     await pickOption(page, 'select-mark-tone', 'Light gray (subtle)');
@@ -2073,9 +2149,13 @@ test.describe('Impose & Sewing Options figures', () => {
     await setField(page, 'input-sewing-tape', '16');
     await expect(gatherings).toBeVisible();
     await expect(page.getByTestId('impose-preview-sewing-tape').first()).toBeVisible();
-    await openOptionsSection(page, 'layout', 'impose-options-dialog');
+    // The fold is set outside Impose Options; the Folding figure follows it on reopening.
+    await page.getByTestId('impose-options-close').click();
+    await openTab(page, 'print');
+    await page.getByTestId('select-impose-format').click();
+    await page.getByTestId('select-impose-format-quarto').click();
+    await page.getByTestId('ribbon-impose-options').click();
     await page.getByTestId('impose-preview-folding').click();
-    await pickOption(page, 'select-impose-format-dialog', 'Quarto (4-up)');
     await expect(gatherings).toBeVisible();
     await expect(gatherings).toHaveAttribute('data-bifolia-per-sheet', '2');
     // Even as a single-signature gathering (Quarto on tutorial book), the collation mark renders with the chosen tone.
@@ -2103,13 +2183,14 @@ test.describe('Impose & Sewing Options figures', () => {
     page,
   }) => {
     await openTutorialImpose(page, { width: 1366, height: 800 });
-    const dialog = page.getByTestId('impose-options-dialog');
+    await page.getByTestId('impose-options-close').click();
+    const dialog = await openSignatures(page, 'gatherings');
     const heading = dialog.getByRole('heading').first();
     const markedRows = dialog.locator('[data-field][data-linked]');
     const gathering = page.getByTestId('impose-preview-gathering-shape');
-    // Counts, from the call on, every time a row loses its mark, however briefly.
-    const watchUnmarks = () =>
-      dialog.evaluate((el) => {
+    // Counts, from the call on, every time a row of `within` loses its mark, however briefly.
+    const watchUnmarks = (within: Locator) =>
+      within.evaluate((el) => {
         const w = window as unknown as { __rowUnmarks: number };
         w.__rowUnmarks = 0;
         new MutationObserver((records) => {
@@ -2125,10 +2206,9 @@ test.describe('Impose & Sewing Options figures', () => {
 
     // Custom signatures turn Sheets per signature off, so the gathering part leads to a row
     // that cannot take focus.
-    await openOptionsSection(page, 'signatures', 'impose-options-dialog');
     await setField(page, 'input-custom-signatures', '2, 3');
     await expect(page.getByTestId('input-sheets-per-sig')).toBeDisabled();
-    await page.getByTestId('impose-preview-folding').click();
+    await page.getByTestId('signatures-view-folding').click();
     await gathering.click();
     const sheetsRow = dialog.locator('[data-field="sheets_per_signature"]');
     await expect(sheetsRow).toHaveAttribute('data-linked', '');
@@ -2139,7 +2219,7 @@ test.describe('Impose & Sewing Options figures', () => {
     await expect(page.getByTestId('input-sheets-per-sig')).not.toBeFocused();
 
     // Pressing the same part again keeps the mark without a blink.
-    await watchUnmarks();
+    await watchUnmarks(dialog);
     await gathering.click();
     await expect(sheetsRow).toHaveAttribute('data-linked', '');
     expect(await unmarks()).toBe(0);
@@ -2171,20 +2251,23 @@ test.describe('Impose & Sewing Options figures', () => {
     await expect(markedRows).toHaveCount(0);
     await expect(signatures).not.toHaveAttribute('data-linked', '');
 
-    // A second part click marks its own row and only that one; pressing that part again keeps
-    // the mark on a row that holds focus too.
-    await page.getByTestId('impose-preview-sheet').click();
-    const cells = page.getByTestId('impose-preview-sheet-face').locator('[data-part="cells"]');
-    await cells.click();
-    const scalingRow = dialog.locator('[data-field="scaling_mode"]');
-    await expect(scalingRow).toHaveAttribute('data-linked', '');
-    await expect(markedRows).toHaveCount(1);
-    await expect(page.getByTestId('select-scaling-mode')).toBeFocused();
-    await expect(scalingRow).toHaveCSS('outline-style', 'none');
-    await watchUnmarks();
-    await cells.click();
-    await expect(page.getByTestId('select-scaling-mode')).toBeFocused();
-    await expect(scalingRow).toHaveAttribute('data-linked', '');
+    // A part click in Impose Options marks its own row and only that one; pressing that part
+    // again keeps the mark on a row that holds focus too.
+    await dialog.getByTestId('signatures-close').click();
+    await page.getByTestId('ribbon-impose-options').click();
+    const impose = page.getByTestId('impose-options-dialog');
+    await page.getByTestId('impose-preview-duplex').click();
+    const center = page.getByTestId('impose-preview-center');
+    await center.click();
+    const offsetRow = impose.locator('[data-field="print_offset_x_mm"]');
+    await expect(offsetRow).toHaveAttribute('data-linked', '');
+    await expect(impose.locator('[data-field][data-linked]')).toHaveCount(1);
+    await expect(page.getByTestId('input-print-offset-x')).toBeFocused();
+    await expect(offsetRow).toHaveCSS('outline-style', 'none');
+    await watchUnmarks(impose);
+    await center.click();
+    await expect(page.getByTestId('input-print-offset-x')).toBeFocused();
+    await expect(offsetRow).toHaveAttribute('data-linked', '');
     expect(await unmarks()).toBe(0);
   });
 });
@@ -2201,7 +2284,7 @@ test.describe('Export preflight decides from a compile of the current state', ()
   const EXPORTS = {
     reading: async (page: Page) => (await chooseExport(page, 'reading_pdf')).click(),
     imposed: async (page: Page) => {
-      await page.getByTestId('ribbon-tab-impose').click();
+      await openTab(page, 'print');
       await page.getByTestId('ribbon-impose-download').click();
     },
   } as const;
@@ -2262,13 +2345,13 @@ test.describe('Export preflight decides from a compile of the current state', ()
       await expect(preflight).toBeHidden();
 
       // Stale: a setting change after that compile makes the export compile again.
-      await page.getByTestId('ribbon-tab-typeset').click();
+      await openTab(page, 'design');
       const fontSize = page.getByTestId('input-font-size');
       await fontSize.fill('12.5');
       await fontSize.press('Enter');
       if (kind === 'imposed') {
         // The Sheets view rebuilds by itself after the edit and disables the export meanwhile.
-        await page.getByTestId('ribbon-tab-impose').click();
+        await openTab(page, 'print');
         await expect(page.getByTestId('ribbon-impose-view')).toHaveAttribute('data-q-tip', 'Up to date', { timeout: 60_000 });
       }
       await requestExport();
@@ -2289,10 +2372,8 @@ for (const width of [390, 1366]) {
   test(`inspecting a signature download reveals the warnings without a dialog above them at ${width}px`, async ({ page }) => {
     await openStudio(page, { width, height: 844 });
     await importEpubFromWelcome(page, 'missing-mark.epub', MISSING_GLYPH_EPUB, 'Missing Mark Codex');
-    await page.getByTestId('ribbon-tab-impose').click();
-    await page.getByTestId('ribbon-impose-options').click();
-    await openOptionsSection(page, 'signatures', 'impose-options-dialog');
-    await page.getByTestId('impose-options-open-signatures-map').click();
+    await openTab(page, 'print');
+    await page.getByTestId('ribbon-signatures-map').click();
     await page.getByTestId('sig-dialog-download-1').click();
     const preflight = page.getByTestId('export-preflight-dialog');
     await expect(preflight).toHaveAccessibleDescription(/Signature 1 PDF.*sheets?/);
@@ -2391,7 +2472,7 @@ test.describe('Signatures map says an unsaved text draft is left out of its down
       .poll(() => page.evaluate(() => window.__quireAgent.getCraftTelemetry().textDraftCount))
       .toBe(1);
 
-    await page.getByTestId('ribbon-tab-impose').click();
+    await openTab(page, 'print');
     await page.getByTestId('ribbon-signatures-map').click();
     const sigDialog = page.getByTestId('signatures-dialog');
     const note = page.getByTestId('signatures-map-drafts-note');

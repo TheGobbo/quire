@@ -15,6 +15,7 @@ import {
   startTutorialFromWelcome,
   TUTORIAL_GUIDE_SURFACES,
   TUTORIAL_STEP_COUNT,
+  openTab,
 } from './helpers';
 
 const SAMPLE_EPUB = buildSampleEpub();
@@ -475,10 +476,10 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     await expect(page.getByTestId('tutorial-result').locator('del')).toHaveText(MARKER_TEXT);
     await acknowledgeWithHeldEnter(page);
 
-    // quotes: Fix the quotes. Text view brings the Edit tab forward, so the ring goes straight to its command.
+    // quotes: Fix the quotes. Text view brings the Manuscript tab forward, so the ring goes straight to its command.
     await step(3);
     await expectRows(page, ['current', 'upcoming']);
-    await expect(page.getByTestId('ribbon-tab-edit')).toHaveAttribute('aria-selected', 'true');
+    await expect(page.getByTestId('ribbon-tab-manuscript')).toHaveAttribute('aria-selected', 'true');
     await expectRingOn(page, 'ribbon-smart-typography');
     await expect(dock.locator('blockquote mark')).toHaveText(['"', '"']);
     await page.getByTestId('ribbon-smart-typography').click();
@@ -531,8 +532,8 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     // typeset: Style and compile.
     await step(4);
     await expectRows(page, ['current', 'upcoming', 'upcoming']);
-    await expectRingOn(page, 'ribbon-tab-typeset');
-    await page.getByTestId('ribbon-tab-typeset').click();
+    // Spread view brought the Design tab forward, so the ring goes straight to its command.
+    await expect(page.getByTestId('ribbon-tab-design')).toHaveAttribute('aria-selected', 'true');
     await expectRingOn(page, 'btn-more-typeset-options');
     await page.getByTestId('btn-more-typeset-options').click();
     const bookOptions = page.getByTestId('typeset-craft-dialog');
@@ -646,8 +647,8 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     await expect(dock).toBeVisible();
     await expect(page.getByTestId('tutorial-pin')).toHaveCount(0);
     await expectRows(page, ['current', 'upcoming', 'upcoming']);
-    await expectRingOn(page, 'ribbon-tab-impose');
-    await page.getByTestId('ribbon-tab-impose').click();
+    await expectRingOn(page, 'ribbon-tab-print');
+    await openTab(page, 'print');
     await expectRingOn(page, 'ribbon-impose-options');
     await page.getByTestId('ribbon-impose-options').click();
     const imposeOptions = page.getByTestId('impose-options-dialog');
@@ -779,7 +780,7 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     const progress = await page.evaluate(() => JSON.parse(window.localStorage.getItem('quire.tutorial') ?? 'null'));
     expect(progress).toMatchObject({ v: 3, status: 'done', step: TUTORIAL_STEP_COUNT, total: TUTORIAL_STEP_COUNT });
 
-    await page.getByTestId('ribbon-tab-file').click();
+    await openTab(page, 'file');
     await page.getByTestId('ribbon-close-book').click();
     const shell = page.getByTestId('welcome-dropzone');
     if (testInfo.project.name === 'local-native') {
@@ -801,8 +802,8 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     await page.emulateMedia({ reducedMotion: 'reduce' });
     await openTutorialBook(page, { width: 1366, height: 768 });
     await jumpToStep(page, 7);
-    await expectRingOn(page, 'ribbon-tab-impose');
-    await page.getByTestId('ribbon-tab-impose').click();
+    await expectRingOn(page, 'ribbon-tab-print');
+    await openTab(page, 'print');
     await page.getByTestId('ribbon-impose-options').click();
     const mode = 'select-sewing-mode';
     await expectRingOn(page, mode);
@@ -1064,7 +1065,7 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     await openTutorialBook(page, { width: 1366, height: 768 });
     await jumpToStep(page, 8);
     await expectRingOn(page, 'btn-command-palette');
-    await page.getByTestId('ribbon-tab-impose').click();
+    await openTab(page, 'print');
     const downloadButton = page.getByTestId('ribbon-impose-download');
     await downloadButton.click();
     await expectRingOn(page, 'preflight-download-anyway');
@@ -1120,7 +1121,7 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     const home = id('tutorial-finish-shelf');
     await expect(id('tutorial-finish')).not.toContainText('PDF');
     await expect(home).toBeEnabled();
-    await id('ribbon-tab-typeset').click();
+    await id('ribbon-tab-design').click();
     // The download lesson already compiled this book. Change the layout to require a new pass.
     await id('switch-justify').click();
     await expect(id('ribbon-compile-book')).toBeEnabled();
@@ -1157,8 +1158,8 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     await expect(page.locator(TUTORIAL_GUIDE_SURFACES)).toHaveCount(0);
   });
 
-  // The owner's crowded case: the Impose tab sits between two tabs, on top of the ribbon.
-  test('the ring hugs the Impose tab and never crosses its neighbours or the ribbon, at Web wide, Web tight and Phone', async ({
+  // The owner's crowded case: the Print tab sits between two tabs, on top of the ribbon.
+  test('the ring hugs the Print tab and never crosses its neighbours or the ribbon, at Web wide, Web tight and Phone', async ({
     page,
   }) => {
     test.setTimeout(150_000);
@@ -1170,10 +1171,10 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
       { width: 390, height: 844 },
     ]) {
       await page.setViewportSize(viewport);
-      await expectRingOn(page, 'ribbon-tab-impose');
+      await expectRingOn(page, 'ribbon-tab-print');
       await expect
         .poll(async () => {
-          const fit = await ringFit(page, 'ribbon-tab-impose');
+          const fit = await ringFit(page, 'ribbon-tab-print');
           if (!fit) return 'no ring or tab';
           const { gaps, crossed } = fit;
           const off = Object.entries(gaps).filter(([, gap]) => gap < 0 || gap > 2);
@@ -1182,7 +1183,7 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
           if (gaps.left !== gaps.right || gaps.top !== gaps.bottom) return `uneven: ${JSON.stringify(gaps)}`;
           // The tab meets the ribbon below it, so the line runs inside the tab's foot.
           return gaps.bottom === 0 ? 'hugs' : `drops ${gaps.bottom}px into the ribbon`;
-        }, { message: `ring on the Impose tab at ${viewport.width}x${viewport.height}` })
+        }, { message: `ring on the Print tab at ${viewport.width}x${viewport.height}` })
         .toBe('hugs');
     }
   });
@@ -1192,7 +1193,7 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     await page.clock.install();
     await openTutorialBook(page, { width: 1366, height: 768 });
     await jumpToStep(page, 7);
-    await page.getByTestId('ribbon-tab-impose').click();
+    await openTab(page, 'print');
     await expectRingOn(page, 'ribbon-impose-options');
     const ring = page.getByTestId('tutorial-ring');
     const locate = page.getByTestId('tutorial-locate');
@@ -1319,7 +1320,7 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
 
     // Too narrow to keep a dialog beside the rail: the strip sits at the dialog's foot.
     await jumpToStep(page, 4);
-    await page.getByTestId('ribbon-tab-typeset').click();
+    await openTab(page, 'design');
     await page.getByTestId('btn-more-typeset-options').click();
     const bookOptions = page.getByTestId('typeset-craft-dialog');
     await expect(bookOptions).toBeVisible();
@@ -1404,11 +1405,11 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     await marker.locator('textarea').blur();
 
     await jumpToStep(page, 7);
-    await expectRingOn(page, 'ribbon-tab-impose');
-    await page.getByTestId('ribbon-tab-impose').click();
+    await expectRingOn(page, 'ribbon-tab-print');
+    await openTab(page, 'print');
     await page.getByTestId('ribbon-impose-options').click();
     await expectRingOn(page, 'select-sewing-mode');
-    await page.getByTestId('options-section-signatures').click();
+    await page.getByTestId('options-section-creep').click();
     await expectRingOn(page, 'options-section-marks');
     await page.getByTestId('options-section-marks').click();
     const toggle = page.getByTestId('tutorial-strip').getByTestId('tutorial-expand');
@@ -1440,7 +1441,7 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
 
     // An off-script detour must never frame an unrelated command over a hidden page turn.
     for (const [open, close] of [
-      ['ribbon-tab-typeset', 'phone-ribbon-close'],
+      ['ribbon-tab-design', 'phone-ribbon-close'],
       ['toggle-left-pane', 'left-pane-close'],
     ]) {
       await page.getByTestId(open).click();
@@ -1451,8 +1452,8 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
 
     // A phone ribbon command rings its tab until the tab's sheet shows it.
     await jumpToStep(page, 4);
-    await expectRingOn(page, 'ribbon-tab-typeset');
-    await page.getByTestId('ribbon-tab-typeset').click();
+    await expectRingOn(page, 'ribbon-tab-design');
+    await openTab(page, 'design');
     await expect(page.getByTestId('phone-ribbon-sheet')).toBeVisible();
     await expectRingOn(page, 'btn-more-typeset-options');
     await page.getByTestId('btn-more-typeset-options').click();
@@ -1527,12 +1528,12 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
 
     await page.getByTestId('btn-next-spread').click();
     await exercise('svg-preview-stage', 'preview-svg-page-2');
-    await page.getByTestId('ribbon-tab-typeset').click();
+    await openTab(page, 'design');
     await page.getByTestId('ribbon-compile-book').click();
     await expect(page.getByTestId('spread-page-1')).toBeVisible({ timeout: 40_000 });
     await page.getByTestId('btn-next-spread').click();
     await exercise('spread-stage', 'spread-page-2');
-    await page.getByTestId('ribbon-tab-impose').click();
+    await openTab(page, 'print');
     await page.getByTestId('ribbon-impose-view').click();
     await exercise('imposed-sheet-stage', 'imposed-side-1');
   });
@@ -1540,7 +1541,7 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
   test('zooming on a paired sheet keeps the chosen side and steps from its actual width fit', async ({ page }) => {
     await openTutorialBook(page, { width: 1366, height: 768 });
     await closeTutorialGuide(page);
-    await page.getByTestId('ribbon-tab-impose').click();
+    await openTab(page, 'print');
     await page.getByTestId('select-impose-format').click();
     await page.getByRole('option', { name: /Quarto/ }).click();
     await page.getByTestId('sheet-orientation-portrait').click();
@@ -1588,7 +1589,7 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
         .toBe(true);
     }
 
-    await page.getByTestId('ribbon-tab-typeset').click();
+    await openTab(page, 'design');
     await page.getByTestId('ribbon-compile-book').click();
     await expect(page.locator('[data-quire-studio]')).toHaveAttribute('data-quire-compile-state', 'ready', {
       timeout: 40_000,
@@ -1645,14 +1646,14 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     await expect(id('preview-svg-page-1')).toBeVisible();
 
     await id('view-mode-spread').click();
-    await move('Shift+Tab', 'ribbon-tab-typeset');
-    await move('ArrowRight', 'ribbon-tab-impose');
-    await expect(id('ribbon-tab-impose')).toHaveAttribute('aria-selected', 'true');
+    await move('Shift+Tab', 'ribbon-tab-design');
+    await move('ArrowRight', 'ribbon-tab-print');
+    await expect(id('ribbon-tab-print')).toHaveAttribute('aria-selected', 'true');
     await id('btn-impose-from-canvas').click();
     const sheets = id('imposed-toolbar');
     await expect(sheets).toHaveAttribute('data-quire-sheet-side', 'front', { timeout: 40_000 });
 
-    await id('ribbon-tab-impose').click();
+    await id('ribbon-tab-print').click();
     await move('Tab', 'view-mode-imposed');
     await move('ArrowLeft', 'view-mode-spread');
     await expect(id('spread-page-1')).toBeVisible();
@@ -1666,8 +1667,8 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     await expect(sheets).toHaveAttribute('data-quire-sheet-side', 'back');
     await page.keyboard.press('ArrowLeft');
     await expect(sheets).toHaveAttribute('data-quire-sheet-side', 'front');
-    await move('Shift+Tab', 'ribbon-tab-impose');
-    await move('ArrowLeft', 'ribbon-tab-typeset');
+    await move('Shift+Tab', 'ribbon-tab-print');
+    await move('ArrowLeft', 'ribbon-tab-design');
     await expect(id('spread-page-1')).toBeVisible();
   });
 
@@ -1698,25 +1699,25 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
 
     // Click a ribbon switch AND a ribbon tab, then press ArrowRight -> must turn spread.
     await page.getByTestId('switch-hyphenate').click();
-    await page.getByTestId('ribbon-tab-typeset').click();
+    await openTab(page, 'design');
     await page.keyboard.press('ArrowRight');
     await expect(toolbar).toHaveAttribute('data-quire-spread-left-page', '2');
     await page.keyboard.press('ArrowLeft');
     await expect(toolbar).toHaveAttribute('data-quire-spread-right-page', '1');
 
-    // Ctrl+K Command Palette searches "rtl" and jumps straight to Book Options -> Page direction with Top Layer Spotlight!
+    // Ctrl+K Command Palette searches "rtl" and jumps straight to Page & Paper -> binding direction with Top Layer Spotlight!
     await page.keyboard.press('Control+k');
     await expect(page.getByTestId('command-palette')).toBeVisible();
     await page.getByTestId('command-palette-input').fill('rtl');
     await page.getByTestId('palette-item-direction').click();
-    await expect(page.getByTestId('typeset-craft-dialog')).toBeVisible();
-    await expect(page.getByTestId('book-options-preview')).toBeVisible();
+    await expect(page.getByTestId('page-paper-dialog')).toBeVisible();
+    await expect(page.getByTestId('page-paper-preview')).toBeVisible();
     await expect(page.getByTestId('spotlight-beacon')).toBeVisible();
     const spotlightTopLayer = await page
       .getByTestId('spotlight-beacon')
       .evaluate((el) => el.matches('[popover]:popover-open'));
     expect(spotlightTopLayer).toBe(true);
-    await page.getByTestId('typeset-craft-dialog').getByRole('button', { name: 'Close' }).click();
+    await page.getByTestId('page-paper-dialog').getByRole('button', { name: 'Close' }).click();
 
     // Compiled book: sidebar chapters navigate across Spread (even re-clicking selected chapter!), Text, and Sheets!
     await page.getByTestId('ribbon-compile-book').click();
@@ -1942,13 +1943,13 @@ test.describe('The ring waits for a control that is on its way', () => {
         await route.continue();
       });
       const openTypeset = async () => {
-        if (phone) await id('ribbon-tab-typeset').click();
+        if (phone) await id('ribbon-tab-design').click();
       };
 
       try {
         await openTutorialBook(page, viewport);
         await jumpToStep(page, 4);
-        await id('ribbon-tab-typeset').click();
+        await id('ribbon-tab-design').click();
         await expectRingOn(page, 'btn-more-typeset-options');
         const opening = await traceRing(page);
         await id('btn-more-typeset-options').click();
@@ -1988,7 +1989,7 @@ test.describe('The ring waits for a control that is on its way', () => {
       if (phone) {
         expect(stops.at(0)).toBe('ribbon-compile-book');
         expect(stops.at(-1)).toBe('tutorial-next');
-        expect(stops).not.toContain('ribbon-tab-typeset');
+        expect(stops).not.toContain('ribbon-tab-design');
       } else {
         expect(stops).toEqual(['ribbon-compile-book', 'tutorial-next']);
       }

@@ -2,7 +2,14 @@ import { expect, type Page, test } from './test';
 import { buildRenamedTestFontTtf, buildSampleEpub, buildSamplePng, buildZip, extractZipEntries } from './fixtures';
 import {
   chooseExport,
-  importEpubFromWelcome, openAssetsFromPalette, openOptionsSection, openPagePaper, openStudio, readDownloadBuffer, waitForDraftSaved,
+  importEpubFromWelcome,
+  openAssetsFromPalette,
+  openOptionsSection,
+  openPagePaper,
+  openStudio,
+  openTab,
+  readDownloadBuffer,
+  waitForDraftSaved,
 } from './helpers';
 
 const SAMPLE_EPUB = buildSampleEpub({
@@ -53,7 +60,7 @@ test.describe('Dual-Runtime Parity (Browser WASM vs Local Native)', () => {
     await page.getByTestId('page-paper-close').click();
 
     // Impose and assert BOTH runtimes show the Scale badge and warning banner (never silent shrink).
-    await page.getByTestId('ribbon-tab-impose').click();
+    await openTab(page, 'print');
     await page.getByTestId('ribbon-impose-view').click();
     await expect(page.getByTestId('imposed-sheet-stage')).toBeVisible({ timeout: 40_000 });
     await expect(page.getByTestId('imposed-warnings-banner')).toBeVisible();
@@ -390,7 +397,7 @@ test.describe('Dual-Runtime Parity (Browser WASM vs Local Native)', () => {
     });
     await expect(page.getByTestId(`assets-font-${family}`)).toContainText('2 files');
     await page.keyboard.press('Escape');
-    await page.getByTestId('ribbon-tab-typeset').click();
+    await openTab(page, 'design');
     await page.getByTestId('select-font-family').click();
     await page.getByRole('option', { name: family, exact: true }).click();
 
@@ -420,7 +427,7 @@ test.describe('Dual-Runtime Parity (Browser WASM vs Local Native)', () => {
     await expect(page.getByTestId('toast-danger').last()).toBeVisible();
     await expect(confirm).toBeHidden();
     await page.keyboard.press('Escape');
-    await page.getByTestId('ribbon-tab-typeset').click();
+    await openTab(page, 'design');
     await expect(page.getByTestId('select-font-family')).toContainText(family);
     const members = extractZipEntries(await save()).filter((e) => e.name.startsWith('custom_fonts/'));
     for (const file of files) expect(members.some((e) => e.data.equals(file.data)), file.name).toBe(true);
