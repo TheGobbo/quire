@@ -137,7 +137,7 @@ test.describe('Locale: static landing pages', () => {
       expect(head.ogUrl).toBe(`${SITE}${loc.route}`);
       expect(head.alternates).toEqual(EXPECTED_HREFLANGS);
       expect(head.inlineScripts).toBe(0);
-      expect(head.execScriptSrcs).toEqual(['/theme-init.js', '/landing-locale.js', '/landing-wipe.js']);
+      expect(head.execScriptSrcs).toEqual(['/theme-init.js', '/landing-locale.js']);
 
       const app = head.graph.find((n) => n['@type'] === 'SoftwareApplication');
       const faq = head.graph.find((n) => n['@type'] === 'FAQPage');
