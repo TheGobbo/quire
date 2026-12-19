@@ -164,11 +164,11 @@ export function StatusBar() {
       role="status"
       aria-live="polite"
       data-testid="status-bar"
+      data-q-sheet-inert-target=""
     >
       <div
         className={styles.statusMetrics}
         data-testid="status-telemetry"
-        data-q-sheet-inert-target=""
         {...telemetry}
       >
         {busyLabel ? (
@@ -272,7 +272,6 @@ export function StatusBar() {
         <span
           className={`${styles.statusFindings} ${shortEnds === 0 && widows === 0 && warningCount === 0 ? styles.statusSegClean : ''}`}
           data-seg="layout"
-          data-q-sheet-inert-target=""
         >
           {shortEnds === 0 && widows === 0 && warningCount === 0 ? (
             <span data-testid="status-layout-clean">{t('status.layoutClean')}</span>
@@ -308,7 +307,7 @@ export function StatusBar() {
         </span>
       )}
 
-      <div className={styles.statusActions} data-q-sheet-inert-target="">
+      <div className={styles.statusActions}>
         {showDraftsPill && (
           <QButton
             variant="ghost"
