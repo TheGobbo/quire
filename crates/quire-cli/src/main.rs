@@ -325,6 +325,35 @@ fn run_serve(args: &[String]) -> Result<(), String> {
     })
 }
 
+/// The `--flip` value that names `edge`.
+fn flip_flag(edge: FlipEdge) -> &'static str {
+    match edge {
+        FlipEdge::ShortEdge => "short",
+        FlipEdge::LongEdge => "long",
+    }
+}
+
+fn parse_flip(arg: Option<&str>) -> Result<FlipEdge, String> {
+    [FlipEdge::ShortEdge, FlipEdge::LongEdge]
+        .into_iter()
+        .find(|&edge| arg == Some(flip_flag(edge)))
+        .ok_or_else(|| "--flip must be 'short' or 'long'".into())
+}
+
+fn calibrate_help() -> String {
+    format!(
+        "Usage: quire calibrate [--out FILE] [--flip short|long] [--offset-x MM] [--offset-y MM] [--center-x MM] [--center-y MM]\n\nOptions:\n  --out, -o FILE   Output PDF path (default: quire-calibration-a4.pdf)\n  --flip MODE      Duplex flip edge: short or long (default: {})\n  --offset-x MM    Back-side horizontal shift in mm\n  --offset-y MM    Back-side vertical shift in mm\n  --center-x MM    Paper middle X: whole-print horizontal shift in mm\n  --center-y MM    Paper middle Y: whole-print vertical shift in mm",
+        flip_flag(ImpositionSpec::default().flip_edge)
+    )
+}
+
+fn stress_help() -> String {
+    format!(
+        "Usage: quire stress <epub-path> [OPTIONS]\n\nOptions:\n  --chapters START..END   1-based inclusive chapter range (default: 1..20)\n  --font PATH             Additional TTF/OTF font file (repeatable)\n  --font-family NAME      Primary font family (default: Liberation Serif)\n  --creep MM              Signature creep in mm (default: 0.8)\n  --flip short|long       Duplex flip edge (default: {})\n  --out-dir DIR           Write typeset/imposed PDFs and diagnostics JSON\n  --demo-woodcut          Use generated woodcut drop caps\n  --no-recto              Start chapters on next page instead of recto\n  --inspect-only          Only run ingestion and print stats",
+        flip_flag(ImpositionSpec::default().flip_edge)
+    )
+}
+
 fn run_calibrate(args: &[String]) -> Result<(), String> {
     let mut out = PathBuf::from("quire-calibration-a4.pdf");
     let mut spec = ImpositionSpec::default();
@@ -337,11 +366,7 @@ fn run_calibrate(args: &[String]) -> Result<(), String> {
             }
             "--flip" => {
                 i += 1;
-                spec.flip_edge = match args.get(i).map(String::as_str) {
-                    Some("short") => FlipEdge::ShortEdge,
-                    Some("long") => FlipEdge::LongEdge,
-                    _ => return Err("--flip must be 'short' or 'long'".into()),
-                };
+                spec.flip_edge = parse_flip(args.get(i).map(String::as_str))?;
             }
             "--offset-x" => {
                 i += 1;
@@ -376,9 +401,7 @@ fn run_calibrate(args: &[String]) -> Result<(), String> {
                     .map_err(|_| "invalid center-y")?;
             }
             "--help" | "-h" => {
-                println!(
-                    "Usage: quire calibrate [--out FILE] [--flip short|long] [--offset-x MM] [--offset-y MM] [--center-x MM] [--center-y MM]\n\nOptions:\n  --out, -o FILE   Output PDF path (default: quire-calibration-a4.pdf)\n  --flip MODE      Duplex flip edge: short or long (default: short)\n  --offset-x MM    Back-side horizontal shift in mm\n  --offset-y MM    Back-side vertical shift in mm\n  --center-x MM    Paper middle X: whole-print horizontal shift in mm\n  --center-y MM    Paper middle Y: whole-print vertical shift in mm"
-                );
+                println!("{}", calibrate_help());
                 return Ok(());
             }
             other => return Err(format!("unknown calibrate argument: {other}")),
@@ -409,7 +432,7 @@ fn run_stress(args: &[String]) -> Result<(), String> {
     let mut chapter_range: Option<(usize, usize)> = None;
     let mut out_dir: Option<PathBuf> = None;
     let mut creep_mm: f64 = 0.8;
-    let mut flip_edge = FlipEdge::ShortEdge;
+    let mut flip_edge = ImpositionSpec::default().flip_edge;
     let mut demo_woodcut = false;
     let mut chapter_start = ChapterStart::Recto;
     let mut inspect_only = false;
@@ -454,19 +477,13 @@ fn run_stress(args: &[String]) -> Result<(), String> {
             }
             "--flip" => {
                 i += 1;
-                flip_edge = match args.get(i).map(String::as_str) {
-                    Some("short") => FlipEdge::ShortEdge,
-                    Some("long") => FlipEdge::LongEdge,
-                    _ => return Err("--flip must be 'short' or 'long'".into()),
-                };
+                flip_edge = parse_flip(args.get(i).map(String::as_str))?;
             }
             "--demo-woodcut" => demo_woodcut = true,
             "--no-recto" => chapter_start = ChapterStart::NextPage,
             "--inspect-only" => inspect_only = true,
             "--help" | "-h" => {
-                println!(
-                    "Usage: quire stress <epub-path> [OPTIONS]\n\nOptions:\n  --chapters START..END   1-based inclusive chapter range (default: 1..20)\n  --font PATH             Additional TTF/OTF font file (repeatable)\n  --font-family NAME      Primary font family (default: Liberation Serif)\n  --creep MM              Signature creep in mm (default: 0.8)\n  --flip short|long       Duplex flip edge (default: short)\n  --out-dir DIR           Write typeset/imposed PDFs and diagnostics JSON\n  --demo-woodcut          Use generated woodcut drop caps\n  --no-recto              Start chapters on next page instead of recto\n  --inspect-only          Only run ingestion and print stats"
-                );
+                println!("{}", stress_help());
                 return Ok(());
             }
             other if !other.starts_with("--") && epub_path.is_none() => {
@@ -718,6 +735,19 @@ mod tests {
     use quire_core::testkit::{collect_prod_rs_files, lex_rust_production};
 
     use super::*;
+
+    #[test]
+    fn flip_help_names_the_core_default_and_every_flag_value_parses_back() {
+        let default = flip_flag(ImpositionSpec::default().flip_edge);
+        for help in [calibrate_help(), stress_help()] {
+            assert!(help.contains(&format!("(default: {default})")), "{help}");
+        }
+        for edge in [FlipEdge::ShortEdge, FlipEdge::LongEdge] {
+            assert_eq!(parse_flip(Some(flip_flag(edge))), Ok(edge));
+        }
+        assert!(parse_flip(Some("diagonal")).is_err());
+        assert!(parse_flip(None).is_err());
+    }
 
     #[test]
     fn mcp_config_renders_loopback_snippets_and_serve_rejects_lan_or_token_flags() {

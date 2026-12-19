@@ -2179,6 +2179,39 @@ mod tests {
         assert_eq!(session.undo_depth(), 0);
     }
 
+    /// A preset carries a whole recipe: an imposition field the file leaves out takes the
+    /// default, as `flip_edge` does in a file written before it changed, not the book's value.
+    #[test]
+    fn an_old_preset_without_a_flip_edge_applies_the_default_like_any_absent_field() {
+        use crate::session::ImpositionPatch;
+
+        let mut session = session_from_project(&make_literary_project("Old Preset", 2));
+        session
+            .set_imposition(
+                1,
+                ImpositionPatch {
+                    flip_edge: Some(FlipEdge::ShortEdge),
+                    duplex_mode: Some(DuplexMode::ManualDuplex),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        session
+            .apply_preset(&ApplyPresetArgs {
+                preset_json:
+                    r#"{"schema_version":1,"name":"Old","imposition":{"format":"quarto"}}"#.into(),
+                volume_id: Some(1),
+                apply_direction: false,
+            })
+            .unwrap();
+        let imp = &session.project().unwrap().volumes[0].imposition;
+        let defaults = ImpositionSpec::default();
+        assert_eq!(imp.format, ImpositionFormat::Quarto);
+        assert_eq!(imp.duplex_mode, defaults.duplex_mode);
+        assert_eq!(imp.flip_edge, defaults.flip_edge);
+        assert_eq!(imp.flip_edge, FlipEdge::LongEdge);
+    }
+
     #[test]
     fn presets_without_applicable_settings_preserve_calibration_and_history() {
         use crate::session::ImpositionPatch;

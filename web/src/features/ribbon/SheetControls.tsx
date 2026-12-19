@@ -11,6 +11,7 @@ import studioStyles from '@/components/studio.module.css';
 import { useI18n } from '@/i18n';
 import { QNumberInput, QSegmentedControl, QSelect, useToolbarContext } from '@/ui';
 import { OrientLandscape, OrientPortrait } from '@/ui/icons';
+import { BOOKLESS_IMPOSITION, BOOKLESS_SHEET_RANGE } from './booklessImposition';
 
 type Orientation = 'portrait' | 'landscape';
 
@@ -50,7 +51,8 @@ export function SheetControls({
   };
 
   // A size matches either orientation; every entry shows its dimensions the way the sheet lies now.
-  const portrait = imp ? imp.sheet_height_mm > imp.sheet_width_mm : false;
+  const sheet = imp ?? BOOKLESS_IMPOSITION;
+  const portrait = sheet.sheet_height_mm > sheet.sheet_width_mm;
   const currentSheet = editedPreset === preset ? 'custom' : preset;
   const oriented = (p: (typeof SHEET_PRESETS)[number]) =>
     portrait ? { w: p.short, h: p.long } : { w: p.long, h: p.short };
@@ -117,16 +119,16 @@ export function SheetControls({
   );
 
   const custom = currentSheet === 'custom';
-  const sheetWidthMin = bounds?.sheet_width_mm.min ?? 100;
-  const sheetWidthMax = bounds?.sheet_width_mm.max ?? 1000;
-  const sheetHeightMin = bounds?.sheet_height_mm.min ?? 100;
-  const sheetHeightMax = bounds?.sheet_height_mm.max ?? 1000;
+  const sheetWidthMin = bounds?.sheet_width_mm.min ?? BOOKLESS_SHEET_RANGE.min;
+  const sheetWidthMax = bounds?.sheet_width_mm.max ?? BOOKLESS_SHEET_RANGE.max;
+  const sheetHeightMin = bounds?.sheet_height_mm.min ?? BOOKLESS_SHEET_RANGE.min;
+  const sheetHeightMax = bounds?.sheet_height_mm.max ?? BOOKLESS_SHEET_RANGE.max;
   const dimensions = custom && (
     <>
       <QNumberInput
         ariaLabel={t('impose.sheetWidth')}
         title={t('tip.sheetWidth')}
-        value={imp?.sheet_width_mm ?? 297}
+        value={sheet.sheet_width_mm}
         min={sheetWidthMin}
         max={sheetWidthMax}
         step={1}
@@ -138,7 +140,7 @@ export function SheetControls({
       <QNumberInput
         ariaLabel={t('impose.sheetHeight')}
         title={t('tip.sheetHeight')}
-        value={imp?.sheet_height_mm ?? 210}
+        value={sheet.sheet_height_mm}
         min={sheetHeightMin}
         max={sheetHeightMax}
         step={1}
@@ -155,7 +157,7 @@ export function SheetControls({
       compact
       ariaLabel={t('impose.format')}
       title={t('tip.imposeFormat')}
-      value={imp?.format ?? 'folio'}
+      value={sheet.format}
       disabled={disabled}
       testId="select-impose-format"
       options={[

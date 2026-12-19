@@ -80,7 +80,7 @@ test.describe('Bindery Marks, Test Print, Signatures Map Dialog & Batch ZIP', ()
     await expect(proof).toContainText('148.5 × 210 mm');
     await expect(proof).not.toContainText('Fit ·');
     await expect(proof).toContainText('297 × 210 mm');
-    await expect(proof).toContainText('Flip on the short edge');
+    await expect(proof).toContainText('Flip on the long edge');
     await expect(proof).not.toContainText('fold and trim marks');
     await expectProofAcrossLayouts(page, 'preview-svg', 7);
     const [singleDl] = await Promise.all([
@@ -1881,8 +1881,7 @@ test.describe('Impose & Sewing Options figures', () => {
     const table = page.getByTestId('impose-preview-light-table');
     await expect(table).toHaveAttribute('data-sheet-portrait', 'false');
     const edge = page.getByTestId('impose-preview-turn-edge');
-    await expect(edge).toHaveAttribute('data-edge', 'left');
-    await page.getByTestId('flip-edge-long-dialog').click();
+    // A new book flips on the long edge, so its landscape backs turn over the top.
     await expect(edge).toHaveAttribute('data-edge', 'top');
     await page.getByTestId('flip-edge-short-dialog').click();
     await expect(edge).toHaveAttribute('data-edge', 'left');

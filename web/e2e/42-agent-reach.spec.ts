@@ -253,8 +253,8 @@ const RIBBON_REACH: ReadonlyArray<{ was: string; reach: (agent: Agent) => Promis
   {
     was: 'Impose > Duplex flip',
     reach: async (agent) => {
-      const [ref] = await agent.act({ ref: 'Duplex flip', action: 'setValue', args: ['long_edge'] });
-      expect((await agent.component(ref))?.value).toBe('long_edge');
+      const [ref] = await agent.act({ ref: 'Duplex flip', action: 'setValue', args: ['short_edge'] });
+      expect((await agent.component(ref))?.value).toBe('short_edge');
     },
   },
   { was: 'Typeset > Trim size', reach: (agent) => setPagePaper(agent, 'Page size', 'pocket') },

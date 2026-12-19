@@ -27,6 +27,7 @@ import { buildDefaultSewing, buildImposeOptionsSections } from '@/features/impos
 import { markDash, markInk } from '@/features/imposeOptions/ImposePreview';
 import { frameAt } from '@/features/imposeOptions/imposePreviewStage';
 import { buildSignaturesMapSettingsSections } from '@/features/panels/SignaturesMapDialog';
+import { BOOKLESS_IMPOSITION, BOOKLESS_SHEET_RANGE } from '@/features/ribbon/booklessImposition';
 import {
   DEFAULT_IMPORT_BOUNDS,
   ENGINE_MAX_UNDO_DEPTH,
@@ -881,6 +882,24 @@ describe('quire-core mirror parity', () => {
         const backFrame = frameAt(back, 1, 0, 0);
         expect(backFrame.cx(10)).toBeCloseTo(back.rotate_180 ? 297 - -1.5 - 10 : 10 - 1.5, 6);
         expect(backFrame.cy(20)).toBeCloseTo(back.rotate_180 ? 210 - -0.5 - 20 : 20 - 0.5, 6);
+      }
+    } finally {
+      session.free();
+    }
+  });
+
+  it('keeps the bookless Impose ribbon placeholders equal to the core defaults and sheet range', () => {
+    initSync({ module: readFileSync(path.join(REPO_ROOT, 'web/src/wasm-pkg/quire_wasm_bg.wasm')) });
+    const session = new WasmQuireSession();
+    try {
+      session.import_source_named('bookless.md', new TextEncoder().encode('# Page\n\nText'));
+      const settings: VolumeSettingsView = JSON.parse(
+        session.execute_command(JSON.stringify({ get_volume_settings: { volume_id: 1 } })),
+      );
+      const { sheet_width_mm, sheet_height_mm, format, duplex_mode, flip_edge } = settings.imposition_defaults;
+      expect(BOOKLESS_IMPOSITION).toEqual({ sheet_width_mm, sheet_height_mm, format, duplex_mode, flip_edge });
+      for (const bound of [settings.bounds.imposition.sheet_width_mm, settings.bounds.imposition.sheet_height_mm]) {
+        expect({ min: bound.min, max: bound.max }).toEqual(BOOKLESS_SHEET_RANGE);
       }
     } finally {
       session.free();

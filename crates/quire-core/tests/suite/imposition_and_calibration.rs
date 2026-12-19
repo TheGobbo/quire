@@ -297,6 +297,38 @@ fn mixed_signature_creep_consistency_scaling_warnings_and_marks() {
 }
 
 #[test]
+fn the_default_landscape_sheet_flips_on_the_long_edge_and_turns_its_backs() {
+    let spec = ImpositionSpec::default();
+    assert!(spec.sheet_width_mm > spec.sheet_height_mm);
+    assert_eq!(spec.flip_edge, FlipEdge::LongEdge);
+    assert!(spec.back_needs_180_rotation());
+
+    let imposed = impose_folio_pdf(&synthetic_pdf(8, 148.0, 210.0), &spec).unwrap();
+    let doc = Document::load_mem(&imposed.pdf_bytes).unwrap();
+    let duplex = doc
+        .catalog()
+        .unwrap()
+        .get(b"ViewerPreferences")
+        .unwrap()
+        .as_dict()
+        .unwrap()
+        .get(b"Duplex")
+        .unwrap()
+        .as_name()
+        .unwrap()
+        .to_vec();
+    assert_eq!(duplex, b"DuplexFlipLongEdge");
+    for side in 1..=doc.get_pages().len() as u32 {
+        let ops = decode_page_ops(&doc, side);
+        assert_eq!(
+            ops.starts_with("q\n-1 0 0 -1"),
+            side % 2 == 0,
+            "only the backs turn 180 degrees, side {side}: {ops}"
+        );
+    }
+}
+
+#[test]
 fn calibration_requests_one_duplex_sheet_independently_of_the_book_pass() {
     for mode in [
         DuplexMode::Duplex,
@@ -1770,6 +1802,7 @@ fn source_rotation_turns_landscape_pdf_pages_to_print_one_to_one() {
     ] {
         let spec = ImpositionSpec {
             source_rotation: rotation,
+            flip_edge: FlipEdge::ShortEdge,
             ..Default::default()
         };
         let imp = impose_folio_pdf(&pdf, &spec).expect("impose odd/even");
