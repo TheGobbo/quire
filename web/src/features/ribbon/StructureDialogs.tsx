@@ -1,9 +1,6 @@
-import { BookMarked, EyeOff, FolderPlus, FolderMinus, Merge, Pencil, Split } from '@/ui/icons';
-import { memo, useCallback, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useMemo, useState } from 'react';
 import type { NodeKind, NodeSummary, StructureReport } from '@/client/types';
 import {
-  bulkBoilerplateIds,
-  chapterLocation,
   collectSiblingGroups,
   findNodeSummary,
   findParentId,
@@ -15,41 +12,16 @@ import { useI18n } from '@/i18n';
 import { useStudioShallow } from '@/state/studioStore';
 import {
   QBadge,
-  QBadgedIcon,
   QButton,
   QCheckbox,
   QDialog,
   QInput,
   QSelect,
-  QToolbar,
-  QToolbarGroup,
-  QToolbarSeparator,
   QWindowedList,
   useMediaQuery,
 } from '@/ui';
 import styles from '@/components/studio.module.css';
-import { ribbonCmdProps } from './ribbonLabels';
-
-/**
- * One run at a time for a ribbon or dialog command: a rapid double click must not nest twice,
- * toggle twice or run twice. `pending` disables the control while the command is in flight.
- */
-function useInFlight() {
-  const runningRef = useRef(false);
-  const [pending, setPending] = useState(false);
-  const run = async (command: () => Promise<unknown>) => {
-    if (runningRef.current) return;
-    runningRef.current = true;
-    setPending(true);
-    try {
-      await command();
-    } finally {
-      runningRef.current = false;
-      setPending(false);
-    }
-  };
-  return [pending, run] as const;
-}
+import { useInFlight } from './useInFlight';
 
 export type GroupKind = 'part' | 'volume' | 'book';
 
@@ -479,205 +451,6 @@ function RenameNodeDialog({ onOpenChange }: { onOpenChange: (open: boolean) => v
         />
       )}
     </QDialog>
-  );
-}
-
-export function StructureTab({
-  dialogController,
-}: {
-  dialogController: StructureDialogActions;
-}) {
-  const { locale, t, tp } = useI18n();
-  const cmdLabel = (label: string, explicitAriaLabel?: string) =>
-    ribbonCmdProps(label, locale, explicitAriaLabel);
-  const {
-    structure,
-    canSplitVolumes,
-    structuralBusy,
-    selectedNodeId,
-    splitVolumeAtNode,
-    openSplitEditor,
-    ungroupLiterary,
-    excludeBoilerplate,
-    canTypeset,
-    hasTextDrafts,
-    mergeNodeWithPrevious,
-  } = useStudioShallow((s) => ({
-    structure: s.structure,
-    canSplitVolumes: s.capabilities.can_split_volumes,
-    structuralBusy: s.structuralBusy,
-    selectedNodeId: s.selectedNodeId,
-    splitVolumeAtNode: s.splitVolumeAtNode,
-    openSplitEditor: s.openSplitEditor,
-    ungroupLiterary: s.ungroupLiterary,
-    excludeBoilerplate: s.excludeBoilerplate,
-    canTypeset: s.capabilities.can_typeset,
-    hasTextDrafts: Object.keys(s.textDrafts).length > 0,
-    mergeNodeWithPrevious: s.mergeNodeWithPrevious,
-  }));
-
-  const { openGroup, openRename } = dialogController;
-
-  const [splitPending, runSplit] = useInFlight();
-  const [ungroupPending, runUngroup] = useInFlight();
-  const [excludePending, runExclude] = useInFlight();
-  const [mergePending, runMerge] = useInFlight();
-
-  const hasProject = Boolean(structure);
-  const selectedNode = useMemo(
-    () => (structure ? findNodeSummary(structure.tree, selectedNodeId) : null),
-    [structure, selectedNodeId],
-  );
-  const isSelectedContainer = Boolean(selectedNode && selectedNode.children.length > 0);
-  const canMerge = Boolean(canTypeset && selectedNode?.can_merge_with_previous);
-  const mergeTip = !canMerge
-    ? t('tip.mergePreviousUnavailable')
-    : hasTextDrafts
-      ? t('structure.saveDraftsFirst')
-      : t('tip.mergePrevious');
-  const volumeIndexByNode = useMemo(() => {
-    const map = new Map<number, number>();
-    for (const v of structure?.volumes ?? []) {
-      const ids = v.node_ids ?? [];
-      for (let i = 0; i < ids.length; i += 1) {
-        const prev = map.get(ids[i]);
-        if (prev === undefined || i > prev) {
-          map.set(ids[i], i);
-        }
-      }
-    }
-    return map;
-  }, [structure]);
-
-  const boilerplateCount = useMemo(() => {
-    const candidates = [...bulkBoilerplateIds(structure?.boilerplate_candidates ?? [])];
-    if (volumeIndexByNode.size === 0) return candidates.length;
-    return candidates.filter((id) => volumeIndexByNode.has(id)).length;
-  }, [structure, volumeIndexByNode]);
-
-  // A chapter that already opens its book has nothing to split.
-  const canSplitHere = useMemo(() => {
-    if (!structure || selectedNodeId === null || !canSplitVolumes) return false;
-    const directPos = volumeIndexByNode.get(selectedNodeId);
-    if (directPos !== undefined) return directPos > 0;
-    // Outside the loaded tree window: let the store load the full tree and decide.
-    if (!selectedNode) return structure.tree_truncated;
-    const leafPos = volumeIndexByNode.get(chapterLocation(structure, selectedNodeId).leafId);
-    return leafPos !== undefined && leafPos > 0;
-  }, [structure, selectedNodeId, selectedNode, canSplitVolumes, volumeIndexByNode]);
-
-  return (
-    <QToolbar
-      ariaLabel={t('ribbon.tab.structure')}
-      testId="ribbon-panel-structure"
-      scrollLeftLabel={t('ribbon.scrollLeft')}
-      scrollRightLabel={t('ribbon.scrollRight')}
-    >
-        <QToolbarGroup label={t('structure.group.splits')} disabled={!hasProject}>
-          <QButton
-            variant="ribbon"
-            icon={<Split />}
-            title={structuralBusy ? t('busy.splits') : t('tip.editSplits')}
-            disabled={!hasProject}
-            held={hasProject && structuralBusy}
-            testId="ribbon-split-books"
-            onClick={() => openSplitEditor()}
-            {...cmdLabel(t('structure.editSplits'))}
-          />
-          <QButton
-            variant="ribbon"
-            icon={<BookMarked />}
-            title={t('tip.splitHere')}
-            disabled={!canSplitHere || structuralBusy}
-            busy={splitPending}
-            testId="ribbon-split-here"
-            onClick={() => {
-              if (selectedNodeId !== null) void runSplit(() => splitVolumeAtNode(selectedNodeId));
-            }}
-            {...cmdLabel(t('structure.splitAtCurrent'))}
-          />
-          {/* Always present, so the ribbon never reflows when the last candidate is excluded. */}
-          <QButton
-            variant="ribbon"
-            icon={
-              <QBadgedIcon
-                icon={<EyeOff />}
-                count={boilerplateCount}
-                tone="accent"
-                testId="boilerplate-count-badge"
-              />
-            }
-            title={
-              boilerplateCount > 0
-                ? t('tip.excludeBoilerplate', {
-                    candidates: tp('structure.boilerplateCount', boilerplateCount),
-                  })
-                : t('tip.excludeBoilerplateNone')
-            }
-            disabled={boilerplateCount === 0 || structuralBusy}
-            busy={excludePending}
-            testId="ribbon-exclude-boilerplate"
-            onClick={() => void runExclude(excludeBoilerplate)}
-            {...cmdLabel(
-              t('structure.excludeBoilerplate'),
-              boilerplateCount > 0
-                ? `${t('structure.excludeBoilerplate')} (${tp('structure.boilerplateCount', boilerplateCount)})`
-                : undefined,
-            )}
-          />
-        </QToolbarGroup>
-
-        <QToolbarSeparator />
-
-        <QToolbarGroup label={t('structure.group.literary')} disabled={!hasProject}>
-          <QButton
-            variant="ribbon"
-            icon={<FolderPlus />}
-            title={t('tip.groupNodes')}
-            disabled={!hasProject || structuralBusy}
-            testId="ribbon-group-nodes"
-            onClick={openGroup}
-            {...cmdLabel(t('structure.groupSelected'))}
-          />
-          <QButton
-            variant="ribbon"
-            icon={<FolderMinus />}
-            title={t('tip.ungroupNode')}
-            disabled={!isSelectedContainer || structuralBusy}
-            busy={ungroupPending}
-            testId="ribbon-ungroup-node"
-            onClick={() => {
-              if (selectedNodeId !== null) void runUngroup(() => ungroupLiterary(selectedNodeId));
-            }}
-            {...cmdLabel(t('structure.ungroupSelected'))}
-          />
-          <QButton
-            variant="ribbon"
-            icon={<Merge />}
-            title={mergeTip}
-            disabled={!canMerge || hasTextDrafts || structuralBusy}
-            busy={mergePending}
-            testId="ribbon-merge-previous"
-            onClick={() => {
-              if (selectedNodeId !== null) {
-                void runMerge(() => mergeNodeWithPrevious(selectedNodeId));
-              }
-            }}
-            {...cmdLabel(t('structure.mergePrevious'))}
-          />
-          <QButton
-            variant="ribbon"
-            icon={<Pencil />}
-            title={t('tip.renameNode')}
-            disabled={!selectedNode || structuralBusy}
-            testId="ribbon-rename-node"
-            onClick={() => {
-              if (selectedNode) openRename();
-            }}
-            {...cmdLabel(t('structure.renameTitle'))}
-          />
-        </QToolbarGroup>
-      </QToolbar>
   );
 }
 

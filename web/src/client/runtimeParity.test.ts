@@ -193,15 +193,13 @@ describe('L4 can_typeset: false PDF capability gating parity', () => {
       expect(store.getState().capabilities.can_typeset).toBe(false);
       expect(store.getState().capabilities.can_edit_text).toBe(false);
       expect(store.getState().capabilities.can_edit_structure).toBe(false);
-      expect(store.getState().ribbonTab).toBe('impose');
+      expect(store.getState().ribbonTab).toBe('print');
 
       // Disallowed EPUB-only tabs and views must remain unreachable on PDF projects.
-      store.getState().setRibbonTab('typeset');
-      expect(store.getState().ribbonTab).toBe('impose');
-      store.getState().setRibbonTab('structure');
-      expect(store.getState().ribbonTab).toBe('impose');
-      store.getState().setRibbonTab('edit');
-      expect(store.getState().ribbonTab).toBe('impose');
+      store.getState().setRibbonTab('design');
+      expect(store.getState().ribbonTab).toBe('print');
+      store.getState().setRibbonTab('manuscript');
+      expect(store.getState().ribbonTab).toBe('print');
 
       const viewBefore = store.getState().canvasView;
       store.getState().switchCanvasView('edit');
@@ -216,7 +214,7 @@ describe('L4 can_typeset: false PDF capability gating parity', () => {
     },
   );
 
-  it('gates every Book Options, manuscript Page & Paper, Typeset, and Structure command in CommandPalette by capability', () => {
+  it('gates every Book Options, manuscript Page & Paper, Design, and Manuscript command in CommandPalette by capability', () => {
     const src = readFileSync(path.join(SRC_DIR, 'features/panels/CommandPalette.tsx'), 'utf8');
     const items = src.split(/\n\s*\{\s*\n\s*id:\s*'/).slice(1);
     expect(items.length).toBeGreaterThanOrEqual(30);
@@ -228,8 +226,8 @@ describe('L4 can_typeset: false PDF capability gating parity', () => {
     for (const block of items) {
       const id = /^([^']+)'/.exec(block)?.[1] ?? '<unknown>';
       const typesetGate = /requiresCapability:\s*'can_typeset'/.test(block);
-      if (/\bgoBookOpt\(|goTab\('typeset'/.test(block) && !typesetGate) {
-        ungated.push(`${id}: targets Book Options / Typeset without requiresCapability: 'can_typeset'`);
+      if (/\bgoBookOpt\(|goTab\('design'/.test(block) && !typesetGate) {
+        ungated.push(`${id}: targets Book Options / Design without requiresCapability: 'can_typeset'`);
       }
       for (const [, testId] of block.matchAll(/\bgoPaper\(\s*'\[data-testid="([^"]+)"\]'/g)) {
         const manuscript = manuscriptFields.has(testId);
@@ -243,14 +241,9 @@ describe('L4 can_typeset: false PDF capability gating parity', () => {
           ungated.push(`${id}: hides ${testId} from a PDF, which has it`);
         }
       }
-      if (/goTab\('structure'/.test(block)) {
-        if (!/requiresCapability:\s*'can_edit_structure'/.test(block)) {
-          ungated.push(`${id}: targets Structure tab without requiresCapability: 'can_edit_structure'`);
-        }
-      }
-      if (/goTab\('edit'/.test(block)) {
-        if (!/requiresCapability:\s*'can_edit_text'/.test(block)) {
-          ungated.push(`${id}: targets Edit tab without requiresCapability: 'can_edit_text'`);
+      if (/goTab\('manuscript'/.test(block)) {
+        if (!/requiresCapability:\s*'can_edit_(structure|text)'/.test(block)) {
+          ungated.push(`${id}: targets the Manuscript tab without a can_edit_structure or can_edit_text gate`);
         }
       }
     }

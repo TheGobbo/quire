@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import type { Page } from '@playwright/test';
 import { expect, test } from './test';
 import { buildProofBookEpub } from './fixtures';
-import { importEpubFromWelcome, openStudio } from './helpers';
+import { importEpubFromWelcome, openStudio, openTab } from './helpers';
 
 const PROOF_BOOK_EPUB = buildProofBookEpub();
 const EXPECTED = JSON.parse(
@@ -63,7 +63,7 @@ test.describe('Proof Book Studio Walk', () => {
         ),
       );
 
-    await page.getByTestId('ribbon-tab-edit').click();
+    await openTab(page, 'manuscript');
     await page.getByTestId('ribbon-smart-typography').click();
     const smart = page.getByTestId('smart-typography-dialog');
     await expect(smart).toBeVisible();

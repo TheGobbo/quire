@@ -82,10 +82,10 @@ async function mount(source: 'manuscript' | 'pdf' = 'manuscript') {
   await store.getState().connectClient();
   if (source === 'pdf') {
     await store.getState().importPdf(makeFile('book.pdf', [0x25, 0x50]));
-    store.getState().setRibbonTab('impose');
+    store.getState().setRibbonTab('print');
   } else {
     await store.getState().importManuscript(makeFile('book.md', '# Chapter\n\nText'));
-    store.getState().setRibbonTab('typeset');
+    store.getState().setRibbonTab('design');
   }
   store.getState().setPagePaperOpen(true);
   const host = document.body.appendChild(document.createElement('div'));

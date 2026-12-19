@@ -19,6 +19,8 @@ import {
   startTutorialFromWelcome,
   TUTORIAL_GUIDE_SURFACES,
   TUTORIAL_STEP_COUNT,
+  openTab,
+  settleAnimations,
 } from './helpers';
 
 test('Inspector text navigation follows the chosen finding until an edit invalidates the layout', async ({ page }) => {
@@ -33,7 +35,7 @@ test('Inspector text navigation follows the chosen finding until an edit invalid
     buffer: Buffer.from(['# Narrative', ...paragraphs].join('\n\n')),
   });
   await id('preview-svg-page-1').waitFor();
-  await id('ribbon-tab-typeset').click();
+  await id('ribbon-tab-design').click();
   await id('switch-widow-control').click();
   await id('ribbon-compile-book').click();
   await expect(id('spread-toolbar')).toBeVisible();
@@ -64,7 +66,7 @@ test('Inspector returns to the last visited page or text action beyond the first
     buffer: buildSampleEpub({ chapters: 58, paragraphsPerChapter: 8 }),
   });
   await id('preview-svg-page-1').waitFor();
-  await id('ribbon-tab-typeset').click();
+  await id('ribbon-tab-design').click();
   await id('ribbon-compile-book').click();
   await expect(id('spread-toolbar')).toBeVisible();
   await id('status-inspector-toggle').click();
@@ -99,7 +101,7 @@ for (const locale of ['en', 'de'] as const) {
       buffer: buildSampleEpub({ chapters: 58, paragraphsPerChapter: 8 }),
     });
     await id('preview-svg-page-1').waitFor();
-    await id('ribbon-tab-typeset').click();
+    await id('ribbon-tab-design').click();
     // Isolated lines only show with the widow guard off.
     if ((await id('switch-widow-control').getAttribute('aria-checked')) === 'true') {
       await id('switch-widow-control').click();
@@ -171,7 +173,7 @@ for (const locale of ['en', 'de'] as const) {
     }
     // A phone bottom sheet covers the bar, so nothing on it takes focus or a tap.
     await page.setViewportSize({ width: 390, height: 844 });
-    await id('ribbon-tab-typeset').click();
+    await id('ribbon-tab-design').click();
     await expect(page.locator('#phone-ribbon-sheet')).toBeVisible();
     expect(await bar.evaluate((el) => [...el.children].every((child) => child.closest('[inert]')))).toBe(true);
   });
@@ -251,7 +253,7 @@ async function openImposeOptions(page: Page, viewport: { width: number; height: 
   await startTutorialFromWelcome(page);
   await expect(page.getByTestId('preview-svg-page-1')).toBeVisible({ timeout: 30_000 });
   await closeTutorialGuide(page);
-  await page.getByTestId('ribbon-tab-impose').click();
+  await openTab(page, 'print');
   await page.getByTestId('ribbon-impose-options').click();
   await expect(page.getByTestId('impose-options-dialog')).toBeVisible();
   return page.getByTestId('impose-options-preview');
@@ -378,8 +380,8 @@ test.describe('Mobile & phone UX invariants', () => {
 
     // quotes, Smart Typography: a phone ribbon command rings its tab until the tab's sheet shows it; the
     // full-screen review sheet keeps the strip at its foot and Apply above the strip.
-    await expectRingOn(page, 'ribbon-tab-edit');
-    await page.getByTestId('ribbon-tab-edit').click();
+    await expectRingOn(page, 'ribbon-tab-manuscript');
+    await openTab(page, 'manuscript');
     await expect(page.getByTestId('phone-ribbon-sheet')).toBeVisible();
     await expectRingOn(page, 'ribbon-smart-typography');
     await page.getByTestId('ribbon-smart-typography').click();
@@ -401,14 +403,14 @@ test.describe('Mobile & phone UX invariants', () => {
     await expectTutorialStepDone(page, 3);
 
     // The sidebar opens as an overlay drawer that keeps the canvas wide; picking a chapter closes
-    // it, and the Structure tab sheet renames that chapter.
+    // it, and the Manuscript tab sheet renames that chapter.
     await page.getByTestId('toggle-left-pane').click();
     await expect(page.getByTestId('left-pane-drawer')).toBeVisible();
     const canvasBox = (await page.getByTestId('canvas-area').boundingBox())!;
     expect(canvasBox.width).toBeGreaterThanOrEqual(370);
     await page.locator('[role="treeitem"]', { hasText: 'Chapter VII' }).click();
     await expect(page.getByTestId('left-pane-drawer')).toHaveCount(0);
-    await page.getByTestId('ribbon-tab-structure').click();
+    await openTab(page, 'manuscript');
     await expect(page.getByTestId('phone-ribbon-sheet')).toBeVisible();
     await page.getByTestId('ribbon-rename-node').click();
     const renameInput = page.getByTestId('rename-node-title');
@@ -423,10 +425,10 @@ test.describe('Mobile & phone UX invariants', () => {
     await page.keyboard.press('Escape');
     await expect(page.getByTestId('left-pane-drawer')).toHaveCount(0);
 
-    // typeset: Typeset tab sheet, then Book Options as a full sheet with its preview pinned short.
+    // typeset: Design tab sheet, then Book Options as a full sheet with its preview pinned short.
     await step(4);
-    await expectRingOn(page, 'ribbon-tab-typeset');
-    await page.getByTestId('ribbon-tab-typeset').click();
+    await expectRingOn(page, 'ribbon-tab-design');
+    await openTab(page, 'design');
     await expect(page.getByTestId('phone-ribbon-sheet')).toBeVisible();
     const moreBtn = page.getByTestId('btn-more-typeset-options');
     await expect(moreBtn).toBeInViewport();
@@ -459,8 +461,8 @@ test.describe('Mobile & phone UX invariants', () => {
     await expectRingOn(page, 'book-options-close');
     await page.getByTestId('book-options-close').click();
     await expect(page.getByTestId('typeset-craft-dialog')).toHaveCount(0);
-    await expectRingOn(page, 'ribbon-tab-typeset');
-    await page.getByTestId('ribbon-tab-typeset').click();
+    await expectRingOn(page, 'ribbon-tab-design');
+    await openTab(page, 'design');
     await expectRingOn(page, 'ribbon-compile-book');
     await page.getByTestId('ribbon-compile-book').click();
     await expect(dock).toBeVisible({ timeout: 30_000 });
@@ -495,8 +497,8 @@ test.describe('Mobile & phone UX invariants', () => {
     await step(7);
     await expect(page.getByTestId('craft-inspector')).toHaveCount(0);
     await expect(dock).toBeVisible();
-    await expectRingOn(page, 'ribbon-tab-impose');
-    await page.getByTestId('ribbon-tab-impose').click();
+    await expectRingOn(page, 'ribbon-tab-print');
+    await openTab(page, 'print');
     await expect(page.getByTestId('phone-ribbon-sheet')).toBeVisible();
     await expect(page.getByTestId('phone-ribbon-readout')).toBeVisible();
     const imposeOptBtn = page.getByTestId('ribbon-impose-options');
@@ -512,8 +514,8 @@ test.describe('Mobile & phone UX invariants', () => {
     await expectRingOn(page, 'impose-options-close');
     await page.getByTestId('impose-options-close').click();
     await expect(page.getByTestId('impose-options-dialog')).toHaveCount(0);
-    await expectRingOn(page, 'ribbon-tab-impose');
-    await page.getByTestId('ribbon-tab-impose').click();
+    await expectRingOn(page, 'ribbon-tab-print');
+    await openTab(page, 'print');
     await expectRingOn(page, 'ribbon-impose-view');
     await page.getByTestId('ribbon-impose-view').click();
     await expect(page.getByTestId('imposed-sheet-stage')).toBeVisible({ timeout: 30_000 });
@@ -553,7 +555,7 @@ test.describe('Mobile & phone UX invariants', () => {
     await expect(sheetBar).toHaveAttribute('data-quire-sheet-side', 'front');
 
     // Signatures Map rows keep title and actions apart.
-    await page.getByTestId('ribbon-tab-impose').click();
+    await openTab(page, 'print');
     await page.getByTestId('ribbon-signatures-map').click();
     await expect(page.getByTestId('signatures-dialog')).toBeVisible();
     const sigOverlap = await page.evaluate(() => {
@@ -605,7 +607,7 @@ test.describe('Mobile & phone UX invariants', () => {
     await expect(dock.getByTestId('tutorial-finish-shelf')).toBeVisible();
     await expect(dock.getByTestId('tutorial-finish-explore')).toBeVisible();
     // The same exits remain reachable when a ribbon sheet folds the finish card into the strip.
-    await page.getByTestId('ribbon-tab-impose').click();
+    await openTab(page, 'print');
     await expect(strip.getByTestId('tutorial-finish-shelf')).toBeVisible();
     await expect(strip.getByTestId('tutorial-finish-explore')).toBeVisible();
     await page.keyboard.press('Escape');
@@ -760,8 +762,8 @@ test.describe('Mobile & phone UX invariants', () => {
     expect(Math.abs(settingsBtnBox.y - redoBtnBox.y)).toBeLessThan(12);
     expect(settingsBtnBox.x + settingsBtnBox.width).toBeLessThanOrEqual(360.5);
 
-    // Every German tab (including longest "Ausschießen") fits with active label + 4 icons at 360px.
-    for (const tabId of ['file', 'structure', 'edit', 'typeset', 'impose'] as const) {
+    // Every German tab (including the longest, "Gestaltung") fits with active label + 4 icons at 360px.
+    for (const tabId of ['file', 'manuscript', 'design', 'print'] as const) {
       await page.getByTestId(`ribbon-tab-${tabId}`).click();
       const tabState = await page.evaluate((activeId) => {
         const list = document.querySelector('[data-testid="top-bar"] [data-q-slot="tabs-list"]')!;
@@ -769,7 +771,7 @@ test.describe('Mobile & phone UX invariants', () => {
         const activeLabel = active.querySelector('[data-q-slot="tabs-tab-label"]')!;
         const activeIcon = active.querySelector('[data-q-slot="tabs-tab-icon"]')!;
         const other = document.querySelector(
-          `[data-testid="ribbon-tab-${activeId === 'file' ? 'impose' : 'file'}"]`,
+          `[data-testid="ribbon-tab-${activeId === 'file' ? 'print' : 'file'}"]`,
         )!;
         const otherLabel = other.querySelector('[data-q-slot="tabs-tab-label"]')!;
         const otherIcon = other.querySelector('[data-q-slot="tabs-tab-icon"]')!;
@@ -787,7 +789,7 @@ test.describe('Mobile & phone UX invariants', () => {
       expect(tabState.otherLabelDisplay).toBe('none');
       expect(tabState.otherIconDisplay).not.toBe('none');
     }
-    await page.getByTestId('ribbon-tab-typeset').click();
+    await openTab(page, 'design');
 
     // Settings dialog action rows stay inside dialog bounds.
     await page.getByTestId('btn-settings').click();
@@ -809,7 +811,7 @@ test.describe('Mobile & phone UX invariants', () => {
     await expect(book).toHaveAttribute('data-layout-mode', 'single');
 
     // Sheets swipe turns from Front to Back.
-    await page.getByTestId('ribbon-tab-impose').click();
+    await openTab(page, 'print');
     await page.getByTestId('ribbon-impose-view').click();
     await expect(page.getByTestId('imposed-sheet-stage')).toBeVisible({ timeout: 30_000 });
     await expect(page.getByTestId('imposed-toolbar')).toHaveAttribute('data-quire-sheet-side', 'front');
@@ -852,7 +854,7 @@ test.describe('Mobile & phone UX invariants', () => {
     const scrollAfterToggle = await page.getByTestId('text-edit-view').evaluate((el) => el.scrollTop);
     expect(Math.abs(scrollAfterToggle - scrollBeforeToggle)).toBeLessThanOrEqual(4);
 
-    await page.getByTestId('ribbon-tab-edit').click();
+    await openTab(page, 'manuscript');
     await page.getByTestId('ribbon-smart-typography').click();
     await expect(page.getByTestId('smart-typography-dialog')).toBeVisible();
     await page.keyboard.press('Escape');
@@ -894,7 +896,7 @@ test.describe('Mobile & phone UX invariants', () => {
     await page.getByTestId('craft-inspector-close').click();
 
     // Book Options preview strip starts collapsed in landscape, and expands to a bounded legible figure.
-    await page.getByTestId('ribbon-tab-typeset').click();
+    await openTab(page, 'design');
     await page.getByTestId('btn-more-typeset-options').click();
     const landscapePreview = page.getByTestId('book-options-preview');
     await expect(landscapePreview).toHaveAttribute('data-collapsed', 'true');
@@ -1135,7 +1137,9 @@ test.describe('Mobile & phone UX invariants', () => {
       ]);
       // The orientation pair is Page & Paper's. Its launcher ends the phone sheet's Sheet heading.
       await page.getByTestId('impose-options-close').click();
-      const launcher = await ribbonControl(page, 'impose', 'ribbon-impose-page-paper');
+      const launcher = await ribbonControl(page, 'print', 'ribbon-impose-page-paper');
+      // The sheet slides in; a box measured mid-entrance is still scaled down.
+      await settleAnimations(page);
       await expectTargets(['ribbon-impose-page-paper']);
       await launcher.click();
       await expect(page.getByTestId('page-paper-dialog')).toBeVisible();
@@ -1170,7 +1174,7 @@ test.describe('Mobile & phone UX invariants', () => {
     expect(audit.horizontalOverflows.filter((o) => o.testId === 'document')).toEqual([]);
   });
 
-  test('390x844 Impose sheet leads with Print Sheets PDF, and a portrait Quarto sheet shows one side at a time', async ({
+  test('390x844 Print sheet leads with Print Sheets PDF, and a portrait Quarto sheet shows one side at a time', async ({
     page,
   }) => {
     await openStudio(page, { width: 390, height: 844 });
@@ -1184,7 +1188,7 @@ test.describe('Mobile & phone UX invariants', () => {
 
     // The footer keeps the ribbon's accent: Print Sheets PDF is the primary command, before any
     // sheets exist.
-    await page.getByTestId('ribbon-tab-impose').click();
+    await openTab(page, 'print');
     await expect(sheet).toBeVisible();
     await expect(download).toHaveAttribute('data-q-variant', 'primary');
     await expect(imposeSheets).toHaveAttribute('data-q-variant', 'secondary');
@@ -1215,7 +1219,7 @@ test.describe('Mobile & phone UX invariants', () => {
     await expect(toolbar).toHaveAttribute('data-quire-sheet-side', 'back');
     await expect(toolbar).toHaveAttribute('data-quire-sheet-index', '1');
 
-    await page.getByTestId('ribbon-tab-impose').click();
+    await openTab(page, 'print');
     await expect(sheet).toBeVisible();
     await expect(imposeSheets).toHaveAttribute('data-q-tip', 'Up to date');
     await expect(imposeSheets).toBeDisabled();
@@ -1263,7 +1267,7 @@ test.describe('Mobile & phone UX invariants', () => {
     }
 
     await page.getByTestId('view-mode-edit').click();
-    await page.getByTestId('ribbon-tab-edit').click();
+    await openTab(page, 'manuscript');
     await expect(page.getByTestId('phone-ribbon-sheet')).toBeVisible();
     await page.getByTestId('ribbon-smart-typography').click();
 
@@ -1313,8 +1317,8 @@ test.describe('Mobile & phone UX invariants', () => {
     await applyBtn.click();
     await closeTutorialGuide(page);
 
-    // Open Split Books via Structure tab sheet and confirm zero horizontal overflow or occlusion at 412x667.
-    await page.getByTestId('ribbon-tab-structure').click();
+    // Open Split Books via Manuscript tab sheet and confirm zero horizontal overflow or occlusion at 412x667.
+    await openTab(page, 'manuscript');
     await expect(page.getByTestId('phone-ribbon-sheet')).toBeVisible();
     await page.getByTestId('ribbon-split-books').click();
     await expect(page.getByTestId('split-books-dialog')).toBeVisible();
@@ -1393,9 +1397,9 @@ test.describe('Mobile & phone UX invariants', () => {
     await expect(page.getByTestId('preview-svg-page-1')).toBeVisible({ timeout: 30_000 });
     await closeTutorialGuide(page);
 
-    // Compile book via Typeset tab sheet so Craft Inspector has compiled sections,
+    // Compile book via Design tab sheet so Craft Inspector has compiled sections,
     // and wait for CompiledSpread (`spread-toolbar`) to mount before opening Pill More.
-    await page.getByTestId('ribbon-tab-typeset').click();
+    await openTab(page, 'design');
     await page.getByTestId('ribbon-compile-book').click();
     await expect(page.getByTestId('spread-toolbar')).toBeVisible({ timeout: 30_000 });
 
@@ -1464,7 +1468,7 @@ test.describe('Mobile & phone UX invariants', () => {
     await expect(inspector).toHaveCount(0);
 
     // Illustrations phone picker trigger + picker sheet round trip + Ribbon -> Dialog Back swap.
-    await page.getByTestId('ribbon-tab-edit').click();
+    await openTab(page, 'manuscript');
     await expect(page.getByTestId('phone-ribbon-sheet')).toBeVisible();
     await page.getByTestId('ribbon-open-images').click();
     await expect(page.getByTestId('images-dialog')).toBeVisible();
@@ -1480,7 +1484,7 @@ test.describe('Mobile & phone UX invariants', () => {
     await expect(page.locator('[data-quire-studio]')).toBeVisible();
 
     // Simulated data-kb-open="true" collapse CSS behavior in Book Options.
-    await page.getByTestId('ribbon-tab-typeset').click();
+    await openTab(page, 'design');
     await expect(page.getByTestId('phone-ribbon-sheet')).toBeVisible();
     await page.getByTestId('btn-more-typeset-options').click();
     const bookOptions = page.getByTestId('typeset-craft-dialog');
@@ -1519,7 +1523,7 @@ test.describe('Mobile & phone UX invariants', () => {
     await expect(strip).toBeVisible();
     await expect(dock).toHaveCount(0);
 
-    await page.getByTestId('ribbon-tab-edit').click();
+    await openTab(page, 'manuscript');
     await expect(ribbonSheet).toBeVisible();
     await expect(strip).toBeVisible();
 
@@ -1531,7 +1535,7 @@ test.describe('Mobile & phone UX invariants', () => {
 
     // When the dock was already unfolded, opening a ribbon sheet layers the strip and tapping
     // Expand raises the guide sheet above it cleanly without needing a second tap.
-    await page.getByTestId('ribbon-tab-edit').click();
+    await openTab(page, 'manuscript');
     await expect(ribbonSheet).toBeVisible();
     await expect(strip).toBeVisible();
     const stripExpand = strip.getByTestId('tutorial-expand');
@@ -1595,7 +1599,7 @@ for (const locale of ['de', 'es']) {
     test('a short landscape window leaves room for the Inspector, the status bar and Next', async ({ page }) => {
       await tightenOnShortPhone(page);
       await page.setViewportSize({ width: 568, height: 320 });
-      const tab = page.getByTestId('ribbon-tab-typeset');
+      const tab = page.getByTestId('ribbon-tab-design');
       await expect(tab).toHaveAttribute('aria-expanded', 'false');
       const body = page.getByTestId('craft-inspector-body');
       const status = page.getByTestId('status-bar');
@@ -1684,7 +1688,7 @@ for (const locale of ['fr', 'de']) {
         expect(action.y + action.height).toBeLessThanOrEqual((await next.boundingBox())!.y);
         // Opening a ribbon sheet replaces the dock with a narrower instruction beside Skip.
         if (i === 4 || i === 7) {
-          const tab = i === 4 ? 'ribbon-tab-typeset' : 'ribbon-tab-impose';
+          const tab = i === 4 ? 'ribbon-tab-design' : 'ribbon-tab-print';
           await expectRingOn(page, tab);
           await page.getByTestId(tab).tap();
           await expectGuidedField(page, i === 4 ? 'btn-more-typeset-options' : 'ribbon-impose-options');
@@ -1740,7 +1744,7 @@ test.describe('French on a narrow touch screen', () => {
     // Both are Page & Paper's, which draws the same sheet.
     await page.setViewportSize(small);
     await id('impose-options-close').tap();
-    await (await ribbonControl(page, 'impose', 'ribbon-impose-page-paper')).tap();
+    await (await ribbonControl(page, 'print', 'ribbon-impose-page-paper')).tap();
     const sheet = id('impose-preview-sheet-face');
     await sheet.locator('[data-part="cells"]').tap();
     await expect(id('select-scaling-mode')).toBeFocused();
@@ -1751,7 +1755,7 @@ test.describe('French on a narrow touch screen', () => {
     await page.getByRole('option', { name: /octavo/i }).tap();
     await expect(id('impose-preview-page-block')).toHaveCount(8);
     await id('page-paper-close').tap();
-    await (await ribbonControl(page, 'impose', 'ribbon-impose-options')).tap();
+    await (await ribbonControl(page, 'print', 'ribbon-impose-options')).tap();
     await openOptionsSection(page, 'duplex', 'impose-options-dialog');
     await id('btn-rotate-preview').tap();
     await expect(table).toHaveAttribute('data-rotated', 'true');
@@ -1774,9 +1778,9 @@ test.describe('French on a narrow touch screen', () => {
     // The fold is set outside Impose Options, which then draws it on the sheet.
     const setFold = async (name: RegExp, cells: number) => {
       await id('impose-options-close').tap();
-      await (await ribbonControl(page, 'impose', 'select-impose-format')).tap();
+      await (await ribbonControl(page, 'print', 'select-impose-format')).tap();
       await page.getByRole('option', { name }).tap();
-      await (await ribbonControl(page, 'impose', 'ribbon-impose-options')).tap();
+      await (await ribbonControl(page, 'print', 'ribbon-impose-options')).tap();
       await id('impose-preview-sheet').tap();
       await expect(id('impose-preview-page-block')).toHaveCount(cells);
     };

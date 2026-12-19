@@ -8,11 +8,11 @@ import { applyOptimisticImposition } from '@/state/store/helpers';
 import { createMockClient, createReplyQueue, makeFile } from '@/state/store/testHarness';
 import { StudioStoreContext } from '@/state/studioStore';
 import { SignaturesDialog } from '@/features/signatures';
-import { ImpositionTab } from './ImpositionTab';
+import { PrintTab } from './PrintTab';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-/** The Impose ribbon and the Signatures Map over a book whose sheets are on screen. */
+/** The Print ribbon and the Signatures dialog over a book whose sheets are on screen. */
 async function mount() {
   const triggerDownload = vi.fn();
   const client = createMockClient();
@@ -29,7 +29,7 @@ async function mount() {
   await store.getState().connectClient();
   await store.getState().importManuscript(makeFile('book.md', '# Chapter\n\nText'));
   await store.getState().imposeActiveVolume();
-  store.getState().setRibbonTab('impose');
+  store.getState().setRibbonTab('print');
   store.getState().setCanvasView('imposed');
   const host = document.body.appendChild(document.createElement('div'));
   const root = createRoot(host);
@@ -46,7 +46,7 @@ async function mount() {
   await act(async () => root.render(
     <I18nProvider initialLocale="en">
       <StudioStoreContext.Provider value={store}>
-        <ImpositionTab />
+        <PrintTab />
         <SignaturesDialog />
       </StudioStoreContext.Provider>
     </I18nProvider>,

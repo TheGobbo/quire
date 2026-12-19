@@ -1,4 +1,4 @@
-import { Download, FileText, Layers, Play, SlidersHorizontal } from '@/ui/icons';
+import { Download, FileText, Layers, Play, Printer, SlidersHorizontal } from '@/ui/icons';
 import { printPass } from '@/features/printSummary';
 import { useI18n } from '@/i18n';
 import { holdsOutputButtons, isImposedViewCurrent } from '@/state/store/helpers';
@@ -7,19 +7,21 @@ import { QButton, QToolbar, QToolbarGroup, QToolbarSeparator } from '@/ui';
 import { PrinterControls } from './PrinterControls';
 import { ribbonCmdProps } from './ribbonLabels';
 import { SheetControls } from './SheetControls';
+import { useImposeOptionsSpotlight } from './useRibbonSpotlight';
 
 /**
- * Impose ribbon: Sheet (paper size, orientation, fold; its label-row launcher opens Page & Paper),
- * Printer (printer mode, flip edge), Signatures (Impose Options and the Signatures dialog), Print
- * Output. Sheet edits the same settings as their fields in Page & Paper, which also holds how pages
- * fit the sheet and the binding direction; Printer edits the same settings as theirs in Impose &
- * Sewing Options. Every other imposition setting has one home: gatherings, page range, blanks and
- * flyleaves in the Signatures dialog, the rest (marks and calibration among them) in Impose & Sewing
- * Options.
+ * Print ribbon, the Sheets view's tab: Sheet (paper size, orientation, fold; its label-row launcher
+ * opens Page & Paper), Printer (printer mode, flip edge; its launcher opens Impose Options on
+ * Printer & duplex), Binding (Signatures and Impose Options), Print Output. Sheet edits the same
+ * settings as their fields in Page & Paper, which also holds how pages fit the sheet and the binding
+ * direction; Printer edits the same settings as theirs in Impose & Sewing Options. Every other
+ * imposition setting has one home: gatherings, page range, blanks and flyleaves in the Signatures
+ * dialog, the rest (marks and calibration among them) in Impose & Sewing Options.
  */
-export function ImpositionTab() {
+export function PrintTab() {
   const { locale, t } = useI18n();
   const cmdLabel = (label: string, ariaLabel?: string) => ribbonCmdProps(label, locale, ariaLabel);
+  const showImposeControl = useImposeOptionsSpotlight();
   const {
     volumeSettings,
     sheetsCurrent,
@@ -50,12 +52,12 @@ export function ImpositionTab() {
 
   return (
     <QToolbar
-      ariaLabel={t('ribbon.tab.impose')}
-      testId="ribbon-panel-impose"
+      ariaLabel={t('ribbon.tab.print')}
+      testId="ribbon-panel-print"
       scrollLeftLabel={t('ribbon.scrollLeft')}
       scrollRightLabel={t('ribbon.scrollRight')}
     >
-        {/* Typeset has its own launcher; both tab panels stay mounted, so each needs its own id. */}
+        {/* Design has its own launcher; both tab panels stay mounted, so each needs its own id. */}
         <QToolbarGroup
           label={t('impose.group.sheet')}
           disabled={disabled}
@@ -77,22 +79,24 @@ export function ImpositionTab() {
 
         <QToolbarSeparator />
 
-        <QToolbarGroup label={t('impose.group.printer')} disabled={disabled}>
+        <QToolbarGroup
+          label={t('impose.group.printer')}
+          disabled={disabled}
+          launcher={{
+            // Named for the section it opens: Binding's Impose Options is on this tab too.
+            label: t('impose.section.duplex'),
+            title: `${t('impose.optionsButton')} · ${t('impose.section.duplex')}`,
+            icon: <Printer />,
+            testId: 'ribbon-printer-options',
+            onClick: () => showImposeControl('[data-testid="select-duplex-mode-dialog"]', t('impose.duplexMode')),
+          }}
+        >
           <PrinterControls imp={imp} disabled={disabled} onPatch={(p) => void updateImposition(p)} />
         </QToolbarGroup>
 
         <QToolbarSeparator />
 
-        <QToolbarGroup label={t('impose.section.signatures')} disabled={disabled}>
-          <QButton
-            variant="ribbon"
-            icon={<SlidersHorizontal />}
-            title={t('tip.imposeOptions')}
-            disabled={disabled}
-            testId="ribbon-impose-options"
-            onClick={() => setImposeOptionsOpen(true)}
-            {...cmdLabel(t('impose.optionsButton'))}
-          />
+        <QToolbarGroup label={t('impose.group.binding')} disabled={disabled}>
           <QButton
             variant="ribbon"
             icon={<Layers />}
@@ -101,6 +105,15 @@ export function ImpositionTab() {
             testId="ribbon-signatures-map"
             onClick={() => setSignaturesDialogOpen(true)}
             {...cmdLabel(t('impose.signaturesMap'))}
+          />
+          <QButton
+            variant="ribbon"
+            icon={<SlidersHorizontal />}
+            title={t('tip.imposeOptions')}
+            disabled={disabled}
+            testId="ribbon-impose-options"
+            onClick={() => setImposeOptionsOpen(true)}
+            {...cmdLabel(t('impose.optionsButton'))}
           />
         </QToolbarGroup>
 

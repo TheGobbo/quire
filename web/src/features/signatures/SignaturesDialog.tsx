@@ -48,10 +48,20 @@ import {
 /** The rows' View Sheet leaves the dialog through its guard, like Close. */
 function GuardedSignatureRows({
   onJump,
+  onDownload,
   ...props
-}: Omit<SignatureMapRowsProps, 'onJump'> & { onJump: (sig: number, dialog: QDialogActions) => void }) {
+}: Omit<SignatureMapRowsProps, 'onJump' | 'onDownload'> & {
+  onJump: (sig: number, dialog: QDialogActions) => void;
+  onDownload: (sig: number, dialog: QDialogActions) => void;
+}) {
   const dialog = useOptionsDialogActions();
-  return <SignatureMapRows {...props} onJump={(sig) => onJump(sig, dialog)} />;
+  return (
+    <SignatureMapRows
+      {...props}
+      onJump={(sig) => onJump(sig, dialog)}
+      onDownload={(sig) => onDownload(sig, dialog)}
+    />
+  );
 }
 
 /**
@@ -256,15 +266,19 @@ export function SignaturesDialog() {
   // A settings change still on its way may renumber the rows. A redraw of the sheets does not.
   const busy = impositionPending || held;
 
-  // A row's sheet opens in the canvas once every draft has been saved or deliberately discarded.
-  const viewSignature = async (signature: number, dialog: QDialogActions) => {
+  // A row's sheet opens, and a download leaves, once every draft has been saved or deliberately
+  // discarded: a refused Gatherings draft asks first, so no output silently uses the saved plan.
+  const afterDrafts = async (go: () => void) => {
     const { current } = await flush([commitCustomSigs, commitPageRange]);
-    if (!current()) return;
-    dialog.requestCloseAnd(() => {
+    if (current()) go();
+  };
+  const viewSignature = (signature: number, dialog: QDialogActions) =>
+    afterDrafts(() => dialog.requestCloseAnd(() => {
       if (canvasView !== 'imposed') switchCanvasView('imposed');
       void jumpToSignature(signature);
-    });
-  };
+    }));
+  const downloadSignature = (signature: number, dialog: QDialogActions) =>
+    afterDrafts(() => dialog.requestGuard(() => void downloadSignaturePdf(signature)));
 
   const sections = buildSignaturesSections({
     bounds,
@@ -378,7 +392,7 @@ export function SignaturesDialog() {
                 activeSig={activeSig}
                 pointer={pointer}
                 onJump={(sig, dialog) => void viewSignature(sig, dialog)}
-                onDownload={(sig) => void downloadSignaturePdf(sig)}
+                onDownload={(sig, dialog) => void downloadSignature(sig, dialog)}
               />
             ),
           };
@@ -391,21 +405,22 @@ export function SignaturesDialog() {
           icon: <RotateCcw size={13} />,
           testId: 'signatures-reset',
         },
-        end: ({ requestClose }) => (
+        end: (dialog) => (
           <>
             {pass && <span id={passId} hidden>{pass.label}</span>}
-            {/* A phone footer keeps Reset, the ZIP and Close on one line: the ZIP says only that. */}
+            {/* A phone footer keeps Reset, the ZIP and Close on one line: the ZIP shows only that
+                word, and its accessible name keeps the word it shows. */}
             <QButton
               variant="secondary"
               size="sm"
               icon={<Package size={13} />}
               title={t('sig.downloadAllZipTip')}
-              ariaLabel={phone ? t('sig.downloadAllZip') : undefined}
+              ariaLabel={phone ? `${t('sig.downloadAllZip')} (${t('sig.downloadAllZipShort')})` : undefined}
               ariaDescribedBy={pass ? passId : undefined}
               busy={phone && zipExporting}
               disabled={zipExporting || busy}
               testId="btn-download-all-sigs-zip"
-              onClick={() => void handleDownloadAllZip()}
+              onClick={() => void afterDrafts(() => dialog.requestGuard(() => void handleDownloadAllZip()))}
             >
               {phone ? t('sig.downloadAllZipShort') : zipExporting ? t('busy.allSignaturesZip') : t('sig.downloadAllZip')}
             </QButton>
@@ -414,7 +429,7 @@ export function SignaturesDialog() {
               size="sm"
               dialogDismiss
               testId="signatures-close"
-              onClick={requestClose}
+              onClick={dialog.requestClose}
             >
               {t('common.close')}
             </QButton>

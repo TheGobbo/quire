@@ -8,6 +8,7 @@ import {
   openOptionsSection,
   openPagePaper,
   openStudio,
+  openTab,
   readDownloadBuffer,
   startTutorialFromWelcome,
 } from './helpers';
@@ -99,7 +100,7 @@ test('Book Pages shows only the requested preview and keeps newer artwork steps 
   await openStudio(page);
   const title = 'Page revisions';
   await importEpubFromWelcome(page, 'pages.epub', buildSampleEpub({ title }), title);
-  await page.getByTestId('ribbon-tab-typeset').click();
+  await openTab(page, 'design');
   await page.getByTestId('btn-more-typeset-options').click();
   await openOptionsSection(page, 'pages');
   await page.getByTestId('book-options-customize-pages').click();
@@ -187,7 +188,7 @@ test('a same-name page replacement preserves the old image without offering stal
   const id = (testId: string) => page.getByTestId(testId);
   await openStudio(page);
   await importEpubFromWelcome(page, 'pages.epub', buildSampleEpub(), 'The Bindery Chronicles');
-  await id('ribbon-tab-edit').click();
+  await id('ribbon-tab-design').click();
   await id('ribbon-book-pages').click();
   await id('book-pages-tab-artwork').click();
   const image = id('book-pages-stage-paper').locator('img');
@@ -237,7 +238,7 @@ test('a late page upload respects a newer selection, clear and reopened editor',
 
   await openStudio(page);
   await importEpubFromWelcome(page, 'pages.epub', buildSampleEpub(), 'The Bindery Chronicles');
-  await id('ribbon-tab-edit').click();
+  await id('ribbon-tab-design').click();
   await open();
   for (const action of ['select', 'clear', 'reopen', 'overwrite']) {
     const replace = action === 'overwrite';
@@ -274,7 +275,7 @@ test('delayed artwork cannot restore a removed page or roll back another insert'
   };
   await openStudio(page);
   await importEpubFromWelcome(page, 'pages.epub', buildSampleEpub(), 'The Bindery Chronicles');
-  await id('ribbon-tab-edit').click();
+  await id('ribbon-tab-design').click();
   await id('ribbon-book-pages').click();
   await add('epigraph');
   await id('book-pages-tab-artwork').click();
@@ -329,7 +330,7 @@ test('a drag belongs to the artwork in view even if a peer replaces it before co
   const setup = async (tab: Page, title: string, width: number, height: number) => {
     await openStudio(tab);
     await importEpubFromWelcome(tab, title + '.epub', buildSampleEpub({ title }), title);
-    await tab.getByTestId('ribbon-tab-edit').click();
+    await openTab(tab, 'design');
     await tab.getByTestId('ribbon-book-pages').click();
     await tab.getByTestId('page-design-file-input').setInputFiles({
       name: 'shared-plate.png', mimeType: 'image/png', buffer: buildSamplePng(width, height),
@@ -369,7 +370,7 @@ test('replacing artwork two pages share says which framing resets, and Undo brin
     return { title: title_page_framing?.zoom ?? 1, end: end_page_framing?.zoom ?? 1 };
   };
   const openPages = async (card: 'title' | 'end') => {
-    await id('ribbon-tab-edit').click();
+    await id('ribbon-tab-design').click();
     await id('ribbon-book-pages').click();
     await id(`book-pages-card-${card}`).click();
     await id('book-pages-tab-artwork').click();
@@ -383,6 +384,8 @@ test('replacing artwork two pages share says which framing resets, and Undo brin
   await openPages('title');
   await id('page-design-file-input').setInputFiles(plate);
   await expect(scale).toHaveValue('100');
+  // The picker stays off until the library lists the upload; only then can it ask about a second.
+  await expect(id('page-design-file-input')).toBeEnabled();
   // Neither a saved framing nor another page is affected yet, so the prompt names neither.
   await id('page-design-file-input').setInputFiles(plate);
   await expect(prompt.locator('p')).toHaveCount(1);
@@ -419,7 +422,7 @@ test('page artwork uses the printed SVG ratio for fields, frame and drag at ever
   await page.getByRole('option', { name: /^A5/ }).click();
   await expect(id('select-trim-preset-dialog')).toContainText(/^A5/);
   await id('page-paper-close').click();
-  await id('ribbon-tab-edit').click();
+  await id('ribbon-tab-design').click();
   await id('ribbon-book-pages').click();
   await id('book-pages-tab-artwork').click();
   const paper = id('book-pages-stage-paper');
@@ -476,7 +479,7 @@ test('a narrow plate crop moves in opposite directions on the source and the pri
   await importEpubFromWelcome(page, 'crop.epub', buildSampleEpub({
     illustration: buildSamplePng(739, 1050),
   }), 'The Bindery Chronicles');
-  await id('ribbon-tab-edit').click();
+  await id('ribbon-tab-manuscript').click();
   const savedOffset = async () => {
     await id('images-close').click();
     const [download] = await Promise.all([page.waitForEvent('download'), (await chooseExport(page, 'quire')).click()]);
@@ -492,7 +495,7 @@ test('a narrow plate crop moves in opposite directions on the source and the pri
   await dragArtworkDown(page, id('image-crop-frame'));
   expect(await savedOffset()).toMatchObject({ offset_x: 0, offset_y: 1 });
 
-  await id('ribbon-tab-edit').click();
+  await id('ribbon-tab-manuscript').click();
   await id('ribbon-open-images').click();
   await id('image-tab-page').click();
   await dragArtworkDown(page, id('image-page-preview').locator('[data-link="crop"]'));
@@ -505,7 +508,7 @@ test('zooming an illustration scrolls it under its tools and never changes the p
   await importEpubFromWelcome(page, 'zoom.epub', buildSampleEpub({
     illustration: buildSamplePng(900, 700),
   }), 'The Bindery Chronicles');
-  await id('ribbon-tab-edit').click();
+  await id('ribbon-tab-manuscript').click();
   await id('ribbon-open-images').click();
   await dismissVisibleNotices(page);
   const viewport = id('image-viewport');
@@ -651,7 +654,7 @@ test.describe('Illustrations on a short touch screen', () => {
     await importEpubFromWelcome(page, 'plate.epub', buildSampleEpub({
       illustration: buildSamplePng(900, 700), chapters: 1, paragraphsPerChapter: 2,
     }));
-    await id('ribbon-tab-edit').click();
+    await id('ribbon-tab-manuscript').click();
     await id('ribbon-open-images').click();
     await id('image-tab-image').click();
     for (const [width, height] of [[320, 568], [360, 640], [375, 667], [390, 844]]) {
@@ -674,7 +677,7 @@ test.describe('Illustrations on a short touch screen', () => {
     await importEpubFromWelcome(page, 'plate.epub', buildSampleEpub({
       illustration: buildSamplePng(900, 700), chapters: 1, paragraphsPerChapter: 2,
     }));
-    await id('ribbon-tab-edit').click();
+    await id('ribbon-tab-manuscript').click();
     await id('ribbon-open-images').click();
     await id('image-tab-image').click();
     const frame = id('image-crop-frame');
@@ -727,7 +730,7 @@ test.describe('Illustrations on a short touch screen', () => {
       illustration: buildSamplePng(640, 151), chapters: 1, paragraphsPerChapter: 2,
     }));
     await expect(id('preview-svg-page-1')).toBeVisible({ timeout: 30_000 });
-    await id('ribbon-tab-edit').click();
+    await id('ribbon-tab-manuscript').click();
     await id('ribbon-open-images').click();
     await id('image-tab-image').click();
 
@@ -786,7 +789,7 @@ test.describe('Illustrations on a short touch screen', () => {
     await openStudio(page, { width: 568, height: 320 });
     await importEpubFromWelcome(page, 'short.epub', buildSampleEpub({ paragraphsPerChapter: 2 }));
     await expect(id('preview-svg-page-1')).toBeVisible({ timeout: 30_000 });
-    await id('ribbon-tab-edit').click();
+    await id('ribbon-tab-manuscript').click();
     await id('ribbon-open-images').click();
     const last = id('image-cap-natural-switch');
     await expect(last).toBeVisible();
@@ -808,7 +811,7 @@ test('illustration drafts guard browser reload until their edits reach the shelf
     return event.defaultPrevented;
   });
   const openImages = async () => {
-    await id('ribbon-tab-edit').click();
+    await id('ribbon-tab-manuscript').click();
     await id('ribbon-open-images').click();
     await expect(id('image-caption-input')).toBeVisible();
   };
@@ -849,7 +852,7 @@ test.describe('Image framing, rotation, alignment, and full-page artwork fit', (
       imageFilename: 'strip.svg', chapters: 1, paragraphsPerChapter: 2,
       illustration: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 50 600"><rect width="50" height="600"/></svg>'),
     }));
-    await id('ribbon-tab-edit').click();
+    await id('ribbon-tab-manuscript').click();
     await id('ribbon-open-images').click();
     await expect(id('image-dpi-badge')).toHaveText('Vector');
     await expect(id('image-cap-natural-switch')).toHaveCount(0);
@@ -886,7 +889,7 @@ test.describe('Image framing, rotation, alignment, and full-page artwork fit', (
     await importEpubFromWelcome(page, 'line.epub', buildSampleEpub({
       illustration: buildSamplePng(1, 4000), chapters: 1, paragraphsPerChapter: 2,
     }));
-    await id('ribbon-tab-edit').click();
+    await id('ribbon-tab-manuscript').click();
     await id('ribbon-open-images').click();
     for (const degrees of [0, 90, 180, 270]) {
       const vertical = degrees % 180 === 0;
@@ -937,12 +940,12 @@ test.describe('Image framing, rotation, alignment, and full-page artwork fit', (
         await expect(id('input-trim-width-dialog')).toHaveValue(String(width));
       }
       await id('page-paper-close').click();
-      await id('ribbon-tab-typeset').click();
+      await id('ribbon-tab-design').click();
       await id('input-leading').fill(String(leading));
       await id('input-leading').press('Enter');
       await expect(id('input-leading')).toHaveValue(String(leading));
       await expect(studio).toHaveAttribute('data-quire-busy', '');
-      await id('ribbon-tab-edit').click();
+      await id('ribbon-tab-manuscript').click();
       await id('ribbon-open-images').click();
       await id('image-placement-control').getByRole('radio', { name: 'Plate' }).click();
       if (fit === 'cover') await id('image-plate-fit-control').getByRole('radio', { name: 'Fill page' }).click();
@@ -980,7 +983,7 @@ test.describe('Image framing, rotation, alignment, and full-page artwork fit', (
     }
     await openStudio(page, { width: 1366, height: 768 });
     await importEpubFromWelcome(page, 'gallery.epub', buildZip(files), 'The Bindery Chronicles');
-    await id('ribbon-tab-edit').click();
+    await id('ribbon-tab-manuscript').click();
     await id('ribbon-open-images').click();
     const limits = id('image-dpi-limits');
     const single = id('image-cap-natural-switch');
@@ -1011,13 +1014,13 @@ test.describe('Image framing, rotation, alignment, and full-page artwork fit', (
 
     await page.setViewportSize({ width: 1366, height: 768 });
     await id('images-close').click();
-    await id('ribbon-tab-structure').click();
+    await id('ribbon-tab-manuscript').click();
     await id('ribbon-split-books').click();
     await id('split-here-2').click();
     await id('confirm-split-books').click();
     await id('left-tab-physical').click();
     await id('volume-card-2').click();
-    await id('ribbon-tab-edit').click();
+    await id('ribbon-tab-manuscript').click();
     await id('ribbon-open-images').click();
     await expect(id('images-empty')).toContainText('No illustrations in this book');
     await expect(limits).toContainText('All books');
@@ -1094,12 +1097,11 @@ test.describe('Image framing, rotation, alignment, and full-page artwork fit', (
     }
     await openStudio(page, { width: 1366, height: 768 });
     await importEpubFromWelcome(page, 'shared.epub', buildZip(book), 'The Bindery Chronicles');
-    await id('ribbon-tab-structure').click();
+    await id('ribbon-tab-manuscript').click();
     await id('ribbon-split-books').click();
     await id('split-here-2').click();
     await id('split-toggle-3').click();
     await id('confirm-split-books').click();
-    await id('ribbon-tab-edit').click();
     await id('ribbon-open-images').click();
     const badge = id('image-dpi-badge');
     await expect(badge).toHaveText(/\d+ DPI/);
@@ -1122,6 +1124,8 @@ test.describe('Image framing, rotation, alignment, and full-page artwork fit', (
     await id('image-caption-input-1').fill('Revised in Book 2');
     await id('image-show-in-spread').click();
     await expect.poll(() => page.evaluate(() => window.__quireAgent.getCraftTelemetry().volumeId)).toBe(2);
+    // Spread brought Design forward; Illustrations is on the Manuscript tab.
+    await id('ribbon-tab-manuscript').click();
     await id('ribbon-open-images').click();
     await expect(id('image-caption-input-1')).toHaveValue('Revised in Book 2');
     await expect(badge).toHaveText(/\d+ DPI/);
@@ -1152,7 +1156,7 @@ test.describe('Image framing, rotation, alignment, and full-page artwork fit', (
       }
       const studio = await openStudio(page, { width, height: 844 });
       await importEpubFromWelcome(page, 'shared.epub', buildZip(files), 'The Bindery Chronicles');
-      await id('ribbon-tab-typeset').click();
+      await id('ribbon-tab-design').click();
       await id('btn-more-typeset-options').click();
       await openOptionsSection(page, 'opener');
       await id('select-chapter-start').click();
@@ -1160,7 +1164,7 @@ test.describe('Image framing, rotation, alignment, and full-page artwork fit', (
       await page.keyboard.press('Escape');
       await expect(id('typeset-craft-dialog')).toBeHidden();
       await expect(studio).toHaveAttribute('data-quire-busy', '');
-      if (!await id('ribbon-compile-book').isVisible()) await id('ribbon-tab-typeset').click();
+      if (!await id('ribbon-compile-book').isVisible()) await id('ribbon-tab-design').click();
       await id('ribbon-compile-book').click();
       await expect(id('spread-toolbar')).toBeVisible();
       await id('status-warnings').click();
@@ -1200,7 +1204,7 @@ test.describe('Image framing, rotation, alignment, and full-page artwork fit', (
     await openStudio(page, { width: 1366, height: 768 });
     await importEpubFromWelcome(page, 'repeated.epub', buildZip(book), 'The Bindery Chronicles');
     const openImages = async () => {
-      await id('ribbon-tab-edit').click();
+      await id('ribbon-tab-manuscript').click();
       await id('ribbon-open-images').click();
       await expect(id('image-caption-occurrences')).toBeVisible();
     };
@@ -1211,7 +1215,7 @@ test.describe('Image framing, rotation, alignment, and full-page artwork fit', (
       Math.max(Number(toolbar.dataset.quireSpreadLeftPage), Number(toolbar.dataset.quireSpreadRightPage)),
     )).toBeGreaterThan(1);
 
-    await id('ribbon-tab-typeset').click();
+    await id('ribbon-tab-design').click();
     await id('ribbon-compile-book').click();
     await expect.poll(() => page.evaluate(() => window.__quireAgent.getCraftTelemetry().compileState)).toBe('ready');
     await id('status-warnings').click();
@@ -1254,7 +1258,7 @@ test.describe('Image framing, rotation, alignment, and full-page artwork fit', (
     await closeTutorialGuide(page);
 
     // Open Book Options > Custom Pages.
-    await page.getByTestId('ribbon-tab-typeset').click();
+    await openTab(page, 'design');
     await page.getByTestId('btn-more-typeset-options').click();
     await expect(page.getByTestId('typeset-craft-dialog')).toBeVisible();
     await openOptionsSection(page, 'pages');
@@ -1345,7 +1349,7 @@ test.describe('Image framing, rotation, alignment, and full-page artwork fit', (
     await page.addInitScript(() => localStorage.setItem('quire.locale', 'fr'));
     await openStudio(page, { width: 1024, height: 768 });
     await importEpubFromWelcome(page, 'captions.epub', buildSampleEpub(), 'The Bindery Chronicles');
-    await page.getByTestId('ribbon-tab-edit').click();
+    await openTab(page, 'manuscript');
     await page.getByTestId('ribbon-open-images').click();
     const caption = page.getByTestId('image-caption-input');
     const refused = 'x'.repeat(501);
@@ -1382,7 +1386,7 @@ test.describe('Image framing, rotation, alignment, and full-page artwork fit', (
     await expect(page.getByTestId('project-title')).toHaveText('The Canterville Ghost');
     await closeTutorialGuide(page);
 
-    await page.getByTestId('ribbon-tab-edit').click();
+    await openTab(page, 'manuscript');
     await page.getByTestId('ribbon-open-images').click();
     const dialog = page.getByTestId('images-dialog');
     await expect(dialog).toBeVisible();
@@ -1557,7 +1561,7 @@ test.describe('Image framing, rotation, alignment, and full-page artwork fit', (
     await page.getByTestId('images-close').click();
     await expect(dialog).toBeHidden();
 
-    await page.getByTestId('ribbon-tab-typeset').click();
+    await openTab(page, 'design');
     await page.getByTestId('ribbon-compile-book').click();
     const compiled = await page.evaluate(() => window.__quireAgent.waitForCompile(45_000));
     expect(compiled.compileState).toBe('ready');
@@ -1588,7 +1592,7 @@ test.describe('Image framing, rotation, alignment, and full-page artwork fit', (
     const zip = async () => extractZipEntries((await download('images-download-all')).data);
     await openStudio(page, { width: 1366, height: 768 });
     await importEpubFromWelcome(page, 'plates.epub', buildZip(files), 'The Bindery Chronicles');
-    await id('ribbon-tab-edit').click();
+    await id('ribbon-tab-manuscript').click();
     await id('ribbon-open-images').click();
     const original = await zip();
     const picked = [];
@@ -1652,7 +1656,7 @@ test.describe('Image framing, rotation, alignment, and full-page artwork fit', (
     const count = (n: number) => expect(apply).toHaveText(`Replace ${n} image${n === 1 ? '' : 's'}`);
     await openStudio(page, { width: 1366, height: 768 });
     await importEpubFromWelcome(page, 'plates.epub', buildZip(files), 'The Bindery Chronicles');
-    await id('ribbon-tab-edit').click();
+    await id('ribbon-tab-manuscript').click();
     await id('ribbon-open-images').click();
     await pick();
     await count(matches.length);
@@ -1714,7 +1718,7 @@ test.describe('Image framing, rotation, alignment, and full-page artwork fit', (
     await openStudio(page, { width: 1366, height: 768 });
     await startTutorialFromWelcome(page);
     await closeTutorialGuide(page);
-    await page.getByTestId('ribbon-tab-edit').click();
+    await openTab(page, 'manuscript');
     await page.getByTestId('ribbon-open-images').click();
     await expect(page.getByTestId('images-dialog')).toBeVisible();
 
@@ -1764,7 +1768,7 @@ test.describe('Image framing, rotation, alignment, and full-page artwork fit', (
     await page.addInitScript(() => localStorage.setItem('quire.locale', 'fr'));
     await openStudio(page, { width: 1024, height: 768 });
     await importEpubFromWelcome(page, 'artwork.epub', buildSampleEpub(), 'The Bindery Chronicles');
-    await page.getByTestId('ribbon-tab-edit').click();
+    await openTab(page, 'manuscript');
     await page.getByTestId('ribbon-open-images').click();
     await dismissVisibleNotices(page);
     const stage = page.getByTestId('image-stage-surface');
@@ -1796,7 +1800,7 @@ test.describe('Image framing, rotation, alignment, and full-page artwork fit', (
     await importEpubFromWelcome(page, 'tall.epub', buildSampleEpub({
       chapters: 1, paragraphsPerChapter: 2, illustration: buildSamplePng(147, 990),
     }));
-    await id('ribbon-tab-edit').click();
+    await id('ribbon-tab-manuscript').click();
     await id('ribbon-open-images').click();
     await dismissVisibleNotices(page);
     const slider = id('image-slider-width').locator('input');
@@ -1842,7 +1846,7 @@ test.describe('Image framing, rotation, alignment, and full-page artwork fit', (
     await openStudio(page, { width: 390, height: 844 });
     await startTutorialFromWelcome(page);
     await closeTutorialGuide(page);
-    await page.getByTestId('ribbon-tab-edit').click();
+    await openTab(page, 'manuscript');
     await page.getByTestId('ribbon-open-images').click();
     const dialog = page.getByTestId('images-dialog');
     await expect(dialog).toBeVisible();
@@ -1868,7 +1872,7 @@ test.describe('Image framing, rotation, alignment, and full-page artwork fit', (
     await openStudio(page, { width: 1366, height: 768 });
     await importEpubFromWelcome(page, 'long-asset-name.epub', epub, 'Long Asset Name Study');
 
-    await page.getByTestId('ribbon-tab-edit').click();
+    await openTab(page, 'manuscript');
     await page.getByTestId('ribbon-open-images').click();
     const dialog = page.getByTestId('images-dialog');
     await expect(dialog).toBeVisible();

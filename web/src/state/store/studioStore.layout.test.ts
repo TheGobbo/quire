@@ -1475,7 +1475,7 @@ describe('createStudioStore (layout, compile & dialog handoffs)', () => {
     handle.dispose();
   });
 
-  it('closes Impose Options when leaving the Impose ribbon tab', async () => {
+  it('closes Impose Options when leaving the Print ribbon tab', async () => {
     const mockClient = createMockClient();
     const handle = createStudioStore({
       createClient: async () => mockClient,
@@ -1487,11 +1487,11 @@ describe('createStudioStore (layout, compile & dialog handoffs)', () => {
     await store.getState().connectClient();
     await store.getState().importManuscript(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
 
-    store.getState().setRibbonTab('impose');
+    store.getState().setRibbonTab('print');
     store.getState().setImposeOptionsOpen(true);
     expect(store.getState().activeModal?.kind === 'imposeOptions').toBe(true);
 
-    store.getState().setRibbonTab('typeset');
+    store.getState().setRibbonTab('design');
     expect(store.getState().activeModal?.kind === 'imposeOptions').toBe(false);
 
     handle.dispose();

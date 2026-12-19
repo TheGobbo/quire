@@ -1,6 +1,6 @@
 import { expect, test } from './test';
 import { buildSampleEpub } from './fixtures';
-import { importEpubFromWelcome, openStudio } from './helpers';
+import { importEpubFromWelcome, openStudio, openTab } from './helpers';
 
 test.use({ hasTouch: true });
 
@@ -13,7 +13,7 @@ test('Manage and the landing shelf share a reversible order across visits, keybo
   const titles = ['First book', 'Second book'];
   for (const [i, title] of titles.entries()) {
     await importEpubFromWelcome(page, title + '.epub', buildSampleEpub({ title, chapters: 2, paragraphsPerChapter: 3 }), title);
-    await page.getByTestId('ribbon-tab-file').click();
+    await openTab(page, 'file');
     await page.getByTestId('ribbon-open-bookshelf').click();
     await page.getByTestId('bookshelf-save-btn').click();
     await expect(entries).toHaveCount(i + 1);

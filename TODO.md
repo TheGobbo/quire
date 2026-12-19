@@ -105,7 +105,7 @@ record of finished work here. New features go in [docs/IDEAS.md](docs/IDEAS.md).
 - **Ribbon and agent gaps.** Export cards and the dialog section rail show agents no selected state, so
   `query()` for "Quire book" or "Printed marks" returns nothing: register them as a radio group and tabs in
   the shared primitives. Agent `setOpen(false)` on the Export dialog reports "didn't take", and the dialog
-  stays open. Ctrl+K "trim" ranks marks above Page size. Fonts & Ornaments is greyed out with no book open.
+  stays open. Ctrl+K "trim" ranks marks above Page size.
 - **PDF clip note and short-ends readout.** Built choices kept under the release freeze, each with an
   alternative to weigh:
   - The quiet note keys on "ink unknown", not on a PDF source, so a typeset book shows it before its first

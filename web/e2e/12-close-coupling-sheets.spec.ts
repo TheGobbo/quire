@@ -9,6 +9,7 @@ import {
   openPagePaper,
   openSignatures,
   openStudio,
+  openTab,
   readDownloadBuffer,
   revealTreeRow,
   settleEdit,
@@ -25,7 +26,7 @@ const MANY_CHAPTERS_EPUB = buildSampleEpub({
   paragraphsPerChapter: 2,
 });
 
-const RIBBON_BOOK_TABS = ['structure', 'edit', 'typeset', 'impose'] as const;
+const RIBBON_BOOK_TABS = ['manuscript', 'design', 'print'] as const;
 
 /** Disabled because a run would change nothing, and saying so in its tip. */
 async function expectUpToDate(button: Locator) {
@@ -85,7 +86,7 @@ test.describe('Close Book, ribbon/canvas coupling, Sheets impose card & Physical
     for (const tab of RIBBON_BOOK_TABS) {
       await expect(page.getByTestId(`ribbon-tab-${tab}`)).toBeEnabled();
     }
-    await page.getByTestId('ribbon-tab-file').click();
+    await openTab(page, 'file');
     await page.getByTestId('ribbon-close-book').click();
     await expect(page.getByTestId('replace-book-confirm')).toHaveCount(0);
     await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
@@ -153,11 +154,11 @@ test.describe('Close Book, ribbon/canvas coupling, Sheets impose card & Physical
     const studio = page.locator('[data-quire-studio]');
 
     // Ribbon -> canvas
-    await page.getByTestId('ribbon-tab-edit').click();
+    await openTab(page, 'manuscript');
     await expect(studio).toHaveAttribute('data-quire-canvas-view', 'edit');
-    await page.getByTestId('ribbon-tab-typeset').click();
+    await openTab(page, 'design');
     await expect(studio).toHaveAttribute('data-quire-canvas-view', 'spread');
-    await page.getByTestId('ribbon-tab-impose').click();
+    await openTab(page, 'print');
     await expect(studio).toHaveAttribute('data-quire-canvas-view', 'imposed');
 
     // Sheets shows the impose card first; changing a setting there does not impose behind it.
@@ -170,18 +171,21 @@ test.describe('Close Book, ribbon/canvas coupling, Sheets impose card & Physical
     await expect(page.getByTestId('imposed-sheet-stage')).toHaveCount(0);
     await expect(studio).not.toHaveAttribute('data-quire-compile-state', 'imposing');
 
-    await page.getByTestId('ribbon-tab-structure').click();
-    await expect(studio).toHaveAttribute('data-quire-canvas-view', 'spread');
+    // Each tab has one view; File leaves the view as it was.
+    await openTab(page, 'manuscript');
+    await expect(studio).toHaveAttribute('data-quire-canvas-view', 'edit');
+    await openTab(page, 'file');
+    await expect(studio).toHaveAttribute('data-quire-canvas-view', 'edit');
 
     // Canvas switcher -> ribbon
     await page.getByTestId('view-mode-imposed').click();
-    await expect(page.getByTestId('ribbon-tab-impose')).toHaveAttribute('aria-selected', 'true');
+    await expect(page.getByTestId('ribbon-tab-print')).toHaveAttribute('aria-selected', 'true');
     await expect(card).toBeVisible();
     await page.getByTestId('view-mode-edit').click();
-    await expect(page.getByTestId('ribbon-tab-edit')).toHaveAttribute('aria-selected', 'true');
+    await expect(page.getByTestId('ribbon-tab-manuscript')).toHaveAttribute('aria-selected', 'true');
     await page.getByTestId('view-mode-imposed').click();
     await page.getByTestId('view-mode-spread').click();
-    await expect(page.getByTestId('ribbon-tab-typeset')).toHaveAttribute('aria-selected', 'true');
+    await expect(page.getByTestId('ribbon-tab-design')).toHaveAttribute('aria-selected', 'true');
     await expect(studio).toHaveAttribute('data-quire-canvas-view', 'spread');
 
     // Only the explicit action imposes.
@@ -219,14 +223,14 @@ test.describe('Close Book, ribbon/canvas coupling, Sheets impose card & Physical
     const download = page.getByTestId('ribbon-impose-download');
 
     // Typeset Full Book and Print Sheets PDF are the accent commands, before and after they run.
-    await page.getByTestId('ribbon-tab-typeset').click();
+    await openTab(page, 'design');
     await expect(compile).toHaveAttribute('data-q-variant', 'ribbonPrimary');
     await compile.click();
     await expect(studio).toHaveAttribute('data-quire-compile-state', 'ready', { timeout: 40_000 });
     await expect(compile).toHaveAttribute('data-q-variant', 'ribbonPrimary');
 
-    await page.getByTestId('ribbon-tab-impose').click();
-    const panel = page.getByTestId('ribbon-panel-impose');
+    await openTab(page, 'print');
+    const panel = page.getByTestId('ribbon-panel-print');
     // Ribbon fields carry no title above them; they keep their accessible names.
     await expect(panel.locator('[data-slot="select-label"]')).toHaveCount(0);
     await expect(panel.getByRole('combobox', { name: 'Sheet size', exact: true })).toBeVisible();
@@ -251,7 +255,7 @@ test.describe('Close Book, ribbon/canvas coupling, Sheets impose card & Physical
     const imposeSheets = page.getByTestId('ribbon-impose-view');
     const download = page.getByTestId('ribbon-impose-download');
 
-    await page.getByTestId('ribbon-tab-typeset').click();
+    await openTab(page, 'design');
     await expect(compile).toBeEnabled();
     await compile.click();
     await expectUpToDate(compile);
@@ -276,7 +280,7 @@ test.describe('Close Book, ribbon/canvas coupling, Sheets impose card & Physical
     }
 
     // Before any sheets exist, Print Sheets PDF already exports the imposed book.
-    await page.getByTestId('ribbon-tab-impose').click();
+    await openTab(page, 'print');
     await expect(page.getByTestId('imposed-empty-stage')).toBeVisible();
     await expect(download).toBeEnabled();
     await expect(imposeSheets).toBeEnabled();
@@ -295,7 +299,7 @@ test.describe('Close Book, ribbon/canvas coupling, Sheets impose card & Physical
     const studio = page.locator('[data-quire-studio]');
     const toolbar = page.getByTestId('imposed-toolbar');
 
-    await page.getByTestId('ribbon-tab-impose').click();
+    await openTab(page, 'print');
     await page.getByTestId('select-impose-format').click();
     await page.getByRole('option', { name: /Quarto/ }).click();
     await page.getByTestId('sheet-orientation-portrait').click();
@@ -353,7 +357,7 @@ test.describe('Close Book, ribbon/canvas coupling, Sheets impose card & Physical
     await id('signatures-close').click();
     await expect(id('signatures-dialog')).toBeHidden();
 
-    await id('ribbon-tab-edit').click();
+    await id('ribbon-tab-design').click();
     await id('ribbon-book-pages').click();
     await expect(id('book-pages-footer-metrics')).toContainText(`~${bookPages} pp`);
     await id('book-pages-close').click();
@@ -447,8 +451,8 @@ test.describe('Close Book, ribbon/canvas coupling, Sheets impose card & Physical
     await expect(sigMap).toBeHidden();
     await expect(page.locator('[data-quire-studio]')).toHaveAttribute('data-quire-canvas-view', 'spread');
 
-    // Ribbon Signatures Map button on the Impose tab.
-    await page.getByTestId('ribbon-tab-impose').click();
+    // Ribbon Signatures button on the Print tab.
+    await openTab(page, 'print');
     await page.getByTestId('ribbon-signatures-map').click();
     await expect(sigMap).toBeVisible();
     // View Sheet imposes on demand and lands on the Sheets view.
@@ -531,7 +535,7 @@ test.describe('Close Book, ribbon/canvas coupling, Sheets impose card & Physical
       return volumes;
     };
 
-    await page.getByTestId('ribbon-tab-structure').click();
+    await openTab(page, 'manuscript');
     // One book: the plain chapter tree, no folders yet.
     await expect(telemetry).toHaveAttribute('data-quire-status-volumes', '1');
     await expect(folders).toHaveCount(0);
@@ -563,7 +567,7 @@ test.describe('Close Book, ribbon/canvas coupling, Sheets impose card & Physical
     await id('input-import-file').setInputFiles({
       name: 'Flowers.md', mimeType: 'text/markdown', buffer: Buffer.from(manuscript),
     });
-    await id('ribbon-tab-structure').click();
+    await id('ribbon-tab-manuscript').click();
     await id('tree-node-3').click();
     await id('ribbon-split-here').click();
     await expect(id('tree-vol-divider-2')).toHaveAttribute('aria-current', 'true');
@@ -577,6 +581,9 @@ test.describe('Close Book, ribbon/canvas coupling, Sheets impose card & Physical
     await id('confirm-group-nodes').click();
     await expect(id('group-nodes-dialog')).toBeHidden();
     await expect(id('tree-vol-divider-1')).toHaveAttribute('aria-current', 'true');
+    // The Manuscript tab shows the Text view, which reads the Part's first chapter. Spread shows
+    // the Part's divider page and the action that leads on.
+    await id('view-mode-spread').click();
     await expect(id('btn-divider-open-first-chapter')).toBeVisible();
     await id('view-mode-edit').click();
     await expect(id('block-prose-2-0')).toContainText('Bluebell');
@@ -604,7 +611,7 @@ test.describe('Close Book, ribbon/canvas coupling, Sheets impose card & Physical
     }
 
     // The row stays selected when its first chapter moves out of print.
-    await id('ribbon-tab-structure').click();
+    await id('ribbon-tab-manuscript').click();
     await id('toggle-exclude-2').click();
     await expect(id('tree-vol-divider-2')).toHaveAttribute('aria-current', 'true');
     await expect(id('block-prose-3-0')).toContainText('Clover');
@@ -619,7 +626,7 @@ test.describe('Close Book, ribbon/canvas coupling, Sheets impose card & Physical
   }) => {
     await openStudio(page, { width: 1366, height: 860 });
     await importEpubFromWelcome(page, 'parts.epub', SAMPLE_EPUB, 'The Close Book Test');
-    await page.getByTestId('ribbon-tab-structure').click();
+    await openTab(page, 'manuscript');
 
     // Group Chapters 1-3 into "Part One" (Chapter 1 is selected after import).
     await page.getByTestId('ribbon-group-nodes').click();

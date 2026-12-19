@@ -1,6 +1,6 @@
 import { expect, type Page, test } from './test';
 import { buildSampleEpub, buildSamplePng } from './fixtures';
-import { dismissVisibleNotices, importEpubFromWelcome, openStudio } from './helpers';
+import { dismissVisibleNotices, importEpubFromWelcome, openStudio, openTab } from './helpers';
 
 const HEADING_HOOKS_EPUB = buildSampleEpub({
   title: 'Heading Hooks Studio',
@@ -69,7 +69,7 @@ async function cleanupUploadedOrnaments(
       await page.keyboard.press('Escape');
       await openModal.waitFor({ state: 'hidden', timeout: 3_000 }).catch(() => {});
     }
-    await page.getByTestId('ribbon-tab-file').click();
+    await openTab(page, 'file');
     if (width < 600) {
       await expect(page.getByTestId('phone-ribbon-sheet')).toBeVisible();
     }
@@ -110,7 +110,7 @@ test.describe('Book-Wide Chapter Heading Craft Hooks', () => {
 
     const uploadedOrnaments: string[] = [];
     try {
-      await page.getByTestId('ribbon-tab-typeset').click();
+      await openTab(page, 'design');
       await page.getByTestId('btn-more-typeset-options').click();
       const bookDialog = page.getByTestId('typeset-craft-dialog');
       await expect(bookDialog).toBeVisible();
@@ -138,7 +138,7 @@ test.describe('Book-Wide Chapter Heading Craft Hooks', () => {
         await expect(page.getByTestId('select-heading-ornament')).toBeEnabled();
         await bookDialog.getByRole('button', { name: 'Close Book Options' }).click();
         await expect(bookDialog).toBeHidden();
-        await page.getByTestId('ribbon-tab-file').click();
+        await openTab(page, 'file');
         await page.getByTestId('ribbon-manage-assets').click();
         await expect(assetsDialog).toBeVisible();
       }
@@ -168,7 +168,7 @@ test.describe('Book-Wide Chapter Heading Craft Hooks', () => {
       if (startedEmpty) {
         await expect(bookDialog).toBeVisible();
       } else {
-        await page.getByTestId('ribbon-tab-typeset').click();
+        await openTab(page, 'design');
         await page.getByTestId('btn-more-typeset-options').click();
         await expect(bookDialog).toBeVisible();
       }
@@ -278,7 +278,7 @@ test.describe('Book-Wide Chapter Heading Craft Hooks', () => {
       await bookDialog.getByRole('button', { name: 'Close Book Options' }).click();
       await expect(bookDialog).toBeHidden();
 
-      await page.getByTestId('ribbon-tab-file').click();
+      await openTab(page, 'file');
       await page.getByTestId('ribbon-manage-assets').click();
       await expect(assetsDialog).toBeVisible();
       await expect(page.getByTestId('assets-ornament-heading-badge-tiny-orn')).toHaveText(
@@ -288,7 +288,7 @@ test.describe('Book-Wide Chapter Heading Craft Hooks', () => {
       await assetsDialog.getByRole('button', { name: 'Close' }).click();
       await expect(assetsDialog).toBeHidden();
 
-      await page.getByTestId('ribbon-tab-typeset').click();
+      await openTab(page, 'design');
       await page.getByTestId('ribbon-compile-book').click();
       await expect(studio).toHaveAttribute('data-quire-compile-state', 'ready', { timeout: 40_000 });
       await expect(page.getByTestId('spread-stage')).toBeVisible();
@@ -337,7 +337,7 @@ test.describe('Book-Wide Chapter Heading Craft Hooks', () => {
 
       const uploadedOrnaments: string[] = [];
       try {
-        await page.getByTestId('ribbon-tab-file').click();
+        await openTab(page, 'file');
         if (cfg.width < 600) {
           await expect(page.getByTestId('phone-ribbon-sheet')).toBeVisible();
         }
@@ -357,7 +357,7 @@ test.describe('Book-Wide Chapter Heading Craft Hooks', () => {
         await page.keyboard.press('Escape');
         await expect(assetsDialog).toBeHidden();
 
-        await page.getByTestId('ribbon-tab-typeset').click();
+        await openTab(page, 'design');
         if (cfg.width < 600) {
           await expect(page.getByTestId('phone-ribbon-sheet')).toBeVisible();
         }

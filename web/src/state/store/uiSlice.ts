@@ -12,6 +12,7 @@ import {
   writeShowPrintGuides,
   writeStoredProblems,
 } from './helpers';
+import { ribbonTabEnabled, TAB_VIEW, VIEW_TAB } from './ribbonTabs';
 import type { RuntimeHelpers } from './runtimeHelpers';
 import type {
   AppRoute,
@@ -340,39 +341,27 @@ export function createUiSlice(
 
     setRibbonTab: (tab: RibbonTabId, opts?: { syncPosition?: boolean }) => {
       const state = get();
-      if (!state.structure && tab !== 'file') return;
-      if (tab === 'structure' && !state.capabilities.can_edit_structure) return;
-      if (tab === 'edit' && !state.capabilities.can_edit_text) return;
-      if (tab === 'typeset' && !state.capabilities.can_typeset) return;
-      if (tab === 'impose' && !state.capabilities.can_impose) return;
+      if (!ribbonTabEnabled(tab, state)) return;
 
-      // Close Book Options cleanly (flushing any deferred preview refresh) when leaving Typeset.
-      if (tab !== 'typeset' && state.activeModal?.kind === 'bookOptions') {
+      // Close Book Options cleanly (flushing any deferred preview refresh) when leaving Design.
+      if (tab !== 'design' && state.activeModal?.kind === 'bookOptions') {
         get().setBookOptionsOpen(false);
       }
-      // Page & Paper sets the page and the sheet: it opens from Typeset and from Impose.
-      if (tab !== 'typeset' && tab !== 'impose' && state.activeModal?.kind === 'pagePaper') {
+      // Page & Paper sets the page and the sheet: it opens from Design and from Print.
+      if (tab !== 'design' && tab !== 'print' && state.activeModal?.kind === 'pagePaper') {
         get().setPagePaperOpen(false);
       }
-      // Close Impose Options cleanly (flushing any deferred preview or re-impose) when leaving Impose.
-      if (tab !== 'impose' && state.activeModal?.kind === 'imposeOptions') {
+      // Close Impose Options cleanly (flushing any deferred preview or re-impose) when leaving Print.
+      if (tab !== 'print' && state.activeModal?.kind === 'imposeOptions') {
         get().setImposeOptionsOpen(false);
       }
 
       const prevCanvasView = state.canvasView;
-      let nextCanvasView = prevCanvasView;
-      if (tab === 'typeset' && state.capabilities.can_typeset) {
-        nextCanvasView = 'spread';
-      } else if (tab === 'edit' && state.capabilities.can_edit_text) {
-        nextCanvasView = 'edit';
-      } else if (tab === 'impose') {
-        nextCanvasView = 'imposed';
-      } else if (tab === 'structure' && prevCanvasView === 'imposed') {
-        nextCanvasView = 'spread';
-      }
+      const nextCanvasView = tab === 'file' ? prevCanvasView : TAB_VIEW[tab];
 
       writeRibbonCollapsed(deps.localStorage, false);
-      const leavingEdit = tab !== 'edit' || nextCanvasView !== 'edit';
+      // Find & Replace and Smart Typography open from Manuscript, so leaving it closes them.
+      const leavingEdit = tab !== 'manuscript';
       set({
         ribbonTab: tab,
         ribbonCollapsed: false,
@@ -401,16 +390,11 @@ export function createUiSlice(
 
     switchCanvasView: (view: CanvasViewMode, opts?: { syncPosition?: boolean }) => {
       set({ ribbonSheetOpen: false });
-      if (view === 'edit') {
-        get().setRibbonTab('edit', opts);
-      } else if (view === 'imposed') {
-        get().setRibbonTab('impose', opts);
+      // An imported PDF has no Design tab: its Spread view keeps the tab it was on.
+      if (ribbonTabEnabled(VIEW_TAB[view], get())) {
+        get().setRibbonTab(VIEW_TAB[view], opts);
       } else {
-        get().setCanvasView('spread', opts);
-        const state = get();
-        if (state.ribbonTab === 'impose' && state.capabilities.can_typeset) {
-          get().setRibbonTab('typeset', { syncPosition: false });
-        }
+        get().setCanvasView(view, opts);
       }
     },
 
@@ -739,7 +723,7 @@ export function createUiSlice(
         const switchingMode = state.rightToolPanel !== panel;
         writeRibbonCollapsed(deps.localStorage, false);
         set((s) => ({
-          ribbonTab: 'edit',
+          ribbonTab: 'manuscript',
           ribbonCollapsed: false,
           ribbonSheetOpen: false,
           canvasView: 'edit',
@@ -777,7 +761,7 @@ export function createUiSlice(
       const prevCanvasView = state.canvasView;
       writeRibbonCollapsed(deps.localStorage, false);
       set((s) => ({
-        ribbonTab: 'edit',
+        ribbonTab: 'manuscript',
         ribbonCollapsed: false,
         ribbonSheetOpen: false,
         canvasView: 'edit',

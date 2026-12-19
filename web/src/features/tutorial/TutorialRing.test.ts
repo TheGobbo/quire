@@ -167,8 +167,8 @@ describe('a control that is on its way is waited for, never replaced by a detour
   it('does not send a phone back to the tab of a command that closed its sheet and is still running', () => {
     const row = (id: string) => STEPS.flatMap((step) => step.rows).find((r) => r.id === id)!;
     const cases = [
-      ['typeset.compile', 'typeset'],
-      ['impose.imposeSheets', 'impose'],
+      ['typeset.compile', 'design'],
+      ['impose.imposeSheets', 'print'],
     ] as const;
     for (const [id, ribbonTab] of cases) {
       for (const compileState of ['idle', 'compiling', 'imposing', 'ready', 'error'] as const) {
@@ -183,7 +183,7 @@ describe('a control that is on its way is waited for, never replaced by a detour
         expect(commandRunning(row(id), slice, { phone: false })).toBe(false);
         // Another tab is a real detour, and a command that works meanwhile keeps its path.
         expect(commandRunning(row(id), { ...slice, ribbonTab: 'file' }, { phone: true })).toBe(false);
-        expect(commandRunning(row('impose.openImposeOptions'), { ...slice, ribbonTab: 'impose' }, { phone: true })).toBe(false);
+        expect(commandRunning(row('impose.openImposeOptions'), { ...slice, ribbonTab: 'print' }, { phone: true })).toBe(false);
       }
     }
     const render = mount();
@@ -441,7 +441,7 @@ describe('the ring on an equal control', () => {
     const compiled = await client.compileBook(1);
     store.setState({
       structure: makeEpubReport(), tutorialBookOpen: true, volumeSettings: { ...settings, imposition },
-      compileState: 'ready', diagnostics: compiled.diagnostics, ribbonTab: 'impose',
+      compileState: 'ready', diagnostics: compiled.diagnostics, ribbonTab: 'print',
       activeModal: { kind: 'imposeOptions' }, tutorialStep: STEPS.findIndex((step) => step.id === 'impose'),
     });
     // Both copies share one box here; the canvas copy is the one on top.

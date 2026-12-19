@@ -286,7 +286,7 @@ it('opens Book Pages on the added page whose text runs into the margin', async (
 
 it('opens Page & Paper on the direction from the tab the reader is on', async () => {
   const layout = [notice('general', { kind: 'text_page_direction_mismatch', rtl_text: true })];
-  for (const tab of ['impose', 'typeset'] as const) {
+  for (const tab of ['print', 'design'] as const) {
     await withWarnings({ layout }, (host, store) => {
       act(() => store.getState().setRibbonTab(tab));
       expect(fixesOf(host).main).toEqual(['Text direction']);

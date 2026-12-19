@@ -381,7 +381,7 @@ export function createRenderSlice(
 
   /** Shows the sheets and downloads `imposed`, the last step of an Imposed PDF export. */
   const deliverImposedPdf = (imposed: ImposedOutput, volId: number) => {
-    if (get().ribbonTab !== 'impose') {
+    if (get().ribbonTab !== 'print') {
       get().switchCanvasView('imposed');
     } else {
       get().setCanvasView('imposed');
@@ -532,7 +532,7 @@ export function createRenderSlice(
         const cur = get();
         const fetchPdf =
           cur.canvasView !== 'imposed' &&
-          cur.ribbonTab !== 'impose' &&
+          cur.ribbonTab !== 'print' &&
           !cur.isPdfProject &&
           cur.memoryProfile !== 'low_memory';
         if (!(await compileIfStale(client, volId, current, fetchPdf))) return null;
@@ -734,7 +734,7 @@ export function createRenderSlice(
       const sheets = completed() ?? await imposePrepared();
       const after = get();
       // A completed jump must not take a reader back from a later switch to Spread.
-      if (sheets && current() && !fromSheets && (after.ribbonTab === 'impose' || after.isPdfProject)) {
+      if (sheets && current() && !fromSheets && (after.ribbonTab === 'print' || after.isPdfProject)) {
         after.setCanvasView('imposed');
       }
       return sheets;

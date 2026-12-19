@@ -876,6 +876,33 @@ describe('a pick made while earlier work is pending keeps what the screen shows'
       handle.dispose();
     }
   });
+
+  it('a group made in Text shows its divider on Spread until the reader moves into its opening chapter', async () => {
+    const { handle, s, queue } = await openForGrouping();
+    try {
+      s().switchCanvasView('edit');
+      await queue.drain();
+      const grouped = s().organizeGroup('part', 'Part One', [3, 4]);
+      await queue.drain();
+      await grouped;
+      expect(s()).toMatchObject({ canvasView: 'edit', selectedNodeId: CREATED_NODE, activeChapter: { node_id: 3 } });
+
+      // The Manuscript tab works in Text; Spread then shows the Part, as a pick on Spread does.
+      s().switchCanvasView('spread');
+      await queue.drain();
+      expect(s()).toMatchObject({ selectedNodeId: CREATED_NODE, chapterPreview: { node_id: CREATED_NODE } });
+
+      // Reading into the opening chapter moves Spread there instead.
+      s().switchCanvasView('edit');
+      await queue.drain();
+      s().setTextReadingBlock(s().projectGen, 3, 2);
+      s().switchCanvasView('spread');
+      await queue.drain();
+      expect(s()).toMatchObject({ selectedNodeId: CREATED_NODE, chapterPreview: { node_id: 3 } });
+    } finally {
+      handle.dispose();
+    }
+  });
 });
 
 /** Callers that update the selection synchronously before any await, so no pick can come between. */

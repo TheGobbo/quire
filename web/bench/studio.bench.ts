@@ -134,7 +134,7 @@ test('a 3,000-chapter book in the Studio', async ({ page, browser, nativeWorkerU
   await expect(page.getByTestId('project-title')).toHaveText(BOOK_TITLE);
   await expect(studio).toHaveAttribute('data-quire-busy', '');
 
-  await page.getByTestId('ribbon-tab-structure').click();
+  await page.getByTestId('ribbon-tab-manuscript').click();
   await page.getByTestId('ribbon-split-books').click();
   const dialog = page.getByTestId('split-books-dialog');
   await expect(dialog.locator('[data-testid^="split-here-"]').first()).toBeVisible();
@@ -209,7 +209,7 @@ test('a 3,000-chapter book in the Studio', async ({ page, browser, nativeWorkerU
   record('edit_to_preview', ...refreshes);
   record('switch_during_autosave', ...afterAutosave);
 
-  await page.getByTestId('ribbon-tab-typeset').click();
+  await page.getByTestId('ribbon-tab-design').click();
   record('compile_to_spread', await clickToPaint(page, byTestId('ribbon-compile-book'), 'spread-stage'));
   await expect(studio).toHaveAttribute('data-quire-compile-state', 'ready');
 
@@ -219,7 +219,7 @@ test('a 3,000-chapter book in the Studio', async ({ page, browser, nativeWorkerU
   }
   record('compiled_page_turn', ...pages);
 
-  await page.getByTestId('ribbon-tab-impose').click();
+  await page.getByTestId('ribbon-tab-print').click();
   record('impose_to_sheet', await clickToPaint(page, byTestId('ribbon-impose-view'), 'imposed-sheet-stage'));
   const sheets: number[] = [];
   for (let i = 0; i < 8; i += 1) {

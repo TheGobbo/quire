@@ -8,6 +8,7 @@ import {
   markPrinterChecked,
   openSignatures,
   openStudio,
+  openTab,
   readDownloadBuffer,
 } from './helpers';
 
@@ -69,7 +70,7 @@ test.describe('Style & Imposition Presets and Staged Replace Manuscript Source',
       await dismissVisibleNotices(page);
       const change = 'Book 1 · Page range and custom signatures reset.';
       if (operation === 'split') {
-        await id('ribbon-tab-structure').click();
+        await id('ribbon-tab-manuscript').click();
         await id('ribbon-split-books').click();
         const second = page.getByTestId(/^split-node-/).filter({ hasText: 'Second' }).first();
         await second.hover();
@@ -167,7 +168,7 @@ test.describe('Style & Imposition Presets and Staged Replace Manuscript Source',
     }
     await id('preset-dialog-close').click();
     await expect(id('preset-dialog')).toHaveCount(0);
-    await id('ribbon-tab-impose').click();
+    await id('ribbon-tab-print').click();
     await expect(id('select-impose-format')).toContainText('Folio');
   });
 
@@ -244,19 +245,19 @@ test.describe('Style & Imposition Presets and Staged Replace Manuscript Source',
     await importMarkdownFromWelcome(page, 'house-source.md', srcMd, 'House Source');
 
     // Customize typography (font size -> 12 pt) and imposition (format -> Quarto).
-    await page.getByTestId('ribbon-tab-typeset').click();
+    await openTab(page, 'design');
     const fontSizeInput = page.getByTestId('input-font-size');
     await fontSizeInput.fill('12');
     await fontSizeInput.press('Enter');
     await expect(fontSizeInput).toHaveValue('12');
 
-    await page.getByTestId('ribbon-tab-impose').click();
+    await openTab(page, 'print');
     await page.getByTestId('select-impose-format').click();
     await page.getByRole('option', { name: /Quarto/ }).click();
     await expect(page.getByTestId('select-impose-format')).toContainText(/Quarto/);
 
     // 1. Export portable preset from File ribbon (opt-in direction included).
-    await page.getByTestId('ribbon-tab-file').click();
+    await openTab(page, 'file');
     const presetBtn = page.getByTestId('ribbon-style-presets');
     await expect(presetBtn).toBeEnabled();
     await presetBtn.click();
@@ -313,7 +314,7 @@ test.describe('Style & Imposition Presets and Staged Replace Manuscript Source',
     ].join('\n');
     await importMarkdownFromWelcome(page, 'target-codex.md', dstMd, 'Target Codex');
 
-    await page.getByTestId('ribbon-tab-typeset').click();
+    await openTab(page, 'design');
     await page.getByTestId('ribbon-page-paper').click();
     await page.getByTestId('select-page-direction').click();
     await page.getByRole('option', { name: /RTL|Right/i }).click();
@@ -365,9 +366,9 @@ test.describe('Style & Imposition Presets and Staged Replace Manuscript Source',
     await expect(presetDialog).toHaveCount(0);
 
     // Verify font size transferred (12 pt) and imposition switched to Quarto.
-    await page.getByTestId('ribbon-tab-typeset').click();
+    await openTab(page, 'design');
     await expect(page.getByTestId('input-font-size')).toHaveValue('12');
-    await page.getByTestId('ribbon-tab-impose').click();
+    await openTab(page, 'print');
     await expect(page.getByTestId('select-impose-format')).toContainText(/Quarto/);
 
     // 3. Pre-Typeset PDF parity: Style Presets works on PDF (imposition-only + PDF notice/report).
@@ -376,7 +377,7 @@ test.describe('Style & Imposition Presets and Staged Replace Manuscript Source',
     const pdf = buildSamplePdf({ title: 'Fixed Plate Proof', pages: 8 });
     await importPdfFromWelcome(page, 'fixed-plate.pdf', pdf, 'Fixed Plate Proof');
 
-    await page.getByTestId('ribbon-tab-file').click();
+    await openTab(page, 'file');
     await expect(page.getByTestId('ribbon-style-presets')).toBeEnabled();
     await page.getByTestId('ribbon-style-presets').click();
     await expect(presetDialog).toBeVisible();
@@ -392,7 +393,7 @@ test.describe('Style & Imposition Presets and Staged Replace Manuscript Source',
     await expect(page.getByTestId('preset-apply-report')).toContainText(/PDF/i);
     await page.getByTestId('preset-dialog-close').click();
 
-    await page.getByTestId('ribbon-tab-impose').click();
+    await openTab(page, 'print');
     await expect(page.getByTestId('select-impose-format')).toContainText(/Quarto/);
   });
 
@@ -437,14 +438,14 @@ test.describe('Style & Imposition Presets and Staged Replace Manuscript Source',
     await markPrinterChecked(page);
 
     // Customize typography so we verify settings survive Replace Source.
-    await page.getByTestId('ribbon-tab-typeset').click();
+    await openTab(page, 'design');
     const fontSizeInput = page.getByTestId('input-font-size');
     await fontSizeInput.fill('11.5');
     await fontSizeInput.press('Enter');
     await expect(fontSizeInput).toHaveValue('11.5');
 
     // Open Replace Source from File ribbon.
-    await page.getByTestId('ribbon-tab-file').click();
+    await openTab(page, 'file');
     const replaceBtn = page.getByTestId('ribbon-replace-source');
     await expect(replaceBtn).toBeEnabled();
     await replaceBtn.click();
@@ -499,7 +500,7 @@ test.describe('Style & Imposition Presets and Staged Replace Manuscript Source',
     await page.getByTestId('replace-source-apply').click();
     await expect(dialog).toHaveCount(0);
     await expect(page.getByTestId('literary-tree')).toContainText('Chapter Three');
-    await page.getByTestId('ribbon-tab-typeset').click();
+    await openTab(page, 'design');
     await expect(page.getByTestId('input-font-size')).toHaveValue('11.5');
 
     // Craft Inspector records the policy the replacement was imported with. The import summary
@@ -542,7 +543,7 @@ test.describe('Style & Imposition Presets and Staged Replace Manuscript Source',
     const pdf = buildSamplePdf({ title: 'Fixed Plate Proof', pages: 6 });
     await importPdfFromWelcome(page, 'fixed-plate.pdf', pdf, 'Fixed Plate Proof');
 
-    await page.getByTestId('ribbon-tab-file').click();
+    await openTab(page, 'file');
     await expect(page.getByTestId('ribbon-replace-source')).toBeDisabled();
     const tip = await page.getByTestId('ribbon-replace-source').getAttribute('data-q-tip');
     expect(tip).toBeTruthy();
@@ -602,7 +603,7 @@ test.describe('Style & Imposition Presets and Staged Replace Manuscript Source',
     await page.emulateMedia({ reducedMotion: 'reduce' });
 
     // 1. Audit PresetDialog (Apply tab with summary card + Preset Report visible) in Light & Dark.
-    await page.getByTestId('ribbon-tab-file').click();
+    await openTab(page, 'file');
     await page.getByTestId('ribbon-style-presets').click();
     const presetDialog = page.getByTestId('preset-dialog');
     await expect(presetDialog).toBeVisible();
@@ -641,7 +642,7 @@ test.describe('Style & Imposition Presets and Staged Replace Manuscript Source',
     await expect(presetDialog).toHaveCount(0);
 
     // 2. Audit ReplaceSourceDialog (with populated dry-run preview card) in Light & Dark.
-    await page.getByTestId('ribbon-tab-file').click();
+    await openTab(page, 'file');
     await page.getByTestId('ribbon-replace-source').click();
     const replaceDialog = page.getByTestId('replace-source-dialog');
     await expect(replaceDialog).toBeVisible();
@@ -689,7 +690,7 @@ test.describe('Style & Imposition Presets and Staged Replace Manuscript Source',
     await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
     await importEpubFromWelcome(page, 'bridge-audit-de.epub', sample, 'Bridge Audit Codex');
 
-    await page.getByTestId('ribbon-tab-file').click();
+    await openTab(page, 'file');
     await page.getByTestId('ribbon-style-presets').click();
     await expect(presetDialog).toBeVisible();
     for (const vp of [
@@ -704,7 +705,7 @@ test.describe('Style & Imposition Presets and Staged Replace Manuscript Source',
     await page.setViewportSize({ width: 1366, height: 768 });
     await page.getByTestId('preset-dialog-close').click();
 
-    await page.getByTestId('ribbon-tab-file').click();
+    await openTab(page, 'file');
     await page.getByTestId('ribbon-replace-source').click();
     await expect(replaceDialog).toBeVisible();
     await page.getByTestId('replace-source-input').setInputFiles({
@@ -804,7 +805,7 @@ test.describe('Style & Imposition Presets and Staged Replace Manuscript Source',
       }
       await dismissVisibleNotices(page);
 
-      await page.getByTestId('ribbon-tab-file').click();
+      await openTab(page, 'file');
       await page.getByTestId('ribbon-replace-source').click();
       await expect(page.getByTestId('replace-source-dialog')).toBeVisible();
       await page.getByTestId('replace-source-input').setInputFiles({

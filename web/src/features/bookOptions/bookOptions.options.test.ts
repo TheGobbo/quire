@@ -133,7 +133,7 @@ describe('Book Options definition contract', () => {
     },
   );
 
-  it('explains every built-in control and keeps body type on the Typeset tab', () => {
+  it('explains every built-in control and keeps body type on the Design tab', () => {
     const { sections, values } = makeBookSections();
     expect(verifyOptionsHelp(sections, values)).toEqual([]);
     const ids = new Set<string>();

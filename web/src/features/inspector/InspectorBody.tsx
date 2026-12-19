@@ -551,7 +551,7 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
     if (act.dialog === 'imposeOptions') {
       showImposeControl(act.selector, act.beaconLabel);
     } else if (act.dialog === 'pagePaper') {
-      // Page & Paper opens from Typeset and Impose, so either tab stays put.
+      // Page & Paper opens from Design and Print, so either tab stays put.
       showPagePaperControl({ selector: act.selector, label: act.beaconLabel });
     } else if (act.dialog) {
       setRibbonTab(act.tab);
@@ -577,7 +577,7 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
     });
     const settings = canTypeset
       ? actions
-      : actions.filter((act) => act.tab !== 'typeset' && act.tab !== 'edit' && act.tab !== 'structure');
+      : actions.filter((act) => act.tab !== 'design' && act.tab !== 'manuscript');
     const row = warningRowText(warn, settings, i18n);
     const page = warningPage(warn);
     const overrideNode = canTypeset ? overrideWarningNode(warn) : null;

@@ -6,6 +6,7 @@ import {
   openAssetsFromPalette,
   openOptionsSection,
   openStudio,
+  openTab,
   segmentedChoiceFaults,
 } from './helpers';
 
@@ -148,7 +149,7 @@ test.describe('narrow touch dialogs', () => {
     await openStudio(page, { width: 320, height: 844 });
     const book = buildSampleEpub({ title: 'Prueba', chapters: 2, paragraphsPerChapter: 3 });
     await importEpubFromWelcome(page, 'prueba.epub', book, 'Prueba');
-    await page.getByTestId('ribbon-tab-impose').click();
+    await openTab(page, 'print');
     await expectHeaderCurve(page.getByTestId('phone-ribbon-sheet'));
     await page.getByTestId('ribbon-signatures-map').click();
     const sheet = page.getByTestId('signatures-dialog').locator('[data-q-slot="options-sheet"]');

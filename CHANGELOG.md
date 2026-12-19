@@ -93,8 +93,10 @@ into the release tag, which is where the GitHub release notes come from.
 - The dialogs share one layout, and their diagrams show what each setting does.
 - The tutorial now takes you from a sample book to a finished print file. It shows one task at a time,
   points at the button it names, marks what changed on the page, and lets you repeat a step.
-- The File and Impose ribbons are regrouped. Export offers the `.quire` file and the Reading PDF beside
-  the manuscript formats.
+- The ribbon has four tabs, File, Manuscript, Design and Print, and each working tab opens its own view
+  of the book. A PDF you only impose opens on Print. Export offers the `.quire` file and the Reading PDF
+  beside the manuscript formats.
+- Fonts & Ornaments opens from the welcome screen too, with no book open.
 - Some labels use plainer words: Tracking is now Letter spacing, and Leading is Line spacing. Ctrl+K
   still finds the trade words.
 - Messages stay on screen long enough to read.

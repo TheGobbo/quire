@@ -139,7 +139,7 @@ async function chooseFormat(agent: Agent, dialogRef: string, format: string, sub
   await expect.poll(() => agent.exportButton(), format).toBe(submit);
 }
 
-/** Opens Impose & Sewing Options from the Impose ribbon on `section`. */
+/** Opens Impose & Sewing Options from the Print ribbon on `section`. */
 async function openImposeSection(agent: Agent, section: string): Promise<string> {
   await agent.act({ ref: 'Impose Options', action: 'press' });
   const dialog = await agent.dialog('Impose & Sewing Options', section);

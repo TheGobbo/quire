@@ -5,6 +5,7 @@ import {
   chooseExport,
   closeTutorialGuide,
   openStudio,
+  openTab,
   readDownloadBuffer,
   readDraftMetas,
   seedBrowserShelfEntries,
@@ -103,7 +104,7 @@ async function saveBook(page: Page, title: string, count: number, includeCover =
     buffer: buildSampleEpub({ title, includeCover, chapters: 2, paragraphsPerChapter: 3 }),
   });
   await expect(page.getByTestId('project-title')).toHaveText(title, { timeout: 30_000 });
-  await page.getByTestId('ribbon-tab-file').click();
+  await openTab(page, 'file');
   await page.getByTestId('ribbon-open-bookshelf').click();
   await page.getByTestId('bookshelf-save-btn').click();
   await expect(page.locator('[data-testid^="bookshelf-entry-"]')).toHaveCount(count);
@@ -156,7 +157,7 @@ async function writeTutorialRecord(
 /** Ends the tutorial and returns to the shelf with the saved book. */
 async function closeBookToShelf(page: Page) {
   await closeTutorialGuide(page);
-  await page.getByTestId('ribbon-tab-file').click();
+  await openTab(page, 'file');
   await page.getByTestId('ribbon-close-book').click();
   await expect(page.getByTestId('welcome-dropzone')).toHaveAttribute('data-landing-state', 'shelf');
 }
@@ -172,7 +173,7 @@ async function keepTutorialBook(page: Page, projectName: string, savedCopies = 1
     await waitForDraftSaved(page, TUTORIAL_TITLE);
     return;
   }
-  await page.getByTestId('ribbon-tab-file').click();
+  await openTab(page, 'file');
   await page.getByTestId('ribbon-open-bookshelf').click();
   await page.getByTestId('bookshelf-save-btn').click();
   await expect(page.locator('[data-testid^="bookshelf-entry-"]').filter({ hasText: TUTORIAL_TITLE })).toHaveCount(savedCopies);
@@ -426,7 +427,7 @@ test.describe('Studio landing bookshelf', () => {
     });
     await expect(page.getByTestId('project-title')).toHaveText(title);
     if (isNative(testInfo.project.name)) {
-      await page.getByTestId('ribbon-tab-file').click();
+      await openTab(page, 'file');
       await page.getByTestId('ribbon-open-bookshelf').click();
       await page.getByTestId('bookshelf-save-btn').click();
       await expect(page.locator('[data-testid^="bookshelf-entry-"]')).toHaveCount(1);

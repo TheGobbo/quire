@@ -121,3 +121,35 @@ it('resets Gatherings with its text draft and leaves Blanks & flyleaves as they 
   expect(store.getState().activeModal).toBeNull();
   expect(store.getState().volumeSettings?.imposition.front_flyleaves).toBe(2);
 });
+
+it('asks before a signature PDF or the ZIP leaves with a refused Gatherings draft, as View Sheet does', async () => {
+  const { byId, open, store } = await mount();
+  const downloadSignaturePdf = vi.fn(async () => {});
+  const downloadAllSignaturesZip = vi.fn(async () => {});
+  store.setState({ downloadSignaturePdf, downloadAllSignaturesZip });
+  await open();
+  await act(async () => setInputValue(byId<HTMLInputElement>('input-custom-signatures')!, '2, x'));
+
+  for (const [button, download] of [
+    ['sig-dialog-download-1', downloadSignaturePdf],
+    ['btn-download-all-sigs-zip', downloadAllSignaturesZip],
+  ] as const) {
+    await act(async () => byId(button)!.click());
+    await vi.waitFor(() => expect(byId('dialog-dirty-guard'), button).not.toBeNull());
+    expect(download, button).not.toHaveBeenCalled();
+    await act(async () => byId('dialog-dirty-keep')!.click());
+    expect(download, button).not.toHaveBeenCalled();
+    expect(byId<HTMLInputElement>('input-custom-signatures')!.value, button).toBe('2, x');
+  }
+
+  // Discarding drops the draft and exports the saved plan, with the dialog still open.
+  await act(async () => byId('sig-dialog-download-1')!.click());
+  await vi.waitFor(() => expect(byId('dialog-dirty-guard')).not.toBeNull());
+  await act(async () => byId('dialog-dirty-discard')!.click());
+  expect(downloadSignaturePdf).toHaveBeenCalledWith(1);
+  expect(store.getState().activeModal?.kind).toBe('signatures');
+  await vi.waitFor(() => expect(byId<HTMLInputElement>('input-custom-signatures')!.value).toBe(''));
+  await act(async () => byId('btn-download-all-sigs-zip')!.click());
+  expect(byId('dialog-dirty-guard')).toBeNull();
+  await vi.waitFor(() => expect(downloadAllSignaturesZip).toHaveBeenCalledTimes(1));
+});

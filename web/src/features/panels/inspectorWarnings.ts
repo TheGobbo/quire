@@ -118,23 +118,23 @@ export function warningActionsFor(
 ): ParsedWarning {
   const { t } = i18n;
   function imposeOption(label: string, testId: string, beaconLabel = label): GuidedWarningAction {
-    return { label, tab: 'impose', selector: `[data-testid="${testId}"]`, beaconLabel, dialog: 'imposeOptions' };
+    return { label, tab: 'print', selector: `[data-testid="${testId}"]`, beaconLabel, dialog: 'imposeOptions' };
   }
   function signaturesOption(label: string, testId: string, beaconLabel = label): GuidedWarningAction {
-    return { label, tab: 'impose', selector: `[data-testid="${testId}"]`, beaconLabel, dialog: 'signatures' };
+    return { label, tab: 'print', selector: `[data-testid="${testId}"]`, beaconLabel, dialog: 'signatures' };
   }
-  function typesetControl(label: string, testId: string): GuidedWarningAction {
-    return { label, tab: 'typeset', selector: `[data-testid="${testId}"]`, beaconLabel: label };
+  function designControl(label: string, testId: string): GuidedWarningAction {
+    return { label, tab: 'design', selector: `[data-testid="${testId}"]`, beaconLabel: label };
   }
   function bookOption(label: string, testId: string): GuidedWarningAction {
-    return { ...typesetControl(label, testId), dialog: 'bookOptions' };
+    return { ...designControl(label, testId), dialog: 'bookOptions' };
   }
   function pagePaper(label: string, testId: string, beaconLabel = label): GuidedWarningAction {
-    return { ...typesetControl(label, testId), beaconLabel, dialog: 'pagePaper' };
+    return { ...designControl(label, testId), beaconLabel, dialog: 'pagePaper' };
   }
-  /** A Page & Paper field that a PDF has too, so the action opens it from Impose. */
+  /** A Page & Paper field that a PDF has too, so the action opens it from Print. */
   function paperFit(label: string, testId: string, beaconLabel = label): GuidedWarningAction {
-    return { ...pagePaper(label, testId, beaconLabel), tab: 'impose' };
+    return { ...pagePaper(label, testId, beaconLabel), tab: 'print' };
   }
   function guided(...actions: GuidedWarningAction[]): ParsedWarning {
     return { text: formatStructuredWarning(warn, i18n), actions };
@@ -156,7 +156,7 @@ export function warningActionsFor(
     }
     case 'narrow_text_column':
       return guided(
-        typesetControl(t('errors.field.fontSize'), 'input-font-size'),
+        designControl(t('errors.field.fontSize'), 'input-font-size'),
         pagePaper(t('pagePaper.margins'), 'input-margin-inner-dialog'),
       );
     case 'margins_held_for_text': {
@@ -178,7 +178,7 @@ export function warningActionsFor(
       if (warn.detail?.kind === 'added_page_text_overflow') {
         const label = t(ADDED_KIND_LABEL_KEYS[warn.detail.page_kind]);
         return guided({
-          label, tab: 'edit', selector: '[data-testid="page-design-added-text"]', beaconLabel: label,
+          label, tab: 'design', selector: '[data-testid="page-design-added-text"]', beaconLabel: label,
           dialog: 'bookPages', bookPage: { kind: 'added_page', id: warn.detail.added_page_id },
         });
       }
@@ -237,7 +237,7 @@ export function warningActionsFor(
           pagePaper(t('pagePaper.pageSize'), 'select-trim-preset-dialog', t('pagePaper.adjustPageSize')),
           {
             label: t('inspector.actSheetSize'),
-            tab: 'impose',
+            tab: 'print',
             selector: '[data-testid="select-sheet-preset"]',
             beaconLabel: t('inspector.beaconLargerSheet'),
           },
@@ -274,14 +274,14 @@ export function warningActionsFor(
       const kind = warn.detail?.kind;
       switch (warn.detail?.kind) {
         case 'body_font_no_coverage':
-          return guided(typesetControl(t('tip.fontFamily'), 'select-font-family'));
+          return guided(designControl(t('tip.fontFamily'), 'select-font-family'));
         case 'chapter_heading_font_missing_glyphs':
           return guided(bookOption(t('bookOpt.headingFont'), 'select-heading-font'));
         case 'monospace_font_missing_glyphs':
         case 'monospace_font_not_fixed_pitch':
           return guided(codeFont());
         case 'preformatted_lines_exceed_measure':
-          return guided(codeFont(), typesetControl(t('errors.field.fontSize'), 'input-font-size'));
+          return guided(codeFont(), designControl(t('errors.field.fontSize'), 'input-font-size'));
         case 'running_head_truncated':
           return guided(bookOption(t('errors.field.runningHeadSize'), 'input-running-head-size'));
         case 'chapter_title_exceeds_sink':
@@ -386,7 +386,7 @@ export function warningActionsFor(
         return {
           text: formatStructuredWarning(warn, i18n),
           actions: [{
-            label, tab: 'impose', dialog: 'signatures', beaconLabel: label,
+            label, tab: 'print', dialog: 'signatures', beaconLabel: label,
             selector: `[data-testid="sig-dialog-row-${warn.detail.signatures[0]}"]`,
           }],
         };
@@ -413,7 +413,7 @@ export function warningActionsFor(
         actions: [
           {
             label: t('impose.orientation'),
-            tab: 'impose',
+            tab: 'print',
             selector: '[data-testid="sheet-orientation-control"]',
             beaconLabel: t('inspector.beaconPortraitSheet'),
           },

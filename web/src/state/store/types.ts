@@ -58,7 +58,8 @@ import type { I18nContextValue } from '@/i18n';
 import type { ToastNotice } from '@/ui';
 import type { RenderedSheets } from './renderedSheets';
 
-export type RibbonTabId = 'file' | 'structure' | 'edit' | 'typeset' | 'impose';
+/** File holds book-level commands; each other tab works on one canvas view (`ribbonTabs.ts`). */
+export type RibbonTabId = 'file' | 'manuscript' | 'design' | 'print';
 export type CanvasViewMode = 'spread' | 'edit' | 'imposed';
 export type InspectorTabId = 'trailing' | 'widows' | 'images' | 'overrides' | 'warnings';
 export type LeftPaneTab = 'literary' | 'physical';
@@ -603,8 +604,9 @@ export interface StudioActions {
   returnToInspectorFromPeek: () => void;
   setCanvasView: (view: CanvasViewMode, opts?: { syncPosition?: boolean }) => void;
   /**
-   * Canvas view switcher (TopBar): Spread → spread view (and Impose tab falls back to Typeset);
-   * Text → Edit tab + edit view; Sheets → Impose tab + imposed view. Never auto-imposes.
+   * Canvas view switcher (TopBar): each view selects its own tab (Text → Manuscript, Spread →
+   * Design, Sheets → Print; `ribbonTabs.ts`). An imported PDF has no Design tab, so its Spread
+   * keeps the tab it was on. Never auto-imposes.
    */
   switchCanvasView: (view: CanvasViewMode, opts?: { syncPosition?: boolean }) => void;
   setLeftPaneTab: (tab: LeftPaneTab) => void;

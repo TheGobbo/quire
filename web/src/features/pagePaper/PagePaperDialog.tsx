@@ -113,7 +113,7 @@ const noop = () => {};
  * Page & Paper: the paper, its fold and how the pages sit on it, then the page margins, in the
  * order a binder decides them, over the imposition sheet figure and the Book Options page spread.
  * Every sheet and page geometry setting of the book lives here, for a manuscript and for a PDF;
- * the paper fields edit the one imposition spec the Impose ribbon edits too.
+ * the paper fields edit the one imposition spec the Print ribbon edits too.
  */
 export function PagePaperDialog() {
   const i18n = useI18n();
