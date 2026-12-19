@@ -1,4 +1,4 @@
-import { Download, Layers, Play, SlidersHorizontal } from '@/ui/icons';
+import { Download, FileText, Layers, Play, SlidersHorizontal } from '@/ui/icons';
 import { printPass } from '@/features/printSummary';
 import { useI18n } from '@/i18n';
 import { holdsOutputButtons, isImposedViewCurrent } from '@/state/store/helpers';
@@ -9,11 +9,12 @@ import { ribbonCmdProps } from './ribbonLabels';
 import { SheetControls } from './SheetControls';
 
 /**
- * Impose ribbon: Sheet (paper size, orientation, fold), Printer (printer mode, flip edge),
- * Signatures (Impose Options and the Signatures Map), Print Output. Sheet and Printer edit the
- * same settings as their fields in Impose & Sewing Options. Every other imposition setting has one
- * home: gatherings in the Signatures Map, the rest (marks and calibration among them) in Impose &
- * Sewing Options.
+ * Impose ribbon: Sheet (paper size, orientation, fold; its label-row launcher opens Page & Paper),
+ * Printer (printer mode, flip edge), Signatures (Impose Options and the Signatures Map), Print
+ * Output. Sheet edits the same settings as their fields in Page & Paper, which also holds how pages
+ * fit the sheet and the binding direction; Printer edits the same settings as theirs in Impose &
+ * Sewing Options. Every other imposition setting has one home: gatherings in the Signatures Map,
+ * the rest (marks and calibration among them) in Impose & Sewing Options.
  */
 export function ImpositionTab() {
   const { locale, t } = useI18n();
@@ -24,6 +25,7 @@ export function ImpositionTab() {
     refreshingView,
     held,
     setImposeOptionsOpen,
+    setPagePaperOpen,
     setSignaturesDialogOpen,
     updateImposition,
     imposeActiveVolume,
@@ -34,6 +36,7 @@ export function ImpositionTab() {
     refreshingView: s.compileState === 'imposing' && s.canvasView === 'imposed',
     held: holdsOutputButtons(s),
     setImposeOptionsOpen: s.setImposeOptionsOpen,
+    setPagePaperOpen: s.setPagePaperOpen,
     setSignaturesDialogOpen: s.setSignaturesDialogOpen,
     updateImposition: s.updateImposition,
     imposeActiveVolume: s.imposeActiveVolume,
@@ -51,7 +54,18 @@ export function ImpositionTab() {
       scrollLeftLabel={t('ribbon.scrollLeft')}
       scrollRightLabel={t('ribbon.scrollRight')}
     >
-        <QToolbarGroup label={t('impose.group.sheet')} disabled={disabled}>
+        {/* Typeset has its own launcher; both tab panels stay mounted, so each needs its own id. */}
+        <QToolbarGroup
+          label={t('impose.group.sheet')}
+          disabled={disabled}
+          launcher={{
+            label: t('typeset.pagePaper'),
+            title: t('tip.pagePaper'),
+            icon: <FileText />,
+            testId: 'ribbon-impose-page-paper',
+            onClick: () => setPagePaperOpen(true),
+          }}
+        >
           <SheetControls
             imp={imp}
             bounds={volumeSettings?.bounds.imposition}

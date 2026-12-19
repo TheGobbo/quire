@@ -54,8 +54,6 @@ function dialogPrinterFields() {
     summary: null,
     minimumSheets: 0,
     previewFresh: true,
-    uprightSource: true,
-    customSheetForced: false,
     stackSheets: 500,
     stackMm: 52.5,
     stackNote: null,
@@ -64,8 +62,6 @@ function dialogPrinterFields() {
     t: defaultTranslator.t,
     formatNumber: defaultTranslator.formatNumber,
     onSelectPreset: noop,
-    onSelectSheetPreset: noop,
-    onSelectOrientation: noop,
     onEditStack: noop,
     onCaliperChange: noop,
     onCustomSigsDraftChange: noop,
@@ -87,6 +83,16 @@ describe('the Impose ribbon', () => {
     expect(ribbon.textContent).not.toMatch(/calibration/i);
     const groups = [...ribbon.querySelectorAll('[data-q-slot="ribbon-group-label"]')].map((el) => el.textContent);
     expect(groups).toEqual(['Sheet', 'Printer', 'Signatures', 'Print Output']);
+  });
+
+  it('opens Page & Paper from the Sheet group and keeps the Impose tab', async () => {
+    const { store, ribbon } = await mount();
+    await act(async () => store.getState().setRibbonTab('impose'));
+    const sheet = [...ribbon.querySelectorAll<HTMLElement>('[data-q-slot="ribbon-group-label"]')]
+      .find((label) => label.textContent === 'Sheet')!.parentElement!;
+    await act(async () => sheet.querySelector<HTMLElement>('[data-testid="ribbon-impose-page-paper"]')!.click());
+    expect(store.getState().activeModal?.kind).toBe('pagePaper');
+    expect(store.getState().ribbonTab).toBe('impose');
   });
 
   it('edits the printer settings Impose Options edits, in the same words', async () => {

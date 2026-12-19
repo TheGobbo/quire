@@ -135,7 +135,6 @@ describe('BookOptionsPreview schematic diagram', () => {
     expect(resolveBookOffView('sceneBreak', 'chapter', v)).toBe('body');
     expect(resolveBookOffView('chapterTitle', 'body', v)).toBe('chapter');
     expect(resolveBookOffView('toc', 'chapter', v)).toBe('pages');
-    expect(resolveBookOffView('binding', 'chapter', v)).toBeNull();
   });
 
   it('draws linked-part dimensions, uploaded artwork imgs, and sets data-linked only for the active part', () => {
@@ -305,7 +304,7 @@ describe('BookOptionsPreview schematic diagram', () => {
     const bandsOf = (
       values: BookOptionsFormValues,
       activePart: BookPreviewLink | null = null,
-      marginParts = true,
+      pagePaperParts = true,
     ): Record<(typeof MARGINS)[number][0], Band[]> => {
       const html = renderHtml(
         renderBookOptionsPreview({
@@ -333,7 +332,7 @@ describe('BookOptionsPreview schematic diagram', () => {
           headingAspect: null,
           sceneArtUrl: null,
           sceneAspect: null,
-          marginParts,
+          pagePaperParts,
           t: fakeT,
           locale: 'en',
         }).figure,
@@ -408,6 +407,60 @@ describe('BookOptionsPreview schematic diagram', () => {
     }
   });
 
+  it('draws the text blocks for the text direction and the spine for the binding, for Page & Paper only', () => {
+    const partsOf = (values: BookOptionsFormValues, pagePaperParts: boolean, activePart: BookPreviewLink | null) => {
+      const html = renderHtml(
+        renderBookOptionsPreview({
+          ctx: {
+            view: 'body',
+            sectionId: 'paper',
+            values,
+            box: { w: 520, h: 380 },
+            phone: false,
+            activePart,
+            isLinked: (part) =>
+              activePart !== null && (Array.isArray(part) ? part.includes(activePart) : part === activePart),
+            onPartClick: () => {},
+            partClick: () => () => {},
+            linkPartProps: (part) => ({ 'data-part': part, 'data-link': part, onClick: () => {} }),
+          },
+          bounds,
+          effectiveChapterBreakSpaceMm: 12,
+          defaultChapterLabel: { before: 'Chapter ', after: '' },
+          defaultTocTitle: 'Contents',
+          titlePageLines: null,
+          tocPreview: [],
+          headingArtUrl: null,
+          headingAspect: null,
+          sceneArtUrl: null,
+          sceneAspect: null,
+          pagePaperParts,
+          t: fakeT,
+          locale: 'en',
+        }).figure,
+      );
+      const boxes = (part: string) =>
+        [...html.matchAll(new RegExp(`<div[^>]*data-part="${part}"[^>]*>`, 'g'))].map((m) => {
+          const unit = (name: string) => Number(new RegExp(`--x-${name}:\\s*(-?[\\d.]+)`).exec(m[0])?.[1]);
+          return { l: unit('l'), w: unit('w'), linked: m[0].includes('data-linked=""') };
+        });
+      return { textFlow: boxes('textFlow'), binding: boxes('binding'), inner: boxes('marginInner') };
+    };
+    for (const page_direction of ['ltr', 'rtl'] as const) {
+      const values = { ...baseValues(), page_direction };
+      expect(partsOf(values, false, null).textFlow, page_direction).toEqual([]);
+      expect(partsOf(values, false, null).binding, page_direction).toEqual([]);
+      const drawn = partsOf(values, true, 'textFlow');
+      // One text block on each page, both lit together; the spine sits where the inner margins meet.
+      expect(drawn.textFlow.map((b) => b.linked), page_direction).toEqual([true, true]);
+      expect(drawn.binding.map((b) => b.linked), page_direction).toEqual([false]);
+      const inner = [...drawn.inner].sort((a, b) => a.l - b.l);
+      const [spine] = drawn.binding;
+      expect(spine.l + spine.w / 2, page_direction).toBeCloseTo(inner[0].l + inner[0].w, 1);
+      expect(partsOf(values, true, 'binding').binding.map((b) => b.linked), page_direction).toEqual([true]);
+    }
+  });
+
   it('reverses book page sequence in Pages view when page_direction is rtl', () => {
     const v = { ...baseValues(), page_direction: 'rtl' as const };
     const res = renderBookOptionsPreview({
@@ -442,6 +495,7 @@ describe('BookOptionsPreview schematic diagram', () => {
     });
     const html = renderHtml(res.figure);
     const links = [...html.matchAll(/data-link="([^"]+)"/g)].map((m) => m[1]);
-    expect(links).toEqual(['endPage', 'textFlow', 'toc', 'titlePage']);
+    // The chapter card links nowhere: its text direction is Page & Paper's.
+    expect(links).toEqual(['endPage', 'toc', 'titlePage']);
   });
 });

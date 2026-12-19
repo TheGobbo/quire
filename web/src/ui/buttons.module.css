@@ -463,6 +463,31 @@
   user-select: none;
 }
 
+/* A group's dialog launcher ends its label row. Equal padding on both sides keeps the label
+   centred under the group, and the button takes the row's height, so the group keeps its size.
+   Nothing sits beside it in the row, so its width is the hit area; no pseudo-element reaches past
+   the box, where the layout audit would read it as clipped content. */
+.toolbarGroupLabel[data-launcher] {
+  position: relative;
+  padding-inline: 24px;
+}
+
+.toolbar .toolbarGroupLabel .toolbarGroupLauncher.btn-iconOnly {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-end: 0;
+  width: 24px;
+  min-width: 0;
+  min-height: 0;
+  padding: 0;
+  color: var(--q-ink-secondary);
+}
+
+.toolbarGroupLauncher svg {
+  width: 12px;
+  height: 12px;
+}
+
 .toolbarSeparator {
   width: 1px;
   align-self: stretch;
@@ -550,6 +575,13 @@
   .toolbar [data-q-slot='segmented-item'] {
     min-height: 28px;
   }
+
+  .toolbarGroupLabel[data-launcher] {
+    padding-inline: 36px;
+  }
+  .toolbar .toolbarGroupLabel .toolbarGroupLauncher.btn-iconOnly {
+    width: 36px;
+  }
 }
 
 /* Phone ribbon sheet buttons & QToolbar variant="sheet" layout (Phone Ribbon Variant A, §2.2.2) */
@@ -601,6 +633,20 @@
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+/* A launcher ends the ruled heading; its negative margins keep the heading's line height. */
+.sheetSectionHead {
+  display: flex;
+  align-items: center;
+  gap: var(--q-space-2);
+}
+
+.sheetSectionLauncher {
+  flex: none;
+  min-width: 36px;
+  min-height: 36px;
+  margin-block: calc((var(--q-leading-lg) - 36px) / 2);
 }
 
 .sheetCmdGrid {

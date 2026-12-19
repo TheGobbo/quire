@@ -88,13 +88,17 @@ describe('createStudioStore (workspace dialogs never stack)', () => {
     handle.dispose();
   });
 
-  it('opens Page & Paper only for a manuscript and closes it on leaving Typeset', async () => {
+  it('keeps Page & Paper open across Typeset and Impose, for a manuscript and a PDF, and closes it elsewhere', async () => {
     const handle = await openBook();
     const { store } = handle;
     store.getState().setRibbonTab('typeset');
     store.getState().setPagePaperOpen(true);
     expect(store.getState().activeModal).toEqual({ kind: 'pagePaper' });
     store.getState().setRibbonTab('impose');
+    expect(store.getState().activeModal).toEqual({ kind: 'pagePaper' });
+    store.getState().setRibbonTab('typeset');
+    expect(store.getState().activeModal).toEqual({ kind: 'pagePaper' });
+    store.getState().setRibbonTab('file');
     expect(store.getState().activeModal).toBeNull();
     handle.dispose();
 
@@ -102,7 +106,13 @@ describe('createStudioStore (workspace dialogs never stack)', () => {
     await pdf.store.getState().connectClient();
     await pdf.store.getState().importPdf(makeFile('book.pdf', [0x25, 0x50]));
     expect(pdf.store.getState().capabilities.can_typeset).toBe(false);
+    pdf.store.getState().setRibbonTab('impose');
     pdf.store.getState().setPagePaperOpen(true);
+    expect(pdf.store.getState().activeModal).toEqual({ kind: 'pagePaper' });
+    // A PDF has no Typeset tab to switch to: the dialog stays.
+    pdf.store.getState().setRibbonTab('typeset');
+    expect(pdf.store.getState().activeModal).toEqual({ kind: 'pagePaper' });
+    pdf.store.getState().setRibbonTab('file');
     expect(pdf.store.getState().activeModal).toBeNull();
     pdf.dispose();
   });

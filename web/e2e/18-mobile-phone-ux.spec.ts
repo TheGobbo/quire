@@ -15,6 +15,7 @@ import {
   importPdfFromWelcome,
   openOptionsSection,
   openStudio,
+  ribbonControl,
   startTutorialFromWelcome,
   TUTORIAL_GUIDE_SURFACES,
   TUTORIAL_STEP_COUNT,
@@ -663,9 +664,6 @@ test.describe('Mobile & phone UX invariants', () => {
     // command also matches (e.g. "folio" in Page numbers).
     const options = page.getByTestId('impose-options-dialog');
     for (const [query, target, view] of [
-      ['folio', 'select-impose-format-dialog', 'sheet'],
-      ['rotate', 'sheet-orientation-control-dialog', 'sheet'],
-      ['sheet size', 'select-sheet-preset-dialog', 'sheet'],
       ['trim marks', 'switch-trim-marks-dialog', 'sheet'],
       ['fold marks', 'switch-fold-marks-dialog', 'sheet'],
       ['collation marks', 'switch-collation-marks-dialog', 'sheet'],
@@ -683,8 +681,7 @@ test.describe('Mobile & phone UX invariants', () => {
       await search.press('Enter');
       const control = options.getByTestId(target);
       await expect(control).toBeInViewport();
-      const focusTarget = query === 'rotate' ? control.getByRole('radio', { checked: true }) : control;
-      await expect(focusTarget).toBeFocused();
+      await expect(control).toBeFocused();
       await expect(options.getByTestId(`impose-preview-${view}`)).toHaveAttribute('aria-checked', 'true');
       await expect(sheet).toBeHidden();
       const beacon = page.getByTestId('spotlight-beacon');
@@ -695,7 +692,12 @@ test.describe('Mobile & phone UX invariants', () => {
       await page.keyboard.press('Escape');
       await expect(options).toBeHidden();
     }
+    // The paper, fold and fit are Page & Paper's, with the page size and margins.
     for (const [query, target, view] of [
+      ['folio', 'select-impose-format-dialog', 'sheet'],
+      ['rotate', 'sheet-orientation-control-dialog', 'sheet'],
+      ['sheet size', 'select-sheet-preset-dialog', 'sheet'],
+      ['sheet margin', 'input-sheet-margin', 'sheet'],
       ['trim size', 'select-trim-preset-dialog', 'sheet'],
       ['page size', 'select-trim-preset-dialog', 'sheet'],
       ['inner margin', 'input-margin-inner-dialog', 'pages'],
@@ -705,8 +707,10 @@ test.describe('Mobile & phone UX invariants', () => {
       const search = page.getByTestId('command-palette-input');
       await search.fill(query);
       await search.press('Enter');
-      await expect(page.getByTestId(target)).toBeFocused();
-      await expect(page.getByTestId(target)).toBeInViewport();
+      const control = page.getByTestId(target);
+      const focusTarget = query === 'rotate' ? control.getByRole('radio', { checked: true }) : control;
+      await expect(focusTarget).toBeFocused();
+      await expect(control).toBeInViewport();
       await expect(page.getByTestId(`page-paper-preview-${view}`)).toHaveAttribute('aria-checked', 'true');
       await expect(sheet).toBeHidden();
       await page.keyboard.press('Escape');
@@ -1111,9 +1115,16 @@ test.describe('Mobile & phone UX invariants', () => {
     const page = await context.newPage();
     try {
       await openImposeOptions(page, viewport);
-      await openOptionsSection(page, 'layout', 'impose-options-dialog');
+      await page.getByTestId('impose-preview-sheet').click();
       await expect(page.getByTestId('impose-preview-side')).toBeVisible();
-      const ids = [
+      const expectTargets = async (ids: readonly string[]) => {
+        for (const id of ids) {
+          const box = (await page.getByTestId(id).boundingBox())!;
+          expect(box.width, `${id}: width`).toBeGreaterThanOrEqual(36);
+          expect(box.height, `${id}: height`).toBeGreaterThanOrEqual(36);
+        }
+      };
+      await expectTargets([
         'toggle-print-guides-dialog',
         'btn-rotate-preview',
         'impose-preview-side',
@@ -1121,14 +1132,14 @@ test.describe('Mobile & phone UX invariants', () => {
         'impose-preview-sheet',
         'impose-preview-duplex',
         'impose-preview-creep-tab',
-        'sheet-orientation-portrait-dialog',
-        'sheet-orientation-landscape-dialog',
-      ];
-      for (const id of ids) {
-        const box = (await page.getByTestId(id).boundingBox())!;
-        expect(box.width, `${id}: width`).toBeGreaterThanOrEqual(36);
-        expect(box.height, `${id}: height`).toBeGreaterThanOrEqual(36);
-      }
+      ]);
+      // The orientation pair is Page & Paper's. Its launcher ends the phone sheet's Sheet heading.
+      await page.getByTestId('impose-options-close').click();
+      const launcher = await ribbonControl(page, 'impose', 'ribbon-impose-page-paper');
+      await expectTargets(['ribbon-impose-page-paper']);
+      await launcher.click();
+      await expect(page.getByTestId('page-paper-dialog')).toBeVisible();
+      await expectTargets(['sheet-orientation-portrait-dialog', 'sheet-orientation-landscape-dialog']);
     } finally {
       await page.close({ runBeforeUnload: true }).catch(() => undefined);
       await context.close();
@@ -1726,8 +1737,10 @@ test.describe('French on a narrow touch screen', () => {
     }
 
     // A highlighted page must leave the fold available, just as registration leaves the turn edge.
+    // Both are Page & Paper's, which draws the same sheet.
     await page.setViewportSize(small);
-    await openOptionsSection(page, 'layout', 'impose-options-dialog');
+    await id('impose-options-close').tap();
+    await (await ribbonControl(page, 'impose', 'ribbon-impose-page-paper')).tap();
     const sheet = id('impose-preview-sheet-face');
     await sheet.locator('[data-part="cells"]').tap();
     await expect(id('select-scaling-mode')).toBeFocused();
@@ -1737,6 +1750,8 @@ test.describe('French on a narrow touch screen', () => {
     await id('select-impose-format-dialog').tap();
     await page.getByRole('option', { name: /octavo/i }).tap();
     await expect(id('impose-preview-page-block')).toHaveCount(8);
+    await id('page-paper-close').tap();
+    await (await ribbonControl(page, 'impose', 'ribbon-impose-options')).tap();
     await openOptionsSection(page, 'duplex', 'impose-options-dialog');
     await id('btn-rotate-preview').tap();
     await expect(table).toHaveAttribute('data-rotated', 'true');
@@ -1756,10 +1771,13 @@ test.describe('French on a narrow touch screen', () => {
     await page.keyboard.press('Control+k');
     await id('command-palette-input').fill('offset x');
     await id('palette-item-back-offset-x').tap();
+    // The fold is set outside Impose Options, which then draws it on the sheet.
     const setFold = async (name: RegExp, cells: number) => {
-      await openOptionsSection(page, 'layout', 'impose-options-dialog');
-      await id('select-impose-format-dialog').tap();
+      await id('impose-options-close').tap();
+      await (await ribbonControl(page, 'impose', 'select-impose-format')).tap();
       await page.getByRole('option', { name }).tap();
+      await (await ribbonControl(page, 'impose', 'ribbon-impose-options')).tap();
+      await id('impose-preview-sheet').tap();
       await expect(id('impose-preview-page-block')).toHaveCount(cells);
     };
     const readNumbers = async (view: string) => {
@@ -1789,7 +1807,10 @@ test.describe('French on a narrow touch screen', () => {
     expect((await tip.innerText()).match(/\d+/g)).toEqual(pages);
 
     await setFold(/seize/i, 16);
+    // Reopening Impose Options starts the preview upright again.
     const sheet = 'impose-preview-sheet-face';
+    await expect(id(sheet)).not.toHaveAttribute('data-rotated', 'true');
+    await rotate.tap();
     await expect(id(sheet)).toHaveAttribute('data-rotated', 'true');
     await readNumbers(sheet);
     await id('impose-preview-side').tap();

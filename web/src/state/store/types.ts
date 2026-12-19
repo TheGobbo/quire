@@ -82,7 +82,10 @@ export interface HeldExportImposed {
   volId: number;
 }
 
-/** Where closing Impose Options leads: back to the check of the file it was opened from. */
+/**
+ * Where closing Impose Options or Page & Paper leads: back to the check of the file it was opened
+ * from.
+ */
 export interface PrintCheckReturn {
   returnToPrintCheck?: boolean;
   delivery?: SignaturesDelivery;
@@ -138,8 +141,11 @@ export type StudioModal =
   | { kind: 'assets'; returnToBookOptions: boolean }
   | { kind: 'images'; target?: { assetId: string; occurrenceKey?: string } }
   | { kind: 'bookOptions' }
-  /** Page & Paper: the sheet, fold, page size and margins of a manuscript. */
-  | { kind: 'pagePaper' }
+  /**
+   * Page & Paper: the sheet, fold, fit and binding of any book, and the page size, text direction
+   * and margins of a manuscript. `returnToPrintCheck` works as it does for Impose Options.
+   */
+  | { kind: 'pagePaper'; returnToPrintCheck?: true; delivery?: SignaturesDelivery }
   /**
    * `returnToPrintCheck` asks for the same file again when it closes, which opens its check:
    * Print Sheets PDF, or the Signatures Map download `delivery` names.
@@ -643,7 +649,7 @@ export interface StudioActions {
   setImagesModalOpen: (open: boolean, focusAssetId?: string | null, focusOccurrenceKey?: string) => void;
   setBookOptionsOpen: (open: boolean) => void;
   /** Manuscripts only: a PDF keeps its own page size. */
-  setPagePaperOpen: (open: boolean) => void;
+  setPagePaperOpen: (open: boolean, options?: PrintCheckReturn) => void;
   setImposeOptionsOpen: (open: boolean, options?: PrintCheckReturn) => void;
   setSignaturesDialogOpen: (open: boolean, options?: { returnToImposeOptions?: boolean }) => void;
   setPageDesignTarget: (

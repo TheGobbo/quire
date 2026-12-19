@@ -196,7 +196,7 @@ describe('L6 preview SVG token purity', () => {
       let src = stripTsComments(readFileSync(file, 'utf8'));
 
       // Explicitly allow only `markInk` in ImposePreview.tsx, which mirrors MarkTone PDF gray levels.
-      if (rel === 'features/imposeOptions/ImposePreview.tsx') {
+      if (rel === 'features/imposeFigures/ImposePreview.tsx') {
         src = src.replace(
           /export function markInk\([\s\S]*?return `rgb\(\$\{v\}, \$\{v\}, \$\{v\}\)`;\s*\}/,
           '',

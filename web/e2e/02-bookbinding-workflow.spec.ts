@@ -157,8 +157,6 @@ test.describe('Craft Bookbinding Workflow (Dual Runtime)', () => {
     await pageRange.press('Enter');
     await expect(page.getByTestId('page-range-error')).toHaveCount(0);
 
-    await openOptionsSection(page, 'layout', 'impose-options-dialog');
-    await expect(page.getByTestId('select-impose-format-dialog')).toContainText('Quarto');
     await openOptionsSection(page, 'marks', 'impose-options-dialog');
     await page.getByTestId('select-sewing-mode').click();
     await page.getByRole('option', { name: /Signature centerfold/ }).click();

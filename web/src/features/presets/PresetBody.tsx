@@ -11,7 +11,7 @@ import { copyTextToClipboard } from '@/ui/clipboard';
 import { useI18n, type I18nContextValue } from '@/i18n';
 import { printMode } from '@/features/printSummary';
 import { cutText } from '@/features/bookOptions/bookOptionsModel';
-import { SOURCE_ROTATION_LABELS } from '@/features/imposeOptions/imposeOptionsModel';
+import { SOURCE_ROTATION_LABELS } from '@/features/pagePaper/pagePaper.options';
 import {
   QBadge,
   QButton,

@@ -15,17 +15,12 @@ import type {
 import { makeTestVolumeSettings, TEST_CONTRACT_BOUNDS } from '@/state/store/testFixtures';
 import { normalizeLinkParts, walkSectionFields } from '@/ui';
 import { initSync, WasmQuireSession } from '@/wasm-pkg/quire_wasm.js';
+import styles from '@/features/imposeFigures/ImposeFigures.module.css';
+import { faceForImposeLink, type ImposeFigureValues } from '@/features/imposeFigures/imposeFigureModel';
+import { renderImposePreview } from '@/features/imposeFigures/ImposePreview';
+import type { ImposePreviewLink, ImposeSheetFace } from '@/features/imposeFigures/imposePreviewStage';
 import { buildImposeOptionsSections, type ImposeOptionsField } from './imposeOptions.options';
-import {
-  buildDefaultSewing,
-  faceForImposeLink,
-  type ImposeOptionsFormValues,
-  type ImposePreviewLink,
-  type ImposeSheetFace,
-  sheetFaceQuery,
-} from './imposeOptionsModel';
-import { renderImposeOptionsPreview } from './ImposePreview';
-import styles from './ImposeOptions.module.css';
+import { buildDefaultSewing, sheetFaceQuery } from './imposeOptionsModel';
 
 const WEB_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 const bounds = TEST_CONTRACT_BOUNDS.imposition;
@@ -43,8 +38,6 @@ const marksSection = buildImposeOptionsSections({
   summary: null,
   minimumSheets: 8,
   previewFresh: true,
-  uprightSource: true,
-  customSheetForced: false,
   stackSheets: 500,
   stackMm: 52.5,
   stackNote: null,
@@ -53,8 +46,6 @@ const marksSection = buildImposeOptionsSections({
   t: (key) => key,
   formatNumber: (n) => String(n),
   onSelectPreset: () => {},
-  onSelectSheetPreset: () => {},
-  onSelectOrientation: () => {},
   onEditStack: () => {},
   onCaliperChange: () => {},
   onCustomSigsDraftChange: () => {},
@@ -88,7 +79,7 @@ function corePreview(spec: ImpositionSpec, query: ImpositionPreviewQuery): Impos
   ) as ImpositionPreviewResult;
 }
 
-/** The ink the core prints for one linked part of the Sheet layout figure. */
+/** The ink the core prints for one linked part of the sheet figure. */
 function inkOf(marks: SheetMarksGeometry, part: ImposePreviewLink): number {
   switch (part) {
     case 'foldMarks':
@@ -107,7 +98,7 @@ function inkOf(marks: SheetMarksGeometry, part: ImposePreviewLink): number {
 }
 
 /** A book with every printed mark off, so each setting is judged on its own ink. */
-function bareSpec(format: ImpositionFormat, sheets: number): ImposeOptionsFormValues {
+function bareSpec(format: ImpositionFormat, sheets: number): ImposeFigureValues {
   return {
     ...makeTestVolumeSettings().imposition,
     format,
@@ -123,7 +114,7 @@ function bareSpec(format: ImpositionFormat, sheets: number): ImposeOptionsFormVa
 }
 
 /** Every value a Printed marks switch or list can be set to, as the patch the sheet sends. */
-function settingsOf(field: ImposeOptionsField, values: ImposeOptionsFormValues) {
+function settingsOf(field: ImposeOptionsField, values: ImposeFigureValues) {
   const choices =
     field.control === 'switch'
       ? [true]
@@ -132,19 +123,19 @@ function settingsOf(field: ImposeOptionsField, values: ImposeOptionsFormValues) 
         : [];
   return choices.map((choice) => ({
     label: `${field.id}=${String(choice)}`,
-    patch: field.set ? field.set(choice, values) : ({ [field.id]: choice } as Partial<ImposeOptionsFormValues>),
+    patch: field.set ? field.set(choice, values) : ({ [field.id]: choice } as Partial<ImposeFigureValues>),
   }));
 }
 
-/** The Sheet layout for `shown`, with the user pointing at `part`. */
+/** The sheet figure for `shown`, with the user pointing at `part`. */
 function renderSheet(
-  spec: ImposeOptionsFormValues,
+  spec: ImposeFigureValues,
   shown: ImposeSheetFace,
   part: ImposePreviewLink | null,
   query: ImpositionPreviewQuery = {},
 ) {
   const preview = corePreview(spec, { ...sheetFaceQuery(shown), ...query });
-  return renderImposeOptionsPreview({
+  return renderImposePreview({
     ctx: {
       view: 'sheet',
       sectionId: 'marks',
@@ -181,8 +172,8 @@ function renderSheet(
   });
 }
 
-/** The Sheet layout tools for `shown`, with the user pointing at `part`. */
-function sheetTools(spec: ImposeOptionsFormValues, shown: ImposeSheetFace, part: ImposePreviewLink | null) {
+/** The sheet figure tools for `shown`, with the user pointing at `part`. */
+function sheetTools(spec: ImposeFigureValues, shown: ImposeSheetFace, part: ImposePreviewLink | null) {
   const rendered = renderSheet(spec, shown, part);
   const host = document.createElement('div');
   host.innerHTML = renderToStaticMarkup(createElement(Fragment, null, rendered.tools));
@@ -198,7 +189,7 @@ function sheetTools(spec: ImposeOptionsFormValues, shown: ImposeSheetFace, part:
   };
 }
 
-describe('Sheet layout shows every face a printed mark is on', () => {
+describe('The sheet figure shows every face a printed mark is on', () => {
   it('offers, and while pointed at marks, the one face each single-face setting prints on', () => {
     const problems: string[] = [];
     let checked = 0;
@@ -270,7 +261,7 @@ function boxOf(el: Element) {
   return { l: v('l'), t: v('t'), w: v('w'), h: v('h') };
 }
 
-describe('The page size part of Sheet layout', () => {
+describe('The page size part of the sheet figure', () => {
   it('lies on page 1, or on the lowest page a face prints when page 1 is elsewhere', () => {
     let onPageOne = 0;
     for (const format of FORMATS) {
@@ -306,7 +297,7 @@ describe('The page size part of Sheet layout', () => {
   });
 });
 
-describe('Every page slot of Sheet layout', () => {
+describe('Every page slot of the sheet figure', () => {
   it('draws a blank page as an outline with no text, and every printed page with its number', () => {
     for (const format of FORMATS) {
       for (const face of FACES) {
@@ -335,9 +326,9 @@ describe('Every page slot of Sheet layout', () => {
 });
 
 /** The Light table for `spec`, with the user pointing at `part`. */
-function lightTable(spec: ImposeOptionsFormValues, part: ImposePreviewLink | null) {
+function lightTable(spec: ImposeFigureValues, part: ImposePreviewLink | null) {
   const preview = corePreview(spec, { include_light_table: true });
-  const rendered = renderImposeOptionsPreview({
+  const rendered = renderImposePreview({
     ctx: {
       view: 'duplex',
       sectionId: 'duplex',

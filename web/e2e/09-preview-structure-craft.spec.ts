@@ -393,7 +393,7 @@ for (const width of [390, 1366]) {
       mimeType: 'text/markdown',
       buffer: Buffer.from(['# Code', '', '```', 'A'.repeat(160), '```'].join('\n')),
     });
-    const pagePaper = await openPagePaper(page);
+    const pagePaper = await openPagePaper(page, 'margins');
     const bottom = id('input-margin-bottom-dialog');
     await bottom.fill('4');
     await bottom.press('Enter');

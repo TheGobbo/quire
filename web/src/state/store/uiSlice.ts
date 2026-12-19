@@ -171,6 +171,15 @@ export function createUiSlice(
     if (s.reimposeOwed) internals.scheduleAutoImpose(s.activeVolumeId, 0);
   };
 
+  /** The new request waits for the changed settings and renders the sheets they make. */
+  const requestPrintCheckAgain = (closed: PrintCheckReturn) => {
+    if (!closed.returnToPrintCheck) return;
+    const { delivery } = closed;
+    if (delivery?.type === 'signature') void get().downloadSignaturePdf(delivery.signatureIndex);
+    else if (delivery) void get().downloadAllSignaturesZip();
+    else void get().requestExportPdf('imposed');
+  };
+
   /** Shared reducer patch for every path that closes Edit Review or Quick Find cleanly. */
   const closeEditToolPatch = (
     state: StudioState,
@@ -337,12 +346,12 @@ export function createUiSlice(
       if (tab === 'typeset' && !state.capabilities.can_typeset) return;
       if (tab === 'impose' && !state.capabilities.can_impose) return;
 
-      // Close Book Options and Page & Paper cleanly (flushing any deferred preview refresh) when
-      // leaving Typeset.
+      // Close Book Options cleanly (flushing any deferred preview refresh) when leaving Typeset.
       if (tab !== 'typeset' && state.activeModal?.kind === 'bookOptions') {
         get().setBookOptionsOpen(false);
       }
-      if (tab !== 'typeset' && state.activeModal?.kind === 'pagePaper') {
+      // Page & Paper sets the page and the sheet: it opens from Typeset and from Impose.
+      if (tab !== 'typeset' && tab !== 'impose' && state.activeModal?.kind === 'pagePaper') {
         get().setPagePaperOpen(false);
       }
       // Close Impose Options cleanly (flushing any deferred preview or re-impose) when leaving Impose.
@@ -656,13 +665,20 @@ export function createUiSlice(
       if (closeModal('bookOptions')) flushDeferredPreview();
     },
 
-    setPagePaperOpen: (open: boolean) => {
+    setPagePaperOpen: (open: boolean, options?: PrintCheckReturn) => {
       if (open) {
-        if (!get().capabilities.can_typeset) return;
-        set({ activeModal: { kind: 'pagePaper' } });
+        const delivery = options?.delivery;
+        set({
+          activeModal: options?.returnToPrintCheck
+            ? { kind: 'pagePaper', returnToPrintCheck: true, ...(delivery && { delivery }) }
+            : { kind: 'pagePaper' },
+        });
         return;
       }
-      if (closeModal('pagePaper')) flushDeferredImposeWork();
+      const closed = closeModal('pagePaper');
+      if (!closed) return;
+      flushDeferredImposeWork();
+      requestPrintCheckAgain(closed);
     },
 
     setImposeOptionsOpen: (open: boolean, options?: PrintCheckReturn) => {
@@ -680,12 +696,7 @@ export function createUiSlice(
       const closed = closeModal('imposeOptions');
       if (!closed) return;
       flushDeferredImposeWork();
-      // The new request waits for the changed settings and renders the sheets they make.
-      if (!closed.returnToPrintCheck) return;
-      const { delivery } = closed;
-      if (delivery?.type === 'signature') void get().downloadSignaturePdf(delivery.signatureIndex);
-      else if (delivery) void get().downloadAllSignaturesZip();
-      else void get().requestExportPdf('imposed');
+      requestPrintCheckAgain(closed);
     },
 
     setSignaturesDialogOpen: (open: boolean, options?: { returnToImposeOptions?: boolean }) => {

@@ -5,6 +5,15 @@ import {
   toStructuredList,
 } from '@/client/humanizeError';
 import type { ImpositionFormat, ImpositionPreviewQuery } from '@/client/types';
+import { faceForImposeLink, type ImposeFigureValues } from '@/features/imposeFigures/imposeFigureModel';
+import { type CreepView, renderImposePreview } from '@/features/imposeFigures/ImposePreview';
+import type {
+  ImposePreviewLink,
+  ImposePreviewSide,
+  ImposePreviewTab,
+  ImposeSheetFace,
+} from '@/features/imposeFigures/imposePreviewStage';
+import { canStageImposition, useImpositionPreview } from '@/features/imposeFigures/useImpositionPreview';
 import { isSheetImpositionOnlyWarning } from '@/features/panels/inspectorWarnings';
 import { STEPS } from '@/features/tutorial/steps';
 import { useDirtyGuard, useDirtyState } from '@/features/useDirtyGuard';
@@ -12,7 +21,7 @@ import { useOptionDrafts } from '@/features/useOptionDrafts';
 import { type SectionResetOptions, useSectionReset } from '@/features/useSectionReset';
 import { useI18n } from '@/i18n';
 import { holdsOutputButtons, selectCurrentSheets, suspendedModalOf } from '@/state/store/helpers';
-import { useStudioSelector, useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
+import { useStudioSelector, useStudioShallow } from '@/state/studioStore';
 import { QOptionsDialog, type QDialogActions, useBlurCommitField } from '@/ui';
 import { RotateCcw } from '@/ui/icons';
 import {
@@ -24,13 +33,6 @@ import {
 } from './caliperStack';
 import { buildImposeOptionsSections, IMPOSE_OPTIONS_RESET_FIELDS } from './imposeOptions.options';
 import {
-  canStageImposition,
-  type ImposeOptionsFormValues,
-  type ImposePreviewLink,
-  type ImposePreviewSide,
-  type ImposePreviewTab,
-  type ImposeSheetFace,
-  faceForImposeLink,
   markLinkOfField,
   markPrinterChecked,
   parseCustomSigDraft,
@@ -42,9 +44,6 @@ import {
   type SigPresetId,
   viewForImposeLink,
 } from './imposeOptionsModel';
-import { type CreepView, renderImposeOptionsPreview } from './ImposePreview';
-import { useSheetPicks } from './sheetFields';
-import { useImpositionPreview } from './useImpositionPreview';
 import styles from './ImposeOptions.module.css';
 
 /**
@@ -160,19 +159,6 @@ export function ImposeOptionsDialog() {
   );
   const { flush, fieldOptions, invalidate } = useOptionDrafts('imposeOptions');
   const sectionReset = useSectionReset();
-  // A new paper leaves the inner sheet: its pages may land elsewhere. Like every edit, it cancels
-  // a Close still waiting on a write.
-  const storeApi = useStudioStoreApi();
-  const readSheet = useCallback(() => storeApi.getState().volumeSettings?.imposition, [storeApi]);
-  const sheetPicks = useSheetPicks(
-    imp,
-    (patch) => {
-      invalidate();
-      setInnerSheet(false);
-      void updateImposition(patch);
-    },
-    readSheet,
-  );
   // Bumped by the Folding & creep reset, which also puts the stack calculator back.
   const [resetNonce, setResetNonce] = useState(0);
 
@@ -198,7 +184,6 @@ export function ImposeOptionsDialog() {
     setSyncedCaliper(caliperMm);
     setSyncedVolumeId(activeVolumeId);
     if (reset) setStackSheets(sheets);
-    if (volumeChanged) sheetPicks.clearCustom();
     if (
       reset ||
       caliperFromStack(stackMm, sheets, bounds)?.caliperMm !== caliperMm
@@ -312,7 +297,7 @@ export function ImposeOptionsDialog() {
     margin_outer_mm: capabilities.can_typeset && layout ? layout.margin_outer_mm : null,
     ...(isCreep
       ? { is_back: false, sheet_target: 'innermost_of_largest' }
-      : // Only Sheet layout has the sheet switch, so only it draws the inner sheet.
+      : // Only the Sheet view has the sheet switch, so only it draws the inner sheet.
         sheetFaceQuery({ side, inner: innerSheet && renderedView === 'sheet' })),
     include_light_table: renderedView === 'duplex',
   };
@@ -345,7 +330,7 @@ export function ImposeOptionsDialog() {
    * every sheet keep the face in view.
    */
   const followMarkFace = useCallback(
-    (patch: Partial<ImposeOptionsFormValues>) => {
+    (patch: Partial<ImposeFigureValues>) => {
       const next = imp ? { ...imp, ...patch } : null;
       for (const field of Object.keys(patch)) {
         const link = markLinkOfField(field);
@@ -361,22 +346,10 @@ export function ImposeOptionsDialog() {
   );
 
   const handlePatch = useCallback(
-    (patch: Partial<ImposeOptionsFormValues>) => {
+    (patch: Partial<ImposeFigureValues>) => {
       if (Object.keys(patch).length === 0) return;
       invalidate();
       followMarkFace(patch);
-      if (
-        patch.format !== undefined ||
-        patch.sheet_width_mm !== undefined ||
-        patch.sheet_height_mm !== undefined ||
-        patch.sheet_margin_mm !== undefined ||
-        patch.page_direction !== undefined ||
-        patch.scaling_mode !== undefined ||
-        patch.page_positioning !== undefined ||
-        patch.source_rotation !== undefined
-      ) {
-        setInnerSheet(false);
-      }
       const checked = markPrinterChecked(patch);
       if (canStageImposition(checked)) stageImposition(checked);
       else void updateImposition(checked);
@@ -489,7 +462,6 @@ export function ImposeOptionsDialog() {
   // Each section resets its own settings; once core confirms it, Signatures drops its own drafts.
   const sectionOptions: Readonly<Record<string, SectionResetOptions>> = {
     signatures: { drafts: [customSigsField, pageRangeField] },
-    layout: { onAfterReset: sheetPicks.clearCustom },
     creep: { onAfterReset: () => setResetNonce((n) => n + 1) },
   };
   const sections = buildImposeOptionsSections({
@@ -500,8 +472,6 @@ export function ImposeOptionsDialog() {
       : undefined,
     minimumSheets,
     previewFresh: livePreview.fresh,
-    uprightSource,
-    customSheetForced: sheetPicks.customSheetForced,
     stackSheets,
     stackMm,
     stackNote,
@@ -510,8 +480,6 @@ export function ImposeOptionsDialog() {
     t,
     formatNumber,
     onSelectPreset: handleSelectPreset,
-    onSelectSheetPreset: sheetPicks.onSelectSheetPreset,
-    onSelectOrientation: sheetPicks.onSelectOrientation,
     onEditStack: handleEditStack,
     onCaliperChange: handleCaliperChange,
     onCustomSigsDraftChange: (next) => {
@@ -533,7 +501,7 @@ export function ImposeOptionsDialog() {
     };
   });
 
-  const formValues: ImposeOptionsFormValues = {
+  const formValues: ImposeFigureValues = {
     ...imp,
     paper_caliper_mm: caliperMm,
   };
@@ -550,7 +518,7 @@ export function ImposeOptionsDialog() {
   const stale = renderedView !== 'signatures' && !figurePreview.fresh && !figurePreview.error;
 
   return (
-    <QOptionsDialog<ImposeOptionsFormValues, ImposePreviewLink, ImposePreviewTab>
+    <QOptionsDialog<ImposeFigureValues, ImposePreviewLink, ImposePreviewTab>
       open={imposeOptionsOpen}
       suspended={imposeOptionsSuspended}
       onOpenChange={setImposeOptionsOpen}
@@ -618,7 +586,7 @@ export function ImposeOptionsDialog() {
         render: (ctx) => {
           // Isolate printed ink without changing the user's guide preference on the canvas.
           const inspectingMarks = ctx.sectionId === 'marks' && ctx.view === 'sheet';
-          const rendered = renderImposeOptionsPreview({
+          const rendered = renderImposePreview({
             ctx,
             imp,
             bounds: effectiveBounds,

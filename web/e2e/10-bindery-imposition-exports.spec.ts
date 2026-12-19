@@ -17,6 +17,7 @@ import {
   openPagePaper,
   openStudio,
   readDownloadBuffer,
+  ribbonControl,
   startTutorialFromWelcome,
 } from './helpers';
 import { withImpositionReplies } from './impositionReplies';
@@ -612,8 +613,15 @@ test('sheet and light table follow selected PDF page sizes, numbers and turns, l
   await checkSide('9', 60 / 96);
   await id('impose-preview-side').click();
   await checkSide('10', 120 / 72);
-  await openOptionsSection(page, 'layout', 'impose-options-dialog');
+  // The source rotation is Page & Paper's; Impose Options draws the turn it sets.
+  await id('impose-options-close').click();
+  await page.setViewportSize({ width: 1366, height: 768 });
+  await id('ribbon-impose-page-paper').click();
   await pickOption(page, 'select-source-rotation', 'Odd clockwise, even counter');
+  await id('page-paper-close').click();
+  await id('ribbon-impose-options').click();
+  await id('impose-preview-sheet').click();
+  if ((await id('impose-preview-side').getAttribute('aria-pressed')) !== 'true') await id('impose-preview-side').click();
   await checkSide('10', 72 / 120);
   await id('impose-preview-duplex').click();
   const front = pageLabels(id('impose-preview-front-blocks'));
@@ -900,19 +908,24 @@ test('Change on the print check comes back to it with the new choices, and Downl
   await id('ribbon-impose-download').click();
   await expect(id('preflight-choices')).toContainText(/Both sides, flip on (?:short|long) edge/);
   await expect(id('preflight-highlight')).toHaveCount(0);
-  // Each Change opens the section that holds its own setting, and closing comes back to the check.
-  for (const [row, section, control] of [
-    ['paper', 'layout', 'select-sheet-preset-dialog'],
-    ['fold', 'layout', 'select-impose-format-dialog'],
-    ['sides', 'duplex', 'select-duplex-mode-dialog'],
+  // Each Change opens the dialog and section that hold its own setting, and closing comes back to the check.
+  for (const [row, prefix, section, control] of [
+    ['paper', 'page-paper', 'paper', 'select-sheet-preset-dialog'],
+    ['fold', 'page-paper', 'paper', 'select-impose-format-dialog'],
+    ['sides', 'impose-options', 'duplex', 'select-duplex-mode-dialog'],
   ]) {
     await id(`preflight-change-${row}`).click();
     await expect(id('export-preflight-dialog')).toHaveCount(0);
-    const dialog = id('impose-options-dialog');
-    await expect(dialog.getByTestId(`options-section-${section}`)).toHaveAttribute('aria-selected', 'true');
+    const dialog = id(`${prefix}-dialog`);
+    // A PDF's Page & Paper holds one section, so it shows no section rail.
+    if (prefix === 'impose-options') {
+      await expect(dialog.getByTestId(`options-section-${section}`)).toHaveAttribute('aria-selected', 'true');
+    } else {
+      await expect(dialog.getByTestId('options-section-margins')).toHaveCount(0);
+    }
     await expect(dialog.getByTestId(control)).toBeInViewport();
     if (row === 'sides') break;
-    await id('impose-options-close').click();
+    await id(`${prefix}-close`).click();
     await expect(id('preflight-choices')).toBeVisible({ timeout: 60_000 });
   }
   await pickOption(page, 'select-duplex-mode-dialog', 'Fronts only');
@@ -1370,7 +1383,8 @@ test.describe('Impose & Sewing Options figures', () => {
     await toggle.click();
     await expect(guide).toBeVisible();
     await toggle.click();
-    await openOptionsSection(page, 'layout', 'impose-options-dialog');
+    await openOptionsSection(page, 'signatures', 'impose-options-dialog');
+    await page.getByTestId('impose-preview-sheet').click();
     await expect(guide).toBeVisible();
     await openOptionsSection(page, 'marks', 'impose-options-dialog');
     await expect(guide).toHaveCount(0);
@@ -1422,8 +1436,11 @@ test.describe('Impose & Sewing Options figures', () => {
     await pickOption(page, 'select-sewing-mode', 'All folio folds');
     const face = page.getByTestId('impose-preview-sheet-face');
     for (const [fold, count] of [['Folio', 2], ['Quarto', 4], ['Octavo', 8], ['Sextodecimo', 16]] as const) {
-      await openOptionsSection(page, 'layout', 'impose-options-dialog');
-      await pickOption(page, 'select-impose-format-dialog', `${fold} (${count}-up)`);
+      // The fold is the ribbon's and Page & Paper's; the stations are drawn in Impose Options.
+      await page.getByTestId('impose-options-close').click();
+      await (await ribbonControl(page, 'impose', 'select-impose-format')).click();
+      await page.getByRole('option', { name: new RegExp(`^${fold}`) }).click();
+      await (await ribbonControl(page, 'impose', 'ribbon-impose-options')).click();
       await openOptionsSection(page, 'marks', 'impose-options-dialog');
       if (fold === 'Sextodecimo') {
         // A4 turns portrait for sixteen pages. On a phone its pages are too small to number,
@@ -1512,30 +1529,37 @@ test.describe('Impose & Sewing Options figures', () => {
     }
 
     // A portrait sheet is drawn standing, so its frame is the landscape frame turned; Rotate view
-    // turns it back.
-    await openOptionsSection(page, 'layout', 'impose-options-dialog');
-    await page.getByTestId('impose-preview-sheet').click();
+    // turns it back. Page & Paper turns the paper and draws the same sheet.
     const face = page.getByTestId('impose-preview-sheet-face');
+    const orient = async (to: 'portrait' | 'landscape') => {
+      await page.getByTestId('impose-options-close').click();
+      await page.getByTestId('ribbon-impose-page-paper').click();
+      await page.getByTestId(`sheet-orientation-${to}-dialog`).click();
+      await expect(face).toHaveAttribute('data-sheet-portrait', String(to === 'portrait'));
+    };
+    await page.getByTestId('impose-preview-sheet').click();
     await expect(face).toHaveAttribute('data-sheet-portrait', 'false');
     const landscapeFrame = (await face.getAttribute('data-frame'))!;
     const [w, h] = landscapeFrame.split(' ');
-    await page.getByTestId('sheet-orientation-portrait-dialog').click();
-    await expect(face).toHaveAttribute('data-sheet-portrait', 'true');
+    await orient('portrait');
     // The new layout swaps at once: nothing glides after an orientation change. Two frames give
     // a transition the style recalculation it needs to start, so a zero count is not luck.
     await nextFrames(page);
-    const transitions = await stage(page).evaluate(
+    const transitions = await page.getByTestId('page-paper-preview-stage').evaluate(
       (el) => el.getAnimations({ subtree: true }).filter((a) => a instanceof CSSTransition).length,
     );
     expect(transitions, 'transitions after an orientation change').toBe(0);
+    await expect(face).toHaveAttribute('data-frame', `${h} ${w}`);
+    await page.getByTestId('page-paper-close').click();
+    await page.getByTestId('ribbon-impose-options').click();
+    await page.getByTestId('impose-preview-sheet').click();
     await expect(face).toHaveAttribute('data-frame', `${h} ${w}`);
     await page.getByTestId('btn-rotate-preview').click();
     await expect(page.getByTestId('btn-rotate-preview')).toHaveAttribute('aria-pressed', 'true');
     await expect(face).toHaveAttribute('data-frame', landscapeFrame);
     await page.getByTestId('btn-rotate-preview').click();
     await expect(face).toHaveAttribute('data-frame', `${h} ${w}`);
-    await page.getByTestId('sheet-orientation-landscape-dialog').click();
-    await expect(face).toHaveAttribute('data-sheet-portrait', 'false');
+    await orient('landscape');
     await expect(face).toHaveAttribute('data-frame', landscapeFrame);
   });
 
@@ -1689,10 +1713,11 @@ test.describe('Impose & Sewing Options figures', () => {
     await setField(page, 'input-custom-signatures', '4, 4, 4, 4, 4, 4, 4, 4, 4, 3, 3, 3');
     await expectReadable(12);
 
-    // Octavo, sewn through the centerfold, with collation marks.
-    await openOptionsSection(page, 'layout', 'impose-options-dialog');
-    await page.getByTestId('select-impose-format-dialog').click();
-    await page.getByTestId('select-impose-format-dialog-octavo').click();
+    // Octavo, from the ribbon, sewn through the centerfold, with collation marks.
+    await page.getByTestId('impose-options-close').click();
+    await (await ribbonControl(page, 'impose', 'select-impose-format')).click();
+    await page.getByTestId('select-impose-format-octavo').click();
+    await (await ribbonControl(page, 'impose', 'ribbon-impose-options')).click();
     await openOptionsSection(page, 'marks', 'impose-options-dialog');
     await page.getByTestId('select-sewing-mode').click();
     await page.getByTestId('select-sewing-mode-signature_center').click();
@@ -1706,7 +1731,7 @@ test.describe('Impose & Sewing Options figures', () => {
     await expectReadable(5);
   });
 
-  test('at 1024 the Sheet layout tools keep one row beside the view tabs in every language', async ({ page }) => {
+  test('at 1024 the Sheet view tools keep one row beside the view tabs in every language', async ({ page }) => {
     await openTutorialImpose(page, { width: 1024, height: 768 });
     for (const locale of ['en', 'pt-BR', 'es', 'fr', 'de']) {
       if (locale !== 'en') {
@@ -1742,9 +1767,12 @@ test.describe('Impose & Sewing Options figures', () => {
     await openTutorialImpose(page, { width: 390, height: 844 }, /Folio/);
     const id = (name: string) => page.getByTestId(name);
     const paper = id('impose-preview-paper');
+    // The sheet's own sizes are Page & Paper's; the creep is Impose Options'.
+    let shown = stage(page);
+    let drawn = figure(page);
     const check = async (part: string, input: string) => {
       const field = id(input);
-      const label = stage(page).locator(`[data-dim="${part}"] b`);
+      const label = shown.locator(`[data-dim="${part}"] b`);
       await page.mouse.move(0, 0);
       await field.blur();
       await expect(label).toBeHidden();
@@ -1756,12 +1784,12 @@ test.describe('Impose & Sewing Options figures', () => {
       await expect(label).toBeVisible();
       expect(await paper.boundingBox(), part).toEqual(before);
       const box = (await label.boundingBox())!;
-      const frame = (await stage(page).boundingBox())!;
+      const frame = (await shown.boundingBox())!;
       expect(box.x, part).toBeGreaterThanOrEqual(frame.x);
       expect(box.x + box.width, part).toBeLessThanOrEqual(frame.x + frame.width);
       expect(box.y, part).toBeGreaterThanOrEqual(frame.y);
       expect(box.y + box.height, part).toBeLessThanOrEqual(frame.y + frame.height);
-      const pages = pageLabels(figure(page));
+      const pages = pageLabels(drawn);
       await expect(pages).toHaveCount(2);
       for (const pageNumber of await pages.all()) {
         const p = (await pageNumber.boundingBox())!;
@@ -1771,10 +1799,17 @@ test.describe('Impose & Sewing Options figures', () => {
       await field.blur();
     };
 
-    await openOptionsSection(page, 'layout', 'impose-options-dialog');
+    await id('impose-options-close').click();
+    await (await ribbonControl(page, 'impose', 'ribbon-impose-page-paper')).click();
+    shown = id('page-paper-preview-stage');
+    drawn = id('page-paper-preview').locator('[data-tab]');
     await setField(page, 'input-sheet-margin', '2');
     await check('sheet', 'select-sheet-preset-dialog');
     await check('sheetMargin', 'input-sheet-margin');
+    await id('page-paper-close').click();
+    await (await ribbonControl(page, 'impose', 'ribbon-impose-options')).click();
+    shown = stage(page);
+    drawn = figure(page);
     await openOptionsSection(page, 'creep', 'impose-options-dialog');
     await id('impose-preview-creep-view-sheet').click();
     await setField(page, 'input-creep-mm', '0.004');
@@ -2031,8 +2066,10 @@ test.describe('Impose & Sewing Options figures', () => {
       await page.mouse.move(1, 1);
     };
 
-    // Front / Back draws one page block per placed page cell; the page cells' part lies on one of them.
-    await page.getByTestId('impose-preview-sheet').click();
+    // Front / Back draws one page block per placed page cell; the page cells' part lies on one of
+    // them, and leads to Page & Paper, which draws the same sheet.
+    await page.getByTestId('impose-options-close').click();
+    await page.getByTestId('ribbon-impose-page-paper').click();
     const sheetFace = page.getByTestId('impose-preview-sheet-face');
     const pageBlocks = sheetFace.getByTestId('impose-preview-page-block');
     await expect(pageBlocks).toHaveCount(2);
@@ -2041,6 +2078,8 @@ test.describe('Impose & Sewing Options figures', () => {
       await pageBlocks.last().boundingBox(),
     );
     await expectHoverOutlines(sheetFace, cellsPart);
+    await page.getByTestId('page-paper-close').click();
+    await page.getByTestId('ribbon-impose-options').click();
 
     // The creep part outlines under the pointer in all three views.
     await page.getByTestId('impose-preview-creep-tab').click();
@@ -2086,9 +2125,13 @@ test.describe('Impose & Sewing Options figures', () => {
     await setField(page, 'input-sewing-tape', '16');
     await expect(gatherings).toBeVisible();
     await expect(page.getByTestId('impose-preview-sewing-tape').first()).toBeVisible();
-    await openOptionsSection(page, 'layout', 'impose-options-dialog');
+    // The fold is set outside Impose Options; the Signatures figure follows it on reopening.
+    await page.getByTestId('impose-options-close').click();
+    await page.getByTestId('ribbon-tab-impose').click();
+    await page.getByTestId('select-impose-format').click();
+    await page.getByTestId('select-impose-format-quarto').click();
+    await page.getByTestId('ribbon-impose-options').click();
     await page.getByTestId('impose-preview-folding').click();
-    await pickOption(page, 'select-impose-format-dialog', 'Quarto (4-up)');
     await expect(gatherings).toBeVisible();
     await expect(gatherings).toHaveAttribute('data-bifolia-per-sheet', '2');
     // Even as a single-signature gathering (Quarto on tutorial book), the collation mark renders with the chosen tone.
@@ -2186,18 +2229,18 @@ test.describe('Impose & Sewing Options figures', () => {
 
     // A second part click marks its own row and only that one; pressing that part again keeps
     // the mark on a row that holds focus too.
-    await page.getByTestId('impose-preview-sheet').click();
-    const cells = page.getByTestId('impose-preview-sheet-face').locator('[data-part="cells"]');
-    await cells.click();
-    const scalingRow = dialog.locator('[data-field="scaling_mode"]');
-    await expect(scalingRow).toHaveAttribute('data-linked', '');
+    await page.getByTestId('impose-preview-duplex').click();
+    const center = page.getByTestId('impose-preview-center');
+    await center.click();
+    const offsetRow = dialog.locator('[data-field="print_offset_x_mm"]');
+    await expect(offsetRow).toHaveAttribute('data-linked', '');
     await expect(markedRows).toHaveCount(1);
-    await expect(page.getByTestId('select-scaling-mode')).toBeFocused();
-    await expect(scalingRow).toHaveCSS('outline-style', 'none');
+    await expect(page.getByTestId('input-print-offset-x')).toBeFocused();
+    await expect(offsetRow).toHaveCSS('outline-style', 'none');
     await watchUnmarks();
-    await cells.click();
-    await expect(page.getByTestId('select-scaling-mode')).toBeFocused();
-    await expect(scalingRow).toHaveAttribute('data-linked', '');
+    await center.click();
+    await expect(page.getByTestId('input-print-offset-x')).toBeFocused();
+    await expect(offsetRow).toHaveAttribute('data-linked', '');
     expect(await unmarks()).toBe(0);
   });
 });

@@ -6,6 +6,10 @@ import { LocalHttpQuireClient } from '@/client/httpClient';
 import { WasmWorkerQuireClient } from '@/client/wasmClient';
 import { createStudioStore } from '@/state/store/createStudioStore';
 import { createMockClient, makeFile } from '@/state/store/testHarness';
+import { buildPagePaperSections } from '@/features/pagePaper/pagePaper.options';
+import { defaultTranslator } from '@/i18n';
+import { makeTestVolumeSettings } from '@/state/store/testFixtures';
+import { walkShownFields } from '@/ui/options/useOptionsState';
 
 const SRC_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const REPO_ROOT = path.resolve(SRC_DIR, '../..');
@@ -212,19 +216,31 @@ describe('L4 can_typeset: false PDF capability gating parity', () => {
     },
   );
 
-  it('gates every Book Options, Page & Paper, Typeset, and Structure command in CommandPalette by capability', () => {
+  it('gates every Book Options, manuscript Page & Paper, Typeset, and Structure command in CommandPalette by capability', () => {
     const src = readFileSync(path.join(SRC_DIR, 'features/panels/CommandPalette.tsx'), 'utf8');
     const items = src.split(/\n\s*\{\s*\n\s*id:\s*'/).slice(1);
     expect(items.length).toBeGreaterThanOrEqual(30);
+    // Page & Paper opens for a PDF too, without the fields only a manuscript has.
+    const pdfFields = pagePaperTestIds(false);
+    const manuscriptFields = pagePaperTestIds(true);
 
     const ungated: string[] = [];
     for (const block of items) {
       const id = /^([^']+)'/.exec(block)?.[1] ?? '<unknown>';
-      // `direction` intentionally branches on `canTypeset` between Book Options and Impose Options.
-      if (id === 'direction') continue;
-      if (/\bgoBookOpt\(|\bgoPagePaper\(|\bsetPagePaperOpen\(|goTab\('typeset'/.test(block)) {
-        if (!/requiresCapability:\s*'can_typeset'/.test(block)) {
-          ungated.push(`${id}: targets Book Options / Page & Paper / Typeset without requiresCapability: 'can_typeset'`);
+      const typesetGate = /requiresCapability:\s*'can_typeset'/.test(block);
+      if (/\bgoBookOpt\(|goTab\('typeset'/.test(block) && !typesetGate) {
+        ungated.push(`${id}: targets Book Options / Typeset without requiresCapability: 'can_typeset'`);
+      }
+      for (const [, testId] of block.matchAll(/\bgoPaper\(\s*'\[data-testid="([^"]+)"\]'/g)) {
+        const manuscript = manuscriptFields.has(testId);
+        const pdf = pdfFields.has(testId);
+        if (!manuscript && !pdf) ungated.push(`${id}: Page & Paper has no field ${testId}`);
+        else if (!pdf && !typesetGate) {
+          ungated.push(`${id}: targets the manuscript-only ${testId} without requiresCapability: 'can_typeset'`);
+        } else if (!manuscript && !/requiresPdf:\s*true/.test(block)) {
+          ungated.push(`${id}: targets the PDF-only ${testId} without requiresPdf: true`);
+        } else if (manuscript && pdf && typesetGate) {
+          ungated.push(`${id}: hides ${testId} from a PDF, which has it`);
         }
       }
       if (/goTab\('structure'/.test(block)) {
@@ -241,3 +257,29 @@ describe('L4 can_typeset: false PDF capability gating parity', () => {
     expect(ungated).toEqual([]);
   });
 });
+
+/** The testIds of every Page & Paper field, shown or not, for a manuscript or a PDF. */
+function pagePaperTestIds(canTypeset: boolean): Set<string> {
+  const settings = makeTestVolumeSettings();
+  const sections = buildPagePaperSections({
+    t: defaultTranslator.t,
+    formatNumber: defaultTranslator.formatNumber,
+    canTypeset,
+    summary: settings.imposition_summary,
+    trimPresets: settings.trim_presets,
+    pageFitFixes: null,
+    customTrimForced: false,
+    customSheetForced: false,
+    onSelectSheetPreset: () => {},
+    onSelectOrientation: () => {},
+    onSelectTrim: () => {},
+    pageFloor: { width_mm: settings.page_floor_width_mm, height_mm: settings.page_floor_height_mm },
+    marginsHeld: null,
+    directionNote: null,
+  });
+  const ids = new Set<string>();
+  walkShownFields(sections, { ...settings.imposition, ...settings.layout }, ({ field }) => {
+    if (field.testId) ids.add(field.testId);
+  });
+  return ids;
+}

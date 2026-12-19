@@ -1,6 +1,7 @@
 import { Toolbar, ToolbarGroup, ToolbarSeparator } from '@ui-sdk/react/toolbar';
 import React, { createContext, useCallback, useContext, useLayoutEffect, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight } from './icons';
+import { QButton } from './QButton';
 import { QScrollCue } from './QOverlays';
 import { QSectionHeading } from './QPrimitives';
 import { FOCUSABLE_QUERY } from './dialogFocus';
@@ -433,6 +434,21 @@ export interface QToolbarGroupProps {
   pinned?: boolean;
   /** In `sheet` variant, lift all children directly into the fixed sheet footer (omit section head). */
   sheetFooterOnly?: boolean;
+  /**
+   * Opens the dialog that holds the whole of what this group edits a part of. It sits in the group
+   * label row, so it costs the track no width; on the phone sheet it ends the section heading.
+   */
+  launcher?: QToolbarGroupLauncher;
+}
+
+export interface QToolbarGroupLauncher {
+  /** The dialog's name, read as the button's accessible name. */
+  label: string;
+  /** Tooltip; the label when omitted. */
+  title?: string;
+  icon: React.ReactNode;
+  testId: string;
+  onClick: () => void;
 }
 
 export function QToolbarGroup({
@@ -440,8 +456,26 @@ export function QToolbarGroup({
   children,
   disabled,
   pinned = false,
+  launcher,
 }: QToolbarGroupProps) {
-  const { variant } = useToolbarContext();
+  const { variant, onSheetAction } = useToolbarContext();
+  const launcherButton = (sheet: boolean) =>
+    launcher && (
+      <QButton
+        variant="ghost"
+        size={sheet ? 'sm' : 'xs'}
+        icon={launcher.icon}
+        title={launcher.title ?? launcher.label}
+        ariaLabel={launcher.label}
+        disabled={disabled}
+        testId={launcher.testId}
+        className={sheet ? styles.sheetSectionLauncher : styles.toolbarGroupLauncher}
+        onClick={() => {
+          if (sheet) onSheetAction?.();
+          launcher.onClick();
+        }}
+      />
+    );
 
   if (variant === 'sheet') {
     const kids = React.Children.toArray(children);
@@ -460,9 +494,18 @@ export function QToolbarGroup({
         data-q-slot="sheet-group"
         data-disabled={disabled ? '' : undefined}
       >
-        <QSectionHeading ruled as="h3">
-          {label}
-        </QSectionHeading>
+        {launcher ? (
+          <div className={styles.sheetSectionHead}>
+            <QSectionHeading ruled as="h3">
+              {label}
+            </QSectionHeading>
+            {launcherButton(true)}
+          </div>
+        ) : (
+          <QSectionHeading ruled as="h3">
+            {label}
+          </QSectionHeading>
+        )}
         <div
           className={allRibbonCommands ? styles.sheetCmdGrid : styles.sheetFieldStack}
           data-q-slot="sheet-group-body"
@@ -483,8 +526,13 @@ export function QToolbarGroup({
       <div className={styles.toolbarGroupBody} data-q-slot="ribbon-group-body">
         {children}
       </div>
-      <div className={styles.toolbarGroupLabel} data-q-slot="ribbon-group-label">
+      <div
+        className={styles.toolbarGroupLabel}
+        data-q-slot="ribbon-group-label"
+        data-launcher={launcher ? '' : undefined}
+      >
         {label}
+        {launcherButton(false)}
       </div>
     </ToolbarGroup>
   );

@@ -461,7 +461,7 @@ test.describe('Book Options chapter craft', () => {
     }) => {
       await openStudio(page, { width: 1366, height: 768 });
       await importEpubFromWelcome(page, 'chapter-craft.epub', CRAFT_EPUB, 'Chapter Craft');
-      await openPagePaper(page);
+      await openPagePaper(page, 'margins');
       for (const side of ['inner', 'top']) {
         const input = page.getByTestId(`input-margin-${side}-dialog`);
         await input.fill('2');
@@ -505,7 +505,7 @@ test.describe('Book Options chapter craft', () => {
       await input.press('Enter');
       await expect(input).toHaveValue(value);
     };
-    await openPagePaper(page);
+    await openPagePaper(page, 'margins');
     await commit('input-margin-inner-dialog', '7');
     await commit('input-margin-outer-dialog', '6');
     await page.getByTestId('page-paper-close').click();
@@ -521,7 +521,7 @@ test.describe('Book Options chapter craft', () => {
     await expect(reset).toBeDisabled();
     await expectAuditClean(page);
     await page.getByTestId('book-options-close').click();
-    await openPagePaper(page);
+    await openPagePaper(page, 'margins');
     await expect(page.getByTestId('input-margin-inner-dialog')).toHaveValue('7');
     await expect(page.getByTestId('input-margin-outer-dialog')).toHaveValue('6');
     await page.getByTestId('page-paper-close').click();

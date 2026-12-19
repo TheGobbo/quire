@@ -4,56 +4,20 @@ import type {
   ImpositionPreviewQuery,
   ImpositionSpec,
   IntBound,
-  SourceRotation,
 } from '@/client/types';
-import type { I18nContextValue, MessageKey } from '@/i18n';
+import { faceForImposeLink, hasCustomSignatures } from '@/features/imposeFigures/imposeFigureModel';
 import type {
   ImposePreviewLink,
   ImposePreviewTab,
   ImposeSheetFace,
-} from './imposePreviewStage';
-
-export type {
-  ImposePreviewLink,
-  ImposePreviewSide,
-  ImposePreviewTab,
-  ImposeSheetFace,
-} from './imposePreviewStage';
-export { IMPOSE_PREVIEW_LINKS } from './imposePreviewStage';
+} from '@/features/imposeFigures/imposePreviewStage';
+import type { I18nContextValue } from '@/i18n';
 
 export type SigPresetId = 'standard' | 'booklet' | 'perfect' | 'custom';
 
 /** Named bookbinding gathering presets (distinct from core input bounds/defaults). */
 export const PRESET_STANDARD_SHEETS = 4;
 export const PRESET_PERFECT_SHEETS = 1;
-
-/** Labels for how a PDF's source pages turn, in the order Impose Options lists them. */
-export const SOURCE_ROTATION_LABELS = {
-  none: 'impose.rotNone',
-  cw90: 'impose.rotCw',
-  ccw90: 'impose.rotCcw',
-  odd_cw_even_ccw: 'impose.rotOddCw',
-  odd_ccw_even_cw: 'impose.rotOddCcw',
-} as const satisfies Record<SourceRotation, MessageKey>;
-
-/** Form values bound by Impose Options (`ImpositionSpec` + volume caliper and ruler-stack state). */
-export type ImposeOptionsFormValues = ImpositionSpec & {
-  paper_caliper_mm: number;
-};
-
-// These controls are independently bounded and the live geometry reports their effects.
-// Sheet fit, page ranges and signature plans need validation against the rest of the book.
-const PREVIEW_FIELDS = new Set<string>([
-  'creep_mm', 'creep_mode', 'paper_caliper_mm',
-  'print_offset_x_mm', 'print_offset_y_mm', 'back_offset_x_mm', 'back_offset_y_mm', 'printer_checked',
-  'flip_edge', 'duplex_mode', 'reverse_manual_backs',
-  'fold_marks', 'trim_marks', 'collation_marks', 'spine_bounds_marks',
-  'mark_tone', 'mark_line_style', 'sewing_marks', 'page_positioning',
-] satisfies (keyof ImpositionPatch)[]);
-
-export function canStageImposition(patch: ImpositionPatch): boolean {
-  return Object.keys(patch).every((field) => PREVIEW_FIELDS.has(field));
-}
 
 const CALIBRATION_FIELDS = [
   'print_offset_x_mm', 'print_offset_y_mm', 'back_offset_x_mm', 'back_offset_y_mm',
@@ -79,22 +43,6 @@ export function buildDefaultSewing(bounds: ContractBounds['imposition']) {
     margin_mm: bounds.sewing_margin_mm.default,
     tape_width_mm: bounds.sewing_tape_width_mm.default,
   };
-}
-
-/** True when an explicit custom signature schedule is active. */
-export function hasCustomSignatures(imp: Pick<ImpositionSpec, 'custom_signatures'>): boolean {
-  return Boolean(imp.custom_signatures && imp.custom_signatures.length > 0);
-}
-
-export type GatheringMode = 'custom' | 'uniform' | 'balanced' | 'fixed';
-
-/** Inactive switches keep their saved preference, but only the active mode is shown. */
-export function gatheringMode(
-  imp: Pick<ImpositionSpec, 'custom_signatures' | 'uniform_signatures' | 'balance_signatures'>,
-): GatheringMode {
-  if (hasCustomSignatures(imp)) return 'custom';
-  if (imp.uniform_signatures) return 'uniform';
-  return imp.balance_signatures ? 'balanced' : 'fixed';
 }
 
 /** Resolves the named gathering preset matching the current signature settings. */
@@ -181,34 +129,6 @@ export function viewForImposeLink(
   }
 }
 
-const OUTER_FRONT: ImposeSheetFace = { inner: false, side: 'front' };
-
-/**
- * The one face of a signature that carries `link`'s printed marks, or `null` when they print on
- * every sheet, on every front, or nowhere. The Sheet layout figure shows one face at a time, so
- * this is the face it must offer while the user points at the setting.
- */
-// mirrors crates/quire-core/src/impose/geometry.rs (compute_sheet_marks_mm)
-export function faceForImposeLink(
-  link: ImposePreviewLink,
-  imp: Pick<ImpositionSpec, 'sewing_marks'>,
-  centerfoldIsBack: boolean,
-): ImposeSheetFace | null {
-  switch (link) {
-    case 'collation':
-    case 'spineTicks':
-      return OUTER_FRONT;
-    case 'sewing':
-      if (imp.sewing_marks?.mode === 'spine_outside') return OUTER_FRONT;
-      if (imp.sewing_marks?.mode === 'signature_center') {
-        return { inner: true, side: centerfoldIsBack ? 'back' : 'front' };
-      }
-      return null;
-    default:
-      return null;
-  }
-}
-
 /** The faces that carry marks the book prints on no other face. */
 export function singleFaceMarks(
   imp: Pick<ImpositionSpec, 'collation_marks' | 'spine_bounds_marks' | 'sewing_marks'>,
@@ -232,13 +152,8 @@ export function markLinkOfField(field: string): ImposePreviewLink | null {
   return MARK_FIELD_LINKS[field.split('.')[0]] ?? null;
 }
 
-/** The part of a preview query that picks the face the Sheet layout and Duplex figures draw. */
+/** The part of a preview query that picks the face the Sheet and Duplex figures draw. */
 export function sheetFaceQuery(face: ImposeSheetFace): Pick<ImpositionPreviewQuery, 'is_back' | 'sheet_target'> {
   return { is_back: face.side === 'back', sheet_target: face.inner ? 'innermost' : undefined };
 }
 
-/** Snaps a creep shift in mm to 0.001 mm, stripping IEEE-754 noise so sibling pages round alike. */
-export function snapCreepMm(mm: number): number {
-  const micro = Math.round(Math.abs(mm) * 1e6);
-  return Math.sign(mm) * (Math.round(micro / 1000) / 1000);
-}

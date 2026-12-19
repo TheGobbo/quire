@@ -799,14 +799,14 @@ for (const locale of ['de', 'fr'] as const) {
           dialog: 'impose-options-dialog',
           reset: 'impose-options-reset',
           close: 'impose-options-close',
-          sections: ['signatures', 'layout', 'duplex', 'creep', 'marks'],
+          sections: ['signatures', 'duplex', 'creep', 'marks'],
         },
         {
           open: async (p: Page) => void (await openPagePaper(p)),
           dialog: 'page-paper-dialog',
           reset: 'page-paper-reset',
           close: 'page-paper-close',
-          sections: [],
+          sections: ['paper', 'margins'],
         },
       ];
       // The full label at Web wide; a phone shows the short one and keeps this as the name.
@@ -1056,8 +1056,11 @@ test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, C
     await page.getByTestId('impose-preview-turn-edge').hover();
     await expect(page.getByTestId('hover-tooltip')).toBeVisible({ timeout: 2_000 });
 
+    await impose.getByRole('button', { name: 'Close' }).last().click();
+    await expect(impose).toBeHidden();
+
     // A pasted decimal can be in range even when reading the separator as grouping is not.
-    await openOptionsSection(page, 'layout', 'impose-options-dialog');
+    const paper = await openPagePaper(page);
     await page.getByTestId('select-sheet-preset-dialog').click();
     await page.getByRole('option', { name: 'Custom (mm)' }).click();
     const width = page.getByTestId('input-sheet-width-dialog');
@@ -1080,8 +1083,8 @@ test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, C
       .click();
     await expect(width).toHaveValue('308');
 
-    await impose.getByRole('button', { name: 'Close' }).last().click();
-    await expect(impose).toBeHidden();
+    await page.getByTestId('page-paper-close').click();
+    await expect(paper).toBeHidden();
   });
 
   test('Apply/Save dialogs ask before discarding unsaved edits on every exit, and close at once when clean', async ({

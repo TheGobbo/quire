@@ -35,15 +35,21 @@ export function useImposeOptionsSpotlight() {
   );
 }
 
-/** Opens Page & Paper on the field the selector names. */
+/**
+ * Opens Page & Paper on the field the selector names. The dialog belongs to both the Typeset and
+ * Impose tabs, so it stays on either one; from any other tab it goes to Typeset for a manuscript and
+ * to Impose for a PDF, which cannot typeset. Without a target it opens the dialog alone.
+ */
 export function usePagePaperSpotlight() {
   const store = useStudioStoreApi();
   return useCallback(
-    (selector: string, label: string) => {
+    (target?: { selector: string; label: string }, options?: PrintCheckReturn) => {
       const studio = store.getState();
-      studio.setRibbonTab('typeset');
-      studio.setPagePaperOpen(true);
-      studio.pulseSpotlight(selector, label);
+      if (studio.ribbonTab !== 'typeset' && studio.ribbonTab !== 'impose') {
+        studio.setRibbonTab(studio.capabilities.can_typeset ? 'typeset' : 'impose');
+      }
+      studio.setPagePaperOpen(true, options);
+      if (target) studio.pulseSpotlight(target.selector, target.label);
     },
     [store],
   );

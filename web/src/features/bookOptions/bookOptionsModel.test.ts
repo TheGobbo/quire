@@ -150,21 +150,19 @@ describe('preview link routing', () => {
   it('routes every link to a view that is not the current one, or to none', () => {
     for (const link of BOOK_PREVIEW_LINKS) {
       for (const mode of ['chapter', 'body', 'pages'] as const) {
-        for (const toc of [false, true]) {
-          expect(viewForBookLink(link, mode, toc), `${link} on ${mode}`).not.toBe(mode);
-        }
+        expect(viewForBookLink(link, mode), `${link} on ${mode}`).not.toBe(mode);
       }
     }
   });
 
   it('leaves the pages view for a spread view on ink and rule links, and stays on spreads', () => {
     for (const link of ['accentInk', 'accentRules'] as const) {
-      expect(viewForBookLink(link, 'pages', false)).toBe('chapter');
-      expect(viewForBookLink(link, 'chapter', false)).toBeNull();
-      expect(viewForBookLink(link, 'body', false)).toBeNull();
+      expect(viewForBookLink(link, 'pages')).toBe('chapter');
+      expect(viewForBookLink(link, 'chapter')).toBeNull();
+      expect(viewForBookLink(link, 'body')).toBeNull();
     }
-    expect(viewForBookLink('accentRunningHead', 'chapter', false)).toBe('body');
-    expect(viewForBookLink('leadIn', 'body', false)).toBe('chapter');
+    expect(viewForBookLink('accentRunningHead', 'chapter')).toBe('body');
+    expect(viewForBookLink('leadIn', 'body')).toBe('chapter');
   });
 
   it('resolves every Book Options control test id back to its owning section via definitions', () => {
