@@ -1159,7 +1159,7 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
     const plan = { ...BASE_SIGNATURE_PLAN, source_page_indices: [8, 9, 10, 11, 12, 13, 14, 15] };
     store.setState({
       canvasView: 'imposed',
-      ribbonTab: 'impose',
+      ribbonTab: 'print',
       activeSheetIndex: 0,
       volumeSettings: settings,
       compiledPdfBytes: new Uint8Array([0x25, 0x50, 0x44, 0x46]),
@@ -1285,7 +1285,7 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
       handle.store.setState({
         structure: report,
         canvasView: 'imposed',
-        ribbonTab: 'impose',
+        ribbonTab: 'print',
         selectedNodeId: 1,
         chapterPreview: null,
         activeSpreadPage: STALE_PAGE,
@@ -1346,7 +1346,7 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
         handle.store.setState({ ...patch, compiledPdfBytes: pdf });
         await state().selectNode(nodeId, false, opts);
         expect(state()).toMatchObject({
-          canvasView: 'spread', ribbonTab: 'typeset', selectedNodeId: nodeId,
+          canvasView: 'spread', ribbonTab: 'design', selectedNodeId: nodeId,
           activeSpreadPage: page,
         });
         // With the PDF at hand, an illustration's chapter is read only when Text opens.
@@ -1365,7 +1365,7 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
         handle.store.setState({ compiledPdfBytes: pdf });
         await state().selectNode(2);
         expect(state()).toMatchObject({
-          canvasView: 'imposed', ribbonTab: 'impose', selectedNodeId: 2, activeSpreadPage: STALE_PAGE,
+          canvasView: 'imposed', ribbonTab: 'print', selectedNodeId: 2, activeSpreadPage: STALE_PAGE,
         });
         expect(state().activeSheetIndex).not.toBe(0);
         expect(client.previewChapterSvg).not.toHaveBeenCalled();
@@ -1588,7 +1588,7 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
       () => store.getState().openQuickFind(),
       () => store.getState().closeQuickFind(),
       () => store.getState().setCanvasView('spread'),
-      () => store.getState().setRibbonTab('typeset'),
+      () => store.getState().setRibbonTab('design'),
     ]) {
       store.getState().setRightToolPanel('find');
       store.getState().patchEditTool({ skippedKeys: ['2:0:0'], skipsResetChapter: 'Chapter 2' });

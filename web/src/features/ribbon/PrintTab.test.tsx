@@ -10,7 +10,7 @@ import { applyOptimisticImposition } from '@/state/store/helpers';
 import { createMockClient, makeFile } from '@/state/store/testHarness';
 import { TEST_CONTRACT_BOUNDS } from '@/state/store/testFixtures';
 import { StudioStoreContext } from '@/state/studioStore';
-import { ImpositionTab } from './ImpositionTab';
+import { PrintTab } from './PrintTab';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -38,11 +38,11 @@ async function mount() {
   await act(async () => root.render(
     <I18nProvider initialLocale="en">
       <StudioStoreContext.Provider value={store}>
-        <ImpositionTab />
+        <PrintTab />
       </StudioStoreContext.Provider>
     </I18nProvider>,
   ));
-  return { store, ribbon: host.querySelector<HTMLElement>('[data-testid="ribbon-panel-impose"]')! };
+  return { store, ribbon: host.querySelector<HTMLElement>('[data-testid="ribbon-panel-print"]')! };
 }
 
 /** The Impose Options fields for the printer, with the dialog's own option words. */
@@ -68,23 +68,37 @@ function dialogPrinterFields() {
   return { mode: labels('duplex_mode'), edge: labels('flip_edge') };
 }
 
-describe('the Impose ribbon', () => {
+describe('the Print ribbon', () => {
   it('leaves the mark switches and the calibration sheet to Impose Options', async () => {
     const { ribbon } = await mount();
     expect(ribbon.querySelectorAll('[data-q-slot="switch"], [role="switch"]')).toHaveLength(0);
     expect(ribbon.textContent).not.toMatch(/calibration/i);
     const groups = [...ribbon.querySelectorAll('[data-q-slot="ribbon-group-label"]')].map((el) => el.textContent);
-    expect(groups).toEqual(['Sheet', 'Printer', 'Signatures', 'Print Output']);
+    expect(groups).toEqual(['Sheet', 'Printer', 'Binding', 'Print Output']);
   });
 
-  it('opens Page & Paper from the Sheet group and keeps the Impose tab', async () => {
+  it('opens Page & Paper from the Sheet group and keeps the Print tab', async () => {
     const { store, ribbon } = await mount();
-    await act(async () => store.getState().setRibbonTab('impose'));
+    await act(async () => store.getState().setRibbonTab('print'));
     const sheet = [...ribbon.querySelectorAll<HTMLElement>('[data-q-slot="ribbon-group-label"]')]
       .find((label) => label.textContent === 'Sheet')!.parentElement!;
     await act(async () => sheet.querySelector<HTMLElement>('[data-testid="ribbon-impose-page-paper"]')!.click());
     expect(store.getState().activeModal?.kind).toBe('pagePaper');
-    expect(store.getState().ribbonTab).toBe('impose');
+    expect(store.getState().ribbonTab).toBe('print');
+  });
+
+  it('opens Impose Options on Printer & duplex from the Printer group and keeps the Print tab', async () => {
+    const { store, ribbon } = await mount();
+    await act(async () => store.getState().setRibbonTab('print'));
+    const printer = [...ribbon.querySelectorAll<HTMLElement>('[data-q-slot="ribbon-group-label"]')]
+      .find((label) => label.textContent === 'Printer')!.parentElement!;
+    const launcher = printer.querySelector<HTMLElement>('[data-testid="ribbon-printer-options"]')!;
+    expect(launcher.getAttribute('aria-label')).toBe('Printer & duplex');
+    await act(async () => launcher.click());
+    expect(store.getState().activeModal?.kind).toBe('imposeOptions');
+    // The spotlight names the printer mode, so the dialog opens on the section that holds it.
+    expect(store.getState().spotlight?.selector).toBe('[data-testid="select-duplex-mode-dialog"]');
+    expect(store.getState().ribbonTab).toBe('print');
   });
 
   it('edits the printer settings Impose Options edits, in the same words', async () => {

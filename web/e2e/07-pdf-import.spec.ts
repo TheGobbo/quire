@@ -2,7 +2,13 @@ import { readFile } from 'node:fs/promises';
 import { expect, test, type Page } from './test';
 import { buildContentReferencesPdf, buildFontProofPdf, buildPageTreePdf, buildSampleEpub, buildSamplePdf, extractZipEntries } from './fixtures';
 import {
-  chooseExport, confirmPrintCheck, importPdfFromWelcome, markPrinterChecked, openOptionsSection, readDownloadBuffer,
+  chooseExport,
+  confirmPrintCheck,
+  importPdfFromWelcome,
+  markPrinterChecked,
+  openOptionsSection,
+  openTab,
+  readDownloadBuffer,
 } from './helpers';
 import { withImpositionReplies } from './impositionReplies';
 import { whilePending } from './pendingOperation';
@@ -306,9 +312,9 @@ test.describe('Direct PDF Import & Imposition Workflow (Dual Runtime)', () => {
     await expect(page.getByTestId('status-bar')).toContainText('4 sheets');
 
     // 2. Verify EPUB-only tabs, Text view mode, and Reading PDF export are gated cleanly
-    await expect(page.getByTestId('ribbon-tab-structure')).toBeDisabled();
-    await expect(page.getByTestId('ribbon-tab-edit')).toBeDisabled();
-    await expect(page.getByTestId('ribbon-tab-typeset')).toBeDisabled();
+    await expect(page.getByTestId('ribbon-tab-manuscript')).toBeDisabled();
+    await expect(page.getByTestId('ribbon-tab-manuscript')).toBeDisabled();
+    await expect(page.getByTestId('ribbon-tab-design')).toBeDisabled();
     await expect(page.getByTestId('view-mode-edit')).toHaveCount(0);
 
     // Left sidebar shows PDF Source details & clickable signature jump list
@@ -319,23 +325,23 @@ test.describe('Direct PDF Import & Imposition Workflow (Dual Runtime)', () => {
     await expect(page.getByTestId('pdf-sig-jump-1')).toBeVisible();
 
     // File > Export opens for a pre-typeset PDF with only its .quire file to choose
-    await page.getByTestId('ribbon-tab-file').click();
+    await openTab(page, 'file');
     await page.getByTestId('ribbon-export').click();
     const exportDialog = page.getByTestId('export-manuscript-dialog');
     await expect(exportDialog.getByTestId('export-format-quire')).toHaveAttribute('aria-checked', 'true');
     await expect(exportDialog.getByTestId('export-format-reading_pdf')).toHaveAttribute('aria-disabled', 'true');
     await page.getByTestId('export-manuscript-close').click();
     await expect(exportDialog).toBeHidden();
-    await page.getByTestId('ribbon-tab-impose').click();
+    await openTab(page, 'print');
     // Impose Sheets reads as up to date only on the Sheets view it would show; from Spread it
-    // still navigates there. A PDF keeps the Impose tab on Spread, so both are on screen.
+    // still navigates there. A PDF keeps the Print tab on Spread, so both are on screen.
     const imposeSheets = page.getByTestId('ribbon-impose-view');
     await expect(imposeSheets).toHaveAttribute('data-q-tip', 'Up to date');
     await expect(imposeSheets).toBeDisabled();
 
     // 3. Spread view renders source PDF pages and double-click does NOT open Text editor
     await page.getByTestId('view-mode-spread').click();
-    await expect(page.getByTestId('ribbon-tab-impose')).toHaveAttribute('aria-selected', 'true');
+    await expect(page.getByTestId('ribbon-tab-print')).toHaveAttribute('aria-selected', 'true');
     await expect(imposeSheets).toBeEnabled();
     await expect(page.getByTestId('ribbon-impose-download')).toBeEnabled();
     const spreadCanvas = page.getByTestId('spread-stage').locator('canvas').first();
@@ -524,7 +530,7 @@ test.describe('Direct PDF Import & Imposition Workflow (Dual Runtime)', () => {
 
     // Disabled ribbon tabs show not-allowed cursor.
     const disabledCursor = await page
-      .getByTestId('ribbon-tab-typeset')
+      .getByTestId('ribbon-tab-design')
       .evaluate((el) => getComputedStyle(el).cursor);
     expect(disabledCursor).toBe('not-allowed');
 
@@ -556,7 +562,7 @@ test.describe('Direct PDF Import & Imposition Workflow (Dual Runtime)', () => {
     await page.getByTestId('settings-dialog').getByRole('button', { name: 'Close' }).click();
 
     // Browser Storage keeps the edited page range. Local Native asks before replacing it.
-    await page.getByTestId('ribbon-tab-file').click();
+    await openTab(page, 'file');
     const choose = page.waitForEvent('filechooser');
     await page.getByTestId('ribbon-open-file').click();
     await (await choose).setFiles({
@@ -571,7 +577,7 @@ test.describe('Direct PDF Import & Imposition Workflow (Dual Runtime)', () => {
     await expect(page.getByTestId('project-title')).toHaveText('Crossmode Test Book');
     await expect(studio).toHaveAttribute('data-quire-source-kind', 'epub');
     await expect(page.getByTestId('typeset-craft-dialog')).toBeHidden();
-    await expect(page.getByTestId('ribbon-tab-typeset')).toBeEnabled();
+    await expect(page.getByTestId('ribbon-tab-design')).toBeEnabled();
   });
 
   test('a retyped range shares its pending reply while a changed range gets its own', async ({ page }) => {
@@ -620,7 +626,7 @@ test.describe('Direct PDF Import & Imposition Workflow (Dual Runtime)', () => {
       buffer: SAMPLE_EPUB,
     });
     await expect(page.getByTestId('project-title')).toHaveText('Crossmode Test Book');
-    await page.getByTestId('ribbon-tab-impose').click();
+    await openTab(page, 'print');
     await page.getByTestId('ribbon-impose-page-paper').click();
     const epubDialog = page.getByTestId('page-paper-dialog');
     await expect(epubDialog).toBeVisible();

@@ -282,7 +282,7 @@ describe('the check before a Print Sheets PDF', () => {
     await book.request((s) => s.requestExportPdf('imposed'));
     await act(async () => book.byTestId('preflight-change-sides')!.click());
     expect(book.read()).toBeNull();
-    expect(book.store.getState().ribbonTab).toBe('impose');
+    expect(book.store.getState().ribbonTab).toBe('print');
     expect(book.store.getState().activeModal).toEqual({ kind: 'imposeOptions', returnToPrintCheck: true });
     await book.request((s) => s.updateImposition({ duplex_mode: 'fronts_only' }));
     await book.request(async (s) => s.setImposeOptionsOpen(false));

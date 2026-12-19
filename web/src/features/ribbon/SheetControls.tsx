@@ -25,7 +25,7 @@ export interface SheetControlsProps {
 }
 
 /**
- * The Impose ribbon's sheet size, orientation, custom width and height, and fold. Page & Paper
+ * The Print ribbon's sheet size, orientation, custom width and height, and fold. Page & Paper
  * edits the same settings through the field definitions in `pagePaper/sheetFields.ts`, which share
  * this file's paper size list.
  */

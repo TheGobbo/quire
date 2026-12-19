@@ -7,6 +7,8 @@ import {
   importEpubFromWelcome,
   openOptionsSection,
   openStudio,
+  openTab,
+  settleAnimations,
   startTutorialFromWelcome,
 } from './helpers';
 
@@ -634,11 +636,11 @@ test.describe('Locale: pt-BR Studio completeness and error framing', () => {
 
     // Ribbon units (pt, Ent, Rec) render without clipping at 1366px and 1024px, and QNumberInput
     // steppers carry pt-BR aria-labels.
-    await page.getByTestId('ribbon-tab-typeset').click();
+    await openTab(page, 'design');
 
     for (const width of [1366, 1024]) {
       await page.setViewportSize({ width, height: 768 });
-      const unitCheck = await page.getByTestId('ribbon-panel-typeset').evaluate((panel) => {
+      const unitCheck = await page.getByTestId('ribbon-panel-design').evaluate((panel) => {
         const units = [...panel.querySelectorAll<HTMLElement>('[data-q-slot="number-input"] input + span')];
         return units.map((el) => {
           const range = document.createRange();
@@ -707,7 +709,7 @@ test.describe('Locale: pt-BR Studio completeness and error framing', () => {
     await expect(textView).not.toContainText('· chapter ·');
 
     // Rename dialog uses bookbinder copy ("Editar seção", "Título da seção", "Tipo de seção").
-    await page.getByTestId('ribbon-tab-structure').click();
+    await openTab(page, 'manuscript');
     await page.getByTestId('ribbon-rename-node').click();
     const rename = page.getByTestId('rename-node-dialog');
     await expect(rename).toBeVisible();
@@ -720,8 +722,8 @@ test.describe('Locale: pt-BR Studio completeness and error framing', () => {
 });
 
 const PREVIEW_SWITCHES = [
-  ['typeset', 'btn-more-typeset-options', 'book-preview-mode', 3],
-  ['impose', 'ribbon-impose-options', 'impose-preview-mode', 4],
+  ['design', 'btn-more-typeset-options', 'book-preview-mode', 3],
+  ['print', 'ribbon-impose-options', 'impose-preview-mode', 4],
 ] as const;
 
 for (const locale of ['en-US', 'pt-BR', 'es', 'fr', 'de'] as const) {
@@ -778,6 +780,8 @@ for (const locale of ['en-US', 'pt-BR', 'es', 'fr', 'de'] as const) {
 
     test('the guard bar and the export preflight pass the layout audit', async ({ page }) => {
       const audit = async (where: string) => {
+        // Colours are read at rest: a guard bar that opens under the pointer is still easing into hover.
+        await settleAnimations(page);
         const report = await page.evaluate(
           () =>
             (window as unknown as { __quireAgent: { auditLayout: () => GuardAudit } }).__quireAgent.auditLayout(),
@@ -799,7 +803,7 @@ for (const locale of ['en-US', 'pt-BR', 'es', 'fr', 'de'] as const) {
       ]) {
         await page.setViewportSize(size);
         const at = `${size.width}x${size.height}`;
-        await page.getByTestId('ribbon-tab-file').click();
+        await openTab(page, 'file');
         await page.getByTestId('ribbon-style-presets').click();
         const preset = page.getByTestId('preset-dialog');
         await page.getByTestId('preset-export-description').fill('Draft');
@@ -809,7 +813,7 @@ for (const locale of ['en-US', 'pt-BR', 'es', 'fr', 'de'] as const) {
         await preset.getByTestId('dialog-dirty-discard').click();
         await expect(preset).toBeHidden();
 
-        await page.getByTestId('ribbon-tab-impose').click();
+        await openTab(page, 'print');
         await page.getByTestId('ribbon-impose-download').click();
         const preflight = page.getByTestId('export-preflight-dialog');
         await expect(preflight).toBeVisible({ timeout: 60_000 });
@@ -871,7 +875,7 @@ test.describe('French chapter grouping', () => {
       buffer: Buffer.from('# A\n\nDébut\n\n# B\n\nSuite\n\n# C\n\n# D\n\nLa fin'),
     });
     await id('tree-node-1').click();
-    await id('ribbon-tab-structure').click();
+    await id('ribbon-tab-manuscript').click();
     await id('ribbon-group-nodes').click();
     await id('confirm-group-nodes').click();
     const dialog = id('group-nodes-dialog');
@@ -900,7 +904,7 @@ test.describe('German Smart Typography', () => {
       mimeType: 'text/markdown',
       buffer: Buffer.from('# Erstes Kapitel\n\nEin Buch...'),
     });
-    await page.getByTestId('ribbon-tab-edit').click();
+    await openTab(page, 'manuscript');
     await page.getByTestId('ribbon-smart-typography').click();
     await expect(page.getByTestId('edit-totals')).toContainText('1');
     await expect.poll(() => reviewPanelMisfits(page, 'edit-rules-pane')).toEqual([]);
@@ -914,7 +918,7 @@ for (const locale of ['en-US', 'pt-BR', 'es', 'fr', 'de'] as const) {
     test('the review footer and change rows fit the panel at its narrowest docked width', async ({ page }) => {
       await openStudio(page, { width: 760, height: 700 });
       await importEpubFromWelcome(page, 'review.epub', REVIEW_EPUB, 'The Bindery Chronicles');
-      await page.getByTestId('ribbon-tab-edit').click();
+      await openTab(page, 'manuscript');
 
       for (const { name, panel, apply } of REVIEW_PANELS) {
         if (panel === 'smart-typography-dialog') {

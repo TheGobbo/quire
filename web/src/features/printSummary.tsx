@@ -110,7 +110,7 @@ export function flipInstruction(t: Translate, imp: Pick<ImpositionSpec, 'flip_ed
   return t(imp.flip_edge === 'short_edge' ? 'print.flipShort' : 'print.flipLong');
 }
 
-/** The printer passes, named alike on the Impose ribbon and in Impose Options. */
+/** The printer passes, named alike on the Print ribbon and in Impose Options. */
 export const DUPLEX_MODES = [
   { value: 'duplex', label: 'impose.duplexAuto' },
   { value: 'manual_duplex', label: 'impose.duplexManual' },

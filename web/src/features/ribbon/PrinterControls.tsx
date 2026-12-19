@@ -13,7 +13,7 @@ export interface PrinterControlsProps {
 }
 
 /**
- * The Impose ribbon's printer mode over its flip edge. Impose & Sewing Options edits the same two
+ * The Print ribbon's printer mode over its flip edge. Impose & Sewing Options edits the same two
  * settings with the same words; its copies carry a `-dialog` test id because the ribbon stays
  * mounted behind the modal.
  */

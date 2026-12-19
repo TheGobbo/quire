@@ -2,7 +2,7 @@ import type { Page } from '@playwright/test';
 import { expect, test } from './test';
 import { buildSampleEpub } from './fixtures';
 import { whilePending } from './pendingOperation';
-import { expectTreesCaughtUp, importEpubFromWelcome, openStudio, revealTreeRow } from './helpers';
+import { expectTreesCaughtUp, importEpubFromWelcome, openStudio, openTab, revealTreeRow } from './helpers';
 
 /**
  * The chapter tree of a 3,000-chapter book mounts what is on screen, before and after the book
@@ -122,7 +122,7 @@ test.describe('Large book chapter tree', () => {
 
     // Split into Books opens without mounting the book in the Studio's tree, and without
     // loading it: a full load would not show in the mounted rows, so count the loaded ones.
-    await page.getByTestId('ribbon-tab-structure').click();
+    await openTab(page, 'manuscript');
     await page.getByTestId('ribbon-split-books').click();
     const dialog = page.getByTestId('split-books-dialog');
     await expect(dialog.locator('[data-testid^="split-here-"]').first()).toBeVisible({ timeout: 120_000 });
@@ -343,10 +343,10 @@ test.describe('Chapter inclusion focus', () => {
   async function splitAndSelect(page: Page) {
     const id = (name: string) => page.getByTestId(name);
     await id('tree-node-3').click();
-    await id('ribbon-tab-structure').click();
+    await id('ribbon-tab-manuscript').click();
     await id('ribbon-split-here').click();
     await id('book-tree-1').getByTestId('tree-node-2').click();
-    await id('ribbon-tab-edit').click();
+    await id('ribbon-tab-manuscript').click();
     await expect(id('block-prose-2-0')).toContainText('Lantern 2.');
     return id;
   }
@@ -434,7 +434,7 @@ test('Group chapters reaches the last sibling without expanding the sidebar wind
   const more = page.getByTestId('btn-load-more-nodes');
   const before = await more.innerText();
   await page.getByTestId('tree-node-2').click();
-  await page.getByTestId('ribbon-tab-structure').click();
+  await openTab(page, 'manuscript');
   const group = page.getByTestId('ribbon-group-nodes');
   await group.click();
   const picker = page.getByTestId('group-node-picker');
@@ -469,7 +469,7 @@ test.describe('Group Nodes on touch screens', () => {
     const title = 'Forty Folios';
     const book = buildSampleEpub({ title, chapters: 40, paragraphsPerChapter: 1 });
     await importEpubFromWelcome(page, 'forty.epub', book, title);
-    await page.getByTestId('ribbon-tab-structure').tap();
+    await page.getByTestId('ribbon-tab-manuscript').tap();
     await page.getByTestId('ribbon-group-nodes').tap();
     const picker = page.getByTestId('group-node-picker');
     const rows = picker.getByRole('checkbox');

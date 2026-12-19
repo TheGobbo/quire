@@ -872,6 +872,28 @@ export function createEditorSlice(
       const totalBlocks = Math.max(1, ch.total_blocks);
       const readingBlock = rt.textReadingBlockByNode.get(nodeId) ?? 0;
 
+      // A Part or Book picked in the tree opens its first chapter in Text. Until the reader moves
+      // into that chapter, Spread shows the container's own divider page, as a pick on Spread does.
+      const picked = s.selectedNodeId;
+      const pickedAt = picked !== null && picked !== nodeId ? chapterLocation(s.structure, picked) : null;
+      if (picked !== null && pickedAt?.container && pickedAt.leafId === nodeId && readingBlock === 0) {
+        const divider = s.diagnostics?.special_pages?.find(
+          (p) => p.kind === 'divider_page' && p.node_id === picked,
+        );
+        if (s.compiledPdfBytes && s.diagnostics && divider) {
+          rt.lastSyncedSpreadSeq = rt.spreadNavSeq;
+          rt.lastSyncedTextSeq = rt.textNavSeq;
+          set({ activeSpreadPage: divider.page });
+          return;
+        }
+        if (!s.compiledPdfBytes && s.capabilities.can_preview_chapter) {
+          rt.lastSyncedSpreadSeq = rt.spreadNavSeq;
+          rt.lastSyncedTextSeq = rt.textNavSeq;
+          if (s.chapterPreview?.node_id !== picked) void internals.refreshQuickPreview(s.activeVolumeId, picked);
+          return;
+        }
+      }
+
       if (s.compiledPdfBytes && s.diagnostics) {
         if (!textMoved) return;
         const metric = s.diagnostics.chapters.find((c) => c.node_id === nodeId);

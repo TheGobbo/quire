@@ -562,7 +562,7 @@ describe('quire-core mirror parity', () => {
     for (const side of ['typography', 'imposition'] as const) {
       expect([...named[side]].filter((key) => !core[side].includes(key)), side).toEqual([]);
     }
-    // What no dialog resets: the body type, which the Typeset ribbon sets inline.
+    // What no dialog resets: the body type, which the Design ribbon sets inline.
     expect(core.typography.filter((key) => !named.typography.has(key)).sort()).toEqual([
       'font_family', 'font_size_pt', 'hyphenate', 'indent_em', 'justify', 'leading_pt', 'widow_orphan_control',
     ]);
@@ -945,7 +945,7 @@ describe('quire-core mirror parity', () => {
     }
   });
 
-  it('keeps the bookless Impose ribbon placeholders equal to the core defaults and sheet range', () => {
+  it('keeps the bookless Print ribbon placeholders equal to the core defaults and sheet range', () => {
     initSync({ module: readFileSync(path.join(REPO_ROOT, 'web/src/wasm-pkg/quire_wasm_bg.wasm')) });
     const session = new WasmQuireSession();
     try {

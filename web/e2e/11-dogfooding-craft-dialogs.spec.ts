@@ -13,6 +13,7 @@ import {
   openOptionsSection,
   openSignatures,
   openStudio,
+  openTab,
   startTutorialFromWelcome,
 } from './helpers';
 
@@ -131,22 +132,25 @@ test.describe('Craft Dialogs, Previews, Custom Pages & Perf Coalescing', () => {
     // 1. Structure > Exclude Boilerplate is disabled (not hidden, so the ribbon never reflows) on
     //    import because auto-detected boilerplate (Table of Contents + Project Gutenberg License)
     //    is already excluded.
-    await page.getByTestId('ribbon-tab-structure').click();
+    await openTab(page, 'manuscript');
     const excludeCommand = page.getByTestId('ribbon-exclude-boilerplate');
     await expect(excludeCommand).toBeDisabled();
     await expect(page.getByTestId('boilerplate-count-badge')).toHaveCount(0);
 
-    // 2. Selecting an excluded boilerplate chapter shows dismissible yellow banner (×) AND lists it in Craft Inspector
+    // 2. Selecting an excluded boilerplate chapter on Spread shows dismissible yellow banner (×) AND
+    //    lists it in Craft Inspector. The Manuscript tab shows Text, so the banner waits for Spread.
     const excludedNode = page
       .locator('[data-testid^="tree-node-"]')
       .filter({ hasText: /Table of Contents/i })
       .first();
+    await page.getByTestId('view-mode-spread').click();
     await excludedNode.click();
     const banner = page.getByTestId('excluded-chapter-banner');
     await expect(banner).toBeVisible({ timeout: 15_000 });
 
     // Re-include it -> Exclude Boilerplate enables with a count badge; run it -> disabled again.
     await page.getByTestId('btn-reinclude-chapter').click();
+    await openTab(page, 'manuscript');
     await expect(excludeCommand).toBeEnabled({ timeout: 15_000 });
     await expect(page.getByTestId('boilerplate-count-badge')).toHaveText('1');
     await excludeCommand.click();
@@ -154,6 +158,7 @@ test.describe('Craft Dialogs, Previews, Custom Pages & Perf Coalescing', () => {
     await expect(page.getByTestId('boilerplate-count-badge')).toHaveCount(0);
 
     // Re-select the excluded chapter, dismiss the yellow banner with ×, and confirm it remains in Craft Inspector
+    await page.getByTestId('view-mode-spread').click();
     await excludedNode.click();
     await expect(banner).toBeVisible({ timeout: 15_000 });
     await page.getByTestId('btn-dismiss-excluded-banner').click();
@@ -169,7 +174,7 @@ test.describe('Craft Dialogs, Previews, Custom Pages & Perf Coalescing', () => {
     await page.getByTestId('status-inspector-toggle').click();
 
     // 3. Hammering Typeset > Hyphenate 11 times rapidly stays snappy (optimistic + coalesced, no queue freeze)
-    await page.getByTestId('ribbon-tab-typeset').click();
+    await openTab(page, 'design');
     const hyphSwitch = page.getByTestId('switch-hyphenate');
     const initialChecked = await hyphSwitch.getAttribute('aria-checked');
     const t0 = Date.now();
@@ -194,7 +199,7 @@ test.describe('Craft Dialogs, Previews, Custom Pages & Perf Coalescing', () => {
     );
 
     // 1. Split the chronicle into physical books (~120 pp each): one sidebar folder per book
-    await page.getByTestId('ribbon-tab-structure').click();
+    await openTab(page, 'manuscript');
     await page.getByTestId('ribbon-split-books').click();
     await expect(page.getByTestId('split-books-dialog')).toBeVisible();
     await page.getByTestId('split-target-pages').fill('120');
@@ -235,6 +240,7 @@ test.describe('Craft Dialogs, Previews, Custom Pages & Perf Coalescing', () => {
       .filter({ hasText: /^Book 1\b/i })
       .first();
     await expect(book1Node).toBeVisible({ timeout: 15_000 });
+    await page.getByTestId('view-mode-spread').click();
     await book1Node.getByText('Book 1', { exact: true }).click();
     await expect(page.getByTestId('divider-preview-banner')).toBeVisible({ timeout: 15_000 });
     await expect(page.getByTestId('preview-svg-page-1')).toBeVisible();
@@ -254,7 +260,7 @@ test.describe('Craft Dialogs, Previews, Custom Pages & Perf Coalescing', () => {
 
     // 4. Upload a scene-break ornament and verify Book Options renders the real ornament image,
     //    toggles Headers visibly on Body Spread, aligns Drop Cap Lines & Gap, and defaults TOC depth to 2!
-    await page.getByTestId('ribbon-tab-file').click();
+    await openTab(page, 'file');
     await page.getByTestId('ribbon-manage-assets').click();
     await expect(page.getByTestId('assets-dialog')).toBeVisible();
     await page.getByTestId('assets-ornament-file').setInputFiles({
@@ -267,7 +273,7 @@ test.describe('Craft Dialogs, Previews, Custom Pages & Perf Coalescing', () => {
     });
     await page.getByTestId('assets-dialog').getByRole('button', { name: 'Close' }).click();
 
-    await page.getByTestId('ribbon-tab-typeset').click();
+    await openTab(page, 'design');
     await page.getByTestId('btn-more-typeset-options').click();
     const bookOpt = page.getByTestId('typeset-craft-dialog');
     await expect(bookOpt).toBeVisible();
@@ -316,7 +322,7 @@ test.describe('Craft Dialogs, Previews, Custom Pages & Perf Coalescing', () => {
     await expect(page.getByTestId('page-design-dialog')).toBeHidden();
 
     // An open Edit Review group row inside "Book 1" keeps its container path tip.
-    await page.getByTestId('ribbon-tab-edit').click();
+    await openTab(page, 'manuscript');
     await page.getByTestId('ribbon-smart-typography').click();
     const smart = page.getByTestId('smart-typography-dialog');
     await expect(smart.getByTestId('edit-totals')).toContainText(/changes/, { timeout: 30_000 });
@@ -341,7 +347,7 @@ test.describe('Craft Dialogs, Previews, Custom Pages & Perf Coalescing', () => {
     await importPdfFromWelcome(page, 'giant-300.pdf', BIG_PDF_300, 'Giant Compendium');
 
     // 300 pages in Folio (4 pp/sheet) = 75 sheets (> 64 booklet ceiling!)
-    await page.getByTestId('ribbon-tab-impose').click();
+    await openTab(page, 'print');
     await expect(page.getByTestId('imposed-sheet-stage')).toBeVisible({ timeout: 30_000 });
 
     // 1. Imposition & Sewing Options: Front/Back/Folding preview tabs work
@@ -466,7 +472,7 @@ test.describe('Craft Dialogs, Previews, Custom Pages & Perf Coalescing', () => {
     );
 
     // 1. Lowering Width % on a naturally capped 96x96 illustration keeps the cap on and never drops DPI.
-    await page.getByTestId('ribbon-tab-edit').click();
+    await openTab(page, 'manuscript');
     await page.getByTestId('ribbon-open-images').click();
     const imgDialog = page.getByTestId('images-dialog');
     await expect(imgDialog).toBeVisible();
@@ -491,7 +497,7 @@ test.describe('Craft Dialogs, Previews, Custom Pages & Perf Coalescing', () => {
     await expect(imgDialog).toBeHidden();
 
     // 2. Low-resolution 96x96 PNG on Title Page warns in Page Design, Status Bar, Inspector, and Reading PDF preflight.
-    await page.getByTestId('ribbon-tab-typeset').click();
+    await openTab(page, 'design');
     await page.getByTestId('btn-more-typeset-options').click();
     await openOptionsSection(page, 'pages');
     await page.getByTestId('book-options-customize-pages').click();
@@ -556,7 +562,7 @@ test.describe('Craft Dialogs, Previews, Custom Pages & Perf Coalescing', () => {
     await expect(page.getByTestId('sig-dialog-legend')).toContainText('Blank (printer adds) (0)');
     await page.getByTestId('signatures-dialog').getByRole('button', { name: 'Close' }).click();
 
-    await page.getByTestId('ribbon-tab-typeset').click();
+    await openTab(page, 'design');
     await page.getByTestId('btn-more-typeset-options').click();
     await openOptionsSection(page, 'pages');
     await page.getByTestId('switch-toc-enabled').click();
@@ -631,7 +637,7 @@ test.describe('Craft Dialogs, Previews, Custom Pages & Perf Coalescing', () => {
     await page.getByTestId('craft-inspector-close').click();
 
     // Illustrations Studio uses the exact same 200+ DPI threshold copy.
-    await page.getByTestId('ribbon-tab-edit').click();
+    await openTab(page, 'manuscript');
     await page.getByTestId('ribbon-open-images').click();
     const imgDialog = page.getByTestId('images-dialog');
     await expect(imgDialog).toBeVisible();
@@ -877,7 +883,7 @@ test.describe('Craft Dialogs, Previews, Custom Pages & Perf Coalescing', () => {
         expect(audit.runtimeErrors, section).toEqual([]);
       }
     };
-    await page.getByTestId('ribbon-tab-impose').click();
+    await openTab(page, 'print');
     await page.getByTestId('ribbon-impose-options').click();
     const imposeDialog = page.getByTestId('impose-options-dialog');
     await expect(imposeDialog).toBeVisible();
@@ -916,7 +922,7 @@ test.describe('Craft Dialogs, Previews, Custom Pages & Perf Coalescing', () => {
     await expect(sigDialog).toBeHidden();
 
     // 3. IllustrationsDialog flushes caption cleanly on Escape (commit-on-blur, no dirty guard).
-    await page.getByTestId('ribbon-tab-edit').click();
+    await openTab(page, 'manuscript');
     await page.getByTestId('ribbon-open-images').click();
     const imgDialog = page.getByTestId('images-dialog');
     await expect(imgDialog).toBeVisible();
@@ -985,7 +991,7 @@ test.describe('Craft Dialogs, Previews, Custom Pages & Perf Coalescing', () => {
   }) => {
     await openStudio(page, { width: 1366, height: 800 });
     await importEpubFromWelcome(page, 'canterville-ghost.epub', TUTORIAL_EPUB, 'The Canterville Ghost');
-    await page.getByTestId('ribbon-tab-typeset').click();
+    await openTab(page, 'design');
     await page.getByTestId('btn-more-typeset-options').click();
     await expect(page.getByTestId('typeset-craft-dialog')).toBeVisible();
     await openOptionsSection(page, 'heads');
@@ -1040,7 +1046,7 @@ test.describe('Craft Dialogs, Previews, Custom Pages & Perf Coalescing', () => {
     );
 
     // 1. Book Options bidirectional preview links + Ctrl+wheel on QSelect and QNumberInput.
-    await page.getByTestId('ribbon-tab-typeset').click();
+    await openTab(page, 'design');
     await page.getByTestId('btn-more-typeset-options').click();
     const bookDialog = page.getByTestId('typeset-craft-dialog');
     await expect(bookDialog).toBeVisible();
@@ -1197,7 +1203,7 @@ test.describe('Craft Dialogs, Previews, Custom Pages & Perf Coalescing', () => {
 
     // 2. A read-only QNumberInput (`input-creep-mm` in Auto creep mode) ignores Ctrl+wheel without
     // calling preventDefault. (A disabled select does too: QSelect.wheel.test.tsx.)
-    await page.getByTestId('ribbon-tab-impose').click();
+    await openTab(page, 'print');
     await page.getByTestId('ribbon-impose-options').click();
     const imposeDialog = page.getByTestId('impose-options-dialog');
     await expect(imposeDialog).toBeVisible();
@@ -1214,7 +1220,7 @@ test.describe('Craft Dialogs, Previews, Custom Pages & Perf Coalescing', () => {
     await expect(imposeDialog).toBeHidden();
 
     // 3. ImagesDialog preview-to-setting link: clicking caption focuses caption input on both inline and bleed plate.
-    await page.getByTestId('ribbon-tab-edit').click();
+    await openTab(page, 'manuscript');
     await page.getByTestId('ribbon-open-images').click();
     const imgDialog = page.getByTestId('images-dialog');
     await expect(imgDialog).toBeVisible();
@@ -1245,13 +1251,13 @@ test.describe('Craft Dialogs, Previews, Custom Pages & Perf Coalescing', () => {
     const expectClear = (name: string) =>
       expectClearTip(page, id(name), '[data-q-dialog-footer], [data-q-dialog-dismiss], [data-agent-watch]');
 
-    await id('ribbon-tab-edit').click();
+    await id('ribbon-tab-design').click();
     await id('ribbon-book-pages').click();
     await expectClear('book-pages-show-in-spread');
     await id('book-pages-close').click();
     await expect(id('hover-tooltip')).toBeHidden();
 
-    await id('ribbon-tab-edit').click();
+    await id('ribbon-tab-manuscript').click();
     await id('ribbon-open-images').click();
     await expectClear('image-toggle-original');
     await expectClear('image-width-note');
@@ -1260,7 +1266,7 @@ test.describe('Craft Dialogs, Previews, Custom Pages & Perf Coalescing', () => {
     await expect(id('hover-tooltip')).toBeHidden();
 
     await page.setViewportSize({ width: 390, height: 300 });
-    await id('ribbon-tab-typeset').click();
+    await id('ribbon-tab-design').click();
     await id('btn-more-typeset-options').click();
     await expectClear('book-options-preview-fidelity');
   });
@@ -1300,7 +1306,7 @@ test.describe('Craft Dialogs, Previews, Custom Pages & Perf Coalescing', () => {
     await closeTutorialGuide(page);
 
     // Beside the Illustrations subject list, the DPI badge shows its advice above itself.
-    await page.getByTestId('ribbon-tab-edit').click();
+    await openTab(page, 'manuscript');
     await page.getByTestId('ribbon-open-images').click();
     const imgDialog = page.getByTestId('images-dialog');
     await expect(imgDialog.getByTestId('images-rail-list')).toBeVisible();
@@ -1314,7 +1320,7 @@ test.describe('Craft Dialogs, Previews, Custom Pages & Perf Coalescing', () => {
     await expect(imgDialog).toBeHidden();
 
     // While a select's list floats open, neither its trigger nor another control shows a tip.
-    await page.getByTestId('ribbon-tab-typeset').click();
+    await openTab(page, 'design');
     const trim = page.getByTestId('select-font-family');
     await trim.hover();
     await expect(tip).toBeVisible({ timeout: 2_000 });

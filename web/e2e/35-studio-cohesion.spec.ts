@@ -1,6 +1,6 @@
 import { expect, test, type Page } from './test';
 import { buildSampleEpub, buildSamplePdf } from './fixtures';
-import { dismissVisibleNotices, importEpubFromWelcome, importPdfFromWelcome, openStudio } from './helpers';
+import { dismissVisibleNotices, importEpubFromWelcome, importPdfFromWelcome, openStudio, openTab } from './helpers';
 
 const title = 'The Bindery Chronicles';
 const book = buildSampleEpub({ title, chapters: 4, paragraphsPerChapter: 4 });
@@ -13,8 +13,11 @@ async function openBook(page: Page, width: number, height: number) {
   await page.evaluate(() => document.fonts.ready);
 }
 
+/** The pane splitters: a ribbon's group separators are drawn rules, not handles. */
+const splitters = (page: Page) => page.locator('[role="separator"]:not([data-q-slot="ribbon-separator"]):visible');
+
 async function openReview(page: Page) {
-  await page.getByTestId('ribbon-tab-edit').click();
+  await openTab(page, 'manuscript');
   await page.getByTestId('ribbon-smart-typography').click();
   await expect(page.getByTestId('edit-review-tree')).toBeVisible();
 }
@@ -22,7 +25,7 @@ async function openReview(page: Page) {
 test('narrowing the sidebar preserves readable rule names, checkboxes and separate examples', async ({ page }) => {
   await openBook(page, 1366, 768);
   await openReview(page);
-  const grip = (await page.getByRole('separator').first().boundingBox())!;
+  const grip = (await splitters(page).first().boundingBox())!;
   const y = grip.y + grip.height / 2;
   await page.mouse.move(grip.x + grip.width / 2, y);
   await page.mouse.down();
@@ -83,7 +86,7 @@ test('review columns stay aligned and a pinned chapter leaves every focused chan
 
 test('long replacements fit each review row and keep the full change in its tip', async ({ page }) => {
   await openBook(page, 1024, 768);
-  await page.getByTestId('ribbon-tab-edit').click();
+  await openTab(page, 'manuscript');
   await page.getByTestId('ribbon-find-replace').click();
   const replacement = 'an artisan with a remarkable talent for binding and repairing books';
   await page.getByTestId('input-find-text').fill('craftsperson');
@@ -106,7 +109,7 @@ test('long replacements fit each review row and keep the full change in its tip'
 test('compact review has one rules drawer, a keyboard splitter and a visible apply action', async ({ page }) => {
   await openBook(page, 700, 700);
   await openReview(page);
-  const grip = page.getByRole('separator');
+  const grip = splitters(page);
   const panel = page.getByTestId('smart-typography-dialog');
   for (const [width, height, key] of [[700, 700, 'ArrowDown'], [667, 375, 'ArrowRight']] as const) {
     await page.setViewportSize({ width, height });
@@ -176,7 +179,7 @@ test.describe('touch studio', () => {
 
   test('landscape keeps both search rows above the status bar with a scrollable manuscript', async ({ page }) => {
     await openBook(page, 844, 390);
-    await page.getByTestId('ribbon-tab-edit').click();
+    await openTab(page, 'manuscript');
     await page.getByTestId('ribbon-find-replace').click();
     await page.getByTestId('input-find-text').fill('stitch');
     await page.getByTestId('input-replace-text').fill('seam');
@@ -202,7 +205,7 @@ test.describe('touch studio', () => {
       await expect(page.getByTestId('btn-smart-apply')).toBeInViewport({ ratio: 0.99 });
       await expect(page.getByTestId('text-edit-scroll')).toBeInViewport();
     }
-    const edit = page.getByTestId('ribbon-tab-edit');
+    const edit = page.getByTestId('ribbon-tab-manuscript');
     const collapse = page.getByTestId('ribbon-collapse');
     for (const [width, height] of [[540, 375], [667, 375]]) {
       await page.setViewportSize({ width, height });
@@ -243,7 +246,7 @@ test.describe('touch studio', () => {
 
   test('quick find fields align across phone sizes and all its compact tools share one touch height', async ({ page }) => {
     await openBook(page, 390, 844);
-    await page.getByTestId('ribbon-tab-edit').click();
+    await openTab(page, 'manuscript');
     await page.getByTestId('ribbon-find-replace').click();
     const query = page.getByTestId('input-find-text');
     const replace = page.getByTestId('input-replace-text');

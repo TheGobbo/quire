@@ -170,7 +170,7 @@ export function ImposedSheetView({ sewingSide }: { sewingSide?: number | null })
       !signaturesDialogOpen &&
       structure &&
       !oversize &&
-      (ribbonTab === 'impose' || isPdfProject) &&
+      (ribbonTab === 'print' || isPdfProject) &&
       compileState !== 'imposing' &&
       compileState !== 'compiling' &&
       compileState !== 'error'

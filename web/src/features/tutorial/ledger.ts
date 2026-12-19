@@ -216,7 +216,7 @@ export function studioProbes(): TutorialSlice[] {
   const out: TutorialSlice[] = [];
   for (const view of [{ canvasView: 'spread' }, { canvasView: 'edit' }, { canvasView: 'edit', rightToolPanel: 'smart' }] as const) {
     for (const activeModal of [null, { kind: 'bookOptions' }, { kind: 'imposeOptions' }] as const) {
-      for (const ribbonTab of ['edit', 'typeset', 'impose'] as const) {
+      for (const ribbonTab of ['manuscript', 'design', 'print'] as const) {
         for (const inspector of [
           { inspectorOpen: false, inspectorOpenSections: [] },
           { inspectorOpen: true, inspectorOpenSections: [] },

@@ -11,6 +11,7 @@ import {
   openOptionsSection,
   openPagePaper,
   openStudio,
+  openTab,
   readDownloadBuffer,
   startTutorialFromWelcome,
 } from './helpers';
@@ -26,7 +27,7 @@ import {
  * plain command, no titles above ribbon fields, and no horizontal scroll at 1366.
  */
 
-const TABS = ['file', 'structure', 'edit', 'typeset', 'impose'] as const;
+const TABS = ['file', 'manuscript', 'design', 'print'] as const;
 const MIN_SEPARATOR_SPACE = 8;
 /** Ink edges round to whole pixels and glyphs carry side bearings. */
 const INK_TOLERANCE = 2;
@@ -398,10 +399,10 @@ test('reopened fractional values fit each ribbon and survive leaving the fields'
   await expect(id('project-title')).toHaveText(title);
   for (const width of [1366, 1241, 1200, 1024]) {
     await page.setViewportSize({ width, height: 768 });
-    for (const tab of ['typeset', 'impose'] as const) {
+    for (const tab of ['design', 'print'] as const) {
       await id(`ribbon-tab-${tab}`).click();
       const panel = id(`ribbon-panel-${tab}`);
-      const typeset = tab === 'typeset';
+      const typeset = tab === 'design';
       const fieldId = typeset ? 'input-font-size' : 'input-sheet-width';
       const field = id(fieldId);
       await expect(field).toHaveValue(typeset ? '11.25' : '297.625');
@@ -449,7 +450,7 @@ async function expectCustomSheetRow(page: Page, customLabel: string) {
     'input-sheet-height',
     'select-impose-format',
   ] as const;
-  const boxes = await page.getByTestId('ribbon-panel-impose').evaluate((panel, list) => {
+  const boxes = await page.getByTestId('ribbon-panel-print').evaluate((panel, list) => {
     const box = (sel: string) => {
       const el = panel.querySelector(`[data-testid="${sel}"]`)!;
       return (el.closest('[data-q-slot="number-input"]') ?? el).getBoundingClientRect();
@@ -538,7 +539,8 @@ for (const locale of ALL_LOCALES) {
       await expect(id('excluded-badge-2')).toBeVisible();
       await page.keyboard.press('Control+z');
       await expect(id('btn-redo')).toBeEnabled();
-      await id('ribbon-tab-structure').tap();
+      // A tab on Spread, so the Text view first draws at the new size when Manuscript opens it.
+      await id('ribbon-tab-design').tap();
       const initial = (await id('top-bar').boundingBox())!.height;
       // Resize the active tab after load. A browser text preference can change with no window resize.
       await page.evaluate(async () => {
@@ -590,8 +592,8 @@ test.describe('focus in the touch ribbon', () => {
       await document.fonts.ready;
       document.documentElement.style.fontSize = '17.5px';
     });
-    const panel = page.getByTestId('ribbon-panel-impose');
-    await page.getByTestId('ribbon-tab-impose').tap();
+    const panel = page.getByTestId('ribbon-panel-print');
+    await page.getByTestId('ribbon-tab-print').tap();
     await expect(panel).toBeVisible();
     await settleRibbon(page);
     const commands = await panel.locator('button').filter({
@@ -607,13 +609,15 @@ test.describe('focus in the touch ribbon', () => {
       }
       commands.reverse();
     }
+    // The first labelled command, Binding's Signatures, has the focus again.
+    await expect(commands[0]).toHaveAttribute('data-testid', 'ribbon-signatures-map');
     await page.keyboard.press('Enter');
-    await expect(page.getByTestId('impose-options-dialog')).toBeVisible();
+    await expect(page.getByTestId('signatures-dialog')).toBeVisible();
   });
 
-  test('a tablet opens Page & Paper from a 36x24 launcher that leaves the Impose ribbon its width', async ({ page }) => {
+  test('a tablet opens Page & Paper from a 36x24 launcher that leaves the Print ribbon its width', async ({ page }) => {
     await openTutorial(page, { width: 1024, height: 768 });
-    await page.getByTestId('ribbon-tab-impose').tap();
+    await page.getByTestId('ribbon-tab-print').tap();
     await settleRibbon(page);
     const launcher = page.getByTestId('ribbon-impose-page-paper');
     for (const custom of [false, true]) {
@@ -625,7 +629,7 @@ test.describe('focus in the touch ribbon', () => {
       const box = (await launcher.boundingBox())!;
       expect(box.width, `custom ${custom}: width`).toBeGreaterThanOrEqual(36);
       expect(box.height, `custom ${custom}: height`).toBeGreaterThanOrEqual(24);
-      expect((await measureTab(page, 'impose')).overflow, `custom ${custom}: track`).toBe(0);
+      expect((await measureTab(page, 'print')).overflow, `custom ${custom}: track`).toBe(0);
       await expectCleanBars(page, `touch impose, custom ${custom}`);
     }
     await launcher.tap();
@@ -634,7 +638,7 @@ test.describe('focus in the touch ribbon', () => {
 
   test('tapping a number field at the track edge leaves its caret under the pointer', async ({ page }) => {
     await openTutorial(page, { width: 880, height: 768 });
-    await page.getByTestId('ribbon-tab-typeset').tap();
+    await page.getByTestId('ribbon-tab-design').tap();
     const field = page.getByTestId('input-font-size');
     await field.evaluate(el => el.scrollIntoView({ block: 'nearest', inline: 'end' }));
     await settleRibbon(page);
@@ -647,7 +651,7 @@ test.describe('focus in the touch ribbon', () => {
 
   test('a switch at the edge of the track stays under the pointer for a second tap', async ({ page }) => {
     await openTutorial(page, { width: 880, height: 768 });
-    await page.getByTestId('ribbon-tab-typeset').tap();
+    await page.getByTestId('ribbon-tab-design').tap();
     const toggle = page.getByTestId('switch-justify');
     await toggle.evaluate((el) => el.scrollIntoView({ block: 'nearest', inline: 'end' }));
     await settleRibbon(page);
@@ -677,13 +681,13 @@ test.describe('focus in the touch ribbon', () => {
       }
     };
 
-    await id('ribbon-tab-impose').tap();
+    await id('ribbon-tab-print').tap();
     await id('ribbon-impose-view').focus();
     await page.keyboard.press('Tab');
     await expect(id('ribbon-impose-download')).toBeFocused();
     await resizeWithFocus(id('ribbon-impose-download'));
 
-    await id('ribbon-tab-typeset').tap();
+    await id('ribbon-tab-design').tap();
     const field = id('input-font-size');
     await field.fill('11.25');
     await resizeWithFocus(field, page.locator('[data-q-slot="number-input"]').filter({ has: field }));
@@ -745,14 +749,14 @@ for (const locale of ['pt-BR', 'es', 'fr', 'de'] as const) {
       const title = (await page.getByTestId('project-title').boundingBox())!;
       expect(title.width, 'book title stays legible').toBeGreaterThanOrEqual(80);
 
-      await page.getByTestId('ribbon-tab-impose').click();
+      await openTab(page, 'print');
       const cat = CATALOGS[locale];
-      // The longest labels: the custom sheet keeps one field height, and the Impose ribbon fits
+      // The longest labels: the custom sheet keeps one field height, and the Print ribbon fits
       // without scrolling, its last track command on screen.
       if (locale === 'de' || locale === 'fr' || locale === 'es') {
         await expectCustomSheetRow(page, cat['common.customMm']);
         await expectCleanBars(page, 'impose with a custom sheet');
-        const track = page.getByTestId('ribbon-panel-impose').locator('[data-q-slot="ribbon-track"]');
+        const track = page.getByTestId('ribbon-panel-print').locator('[data-q-slot="ribbon-track"]');
         expect(
           await track.evaluate((el) => el.scrollWidth - el.clientWidth),
           'impose ribbon with a custom sheet scrolls',
@@ -821,8 +825,8 @@ for (const locale of ALL_LOCALES) {
         }
       }
 
-      await page.getByTestId('ribbon-tab-typeset').click();
-      const panel = page.getByTestId('ribbon-panel-typeset');
+      await openTab(page, 'design');
+      const panel = page.getByTestId('ribbon-panel-design');
       const track = panel.locator('[data-q-slot="ribbon-track"]');
       const next = panel.locator('[data-q-slot="ribbon-scroll-next"]');
       const prev = panel.locator('[data-q-slot="ribbon-scroll-prev"]');
@@ -886,7 +890,7 @@ test.describe('sheet orientation pair', () => {
 
   test('ribbon and dialog show one orientation, and picking the shown one changes nothing', async ({ page }) => {
     await openTutorial(page, viewport);
-    await page.getByTestId('ribbon-tab-impose').click();
+    await openTab(page, 'print');
     await expect(sheetSelect(page)).toContainText('297 × 210 mm');
     await expect(page.getByTestId('sheet-orientation-landscape')).toHaveAttribute('aria-checked', 'true');
 
@@ -913,7 +917,7 @@ test.describe('sheet orientation pair', () => {
 
   test('quick clicks settle on the last orientation picked', async ({ page }) => {
     await openTutorial(page, viewport);
-    await page.getByTestId('ribbon-tab-impose').click();
+    await openTab(page, 'print');
     await page.getByTestId('sheet-orientation-portrait').click();
     await page.getByTestId('sheet-orientation-landscape').click();
     await page.getByTestId('sheet-orientation-portrait').click();
@@ -923,7 +927,7 @@ test.describe('sheet orientation pair', () => {
 
   test('a typed custom width is kept when the orientation changes at once', async ({ page }) => {
     await openTutorial(page, viewport);
-    await page.getByTestId('ribbon-tab-impose').click();
+    await openTab(page, 'print');
     await sheetSelect(page).click();
     await page.getByRole('option', { name: 'Custom (mm)' }).click();
     const width = page.getByTestId('input-sheet-width');
@@ -937,7 +941,7 @@ test.describe('sheet orientation pair', () => {
 
   test('a fractional sheet stays editable in both controls until a preset is selected', async ({ page }) => {
     await openTutorial(page, viewport);
-    await page.getByTestId('ribbon-tab-impose').click();
+    await openTab(page, 'print');
     await sheetSelect(page).click();
     await page.getByRole('option', { name: 'Custom (mm)' }).click();
     const width = page.getByTestId('input-sheet-width');
@@ -992,7 +996,7 @@ for (const locale of ALL_LOCALES) {
           titleLegible: true, tabsClear: true, controlsFit: true,
         });
         const positions: number[] = [];
-        for (const tab of ['typeset', 'edit', 'impose']) {
+        for (const tab of ['design', 'manuscript', 'print']) {
           await page.getByTestId(`ribbon-tab-${tab}`).click();
           await expect(page.getByTestId(`ribbon-panel-${tab}`)).toBeVisible();
           positions.push((await page.getByTestId('ribbon-tab-file').boundingBox())!.x);
@@ -1036,7 +1040,7 @@ test('phone ribbon footers centre paired commands and keep a single command inli
   await openTutorial(page, { width: 320, height: 680 });
   const sheet = page.getByTestId('phone-ribbon-sheet');
   const actions = sheet.locator('[data-q-sheet-footer-actions] > button');
-  for (const [tab, count] of [['typeset', 1], ['impose', 2]] as const) {
+  for (const [tab, count] of [['design', 1], ['print', 2]] as const) {
     await page.getByTestId(`ribbon-tab-${tab}`).click();
     await expect(actions).toHaveCount(count);
     for (const width of [320, 390]) {
@@ -1100,7 +1104,7 @@ test('view labels fit without adding a header row when crossing the phone breakp
 
 test('returning to a fitting width releases the ribbon scroll buttons', async ({ page }) => {
   await openTutorial(page, { width: 1024, height: 768 });
-  for (const tab of ['file', 'structure']) {
+  for (const tab of ['file', 'manuscript']) {
     await page.getByTestId(`ribbon-tab-${tab}`).click();
     const panel = page.getByTestId(`ribbon-panel-${tab}`);
     const arrows = panel.locator('[data-q-slot^="ribbon-scroll-"]');

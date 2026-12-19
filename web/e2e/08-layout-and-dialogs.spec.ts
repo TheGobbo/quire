@@ -8,6 +8,7 @@ import {
   openPagePaper,
   openSignatures,
   openStudio,
+  openTab,
   readDownloadBuffer,
   settleEdit,
 } from './helpers';
@@ -79,7 +80,7 @@ test.describe('Layout Invariants, Dialog Geometry & Unsaved-Work Guards', () => 
     // jumping across distant chapters must NEVER push the ribbon off-screen or create a void below Inspector.
     await page.getByTestId('status-inspector-toggle').click();
     await expect(page.getByTestId('craft-inspector')).toBeVisible();
-    await page.getByTestId('ribbon-tab-edit').click();
+    await openTab(page, 'manuscript');
     await page.getByTestId('ribbon-smart-typography').click();
     const smartPanel = page.getByTestId('smart-typography-dialog');
     await expect(smartPanel).toBeVisible();
@@ -100,12 +101,12 @@ test.describe('Layout Invariants, Dialog Geometry & Unsaved-Work Guards', () => 
     await expectShellPinned(page);
 
     // 3. Leaving Edit auto-closes Smart Typography right panel cleanly
-    await page.getByTestId('ribbon-tab-typeset').click();
+    await openTab(page, 'design');
     await expect(smartPanel).toHaveCount(0);
     await page.getByTestId('status-inspector-toggle').click();
 
     // 4. Pressing Escape with Settings open over Find & Replace closes only Settings; next Escape returns to Quick Find, then closes it.
-    await page.getByTestId('ribbon-tab-edit').click();
+    await openTab(page, 'manuscript');
     await page.getByTestId('ribbon-find-replace').click();
     await expect(page.getByTestId('quick-find-bar')).toBeVisible();
     await page.getByTestId('btn-quick-find-review').click();
@@ -146,7 +147,7 @@ test.describe('Layout Invariants, Dialog Geometry & Unsaved-Work Guards', () => 
     );
 
     // 1. Illustrations Studio: locked size across placements, centered slider thumb, zoom pill visible
-    await page.getByTestId('ribbon-tab-edit').click();
+    await openTab(page, 'manuscript');
     await page.getByTestId('ribbon-open-images').click();
     const imgDialog = page.getByTestId('images-dialog');
     await expect(imgDialog).toBeVisible();
@@ -179,7 +180,7 @@ test.describe('Layout Invariants, Dialog Geometry & Unsaved-Work Guards', () => 
     await page.setViewportSize({ width: 1280, height: 800 });
 
     // 2. Book Options: Reset Defaults, Fonts & Ornaments shortcut, and compact viewport full-screen sheet
-    await page.getByTestId('ribbon-tab-typeset').click();
+    await openTab(page, 'design');
     await page.getByTestId('btn-more-typeset-options').click();
     const bookOptDialog = page.getByTestId('typeset-craft-dialog');
     await expect(bookOptDialog).toBeVisible();
@@ -191,7 +192,7 @@ test.describe('Layout Invariants, Dialog Geometry & Unsaved-Work Guards', () => 
 
     // Compact monitor (1000x650) -> full-screen responsive sheet
     await page.setViewportSize({ width: 1000, height: 650 });
-    await page.getByTestId('ribbon-tab-typeset').click();
+    await openTab(page, 'design');
     await page.getByTestId('btn-more-typeset-options').click();
     await expect(bookOptDialog).toBeVisible();
     const compactBox = await bookOptDialog.boundingBox();
@@ -204,7 +205,7 @@ test.describe('Layout Invariants, Dialog Geometry & Unsaved-Work Guards', () => 
 
     // 3. Returning from Impose to Typeset leaves the Sheets view & edits stay in fast preview (no surprise full recompile)
     // Split first so Vol 1 is quick (~100 pp) for fast compile/impose toggle verification
-    await page.getByTestId('ribbon-tab-structure').click();
+    await openTab(page, 'manuscript');
     await page.getByTestId('ribbon-split-books').click();
     await expect(page.getByTestId('split-books-dialog')).toBeVisible();
     await page.getByTestId('split-target-pages').fill('80');
@@ -219,14 +220,14 @@ test.describe('Layout Invariants, Dialog Geometry & Unsaved-Work Guards', () => 
     });
     await expect(studio).toHaveAttribute('data-quire-busy', '');
 
-    await page.getByTestId('ribbon-tab-typeset').click();
+    await openTab(page, 'design');
     await page.getByTestId('ribbon-compile-book').click();
     await expect(studio).toHaveAttribute('data-quire-compile-state', 'ready', { timeout: 60_000 });
-    await page.getByTestId('ribbon-tab-impose').click();
+    await openTab(page, 'print');
     await page.getByTestId('ribbon-impose-view').click();
     await expect(page.getByTestId('imposed-sheet-stage')).toBeVisible({ timeout: 40_000 });
 
-    await page.getByTestId('ribbon-tab-typeset').click();
+    await openTab(page, 'design');
     await expect(studio).toHaveAttribute('data-quire-canvas-view', 'spread');
     await expect(page.getByTestId('imposed-sheet-stage')).toHaveCount(0);
 
@@ -295,7 +296,7 @@ test.describe('Layout Invariants, Dialog Geometry & Unsaved-Work Guards', () => 
       await page.addInitScript((l) => window.localStorage.setItem('quire.locale', l), locale);
       await openStudio(page, { width: 1366, height: 768 });
       await importEpubFromWelcome(page, 'dialog-exit-rules.epub', SAMPLE_EPUB, 'Dialog Exit Rules');
-      await page.getByTestId('ribbon-tab-edit').click();
+      await openTab(page, 'manuscript');
       await page.getByTestId('ribbon-smart-typography').click();
       const rules = page.getByTestId('edit-rules-pane');
       await expect(rules).toBeVisible();
@@ -345,7 +346,7 @@ test.describe('Layout Invariants, Dialog Geometry & Unsaved-Work Guards', () => 
 
     // Keep the book on the shelf: the browser shelf autosaves it, and Local Native, which deletes an
     // unsaved draft on Close Book, needs it saved to the library.
-    await page.getByTestId('ribbon-tab-file').click();
+    await openTab(page, 'file');
     if (testInfo.project.name === 'local-native') {
       await page.getByTestId('ribbon-open-bookshelf').click();
       await page.getByTestId('bookshelf-save-btn').click();
@@ -367,7 +368,7 @@ test.describe('Layout Invariants, Dialog Geometry & Unsaved-Work Guards', () => 
     await card.click();
     await expect(page.getByTestId('project-title')).toHaveText(title);
 
-    await page.getByTestId('ribbon-tab-file').click();
+    await openTab(page, 'file');
     await page.getByTestId('ribbon-manage-assets').click();
     const assets = page.getByTestId('assets-dialog');
     await expect(assets).toBeVisible();
@@ -381,7 +382,7 @@ test.describe('Layout Invariants, Dialog Geometry & Unsaved-Work Guards', () => 
     await assets.getByRole('button', { name: 'Close' }).click();
     await expect(assets).toBeHidden();
 
-    await page.getByTestId('ribbon-tab-typeset').click();
+    await openTab(page, 'design');
     await page.getByTestId('btn-more-typeset-options').click();
     await openOptionsSection(page, 'opener');
     const select = page.getByTestId('select-heading-ornament');
@@ -486,7 +487,7 @@ test.describe('Layout Invariants, Dialog Geometry & Unsaved-Work Guards', () => 
     expect(armed).toBe(true);
 
     // Attempt to import another book over the active project via File ribbon
-    await page.getByTestId('ribbon-tab-file').click();
+    await openTab(page, 'file');
     await page.getByTestId('input-import-file').setInputFiles({
       name: 'replacement.pdf',
       mimeType: 'application/pdf',
@@ -575,7 +576,7 @@ interface HandOff {
 }
 
 const openBookOptions = async (page: Page) => {
-  await page.getByTestId('ribbon-tab-typeset').click();
+  await openTab(page, 'design');
   await page.getByTestId('btn-more-typeset-options').click();
 };
 
@@ -770,7 +771,7 @@ for (const locale of ['de', 'fr'] as const) {
         },
         {
           open: async (p: Page) => {
-            await p.getByTestId('ribbon-tab-impose').click();
+            await openTab(p, 'print');
             await p.getByTestId('ribbon-impose-options').click();
           },
           dialog: 'impose-options-dialog',
@@ -857,7 +858,7 @@ test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, C
         input: 'input-chapter-top-space',
         values: ['20', '24'],
         open: async () => {
-          await page.getByTestId('ribbon-tab-typeset').click();
+          await openTab(page, 'design');
           await page.getByTestId('btn-more-typeset-options').click();
         },
       },
@@ -903,7 +904,7 @@ test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, C
     await importEpubFromWelcome(page, 'numeric-snap.epub', SAMPLE_EPUB, 'Dialog Exit Rules');
 
     // 1. Book Options: chapter top space (step={2}) preserves off-step value 41 across blur, Enter, Escape, and reopen.
-    await page.getByTestId('ribbon-tab-typeset').click();
+    await openTab(page, 'design');
     await page.getByTestId('btn-more-typeset-options').click();
     const bookOptions = page.getByTestId('typeset-craft-dialog');
     await expect(bookOptions).toBeVisible();
@@ -943,7 +944,7 @@ test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, C
 
     // 2. Split into Books: target pages (step={16}, integer) clamps 9999 -> 1200, keeps 100 (not 104),
     //    and rounds typed decimals cleanly.
-    await page.getByTestId('ribbon-tab-structure').click();
+    await openTab(page, 'manuscript');
     await page.getByTestId('ribbon-split-books').click();
     const splitDialog = page.getByTestId('split-books-dialog');
     await expect(splitDialog).toBeVisible();
@@ -968,7 +969,7 @@ test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, C
     await expect(splitDialog).toBeHidden();
 
     // 3. Impose Options: caliper (step={0.005}) keeps 0.108 and 0.107 (never snaps to 0.11 or 0.105).
-    await page.getByTestId('ribbon-tab-impose').click();
+    await openTab(page, 'print');
     await page.getByTestId('ribbon-impose-options').click();
     const impose = page.getByTestId('impose-options-dialog');
     await expect(impose).toBeVisible();
@@ -1072,7 +1073,7 @@ test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, C
     await importEpubFromWelcome(page, 'guard.epub', SAMPLE_EPUB, 'Dialog Exit Rules');
 
     // Book Pages (live commit-on-blur): subtitle saves on blur/close with no dirty guard and returns to Book Options.
-    await page.getByTestId('ribbon-tab-typeset').click();
+    await openTab(page, 'design');
     await page.getByTestId('btn-more-typeset-options').click();
     const bookOptions = page.getByTestId('typeset-craft-dialog');
     await openOptionsSection(page, 'pages');
@@ -1149,7 +1150,7 @@ test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, C
     await expect(bookOptions).toBeHidden();
 
     // Illustrations (live commit-on-blur): caption commits cleanly on close with no dirty guard.
-    await page.getByTestId('ribbon-tab-edit').click();
+    await openTab(page, 'manuscript');
     await page.getByTestId('ribbon-open-images').click();
     const images = page.getByTestId('images-dialog');
     await expect(images).toBeVisible();
@@ -1214,7 +1215,7 @@ test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, C
     await page.getByTestId('view-mode-spread').click();
 
     // Rename Node (pure form): Cancel and Escape ask; Discard leaves the tree unchanged.
-    await page.getByTestId('ribbon-tab-structure').click();
+    await openTab(page, 'manuscript');
     await page.getByTestId('ribbon-rename-node').click();
     const rename = page.getByTestId('rename-node-dialog');
     await expect(rename).toBeVisible();
@@ -1334,7 +1335,7 @@ test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, C
   }) => {
     await openStudio(page, { width: 1366, height: 860 });
     await importEpubFromWelcome(page, 'drafts.epub', SAMPLE_EPUB, 'Dialog Exit Rules');
-    await page.getByTestId('ribbon-tab-file').click();
+    await openTab(page, 'file');
 
     /** Each exit a person can take from a dialog; every one must reach the guard. */
     const exits: Array<[string, (dialog: Locator) => Promise<void>]> = [
@@ -1413,7 +1414,7 @@ test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, C
   }) => {
     await openStudio(page, { width: 1366, height: 860 });
     await importEpubFromWelcome(page, 'enter.epub', SAMPLE_EPUB, 'Dialog Exit Rules');
-    await page.getByTestId('ribbon-tab-structure').click();
+    await openTab(page, 'manuscript');
     const tree = page.getByTestId('literary-tree');
 
     // Rename Node: Enter on an unchanged or an empty title keeps the dialog open and saves nothing.
@@ -1459,7 +1460,7 @@ test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, C
   }) => {
     const studio = await openStudio(page, { width: 1366, height: 860 });
     await importEpubFromWelcome(page, 'return.epub', SAMPLE_EPUB, 'Dialog Exit Rules');
-    await page.getByTestId('ribbon-tab-typeset').click();
+    await openTab(page, 'design');
     await page.getByTestId('btn-more-typeset-options').click();
     const bookOptions = page.getByTestId('typeset-craft-dialog');
     const pageDesign = page.getByTestId('page-design-dialog');
@@ -1540,7 +1541,7 @@ test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, C
     // 2. Text view + Smart Typography side panel (diffs & rule counts).
     await page.getByTestId('view-mode-edit').click();
     await expect(page.getByTestId('text-edit-view')).toBeVisible();
-    await page.getByTestId('ribbon-tab-edit').click();
+    await openTab(page, 'manuscript');
     await page.getByTestId('ribbon-smart-typography').click();
     const smartPanel = page.getByTestId('smart-typography-dialog');
     await expect(smartPanel).toBeVisible();
@@ -1548,7 +1549,7 @@ test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, C
       timeout: 20_000,
     });
     await expectZeroContrast('text view + smart typography');
-    await page.getByTestId('ribbon-tab-typeset').click();
+    await openTab(page, 'design');
     await expect(smartPanel).toHaveCount(0);
 
     // 3. Book Options dialog (including "Live Preview" label on workbench).
@@ -1561,7 +1562,7 @@ test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, C
     await expect(bookOptions).toBeHidden();
 
     // 4. Illustrations Studio (DPI badges inside selected rail items + warning hints).
-    await page.getByTestId('ribbon-tab-edit').click();
+    await openTab(page, 'manuscript');
     await page.getByTestId('ribbon-open-images').click();
     const images = page.getByTestId('images-dialog');
     await expect(images).toBeVisible();
@@ -1569,7 +1570,8 @@ test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, C
     await images.getByRole('button', { name: 'Close' }).click();
     await expect(images).toBeHidden();
 
-    // 4b. Book Pages dialog.
+    // 4b. Book Pages dialog, on the Design ribbon.
+    await openTab(page, 'design');
     await page.getByTestId('ribbon-book-pages').click();
     const bookPages = page.getByTestId('page-design-dialog');
     await expect(bookPages).toBeVisible();
@@ -1578,7 +1580,7 @@ test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, C
     await expect(bookPages).toBeHidden();
 
     // 5. Impose Options dialog.
-    await page.getByTestId('ribbon-tab-impose').click();
+    await openTab(page, 'print');
     await page.getByTestId('ribbon-impose-options').click();
     const impose = page.getByTestId('impose-options-dialog');
     await expect(impose).toBeVisible();
@@ -1595,7 +1597,7 @@ test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, C
     await expect(signatures).toBeHidden();
 
     // 7. Split into Books and Group Nodes dialogs (volume bar + chapter rows + word counts).
-    await page.getByTestId('ribbon-tab-structure').click();
+    await openTab(page, 'manuscript');
     await page.getByTestId('ribbon-split-books').click();
     const splits = page.getByTestId('split-books-dialog');
     await expect(splits).toBeVisible();

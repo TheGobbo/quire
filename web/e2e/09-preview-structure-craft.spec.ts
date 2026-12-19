@@ -1,6 +1,6 @@
 import { expect, test } from './test';
 import { buildOversizeEpub, buildSampleEpub, loadGrandChronicleEpub } from './fixtures';
-import { importEpubFromWelcome, openOptionsSection, openPagePaper, openStudio } from './helpers';
+import { importEpubFromWelcome, openOptionsSection, openPagePaper, openStudio, openTab } from './helpers';
 
 const GRAND_CHRONICLE = loadGrandChronicleEpub();
 
@@ -165,7 +165,7 @@ test.describe('Sliding Preview, Exclusion, Keep-with-Next, Auto-Split & Red Path
     };
 
     // Pass A: one folder per physical book, each listing only its own chapters
-    await page.getByTestId('ribbon-tab-structure').click();
+    await openTab(page, 'manuscript');
     await autoSplit('160');
     const firstPass = await expectFoldersMatchVolumes(1);
     expect(firstPass).toBeGreaterThanOrEqual(2);
@@ -188,7 +188,7 @@ test.describe('Sliding Preview, Exclusion, Keep-with-Next, Auto-Split & Red Path
 
     // Red path 1: Uploading corrupt garbage as an EPUB shows an error toast & leaves the active book intact
     // (No unsaved edits on baseline, so replace runs immediately without modal friction.)
-    await page.getByTestId('ribbon-tab-file').click();
+    await openTab(page, 'file');
     await page.getByTestId('input-import-file').setInputFiles({
       name: 'corrupt.epub',
       mimeType: 'application/epub+zip',
@@ -227,7 +227,7 @@ test.describe('Sliding Preview, Exclusion, Keep-with-Next, Auto-Split & Red Path
       chapters: 42,
       paragraphsPerChapter: 100,
     });
-    await page.getByTestId('ribbon-tab-file').click();
+    await openTab(page, 'file');
     await page.getByTestId('input-import-file').setInputFiles({
       name: 'oversize.epub',
       mimeType: 'application/epub+zip',
@@ -306,7 +306,7 @@ for (const width of [390, 1366]) {
     });
     await expect(id('preview-svg-page-1')).toBeVisible();
     await expect(studio).toHaveAttribute('data-quire-busy', '');
-    if (!await id('ribbon-compile-book').isVisible()) await id('ribbon-tab-typeset').click();
+    if (!await id('ribbon-compile-book').isVisible()) await id('ribbon-tab-design').click();
     await id('ribbon-compile-book').click();
     await expect(id('spread-toolbar')).toBeVisible({ timeout: 25_000 });
     await id('status-warnings').click();
@@ -348,7 +348,7 @@ for (const width of [390, 1366]) {
       ].join('\n\n')),
     });
     await id('preview-svg-page-1').waitFor();
-    await id('ribbon-tab-typeset').click();
+    await id('ribbon-tab-design').click();
     await id('btn-more-typeset-options').click();
     await openOptionsSection(page, 'opener');
     await id('select-chapter-start').click();
@@ -356,7 +356,7 @@ for (const width of [390, 1366]) {
     await page.keyboard.press('Escape');
     await expect(id('typeset-craft-dialog')).toBeHidden();
     await expect(studio).toHaveAttribute('data-quire-busy', '');
-    if (!await id('ribbon-compile-book').isVisible()) await id('ribbon-tab-typeset').click();
+    if (!await id('ribbon-compile-book').isVisible()) await id('ribbon-tab-design').click();
     await id('ribbon-compile-book').click();
     await expect(id('spread-toolbar')).toBeVisible();
     await id('status-inspector-toggle').click();
@@ -399,7 +399,7 @@ for (const width of [390, 1366]) {
     await bottom.press('Enter');
     await id('page-paper-close').click();
     await expect(pagePaper).toBeHidden();
-    if (!(await id('ribbon-compile-book').isVisible())) await id('ribbon-tab-typeset').click();
+    if (!(await id('ribbon-compile-book').isVisible())) await id('ribbon-tab-design').click();
     await id('ribbon-compile-book').click();
     await expect(id('spread-toolbar')).toBeVisible();
     await id('status-inspector-toggle').click();

@@ -119,7 +119,7 @@ test('a small SVG with a large embedded scan is flagged where its raster is pain
   );
   const epub = buildSampleEpub({ chapters: 1, paragraphsPerChapter: 1, imageFilename: 'plate.svg', illustration });
   await importEpubFromWelcome(page, 'plate.epub', epub, 'The Bindery Chronicles');
-  await id('ribbon-tab-typeset').click();
+  await id('ribbon-tab-design').click();
   await id('ribbon-compile-book').click();
   await expect(id('spread-stage').locator('canvas').first()).toBeVisible();
   await expect(notice).toHaveCount(0);
@@ -169,7 +169,7 @@ test('a rejected replacement explains the pixel limit and keeps the original edi
   await openStudio(page);
   const id = (name: string) => page.getByTestId(name);
   await importEpubFromWelcome(page, 'art.epub', buildSampleEpub({ illustration: original }), 'The Bindery Chronicles');
-  await id('ribbon-tab-edit').click();
+  await id('ribbon-tab-manuscript').click();
   await id('ribbon-open-images').click();
   const replace = (buffer: Buffer) => id('image-replace-file-input').setInputFiles({
     name: 'replacement.png', mimeType: 'image/png', buffer,

@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises';
 import type { Page } from '@playwright/test';
 import { expect, test } from './test';
 import { buildSampleEpub } from './fixtures';
-import { chooseExport, downloadCalibrationSheet, openOptionsSection, openStudio, startTutorialFromWelcome, waitForDraftSaved } from './helpers';
+import { chooseExport, downloadCalibrationSheet, openOptionsSection, openStudio, openTab, startTutorialFromWelcome, waitForDraftSaved } from './helpers';
 
 const SAMPLE_EPUB = buildSampleEpub();
 
@@ -52,7 +52,7 @@ test.describe('Craft Bookbinding Workflow (Dual Runtime)', () => {
     await expect(page.getByTestId('smart-typography-dialog')).toBeHidden();
 
     // 4. Compile Book -> PDF spreads + telemetry numbers + Craft Inspector traces
-    await page.getByTestId('ribbon-tab-typeset').click();
+    await openTab(page, 'design');
     await page.getByTestId('ribbon-compile-book').click();
     await expect(studio).toHaveAttribute('data-quire-compile-state', 'ready', { timeout: 40_000 });
     expect(Number(await studio.getAttribute('data-quire-pages'))).toBeGreaterThanOrEqual(4);
@@ -80,7 +80,7 @@ test.describe('Craft Bookbinding Workflow (Dual Runtime)', () => {
     await page.getByTestId('settings-dialog').getByRole('button', { name: 'Close' }).click();
 
     // 5. Images Gallery renders real thumbnail and mutating image invalidates stale compileState
-    await page.getByTestId('ribbon-tab-edit').click();
+    await openTab(page, 'manuscript');
     await page.getByTestId('ribbon-open-images').click();
     await expect(page.getByTestId('images-dialog')).toBeVisible();
     const imgEl = page.getByTestId('images-dialog').locator('img').first();
@@ -94,7 +94,7 @@ test.describe('Craft Bookbinding Workflow (Dual Runtime)', () => {
     await page.getByTestId('images-dialog').getByRole('button', { name: 'Close' }).click();
 
     // 6. Split Physical Volumes in unified Split into Books editor
-    await page.getByTestId('ribbon-tab-structure').click();
+    await openTab(page, 'manuscript');
     await page.getByTestId('ribbon-split-books').click();
     const splitDialog = page.getByTestId('split-books-dialog');
     await expect(splitDialog).toBeVisible();
@@ -104,7 +104,7 @@ test.describe('Craft Bookbinding Workflow (Dual Runtime)', () => {
     await expect(splitDialog).toBeHidden();
 
     // 7. Impose Sheets (front + back), Bookbinder-JS parity (Quarto, Sewing, Manual Duplex, Per-Sig PDF), & Calibration Sheet
-    await page.getByTestId('ribbon-tab-impose').click();
+    await openTab(page, 'print');
     // Regression check: Impose Options & Print Output buttons all fit cleanly at 1280×720 AND 1024×680
     const optBtnBox = await page.getByTestId('ribbon-impose-options').boundingBox();
     const viewBtnBox = await page.getByTestId('ribbon-impose-view').boundingBox();
@@ -318,7 +318,7 @@ test.describe('Notices beside docked panels', () => {
         { open: ['ribbon-smart-typography'], panel: 'smart-typography-dialog', apply: 'btn-smart-apply' },
         { open: ['ribbon-find-replace', 'btn-quick-find-review'], panel: 'find-replace-dialog', apply: 'btn-replace-apply' },
       ]) {
-        await page.getByTestId('ribbon-tab-edit').click();
+        await openTab(page, 'manuscript');
         for (const id of open) await page.getByTestId(id).click();
         await expect(page.getByTestId(panel)).toBeVisible();
         // Copy Report raises a notice; it outlives Settings and lands beside the open panel.

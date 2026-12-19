@@ -321,6 +321,43 @@ test('the options dialog footer resets only the active section', async ({ page }
   await expect(reset).toBeDisabled();
 });
 
+test('a refused ornament glyph holds the list rows behind the dialog guard until it is kept or discarded', async ({
+  page,
+}) => {
+  await page.goto(new URL('kitchen-sink', server.resolvedUrls!.local[0]).href);
+  await page.getByTestId('ks-open-options-list').click();
+  const dialog = page.getByTestId('ks-options-dialog');
+  const glyph = dialog.getByTestId('ks-opt-ornament-glyph');
+  const error = dialog.getByTestId('ks-opt-ornament-glyph-error');
+  const guard = dialog.getByTestId('dialog-dirty-guard');
+  const row = dialog.getByTestId('ks-opt-list-row-3');
+  await expect(dialog).toContainText('Pressed: none');
+
+  // QBlurCommitInput: a blank glyph is refused on Enter, and the draft stays for the reader to fix.
+  await glyph.fill('   ');
+  await glyph.press('Enter');
+  await expect(error).toBeVisible();
+  await expect(glyph).toHaveValue('   ');
+
+  // The field showed its own drawing; back on the list, a row's action leaves through
+  // requestGuard, so the refused draft asks first.
+  await dialog.getByTestId('ks-opt-view-list').click();
+  await row.click();
+  await expect(guard).toBeVisible();
+  await dialog.getByTestId('dialog-dirty-keep').click();
+  await expect(guard).toBeHidden();
+  await expect(dialog).toContainText('Pressed: none');
+  await expect(error).toBeVisible();
+
+  await row.click();
+  await expect(guard).toBeVisible();
+  await dialog.getByTestId('dialog-dirty-discard').click();
+  await expect(guard).toBeHidden();
+  await expect(dialog).toContainText('Pressed: 3');
+  await expect(glyph).toHaveValue('* * *');
+  await expect(error).toHaveCount(0);
+});
+
 test('an options dialog list stage scrolls its rows under a cue and keeps each one reachable', async ({ page }) => {
   for (const [width, height] of [[1366, 768], [390, 844]] as const) {
     await page.setViewportSize({ width, height });

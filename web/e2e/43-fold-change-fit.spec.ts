@@ -1,6 +1,6 @@
 import { expect, type Page, test } from './test';
 import { buildSampleEpub } from './fixtures';
-import { importEpubFromWelcome, openOptionsSection, openPagePaper, openStudio } from './helpers';
+import { importEpubFromWelcome, openOptionsSection, openPagePaper, openStudio, openTab } from './helpers';
 
 /**
  * A new book's page fits the paper and fold. A fold change turns the sheet to keep the book's
@@ -51,7 +51,7 @@ async function setMarginsOnFolio(page: Page) {
 }
 
 async function pickRibbonFold(page: Page, fold: RegExp) {
-  await page.getByTestId('ribbon-tab-impose').click();
+  await openTab(page, 'print');
   const select = page.getByTestId('select-impose-format');
   await select.click();
   await page.getByRole('option', { name: fold }).click();

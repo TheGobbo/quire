@@ -69,7 +69,7 @@ test('Save includes a focused ribbon measurement before or after Enter', async (
     ['input-indent', '1.6', true, 'Control+s'],
     ['input-font-size', '12.5', false, 'Meta+s'],
   ] as const) {
-    await id('ribbon-tab-typeset').click();
+    await id('ribbon-tab-design').click();
     await id(field).fill(value);
     if (pressEnter) await id(field).press('Enter');
     await expect(id(field)).toBeFocused();
@@ -80,7 +80,7 @@ test('Save includes a focused ribbon measurement before or after Enter', async (
     const entry = page.locator('[data-testid^="welcome-shelf-open-"]');
     await expect(entry).toHaveText([title]);
     await entry.click();
-    await id('ribbon-tab-typeset').click();
+    await id('ribbon-tab-design').click();
     await expect(id(field)).toHaveValue(value);
     await dismissVisibleNotices(page);
   }
@@ -97,7 +97,7 @@ test('only a fresh unmodified Save shortcut in the book may apply text', async (
       }))),
   );
   expect(prevented).toEqual([true, false, false, false, false]);
-  await id('ribbon-tab-edit').click();
+  await id('ribbon-tab-manuscript').click();
   await id('ribbon-find-replace').click();
   const find = id('input-find-text');
   await find.fill('Still');

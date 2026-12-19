@@ -80,7 +80,7 @@ test.describe('narrow touch dialogs', () => {
     test(`a carried confirmation leaves settings reachable from a ${width}px start`, async ({ page }) => {
       await openBook(page, width);
       await expect(page.getByTestId('toast-ok')).toBeVisible();
-      await page.getByTestId('ribbon-tab-impose').tap();
+      await page.getByTestId('ribbon-tab-print').tap();
       await page.getByTestId('ribbon-impose-page-paper').tap();
       if (width > 390) {
         await expect(page.getByTestId('toast-ok')).toBeVisible();
@@ -131,7 +131,7 @@ test.describe('narrow touch dialogs', () => {
       await openTool('file', 'replace-source');
       await expectWholeLabels('replace-source-dialog', '[data-slot="select-value"]');
       await page.keyboard.press('Escape');
-      await openTool('structure', 'group-nodes');
+      await openTool('manuscript', 'group-nodes');
       await expectWholeLabels('group-node-picker', '[data-q-slot="checkbox"] > span');
       const members = page.locator('[data-testid^="group-member-"]');
       await members.nth(1).tap();

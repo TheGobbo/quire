@@ -6,11 +6,11 @@ import {
   type OptionsSectionDef,
   type OptionsSectionReset,
   QBadge,
+  QBlurCommitInput,
   QButton,
   QCaseSegmented,
   QCheckbox,
   QCollapsibleSection,
-  QInput,
   QFilename,
   QOptionsDialog,
   QOptionsSheet,
@@ -22,9 +22,11 @@ import {
   QSheet,
   QSubGroup,
   QToggleChip,
+  type QDialogDirtyGuard,
   type QTextCase,
   useBlurCommitField,
   useDragFrame,
+  useOptionsDialogActions,
   useSingleFlightDryRun,
 } from '@/ui';
 import { Layers, Ruler, SlidersHorizontal } from '@/ui/icons';
@@ -58,6 +60,31 @@ const OPTIONS_DEMO_DEFAULTS: OptionsDemoValues = {
   client: 'codex',
 };
 
+/**
+ * A preview figure's own buttons, like the Signatures map's PDF rows: each press leaves through the
+ * options dialog's guard, so a refused draft asks first.
+ */
+function GuardedListRows({ onPress }: { onPress: (row: number) => void }) {
+  const { requestGuard } = useOptionsDialogActions();
+  return (
+    <div role="list" aria-label="Signatures" className={styles.stageList} data-testid="ks-opt-list">
+      {Array.from({ length: 40 }, (_, i) => (
+        <div key={i} role="listitem" className={styles.stageListRow}>
+          <span>Signature {i + 1}</span>
+          <QButton
+            variant="secondary"
+            size="xs"
+            testId={`ks-opt-list-row-${i + 1}`}
+            onClick={() => requestGuard(() => onPress(i + 1))}
+          >
+            PDF
+          </QButton>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 export function SharedKitSection() {
   const { t } = useI18n();
   const [stageTab, setStageTab] = useState<StageTab>('chapter');
@@ -88,6 +115,14 @@ export function SharedKitSection() {
     },
     'Enter at least one visible glyph',
   );
+  // A refused glyph holds Close and every action that leaves the dialog, as the Studio dialogs do.
+  const ornamentGuard: QDialogDirtyGuard = {
+    dirty: Boolean(ornamentCommit.error),
+    message: t('dialog.unsavedChanges'),
+    keepLabel: t('dialog.keepEditing'),
+    discardLabel: t('common.discard'),
+    onDiscard: ornamentCommit.cancel,
+  };
   const optionsDemoSection: OptionsSectionDef<OptionsDemoValues, 'heading' | 'heads', OptionsDemoView> = {
     id: 'ks-options-demo',
     label: 'QOptionsSheet & QOptionsField (property sheet, in-row cut)',
@@ -159,15 +194,13 @@ export function SharedKitSection() {
         label: 'Scene break glyph',
         control: 'custom',
         render: () => (
-          <QInput
-            ariaLabel="Commit-on-blur glyph (useBlurCommitField)"
-            value={ornamentCommit.draft ?? optValues.ornamentGlyph}
-            invalid={Boolean(ornamentCommit.error)}
-            title={ornamentCommit.error ?? 'Commits on blur or Enter; blank text is rejected.'}
+          <QBlurCommitInput
+            field={ornamentCommit}
+            committedValue={optValues.ornamentGlyph}
+            ariaLabel="Commit-on-blur glyph (QBlurCommitInput)"
+            title="Commits on blur or Enter; blank text is refused and held by the dialog guard."
             testId="ks-opt-ornament-glyph"
-            onChange={(val) => ornamentCommit.setDraft(val)}
-            onBlur={() => void ornamentCommit.commit()}
-            onEnter={() => void ornamentCommit.commit()}
+            errorTestId="ks-opt-ornament-glyph-error"
           />
         ),
       },
@@ -637,6 +670,7 @@ export function SharedKitSection() {
             values={optValues}
             bounds={OPTIONS_DEMO_BOUNDS}
             onChange={(patch) => setOptValues((prev) => ({ ...prev, ...patch }))}
+            dirtyGuard={ornamentGuard}
             sideNotice={
               optionsRailMode === 'subjects' ? (
                 <QBadge tone="neutral">Editing subject: {demoSubjectId}</QBadge>
@@ -673,23 +707,7 @@ export function SharedKitSection() {
                   </span>
                 ),
                 caption: `Pressed: ${listPressed ?? 'none'}`,
-                figure: (
-                  <div role="list" aria-label="Signatures" className={styles.stageList} data-testid="ks-opt-list">
-                    {Array.from({ length: 40 }, (_, i) => (
-                      <div key={i} role="listitem" className={styles.stageListRow}>
-                        <span>Signature {i + 1}</span>
-                        <QButton
-                          variant="secondary"
-                          size="xs"
-                          testId={`ks-opt-list-row-${i + 1}`}
-                          onClick={() => setListPressed(i + 1)}
-                        >
-                          PDF
-                        </QButton>
-                      </div>
-                    ))}
-                  </div>
-                ),
+                figure: <GuardedListRows onPress={setListPressed} />,
               } : ({
                 notToScale: true,
                 notToScaleLabel: 'Not to scale',
