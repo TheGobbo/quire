@@ -154,11 +154,5 @@ record of finished work here. New features go in [docs/IDEAS.md](docs/IDEAS.md).
   and shares the 256-warning cap; fold it into a single `push_structured_summary` with count and first title.
 - **Broader `2026.11.29` archive fixture.** Add a second frozen `2026.11.29` fixture covering a PDF-source
   book, `woodcut_images` drop caps, `custom_signatures`, and `custom_fonts`.
-- **Calibration sheet guidance & verification.** Update `BACK_HINTS[2]` (`calibration.rs:101`) to name
-  **Back X and Y** explicitly, state that a verification reprint must be refolded (light-table dot alignment
-  only checks front-to-back registration and is blind to Paper middle ΔX/ΔY), and consider optional 1/4 and
-  3/4 fold rulers for Octavo and Sextodecimo scale checks.
-- **Stamp print settings into generated PDF metadata.** Write a compact summary (Quire version, fold format,
-  sheet size, flip edge, middle/back offsets, creep, caliper) into `/Info` (`/Keywords` or `/Subject`) in
-  `render_sheets` and `generate_calibration_sheet` so any printed PDF can be inspected later in PDF
-  Properties or `pdfinfo`.
+- **Calibration sheet 1/4 and 3/4 fold rulers.** Consider optional quarter-fold rulers on the calibration
+  sheet for Octavo and Sextodecimo scale checks.
