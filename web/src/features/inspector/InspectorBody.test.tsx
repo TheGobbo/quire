@@ -309,12 +309,16 @@ it('names the download a print note came from', async () => {
     kind: 'back_page_clipped', side: 'back', horizontal: true, vertical: false, hidden_signatures: [],
     fields: ['back_offset_x_mm'], ink_unknown: true,
   }, true);
-  await withWarnings({}, (host, store) => {
-    act(() => store.setState((s) => ({
-      inspectorPrintReport: { target: 3, warnings: [clip], volumeId: 1, version: s.structure!.state_version },
-    })));
-    expect(host.querySelector('[data-testid="inspector-info-note-0"]')!.textContent).toMatch(/^Signature 3 PDF · /);
-  });
+  for (const [target, label] of [[3, 'Signature 3 PDF'], ['zip', 'All signatures (ZIP)']] as const) {
+    await withWarnings({}, (host, store) => {
+      act(() => store.setState((s) => ({
+        inspectorPrintReport: { target, warnings: [clip], volumeId: 1, version: s.structure!.state_version },
+      })));
+      const note = host.querySelector('[data-testid="inspector-info-note-0"]')!.textContent!;
+      expect(note.startsWith(`${label} · `)).toBe(true);
+      expect(note).toContain('Back ΔX');
+    });
+  }
 });
 
 it('keeps the notes of every combined file, and one line for a single file', async () => {
