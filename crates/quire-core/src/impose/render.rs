@@ -11,7 +11,8 @@ use crate::model::{
 };
 use crate::pdf::{
     ImposeError, LoadedPdf, SourceObjects, VisiblePage, annotations::collect_printable_annots,
-    contents::page_stream, load_pdf_for_imposition, page_resources, reparent_and_prune_catalog,
+    contents::page_stream, load_pdf_for_imposition, page_resources, preferences::PrintFile,
+    reparent_and_prune_catalog,
 };
 use crate::policy::PAGE_TREE_DEPTH;
 
@@ -803,6 +804,14 @@ fn render_sheets(
     // validators (Ghostscript, qpdf 12) accept partial/signature exports cleanly.
     doc.prune_objects();
     doc.renumber_objects();
+    crate::pdf::preferences::record_settings(
+        &mut doc,
+        spec,
+        &PrintFile::Sheets {
+            creep_mm: grid.total_creep,
+            caliper_mm: paper_caliper_mm,
+        },
+    );
 
     let mut out = Vec::with_capacity(if signature_index.is_some() {
         (loaded.raw_len / num_sigs.max(1)).max(16_384)

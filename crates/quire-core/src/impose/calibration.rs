@@ -5,6 +5,7 @@ use lopdf::{Dictionary, Document, Object, Stream};
 use crate::model::bounds::PRINT_OFFSET_MAX_MM;
 use crate::model::{FlipEdge, ImpositionSpec, QUIRE_VERSION};
 use crate::pdf::ImposeError;
+use crate::pdf::preferences::{PrintFile, record_settings};
 
 use super::MM_TO_PT;
 
@@ -13,7 +14,8 @@ use super::MM_TO_PT;
 /// Print duplex with your normal settings. Fold the sheet both ways and read where each
 /// crease crosses the front's fold rulers to correct `print_offset_x_mm` and
 /// `print_offset_y_mm`. Hold it to a light and read the back's 0.5 mm ticks to correct
-/// `back_offset_x_mm` and `back_offset_y_mm`.
+/// `back_offset_x_mm` and `back_offset_y_mm`. The front prints the offsets the sheet was
+/// made with, and the file records them in its document information.
 pub fn generate_calibration_sheet_pdf(spec: &ImpositionSpec) -> Result<Vec<u8>, ImposeError> {
     let mut doc = Document::with_version("1.5");
     let sheet_w = spec.sheet_width_mm * MM_TO_PT;
@@ -79,6 +81,7 @@ pub fn generate_calibration_sheet_pdf(spec: &ImpositionSpec) -> Result<Vec<u8>, 
     );
     let catalog_id = doc.add_object(Object::Dictionary(catalog));
     doc.trailer.set("Root", Object::Reference(catalog_id));
+    record_settings(&mut doc, spec, &PrintFile::Calibration);
 
     let mut out = Vec::with_capacity(8192);
     doc.save_to(&mut out)?;
@@ -90,15 +93,17 @@ pub fn generate_calibration_sheet_pdf(spec: &ImpositionSpec) -> Result<Vec<u8>, 
 const FRONT_WEDGE_LABEL: &str = "FRONT TOP-LEFT";
 const BACK_WEDGE_LABEL: &str = "BACK: MUST OVERLAP FRONT WEDGE";
 const FRONT_HINTS: &[&str] = &[
-    "Print at 100% (actual size).",
+    "Print at 100% (actual size), never Fit to page (scaling shifts folds).",
+    "Edge ticks (0-10 mm): the first that prints is your printer's margin.",
     "1 Fold both ways, read the creases: Paper middle X, Y.",
     "2 Hold to light: Back X, Y.",
     "Add each reading to the value you have.",
+    "Refold a reprint for Paper middle. Light: Back only.",
 ];
 const BACK_HINTS: &[&str] = &[
     "Hold to light with the back upright.",
     "Read the residual offset in 0.5 mm ticks.",
-    "ADD it to your current X and Y offsets.",
+    "ADD it to your current Back X and Y.",
 ];
 const BACK_SCALE_LABELS: [(&str, f64, f64); 8] = [
     ("+5mm", 2.8, -4.6),
@@ -112,6 +117,48 @@ const BACK_SCALE_LABELS: [(&str, f64, f64); 8] = [
 ];
 
 const TITLE_SEPARATOR: &str = "  |  ";
+
+/// The instructions of one face and, on the front, a last line of its own naming
+/// every offset the sheet was made with, so a sheet from a series says which one it is.
+fn side_hints(spec: &ImpositionSpec, is_back: bool) -> (&'static [&'static str], Option<String>) {
+    if is_back {
+        return (BACK_HINTS, None);
+    }
+    // Adding zero prints a negative zero as +0.00.
+    let made_with = format!(
+        "Made with Paper middle X {:+.2}, Y {:+.2}; Back X {:+.2}, Y {:+.2} mm.",
+        spec.print_offset_x_mm + 0.0,
+        spec.print_offset_y_mm + 0.0,
+        spec.back_offset_x_mm + 0.0,
+        spec.back_offset_y_mm + 0.0
+    );
+    (FRONT_HINTS, Some(made_with))
+}
+
+/// The size of the printed frame, so a ruler can prove the sheet printed at actual size.
+fn frame_label(width: f64, height: f64) -> String {
+    format!(
+        "Measure the frame: {:.1} x {:.1} mm.",
+        width / MM,
+        height / MM
+    )
+}
+
+/// Packs `lines` into rows of `size` pt text no wider than `width`, keeping
+/// their order and each line whole.
+fn fill_rows<'a>(lines: impl IntoIterator<Item = &'a str>, size: f64, width: f64) -> Vec<String> {
+    let mut rows: Vec<String> = Vec::new();
+    for line in lines {
+        match rows.last_mut() {
+            Some(row) if text_width(&format!("{row} {line}"), size) <= width => {
+                row.push(' ');
+                row.push_str(line);
+            }
+            _ => rows.push(line.to_owned()),
+        }
+    }
+    rows
+}
 
 fn side_title(spec: &ImpositionSpec, is_back: bool) -> String {
     // Adding zero prints a negative zero as +0.00.
@@ -231,6 +278,10 @@ const WEDGE_SIZE: f64 = 8.0 * MM;
 // The front wedge's label: its size, and its baseline below the wedge's top.
 const WEDGE_LABEL_SIZE: f64 = 7.0;
 const WEDGE_LABEL_DROP: f64 = 6.0;
+/// The shortest arm a lower corner target keeps beside the hints, and the
+/// smallest size the hints set to make room for it.
+const MIN_CORNER_ARM: f64 = 5.0 * MM;
+const MIN_HINT_SIZE: f64 = 4.0;
 
 fn ruler_label(mm: i32) -> String {
     if mm > 0 {
@@ -373,7 +424,130 @@ fn build_calibration_side_ops(
     sheet_w: f64,
     sheet_h: f64,
 ) -> String {
-    side_ops(spec, is_back, sheet_w, sheet_h, !is_back)
+    let mut ops = side_ops(spec, is_back, sheet_w, sheet_h, !is_back);
+    if !is_back {
+        ops.push_str(&edge_gauge_ops(spec, sheet_w, sheet_h));
+    }
+    ops
+}
+
+/// The registration frame in the back's upright frame: left, right, bottom, top.
+fn registration_frame(spec: &ImpositionSpec, sheet_w: f64, sheet_h: f64) -> [f64; 4] {
+    let (front_x, front_y) = spec.side_offset_mm(false);
+    let (back_x, back_y) = spec.side_offset_mm(true);
+    // The book turn mirrors the front's X, so its drawing moves by -X here.
+    let (left, right) = registration_span(sheet_w, -front_x * MM, back_x * MM);
+    let (bottom, top) = registration_span(sheet_h, front_y * MM, back_y * MM);
+    [left, right, bottom, top]
+}
+
+// Edge gauges: whole-millimetre ticks running in from each paper edge, their
+// half-lengths for 1, 5 and 10 mm, and the size of their 5 and 10 labels.
+const EDGE_GAUGE_MM: i32 = 10;
+const EDGE_GAUGE_MIN_MM: i32 = 3;
+const EDGE_TICK_HALF: [f64; 3] = [0.8 * MM, 1.4 * MM, 2.0 * MM];
+const EDGE_LABEL_SIZE: f64 = 4.0;
+
+/// One gauge: where it meets the paper edge, the inward direction, and how
+/// many millimetres it runs before the registration frame.
+struct EdgeGauge {
+    origin: (f64, f64),
+    inward: (f64, f64),
+    reach: i32,
+}
+
+impl EdgeGauge {
+    /// Labels sit beside the ticks, on the right of a gauge running up or
+    /// down and above one running sideways.
+    fn across(&self) -> (f64, f64) {
+        (self.inward.1.abs(), self.inward.0.abs())
+    }
+
+    fn at(&self, mm: f64) -> (f64, f64) {
+        (
+            self.origin.0 + self.inward.0 * mm * MM,
+            self.origin.1 + self.inward.1 * mm * MM,
+        )
+    }
+}
+
+/// A gauge at each paper edge of the front, a quarter of the way along it and
+/// clear of the folds. The page itself carries them, so their 0 is the paper
+/// edge whatever the print correction, and a printer clips the ticks inside its
+/// unprintable border: the first tick that prints gives the border's width.
+/// Each stops short of the front's registration frame, and a gauge with less
+/// than 3 mm of room is left out.
+fn edge_gauges(spec: &ImpositionSpec, sheet_w: f64, sheet_h: f64) -> Vec<EdgeGauge> {
+    let [left, right, bottom, top] = registration_frame(spec, sheet_w, sheet_h);
+    let (front_x, front_y) = spec.side_offset_mm(false);
+    // The front's frame as printed, mirrored about the sheet middle and moved by the correction.
+    let frame = [
+        sheet_w - right + front_x * MM,
+        sheet_w - left + front_x * MM,
+        bottom + front_y * MM,
+        top + front_y * MM,
+    ];
+    let label_half = [
+        EDGE_LABEL_SIZE * CAP_HEIGHT * 0.5,
+        text_width(&EDGE_GAUGE_MM.to_string(), EDGE_LABEL_SIZE) * 0.5,
+    ];
+    [
+        ((sheet_w * 0.25, 0.0), (0.0, 1.0), frame[2]),
+        ((sheet_w * 0.75, sheet_h), (0.0, -1.0), sheet_h - frame[3]),
+        ((0.0, sheet_h * 0.75), (1.0, 0.0), frame[0]),
+        ((sheet_w, sheet_h * 0.25), (-1.0, 0.0), sheet_w - frame[1]),
+    ]
+    .into_iter()
+    .filter_map(|(origin, inward, room)| {
+        let label = label_half[usize::from(inward.0 != 0.0)];
+        let reach = (((room - CLEARANCE - label) / MM).floor() as i32).min(EDGE_GAUGE_MM);
+        (reach >= EDGE_GAUGE_MIN_MM).then_some(EdgeGauge {
+            origin,
+            inward,
+            reach,
+        })
+    })
+    .collect()
+}
+
+fn edge_gauge_ops(spec: &ImpositionSpec, sheet_w: f64, sheet_h: f64) -> String {
+    let mut ops = String::from("q 0 0 0 RG 0 0 0 rg 0.3 w\n");
+    for gauge in edge_gauges(spec, sheet_w, sheet_h) {
+        let (ax, ay) = gauge.across();
+        let end = gauge.at(f64::from(gauge.reach));
+        let _ = writeln!(
+            ops,
+            "{:.3} {:.3} m {:.3} {:.3} l S",
+            gauge.origin.0, gauge.origin.1, end.0, end.1
+        );
+        for mm in 1..=gauge.reach {
+            let half = EDGE_TICK_HALF[usize::from(mm % 5 == 0) + usize::from(mm % 10 == 0)];
+            let (x, y) = gauge.at(f64::from(mm));
+            let _ = writeln!(
+                ops,
+                "{:.3} {:.3} m {:.3} {:.3} l S",
+                x - ax * half,
+                y - ay * half,
+                x + ax * half,
+                y + ay * half
+            );
+            if mm % 5 == 0 {
+                let label = mm.to_string();
+                let gap = EDGE_TICK_HALF[2] + RULER_GAP;
+                let (lx, ly) = if ax > 0.0 {
+                    (x + gap, y - EDGE_LABEL_SIZE * CAP_HEIGHT * 0.5)
+                } else {
+                    (x - text_width(&label, EDGE_LABEL_SIZE) * 0.5, y + gap)
+                };
+                let _ = writeln!(
+                    ops,
+                    "BT /F1 {EDGE_LABEL_SIZE} Tf {lx:.3} {ly:.3} Td ({label}) Tj ET"
+                );
+            }
+        }
+    }
+    ops.push_str("Q\n");
+    ops
 }
 
 fn side_ops(
@@ -388,9 +562,7 @@ fn side_ops(
     let (back_x, back_y) = spec.side_offset_mm(true);
     let (front_x, front_y) = (front_x * MM, front_y * MM);
     let (back_x, back_y) = (back_x * MM, back_y * MM);
-    // The book turn mirrors the front's X, so its drawing moves by -X here.
-    let (left, right) = registration_span(sheet_w, -front_x, back_x);
-    let (bottom, top) = registration_span(sheet_h, front_y, back_y);
+    let [left, right, bottom, top] = registration_frame(spec, sheet_w, sheet_h);
     let mid_x = sheet_w * 0.5;
     let half_y = sheet_h * 0.5;
     let cx = mid_x
@@ -409,22 +581,37 @@ fn side_ops(
     let front_cx = sheet_w - cx;
     let inner_w = (right - left - 10.0 * MM).max(60.0 * MM);
 
-    // Wrap between instructions. On the minimum sheet each instruction fits
-    // on its own line in the space below the targets.
-    let hint_layout = |hints: &[&str]| {
-        let longest = hints.iter().map(|s| s.len()).max().unwrap_or(1) as f64;
-        let size = (inner_w / (longest * 0.53)).min(7.5);
-        let per_line = ((inner_w / (size * 0.53) + 1.0) / (longest + 1.0)).floor() as usize;
-        (size, per_line.max(1))
-    };
+    // Wrap between instructions, filling each row while it fits the frame.
+    // The offsets the sheet was made with start a row of their own. On short
+    // stock the hints set smaller, fitting more to a row, until they leave the
+    // lower corner targets their shortest arm.
+    let y1 = bottom + 22.0 * MM;
+    let hint_room = y1 - CLEARANCE - MIN_CORNER_ARM - bottom - 3.0 * MM;
+    let hint_rows = [false, true].map(|back| {
+        let (hints, made_with) = side_hints(spec, back);
+        let longest = hints
+            .iter()
+            .map(|s| s.len())
+            .chain(made_with.as_ref().map(String::len))
+            .max()
+            .unwrap_or(1) as f64;
+        let mut size = (inner_w / (longest * 0.53)).min(7.5);
+        loop {
+            let mut rows = fill_rows(hints.iter().copied(), size, inner_w);
+            rows.extend(made_with.clone());
+            let height = (rows.len() - 1) as f64 * size * 1.25 + CAP_HEIGHT * size;
+            if height <= hint_room || size <= MIN_HINT_SIZE {
+                break (size, rows);
+            }
+            size = (size - 0.25).max(MIN_HINT_SIZE);
+        }
+    });
     // The hint lines of either face print from the bottom up and end here.
-    let hint_top = [FRONT_HINTS, BACK_HINTS]
-        .map(|hints| {
-            let (size, per_line) = hint_layout(hints);
-            let rows = hints.len().div_ceil(per_line);
-            bottom + 3.0 * MM + (rows - 1) as f64 * size * 1.25 + CAP_HEIGHT * size
+    let hint_top = hint_rows
+        .iter()
+        .map(|(size, rows)| {
+            bottom + 3.0 * MM + (rows.len() - 1) as f64 * size * 1.25 + CAP_HEIGHT * size
         })
-        .into_iter()
         .fold(bottom, f64::max);
     let x_caption = fold_caption(true, sheet_w / MM, sheet_h / MM);
     let y_caption = fold_caption(false, sheet_w / MM, sheet_h / MM);
@@ -451,7 +638,6 @@ fn side_ops(
 
     let x1 = left + 18.0 * MM;
     let x2 = right - 18.0 * MM;
-    let y1 = bottom + 22.0 * MM;
     let y2 = top - 26.0 * MM;
     // On short stock leave a gap between arms without shortening the 5 mm scales,
     // and stop the lower arms above the hint lines.
@@ -658,10 +844,22 @@ fn side_ops(
             x0,
             y0 - tri
         );
+        let label_x = x0 + tri + 4.0;
         let _ = writeln!(
             ops,
-            "BT /F1 {WEDGE_LABEL_SIZE} Tf {:.3} {:.3} Td ({FRONT_WEDGE_LABEL}) Tj ET",
-            x0 + tri + 4.0,
+            "BT /F1 {WEDGE_LABEL_SIZE} Tf {label_x:.3} {:.3} Td ({FRONT_WEDGE_LABEL}) Tj ET",
+            y0 - WEDGE_LABEL_DROP
+        );
+        // The frame's size sits in the same band, flush with its right side.
+        let frame = frame_label(right - left, top - bottom);
+        let frame_right = right - corner_inset;
+        let room =
+            frame_right - (label_x + text_width(FRONT_WEDGE_LABEL, WEDGE_LABEL_SIZE) + 2.0 * MM);
+        let size = WEDGE_LABEL_SIZE.min(room / text_width(&frame, 1.0));
+        let _ = writeln!(
+            ops,
+            "BT /F1 {size:.2} Tf {:.3} {:.3} Td ({frame}) Tj ET",
+            frame_right - text_width(&frame, size),
             y0 - WEDGE_LABEL_DROP
         );
     } else {
@@ -822,11 +1020,10 @@ fn side_ops(
     let side_title = side_title(spec, is_back);
     let title_fs = (inner_w / (side_title.len() as f64 * 0.61)).min(9.5);
     text_line(&side_title, title_fs, top - 14.0 * MM);
-    let hints = if is_back { BACK_HINTS } else { FRONT_HINTS };
-    let (hint_fs, per_line) = hint_layout(hints);
-    for (i, line) in hints.chunks(per_line).rev().enumerate() {
+    let (hint_fs, rows) = &hint_rows[usize::from(is_back)];
+    for (i, row) in rows.iter().rev().enumerate() {
         let y = bottom + 3.0 * MM + i as f64 * hint_fs * 1.25;
-        text_line(&line.join(" "), hint_fs, y);
+        text_line(row, *hint_fs, y);
     }
     ops.push_str("Q\n");
     ops
@@ -950,14 +1147,16 @@ mod tests {
     use super::*;
     use lopdf::content::Content;
 
-    const SHEETS: [(f64, f64); 7] = [
+    const SHEETS: [(f64, f64); 9] = [
         (100., 100.),
         (100., 210.),
         (210., 100.),
         (148., 105.),
         (105., 148.),
         (210., 297.),
+        (297., 210.),
         (279.4, 215.9),
+        (215.9, 279.4),
     ];
 
     fn spec(w: f64, h: f64, centre: (f64, f64), back: (f64, f64)) -> ImpositionSpec {
@@ -1162,18 +1361,24 @@ mod tests {
                 && (b[0] == b[2] || b[1] == b[3])
     }
 
-    /// Every hint prints whole and keeps clear of every line on its face.
+    /// Every hint, the offsets the sheet was made with included, prints whole
+    /// and keeps clear of every line and every other text on its face.
     #[test]
     fn hints_keep_clear_of_the_targets_and_rulers() {
         for (w, h) in SHEETS {
-            for centre in [(0., 0.), (5., 5.), (-5., -5.)] {
-                for back in [(0., 0.), (15., 15.), (-15., -15.)] {
+            for centre in [(0., 0.), (5., 5.), (-5., -5.), (-5., 5.)] {
+                for back in [(0., 0.), (15., 15.), (-15., -15.), (25., -25.), (-25., 25.)] {
                     let spec = spec(w, h, centre, back);
                     for is_back in [false, true] {
                         let ctx = format!("{w} x {h}, centre {centre:?}, back {back:?}");
                         let (lines, texts) =
                             face(&side_ops(&spec, is_back, w * MM, h * MM, !is_back));
-                        let hints = if is_back { BACK_HINTS } else { FRONT_HINTS };
+                        let (hints, made_with) = side_hints(&spec, is_back);
+                        let hints: Vec<_> = hints
+                            .iter()
+                            .map(|h| (*h).to_owned())
+                            .chain(made_with)
+                            .collect();
                         // Hint lines print from the bottom up.
                         let printed: Vec<_> = texts
                             .iter()
@@ -1182,12 +1387,24 @@ mod tests {
                             .collect();
                         let joined: Vec<_> = printed.iter().map(|t| t.text.as_str()).collect();
                         assert_eq!(joined.join(" "), hints.join(" "), "{ctx}");
+                        let others: Vec<_> = texts
+                            .iter()
+                            .filter(|t| !printed.iter().any(|p| std::ptr::eq(*p, *t)))
+                            .collect();
                         for t in printed {
                             for line in &lines {
                                 assert!(
                                     !overlap(t.bounds(), *line),
                                     "{ctx}: {:?} meets {line:?}",
                                     t.text
+                                );
+                            }
+                            for o in &others {
+                                assert!(
+                                    !overlap(t.bounds(), o.bounds()),
+                                    "{ctx}: {:?} meets {:?}",
+                                    t.text,
+                                    o.text
                                 );
                             }
                         }
@@ -1401,14 +1618,154 @@ mod tests {
         }
     }
 
+    /// The front as the printer receives it: its drawing moved by the
+    /// correction, then the edge gauges, which the page itself carries.
+    fn front_on_page(spec: &ImpositionSpec) -> [(Vec<[f64; 4]>, Vec<Text>); 2] {
+        let (w, h) = (spec.sheet_width_mm * MM, spec.sheet_height_mm * MM);
+        let (dx, dy) = spec.side_offset_mm(false);
+        let (mut lines, mut texts) = face(&side_ops(spec, false, w, h, true));
+        for line in &mut lines {
+            *line = [
+                line[0] + dx * MM,
+                line[1] + dy * MM,
+                line[2] + dx * MM,
+                line[3] + dy * MM,
+            ];
+        }
+        for t in &mut texts {
+            (t.x, t.y) = (t.x + dx * MM, t.y + dy * MM);
+        }
+        [(lines, texts), face(&edge_gauge_ops(spec, w, h))]
+    }
+
+    /// On stock with room, each gauge runs from the paper edge in 10 whole
+    /// millimetres, ticked every millimetre and labelled at 5 and 10.
+    #[test]
+    fn edge_gauges_start_at_the_paper_edge_and_tick_every_millimetre() {
+        for (w, h) in [(297., 210.), (210., 297.), (279.4, 215.9), (215.9, 279.4)] {
+            let spec = spec(w, h, (2., -3.), (1.5, -1.5));
+            let gauges = edge_gauges(&spec, w * MM, h * MM);
+            let origins: Vec<_> = gauges.iter().map(|g| g.origin).collect();
+            assert_eq!(
+                origins,
+                [
+                    (w * MM * 0.25, 0.0),
+                    (w * MM * 0.75, h * MM),
+                    (0.0, h * MM * 0.75),
+                    (w * MM, h * MM * 0.25)
+                ],
+                "{w} x {h}"
+            );
+            let (lines, texts) = face(&edge_gauge_ops(&spec, w * MM, h * MM));
+            for g in &gauges {
+                assert_eq!(g.reach, EDGE_GAUGE_MM, "{w} x {h}");
+                let (end_x, end_y) = g.at(10.0);
+                let spine = [
+                    g.origin.0.min(end_x),
+                    g.origin.1.min(end_y),
+                    g.origin.0.max(end_x),
+                    g.origin.1.max(end_y),
+                ];
+                let near =
+                    |a: [f64; 4], b: [f64; 4]| a.iter().zip(b).all(|(p, q)| (p - q).abs() < 0.01);
+                assert!(
+                    lines.iter().any(|l| near(*l, spine)),
+                    "{w} x {h}: spine {spine:?}"
+                );
+                let on = |l: &[f64; 4], (x, y): (f64, f64)| {
+                    l[0] - 0.01 <= x && x <= l[2] + 0.01 && l[1] - 0.01 <= y && y <= l[3] + 0.01
+                };
+                let ticks = lines
+                    .iter()
+                    .filter(|l| !near(**l, spine) && (1..=10).any(|mm| on(l, g.at(f64::from(mm)))))
+                    .count();
+                assert_eq!(ticks, 10, "{w} x {h}");
+            }
+            let labels: Vec<_> = texts.iter().map(|t| t.text.as_str()).collect();
+            assert_eq!(labels, ["5", "10"].repeat(4), "{w} x {h}");
+        }
+    }
+
+    /// The gauges, the frame's size and every other mark on the front keep
+    /// clear of each other on any stock at any offset. Each gauge stops before
+    /// the frame, and the frame's printed size is the one the sheet states.
+    #[test]
+    fn edge_gauges_and_the_frame_size_keep_clear_of_the_front() {
+        for (w, h) in SHEETS.into_iter().chain([(297., 420.), (420., 297.)]) {
+            for back in [(0., 0.), (25., 25.), (-25., -25.), (25., -25.), (-25., 25.)] {
+                for centre in [(0., 0.), (5., 5.), (-5., -5.), (5., -5.)] {
+                    let spec = spec(w, h, centre, back);
+                    let ctx = format!("{w} x {h}, back {back:?}, centre {centre:?}");
+                    let [(lines, texts), (gauge_lines, gauge_texts)] = front_on_page(&spec);
+                    // The frame is the first path drawn.
+                    let frame = [lines[0][0], lines[0][1], lines[0][2], lines[2][3]];
+                    let size = frame_label(frame[2] - frame[0], frame[3] - frame[1]);
+                    let label = texts
+                        .iter()
+                        .find(|t| t.text.starts_with("Measure the frame"))
+                        .expect("frame size");
+                    assert_eq!(label.text, size, "{ctx}");
+                    assert!(label.size >= MIN_TEXT_SIZE, "{ctx}");
+                    for t in texts.iter().filter(|t| !std::ptr::eq(*t, label)) {
+                        assert!(
+                            !overlap(label.bounds(), t.bounds()),
+                            "{ctx}: frame size meets {:?}",
+                            t.text
+                        );
+                    }
+                    for l in &lines {
+                        assert!(
+                            !overlap(label.bounds(), *l),
+                            "{ctx}: frame size meets {l:?}"
+                        );
+                    }
+                    for g in edge_gauges(&spec, w * MM, h * MM) {
+                        assert!(
+                            (EDGE_GAUGE_MIN_MM..=EDGE_GAUGE_MM).contains(&g.reach),
+                            "{ctx}"
+                        );
+                    }
+                    let gauge_boxes = gauge_lines
+                        .iter()
+                        .copied()
+                        .chain(gauge_texts.iter().map(Text::bounds));
+                    for b in gauge_boxes {
+                        let page = [-0.01, -0.01, w * MM + 0.01, h * MM + 0.01];
+                        assert!(
+                            b[0] >= page[0]
+                                && b[1] >= page[1]
+                                && b[2] <= page[2]
+                                && b[3] <= page[3],
+                            "{ctx}: {b:?} off the page"
+                        );
+                        for l in &lines {
+                            assert!(!overlap(b, *l), "{ctx}: gauge {b:?} meets {l:?}");
+                        }
+                        for t in &texts {
+                            assert!(
+                                !overlap(b, t.bounds()),
+                                "{ctx}: gauge {b:?} meets {:?}",
+                                t.text
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     /// A back offset of minus zero reads +0.00, like the front's correction.
     #[test]
-    fn sheet_titles_print_a_negative_zero_as_plus_zero() {
+    fn sheet_titles_and_hints_print_a_negative_zero_as_plus_zero() {
         let spec = spec(210., 297., (-0.0, -0.0), (-0.0, -0.0));
         for is_back in [false, true] {
             let title = side_title(&spec, is_back);
             assert!(!title.contains("-0.00"), "{title}");
         }
+        assert_eq!(
+            side_hints(&spec, false).1.as_deref(),
+            Some("Made with Paper middle X +0.00, Y +0.00; Back X +0.00, Y +0.00 mm.")
+        );
     }
 
     #[test]

@@ -366,6 +366,8 @@ fn calibration_requests_one_duplex_sheet_independently_of_the_book_pass() {
     }
 }
 
+/// Every label prints inside the registration frame except the edge gauges'
+/// 5 and 10 on the front, which run in from the paper edge.
 #[test]
 fn calibration_labels_stay_inside_the_frame_and_clear_of_each_other() {
     for (w, h) in [
@@ -398,15 +400,23 @@ fn calibration_labels_stay_inside_the_frame_and_clear_of_each_other() {
                 .map(|word| {
                     let [l, t, r, b] = ["xMin", "yMin", "xMax", "yMax"]
                         .map(|key| word.attribute(key).unwrap().parse::<f64>().unwrap() / MM_TO_PT);
-                    assert!(
-                        l >= 15.0 && t >= 15.0 && r <= w - 15.0 && b <= h - 15.0,
-                        "{w} x {h} mm: word outside the registration frame: {word:?}"
-                    );
                     (l, t, r, b, word.text().unwrap())
                 })
                 .collect();
             assert!(!words.is_empty());
             let front = words.iter().any(|w| w.4 == "TOP-LEFT");
+            let gauge_labels = words
+                .iter()
+                .filter(|&&(l, t, r, b, text)| {
+                    let inside = l >= 15.0 && t >= 15.0 && r <= w - 15.0 && b <= h - 15.0;
+                    assert!(
+                        inside || (front && ["5", "10"].contains(&text)),
+                        "{w} x {h} mm: word outside the registration frame: {text} at {l}, {t}"
+                    );
+                    !inside
+                })
+                .count();
+            assert_eq!(gauge_labels, if front { 8 } else { 0 }, "{w} x {h} mm");
             for label in ["-3", "0", "+3", "FOLD"] {
                 let count = words.iter().filter(|w| w.4 == label).count();
                 assert_eq!(count, if front { 2 } else { 0 }, "{w} x {h} mm: {label}");
@@ -3081,6 +3091,7 @@ mod mixed_marks;
 mod placement;
 mod placement_warnings;
 mod print_offset;
+mod print_settings;
 mod printer_check;
 mod selected_geometry;
 mod selection;

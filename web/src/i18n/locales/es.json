@@ -1107,7 +1107,7 @@
   "preflight.backsOnlyNote": "Este archivo tiene una cara de cada pliego. Descarga los anversos por separado.",
   "preflight.manualDuplexNote": "Imprime primero los anversos, vuelve a poner la pila en la impresora y luego imprime los reversos.",
   "preflight.reversedBacksNote": "Los reversos van en orden inverso, para coincidir con la pila tal como sale de la impresora.",
-  "preflight.printerNote": "Usa las mismas caras y el mismo papel en la impresora, a tamaño real (100 %). Imprime primero un pliego para comprobar.",
+  "preflight.printerNote": "Usa las mismas caras y el mismo papel a tamaño real (100 %), nunca Ajustar a la página (la escala desplaza los pliegues). Si se cortan los bordes, aumenta el Margen exterior del pliego o los márgenes de la página.",
   "preflight.fixFirst": "Corrige esto primero",
   "preflight.inspectorShows": "El Inspector de acabado todavía muestra",
   "preflight.gistLayout.one": "aviso de diseño o encuadernación",
