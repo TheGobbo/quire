@@ -16,6 +16,8 @@ into the release tag, which is where the GitHub release notes come from.
   README links the commands.
 - **MCP tools changed.** Several tools were split or renamed, and their fields are stricter. Let your
   client read the tool list again.
+- **New books flip on the long edge.** Double-sided printing now turns the sheet on its long edge, as
+  most printers do. Books you saved before keep the edge they had.
 - A `.quire` file saved here may not open in an older Quire. From now on, when Quire cannot read a file
   because it comes from a newer version, it says so.
 
@@ -28,16 +30,26 @@ into the release tag, which is where the GitHub release notes come from.
 - Fix chapters that came in wrong: merge one into the chapter before it, or split it at a heading.
 - EPUB import copes with more real books: damaged markup, footnotes, cover pictures, aligned text,
   verse and preformatted text.
-- Export the edited manuscript as EPUB, Word, Markdown or Typst source.
+- Quire tells you when an EPUB hides text behind an unclosed tag, when your heading choice uses a level
+  the file does not have, and why a title page from your file is left out of print.
+- Export the edited manuscript as EPUB, Word, Markdown or Typst source. Open the export again and it
+  keeps what its format can hold. Markdown export says what it had to drop.
+- Replacing the manuscript with Quire's own export keeps the chapters you left out of print, and finds
+  each picture by what it shows, even in another file format.
 
 ### Shape the page
 
 - Choose the language each book is set in. It sets hyphenation, quotation marks and automatic titles.
 - Pick a font and an ornament for chapter headings, chapter labels, an accent ink, running head
   styles and a code font.
-- Edit page margins beside a live diagram.
+- Set the page size and margins together in Page & Paper, beside a drawing of the pages on the sheet.
+- A new book's page fits the paper and fold. Change the fold and the page and margins follow. A page
+  size you pick or type stays yours.
+- Quire says when a page is too big for the paper and fold and how to fix it, and warns when the text
+  column gets too narrow.
 - Add your own pages, such as a dedication, credits or a note on the back of the title page.
-- Save your style and print settings as a preset and use them on another book.
+- Save your style and print settings as a preset and use them on another book. Each book keeps its own
+  printer check.
 - Edit bold, italic and alignment in the Text view, and review Find & Replace and Smart Typography
   changes in place before you accept them.
 
@@ -52,8 +64,15 @@ into the release tag, which is where the GitHub release notes come from.
 
 - See the front and back of a sheet side by side, and how creep builds up inside a signature.
 - Let Quire work out creep from your paper's thickness.
+- Print Sheets PDF opens a short check first: your sides, paper and fold, each with a Change button,
+  and what Craft Inspector still shows.
+- Print the test sheet and fold it to find where your printer puts the page. Move the whole print with
+  Paper middle ΔX and ΔY, and Quire warns if the move would cut a page or a mark.
+- Enter the test sheet's readings in Impose Options, or say your printer prints true. Until you do,
+  every sheets download warns you.
 - Warnings now say where the problem is and take you there: widows and orphans, cut-off text, low
-  resolution, characters a font lacks, and marks that do not fit.
+  resolution, characters a font lacks, marks that do not fit, and text too long for an added page.
+- Short chapter endings show in the status bar on phones too.
 - Quire warns you when pages are hidden, chapters belong to no book, or only part of a book is
   selected.
 - Many fixes to imported PDFs: page size, rotation, mixed paper sizes and form fields.
@@ -70,7 +89,9 @@ into the release tag, which is where the GitHub release notes come from.
 - Spanish, French and German join English and Brazilian Portuguese.
 - The dialogs share one layout, and their diagrams show what each setting does.
 - The tutorial now takes you from a sample book to a finished print file. It shows one task at a time,
-  points at the button it names, and lets you repeat a step.
+  points at the button it names, marks what changed on the page, and lets you repeat a step.
+- The File and Impose ribbons are regrouped. Export offers the `.quire` file and the Reading PDF beside
+  the manuscript formats.
 - Some labels use plainer words: Tracking is now Letter spacing, and Leading is Line spacing. Ctrl+K
   still finds the trade words.
 - Messages stay on screen long enough to read.
