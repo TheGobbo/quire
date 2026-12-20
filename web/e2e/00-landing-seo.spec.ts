@@ -39,7 +39,7 @@ test.describe('SEO Static Landing Page & Route Split', () => {
 
     // 2. Landing page at / renders pure static HTML with zero inline scripts.
     await page.goto('/');
-    await expect(page).toHaveTitle(/Quire.*Bookbinding.*Bookbinder-JS/i);
+    await expect(page).toHaveTitle(/Quire.*Bookbinding Studio/i);
 
     const seoMeta = await page.evaluate(() => {
       const desc = document.querySelector('meta[name="description"]')?.getAttribute('content') ?? '';
