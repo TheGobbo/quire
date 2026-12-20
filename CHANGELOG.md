@@ -4,7 +4,7 @@ What changed for people who use Quire, newest first. Write under `## Unreleased`
 one a binder would notice. `make release` renames that heading to the version and copies the section
 into the release tag, which is where the GitHub release notes come from.
 
-## Unreleased
+## 2026.12.20
 
 ### Before you update
 
