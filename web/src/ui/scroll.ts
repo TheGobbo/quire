@@ -49,6 +49,27 @@ export function isFixedContainingBlock(style: CSSStyleDeclaration): boolean {
 }
 
 /**
+ * Inner visible span of a clipping ancestor along one axis, excluding borders and layout-taking
+ * scrollbar gutters (both LTR right/bottom and RTL left scrollbars). Falls back to the outer
+ * client rect in layout-free test environments where both `client*` and `offset*` are zero.
+ */
+function innerAxisSpan(
+  rectStart: number,
+  rectEnd: number,
+  clientStart: number,
+  clientSize: number,
+  offsetSize: number,
+): { start: number; end: number } {
+  if (clientSize <= 0 && offsetSize <= 0) {
+    return { start: rectStart, end: rectEnd };
+  }
+  const scale = offsetSize > 0 ? (rectEnd - rectStart) / offsetSize : 1;
+  const start = rectStart + clientStart * scale;
+  const end = Math.min(rectEnd, start + clientSize * scale);
+  return { start, end };
+}
+
+/**
  * Intersects `rect` with every ancestor that clips overflow so overlay beacons never paint
  * outside a scroll track or on top of pinned sibling controls, stopping at viewport-anchored
  * `position: fixed` boundaries unless a further ancestor creates a fixed containing block.
@@ -77,13 +98,17 @@ export function clipRectToScrollAncestors(
     const clipY = isClipOverflow(style.overflowY);
     if (clipX || clipY) {
       const cRect = cur.getBoundingClientRect();
+      const offsetWidth = cur instanceof HTMLElement ? cur.offsetWidth : 0;
+      const offsetHeight = cur instanceof HTMLElement ? cur.offsetHeight : 0;
       if (clipX) {
-        left = Math.max(left, cRect.left);
-        right = Math.min(right, cRect.right);
+        const inner = innerAxisSpan(cRect.left, cRect.right, cur.clientLeft, cur.clientWidth, offsetWidth);
+        left = Math.max(left, inner.start);
+        right = Math.min(right, inner.end);
       }
       if (clipY) {
-        top = Math.max(top, cRect.top);
-        bottom = Math.min(bottom, cRect.bottom);
+        const inner = innerAxisSpan(cRect.top, cRect.bottom, cur.clientTop, cur.clientHeight, offsetHeight);
+        top = Math.max(top, inner.start);
+        bottom = Math.min(bottom, inner.end);
       }
       if (right <= left + 1 || bottom <= top + 1) return null;
     }

@@ -114,11 +114,9 @@
 }
 
 /* Matches STAGE_PAD_COMPACT in canvasHooks.ts on narrow stages. */
-@container canvas-area (max-width: 500px) {
-  .spreadBook {
-    padding-block: 12px 52px;
-    padding-inline: 12px;
-  }
+.spreadBook[data-compact-pad] {
+  padding-block: 12px 52px;
+  padding-inline: 12px;
 }
 
 .svgPage {

@@ -4,6 +4,7 @@ import {
   fitScale,
   SINGLE_PAGE_MAX_STAGE_WIDTH,
   STAGE_PAD,
+  STAGE_PAD_COMPACT,
   stepZoomIn,
   stepZoomOut,
   ZOOM_STEPS,
@@ -74,5 +75,30 @@ describe('classifySwipeTurn', () => {
     // 760px desktop with 261px docked left pane leaves 499px stage width, which stays 2-up.
     expect(SINGLE_PAGE_MAX_STAGE_WIDTH).toBeLessThan(499);
     expect(SINGLE_PAGE_MAX_STAGE_WIDTH).toBeGreaterThanOrEqual(430);
+  });
+
+  it('never overflows floored stage bounds in 1-up or 2-up fit mode across odd, even, and fractional sizes', () => {
+    const pages = [
+      { width: 297.64, height: 420.94 }, // A6 / Quarto on A4
+      { width: 419.53, height: 595.28 }, // A5 / Folio on A4
+      { width: 396, height: 612 },       // Half Letter
+    ];
+    for (const page of pages) {
+      for (const rawW of [320.4, 359.7, 360.2, 480.6, 501.3, 761.8, 1024.5]) {
+        for (const rawH of [497.6, 498.0, 540.9, 667.4, 768.2]) {
+          const stage = { width: Math.floor(rawW), height: Math.floor(rawH) };
+          const single = stage.width <= SINGLE_PAGE_MAX_STAGE_WIDTH;
+          const pad = single ? STAGE_PAD_COMPACT : STAGE_PAD;
+          const content = { width: single ? page.width : page.width * 2, height: page.height };
+          const scale = fitScale(stage, content, pad, 1, 'spread');
+          const pw = Math.floor(page.width * scale);
+          const ph = Math.floor(page.height * scale);
+          const totalW = (single ? pw : pw * 2) + pad.inline * 2;
+          const totalH = ph + pad.top + pad.bottom;
+          expect(totalW, `${rawW}x${rawH}`).toBeLessThanOrEqual(rawW);
+          expect(totalH, `${rawW}x${rawH}`).toBeLessThanOrEqual(rawH);
+        }
+      }
+    }
   });
 });

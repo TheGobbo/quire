@@ -1562,6 +1562,76 @@ test.describe('Mobile & phone UX invariants', () => {
     await expect(stripExpand).toHaveAttribute('aria-expanded', 'true');
     await expect(strip.getByTestId('tutorial-dock')).toBeVisible();
   });
+
+  test('tutorial change notes keep phone spread zoom steady without triggering stage scrollbars', async ({ page }) => {
+    const id = (name: string) => page.getByTestId(name);
+    await openStudio(page, { width: 360, height: 667 });
+    await startTutorialFromWelcome(page);
+
+    // Switch Fold to Quarto so Page 10 has a widow cue at the compact phone fit height.
+    await id('ribbon-tab-print').click();
+    await id('ribbon-impose-page-paper').click();
+    await id('select-impose-format-dialog').click();
+    await page.getByRole('option', { name: /Quarto/i }).click();
+    await id('page-paper-close').click();
+
+    // Jump to step 5 (widows), inspect the first widow page, then enable widow guard and compile.
+    await id('tutorial-step-button').click();
+    await id('tutorial-step-list').getByRole('option').nth(4).click();
+    const studio = page.locator('[data-quire-studio]');
+    await expect(studio).toHaveAttribute('data-quire-tutorial-step', '5');
+    await expect(studio).toHaveAttribute('data-quire-compile-state', 'ready', { timeout: 40_000 });
+
+    await id('status-inspector-toggle').click();
+    await id('inspector-tab-widows').click();
+    await id('widow-page-0').click();
+    if (await id('phone-return-back').isVisible()) await id('phone-return-back').click();
+    if (await id('craft-inspector-close').isVisible()) await id('craft-inspector-close').click();
+
+    await id('ribbon-tab-design').click();
+    await id('switch-widow-control').click();
+    await id('ribbon-compile-book').click();
+    await expect(studio).toHaveAttribute('data-quire-widows', '0', { timeout: 40_000 });
+    await expect(page.locator('[data-change-note]')).toBeVisible();
+
+    // The scrolling stage sits inside a non-scrolling measurement wrapper, never overflows when
+    // the change note is mounted, keeps the note inside its client width, and holds zoom steady.
+    const report = await page.evaluate(() => new Promise<{
+      parentOverflow: string;
+      zooms: string[];
+      overflowX: boolean;
+      overflowY: boolean;
+      noteRight: number;
+      clientWidth: number;
+    }>((resolve) => {
+      const zooms: string[] = [];
+      let frames = 0;
+      const stage = document.querySelector<HTMLElement>('[data-testid="spread-stage"]')!;
+      const parentOverflow = getComputedStyle(stage.parentElement!).overflow;
+      let overflowX = false;
+      let overflowY = false;
+      let noteRight = 0;
+      let clientWidth = 0;
+      function sample() {
+        const z = document.querySelector('[data-testid="zoom-readout"]')?.textContent?.trim() ?? '';
+        if (z && zooms[zooms.length - 1] !== z) zooms.push(z);
+        if (stage.scrollWidth > stage.clientWidth) overflowX = true;
+        if (stage.scrollHeight > stage.clientHeight) overflowY = true;
+        const note = document.querySelector('[data-change-note]');
+        if (note) noteRight = Math.max(noteRight, note.getBoundingClientRect().right);
+        clientWidth = stage.clientWidth;
+        if (++frames < 20) requestAnimationFrame(sample);
+        else resolve({ parentOverflow, zooms, overflowX, overflowY, noteRight, clientWidth });
+      }
+      requestAnimationFrame(sample);
+    }));
+
+    expect(report.parentOverflow).toBe('visible');
+    expect(report.zooms).toHaveLength(1);
+    expect(report.overflowX).toBe(false);
+    expect(report.overflowY).toBe(false);
+    expect(report.noteRight).toBeLessThanOrEqual(report.clientWidth - 3.9);
+  });
 });
 
 /** A translated instruction can include distinct text nodes around a setting name. */

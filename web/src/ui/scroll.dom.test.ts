@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, expect, it } from 'vitest';
-import { isInScrollport, scrollElementIntoContainer } from './scroll';
+import { clipRectToScrollAncestors, isInScrollport, scrollElementIntoContainer, visibleScrollport } from './scroll';
 
 afterEach(() => document.body.replaceChildren());
 
@@ -118,4 +118,60 @@ it('centers a fitting group above the scroll cue and keeps the first row visible
       }
     }
   }
+});
+
+it('excludes layout-taking scrollbar gutters and borders from visible scrollports in LTR, RTL, and scaled boxes', () => {
+  // LTR stage with a 7px right vertical scrollbar and 7px bottom horizontal scrollbar.
+  const ltrStage = document.body.appendChild(document.createElement('div'));
+  ltrStage.style.overflowX = 'auto';
+  ltrStage.style.overflowY = 'auto';
+  ltrStage.getBoundingClientRect = () => new DOMRect(0, 80, 360, 498);
+  Object.defineProperties(ltrStage, {
+    clientLeft: { value: 0 },
+    clientTop: { value: 0 },
+    clientWidth: { value: 353 },
+    clientHeight: { value: 491 },
+    offsetWidth: { value: 360 },
+    offsetHeight: { value: 498 },
+  });
+  const ltrChild = ltrStage.appendChild(document.createElement('div'));
+  expect(visibleScrollport(ltrChild)).toEqual({
+    left: 0, top: 80, right: 353, bottom: 571, width: 353, height: 491,
+  });
+
+  // RTL stage with 1px borders and a 7px left-side vertical scrollbar.
+  const rtlStage = document.body.appendChild(document.createElement('div'));
+  rtlStage.style.overflowX = 'auto';
+  rtlStage.style.overflowY = 'auto';
+  rtlStage.getBoundingClientRect = () => new DOMRect(10, 80, 360, 498);
+  Object.defineProperties(rtlStage, {
+    clientLeft: { value: 8 },
+    clientTop: { value: 1 },
+    clientWidth: { value: 351 },
+    clientHeight: { value: 496 },
+    offsetWidth: { value: 360 },
+    offsetHeight: { value: 498 },
+  });
+  const rtlChild = rtlStage.appendChild(document.createElement('div'));
+  expect(visibleScrollport(rtlChild)).toEqual({
+    left: 18, top: 81, right: 369, bottom: 577, width: 351, height: 496,
+  });
+
+  // Scaled clipping box: inner span scales proportionally with getBoundingClientRect() / offsetWidth.
+  const scaled = document.body.appendChild(document.createElement('div'));
+  scaled.style.overflowX = 'hidden';
+  scaled.style.overflowY = 'hidden';
+  scaled.getBoundingClientRect = () => new DOMRect(0, 0, 100, 100);
+  Object.defineProperties(scaled, {
+    clientLeft: { value: 2 },
+    clientTop: { value: 2 },
+    clientWidth: { value: 196 },
+    clientHeight: { value: 196 },
+    offsetWidth: { value: 200 },
+    offsetHeight: { value: 200 },
+  });
+  const scaledChild = scaled.appendChild(document.createElement('div'));
+  expect(clipRectToScrollAncestors(scaledChild, { left: 0, top: 0, right: 100, bottom: 100, width: 100, height: 100 })).toEqual({
+    left: 1, top: 1, right: 99, bottom: 99, width: 98, height: 98,
+  });
 });

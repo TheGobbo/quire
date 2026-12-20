@@ -105,4 +105,10 @@ describe('change mark styles', () => {
     expect(noteZ).not.toBeNull();
     expect(noteZ!).toBeGreaterThan(spineZ!);
   });
+
+  it('draws the arrival pulse with outline-offset instead of negative inset so edge marks never expand scroll overflow', () => {
+    const arriveBlock = /@keyframes\s+change-arrive\s*\{([\s\S]*?)\}\s*\}/.exec(css)?.[0] ?? '';
+    expect(arriveBlock).toContain('outline-offset');
+    expect(arriveBlock).not.toMatch(/inset:\s*-/);
+  });
 });

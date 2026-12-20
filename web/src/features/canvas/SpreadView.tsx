@@ -91,6 +91,8 @@ interface SpreadBookProps {
   dir: PageDirection;
   /** Render a single fitted page (1-up) instead of a facing pair (2-up). */
   singlePage?: boolean;
+  /** Matches `STAGE_PAD_COMPACT` when the stage is narrow enough for compact padding. */
+  compactPad?: boolean;
   pageSizePt: { width: number; height: number };
   /** CSS px per pt, already fitted to the stage. */
   scale: number;
@@ -108,8 +110,6 @@ interface SpreadBookProps {
   /** Touch swipe page-turn callbacks. */
   onPrev?: () => void;
   onNext?: () => void;
-  /** Receives the scroll box the spread is fitted to (it shrinks when a banner sits above it). */
-  measureRef?: (el: HTMLElement | null) => void;
   /** Quiet note laid over a page that prints empty (e.g. an intentional blank verso). Not printed. */
   captionFor?: (page: number) => string | null;
 }
@@ -132,6 +132,7 @@ const SpreadBook = memo(function SpreadBook({
   page,
   dir,
   singlePage = false,
+  compactPad = false,
   pageSizePt,
   scale,
   zoom,
@@ -144,20 +145,12 @@ const SpreadBook = memo(function SpreadBook({
   onPrev,
   onNext,
   captionFor,
-  measureRef,
 }: SpreadBookProps) {
   const stageRef = useRef<HTMLDivElement | null>(null);
-  const setStageEl = useCallback(
-    (el: HTMLDivElement | null) => {
-      stageRef.current = el;
-      measureRef?.(el);
-    },
-    [measureRef],
-  );
   const noop = useCallback(() => {}, []);
   const spread = singlePage ? singlePageSpread(page, numPages, dir) : spreadFor(page, numPages, dir);
-  const pw = Math.round(pageSizePt.width * scale);
-  const ph = Math.round(pageSizePt.height * scale);
+  const pw = Math.floor(pageSizePt.width * scale);
+  const ph = Math.floor(pageSizePt.height * scale);
   const spreadStartVal = spread?.start ?? 1;
 
   const effectiveLeft =
@@ -176,11 +169,12 @@ const SpreadBook = memo(function SpreadBook({
   // fitScale rounds to 0.01 px/pt, so a spread fitted to the stage width can overshoot it by
   // up to 1% of a page width (plus pixel rounding); only a real overflow collapses the spacer.
   const fitSlack = pageSizePt.width * 0.01 + 2;
+  const padInline = compactPad ? STAGE_PAD_COMPACT.inline : STAGE_PAD.inline;
   const collapseSpacer =
     singlePage ||
     (leftBlank !== rightBlank &&
       stageWidth > 0 &&
-      pw * 2 + STAGE_PAD.inline * 2 > stageWidth + fitSlack);
+      pw * 2 + padInline * 2 > stageWidth + fitSlack);
 
   // A page turn starts at the top of the new spread, centred when it is wider than the stage.
   // A zoom step keeps the point the reader was looking at, or centres a newly overflowing spread.
@@ -265,9 +259,9 @@ const SpreadBook = memo(function SpreadBook({
   };
 
   return (
-    <div className={studioStyles.spreadStage} data-testid={testId} ref={setStageEl} onScroll={onStageScroll}>
+    <div className={studioStyles.spreadStage} data-testid={testId} ref={stageRef} onScroll={onStageScroll}>
       {spread && scale > 0 && (
-        <div className={styles.spreadBook}>
+        <div className={styles.spreadBook} data-compact-pad={compactPad || undefined}>
           <div
             className={`${styles.spreadContainer} ${!solo ? styles.spreadPaired : ''}`}
             style={{ width: collapseSpacer ? pw : pw * 2, height: ph }}
@@ -453,7 +447,7 @@ function useSpreadScale(
   };
   const scale = fitScale(stage, content, pad, zoomState.zoom, zoomState.mode);
   const base = fitScale(stage, content, pad, 1, 'spread');
-  return [ref, scale, base > 0 ? scale / base : 1, stage.width, singlePage] as const;
+  return [ref, scale, base > 0 ? scale / base : 1, stage.width, singlePage, autoSingle] as const;
 }
 
 function SpreadLayoutToggle({
@@ -604,7 +598,7 @@ function CompiledSpread({
   const [layoutOverride, setLayoutOverride] = useState<'single' | 'spread' | null>(null);
   const zoomState = useFitZoom();
   const pageSize = usePdfPageSize(doc) ?? A5_PT;
-  const [measureRef, scale, relative, stageWidth, singlePage] = useSpreadScale(
+  const [measureRef, scale, relative, stageWidth, singlePage, compactPad] = useSpreadScale(
     pageSize,
     zoomState,
     layoutOverride,
@@ -656,8 +650,8 @@ function CompiledSpread({
         reload={reload}
         pageNumber={p}
         scale={s}
-        maxWidth={Math.round(pageSize.width * s)}
-        maxHeight={Math.round(pageSize.height * s)}
+        maxWidth={Math.floor(pageSize.width * s)}
+        maxHeight={Math.floor(pageSize.height * s)}
         overlay={PageMarks}
       />
     ),
@@ -665,32 +659,33 @@ function CompiledSpread({
   );
 
   return (
-    <div className={studioStyles.stageMeasure}>
+    <>
       <PdfPreviewNotice
         missingResource={missingResource}
         locations={[spread?.leftPage, spread?.rightPage]
           .filter((n): n is number => n != null && !!skippedImagePages?.has(n))
           .map((page) => t('canvas.pageNum', { page }))}
       />
-      <SpreadBook
-        testId="spread-stage"
-        measureRef={measureRef}
-        pageTestId={compiledPageTestId}
-        numPages={numPages}
-        page={activeSpreadPage}
-        dir={dir}
-        singlePage={singlePage}
-        pageSizePt={pageSize}
-        scale={scale}
-        zoom={zoomState}
-        relative={relative}
-        stageWidth={stageWidth}
-        onPrev={goPrev}
-        onNext={goNext}
-        onPageDoubleClick={isPdfProject ? undefined : handlePageDoubleClick}
-        captionFor={captionFor}
-        renderPage={renderPage}
-      />
+      <div className={studioStyles.stageMeasure} ref={measureRef}>
+        <SpreadBook
+          testId="spread-stage"
+          pageTestId={compiledPageTestId}
+          numPages={numPages}
+          page={activeSpreadPage}
+          dir={dir}
+          singlePage={singlePage}
+          compactPad={compactPad}
+          pageSizePt={pageSize}
+          scale={scale}
+          zoom={zoomState}
+          relative={relative}
+          stageWidth={stageWidth}
+          onPrev={goPrev}
+          onNext={goNext}
+          onPageDoubleClick={isPdfProject ? undefined : handlePageDoubleClick}
+          captionFor={captionFor}
+          renderPage={renderPage}
+        />
       <CanvasPill
         testId="spread-toolbar"
         ariaLabel={t('canvas.pillLabel')}
@@ -855,7 +850,8 @@ function CompiledSpread({
           />
         </LazyDialogSlot>
       )}
-    </div>
+      </div>
+    </>
   );
 }
 
@@ -940,7 +936,7 @@ function PreviewSpread({ location, isExcluded }: {
         : A5_PT),
     [firstSvg, trimWidthMm, trimHeightMm],
   );
-  const [measureRef, scale, relative, stageWidth, singlePage] = useSpreadScale(
+  const [measureRef, scale, relative, stageWidth, singlePage, compactPad] = useSpreadScale(
     pageSize,
     zoomState,
     layoutOverride,
@@ -1170,7 +1166,7 @@ function PreviewSpread({ location, isExcluded }: {
   );
 
   return (
-    <div className={studioStyles.stageMeasure}>
+    <>
       {showExcludedBanner && chapterPreview && (
         <div
           className={`${studioStyles.banner} ${studioStyles.bannerWarn} ${studioStyles.inlineBanner}`}
@@ -1235,32 +1231,33 @@ function PreviewSpread({ location, isExcluded }: {
           </div>
         </div>
       )}
-      {numPages > 0 ? (
-        <SpreadBook
-          testId="svg-preview-stage"
-          measureRef={measureRef}
-          pageTestId={previewPageTestId}
-          numPages={totalChapterPages}
-          page={clampedAbsPage}
-          dir={dir}
-          singlePage={singlePage}
-          pageSizePt={pageSize}
-          scale={scale}
-          zoom={zoomState}
-          relative={relative}
-          stageWidth={stageWidth}
-          isPageLoaded={isLoaded}
-          onPrev={goPrev}
-          onNext={goNext}
-          onPageDoubleClick={canDoubleClickPage ? handlePageDoubleClick : undefined}
-          renderEmptySlot={showEndCard ? renderEndCard : undefined}
-          renderPage={renderPage}
-        />
-      ) : (
-        <div className={studioStyles.canvasStage} data-testid="svg-preview-stage">
-          <p className={styles.emptyNote}>{t('canvas.previewEmpty')}</p>
-        </div>
-      )}
+      <div className={studioStyles.stageMeasure} ref={measureRef}>
+        {numPages > 0 ? (
+          <SpreadBook
+            testId="svg-preview-stage"
+            pageTestId={previewPageTestId}
+            numPages={totalChapterPages}
+            page={clampedAbsPage}
+            dir={dir}
+            singlePage={singlePage}
+            compactPad={compactPad}
+            pageSizePt={pageSize}
+            scale={scale}
+            zoom={zoomState}
+            relative={relative}
+            stageWidth={stageWidth}
+            isPageLoaded={isLoaded}
+            onPrev={goPrev}
+            onNext={goNext}
+            onPageDoubleClick={canDoubleClickPage ? handlePageDoubleClick : undefined}
+            renderEmptySlot={showEndCard ? renderEndCard : undefined}
+            renderPage={renderPage}
+          />
+        ) : (
+          <div className={studioStyles.canvasStage} data-testid="svg-preview-stage">
+            <p className={styles.emptyNote}>{t('canvas.previewEmpty')}</p>
+          </div>
+        )}
       <CanvasPill
         testId="preview-toolbar"
         ariaLabel={t('canvas.pillLabel')}
@@ -1458,6 +1455,7 @@ function PreviewSpread({ location, isExcluded }: {
           />
         </LazyDialogSlot>
       )}
-    </div>
+      </div>
+    </>
   );
 }

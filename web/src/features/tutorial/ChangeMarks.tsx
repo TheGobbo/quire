@@ -74,6 +74,30 @@ interface PagePlace {
   dy: number;
 }
 
+/** Rounds a clamp shift away from zero so subpixel edges never overshoot the scrollport. */
+function roundOut(n: number): number {
+  if (n === 0) return 0;
+  return n < 0 ? Math.floor(n) : Math.ceil(n);
+}
+
+/** Nearest clipping/scrolling ancestor around a page slot (typically the canvas stage). */
+function findClipAncestor(el: Element): HTMLElement | null {
+  for (
+    let cur = el.parentElement;
+    cur && cur !== document.body && cur !== document.documentElement;
+    cur = cur.parentElement
+  ) {
+    const style = window.getComputedStyle(cur);
+    if (
+      style.overflowX === 'auto' || style.overflowX === 'scroll' || style.overflowX === 'hidden' || style.overflowX === 'clip' ||
+      style.overflowY === 'auto' || style.overflowY === 'scroll' || style.overflowY === 'hidden' || style.overflowY === 'clip'
+    ) {
+      return cur;
+    }
+  }
+  return null;
+}
+
 /**
  * Measures the stage around a page mark and places its note, then shifts the note inside the
  * visible stage, above the canvas pill. It measures again whenever the stage resizes or scrolls.
@@ -83,6 +107,8 @@ function usePagePlace(mark: RefObject<HTMLElement | null>, note: RefObject<HTMLE
   // The placement on screen, read by the listeners, which stay subscribed while the note moves.
   const shown = useRef(placed);
   const measureNow = useRef<(() => void) | null>(null);
+  // Allow one synchronous settle pass after a shift clears any mount-time scrollbar before paint.
+  const settlePass = useRef(0);
   useLayoutEffect(() => {
     shown.current = placed;
   });
@@ -106,6 +132,7 @@ function usePagePlace(mark: RefObject<HTMLElement | null>, note: RefObject<HTMLE
       });
       // A new place renders first; the effect below then measures again and shifts the note there.
       if (next !== place) {
+        settlePass.current = 0;
         setPlaced({ place: next, dx: 0, dy: 0 });
         return;
       }
@@ -118,23 +145,29 @@ function usePagePlace(mark: RefObject<HTMLElement | null>, note: RefObject<HTMLE
           { left: now.left - dx, top: now.top - dy, width: now.width, height: now.height },
           { left: port.left, top: port.top, right: port.right, bottom: port.bottom - STAGE_PAD.bottom },
         );
-        shift = { dx: Math.round(shift.dx), dy: Math.round(shift.dy) };
+        shift = { dx: roundOut(shift.dx), dy: roundOut(shift.dy) };
       }
       if (shift.dx !== dx || shift.dy !== dy) setPlaced({ place, ...shift });
     };
     measureNow.current = measure;
+    settlePass.current = 0;
     measure();
     let frame = 0;
     const later = () => {
       cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(measure);
+      frame = requestAnimationFrame(() => {
+        settlePass.current = 0;
+        measure();
+      });
     };
-    // A new fit resizes the page; a resized window can change the room beside it alone; a
-    // scrolled stage moves the edge the note is kept inside.
+    // A new fit resizes the page; a resized window or stage can change the room beside it alone;
+    // a scrolled stage moves the edge the note is kept inside.
     window.addEventListener('resize', later);
     document.addEventListener('scroll', later, true);
     const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(later);
     observer?.observe(slot);
+    const clip = findClipAncestor(slot);
+    if (clip) observer?.observe(clip);
     if (note.current) observer?.observe(note.current);
     return () => {
       measureNow.current = null;
@@ -144,8 +177,13 @@ function usePagePlace(mark: RefObject<HTMLElement | null>, note: RefObject<HTMLE
       observer?.disconnect();
     };
   }, [mark, note]);
-  // The note has moved to a new place: shift it inside the stage from there.
-  useLayoutEffect(() => measureNow.current?.(), [placed.place]);
+  // Re-measure after switching sides or settling an initial shift before first paint (capped at
+  // 2 passes so a shift that clears a temporary layout scrollbar converges without flashing).
+  useLayoutEffect(() => {
+    if (settlePass.current >= 2) return;
+    settlePass.current += 1;
+    measureNow.current?.();
+  }, [placed.place, placed.dx, placed.dy]);
   return placed;
 }
 

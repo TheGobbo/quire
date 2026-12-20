@@ -79,7 +79,7 @@
 .note[data-place='below'],
 .note[data-place='above'] {
   right: 0;
-  max-width: min(340px, calc(100vw - var(--q-space-6)));
+  max-width: min(340px, calc(100vw - var(--q-space-6)), calc(100cqi - var(--q-space-6)));
 }
 
 :global([data-page-side='left']) .note[data-place='below'],
@@ -119,8 +119,8 @@
   .mark:not([data-compare])::after {
     content: '';
     position: absolute;
-    inset: -2px;
-    border: 2px solid var(--q-figure-accent);
+    inset: 0;
+    outline: 2px solid var(--q-figure-accent);
     border-radius: inherit;
     animation: change-arrive 1.2s var(--q-ease) both;
   }
@@ -131,8 +131,8 @@
 }
 
 @keyframes change-arrive {
-  from { inset: -2px; opacity: 1; }
-  80%, to { inset: -26px; opacity: 0; }
+  from { outline-offset: 0; opacity: 1; }
+  80%, to { outline-offset: 24px; opacity: 0; }
 }
 
 @keyframes change-note-in {

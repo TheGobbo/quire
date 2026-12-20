@@ -10,7 +10,8 @@ export interface Size {
 
 /**
  * Tracks the content-box size of an element with a ResizeObserver. Returns a callback ref so
- * elements that mount later (after async loading) are still observed.
+ * elements that mount later (after async loading) are still observed. Floors fractional CSS
+ * sizes so fit-to-stage layouts never overshoot high-DPR or zoomed viewports by half a pixel.
  */
 export function useElementSize(): [(el: HTMLElement | null) => void, Size] {
   const [el, setEl] = useState<HTMLElement | null>(null);
@@ -20,7 +21,7 @@ export function useElementSize(): [(el: HTMLElement | null) => void, Size] {
     const observer = new ResizeObserver((entries) => {
       const box = entries[0]?.contentRect;
       if (!box) return;
-      const next = { width: Math.round(box.width), height: Math.round(box.height) };
+      const next = { width: Math.floor(box.width), height: Math.floor(box.height) };
       setSize((prev) => (prev.width === next.width && prev.height === next.height ? prev : next));
     });
     observer.observe(el);

@@ -357,6 +357,72 @@ describe('keeping a note inside the stage', () => {
       vi.restoreAllMocks();
     }
   });
+
+  it('clamps strictly inside a scrollbar-narrowed stage and re-clamps when a scrollbar changes clientWidth', () => {
+    const frame = holdFrames();
+    const observedEls = new Set<Element>();
+    let onResize: (() => void) | null = null;
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(cb: () => void) {
+        onResize = cb;
+      }
+      observe(el: Element) { observedEls.add(el); }
+      disconnect() { observedEls.clear(); }
+    });
+    const rect = (left: number, top: number, width: number, height: number) =>
+      ({ left, top, width, height, right: left + width, bottom: top + height, x: left, y: top, toJSON() {} }) as DOMRect;
+
+    const stage = document.createElement('div');
+    stage.style.overflowX = 'auto';
+    stage.style.overflowY = 'auto';
+    let clientWidth = 360;
+    Object.defineProperties(stage, {
+      clientLeft: { value: 0 },
+      clientTop: { value: 0 },
+      clientWidth: { get: () => clientWidth },
+      clientHeight: { value: 498 },
+      offsetWidth: { value: 360 },
+      offsetHeight: { value: 498 },
+    });
+    const slot = document.createElement('div');
+    slot.dataset.pageSide = 'left';
+    slot.append(host);
+    stage.append(slot);
+    document.body.append(stage);
+
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+      if (this === stage) return rect(0, 80, 360, 498);
+      if (this === slot) return rect(26.5, 92, 307, 434);
+      if (this.hasAttribute('data-change-note')) {
+        const [, dx = '0', dy = '0'] = /translate\((-?\d+)px, (-?\d+)px\)/.exec((this as HTMLElement).style.transform) ?? [];
+        // Fractional unshifted right edge (54.4 + 336 = 390.4) tests outward rounding.
+        return rect(54.4 + Number(dx), 140 + Number(dy), 336, 48);
+      }
+      return rect(54.4, 120, 220, 14);
+    });
+
+    try {
+      show(CUES.filter((cue) => cue.key === 'folio'), 4);
+      const noteEl = note('folio') as HTMLElement;
+      // 390.4 -> clamped inside 360 - 4 = 356 => shift = -34.4 => rounded outward to -35 (right = 355.4 <= 356).
+      expect(noteEl.style.transform).toBe('translate(-35px, 0px)');
+      expect(noteEl.getBoundingClientRect().right).toBeLessThanOrEqual(360 - 4);
+      expect(observedEls.has(stage)).toBe(true);
+
+      // A 7px vertical scrollbar narrows clientWidth to 353: stage resize re-clamps inside 353 - 4 = 349.
+      clientWidth = 353;
+      act(() => {
+        onResize?.();
+        frame();
+      });
+      expect(noteEl.style.transform).toBe('translate(-42px, 0px)');
+      expect(noteEl.getBoundingClientRect().right).toBeLessThanOrEqual(353 - 4);
+    } finally {
+      document.body.replaceChildren();
+      vi.unstubAllGlobals();
+      vi.restoreAllMocks();
+    }
+  });
 });
 
 it('marks a page only once the page itself is painted', async () => {
