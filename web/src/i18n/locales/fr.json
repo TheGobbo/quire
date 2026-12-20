@@ -1,8 +1,8 @@
 {
   "app.name": "Quire",
   "app.untitled": "Livre sans titre",
-  "app.docTitleStudio": "Quire Studio | Reliure artisanale et imposition",
-  "app.docTitleDownload": "Installer ou télécharger Quire | Studio de reliure hors ligne",
+  "app.docTitleStudio": "Quire Studio",
+  "app.docTitleDownload": "Télécharger Quire",
   "app.initFailed": "Impossible d'initialiser le moteur Quire : {error}",
   "common.apply": "Appliquer",
   "common.cancel": "Annuler",

@@ -1,5 +1,5 @@
 {
-  "meta.title": "Quire | Estudio de encuadernación offline (alternativa a Bookbinder-JS)",
+  "meta.title": "Quire · Estudio de encuadernación",
   "meta.description": "Quire maqueta un manuscrito, o toma un PDF ya maquetado en otro programa, y lo impone en cuadernillos Folio, Cuarto, Octavo o Dieciseisavo para imprimir, plegar y coser. Un estudio de encuadernación gratuito que se ejecuta en tu equipo, en el navegador o como app de escritorio.",
   "meta.shareTitle": "Quire: Del archivo a la imposición",
   "meta.ogImageAlt": "Una página doble maquetada junto al pliego en Octavo impuesto donde se imprimen sus páginas, con guías de plegado.",

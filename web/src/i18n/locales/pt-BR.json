@@ -1,8 +1,8 @@
 {
   "app.name": "Quire",
   "app.untitled": "Livro sem título",
-  "app.docTitleStudio": "Quire Studio | Encadernação artesanal e imposição",
-  "app.docTitleDownload": "Instalar ou baixar o Quire | Estúdio offline de encadernação",
+  "app.docTitleStudio": "Quire Studio",
+  "app.docTitleDownload": "Baixar o Quire",
   "app.initFailed": "Falha ao iniciar o motor do Quire: {error}",
   "common.apply": "Aplicar",
   "common.cancel": "Cancelar",

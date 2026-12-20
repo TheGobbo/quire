@@ -1,5 +1,5 @@
 {
-  "meta.title": "Quire | Offline Bookbinding Studio (Bookbinder-JS Alternative)",
+  "meta.title": "Quire · Bookbinding Studio",
   "meta.description": "Quire typesets a manuscript, or takes a PDF you laid out elsewhere, and imposes it as Folio, Quarto, Octavo or Sextodecimo signatures to print, fold and sew. A free bookbinding studio that runs on your own machine, in the browser or as a desktop app.",
   "meta.shareTitle": "Quire: From file to imposition",
   "meta.ogImageAlt": "A typeset book spread beside the imposed Octavo sheet its pages print on, with fold guides.",

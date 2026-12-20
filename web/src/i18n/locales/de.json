@@ -1,8 +1,8 @@
 {
   "app.name": "Quire",
   "app.untitled": "Unbenanntes Buch",
-  "app.docTitleStudio": "Quire Studio | Handbuchbinderei & Ausschießen",
-  "app.docTitleDownload": "Quire installieren oder herunterladen | Offline-Buchbinderei-Studio",
+  "app.docTitleStudio": "Quire Studio",
+  "app.docTitleDownload": "Quire herunterladen",
   "app.initFailed": "Quire-Engine konnte nicht gestartet werden: {error}",
   "common.apply": "Anwenden",
   "common.cancel": "Abbrechen",

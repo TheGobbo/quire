@@ -1,8 +1,8 @@
 {
   "app.name": "Quire",
   "app.untitled": "Untitled Book",
-  "app.docTitleStudio": "Quire Studio | Craft Bookbinding & Imposition",
-  "app.docTitleDownload": "Install or Download Quire | Offline Bookbinding Studio",
+  "app.docTitleStudio": "Quire Studio",
+  "app.docTitleDownload": "Download Quire",
   "app.initFailed": "Failed to initialize Quire engine: {error}",
   "common.apply": "Apply",
   "common.cancel": "Cancel",
