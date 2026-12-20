@@ -146,8 +146,8 @@ impl ImpositionShiftField {
 
     fn words(self) -> &'static str {
         match self {
-            Self::PrintOffsetX => "paper middle X",
-            Self::PrintOffsetY => "paper middle Y",
+            Self::PrintOffsetX => "image shift X",
+            Self::PrintOffsetY => "image shift Y",
             Self::BackOffsetX => "back X offset",
             Self::BackOffsetY => "back Y offset",
         }
@@ -3677,7 +3677,7 @@ mod tests {
                 }
             }
         }
-        // Paper middle X 3 and back X 2 move the back by -1 mm: paper middle X causes the clip.
+        // Image shift X 3 and back X 2 move the back by -1 mm: image shift X causes the clip.
         let spec = ImpositionSpec {
             print_offset_x_mm: 3.0,
             back_offset_x_mm: 2.0,
@@ -3695,7 +3695,7 @@ mod tests {
         );
         assert_eq!(
             warning.message,
-            "Print offsets clip a page on the back. Move paper middle X toward 0."
+            "Print offsets clip a page on the back. Move image shift X toward 0."
         );
     }
 

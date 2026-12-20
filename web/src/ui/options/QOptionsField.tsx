@@ -325,6 +325,13 @@ export function QOptionsField<
         );
       }
 
+      case 'info':
+        return (
+          <p className={styles.optInfo} data-testid={field.testId}>
+            {labelText}
+          </p>
+        );
+
       case 'button': {
         return (
           <QButton
@@ -459,7 +466,8 @@ export function QOptionsField<
   };
   const notesNode = <HeldNotes notes={allNotes}>{renderNotes}</HeldNotes>;
 
-  const wide = Boolean(field.wide) || !labelText;
+  const info = field.control === 'info';
+  const wide = Boolean(field.wide) || !labelText || info;
   const rowClassName = [
     styles.optRow,
     wide ? styles.optRowWide : '',
@@ -506,7 +514,7 @@ export function QOptionsField<
           : undefined
       }
     >
-      {labelText && (
+      {labelText && !info && (
         <span
           className={styles.optLabel}
           id={field.labelId}

@@ -700,7 +700,7 @@ fn compiled_pages_warn_only_when_printed_ink_leaves_the_sheet() {
     let outer = 14.0 + (297.0 / 2.0 - quire_core::model::bounds::TRIM_WIDTH_DEFAULT_MM);
     let mut warns =
         |centre, back| compiled_edge_warning(&mut session, centre, back).map(|w| (w.0, w.1, w.2));
-    // No paper middle correction can push a head or folio off the sheet.
+    // No image shift correction can push a head or folio off the sheet.
     for centre in [(1.0, 1.0), (-2.0, 2.0), (5.0, -5.0), (-5.0, 5.0)] {
         assert_eq!(warns(centre, (0.0, 0.0)), None, "centre {centre:?}");
     }
@@ -711,7 +711,7 @@ fn compiled_pages_warn_only_when_printed_ink_leaves_the_sheet() {
     assert_eq!(warns((0.0, 0.0), (0.0, head + 0.01)), vertical);
     assert_eq!(warns((0.0, 0.0), (0.0, -foot + 0.01)), None);
     assert_eq!(warns((0.0, 0.0), (0.0, -foot - 0.01)), vertical);
-    // The back also moves by paper middle Y.
+    // The back also moves by image shift Y.
     assert_eq!(warns((0.0, 2.0), (0.0, head - 2.0 - 0.01)), None);
     assert_eq!(warns((0.0, 2.0), (0.0, head - 2.0 + 0.01)), vertical);
     let horizontal = Some((ClipSide::Back, true, false));

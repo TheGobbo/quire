@@ -342,7 +342,7 @@ fn parse_flip(arg: Option<&str>) -> Result<FlipEdge, String> {
 
 fn calibrate_help() -> String {
     format!(
-        "Usage: quire calibrate [--out FILE] [--flip short|long] [--offset-x MM] [--offset-y MM] [--center-x MM] [--center-y MM]\n\nOptions:\n  --out, -o FILE   Output PDF path (default: quire-calibration-a4.pdf)\n  --flip MODE      Duplex flip edge: short or long (default: {})\n  --offset-x MM    Back-side horizontal shift in mm\n  --offset-y MM    Back-side vertical shift in mm\n  --center-x MM    Paper middle X: whole-print horizontal shift in mm\n  --center-y MM    Paper middle Y: whole-print vertical shift in mm",
+        "Usage: quire calibrate [--out FILE] [--flip short|long] [--offset-x MM] [--offset-y MM] [--center-x MM] [--center-y MM]\n\nOptions:\n  --out, -o FILE   Output PDF path (default: quire-calibration-a4.pdf)\n  --flip MODE      Duplex flip edge: short or long (default: {})\n  --offset-x MM    Back-side horizontal shift in mm\n  --offset-y MM    Back-side vertical shift in mm\n  --center-x MM    Image shift X: whole-print horizontal shift in mm\n  --center-y MM    Image shift Y: whole-print vertical shift in mm",
         flip_flag(ImpositionSpec::default().flip_edge)
     )
 }
