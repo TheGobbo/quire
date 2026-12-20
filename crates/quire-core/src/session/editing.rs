@@ -41,10 +41,10 @@ use crate::structure::{
     build_compiled_toc_preview, estimate_volume_pagination, group_literary_nodes_with_detail,
     merge_literary_with_previous, preceding_leaf_sibling_id,
     preview_auto_splits_from_table_with_exclusions,
-    preview_explicit_splits_from_table_with_exclusions,
-    set_physical_splits_with_pattern_and_exclusions, split_literary_at_heading_with_kind,
-    summarize_volumes, summarize_volumes_counted, unassigned_non_boilerplate_nodes_excluding,
-    ungroup_literary_node, update_node_metadata_with_detail,
+    preview_explicit_splits_from_table_with_exclusions, relocation::BlockRelocation,
+    set_physical_splits_with_pattern_and_exclusions, split_literary_at_heading, summarize_volumes,
+    summarize_volumes_counted, unassigned_non_boilerplate_nodes_excluding, ungroup_literary_node,
+    update_node_metadata_with_detail,
 };
 use crate::trace::Stopwatch;
 use crate::typeset::{
@@ -54,8 +54,7 @@ use crate::typeset::{
 use super::{
     HistoryScope, LiteraryMergeReport, LiterarySplitReport, MAX_READ_CHAPTER_BLOCKS, MarginsHeld,
     QuireSession, StructureReport, TreeSnapshot, TrimPresetFit, VolumeSettingsView,
-    prune_occurrence_caption_overrides_for_node, remap_keep_with_next_after_delete,
-    remap_occurrence_caption_overrides_after_delete, summarize_siblings,
+    prune_occurrence_caption_overrides_for_node, summarize_siblings,
 };
 
 impl From<EditError> for SessionError {
@@ -992,7 +991,7 @@ impl QuireSession {
                 }
             }
             pending =
-                Some(self.begin_edit(self.capture_full_snapshot("merge_literary_with_previous"))?);
+                Some(self.begin_edit(self.capture_meta_snapshot("merge_literary_with_previous"))?);
             let project = self.project_mut()?;
             let work = project.work_mut().ok_or(SessionError::UnsupportedForPdf(
                 "merge_literary_with_previous",
@@ -1000,19 +999,14 @@ impl QuireSession {
             let delta =
                 merge_literary_with_previous(work, node_id).map_err(SessionError::InvalidInput)?;
             let target_id = delta.target_node_id;
+            if let Some(edit) = pending.as_mut() {
+                edit.history.snap.tree = TreeSnapshot::Split(delta.seams);
+            }
 
+            BlockRelocation::merge(node_id, target_id, delta.block_shift)
+                .apply(&mut project.volumes, &mut project.image_overrides);
             for vol in &mut project.volumes {
                 vol.node_ids.retain(|&id| id != node_id);
-                if let Some(moved_kwn) = vol.layout.keep_with_next_blocks.remove(&node_id) {
-                    let target_set = vol
-                        .layout
-                        .keep_with_next_blocks
-                        .entry(target_id)
-                        .or_default();
-                    for idx in moved_kwn {
-                        target_set.insert(idx.saturating_add(delta.block_shift));
-                    }
-                }
                 vol.layout.chapter_overrides.remove(&node_id);
                 vol.layout.divider_page_assets.remove(&node_id);
                 vol.layout.divider_page_framings.remove(&node_id);
@@ -1041,44 +1035,9 @@ impl QuireSession {
                 }
             }
 
-            // Shift per-occurrence image caption override keys from `node_id` onto `target_id`.
-            for spec in project.image_overrides.values_mut() {
-                if spec.occurrence_caption_overrides.is_empty() {
-                    continue;
-                }
-                let mut next = BTreeMap::new();
-                for (key, val) in std::mem::take(&mut spec.occurrence_caption_overrides) {
-                    if let Some((nid, mut path)) = ImageSpec::parse_occurrence_key(&key)
-                        && nid == node_id
-                    {
-                        if let Some(first) = path.first_mut() {
-                            *first = first.saturating_add(delta.block_shift);
-                        }
-                        next.insert(ImageSpec::occurrence_key_path(target_id, &path), val);
-                    } else {
-                        next.insert(key, val);
-                    }
-                }
-                spec.occurrence_caption_overrides = next;
-            }
-
             self.project_mut()?.refresh_book_subtitles()?;
             self.exclusions.remove(&node_id);
             self.exclusions.redirect_anchor(node_id, Some(target_id));
-            if !self.merged_heading_kinds.is_empty() || delta.heading_block_index.is_some() {
-                let mut next_kinds = BTreeMap::new();
-                for ((nid, idx), kind) in std::mem::take(&mut self.merged_heading_kinds) {
-                    if nid == node_id {
-                        next_kinds.insert((target_id, idx.saturating_add(delta.block_shift)), kind);
-                    } else {
-                        next_kinds.insert((nid, idx), kind);
-                    }
-                }
-                if let Some(heading_idx) = delta.heading_block_index {
-                    next_kinds.insert((target_id, heading_idx), delta.merged_kind);
-                }
-                self.merged_heading_kinds = next_kinds;
-            }
 
             Ok(LiteraryMergeReport {
                 merged_node_id: node_id,
@@ -1109,10 +1068,6 @@ impl QuireSession {
     ) -> Result<LiterarySplitReport, SessionError> {
         let sw = Stopwatch::start();
         let mut pending = None;
-        let recorded_kind = self
-            .merged_heading_kinds
-            .get(&(node_id, block_index))
-            .copied();
         let res = (|| {
             self.require_editable_work("split_literary_at_heading")?;
             if self
@@ -1124,7 +1079,7 @@ impl QuireSession {
                 return Err(SessionError::NodeNotFound(node_id.0));
             }
             pending =
-                Some(self.begin_edit(self.capture_full_snapshot("split_literary_at_heading"))?);
+                Some(self.begin_edit(self.capture_meta_snapshot("split_literary_at_heading"))?);
             let project = self.project_mut()?;
             let max_vol_ref = project
                 .volumes
@@ -1160,75 +1115,32 @@ impl QuireSession {
                         .max(max_vol_ref.saturating_add(1)),
                 );
             }
-            let delta =
-                split_literary_at_heading_with_kind(work, node_id, block_index, recorded_kind)
-                    .map_err(SessionError::InvalidInput)?;
+            let delta = split_literary_at_heading(work, node_id, block_index)
+                .map_err(SessionError::InvalidInput)?;
             let new_id = delta.created_node_id;
+            if let Some(edit) = pending.as_mut() {
+                edit.history.snap.tree = TreeSnapshot::Merge(delta.seams);
+            }
 
             for vol in &mut project.volumes {
                 if let Some(pos) = vol.node_ids.iter().position(|&id| id == node_id) {
                     vol.node_ids.insert(pos + 1, new_id);
                 }
-                if let Some(existing) = vol.layout.keep_with_next_blocks.remove(&node_id) {
-                    let mut left = std::collections::BTreeSet::new();
-                    let mut right = std::collections::BTreeSet::new();
-                    for idx in existing {
-                        if idx < block_index {
-                            left.insert(idx);
-                        } else if idx > block_index {
-                            right.insert(idx - block_index - 1 + delta.footnote_prefix_blocks);
-                        }
-                    }
-                    if !left.is_empty() {
-                        vol.layout.keep_with_next_blocks.insert(node_id, left);
-                    }
-                    if !right.is_empty() {
-                        vol.layout.keep_with_next_blocks.insert(new_id, right);
-                    }
-                }
             }
-
-            for spec in project.image_overrides.values_mut() {
-                if spec.occurrence_caption_overrides.is_empty() {
-                    continue;
-                }
-                let mut next = BTreeMap::new();
-                for (key, val) in std::mem::take(&mut spec.occurrence_caption_overrides) {
-                    if let Some((nid, mut path)) = ImageSpec::parse_occurrence_key(&key)
-                        && nid == node_id
-                        && let Some(first) = path.first_mut()
-                    {
-                        if *first < block_index {
-                            next.insert(key, val);
-                        } else if *first > block_index {
-                            *first = *first - block_index - 1 + delta.footnote_prefix_blocks;
-                            next.insert(ImageSpec::occurrence_key_path(new_id, &path), val);
-                        }
-                    } else {
-                        next.insert(key, val);
-                    }
-                }
-                spec.occurrence_caption_overrides = next;
-            }
+            let mut relocation = BlockRelocation::default();
+            relocation.push_run(node_id, 0, Some((node_id, 0)));
+            relocation.push_run(node_id, block_index, None);
+            relocation.push_run(
+                node_id,
+                block_index + 1,
+                Some((new_id, delta.footnote_prefix_blocks)),
+            );
+            relocation.apply(&mut project.volumes, &mut project.image_overrides);
 
             self.project_mut()?.refresh_book_subtitles()?;
             if self.exclusions.ids.contains(&node_id) {
                 let anchor = self.exclusions.anchors.get(&node_id).copied();
                 self.exclusions.exclude(new_id, anchor);
-            }
-            if !self.merged_heading_kinds.is_empty() {
-                let mut next_kinds = BTreeMap::new();
-                for ((nid, idx), kind) in std::mem::take(&mut self.merged_heading_kinds) {
-                    if nid != node_id || idx < block_index {
-                        next_kinds.insert((nid, idx), kind);
-                    } else if idx > block_index {
-                        next_kinds.insert(
-                            (new_id, idx - block_index - 1 + delta.footnote_prefix_blocks),
-                            kind,
-                        );
-                    }
-                }
-                self.merged_heading_kinds = next_kinds;
             }
 
             Ok(LiterarySplitReport {
@@ -1709,13 +1621,8 @@ impl QuireSession {
                 .ok_or(SessionError::UnsupportedForPdf("delete_blocks"))?;
             let n =
                 delete_blocks(work, node_id, block_indices).map_err(SessionError::InvalidInput)?;
-            remap_keep_with_next_after_delete(&mut project.volumes, node_id, block_indices);
-            remap_occurrence_caption_overrides_after_delete(
-                &mut project.image_overrides,
-                node_id,
-                block_indices,
-            );
-            self.remap_merged_heading_kinds_after_delete(node_id, block_indices);
+            BlockRelocation::delete(node_id, block_indices)
+                .apply(&mut project.volumes, &mut project.image_overrides);
             Ok(n)
         })();
         if let (Ok(1), Some(edit)) = (&res, &mut pending) {

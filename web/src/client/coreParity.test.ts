@@ -127,8 +127,8 @@ describe('quire-core mirror parity', () => {
     expect(TEST_CONTRACT_BOUNDS.edit.max_undo_depth).toBe(parseRustNumber(match![1]));
   });
 
-  it('matches estimateSpineThicknessMm against crates/quire-core/src/structure.rs', () => {
-    const rust = readRust('crates/quire-core/src/structure.rs');
+  it('matches estimateSpineThicknessMm against crates/quire-core/src/structure/mod.rs', () => {
+    const rust = readRust('crates/quire-core/src/structure/mod.rs');
     const fnSlice = rust.slice(rust.indexOf('pub fn estimate_spine_thickness_mm'));
     expect(fnSlice).toContain('let leaves = padded_pages.div_ceil(2) as f64;');
     expect(fnSlice).toContain('((leaves * paper_caliper_mm) * 10.0).round() / 10.0');

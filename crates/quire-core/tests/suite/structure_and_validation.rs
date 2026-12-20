@@ -5319,7 +5319,7 @@ fn readable_block_exposes_split_chapter_availability_and_typed_unavailable_reaso
 }
 
 #[test]
-fn merge_then_split_preserves_node_kind_and_recovers_untitled_chapters() {
+fn undo_restores_merged_node_kinds_and_a_manual_split_inherits_the_split_node_kind() {
     let work = Work {
         metadata: WorkMetadata {
             title: "Kind And Untitled Recovery".into(),
@@ -5371,54 +5371,54 @@ fn merge_then_split_preserves_node_kind_and_recovers_untitled_chapters() {
         "merged untitled chapter separator heading must be splittable"
     );
 
-    // 2. Split back the untitled Chapter at block 3 -> restores NodeKind::Chapter with empty title.
+    // 2. Undo restores each merged node with its exact original kind, title, and blocks.
+    let merged = serde_json::to_value(&sess.project().unwrap().work().unwrap().tree).unwrap();
+    sess.undo().expect("undo untitled merge");
+    sess.undo().expect("undo appendix merge");
+    let tree = &sess.project().unwrap().work().unwrap().tree;
+    let kinds: Vec<_> = tree
+        .iter()
+        .map(|n| (n.id, n.kind, n.title.as_str()))
+        .collect();
+    assert_eq!(
+        kinds,
+        vec![
+            (NodeId(1), NodeKind::FrontMatter, "Preface"),
+            (NodeId(2), NodeKind::BackMatter, "Appendix A"),
+            (NodeId(3), NodeKind::Chapter, ""),
+        ]
+    );
+    assert_eq!(tree[2].blocks[0].plain_text(), "Untitled chapter prose.");
+    sess.redo().expect("redo appendix merge");
+    sess.redo().expect("redo untitled merge");
+    assert_eq!(
+        serde_json::to_value(&sess.project().unwrap().work().unwrap().tree).unwrap(),
+        merged
+    );
+
+    // 3. A manual split is a new edit: the new chapter takes the split node's leaf kind and the
+    //    empty separator heading still recovers an untitled chapter.
     let split_untitled = sess
         .split_literary_at_heading(NodeId(1), 3)
         .expect("split back untitled chapter");
     assert_eq!(split_untitled.title, "");
-    let restored_untitled = sess
-        .project()
-        .unwrap()
-        .work()
-        .unwrap()
-        .find_node(split_untitled.created_node_id)
-        .unwrap();
-    assert_eq!(restored_untitled.kind, NodeKind::Chapter);
-    assert_eq!(restored_untitled.title, "");
-    assert_eq!(
-        restored_untitled.blocks[0].plain_text(),
-        "Untitled chapter prose."
-    );
-
-    // 3. Split back Appendix A at block 1 -> restores NodeKind::BackMatter (not hardcoded Chapter).
     let split_appendix = sess
         .split_literary_at_heading(NodeId(1), 1)
-        .expect("split back BackMatter appendix");
+        .expect("split back appendix");
     assert_eq!(split_appendix.title, "Appendix A");
-    let restored_appendix = sess
-        .project()
-        .unwrap()
-        .work()
-        .unwrap()
-        .find_node(split_appendix.created_node_id)
-        .unwrap();
-    assert_eq!(restored_appendix.kind, NodeKind::BackMatter);
-    assert_eq!(restored_appendix.blocks[0].plain_text(), "Appendix body.");
-
-    // 4. Undo/redo round-trip restores merged provenance so re-splitting still yields BackMatter.
-    sess.undo().expect("undo appendix split");
-    let resplit_appendix = sess
-        .split_literary_at_heading(NodeId(1), 1)
-        .expect("re-split BackMatter after undo");
+    let work = sess.project().unwrap().work().unwrap();
+    for created in [
+        split_untitled.created_node_id,
+        split_appendix.created_node_id,
+    ] {
+        assert_eq!(work.find_node(created).unwrap().kind, NodeKind::FrontMatter);
+    }
     assert_eq!(
-        sess.project()
+        work.find_node(split_untitled.created_node_id)
             .unwrap()
-            .work()
-            .unwrap()
-            .find_node(resplit_appendix.created_node_id)
-            .unwrap()
-            .kind,
-        NodeKind::BackMatter
+            .blocks[0]
+            .plain_text(),
+        "Untitled chapter prose."
     );
 }
 

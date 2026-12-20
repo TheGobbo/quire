@@ -10,9 +10,9 @@ use crate::diagnostics::{StructuredWarning, WarningCode};
 use crate::error::{ErrorReason, SpecError};
 use crate::images::sanitize_mime_type;
 use crate::model::{
-    AssetId, AssetStore, Block, ChapterExclusions, ImageSpec, MAX_SOURCE_PDF_BYTES, NodeId,
-    NodeKind, PdfProject, PdfSourceInfo, PhysicalBook, Project, ProjectSource, QUIRE_VERSION,
-    SourceKind, Work, WorkMetadata, is_future_archive_version,
+    AssetId, AssetStore, ChapterExclusions, ImageSpec, MAX_SOURCE_PDF_BYTES, NodeId, PdfProject,
+    PdfSourceInfo, PhysicalBook, Project, ProjectSource, QUIRE_VERSION, SourceKind, Work,
+    WorkMetadata, is_future_archive_version,
 };
 use crate::typeset::{validate_font_container_bytes, validate_font_for_typst};
 
@@ -83,10 +83,6 @@ fn is_epub_source(kind: &SourceKind) -> bool {
     *kind == SourceKind::Epub
 }
 
-fn is_empty_merged_kinds(items: &&[(NodeId, usize, NodeKind)]) -> bool {
-    items.is_empty()
-}
-
 /// Wire manifest stored as `project.json` inside `.quire` archives.
 /// Keeps 100% backward compatibility with archives written by earlier Quire releases.
 #[derive(Serialize)]
@@ -106,8 +102,6 @@ struct ExportManifest<'a> {
     excluded_node_ids: &'a BTreeSet<NodeId>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     excluded_chapter_anchors: &'a BTreeMap<NodeId, NodeId>,
-    #[serde(skip_serializing_if = "is_empty_merged_kinds")]
-    merged_heading_kinds: &'a [(NodeId, usize, NodeKind)],
 }
 
 /// Count with the same serializer as export. A single writer type keeps the
@@ -174,7 +168,6 @@ impl<'a> ExportManifest<'a> {
         custom_assets: &'a AssetStore,
         custom_fonts: &'a AssetStore,
         exclusions: &'a ChapterExclusions,
-        merged_heading_kinds: &'a [(NodeId, usize, NodeKind)],
     ) -> Self {
         Self {
             // A save writes this release's format, whatever release the book was read from.
@@ -191,7 +184,6 @@ impl<'a> ExportManifest<'a> {
             image_overrides: &project.image_overrides,
             excluded_node_ids: &exclusions.ids,
             excluded_chapter_anchors: &exclusions.anchors,
-            merged_heading_kinds,
         }
     }
 }
@@ -218,18 +210,11 @@ impl EditCapacity {
         custom_assets: &AssetStore,
         custom_fonts: &AssetStore,
         exclusions: &ChapterExclusions,
-        merged_heading_kinds: &[(NodeId, usize, NodeKind)],
         extra_bytes: usize,
     ) -> Self {
         let work = archive_work(project);
-        let mut manifest = ExportManifest::new(
-            project,
-            &work,
-            custom_assets,
-            custom_fonts,
-            exclusions,
-            merged_heading_kinds,
-        );
+        let mut manifest =
+            ExportManifest::new(project, &work, custom_assets, custom_fonts, exclusions);
         manifest.volumes = volumes;
         Self::new(
             json_bytes(&manifest),
@@ -294,15 +279,16 @@ struct ImportManifest {
     excluded_node_ids: BTreeSet<NodeId>,
     #[serde(default)]
     excluded_chapter_anchors: BTreeMap<NodeId, NodeId>,
-    #[serde(default)]
-    merged_heading_kinds: Vec<(NodeId, usize, NodeKind)>,
+    /// Written by releases up to 2026.12.20 to restore a merged chapter's kind on a later
+    /// split. Undo now restores exact kinds, so the stored value is read and discarded.
+    #[serde(default, rename = "merged_heading_kinds")]
+    _legacy_merged_heading_kinds: serde::de::IgnoredAny,
 }
 
 /// Project payload plus optional session-level structural metadata restored from a `.quire` archive.
 pub(crate) struct ImportedArchive {
     pub(crate) project: Project,
     pub(crate) exclusions: ChapterExclusions,
-    pub(crate) merged_heading_kinds: BTreeMap<(NodeId, usize), NodeKind>,
 }
 
 /// The one manifest field read again when the strict parse fails, so an archive from a later
@@ -379,17 +365,16 @@ pub(crate) fn export_project_archive_with_stores(
     custom_fonts: &AssetStore,
 ) -> Result<Vec<u8>, ArchiveError> {
     let empty_excluded = ChapterExclusions::default();
-    export_project_archive_with_metadata(project, custom_assets, custom_fonts, &empty_excluded, &[])
+    export_project_archive_with_metadata(project, custom_assets, custom_fonts, &empty_excluded)
 }
 
-/// Zero-copy archive export carrying session-level deliberate exclusions and merged-heading kind
-/// provenance alongside filtered custom assets and embedded fonts.
+/// Zero-copy archive export carrying session-level deliberate exclusions alongside filtered
+/// custom assets and embedded fonts.
 pub(crate) fn export_project_archive_with_metadata(
     project: &Project,
     custom_assets: &AssetStore,
     custom_fonts: &AssetStore,
     exclusions: &ChapterExclusions,
-    merged_heading_kinds: &[(NodeId, usize, NodeKind)],
 ) -> Result<Vec<u8>, ArchiveError> {
     // Fast Deflate level 1 keeps archive exports snappy on large manifests while still compressing
     // repetitive JSON cleanly; binary assets/PDFs are stored uncompressed (`Stored`).
@@ -406,14 +391,8 @@ pub(crate) fn export_project_archive_with_metadata(
         work.validate_tree_depth().map_err(SpecError::Structure)?;
     }
 
-    let manifest_view = ExportManifest::new(
-        project,
-        &work_ref,
-        custom_assets,
-        custom_fonts,
-        exclusions,
-        merged_heading_kinds,
-    );
+    let manifest_view =
+        ExportManifest::new(project, &work_ref, custom_assets, custom_fonts, exclusions);
     let mut manifest = Vec::new();
     write_json(&mut manifest, &manifest_view)?;
     if manifest.len() > MAX_ARCHIVE_ENTRY_BYTES {
@@ -692,35 +671,20 @@ pub(crate) fn import_project_archive_with_metadata(
     }
     project.refresh_book_subtitles()?;
     project.prune_orphaned_occurrence_caption_overrides();
-    let (exclusions, merged_heading_kinds) = if let Some(work) = project.work() {
+    let exclusions = if let Some(work) = project.work() {
         let node_map = work.node_map();
         let mut excluded = ChapterExclusions {
             ids: manifest.excluded_node_ids,
             anchors: manifest.excluded_chapter_anchors,
         };
         excluded.prune(&project, &node_map);
-        let merged_kinds: BTreeMap<(NodeId, usize), NodeKind> = manifest
-            .merged_heading_kinds
-            .into_iter()
-            .filter(|(nid, idx, kind)| {
-                matches!(
-                    kind,
-                    NodeKind::FrontMatter | NodeKind::Chapter | NodeKind::BackMatter
-                ) && node_map
-                    .get(nid)
-                    .and_then(|n| n.blocks.get(*idx))
-                    .is_some_and(|b| matches!(b, Block::Heading { .. }))
-            })
-            .map(|(nid, idx, kind)| ((nid, idx), kind))
-            .collect();
-        (excluded, merged_kinds)
+        excluded
     } else {
-        (ChapterExclusions::default(), BTreeMap::new())
+        ChapterExclusions::default()
     };
     Ok(ImportedArchive {
         project,
         exclusions,
-        merged_heading_kinds,
     })
 }
 
@@ -1490,33 +1454,22 @@ mod tests {
                 .unwrap();
             assert!(!manifest.contains("excluded_node_ids"));
             assert!(!manifest.contains("excluded_chapter_anchors"));
-            assert!(!manifest.contains("merged_heading_kinds"));
         }
 
         let mut excluded = ChapterExclusions {
             ids: BTreeSet::from([NodeId(2), NodeId(1), NodeId(99)]),
             anchors: BTreeMap::new(),
         };
-        let merged_kinds = vec![
-            (NodeId(1), 1usize, NodeKind::BackMatter),
-            (NodeId(1), 0usize, NodeKind::BackMatter), // paragraph, not heading -> pruned
-            (NodeId(99), 0usize, NodeKind::Chapter),   // missing node -> pruned
-        ];
         let zip_bytes = export_project_archive_with_metadata(
             &project,
             &project.custom_assets,
             &project.custom_fonts,
             &excluded,
-            &merged_kinds,
         )
         .unwrap();
         let restored = import_project_archive_with_metadata(&zip_bytes).unwrap();
         assert_eq!(restored.exclusions.ids, BTreeSet::from([NodeId(2)]));
         assert!(restored.exclusions.anchors.is_empty());
-        assert_eq!(
-            restored.merged_heading_kinds,
-            BTreeMap::from([((NodeId(1), 1usize), NodeKind::BackMatter)])
-        );
 
         // Only a deliberately excluded node may reference a surviving printed chapter.
         for (anchor, valid) in [(1, true), (2, false), (99, false)] {
@@ -1530,7 +1483,6 @@ mod tests {
                 &project.custom_assets,
                 &project.custom_fonts,
                 &excluded,
-                &[],
             )
             .unwrap();
             let saved = import_project_archive_with_metadata(&bytes).unwrap();

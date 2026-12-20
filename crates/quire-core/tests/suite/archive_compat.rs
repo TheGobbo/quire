@@ -197,3 +197,31 @@ fn a_book_from_a_newer_release_warns_on_open_and_saves_as_this_release() {
         );
     }
 }
+
+/// Releases up to 2026.12.20 saved the original kind of a merged chapter as
+/// `merged_heading_kinds`. Undo now restores kinds exactly, so the stored list opens without a
+/// warning and a later save leaves it out.
+#[test]
+fn a_book_with_merged_heading_kinds_opens_cleanly_and_saves_without_them() {
+    for version in ["2026.11.29", "2026.12.20"] {
+        let mut manifest: Value = serde_json::from_str(MANIFEST_2026_11_29).unwrap();
+        manifest["version"] = version.into();
+        manifest["merged_heading_kinds"] = json!([[5, 0, "back_matter"], [99, 3, "chapter"]]);
+        let mut session = QuireSession::new();
+        let report = session
+            .load_project_archive(&archive_from_manifest(&manifest.to_string()))
+            .unwrap_or_else(|e| panic!("{version}: {e}"));
+        assert!(
+            report.warnings.is_empty(),
+            "{version}: {:?}",
+            report.warnings
+        );
+        assert!(
+            report.structured_warnings.is_empty(),
+            "{version}: {:?}",
+            report.structured_warnings
+        );
+        let saved = saved_manifest(&mut session);
+        assert!(saved.get("merged_heading_kinds").is_none(), "{version}");
+    }
+}

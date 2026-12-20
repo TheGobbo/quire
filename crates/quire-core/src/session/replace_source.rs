@@ -279,7 +279,6 @@ impl QuireSession {
                     std::mem::replace(&mut project.image_overrides, staged.planned_image_overrides);
             }
 
-            self.merged_heading_kinds.clear();
             self.prune_structural_metadata();
             let result = self.project()?.validate().map_err(SessionError::from);
             let (_, history_dropped) = self.finish_edit(pending, result)?;

@@ -29,7 +29,7 @@ import type {
   StudioRuntime,
 } from './types';
 
-// mirrors crates/quire-core/src/structure.rs (estimate_spine_thickness_mm)
+// mirrors crates/quire-core/src/structure/mod.rs (estimate_spine_thickness_mm)
 export function estimateSpineThicknessMm(paddedPages: number, caliperMm: number): number {
   return Math.round(Math.ceil(paddedPages / 2) * caliperMm * 10) / 10;
 }

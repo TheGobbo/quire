@@ -4285,7 +4285,7 @@ fn legacy_text_only_pdf_archive_carries_damage_into_imposition_and_dedupes_mixed
 }
 
 #[test]
-fn archive_roundtrip_preserves_deliberate_exclusions_and_merged_heading_kinds() {
+fn archive_roundtrip_keeps_deliberate_exclusions_and_a_reopened_split_inherits_the_node_kind() {
     use quire_core::diagnostics::WarningDetail;
 
     let work = Work {
@@ -4359,8 +4359,8 @@ fn archive_roundtrip_preserves_deliberate_exclusions_and_merged_heading_kinds() 
         .expect("restored node");
     assert_eq!(
         created.kind,
-        NodeKind::BackMatter,
-        "original BackMatter kind must survive archive save/load across merge then split"
+        NodeKind::Chapter,
+        "a split after reopening is a new edit and takes the split chapter's kind"
     );
 }
 

@@ -175,7 +175,6 @@ impl QuireSession {
             history: HistoryEntry {
                 snap: snapshot.ok_or(SessionError::NoProject)?,
                 exclusions: self.exclusions.clone(),
-                merged_heading_kinds: self.merged_heading_kinds.clone(),
             },
             next_node_id: self.project()?.work().and_then(|w| w.next_node_id),
             capacity: self.edit_archive_capacity()?,
@@ -205,15 +204,8 @@ impl QuireSession {
                 return Err(error);
             }
         };
-        let HistoryEntry {
-            snap,
-            exclusions,
-            merged_heading_kinds,
-        } = edit.history;
-        Ok((
-            value,
-            self.push_snapshot_with_meta(snap, exclusions, merged_heading_kinds),
-        ))
+        let HistoryEntry { snap, exclusions } = edit.history;
+        Ok((value, self.push_snapshot_with_meta(snap, exclusions)))
     }
 
     pub(super) fn finish_structure_edit<T>(
@@ -235,14 +227,11 @@ impl QuireSession {
     ) -> Result<(String, HistoryEntry), SessionError> {
         let (action, inverse_snap) = self.apply_snapshot_to_project(entry.snap)?;
         let inverse_excluded = std::mem::replace(&mut self.exclusions, entry.exclusions);
-        let inverse_merged_kinds =
-            std::mem::replace(&mut self.merged_heading_kinds, entry.merged_heading_kinds);
         Ok((
             action,
             HistoryEntry {
                 snap: inverse_snap,
                 exclusions: inverse_excluded,
-                merged_heading_kinds: inverse_merged_kinds,
             },
         ))
     }

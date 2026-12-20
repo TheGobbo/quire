@@ -7,7 +7,7 @@
 /// Maximum characters allowed in a work or volume title.
 ///
 /// Importers truncate longer source titles with `…` via [`truncate_title`]; explicit structure
-/// edits (`structure.rs`) reject titles above this length.
+/// edits (the `structure` module) reject titles above this length.
 ///
 /// Calibration: estimated long real titles with subtitles stay under ~250 characters; 500 keeps
 /// ~2x headroom while bounding title-page and running-header layout cost.

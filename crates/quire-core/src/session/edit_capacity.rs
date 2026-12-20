@@ -5,7 +5,7 @@ use super::*;
 use crate::archive::{EditCapacity, MAX_ARCHIVE_ENTRY_BYTES, MAX_ARCHIVE_TOTAL_BYTES};
 use crate::edit::{BlockAlignPatch, TextFormat};
 use crate::error::ErrorReason;
-use crate::model::Work;
+use crate::model::{NodeKind, Work};
 
 fn manifest_size(session: &mut QuireSession) -> i64 {
     let bytes = session.export_project_archive().unwrap();

@@ -38,8 +38,8 @@ use crate::impose::{
 };
 use crate::model::layout::BUNDLED_DEFAULT_FONT;
 use crate::model::{
-    Asset, AssetId, AssetStore, ChapterExclusions, ImagePlacement, NodeId, NodeKind, PhysicalBook,
-    Project, ProjectSource, is_future_archive_version,
+    Asset, AssetId, AssetStore, ChapterExclusions, ImagePlacement, NodeId, PhysicalBook, Project,
+    ProjectSource, is_future_archive_version,
 };
 use crate::structure::estimate_volume_pagination;
 use crate::trace::Stopwatch;
@@ -702,7 +702,6 @@ impl QuireSession {
             let embedded_fonts = std::mem::take(&mut project.custom_fonts);
             self.replace_project_with_repair(project, embedded_fonts, repaired_pdf);
             self.exclusions = imported.exclusions;
-            self.merged_heading_kinds = imported.merged_heading_kinds;
             self.prune_structural_metadata();
             let mut report = self.inspect_structure(0, 40)?;
             if let Some(warn) = newer {
@@ -1273,13 +1272,6 @@ impl QuireSession {
         families.retain(|family| required.contains(family));
     }
 
-    fn merged_kinds_for_archive(&self) -> Vec<(NodeId, usize, NodeKind)> {
-        self.merged_heading_kinds
-            .iter()
-            .map(|(&(nid, idx), &kind)| (nid, idx, kind))
-            .collect()
-    }
-
     /// A different script can activate an archived face even when the edit
     /// shrinks the text. This upper bound only decides whether to recheck the
     /// candidate. It never rejects a change or selects files for a real export.
@@ -1434,7 +1426,6 @@ impl QuireSession {
             &assets,
             &fonts,
             exclusions,
-            &self.merged_kinds_for_archive(),
             asset_bytes.saturating_add(font_bytes),
         )
     }
@@ -1509,7 +1500,6 @@ impl QuireSession {
             initial_projected_bytes = initial_projected_bytes.saturating_add(asset_bytes);
 
             let options = ExportFontOptions::archive(embed_system_fonts, initial_projected_bytes);
-            let merged_kinds = self.merged_kinds_for_archive();
             let (bytes, structured_warnings) =
                 self.pack_archive_fonts(project, &options, |fonts| {
                     export_project_archive_with_metadata(
@@ -1517,7 +1507,6 @@ impl QuireSession {
                         &filtered_custom_assets,
                         fonts,
                         &self.exclusions,
-                        &merged_kinds,
                     )
                 })?;
             let warnings = structured_warnings

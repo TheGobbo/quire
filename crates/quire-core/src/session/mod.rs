@@ -1,5 +1,7 @@
 mod asset_replacements;
 mod changes;
+#[cfg(test)]
+mod chapter_boundaries;
 mod defaults;
 #[cfg(test)]
 mod edit_capacity;
@@ -23,9 +25,10 @@ use crate::images::validate_and_decode_image_asset;
 use crate::impose::{ImpositionSpec, LoadedPdf, SourceRotation};
 use crate::model::{
     Asset, AssetId, AssetStore, Block, ChapterExclusions, ChapterNumbers, ImageSpec, Inline,
-    LiteraryNode, NodeId, NodeKind, PageDirection, PhysicalBook, Project, SourceFormat,
-    SourceWritingMode, WorkMetadata,
+    LiteraryNode, NodeId, PageDirection, PhysicalBook, Project, SourceFormat, SourceWritingMode,
+    WorkMetadata,
 };
+use crate::structure::seams::SeamDelta;
 use crate::trace::{DiagnosticBundle, Stopwatch, TraceBuffer};
 use crate::typeset::fonts::{FontShadowState, font_mime_for_name};
 use crate::typeset::{
@@ -62,12 +65,16 @@ const MAX_UNDO_ASSET_BYTES: usize = 128 * 1024 * 1024;
 const MAX_UNDO_TEXT_BYTES: usize = 64 * 1024 * 1024;
 
 /// Delta-compressed literary tree delta so non-text edits (typography, imposition, splits,
-/// image overrides, nudges) clone zero bytes of book text and single-chapter edits clone only
-/// the modified node.
+/// image overrides, nudges) clone zero bytes of book text, single-chapter edits clone only
+/// the modified node, and chapter merges and splits keep only their boundary blocks.
 pub(super) enum TreeSnapshot {
     Unchanged,
     Nodes(Vec<(NodeId, LiteraryNode)>),
     Full(Vec<LiteraryNode>),
+    /// Restoring splits these seams (undoing a merge, or redoing a split).
+    Split(SeamDelta),
+    /// Restoring merges these seams (undoing a split, or redoing a merge).
+    Merge(SeamDelta),
 }
 
 /// Snapshot of `Work` metadata and warning fields swapped across append/replace undo transitions
@@ -172,6 +179,9 @@ impl ProjectSnapshot {
                 .iter()
                 .any(|(_, n)| blocks_reference(&n.blocks, id) || nodes_reference(&n.children, id)),
             TreeSnapshot::Full(nodes) => nodes_reference(nodes, id),
+            TreeSnapshot::Split(seams) | TreeSnapshot::Merge(seams) => seams
+                .blocks()
+                .any(|b| blocks_reference(std::slice::from_ref(b), id)),
         }
     }
 }
@@ -179,7 +189,6 @@ impl ProjectSnapshot {
 struct HistoryEntry {
     snap: ProjectSnapshot,
     exclusions: ChapterExclusions,
-    merged_heading_kinds: BTreeMap<(NodeId, usize), NodeKind>,
 }
 
 /// One staged replacement candidate held inside the active `StagedAssetBatch`.
@@ -303,9 +312,6 @@ pub struct QuireSession {
     /// Leaf nodes explicitly excluded by the user (distinct from chapters left unassigned by a
     /// partial manual split plan so deliberate exclusions never raise `unassigned_chapters`).
     exclusions: ChapterExclusions,
-    /// Original `NodeKind` recorded at the separator heading index created by
-    /// `merge_literary_with_previous`, restored if that heading is later split back out.
-    merged_heading_kinds: BTreeMap<(NodeId, usize), NodeKind>,
     undo_stack: VecDeque<HistoryEntry>,
     redo_stack: VecDeque<HistoryEntry>,
     max_undo_asset_bytes: usize,
@@ -366,7 +372,6 @@ impl QuireSession {
             memory_profile: MemoryProfile::Balanced,
             max_compile_pages_override: None,
             exclusions: ChapterExclusions::default(),
-            merged_heading_kinds: BTreeMap::new(),
             undo_stack: VecDeque::with_capacity(MAX_UNDO_DEPTH),
             redo_stack: VecDeque::with_capacity(MAX_UNDO_DEPTH),
             max_undo_asset_bytes: MAX_UNDO_ASSET_BYTES,
@@ -633,7 +638,6 @@ impl QuireSession {
         self.staged_replace = None;
         self.invalidate_compiled_all();
         self.exclusions = ChapterExclusions::default();
-        self.merged_heading_kinds.clear();
         self.undo_stack.clear();
         self.redo_stack.clear();
         if !self.archive_fonts.is_empty() {
@@ -1266,7 +1270,6 @@ impl QuireSession {
         self.staged_replace = None;
         self.invalidate_compiled_all();
         self.exclusions = ChapterExclusions::default();
-        self.merged_heading_kinds.clear();
         self.undo_stack.clear();
         self.redo_stack.clear();
         if self.archive_fonts.is_empty() && embedded_fonts.items.is_empty() {
@@ -1518,15 +1521,13 @@ impl QuireSession {
     /// asset memory budget and history had to be dropped cleanly.
     pub(super) fn push_snapshot(&mut self, snap: ProjectSnapshot) -> bool {
         let prev_excluded = self.exclusions.clone();
-        let prev_merged_kinds = self.merged_heading_kinds.clone();
-        self.push_snapshot_with_meta(snap, prev_excluded, prev_merged_kinds)
+        self.push_snapshot_with_meta(snap, prev_excluded)
     }
 
     pub(super) fn push_snapshot_with_meta(
         &mut self,
         snap: ProjectSnapshot,
         exclusions: ChapterExclusions,
-        merged_heading_kinds: BTreeMap<(NodeId, usize), NodeKind>,
     ) -> bool {
         if snap.asset_delta.asset_bytes() > self.max_undo_asset_bytes {
             self.undo_stack.clear();
@@ -1536,11 +1537,7 @@ impl QuireSession {
         if self.undo_stack.len() == MAX_UNDO_DEPTH {
             self.undo_stack.pop_front();
         }
-        self.undo_stack.push_back(HistoryEntry {
-            snap,
-            exclusions,
-            merged_heading_kinds,
-        });
+        self.undo_stack.push_back(HistoryEntry { snap, exclusions });
         self.redo_stack.clear();
         self.trim_history_budgets();
         false
@@ -1549,50 +1546,17 @@ impl QuireSession {
     pub(super) fn prune_structural_metadata(&mut self) {
         let Some(project) = self.project.as_ref() else {
             self.exclusions = ChapterExclusions::default();
-            self.merged_heading_kinds.clear();
             return;
         };
         let Some(work) = project.work() else {
             self.exclusions = ChapterExclusions::default();
-            self.merged_heading_kinds.clear();
             return;
         };
-        if self.exclusions.ids.is_empty() && self.merged_heading_kinds.is_empty() {
+        if self.exclusions.ids.is_empty() {
             return;
         }
         let node_map = work.node_map();
         self.exclusions.prune(project, &node_map);
-        if !self.merged_heading_kinds.is_empty() {
-            self.merged_heading_kinds.retain(|(nid, idx), _| {
-                node_map
-                    .get(nid)
-                    .and_then(|n| n.blocks.get(*idx))
-                    .is_some_and(|b| matches!(b, Block::Heading { .. }))
-            });
-        }
-    }
-
-    pub(super) fn remap_merged_heading_kinds_after_delete(
-        &mut self,
-        node_id: NodeId,
-        deleted: &[usize],
-    ) {
-        if deleted.is_empty() || self.merged_heading_kinds.is_empty() {
-            return;
-        }
-        let mut sorted_deleted: Vec<usize> = deleted.to_vec();
-        sorted_deleted.sort_unstable();
-        sorted_deleted.dedup();
-        let mut next = BTreeMap::new();
-        for ((nid, idx), kind) in std::mem::take(&mut self.merged_heading_kinds) {
-            if nid != node_id {
-                next.insert((nid, idx), kind);
-            } else if sorted_deleted.binary_search(&idx).is_err() {
-                let shift = sorted_deleted.partition_point(|&d| d < idx);
-                next.insert((nid, idx - shift), kind);
-            }
-        }
-        self.merged_heading_kinds = next;
     }
 
     #[cfg(test)]
@@ -1728,6 +1692,20 @@ impl QuireSession {
                         }
                     }
                     TreeSnapshot::Full(prev)
+                }
+                None => TreeSnapshot::Unchanged,
+            },
+            TreeSnapshot::Split(seams) => match project.work_mut() {
+                Some(work) => {
+                    seams.split(work);
+                    TreeSnapshot::Merge(seams)
+                }
+                None => TreeSnapshot::Unchanged,
+            },
+            TreeSnapshot::Merge(seams) => match project.work_mut() {
+                Some(work) => {
+                    seams.merge(work);
+                    TreeSnapshot::Split(seams)
                 }
                 None => TreeSnapshot::Unchanged,
             },
@@ -2134,6 +2112,11 @@ fn estimate_tree_snapshot_bytes(tree: &TreeSnapshot) -> usize {
         TreeSnapshot::Unchanged => 0,
         TreeSnapshot::Nodes(nodes) => nodes.iter().map(|(_, n)| estimate_node_bytes(n)).sum(),
         TreeSnapshot::Full(nodes) => nodes.iter().map(estimate_node_bytes).sum(),
+        TreeSnapshot::Split(seams) | TreeSnapshot::Merge(seams) => {
+            seams.blocks().map(estimate_block_bytes).sum::<usize>()
+                + seams.title_bytes()
+                + seams.guest_count() * std::mem::size_of::<crate::structure::seams::Seam>()
+        }
     }
 }
 
@@ -2160,72 +2143,6 @@ fn prune_occurrence_caption_overrides_for_node(
                 None => true,
             }
         });
-    }
-}
-
-fn remap_occurrence_caption_overrides_after_delete(
-    image_overrides: &mut BTreeMap<AssetId, ImageSpec>,
-    node_id: NodeId,
-    deleted: &[usize],
-) {
-    if deleted.is_empty() {
-        return;
-    }
-    let mut sorted_deleted: Vec<usize> = deleted.to_vec();
-    sorted_deleted.sort_unstable();
-    sorted_deleted.dedup();
-    for spec in image_overrides.values_mut() {
-        if spec.occurrence_caption_overrides.is_empty() {
-            continue;
-        }
-        let mut next = BTreeMap::new();
-        for (key, val) in std::mem::take(&mut spec.occurrence_caption_overrides) {
-            if let Some((nid, mut path)) = ImageSpec::parse_occurrence_key(&key)
-                && nid == node_id
-                && let Some(first) = path.first_mut()
-            {
-                if sorted_deleted.binary_search(first).is_ok() {
-                    continue;
-                }
-                let shift = sorted_deleted.partition_point(|&d| d < *first);
-                *first -= shift;
-                next.insert(ImageSpec::occurrence_key_path(nid, &path), val);
-            } else {
-                next.insert(key, val);
-            }
-        }
-        spec.occurrence_caption_overrides = next;
-    }
-}
-
-fn remap_keep_with_next_after_delete(
-    volumes: &mut [PhysicalBook],
-    node_id: NodeId,
-    deleted: &[usize],
-) {
-    if deleted.is_empty() {
-        return;
-    }
-    let mut sorted_deleted: Vec<usize> = deleted.to_vec();
-    sorted_deleted.sort_unstable();
-    sorted_deleted.dedup();
-    for vol in volumes {
-        let Some(existing) = vol.layout.keep_with_next_blocks.get(&node_id) else {
-            continue;
-        };
-        let mut next = BTreeSet::new();
-        for &idx in existing {
-            if sorted_deleted.binary_search(&idx).is_ok() {
-                continue;
-            }
-            let shift = sorted_deleted.partition_point(|&d| d < idx);
-            next.insert(idx - shift);
-        }
-        if next.is_empty() {
-            vol.layout.keep_with_next_blocks.remove(&node_id);
-        } else {
-            vol.layout.keep_with_next_blocks.insert(node_id, next);
-        }
     }
 }
 
