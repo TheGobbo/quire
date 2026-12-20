@@ -11,7 +11,7 @@ import { createStudioStore } from '@/state/store/createStudioStore';
 import { createMockClient, makeFile, makePreview } from '@/state/store/testHarness';
 import { StudioStoreContext } from '@/state/studioStore';
 import { initSync, WasmQuireSession } from '@/wasm-pkg/quire_wasm.js';
-import { EditReviewBody } from './EditReviewBody';
+import { TextDiffReviewBody } from './TextDiffReviewBody';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -120,7 +120,7 @@ async function mount(
   const render = (open: boolean) => act(async () => root.render(
     <I18nProvider initialLocale="en">
       <StudioStoreContext.Provider value={store}>
-        {open && <EditReviewBody mode={mode} onClose={onClose} />}
+        {open && <TextDiffReviewBody tool={mode} onClose={onClose} />}
         <TextEditView />
       </StudioStoreContext.Provider>
     </I18nProvider>,

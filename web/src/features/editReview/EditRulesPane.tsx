@@ -9,9 +9,9 @@ import styles from './EditReview.module.css';
 
 /**
  * Rules & Find controls mounted inside `LeftPane` (desktop 3-column proofing)
- * or inline inside `EditReviewBody` (compact phone sheets).
+ * or inline inside `TextDiffReviewBody` (compact phone sheets).
  */
-export function EditRulesPane({ mode }: { mode: 'smart' | 'find' }) {
+export function EditRulesPane({ tool }: { tool: 'smart' | 'find' }) {
   const { t, formatNumber } = useI18n();
   const { editTool, patchEditTool } = useStudioShallow((s) => ({
     editTool: s.editTool,
@@ -25,7 +25,7 @@ export function EditRulesPane({ mode }: { mode: 'smart' | 'find' }) {
     (enabledSet.size > 0 && enabledSet.size < SMART_RULES.length) ||
     (enabledSet.size === SMART_RULES.length && hasSkipped);
 
-  if (mode === 'smart') {
+  if (tool === 'smart') {
     const selectRules = (enabledRules: SmartRule[]) =>
       patchEditTool({
         enabledRules,

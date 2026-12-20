@@ -1,18 +1,15 @@
 import { selectCurrentSheets } from '@/state/store/helpers';
 import { Book, Check, ChevronRight, EyeOff, FileText, FolderTree, Layers, X } from '@/ui/icons';
-import { lazy, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { NodeSummary, StructureReport, VolumeEstimate } from '@/client/types';
 import { buildSignatureRuns } from '@/features/canvas/signatureRuns';
 import { revealCurrentSignature, useActiveSignature } from '@/features/canvas/useActiveSignature';
+import { type ProofingTool, proofingTool } from '@/features/editReview/proofingTools';
 import { pageRefFormatter, useI18n } from '@/i18n';
 import { bulkBoilerplateIds, findAncestorIds, nodeDisplayTitle } from '@/state/structureTree';
 import { type LeftPaneTab, useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
 import { LazySlot, QBadge, QButton, QPendingSpinner, QSegmentedControl, QTree, QTreeItem } from '@/ui';
 import styles from './LeftPane.module.css';
-
-const EditRulesPane = lazy(() =>
-  import('@/features/editReview/EditRulesPane').then((m) => ({ default: m.EditRulesPane })),
-);
 
 // Selection navigation runs through `onActivate` so clicking the already-selected chapter still navigates.
 const NOOP_SELECT = () => {};
@@ -321,6 +318,12 @@ function useBookFolders(structure: StructureReport | null) {
   return { shelves, selectedVolId, expandedIds, setExpandedIds, isBookOpen, toggleBook, excludedOpen, setExcludedOpen };
 }
 
+/** The open proofing tool's rules pane, loaded on demand. */
+function ToolRulesPane({ tool }: { tool: ProofingTool }) {
+  const { RulesPane } = proofingTool(tool);
+  return <RulesPane tool={tool} />;
+}
+
 export function LeftPane({ onRequestClose }: { onRequestClose?: () => void } = {}) {
   const { t, tp, formatNumber } = useI18n();
   const store = useStudioStoreApi();
@@ -525,7 +528,7 @@ export function LeftPane({ onRequestClose }: { onRequestClose?: () => void } = {
             });
           }}
         >
-          <EditRulesPane mode={rightToolPanel} />
+          <ToolRulesPane tool={rightToolPanel} />
         </LazySlot>
       )}
 

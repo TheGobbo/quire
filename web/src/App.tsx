@@ -11,6 +11,7 @@ import { DetachedTextDrafts } from '@/features/canvas/DraftRecovery';
 import { OversizeGuidance } from '@/features/canvas/OversizeGuidance';
 import { setPhoneKeyBarHostEl } from '@/features/canvas/phoneKeyBarHost';
 import { SpreadView } from '@/features/canvas/SpreadView';
+import { proofingTool } from '@/features/editReview/proofingTools';
 import { CraftInspectorDock } from '@/features/inspector/CraftInspectorDock';
 import { StudioLanding } from '@/features/landing/StudioLanding';
 import { QuarantinedFontBanner } from '@/features/panels/FontQuarantine';
@@ -388,7 +389,7 @@ function PhoneReturnBar() {
       : -1;
     const pos = curIdx >= 0 ? curIdx : 0;
     config = {
-      label: rightToolPanel === 'smart' ? t('edit.smartTypography') : t('edit.findReplace'),
+      label: t(proofingTool(rightToolPanel).titleKey),
       total,
       pos,
       onBack: () => patchEditTool({ peeking: false }),

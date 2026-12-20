@@ -1,23 +1,17 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useState } from 'react';
 import { useI18n } from '@/i18n';
 import { useStudioShallow } from '@/state/studioStore';
-import {
-  modalDialogOpen,
-  QButton,
-  QPendingSpinner,
-  QSheet,
-  useBackDismiss,
-  usePhoneLayout,
-} from '@/ui';
-import { Quote, RefreshCw, Replace } from '@/ui/icons';
-import { restoreEditOpener } from './editFocus';
-import { EditReviewBody } from './EditReviewBody';
+import { QSheet, useBackDismiss, usePhoneLayout } from '@/ui';
+import { PROOFING_CHROME, ProofingRescanButton } from './ProofingReviewFrame';
+import { useReviewEscape, useReviewOpener } from './proofingReviewHooks';
+import { proofingTool } from './proofingTools';
 import styles from './EditReview.module.css';
 
 /**
- * Desktop proofing column and phone full-sheet wrapper for `EditReviewBody` (`DA-10`).
+ * Desktop proofing column and phone full-sheet wrapper for the active tool's review body (`DA-10`).
  * Mounts beside `TextEditView` on desktop/tablet/short-landscape and as a `QSheet size="full"`
  * (with List/Rules drill-in and Peek/Return) on phone (`(max-width: 640px) and (min-height: 501px)`).
+ * The body comes from `proofingTool(tool).ReviewBody` and renders inside `ProofingReviewFrame`.
  */
 export function EditReviewPanel() {
   const { t } = useI18n();
@@ -38,20 +32,7 @@ export function EditReviewPanel() {
   const [rescanRequest, setRescanRequest] = useState(0);
   const [scanPending, setScanPending] = useState(false);
   const [savedOpenNodes, setSavedOpenNodes] = useState<ReadonlySet<number> | null>(null);
-  const openerRef = useRef<HTMLElement | null>(null);
-
-  useEffect(() => {
-    if (rightToolPanel) {
-      const active = document.activeElement;
-      if (
-        active instanceof HTMLElement &&
-        active !== document.body &&
-        !active.closest('[data-testid="smart-typography-dialog"], [data-testid="find-replace-dialog"]')
-      ) {
-        openerRef.current = active;
-      }
-    }
-  }, [rightToolPanel]);
+  const restoreOpener = useReviewOpener(rightToolPanel);
 
   if (prevScopeKey !== scopeKey) {
     setPrevScopeKey(scopeKey);
@@ -62,17 +43,17 @@ export function EditReviewPanel() {
   const handleEscapeClose = useCallback(() => {
     const closingPanel = rightToolPanel;
     closeEditReview('return_to_quick');
-    if (closingPanel === 'smart') {
-      restoreEditOpener(openerRef.current, closingPanel);
+    if (closingPanel && !PROOFING_CHROME[closingPanel].escapeReturnsToQuickFind) {
+      restoreOpener(closingPanel);
     }
-  }, [closeEditReview, rightToolPanel]);
+  }, [closeEditReview, rightToolPanel, restoreOpener]);
 
   const handleButtonClose = useCallback(() => {
     const closingPanel = rightToolPanel;
     setRulesView(false);
     closeEditReview('close');
-    restoreEditOpener(openerRef.current, closingPanel);
-  }, [closeEditReview, rightToolPanel]);
+    if (closingPanel) restoreOpener(closingPanel);
+  }, [closeEditReview, rightToolPanel, restoreOpener]);
 
   const handleReturnFromPeek = useCallback(() => {
     patchEditTool({ peeking: false });
@@ -86,20 +67,8 @@ export function EditReviewPanel() {
     setSavedOpenNodes(nodes);
   }, []);
 
-  // Desktop Escape: returns Find review to Quick Find or closes Smart review.
-  useEffect(() => {
-    if (!rightToolPanel || isPhone) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || e.defaultPrevented || modalDialogOpen(e)) return;
-      if (document.querySelector('[data-testid="left-pane-drawer"]')) return;
-      const target = e.target instanceof Element ? e.target : document.activeElement;
-      if (target?.closest('[data-q-active-block-editor="true"]')) return;
-      e.preventDefault();
-      handleEscapeClose();
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [rightToolPanel, isPhone, handleEscapeClose]);
+  // Desktop Escape: returns Find review to Quick Find or closes the review.
+  useReviewEscape(Boolean(rightToolPanel && !isPhone), handleEscapeClose);
 
   // Phone Rules sub-view history back layer (pops Rules -> List without closing the sheet).
   useBackDismiss(Boolean(isPhone && rightToolPanel && !editTool.peeking && rulesView), handleBackFromRules);
@@ -107,28 +76,18 @@ export function EditReviewPanel() {
   // Phone Peek history back + Escape returns to the Review sheet one level at a time.
   const phonePeeking = Boolean(isPhone && rightToolPanel && structure && editTool.peeking);
   useBackDismiss(phonePeeking, handleReturnFromPeek);
-
-  useEffect(() => {
-    if (!phonePeeking) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || e.defaultPrevented || modalDialogOpen(e)) return;
-      if (document.querySelector('[data-testid="left-pane-drawer"]')) return;
-      const target = e.target instanceof Element ? e.target : document.activeElement;
-      if (target?.closest('[data-q-active-block-editor="true"]')) return;
-      e.preventDefault();
-      handleReturnFromPeek();
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [phonePeeking, handleReturnFromPeek]);
+  useReviewEscape(phonePeeking, handleReturnFromPeek);
 
   if (!rightToolPanel || !structure) return null;
 
-  const baseTitle = rightToolPanel === 'smart' ? t('edit.smartTypography') : t('edit.findReplace');
+  const tool = rightToolPanel;
+  const { titleKey, ReviewBody } = proofingTool(tool);
+  const chrome = PROOFING_CHROME[tool];
+  const baseTitle = t(titleKey);
 
   if (isPhone) {
-    const sheetTitle =
-      rulesView && rightToolPanel === 'smart' ? t('edit.rulesHeading') : baseTitle;
+    const sheetTitle = rulesView && chrome.rulesTitleKey ? t(chrome.rulesTitleKey) : baseTitle;
+    const Icon = chrome.icon;
     return (
       <QSheet
         open={!editTool.peeking}
@@ -143,45 +102,28 @@ export function EditReviewPanel() {
           }
         }}
         title={sheetTitle}
-        icon={
-          rulesView ? undefined : rightToolPanel === 'smart' ? (
-            <Quote size={16} aria-hidden="true" />
-          ) : (
-            <Replace size={16} aria-hidden="true" />
-          )
-        }
+        icon={rulesView ? undefined : <Icon size={16} aria-hidden="true" />}
         onBack={rulesView ? handleBackFromRules : undefined}
         onCloseClick={handleButtonClose}
         backLabel={t('common.back')}
         closeAriaLabel={t('common.colonPair', { a: t('common.close'), b: baseTitle })}
         closeTestId="btn-edit-review-close"
-        testId={rightToolPanel === 'smart' ? 'smart-typography-dialog' : 'find-replace-dialog'}
+        testId={chrome.dialogTestId}
         bodyScrollable={false}
         headerActions={
           !rulesView ? (
-            <QButton
-              variant="ghost"
-              size="xs"
-              disabled={rightToolPanel === 'find' && !editTool.findQuery}
-              icon={
-                <QPendingSpinner
-                  pending={scanPending}
-                  variant="compact"
-                  label={t('common.loading')}
-                  fallback={<RefreshCw size={14} />}
-                />
-              }
-              ariaLabel={t('edit.dryRun')}
-              title={t('edit.dryRun')}
-              testId={rightToolPanel === 'smart' ? 'btn-smart-dry-run' : 'btn-replace-dry-run'}
-              onClick={() => setRescanRequest((n) => n + 1)}
+            <ProofingRescanButton
+              tool={tool}
+              pending={scanPending}
+              iconSize={14}
+              onRescan={() => setRescanRequest((n) => n + 1)}
             />
           ) : undefined
         }
       >
-        <EditReviewBody
-          key={`${projectGen}:${rightToolPanel}`}
-          mode={rightToolPanel}
+        <ReviewBody
+          key={`${projectGen}:${tool}`}
+          tool={tool}
           onClose={handleButtonClose}
           phoneMode
           rulesView={rulesView}
@@ -198,11 +140,7 @@ export function EditReviewPanel() {
 
   return (
     <aside className={styles.reviewPanel} aria-label={baseTitle}>
-      <EditReviewBody
-        key={`${projectGen}:${rightToolPanel}`}
-        mode={rightToolPanel}
-        onClose={handleButtonClose}
-      />
+      <ReviewBody key={`${projectGen}:${tool}`} tool={tool} onClose={handleButtonClose} />
     </aside>
   );
 }

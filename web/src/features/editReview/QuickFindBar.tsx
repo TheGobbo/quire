@@ -56,7 +56,7 @@ function focusFindInput() {
 
 /**
  * Compact inline Find & Replace bar docked inside `TextEditView`'s fixed head (`ed-text-head`).
- * Shares `editTool` query/options state with `EditReviewBody` so opening `"Review"` carries over
+ * Shares `editTool` query/options state with `TextDiffReviewBody` so opening `"Review"` carries over
  * everything seamlessly.
  */
 export function QuickFindBar({ stageRef, activeBlockKey, editorInert }: {
@@ -155,7 +155,7 @@ export function QuickFindBar({ stageRef, activeBlockKey, editorInert }: {
   }, [editorInert, isShown, projectGen]);
 
   const handleClose = useCallback(() => {
-    restoreEditOpener(openerRef.current, 'find');
+    restoreEditOpener(openerRef.current, 'ribbon-find-replace');
     closeQuickFind();
   }, [closeQuickFind]);
 
