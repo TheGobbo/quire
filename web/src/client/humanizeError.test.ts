@@ -725,7 +725,7 @@ describe('humanizeError', () => {
   });
 
   it('tells the binder to move the fields the core names toward 0, in every locale', () => {
-    // Paper middle ΔX 3 with Back ΔX 2 moves the back by -1 mm: only Paper middle ΔX shrinks that clip.
+    // Image shift ΔX 3 with Back ΔX 2 moves the back by -1 mm: only Image shift ΔX shrinks that clip.
     const fields: ImpositionShiftField[] = ['print_offset_x_mm'];
     const details: WarningDetail[] = [
       { kind: 'back_page_clipped', side: 'back', horizontal: true, vertical: false, hidden_signatures: [], fields, ink_unknown: false },
@@ -747,7 +747,7 @@ describe('humanizeError', () => {
       fields: ['print_offset_y_mm', 'back_offset_x_mm'], ink_unknown: false,
     };
     const text = formatStructuredWarning({ code: 'back_page_clipped', message: '', detail: both }, en);
-    expect(text).toContain('Paper middle ΔY');
+    expect(text).toContain('Image shift ΔY');
     expect(text).toContain('Back ΔX');
   });
 

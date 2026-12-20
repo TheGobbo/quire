@@ -48,6 +48,8 @@ export type OptionsControlKind =
   | 'chips'
   | 'slider'
   | 'button'
+  /** A neutral note across the whole row, its `label` the text. It holds no setting. */
+  | 'info'
   | 'custom';
 
 export interface OptionsNote {

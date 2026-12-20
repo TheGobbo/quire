@@ -53,15 +53,15 @@ describe('the check before a download names the requested file and the print cho
       .toBe('300\u00a0×\u00a0200\u00a0mm');
   });
 
-  it('reads the printer offsets with their signs, X before Y, Paper middle before Back', () => {
+  it('reads the printer offsets with their signs, X before Y, Image shift before Back', () => {
     const { imposition } = makeTestVolumeSettings();
     const offsets = { print_offset_x_mm: 0, print_offset_y_mm: 1, back_offset_x_mm: 0.5, back_offset_y_mm: -0.25 };
     expect(printPrinter(defaultTranslator, { ...imposition, ...offsets }))
-      .toBe(nbsp('Paper middle 0 / +1.0 mm · Back +0.5 / \u22120.25 mm'));
-    expect(printPrinter(defaultTranslator, imposition)).toBe(nbsp('Paper middle 0 / 0 mm · Back 0 / 0 mm'));
+      .toBe(nbsp('Image shift 0 / +1.0 mm · Back +0.5 / \u22120.25 mm'));
+    expect(printPrinter(defaultTranslator, imposition)).toBe(nbsp('Image shift 0 / 0 mm · Back 0 / 0 mm'));
   });
 
-  it('keeps Paper middle and Back each whole, so a narrow line wraps only between them', () => {
+  it('keeps Image shift and Back each whole, so a narrow line wraps only between them', () => {
     const { imposition } = makeTestVolumeSettings();
     const offsets = { print_offset_x_mm: 0, print_offset_y_mm: 1, back_offset_x_mm: 0.5, back_offset_y_mm: -0.3 };
     for (const { locale, i18n } of testCatalogs) {
@@ -74,7 +74,7 @@ describe('the check before a download names the requested file and the print cho
   it('reads an offset too small to show as 0, with no sign', () => {
     const { imposition } = makeTestVolumeSettings();
     const tiny = { print_offset_x_mm: 0.00001, print_offset_y_mm: -0.00001, back_offset_x_mm: 0, back_offset_y_mm: 0 };
-    expect(printPrinter(defaultTranslator, { ...imposition, ...tiny })).toBe(nbsp('Paper middle 0 / 0 mm · Back 0 / 0 mm'));
+    expect(printPrinter(defaultTranslator, { ...imposition, ...tiny })).toBe(nbsp('Image shift 0 / 0 mm · Back 0 / 0 mm'));
   });
 });
 
