@@ -103,8 +103,8 @@ function spotSplitOf(block: ReadableBlock): SpotSplit | null {
   const explained = block.can_split_chapter === true || Boolean(block.split_chapter_unavailable_reason);
   if (block.kind === 'heading') return explained ? 'heading' : null;
   if (block.kind === 'scene_break') return explained ? 'sceneBreak' : null;
-  // Past the opening block a paragraph can always stay as the first text of an untitled chapter.
-  if (block.kind === 'paragraph' && block.index > 0) return 'paragraph';
+  // A paragraph the core lets stay as the first text of an untitled chapter offers both ways.
+  if (block.kind === 'paragraph' && block.split_can_keep_block === true) return 'paragraph';
   return null;
 }
 
@@ -313,6 +313,7 @@ const ChapterBreakDivider = memo(function ChapterBreakDivider({
     >
       <Scissors size={12} aria-hidden="true" />
       <span className={styles.msChapterBreakCue}>{cue}</span>
+      <span className={styles.msChapterBreakSep} aria-hidden="true">·</span>
       <span
         className={`${styles.msChapterBreakTitle} ${title ? '' : styles.msChapterBreakUntitled}`}
         data-q-user-text={title ? '' : undefined}

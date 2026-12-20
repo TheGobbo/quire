@@ -58,6 +58,13 @@
 }
 
 /* Candidate row: checkbox, block number, and a two-line jump button. */
+.blockIndex {
+  font-family: var(--q-font-mono);
+  font-size: var(--q-text-xs);
+  color: var(--q-ink-muted);
+  white-space: nowrap;
+}
+
 .candidateRow {
   display: grid;
   grid-template-columns: auto 40px minmax(0, 1fr);

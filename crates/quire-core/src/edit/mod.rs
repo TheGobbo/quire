@@ -202,6 +202,10 @@ pub struct ReadableBlock {
     /// instead of adding one.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub split_retitles_chapter: bool,
+    /// Whether this top-level block can stay as the first block of an untitled chapter, a
+    /// `split_at` point with `keep_block: true`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub split_can_keep_block: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -292,6 +296,7 @@ pub fn read_chapter_with(
             block.can_split_chapter = split.can_split;
             block.split_chapter_unavailable_reason = split.reason;
             block.split_retitles_chapter = split.retitles;
+            block.split_can_keep_block = split.keeps;
             block
         })
         .collect();
@@ -545,6 +550,7 @@ fn build_readable_block(
         can_split_chapter: false,
         split_chapter_unavailable_reason: None,
         split_retitles_chapter: false,
+        split_can_keep_block: false,
     }
 }
 

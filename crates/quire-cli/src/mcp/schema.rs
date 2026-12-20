@@ -513,12 +513,7 @@ fn build_tool_definitions(transport: McpTransport) -> Value {
             "Delete blocks from one node atomically.",
             false,
         ),
-        tool_def::<ReplaceTextMcpArgs>(
-            transport,
-            "replace_text",
-            "Replace text in manuscript or scope_node_ids.",
-            false,
-        ),
+        tool_def::<ReplaceTextMcpArgs>(transport, "replace_text", "Find and replace text.", false),
         tool_def::<SmartTypographyMcpArgs>(
             transport,
             "smart_typography",
@@ -547,7 +542,7 @@ fn build_tool_definitions(transport: McpTransport) -> Value {
         tool_def::<SetImageDpiCapsArgs>(
             transport,
             "set_image_dpi_caps",
-            "Limit inline raster images to natural size across all books.",
+            "Cap inline rasters at natural size in all books.",
             false,
         ),
         tool_def::<ReplaceBookAssetMcpArgs>(

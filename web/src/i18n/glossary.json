@@ -2905,6 +2905,59 @@
       }
     },
     {
+      "id": "chapter-break",
+      "term": "chapter break",
+      "domain": "studio",
+      "partOfSpeech": "noun",
+      "description": "A block where Split Chapters would start a new chapter. Distinct from a scene break, which stays inside its chapter.",
+      "preferred": {
+        "en": [
+          "Chapter breaks",
+          "break"
+        ],
+        "pt-BR": [
+          "Quebras de capítulo",
+          "quebra"
+        ],
+        "es": [
+          "Cortes de capítulo",
+          "corte"
+        ],
+        "fr": [
+          "Coupures de chapitre",
+          "coupure"
+        ],
+        "de": [
+          "Kapitelgrenzen",
+          "Grenze"
+        ]
+      }
+    },
+    {
+      "id": "split-chapters",
+      "term": "Split Chapters",
+      "domain": "studio",
+      "partOfSpeech": "noun",
+      "description": "Manuscript tool that finds where chapters begin inside a long chapter and splits it there in one Undo step. Distinct from Split Books, which divides the physical books.",
+      "preferred": {
+        "en": [
+          "Split Chapters"
+        ],
+        "pt-BR": [
+          "Dividir capítulos"
+        ],
+        "es": [
+          "Dividir capítulos"
+        ],
+        "fr": [
+          "Scinder les chapitres"
+        ],
+        "de": [
+          "Kapitel teilen"
+        ]
+      }
+    },
+    {
       "id": "title-page",
       "term": "title page",
       "domain": "bookbinding",

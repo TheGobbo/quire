@@ -250,6 +250,7 @@ export type {
   SpecialPageKind,
   SpecialPageMarker,
   ChapterBreakCandidate,
+  ChapterBreakMatch,
   ChapterBreakNodeCount,
   ChapterBreakReport,
   ChapterBreakRule,

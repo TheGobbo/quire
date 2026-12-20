@@ -2954,7 +2954,6 @@
   "chapterSplit.words.one": "{count} word",
   "chapterSplit.words.other": "{count} words",
   "chapterSplit.openingStays": "Before the first break:",
-  "chapterSplit.openingRenamed": "Renamed to:",
   "chapterSplit.openingWhole": "No break checked: the chapter stays whole.",
   "chapterSplit.checkChapterAria": "Split {title} at every break",
   "chapterSplit.splitHereAria": "Start a chapter at block {index}",
@@ -2971,6 +2970,14 @@
   "chapterSplit.dividerSkipped": "Not split here",
   "errors.invalidPattern": "This pattern is not a valid regular expression ({cause}).",
   "errors.patternTooComplex": "This pattern is too complex: it needs more than {size}. Simplify it.",
+  "errors.invalidPatternNoCause": "This pattern is not a valid regular expression.",
+  "errors.splitNotChapter": "Only a chapter can be split. Choose a block inside a chapter.",
+  "errors.splitBlockOutOfRange": "This block is no longer in its chapter. Choose the block again.",
+  "errors.splitNotBoundary": "A chapter can only start at a heading, a paragraph or a scene break.",
+  "errors.splitTitleTooLong": "This block is too long for a chapter title: the limit is {limit} characters.",
+  "errors.splitEmptyChapter": "Each new chapter needs at least one block. Choose blocks that are not next to each other.",
+  "errors.splitAtChapterStart": "This block already opens its chapter.",
+  "errors.splitPointRepeated": "The same block was chosen twice. Choose each block once.",
   "errors.lengthBetween": "{field} takes {min} to {max} characters.",
   "palette.cmd.splitChapters.label": "Split Chapters (find chapter breaks)",
   "palette.cmd.splitChapters.hint": "Find where chapters begin in a long chapter and split it there",
@@ -2983,6 +2990,6 @@
   "toast.splitNewChapters.other": "Split off {count} new chapters",
   "inspector.joinedSpineFiles.one": "{count} untitled source file was joined to the chapter before it",
   "inspector.joinedSpineFiles.other": "{count} untitled source files were joined to the chapters before them",
-  "inspector.joinedSpineFilesOneChapter.one": "{count} untitled source file was joined to the chapter before it",
-  "inspector.joinedSpineFilesOneChapter.other": "{count} untitled source files were joined to the single chapter before them"
+  "inspector.joinedSpineFilesOneChapter.one": "{count} untitled source file was joined into the book’s only chapter",
+  "inspector.joinedSpineFilesOneChapter.other": "{count} untitled source files were joined into the book’s only chapter"
 }

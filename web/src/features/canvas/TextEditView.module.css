@@ -180,17 +180,16 @@
   background: var(--q-bg-surface);
 }
 
-/* Split Chapters preview: a rule above a block where a chapter would start. It takes the text
-   column's side margins, starts its cue where the prose starts, and never covers the block below
-   it. */
+/* Split Chapters preview: a rule above a block where a chapter would start. It spans the block's
+   own width, so it lines up with the block highlight below it, starts its cue where the prose
+   starts, and never covers the block. */
 .msChapterBreak {
   --ms-side: 104px;
   display: flex;
   align-items: center;
   gap: var(--q-space-1);
   margin-block: var(--q-space-2) var(--q-space-1);
-  margin-inline: var(--ms-side);
-  padding: var(--q-space-05) var(--q-space-1);
+  padding: var(--q-space-05) calc(var(--ms-side) + var(--q-space-1));
   border-block-start: var(--q-border-w-strong) dashed var(--q-border-strong);
   font-size: var(--q-text-xs);
   color: var(--q-ink-muted);
@@ -210,6 +209,10 @@
 .msChapterBreakCue {
   flex-shrink: 0;
   font-weight: var(--q-weight-medium);
+}
+
+.msChapterBreakSep {
+  flex-shrink: 0;
 }
 
 .msChapterBreakTitle {
@@ -910,7 +913,8 @@
 
   /* The touch controls and the field's outer focus line both need room in the margin. */
   @container manuscript (max-width: 600px) {
-    .msBlock {
+    .msBlock,
+    .msChapterBreak {
       --ms-side: calc(var(--q-control-h-sm) + var(--q-focus-w) + var(--q-focus-offset));
     }
 

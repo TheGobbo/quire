@@ -217,12 +217,7 @@ export function SplitChaptersReviewBody({
   };
 
   const renderOpeningRow = (row: Extract<SplitReviewRow, { kind: 'opening' }>) => {
-    const label =
-      row.checked === 0
-        ? t('chapterSplit.openingWhole')
-        : row.renamed
-          ? t('chapterSplit.openingRenamed')
-          : t('chapterSplit.openingStays');
+    const label = row.checked === 0 ? t('chapterSplit.openingWhole') : t('chapterSplit.openingStays');
     const title = row.fact ? row.fact.title.trim() || untitled : chapterTitle(row.nodeId);
     return (
       <div className={styles.openingRow} role="treeitem" aria-level={2} data-testid={`split-opening-${row.nodeId}`}>
@@ -260,7 +255,7 @@ export function SplitChaptersReviewBody({
           testId={`split-check-${c.node_id}-${c.block_index}`}
           onChange={(on) => checkSplitCandidates([row.key], on)}
         />
-        <span className={reviewStyles.changeLoc}>¶{formatNumber(blockNumber, 0)}</span>
+        <span className={styles.blockIndex}>¶{formatNumber(blockNumber, 0)}</span>
         <button
           type="button"
           className={styles.candidateMain}

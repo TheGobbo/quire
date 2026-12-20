@@ -47,7 +47,7 @@ impl FileInputArg {
 pub(super) struct ImportSourceMcpArgs {
     #[serde(flatten)]
     pub(super) input: FileInputArg,
-    /// Headings default to auto.
+    /// Default `auto`.
     #[serde(default)]
     pub(super) structure_policy: Option<StructurePolicy>,
 }
@@ -64,12 +64,12 @@ pub(super) struct ImportManuscriptsMcpArgs {
     /// Local Stored `.zip` batch (`0000-manifest.json` + files).
     #[serde(default)]
     pub(super) bundle_path: Option<String>,
-    /// Grouping mode (default: `auto`).
+    /// Default `auto`.
     #[serde(default)]
     pub(super) combine_mode: Option<CombineMode>,
     #[serde(default)]
     pub(super) title: Option<String>,
-    /// Headings default to auto.
+    /// Default `auto`.
     #[serde(default)]
     pub(super) structure_policy: Option<StructurePolicy>,
 }
@@ -79,17 +79,17 @@ pub(super) struct ImportManuscriptsMcpArgs {
 pub(super) struct AppendManuscriptMcpArgs {
     #[serde(flatten)]
     pub(super) input: FileInputArg,
-    /// Grouping mode (default: `auto`).
+    /// Default `auto`.
     #[serde(default)]
     pub(super) combine_mode: Option<CombineMode>,
     /// Volume receiving the chapters.
     #[serde(default)]
     #[schemars(range(min = 1))]
     pub(super) target_volume_id: Option<u32>,
-    /// Title of a new volume receiving the chapters.
+    /// New volume for the chapters.
     #[serde(default)]
     pub(super) new_volume_title: Option<String>,
-    /// Headings default to auto.
+    /// Default `auto`.
     #[serde(default)]
     pub(super) structure_policy: Option<StructurePolicy>,
 }
@@ -102,13 +102,13 @@ pub(super) struct StageReplaceManuscriptMcpArgs {
     /// Keep matched per-chapter nudges.
     #[serde(default)]
     pub(super) preserve_nudges: Option<bool>,
-    /// Policy for previously replaced illustrations.
+    /// Previously replaced illustrations.
     #[serde(default)]
     pub(super) image_conflict_policy: Option<ReplaceImageConflictPolicy>,
-    /// Policy for unmatched layout chrome assets.
+    /// Unmatched layout chrome assets.
     #[serde(default)]
     pub(super) chrome_asset_policy: Option<ChromeAssetPolicy>,
-    /// Headings default to auto.
+    /// Default `auto`.
     #[serde(default)]
     pub(super) structure_policy: Option<StructurePolicy>,
     /// `row_id` -> `drop`/`keep` review decisions.
@@ -214,7 +214,7 @@ impl From<SplitChapterMcpArgs> for OrganizeLiteraryCommand {
 #[serde(deny_unknown_fields)]
 pub(super) struct SetExplicitSplitsMcpArgs {
     pub(super) splits: Vec<PhysicalSplitSpec>,
-    /// Subtitle pattern with `{n}`/`{total}`/`{volume}`.
+    /// Fills `{n}`/`{total}`/`{volume}`.
     #[serde(default)]
     pub(super) subtitle_pattern: Option<String>,
     #[serde(default)]
@@ -241,7 +241,7 @@ fn default_target_pages() -> usize {
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct AutoSplitBooksMcpArgs {
-    /// Node or container IDs to split (default: printed chapters).
+    /// Nodes or containers (default: printed chapters).
     #[serde(default)]
     pub(super) node_ids: Option<Vec<NodeId>>,
     #[serde(default = "default_target_pages")]
@@ -250,7 +250,7 @@ pub(super) struct AutoSplitBooksMcpArgs {
     /// Base volume title (default: book title).
     #[serde(default)]
     pub(super) title_prefix: Option<String>,
-    /// Subtitle pattern with `{n}`/`{total}`/`{volume}`.
+    /// Fills `{n}`/`{total}`/`{volume}`.
     #[serde(default)]
     pub(super) subtitle_pattern: Option<String>,
     /// Keep top-level Part/Volume containers whole.
@@ -655,7 +655,7 @@ pub(super) struct ExportManuscriptMcpArgs {
     /// Output format.
     #[schemars(description = "")]
     pub(super) format: ExportManuscriptFormat,
-    /// `work` or `volume` (`typst_bundle` is always one volume).
+    /// `typst_bundle` is always one volume.
     #[serde(default)]
     pub(super) scope: ExportScope,
     /// Volume when `scope='volume'` or `typst_bundle`.

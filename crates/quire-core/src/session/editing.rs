@@ -15,7 +15,7 @@ use crate::edit::{
     edit_block_text_with_detail, read_chapter_with, replace_text_with_budget,
     smarten::apply_smart_typography_with_budget,
 };
-use crate::error::{ErrorReason, RangeUnit, SessionError, SpecError};
+use crate::error::{ErrorReason, PatternFault, RangeUnit, SessionError, SpecError};
 use crate::images::{
     AssetBatchPayload, AssetBatchRow, AssetBatchRowStatus, AssetBatchStageReport, ImageDiagnostic,
     ImageIntrinsicDims, MAX_IMAGE_ASSET_BYTES, batch_export_names,
@@ -1077,12 +1077,7 @@ impl QuireSession {
         let mut pending = None;
         let res = (|| {
             self.require_editable_work("split_at")?;
-            if points.len() > 1 && expected_state_version.is_none() {
-                return Err(SessionError::InvalidInput(
-                    "expected_state_version is required to split at more than one point".into(),
-                ));
-            }
-            self.check_expected_state_version(expected_state_version)?;
+            self.check_split_state_version(points, expected_state_version)?;
             let project = self.project()?;
             let work = project
                 .work()
@@ -1171,6 +1166,21 @@ impl QuireSession {
         })
     }
 
+    /// Points beyond the first were chosen from a reading of the book, so that reading must
+    /// still be current.
+    fn check_split_state_version(
+        &self,
+        points: &[SplitPoint],
+        expected_state_version: Option<u64>,
+    ) -> Result<(), SessionError> {
+        if points.len() > 1 && expected_state_version.is_none() {
+            return Err(SessionError::InvalidInput(
+                "expected_state_version is required to split at more than one point".into(),
+            ));
+        }
+        self.check_expected_state_version(expected_state_version)
+    }
+
     /// What [`split_literary_at`](Self::split_literary_at) would make of `points`, without
     /// changing anything: the same checks and errors, and the chapters it would leave, counted
     /// exactly. Only the chapters being split are copied.
@@ -1180,7 +1190,7 @@ impl QuireSession {
         expected_state_version: Option<u64>,
     ) -> Result<SplitLiteraryResult, SessionError> {
         self.require_editable_work("split_at")?;
-        self.check_expected_state_version(expected_state_version)?;
+        self.check_split_state_version(points, expected_state_version)?;
         let project = self.project()?;
         let work = project
             .work()
@@ -2576,6 +2586,7 @@ fn split_error(error: SplitError) -> SessionError {
     match error {
         SplitError::NodeNotFound(id) => SessionError::NodeNotFound(id.0),
         SplitError::Invalid(message) => SessionError::InvalidInput(message),
+        SplitError::InvalidPattern(cause) => SessionError::InvalidPattern(PatternFault(cause)),
         SplitError::OutOfRange(range) => SessionError::OutOfRange(range),
         SplitError::Rejected { reason, message } => SessionError::Rejected { reason, message },
     }

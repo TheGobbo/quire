@@ -176,10 +176,26 @@ pub enum ErrorReason {
     InvalidPattern,
     /// A chapter break pattern compiles past the size limit (`limit`, in bytes).
     PatternTooComplex,
+    /// A split point names a part, volume, or book rather than a chapter.
+    SplitNotChapter,
+    /// A split point's block index is past the end of its chapter.
+    SplitBlockOutOfRange,
+    /// A split point's block is not a heading, paragraph, or scene break, and `keep_block` is
+    /// false.
+    SplitNotBoundary,
+    /// A split point's block text is longer than a chapter title (`limit`, in characters).
+    SplitTitleTooLong,
+    /// A split would leave a chapter with no blocks.
+    SplitEmptyChapter,
+    /// A split point's block already opens its chapter and holds no title to rename it with.
+    SplitAtChapterStart,
+    /// Two split points name the same block.
+    SplitPointRepeated,
 }
 
 impl ErrorReason {
-    /// The cap in files, pixels, selected pages, page-tree levels or bytes, according to the reason.
+    /// The cap in files, pixels, selected pages, page-tree levels, characters or bytes, according
+    /// to the reason.
     const fn limit(self) -> Option<u64> {
         match self {
             Self::CombineTooManyFiles => Some(crate::model::bounds::MAX_COMBINE_FILES as u64),
@@ -192,6 +208,7 @@ impl ErrorReason {
                 Some(crate::policy::MAX_PAGE_CONTENT_DECOMPRESS_BYTES as u64)
             }
             Self::PatternTooComplex => Some(crate::policy::MAX_SPLIT_REGEX_COMPILED_BYTES as u64),
+            Self::SplitTitleTooLong => Some(crate::policy::MAX_TITLE_CHARS as u64),
             _ => None,
         }
     }
@@ -512,6 +529,11 @@ impl StructuredError {
     }
 }
 
+/// What the regular expression engine says is wrong with a pattern, in one line.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[error("{0}")]
+pub struct PatternFault(pub String);
+
 /// Typed library error returned by `QuireSession` operations.
 ///
 /// Follows Rust library error conventions: lowercase messages without trailing
@@ -575,6 +597,10 @@ pub enum SessionError {
     },
     #[error("could not parse inline markup")]
     InvalidMarkup(#[from] crate::edit::MarkupParseError),
+    /// The regular expression engine's own account of the fault is the source, so it travels
+    /// on its own in `StructuredError.causes`.
+    #[error("pattern is not a valid regular expression")]
+    InvalidPattern(#[source] PatternFault),
     #[error(
         "plain text edits cannot contain line breaks; use format 'markup' with '<br/>' for an explicit line break"
     )]
@@ -619,7 +645,8 @@ impl SessionError {
             | Self::OutOfRange(_)
             | Self::OutOfRoom(_)
             | Self::Rejected { .. }
-            | Self::InvalidMarkup(_) => ErrorCode::InvalidInput,
+            | Self::InvalidMarkup(_)
+            | Self::InvalidPattern(_) => ErrorCode::InvalidInput,
             Self::PlainNewlineUnsupported => ErrorCode::PlainNewlineUnsupported,
             Self::ProjectArchiveFull { .. } => ErrorCode::ProjectArchiveFull,
             Self::StalePreview { .. } => ErrorCode::StalePreview,
@@ -639,6 +666,7 @@ impl SessionError {
             Self::OutOfRange(_) | Self::OutOfRoom(_) => Some(ErrorReason::InvalidSettings),
             Self::MissingBookTitle(_) => Some(ErrorReason::MissingBookTitle),
             Self::InvalidMarkup(_) => Some(ErrorReason::InvalidInlineMarkup),
+            Self::InvalidPattern(_) => Some(ErrorReason::InvalidPattern),
             Self::Import(err) => err.reason(),
             Self::PdfImport(err) | Self::Impose(err) => err.reason(),
             Self::Typeset(TypesetError::NoFonts) => Some(ErrorReason::NoFonts),

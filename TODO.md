@@ -115,7 +115,9 @@ record of finished work here. New features go in [docs/IDEAS.md](docs/IDEAS.md).
   - The note reuses the warning's wording ("Move Image shift ΔX toward 0"). Alternative: a gentler sentence
     (1 new string, 5 locales).
 - **`data-testid` in production code.** About 35 lookups use it, against AGENTS.md. Use refs or semantic
-  attributes and add a lint rule.
+  attributes and add a lint rule. One of them couples the proofing review to test ids:
+  `proofingReviewHooks.ts` finds the review dialogs and the left-pane drawer through raw
+  `[data-testid=...]` selectors.
 - **EPUB notes and contents splits on the tree.** Decide them before lowering, so `sections.rs` stops
   buffering and `lower.rs` shrinks. Needs a before and after run on the corpus, and books with notes in
   other files.
@@ -124,7 +126,7 @@ record of finished work here. New features go in [docs/IDEAS.md](docs/IDEAS.md).
   `16-image-framing.spec.ts:1791` (slider width endpoint), `11-dogfooding.spec.ts:119` (Hyphenate clicks
   against a 3.5 s budget), and vitest `tutorial/ledger.test.ts`, which times out under parallel load.
   `spacingPractice.test.tsx` is under Release checks.
-- **Studio first-visit bundle.** 1451.0 KiB, past the near-budget mark of 1445 KiB. The gate is 1520 KiB.
+- **Studio first-visit bundle.** 1456.6 KiB, past the near-budget mark of 1445 KiB. The gate is 1520 KiB.
 - **Error codes for a missing node.** `update_node`, `preview_chapter`, and sibling handlers return `invalid_input` instead of `SessionError::NodeNotFound` (`node_not_found`) for a missing node.
 - **Fixed to Fit re-anchor rounding.** Switching the page from Fixed to Fit re-anchors it with a rounding
   step. Pin the round trip in a test.
@@ -156,7 +158,3 @@ record of finished work here. New features go in [docs/IDEAS.md](docs/IDEAS.md).
   book, `woodcut_images` drop caps, `custom_signatures`, and `custom_fonts`.
 - **Calibration sheet 1/4 and 3/4 fold rulers.** Consider optional quarter-fold rulers on the calibration
   sheet for Octavo and Sextodecimo scale checks.
-- **Win back MCP schema bytes.** `split_chapter` and the `!N` page-range note pushed compact `tools/list`
-  to 41,949 B over stdio, 51 B under the 42,000 B hard ceiling. Trim about 150 B of schema prose
-  elsewhere and lower the soft ceiling in
-  `mcp_tools_list_is_transport_clean_within_byte_budget_and_free_of_ticket_refs` to match.

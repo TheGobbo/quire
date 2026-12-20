@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
-import type { ChapterBreakRule, FormatBreakSignal } from '@/client/types';
+import type { FormatBreakSignal } from '@/client/types';
 import reviewStyles from '@/features/editReview/EditReview.module.css';
 import { useI18n } from '@/i18n';
 import { chapterBreakRuleKind } from '@/state/store/helpers';
 import type { ChapterBreakRuleKind } from '@/state/store/types';
-import { useStudioShallow } from '@/state/studioStore';
+import { useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
 import { QButton, QInput, QNumberInput, QSegmentedControl, QSelect, QSwitch, QToggleChip } from '@/ui';
 import {
   defaultRule,
@@ -20,18 +20,26 @@ import styles from './SplitChapters.module.css';
 /** Typing pauses this long before a prefix or pattern rescans; Enter and blur rescan at once. */
 const TEXT_RULE_DEBOUNCE_MS = 300;
 
-/** A prefix or pattern field that keeps what the reader types and hands it on after a pause. */
+/**
+ * A prefix or pattern field with its case switch. It keeps what the reader types and hands it on
+ * after a pause; the case switch and leaving the field hand on the latest text at once, so a
+ * draft is never lost or sent stale. A draft never lands in a book opened after it was typed.
+ */
 function RuleTextField({
   label,
   value,
+  caseSensitive,
   testId,
   onCommit,
 }: {
   label: string;
   value: string;
+  caseSensitive: boolean;
   testId: string;
-  onCommit: (value: string) => void;
+  onCommit: (text: string, caseSensitive: boolean) => void;
 }) {
+  const { t } = useI18n();
+  const store = useStudioStoreApi();
   const [draft, setDraft] = useState(value);
   const [committed, setCommitted] = useState(value);
   const [shown, setShown] = useState(value);
@@ -43,31 +51,61 @@ function RuleTextField({
       setCommitted(value);
     }
   }
-  const commit = (text: string) => {
+  // The book the draft was typed in.
+  const typedGenRef = useRef(store.getState().projectGen);
+  const commit = (text: string, nextCase = caseSensitive) => {
     setCommitted(text);
-    onCommit(text);
+    onCommit(text, nextCase);
   };
-  const commitRef = useRef(commit);
+  const latestRef = useRef({ draft, committed, caseSensitive, onCommit, commit });
   useEffect(() => {
-    commitRef.current = commit;
+    latestRef.current = { draft, committed, caseSensitive, onCommit, commit };
   });
   useEffect(() => {
     if (draft === committed) return;
-    const timer = window.setTimeout(() => commitRef.current(draft), TEXT_RULE_DEBOUNCE_MS);
+    const timer = window.setTimeout(() => {
+      if (typedGenRef.current === store.getState().projectGen) latestRef.current.commit(draft);
+    }, TEXT_RULE_DEBOUNCE_MS);
     return () => window.clearTimeout(timer);
-  }, [draft, committed]);
+  }, [draft, committed, store]);
+  // Leaving the pane (phone Back, closing the tool) inside the pause still keeps the typing.
+  useEffect(
+    () => () => {
+      const latest = latestRef.current;
+      if (latest.draft !== latest.committed && typedGenRef.current === store.getState().projectGen) {
+        latest.onCommit(latest.draft, latest.caseSensitive);
+      }
+    },
+    [store],
+  );
   const commitNow = () => {
     if (draft !== committed) commit(draft);
   };
   return (
-    <QInput
-      label={label}
-      value={draft}
-      testId={testId}
-      onChange={setDraft}
-      onEnter={commitNow}
-      onBlur={commitNow}
-    />
+    <div className={styles.ruleTextRow}>
+      <QInput
+        label={label}
+        value={draft}
+        testId={testId}
+        onChange={(text) => {
+          typedGenRef.current = store.getState().projectGen;
+          setDraft(text);
+        }}
+        onEnter={commitNow}
+        onBlur={commitNow}
+      />
+      <QButton
+        variant="secondary"
+        size="xs"
+        ariaLabel={t('edit.caseSensitive')}
+        pressed={caseSensitive}
+        title={t('edit.caseSensitive')}
+        testId="split-case-sensitive"
+        onClick={() => commit(draft, !caseSensitive)}
+      >
+        Aa
+      </QButton>
+    </div>
   );
 }
 
@@ -84,6 +122,7 @@ export function SplitRulesPane() {
     maxChars,
     includeHeadings,
     maxCharsBound,
+    textMatches,
     setSplitRule,
     setSplitMaxChars,
     setSplitIncludeHeadings,
@@ -93,6 +132,7 @@ export function SplitRulesPane() {
     maxChars: s.splitTool.maxChars,
     includeHeadings: s.splitTool.includeHeadings,
     maxCharsBound: s.structure?.bounds.chapter_split.max_chars,
+    textMatches: s.structure?.bounds.chapter_split.text_matches,
     setSplitRule: s.setSplitRule,
     setSplitMaxChars: s.setSplitMaxChars,
     setSplitIncludeHeadings: s.setSplitIncludeHeadings,
@@ -102,48 +142,29 @@ export function SplitRulesPane() {
   const pickKind = (next: ChapterBreakRuleKind) => {
     if (next !== kind) setSplitRule(rulesByKind[next] ?? defaultRule(next));
   };
-  const caseToggle = (caseSensitive: boolean, toggle: (next: boolean) => ChapterBreakRule) => (
-    <QButton
-      variant="secondary"
-      size="xs"
-      ariaLabel={t('edit.caseSensitive')}
-      pressed={caseSensitive}
-      title={t('edit.caseSensitive')}
-      testId="split-case-sensitive"
-      onClick={() => setSplitRule(toggle(!caseSensitive))}
-    >
-      Aa
-    </QButton>
-  );
 
   let options = null;
   if (typeof rule !== 'string' && 'starts_with' in rule) {
-    const { prefix, case_sensitive: caseSensitive = false } = rule.starts_with;
     options = (
-      <div className={styles.ruleTextRow}>
-        <RuleTextField
-          key="prefix"
-          label={t('chapterSplit.prefixLabel')}
-          value={prefix}
-          testId="split-rule-prefix"
-          onCommit={(next) => setSplitRule({ starts_with: { prefix: next, case_sensitive: caseSensitive } })}
-        />
-        {caseToggle(caseSensitive, (next) => ({ starts_with: { prefix, case_sensitive: next } }))}
-      </div>
+      <RuleTextField
+        key="prefix"
+        label={t('chapterSplit.prefixLabel')}
+        value={rule.starts_with.prefix}
+        caseSensitive={rule.starts_with.case_sensitive ?? false}
+        testId="split-rule-prefix"
+        onCommit={(prefix, caseSensitive) => setSplitRule({ starts_with: { prefix, case_sensitive: caseSensitive } })}
+      />
     );
   } else if (typeof rule !== 'string' && 'regex' in rule) {
-    const { pattern, case_sensitive: caseSensitive = false } = rule.regex;
     options = (
-      <div className={styles.ruleTextRow}>
-        <RuleTextField
-          key="pattern"
-          label={t('chapterSplit.rule.regex')}
-          value={pattern}
-          testId="split-rule-pattern"
-          onCommit={(next) => setSplitRule({ regex: { pattern: next, case_sensitive: caseSensitive } })}
-        />
-        {caseToggle(caseSensitive, (next) => ({ regex: { pattern, case_sensitive: next } }))}
-      </div>
+      <RuleTextField
+        key="pattern"
+        label={t('chapterSplit.rule.regex')}
+        value={rule.regex.pattern}
+        caseSensitive={rule.regex.case_sensitive ?? false}
+        testId="split-rule-pattern"
+        onCommit={(pattern, caseSensitive) => setSplitRule({ regex: { pattern, case_sensitive: caseSensitive } })}
+      />
     );
   } else if (typeof rule !== 'string' && 'headings' in rule) {
     const levels = rule.headings.levels ?? [];
@@ -196,7 +217,7 @@ export function SplitRulesPane() {
       />
       <p className={styles.ruleHint}>{t(RULE_HINTS[kind])}</p>
       {options}
-      {readsBlockText(rule) && maxCharsBound && (
+      {maxCharsBound && textMatches && readsBlockText(rule, textMatches) && (
         <div className={styles.ruleLimits}>
           <QNumberInput
             label={t('chapterSplit.maxLength')}

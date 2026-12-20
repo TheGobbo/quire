@@ -189,7 +189,7 @@ pub struct ReadChapterArgs {
     pub limit: usize,
     /// Block text format: `plain` (default) or `markup` (populates lossless canonical `markup` alongside plain `text`).
     #[serde(default)]
-    #[cfg_attr(feature = "schemars", schemars(description = "plain or markup."))]
+    #[cfg_attr(feature = "schemars", schemars(description = ""))]
     #[cfg_attr(feature = "ts-rs", ts(as = "Option<_>", optional))]
     pub format: TextFormat,
     /// Include structured `inlines` (and nested blockquote/list/table inline data) for visual rendering (default: `false`).
@@ -516,7 +516,7 @@ pub struct SetSessionLimitsArgs {
         feature = "schemars",
         schemars(
             with = "Option<usize>",
-            description = "Page cap: `null` resets to the profile default, `0` disables."
+            description = "`null`: profile default; `0`: no cap."
         )
     )]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable, type = "number | null"))]

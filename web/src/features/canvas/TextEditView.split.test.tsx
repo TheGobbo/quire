@@ -18,10 +18,10 @@ const PROSE = 'It was a long night, and the rain kept on. '.repeat(20);
 function splitChapter(): ChapterView {
   const blocks: ReadableBlock[] = [
     { index: 0, kind: 'paragraph', text: 'Chapter One', can_split_chapter: true, split_retitles_chapter: true },
-    { index: 1, kind: 'paragraph', text: 'Chapter Two', can_split_chapter: true },
-    { index: 2, kind: 'paragraph', text: PROSE, can_split_chapter: false },
-    { index: 3, kind: 'heading', heading_level: 2, text: 'Three', can_split_chapter: true },
-    { index: 4, kind: 'scene_break', text: '', can_split_chapter: true },
+    { index: 1, kind: 'paragraph', text: 'Chapter Two', can_split_chapter: true, split_can_keep_block: true },
+    { index: 2, kind: 'paragraph', text: PROSE, can_split_chapter: false, split_can_keep_block: true },
+    { index: 3, kind: 'heading', heading_level: 2, text: 'Three', can_split_chapter: true, split_can_keep_block: true },
+    { index: 4, kind: 'scene_break', text: '', can_split_chapter: true, split_can_keep_block: true },
     {
       index: 5,
       kind: 'heading',
@@ -29,8 +29,16 @@ function splitChapter(): ChapterView {
       text: PROSE,
       can_split_chapter: false,
       split_chapter_unavailable_reason: 'title_too_long',
+      split_can_keep_block: true,
     },
-    { index: 6, kind: 'paragraph', text: 'The end.', can_split_chapter: false, split_chapter_unavailable_reason: 'empty_chapter' },
+    {
+      index: 6,
+      kind: 'paragraph',
+      text: 'The end.',
+      can_split_chapter: false,
+      split_chapter_unavailable_reason: 'empty_chapter',
+      split_can_keep_block: true,
+    },
   ];
   return {
     node_id: 1,
@@ -43,7 +51,7 @@ function splitChapter(): ChapterView {
   };
 }
 
-async function mount() {
+async function mount(chapter: ChapterView = splitChapter()) {
   const report = makeEpubReport({
     bounds: {
       ...TEST_CONTRACT_BOUNDS,
@@ -53,7 +61,7 @@ async function mount() {
   const client = createMockClient({
     importManuscript: vi.fn(async () => report),
     inspectStructure: vi.fn(async () => report),
-    readChapter: vi.fn(async () => splitChapter()),
+    readChapter: vi.fn(async () => chapter),
   });
   const { store, dispose } = createStudioStore({
     createClient: async () => client,
@@ -128,6 +136,26 @@ it('a paragraph that cannot be a title still starts an untitled chapter, and the
   await click('split-chapter-1-6');
   expect(find('split-chapter-title-1-6')!.textContent).toContain('Would leave an empty chapter');
   expect(isDisabled(find('split-chapter-untitled-1-6')!)).toBe(false);
+});
+
+it('a paragraph offers the title or untitled choice only where the core says it can stay as untitled text', async () => {
+  // A chapter with sections inside cannot be split at any block: the core reports no split facts,
+  // so no block draws a Scissors, past the opening or not.
+  const chapter = splitChapter();
+  chapter.blocks = chapter.blocks.map(
+    ({
+      can_split_chapter: _split,
+      split_chapter_unavailable_reason: _reason,
+      split_retitles_chapter: _retitles,
+      split_can_keep_block: _keeps,
+      ...block
+    }) => block,
+  );
+  const { find } = await mount(chapter);
+  for (const block of chapter.blocks) {
+    expect(find(`block-card-1-${block.index}`), `block ${block.index}`).not.toBeNull();
+    expect(find(`split-chapter-1-${block.index}`), `block ${block.index}`).toBeNull();
+  }
 });
 
 it('the opening block renames its chapter in place instead of adding one', async () => {

@@ -138,6 +138,8 @@ pub(crate) struct SplitAvailability {
     pub(crate) reason: Option<SplitChapterUnavailableReason>,
     /// The split renames the chapter from its own first block.
     pub(crate) retitles: bool,
+    /// The block can stay as the first block of an untitled chapter (`keep_block: true`).
+    pub(crate) keeps: bool,
 }
 
 pub(crate) fn split_point_availability(
@@ -158,6 +160,7 @@ pub(crate) fn split_point_availability(
         can_split,
         reason,
         retitles: can_split && block_index == 0,
+        keeps: validate_point(node, block_index, true, node.blocks.len()).is_ok(),
     }
 }
 
@@ -172,6 +175,8 @@ pub(crate) fn default_split_kind(parent_kind: NodeKind) -> NodeKind {
 pub(crate) enum SplitError {
     NodeNotFound(NodeId),
     Invalid(String),
+    /// A pattern the regular expression engine refuses, with its one-line cause.
+    InvalidPattern(String),
     /// A count or length outside its bounds.
     OutOfRange(RangeViolation),
     /// Invalid input with a typed cause adapters phrase on their own.
@@ -196,31 +201,48 @@ impl SplitError {
         match self {
             Self::NodeNotFound(id) => format!("node {} not found", id.0),
             Self::Invalid(message) | Self::Rejected { message, .. } => message,
+            Self::InvalidPattern(cause) => crate::error::format_error_chain(
+                &crate::error::SessionError::InvalidPattern(crate::error::PatternFault(cause)),
+            ),
             Self::OutOfRange(range) => range.to_string(),
         }
     }
 }
 
-fn point_message(index: usize, point: &SplitPoint, error: PointError) -> String {
-    let at = format!(
-        "split point {index} (node {}, block {})",
-        point.node_id.0, point.block_index
-    );
-    match error {
-        PointError::Container => format!("{at}: node is a part, volume, or book, not a chapter"),
-        PointError::OutOfRange { len } => format!("{at}: block index out of range (len {len})"),
-        PointError::NotABoundary => format!(
-            "{at}: only a heading, paragraph, or scene break can start a chapter unless keep_block is true"
+/// Refuses the point at `index` of the request. The point's position names it; its node and
+/// block are the caller's own input.
+fn point_error(index: usize, error: PointError) -> SplitError {
+    use SplitChapterUnavailableReason as Unavailable;
+    let (reason, cause) = match error {
+        PointError::Container => (
+            ErrorReason::SplitNotChapter,
+            "names a part, volume, or book, not a chapter".to_owned(),
         ),
-        PointError::Unavailable(SplitChapterUnavailableReason::TitleTooLong) => {
-            format!("{at}: block text exceeds the {MAX_TITLE_CHARS}-character chapter title limit")
-        }
-        PointError::Unavailable(SplitChapterUnavailableReason::EmptyChapter) => {
-            format!("{at}: the split would leave a chapter with no blocks")
-        }
-        PointError::Unavailable(SplitChapterUnavailableReason::AtChapterStart) => {
-            format!("{at}: the block already opens its chapter")
-        }
+        PointError::OutOfRange { len } => (
+            ErrorReason::SplitBlockOutOfRange,
+            format!("the block index is past its chapter's {len} block(s)"),
+        ),
+        PointError::NotABoundary => (
+            ErrorReason::SplitNotBoundary,
+            "only a heading, paragraph, or scene break can start a chapter unless keep_block is true"
+                .to_owned(),
+        ),
+        PointError::Unavailable(Unavailable::TitleTooLong) => (
+            ErrorReason::SplitTitleTooLong,
+            format!("block text exceeds the {MAX_TITLE_CHARS}-character chapter title limit"),
+        ),
+        PointError::Unavailable(Unavailable::EmptyChapter) => (
+            ErrorReason::SplitEmptyChapter,
+            "the split would leave a chapter with no blocks".to_owned(),
+        ),
+        PointError::Unavailable(Unavailable::AtChapterStart) => (
+            ErrorReason::SplitAtChapterStart,
+            "the block already opens its chapter".to_owned(),
+        ),
+    };
+    SplitError::Rejected {
+        reason,
+        message: format!("split point {index}: {cause}"),
     }
 }
 
@@ -258,10 +280,10 @@ pub(crate) fn plan_split(
     let mut by_node: HashMap<NodeId, Vec<usize>> = HashMap::new();
     for (i, point) in points.iter().enumerate() {
         if !seen.insert((point.node_id, point.block_index)) {
-            return Err(SplitError::Invalid(format!(
-                "split point {i} repeats node {} block {}",
-                point.node_id.0, point.block_index
-            )));
+            return Err(SplitError::Rejected {
+                reason: ErrorReason::SplitPointRepeated,
+                message: format!("split point {i} repeats an earlier point's block"),
+            });
         }
         by_node.entry(point.node_id).or_default().push(i);
     }
@@ -292,7 +314,7 @@ pub(crate) fn plan_split(
                 .get(j + 1)
                 .map_or(node.blocks.len(), |&next| points[next].block_index);
             let shape = validate_point(node, point.block_index, point.keep_block, end)
-                .map_err(|e| SplitError::Invalid(point_message(i, point, e)))?;
+                .map_err(|e| point_error(i, e))?;
             let retitles = point.block_index == 0 && matches!(shape, PointShape::Title { .. });
             created += usize::from(!retitles);
             planned.push((point.block_index, shape));
@@ -486,6 +508,21 @@ mod tests {
                 (false, Some(Reason::EmptyChapter), false),
             ]
         );
+        // Any block after the first, of any kind, can stay to open an untitled chapter, exactly
+        // when a split that keeps it succeeds.
+        let work = Work {
+            tree: vec![node.clone()],
+            ..Work::default()
+        };
+        for i in 0..node.blocks.len() {
+            let keeps = split_point_availability(&node, i).keeps;
+            let point = SplitPoint {
+                keep_block: true,
+                ..SplitPoint::title(node.id, i)
+            };
+            assert_eq!(keeps, i > 0, "block {i}");
+            assert_eq!(keeps, plan_split(&work, &[point], 0).is_ok(), "block {i}");
+        }
         let opens = chapter(2, "", vec![Block::SceneBreak, Block::paragraph(text("x"))]);
         let at_start = split_point_availability(&opens, 0);
         assert_eq!(
@@ -611,7 +648,10 @@ mod tests {
                 ],
                 "no blocks",
             ),
-            (&[SplitPoint::title(NodeId(1), 9)], "out of range"),
+            (
+                &[SplitPoint::title(NodeId(1), 9)],
+                "past its chapter's 4 block(s)",
+            ),
             (
                 &[SplitPoint {
                     keep_block: true,

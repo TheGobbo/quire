@@ -85,6 +85,7 @@ export const TEST_CONTRACT_BOUNDS: ContractBounds = {
     max_title_chars: 500,
     max_pattern_chars: 256,
     max_candidates: 5000,
+    text_matches: ['chapter_label', 'numeral', 'starts_with', 'centered', 'bold', 'regex'],
   },
   split_target_pages: { min: 24, max: 1200, default: 300 },
   preview_pages: { min: 1, max: 20, default: 4 },

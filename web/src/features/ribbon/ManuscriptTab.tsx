@@ -139,6 +139,8 @@ export function ManuscriptTab({ dialogController }: { dialogController: Structur
   const lowDpiText = lowDpiCount > 0 ? tp('images.warningCount', lowDpiCount) : '';
   const findActive = editFindBarOpen || rightToolPanel === 'find';
   const splitActive = rightToolPanel === 'chapters';
+  // The dot points to a closed tool; once it is open, the pressed button says enough.
+  const splitHintShown = splitHint && !splitActive;
 
   return (
     <QToolbar
@@ -241,8 +243,8 @@ export function ManuscriptTab({ dialogController }: { dialogController: Structur
         />
         <QButton
           variant="ribbon"
-          icon={<QBadgedIcon icon={<Scissors />} count={0} dot={splitHint} testId="split-chapters-hint" />}
-          title={splitHint ? t('tip.splitChaptersHint') : t('tip.splitChapters')}
+          icon={<QBadgedIcon icon={<Scissors />} count={0} dot={splitHintShown} testId="split-chapters-hint" />}
+          title={splitHintShown ? t('tip.splitChaptersHint') : t('tip.splitChapters')}
           active={splitActive}
           pressed={splitActive}
           disabled={!canTypeset || structuralBusy}

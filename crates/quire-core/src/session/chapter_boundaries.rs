@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::*;
+use crate::error::{ErrorCode, ErrorReason};
 use crate::model::{NodeKind, Work};
 use crate::structure::SplitPoint;
 use crate::testkit::{SeededRng, run_seeded};
@@ -450,37 +451,147 @@ fn three_thousand_points_split_in_one_pass_with_one_boundary_sized_undo_entry() 
 }
 
 #[test]
-fn a_multi_point_split_needs_the_current_state_version() {
+fn a_multi_point_split_and_its_dry_run_need_the_current_state_version() {
     let mut session = session_for(Project::from_work(serial_chapter(4, 3)));
     let before = state(&session);
     let points = [
         SplitPoint::title(NodeId(1), 2),
         SplitPoint::title(NodeId(1), 4),
     ];
-    let missing = session.split_literary_at(&points, None).unwrap_err();
-    assert!(
-        matches!(missing, SessionError::InvalidInput(_)),
-        "{missing:?}"
-    );
     let current = session.state_version;
-    let stale = session
-        .split_literary_at(&points, Some(current + 1))
-        .unwrap_err();
-    assert!(
-        matches!(stale, SessionError::StalePreview { .. }),
-        "{stale:?}"
-    );
-    let repeated = session
-        .split_literary_at(&[points[0], points[0]], Some(current))
-        .unwrap_err();
-    assert!(
-        matches!(repeated, SessionError::InvalidInput(_)),
-        "{repeated:?}"
-    );
+    for dry_run in [true, false] {
+        let mut split = |points: &[SplitPoint], version| {
+            if dry_run {
+                session.preview_split_literary_at(points, version)
+            } else {
+                session.split_literary_at(points, version)
+            }
+        };
+        let missing = split(&points, None).unwrap_err();
+        assert!(
+            matches!(missing, SessionError::InvalidInput(_)),
+            "{missing:?}"
+        );
+        let stale = split(&points, Some(current + 1)).unwrap_err();
+        assert!(
+            matches!(stale, SessionError::StalePreview { .. }),
+            "{stale:?}"
+        );
+        let repeated = split(&[points[0], points[0]], Some(current)).unwrap_err();
+        assert_eq!(
+            repeated.reason(),
+            Some(ErrorReason::SplitPointRepeated),
+            "{repeated:?}"
+        );
+    }
     assert_eq!(state(&session), before);
     assert_eq!(session.state_version, current);
     assert!(session.undo_stack.is_empty());
     session.split_literary_at(&points, Some(current)).unwrap();
+}
+
+#[test]
+fn split_refusals_name_their_cause_and_the_point_but_not_internal_ids() {
+    let mut work = serial_chapter(0, 0);
+    work.tree[0].blocks = vec![
+        Block::paragraph(text("Opening".into())),
+        Block::heading(2, text("Two".into())),
+        Block::heading(2, text("Three".into())),
+        Block::list(false, vec![text("item".into())]),
+        Block::paragraph(text("T".repeat(crate::policy::MAX_TITLE_CHARS + 1))),
+        Block::paragraph(text("Close".into())),
+    ];
+    work.tree.push(LiteraryNode {
+        id: NodeId(2),
+        kind: NodeKind::Part,
+        title: "Part".into(),
+        blocks: Vec::new(),
+        children: vec![LiteraryNode {
+            id: NodeId(3),
+            kind: NodeKind::Chapter,
+            title: "Inside".into(),
+            blocks: vec![Block::paragraph(text("x".into()))],
+            children: Vec::new(),
+        }],
+    });
+    let session = session_for(Project::from_work(work));
+    let version = Some(session.state_version);
+    let keep = |block_index| SplitPoint {
+        keep_block: true,
+        ..SplitPoint::title(NodeId(1), block_index)
+    };
+    let cases = [
+        // Two adjacent headings leave the first new chapter without a block.
+        (
+            vec![
+                SplitPoint::title(NodeId(1), 2),
+                SplitPoint::title(NodeId(1), 1),
+            ],
+            ErrorReason::SplitEmptyChapter,
+            None,
+        ),
+        (vec![keep(0)], ErrorReason::SplitAtChapterStart, None),
+        (
+            vec![SplitPoint::title(NodeId(1), 4)],
+            ErrorReason::SplitTitleTooLong,
+            Some(crate::policy::MAX_TITLE_CHARS as u64),
+        ),
+        (
+            vec![SplitPoint::title(NodeId(1), 3)],
+            ErrorReason::SplitNotBoundary,
+            None,
+        ),
+        (
+            vec![SplitPoint::title(NodeId(1), 9)],
+            ErrorReason::SplitBlockOutOfRange,
+            None,
+        ),
+        (
+            vec![SplitPoint::title(NodeId(2), 0)],
+            ErrorReason::SplitNotChapter,
+            None,
+        ),
+    ];
+    for (points, reason, limit) in cases {
+        let error = session
+            .preview_split_literary_at(&points, version)
+            .unwrap_err();
+        let wire = error.to_structured();
+        assert_eq!(wire.code, ErrorCode::InvalidInput, "{points:?}");
+        assert_eq!(wire.reason, Some(reason), "{points:?}");
+        assert_eq!(wire.limit, limit, "{points:?}");
+        let last = points.len() - 1;
+        assert!(
+            wire.message.starts_with(&format!("split point {last}: ")),
+            "{}",
+            wire.message
+        );
+        assert!(!wire.message.contains("node"), "{}", wire.message);
+    }
+
+    // The regular expression engine's account of a bad pattern travels as the cause.
+    let args = crate::structure::FindChapterBreaksArgs {
+        scope_node_ids: None,
+        rule: crate::structure::ChapterBreakRule::Regex {
+            pattern: "(unclosed".into(),
+            case_sensitive: false,
+        },
+        max_chars: None,
+        include_headings: None,
+    };
+    let wire = session
+        .find_chapter_breaks(&args)
+        .unwrap_err()
+        .to_structured();
+    assert_eq!(wire.reason, Some(ErrorReason::InvalidPattern));
+    let [cause] = wire.causes.as_slice() else {
+        panic!("one cause: {wire:?}");
+    };
+    assert!(cause.contains("unclosed group"), "{cause}");
+    assert_eq!(
+        wire.message,
+        format!("pattern is not a valid regular expression: {cause}")
+    );
 }
 
 fn paragraphs(words: usize) -> Vec<Block> {

@@ -2954,7 +2954,6 @@
   "chapterSplit.words.one": "{count} palabra",
   "chapterSplit.words.other": "{count} palabras",
   "chapterSplit.openingStays": "Antes del primer corte:",
-  "chapterSplit.openingRenamed": "Nuevo título:",
   "chapterSplit.openingWhole": "Ningún corte marcado: el capítulo queda entero.",
   "chapterSplit.checkChapterAria": "Dividir {title} en todos los cortes",
   "chapterSplit.splitHereAria": "Empezar un capítulo en el bloque {index}",
@@ -2971,6 +2970,14 @@
   "chapterSplit.dividerSkipped": "Sin división aquí",
   "errors.invalidPattern": "Este patrón no es una expresión regular válida ({cause}).",
   "errors.patternTooComplex": "Este patrón es demasiado complejo: necesita más de {size}. Simplifícalo.",
+  "errors.invalidPatternNoCause": "Este patrón no es una expresión regular válida.",
+  "errors.splitNotChapter": "Solo se puede dividir un capítulo. Elige un bloque dentro de un capítulo.",
+  "errors.splitBlockOutOfRange": "Este bloque ya no está en su capítulo. Vuelve a elegir el bloque.",
+  "errors.splitNotBoundary": "Un capítulo solo puede empezar en un encabezado, un párrafo o un salto de escena.",
+  "errors.splitTitleTooLong": "Este bloque es demasiado largo para un título de capítulo: el límite es de {limit} caracteres.",
+  "errors.splitEmptyChapter": "Cada capítulo nuevo necesita al menos un bloque. Elige bloques que no estén uno junto al otro.",
+  "errors.splitAtChapterStart": "Este bloque ya abre su capítulo.",
+  "errors.splitPointRepeated": "El mismo bloque se eligió dos veces. Elige cada bloque una sola vez.",
   "errors.lengthBetween": "{field} admite de {min} a {max} caracteres.",
   "palette.cmd.splitChapters.label": "Dividir capítulos (buscar cortes de capítulo)",
   "palette.cmd.splitChapters.hint": "Buscar dónde empiezan los capítulos en un capítulo largo y dividirlo ahí",
@@ -2983,6 +2990,6 @@
   "toast.splitNewChapters.other": "{count} capítulos nuevos separados",
   "inspector.joinedSpineFiles.one": "{count} archivo de origen sin título se unió al capítulo anterior",
   "inspector.joinedSpineFiles.other": "{count} archivos de origen sin título se unieron a los capítulos anteriores",
-  "inspector.joinedSpineFilesOneChapter.one": "{count} archivo de origen sin título se unió al capítulo anterior",
-  "inspector.joinedSpineFilesOneChapter.other": "{count} archivos de origen sin título se unieron al único capítulo anterior"
+  "inspector.joinedSpineFilesOneChapter.one": "{count} archivo de origen sin título se incorporó al único capítulo del libro",
+  "inspector.joinedSpineFilesOneChapter.other": "{count} archivos de origen sin título se incorporaron al único capítulo del libro"
 }

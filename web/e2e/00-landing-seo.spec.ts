@@ -7,7 +7,7 @@ const { homepage: SITE } = readWorkspaceMeta();
 // The SVG follows the live accent; the ICO and the 48px multiples serve browsers and search
 // results that skip SVG icons.
 const ICON_LINKS = [
-  { href: '/favicon.ico', type: null, sizes: 'any', mime: /^image\/(x-icon|vnd\.microsoft\.icon)/ },
+  { href: '/favicon.ico', type: null, sizes: '32x32', mime: /^image\/(x-icon|vnd\.microsoft\.icon)/ },
   { href: '/favicon.svg', type: 'image/svg+xml', sizes: null, mime: /^image\/svg\+xml/ },
   { href: '/icon-48.png', type: 'image/png', sizes: '48x48', mime: /^image\/png/ },
   { href: '/icon-192.png', type: 'image/png', sizes: '192x192', mime: /^image\/png/ },

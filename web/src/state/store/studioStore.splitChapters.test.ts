@@ -219,6 +219,24 @@ describe('Split Chapters review', () => {
     }
   });
 
+  it('plans every dry run at the version the scan read, which the core holds several points to', async () => {
+    const { client, handle, state } = await openStore({
+      findChapterBreaks: vi.fn(async () => report(THREE, 7)),
+      splitAt: vi.fn(async (points: SplitPoint[]) => plan(points)),
+    });
+    try {
+      state().openSplitChapters();
+      await tick();
+      state().checkSplitCandidates(['1:4', '1:9'], false);
+      await tick();
+      const dryRuns = vi.mocked(client.splitAt).mock.calls.filter(([, , dryRun]) => dryRun === true);
+      expect(dryRuns.map(([points]) => points.length)).toEqual([3, 1]);
+      expect(dryRuns.map(([, version]) => version)).toEqual([7, 7]);
+    } finally {
+      handle.dispose();
+    }
+  });
+
   it('sends the version the points were chosen at, and the open book version for several points by default', async () => {
     const { client, handle, state } = await openStore();
     try {
@@ -291,8 +309,9 @@ describe('Split Chapters review', () => {
     const { handle, state } = await openStore({
       findChapterBreaks: vi.fn(async (args: FindChapterBreaksArgs) => {
         if (typeof args.rule !== 'string' && 'regex' in args.rule) {
-          throw new QuireError('pattern is not a valid regular expression: unclosed group', 'invalid_input', {
+          throw new QuireError('pattern is not a valid regular expression', 'invalid_input', {
             reason: 'invalid_pattern',
+            causes: ['unclosed group'],
           });
         }
         return report(THREE);

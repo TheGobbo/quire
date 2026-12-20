@@ -4,6 +4,7 @@
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ptr;
 
 use crate::export::{CraftPreset, MAX_PRESET_JSON_BYTES, PresetDropCapSpec};
 use crate::model::layout::BUNDLED_DEFAULT_FONT;
@@ -1030,9 +1031,10 @@ impl SeenGlyphs {
 /// hidden captions) and for illustrated nodes when caption overrides change.
 ///
 /// A projected node normally comes from one source node. Restoring a merge folds
-/// each guest's sources and the seam's blocks into its host; restoring a split
-/// leaves the host with the joined sources (a superset of its glyphs) and opens
-/// each guest empty until an older entry restores its text.
+/// each guest's sources and the seam's blocks into its host. Restoring a split
+/// gives the host and each guest the joined sources, a superset of either side's
+/// glyphs, until another entry restores their own text. A guest can print where
+/// its host does not, so keeping a fallback font too long is the safe error.
 #[derive(Default)]
 pub(crate) struct FontScanSummary<'a> {
     sources: HashMap<NodeId, Vec<&'a LiteraryNode>>,
@@ -1075,11 +1077,8 @@ impl<'a> FontScanSummary<'a> {
 
     fn blocks(&mut self, id: NodeId, overrides: &BTreeMap<AssetId, ImageSpec>) -> Vec<Block> {
         let sources = self.sources.get(&id).map_or(&[][..], Vec::as_slice);
-        if collect_cjk_ext_b_chars(sources).is_empty() {
-            self.raw_ext_b.remove(&id);
-        } else {
-            self.raw_ext_b.insert(id);
-        }
+        let raw_ext_b = !collect_cjk_ext_b_chars(sources).is_empty();
+        set_membership(&mut self.raw_ext_b, id, raw_ext_b);
         let mut seen = SeenGlyphs::default();
         let mut text = String::new();
         let (mut scene, mut images) = (false, false);
@@ -1091,11 +1090,7 @@ impl<'a> FontScanSummary<'a> {
             images |= i;
         }
         let filled = sources.iter().any(|source| !source.blocks.is_empty());
-        if images {
-            self.illustrated.insert(id);
-        } else {
-            self.illustrated.remove(&id);
-        }
+        set_membership(&mut self.illustrated, id, images);
         let mut blocks = Vec::new();
         // Even a block with no printable glyphs makes its container a chapter.
         if filled {
@@ -1145,20 +1140,34 @@ impl<'a> FontScanSummary<'a> {
                 if let Some(retitle) = &host.retitle {
                     node.title.clone_from(&retitle.separated_title);
                 }
-                siblings.push(node);
+                let sources = self.sources.get(&node.id).cloned().unwrap_or_default();
+                let seam_blocks = self.seam_blocks.get(&node.id).cloned();
+                let raw_ext_b = self.raw_ext_b.contains(&node.id);
+                let illustrated = self.illustrated.contains(&node.id);
+                // A split chapter always has a block, even if its joined text prints nothing.
+                let blocks = if node.blocks.is_empty() {
+                    vec![Block::paragraph(vec![Inline::Text(String::new())])]
+                } else {
+                    node.blocks.clone()
+                };
                 for seam in &host.seams {
-                    self.sources.remove(&seam.guest);
-                    self.seam_blocks.remove(&seam.guest);
-                    self.raw_ext_b.remove(&seam.guest);
-                    self.illustrated.remove(&seam.guest);
-                    siblings.push(LiteraryNode {
-                        id: seam.guest,
-                        kind: seam.guest_kind,
-                        title: seam.guest_title.clone(),
-                        blocks: vec![Block::paragraph(vec![Inline::Text(String::new())])],
-                        children: Vec::new(),
-                    });
+                    let guest = seam.guest;
+                    self.sources.insert(guest, sources.clone());
+                    match &seam_blocks {
+                        Some(seam_blocks) => self.seam_blocks.insert(guest, seam_blocks.clone()),
+                        None => self.seam_blocks.remove(&guest),
+                    };
+                    set_membership(&mut self.raw_ext_b, guest, raw_ext_b);
+                    set_membership(&mut self.illustrated, guest, illustrated);
                 }
+                siblings.push(node);
+                siblings.extend(host.seams.iter().map(|seam| LiteraryNode {
+                    id: seam.guest,
+                    kind: seam.guest_kind,
+                    title: seam.guest_title.clone(),
+                    blocks: blocks.clone(),
+                    children: Vec::new(),
+                }));
             }
         }
         for node in siblings.iter_mut() {
@@ -1194,14 +1203,27 @@ impl<'a> FontScanSummary<'a> {
                         seam_blocks.push(retitle.joined_head.clone());
                     }
                     let mut sources = self.sources.remove(&node.id).unwrap_or_default();
+                    // A restored split shares the joined projection with each guest, so
+                    // folding it back must not count those sources or seam blocks twice.
+                    let mut known: HashSet<*const LiteraryNode> = sources
+                        .iter()
+                        .map(|source| ptr::from_ref(*source))
+                        .collect();
                     for seam in &host.seams {
                         seam_blocks.extend(seam.separator.iter().cloned());
                         if old.peek().is_some_and(|guest| guest.id == seam.guest) {
                             old.next();
                         }
-                        sources.extend(self.sources.remove(&seam.guest).unwrap_or_default());
-                        seam_blocks
-                            .extend(self.seam_blocks.remove(&seam.guest).unwrap_or_default());
+                        for source in self.sources.remove(&seam.guest).unwrap_or_default() {
+                            if known.insert(ptr::from_ref(source)) {
+                                sources.push(source);
+                            }
+                        }
+                        for block in self.seam_blocks.remove(&seam.guest).unwrap_or_default() {
+                            if !seam_blocks.contains(&block) {
+                                seam_blocks.push(block);
+                            }
+                        }
                         self.raw_ext_b.remove(&seam.guest);
                         self.illustrated.remove(&seam.guest);
                     }
@@ -1215,6 +1237,14 @@ impl<'a> FontScanSummary<'a> {
         for node in siblings.iter_mut() {
             self.merge_in(&mut node.children, hosts, overrides);
         }
+    }
+}
+
+fn set_membership(set: &mut HashSet<NodeId>, id: NodeId, member: bool) {
+    if member {
+        set.insert(id);
+    } else {
+        set.remove(&id);
     }
 }
 
@@ -2027,6 +2057,57 @@ mod tests {
                     samples
                 );
             }
+        }
+    }
+
+    /// History can restore a split and its merge any number of times: each side of a restored
+    /// split covers every glyph of the joined chapter, and folding the sides back together
+    /// counts each source once.
+    #[test]
+    fn restored_splits_cover_both_sides_and_merges_count_each_source_once() {
+        use crate::structure::seams::{HostSeams, Seam, SeamDelta};
+        let chapter = |id, title: &str, text: &str| LiteraryNode {
+            id: NodeId(id),
+            kind: NodeKind::Chapter,
+            title: title.into(),
+            blocks: vec![Block::paragraph(vec![Inline::Text(text.into())])],
+            children: vec![],
+        };
+        let nodes = [chapter(1, "One", "Alpha"), chapter(2, "Two", "\u{3a9}mega")];
+        let delta = SeamDelta {
+            hosts: vec![HostSeams {
+                host: NodeId(1),
+                retitle: None,
+                seams: vec![Seam {
+                    at: 1,
+                    separator: vec![Block::heading(2, vec![Inline::Text("Zeta".into())])],
+                    guest: NodeId(2),
+                    guest_kind: NodeKind::Chapter,
+                    guest_title: "Two".into(),
+                    prefix: vec![],
+                }],
+            }],
+        };
+        let overrides = BTreeMap::new();
+        let mut summary = super::FontScanSummary::default();
+        let mut tree = summary.outline(&nodes, &overrides);
+        let cycles = 20;
+        for _ in 0..cycles {
+            summary.merge_seams(&mut tree, &delta, &overrides);
+            assert_eq!(tree.len(), 1);
+            summary.split_seams(&mut tree, &delta);
+            assert_eq!(tree.len(), 2);
+            for node in &tree {
+                let text: String = node.blocks.iter().map(Block::plain_text).collect();
+                for glyph in ['A', '\u{3a9}', 'Z'] {
+                    assert!(text.contains(glyph), "node {}: {text:?}", node.id.0);
+                }
+            }
+        }
+        for id in [NodeId(1), NodeId(2)] {
+            assert_eq!(summary.sources_of(id).len(), 2);
+            // A separator is added once per restored merge, never once per earlier copy.
+            assert!(summary.seam_blocks[&id].len() <= cycles);
         }
     }
 

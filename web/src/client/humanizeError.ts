@@ -124,6 +124,12 @@ const REASON_MESSAGES: Partial<Record<ErrorReason, MessageKey>> = {
   invalid_settings: 'errors.invalidSettings',
   invalid_page_range: 'impose.pageRangeError.syntax',
   empty_page_range: 'impose.pageRangeError.empty',
+  split_not_chapter: 'errors.splitNotChapter',
+  split_block_out_of_range: 'errors.splitBlockOutOfRange',
+  split_not_boundary: 'errors.splitNotBoundary',
+  split_empty_chapter: 'errors.splitEmptyChapter',
+  split_at_chapter_start: 'errors.splitAtChapterStart',
+  split_point_repeated: 'errors.splitPointRepeated',
 };
 
 /** Why a source manuscript could not be read, completing `errors.importFailed`. */
@@ -384,10 +390,9 @@ function localize(err: QuireError, t: Translate): string | HumanError | null {
   if (reason === 'page_hidden') return t('errors.pageHidden');
   if (reason === 'invalid_inline_markup') return t('errors.markupInvalid');
   if (reason === 'invalid_pattern') {
-    // The core names the fault after its own lead-in, in the regular expression's terms.
-    const lead = err.message.indexOf(': ');
-    const cause = (lead < 0 ? err.message : err.message.slice(lead + 2)).trim();
-    return t('errors.invalidPattern', { cause });
+    // The regular expression engine's own account of the fault, in its terms, when it gave one.
+    const cause = detail.causes?.[0]?.trim();
+    return cause ? t('errors.invalidPattern', { cause }) : t('errors.invalidPatternNoCause');
   }
   if (detail.room) return formatRoom(detail.room, t);
   if (detail.range) return formatRange(detail.range, t);
@@ -421,6 +426,7 @@ function localize(err: QuireError, t: Translate): string | HumanError | null {
   const stageCause = reason && STAGE_CAUSES[reason];
   if (stageCause) return t(stageCause[0], { cause: t(stageCause[1]) });
   if (limit !== undefined) {
+    if (reason === 'split_title_too_long') return t('errors.splitTitleTooLong', { limit: limit.toLocaleString() });
     if (reason === 'too_many_selected_pages') return t('warn.pageRangeTooManyPages', { limit });
     if (reason === 'image_pixel_limit') return t('errors.imagePixelLimit', { max: limit / 1_000_000 });
     if (reason === 'combine_too_many_files') return t('errors.combineTooManyFiles', { max: limit });

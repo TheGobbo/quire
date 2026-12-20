@@ -77,9 +77,10 @@ use quire_core::session::{
 };
 use quire_core::structure::{
     BookPageEntry, BookPageFacing, BookPageInactiveReason, BookPageKey, ChapterBreakCandidate,
-    ChapterBreakNodeCount, ChapterBreakReport, ChapterBreakRule, FindChapterBreaksArgs,
-    FormatBreakSignal, LeafSplitEstimate, PhysicalSplitSpec, SplitBlockKind, SplitPoint,
-    SplitPreviewReport, SplitSuggestion, SplitSuggestionVolume, TocPreviewEntry, VolumeEstimate,
+    ChapterBreakMatch, ChapterBreakNodeCount, ChapterBreakReport, ChapterBreakRule,
+    FindChapterBreaksArgs, FormatBreakSignal, LeafSplitEstimate, PhysicalSplitSpec, SplitBlockKind,
+    SplitPoint, SplitPreviewReport, SplitSuggestion, SplitSuggestionVolume, TocPreviewEntry,
+    VolumeEstimate,
 };
 use quire_core::typeset::{
     ActiveFontRef, ChapterPreview, EndPageLines, FontAdmissionErrorCode, FontDecision,
@@ -131,6 +132,7 @@ fn render_core_ts() -> String {
     export_decl::<PageDesignBounds>(&cfg, &mut out);
     export_decl::<EditBounds>(&cfg, &mut out);
     export_decl::<ImportBounds>(&cfg, &mut out);
+    export_decl::<ChapterBreakMatch>(&cfg, &mut out);
     export_decl::<ChapterSplitBounds>(&cfg, &mut out);
     export_decl::<ImpositionBounds>(&cfg, &mut out);
     export_decl::<CompileLimits>(&cfg, &mut out);

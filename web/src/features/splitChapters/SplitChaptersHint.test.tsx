@@ -5,6 +5,7 @@ import { expect, it, onTestFinished, vi } from 'vitest';
 import type { StructureDecision, StructureReport } from '@/client/types';
 import { LeftPane } from '@/components/LeftPane';
 import { InspectorBody } from '@/features/inspector/InspectorBody';
+import { ManuscriptTab } from '@/features/ribbon/ManuscriptTab';
 import { SplitBooksDialog } from '@/features/splits/SplitBooksDialog';
 import { I18nProvider } from '@/i18n';
 import { createStudioStore } from '@/state/store/createStudioStore';
@@ -110,10 +111,29 @@ it('the Chapters tab offers Split Chapters under a lone long chapter while the t
   expect(find('pane-split-chapters-hint')).toBeNull();
 });
 
+it('the ribbon dot points to Split Chapters only while the tool is closed', async () => {
+  const { state, find, click } = await mount(
+    oneLongChapter(),
+    <ManuscriptTab dialogController={{ openGroup: vi.fn(), openRename: vi.fn() }} />,
+  );
+  const button = () => find('ribbon-split-chapters')!;
+  expect(find('split-chapters-hint')).not.toBeNull();
+  expect(button().getAttribute('data-q-tip') ?? button().title).toBe(
+    'This book reads as one long chapter. Find where its chapters begin.',
+  );
+  await click('ribbon-split-chapters');
+  expect(state().rightToolPanel).toBe('chapters');
+  expect(button().getAttribute('aria-pressed')).toBe('true');
+  expect(find('split-chapters-hint')).toBeNull();
+  await click('ribbon-split-chapters');
+  expect(state().rightToolPanel).toBeNull();
+  expect(find('split-chapters-hint')).not.toBeNull();
+});
+
 it.each([
   [0, null],
-  [1, '1 untitled source file was joined to the chapter before it'],
-  [3, '3 untitled source files were joined to the single chapter before them'],
+  [1, '1 untitled source file was joined into the book’s only chapter'],
+  [3, '3 untitled source files were joined into the book’s only chapter'],
 ])('the Inspector counts the untitled files an EPUB joined to its single chapter (%i) and offers Split Chapters', async (joined, line) => {
   const { state, find, click } = await mount(oneLongChapter(joined), <InspectorBody />);
   await act(async () => state().openInspector({ addSections: ['warnings'] }));

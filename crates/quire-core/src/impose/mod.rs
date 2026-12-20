@@ -286,6 +286,43 @@ mod tests {
     }
 
     #[test]
+    fn entries_past_the_cap_beside_exclusions_are_refused_never_dropped() {
+        let cap = MAX_PAGE_RANGE_PAGES;
+        // Excluded entries select nothing, so the entries after them would
+        // otherwise go unread: a surviving page, or a page past the document.
+        let excluded_ones = "1,".repeat(cap);
+        for (raw, total) in [
+            (format!("{excluded_ones}2,3,!1"), 3),
+            (format!("{excluded_ones}1,99999,!1"), 3),
+        ] {
+            assert_eq!(page_range_reason(&raw, total), Some(Invalid));
+            let error = validate_page_range_syntax(&raw).unwrap_err();
+            assert!(
+                error.contains(&format!("alongside '!' exclusions, more than the {cap}")),
+                "{error}"
+            );
+        }
+        // The cap itself still fits, and the entry after the excluded ones is read.
+        let at_cap = format!("{}3,!1", "1,".repeat(cap - 1));
+        assert_eq!(parse_page_range(&at_cap, 3).unwrap(), vec![2]);
+        let out_of_bounds = format!("{}99999,!1", "1,".repeat(cap - 1));
+        assert_eq!(page_range_reason(&out_of_bounds, 3), Some(OutOfBounds));
+        // Without exclusions every entry selects a page, so the selection cap reports it.
+        let plain = "1,".repeat(cap + 1);
+        assert_eq!(
+            page_range_reason(plain.trim_end_matches(','), 3),
+            Some(TooManyPages)
+        );
+        // A syntax error still wins over the entry count.
+        let late_typo = format!("{excluded_ones}2,!1,!0");
+        assert!(
+            validate_page_range_syntax(&late_typo)
+                .unwrap_err()
+                .contains("1-based")
+        );
+    }
+
+    #[test]
     fn an_uncompiled_range_with_exclusions_fails_only_when_no_book_length_keeps_a_page() {
         use crate::error::SpecError;
         let check = |raw: &str| {

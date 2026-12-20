@@ -367,6 +367,9 @@ pub struct ChapterSplitBounds {
     pub max_pattern_chars: usize,
     /// Most candidates a report lists, and most points one split takes.
     pub max_candidates: usize,
+    /// What `max_chars` and `include_headings` apply to: a rule, or a format rule's signal.
+    #[cfg_attr(feature = "ts-rs", ts(as = "Vec<crate::structure::ChapterBreakMatch>"))]
+    pub text_matches: [crate::structure::ChapterBreakMatch; 6],
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -711,6 +714,7 @@ impl ContractBounds {
                 max_title_chars: crate::policy::MAX_TITLE_CHARS,
                 max_pattern_chars: crate::policy::MAX_SPLIT_PATTERN_CHARS,
                 max_candidates: crate::policy::MAX_SPLIT_CANDIDATES,
+                text_matches: crate::structure::TEXT_MATCHES,
             },
             split_target_pages: IntBound {
                 min: SPLIT_TARGET_PAGES_MIN,

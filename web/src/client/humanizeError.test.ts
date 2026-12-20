@@ -318,11 +318,56 @@ describe('humanizeError', () => {
     );
   });
 
-  it('reads an invalid chapter break pattern as a localized sentence that keeps the engine cause', () => {
-    const err = new QuireError('pattern is not a valid regular expression: unclosed group', 'invalid_input', {
+  it('reads an invalid chapter break pattern as a localized sentence that keeps only the engine cause', () => {
+    const err = new QuireError('pattern is not a valid regular expression', 'invalid_input', {
       reason: 'invalid_pattern',
+      causes: ['unclosed group'],
     });
     expectLocalized(err, (t) => t('errors.invalidPattern', { cause: 'unclosed group' }));
+    expect(humanizeError(err, en.t).message).toBe('This pattern is not a valid regular expression (unclosed group).');
+    // Without a cause the sentence stands alone: the English lead-in is never shown as one.
+    const bare = new QuireError('pattern is not a valid regular expression', 'invalid_input', {
+      reason: 'invalid_pattern',
+    });
+    expectLocalized(bare, (t) => t('errors.invalidPatternNoCause'));
+    const parsed = parseErrorDetail({ reason: 'invalid_pattern', causes: ['unclosed group', 7] });
+    expect(humanizeError(new QuireError('x', 'invalid_input', parsed), en.t).message).toContain('(unclosed group)');
+  });
+
+  it('reads every refused split point as a localized sentence without the core lead-in or node ids', () => {
+    const refusals: Array<[ErrorReason, string, MessageKey]> = [
+      ['split_not_chapter', 'split point 0 (node 4, block 0): names a part, volume, or book, not a chapter', 'errors.splitNotChapter'],
+      ['split_block_out_of_range', "split point 0 (node 1, block 90): the block index is past its chapter's 12 block(s)", 'errors.splitBlockOutOfRange'],
+      ['split_not_boundary', 'split point 0 (node 1, block 3): only a heading, paragraph, or scene break can start a chapter unless keep_block is true', 'errors.splitNotBoundary'],
+      ['split_empty_chapter', 'split point 0 (node 1, block 4): the split would leave a chapter with no blocks', 'errors.splitEmptyChapter'],
+      ['split_at_chapter_start', 'split point 0 (node 1, block 0): the block already opens its chapter', 'errors.splitAtChapterStart'],
+      ['split_point_repeated', "split point 1 repeats an earlier point's block", 'errors.splitPointRepeated'],
+    ];
+    for (const [reason, raw, key] of refusals) {
+      const err = new QuireError(raw, 'invalid_input', { reason });
+      expectLocalized(err, (t) => t(key));
+      for (const { code, tr } of ALL) {
+        const message = humanizeError(err, tr.t).message;
+        expect(message, `${code}:${reason}`).not.toMatch(/split point|node \d|block \d|keep_block/);
+      }
+    }
+    const tooLong = new QuireError(
+      'split point 0 (node 1, block 2): block text exceeds the 500-character chapter title limit',
+      'invalid_input',
+      { reason: 'split_title_too_long', limit: 500 },
+    );
+    expectLocalized(tooLong, (t) => t('errors.splitTitleTooLong', { limit: (500).toLocaleString() }));
+    expect(humanizeError(tooLong, en.t).message).toBe('This block is too long for a chapter title: the limit is 500 characters.');
+  });
+
+  it('asks for blocks that are not next to each other when two adjacent selected blocks would leave an empty chapter', () => {
+    // Splitting at blocks 3 and 4 with both as titles leaves the chapter opened at block 3 empty.
+    const err = new QuireError('split point 0 (node 1, block 3): the split would leave a chapter with no blocks', 'invalid_input', {
+      reason: 'split_empty_chapter',
+    });
+    expect(humanizeError(err, en.t).message).toBe(
+      'Each new chapter needs at least one block. Choose blocks that are not next to each other.',
+    );
   });
 
   it('names the size limit of a chapter break pattern that compiles too large', () => {

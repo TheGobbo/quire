@@ -251,7 +251,7 @@ test.describe('Split Chapters', () => {
     await loneChapterId(page);
     await id(page, 'status-inspector-toggle').click();
     await expect(id(page, 'inspector-joined-spine-files')).toHaveText(
-      '3 untitled source files were joined to the single chapter before them',
+      '3 untitled source files were joined into the book’s only chapter',
     );
     await id(page, 'craft-inspector-close').click();
 
@@ -318,7 +318,10 @@ test.describe('Split Chapters', () => {
 
   test('the Text view splits a paragraph as a title or as untitled text, renames from the first block, and splits a selection in one Undo step', async ({
     page,
+    runtimeErrors,
   }) => {
+    // Local Native answers the refused selection with HTTP 400, which Chrome logs.
+    runtimeErrors.allow(/status of 400 \(Bad Request\) \(\S+\/api\/split-at\)$/);
     await openStudio(page, { width: 1366, height: 768 });
     await importEpubFromWelcome(page, 'lone.epub', LONE_EPUB, LONE_TITLE);
     const node = await loneChapterId(page);
@@ -369,13 +372,27 @@ test.describe('Split Chapters', () => {
     await id(page, 'btn-undo').click();
     await expect(treeRows(page)).toHaveCount(1);
 
-    // Selected blocks split together, and one Undo joins them again.
+    // Selected blocks split together, and one Undo joins them again. Two blocks next to each other
+    // would leave the first new chapter empty: the core refuses them, in the reader's words.
     await id(page, 'view-mode-edit').click();
-    for (const index of [chapter2, chapter3]) {
+    const toggleSelect = async (index: number) => {
       const card = id(page, `block-card-${node}-${index}`);
       await card.hover();
       await card.getByRole('checkbox', { name: `Select block ${index + 1}`, exact: true }).click();
-    }
+    };
+    await toggleSelect(chapter2);
+    await toggleSelect(chapter2 + 1);
+    await expect(id(page, 'btn-split-selected-blocks')).toContainText('(2)');
+    await id(page, 'btn-split-selected-blocks').click();
+    const refusal = id(page, 'toast-danger');
+    await expect(refusal).toContainText(
+      'Each new chapter needs at least one block. Choose blocks that are not next to each other.',
+    );
+    await expect(refusal).not.toContainText(/split point|node \d|block \d/);
+    await expect(treeRows(page)).toHaveCount(1);
+    await dismissVisibleNotices(page);
+    await toggleSelect(chapter2 + 1);
+    await toggleSelect(chapter3);
     await expect(id(page, 'btn-split-selected-blocks')).toContainText('(2)');
     await id(page, 'btn-split-selected-blocks').click();
     await expect(treeRows(page)).toHaveCount(3);

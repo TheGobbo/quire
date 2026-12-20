@@ -428,7 +428,9 @@
   overflow-y: auto;
 }
 
+/* The phone Rules sub-view keeps the sheet's side gutter, like the intro and scope rows. */
 .reviewRulesHost .rulesPane {
+  padding-inline: var(--q-space-3);
   border-block-end: 0;
 }
 

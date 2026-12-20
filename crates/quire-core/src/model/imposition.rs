@@ -686,7 +686,7 @@ pub(crate) fn parse_page_range_segments(raw: &str) -> Result<ParsedPageRange, St
         includes: Vec::new(),
         excludes: Vec::new(),
     };
-    let mut excluded_entries = 0usize;
+    let (mut included_entries, mut excluded_entries) = (0usize, 0usize);
     for part in trimmed.split(',') {
         let entry = part.trim();
         let (excluded, tok) = match entry.strip_prefix('!') {
@@ -745,15 +745,26 @@ pub(crate) fn parse_page_range_segments(raw: &str) -> Result<ParsedPageRange, St
             if excluded_entries <= MAX_PAGE_RANGE_PAGES {
                 range.excludes.push(segment);
             }
-        } else if range.includes.len() <= MAX_PAGE_RANGE_PAGES {
-            // Each entry selects at least one page. Expansion must stop by the first
-            // excess entry, but syntax errors anywhere in the input still take priority.
-            range.includes.push(segment);
+        } else {
+            // Without exclusions each entry selects at least one page, so the first
+            // excess entry already exceeds the selection cap. Syntax errors anywhere
+            // in the input still take priority.
+            included_entries += 1;
+            if included_entries <= MAX_PAGE_RANGE_PAGES + 1 {
+                range.includes.push(segment);
+            }
         }
     }
     if excluded_entries > MAX_PAGE_RANGE_PAGES {
         return Err(format!(
             "page_range has {excluded_entries} '!' entries, more than the {MAX_PAGE_RANGE_PAGES} allowed"
+        ));
+    }
+    // An exclusion can remove every page of an entry, so a later entry may still
+    // select or name a page. Dropping it would change the selection silently.
+    if excluded_entries > 0 && included_entries > MAX_PAGE_RANGE_PAGES {
+        return Err(format!(
+            "page_range has {included_entries} entries alongside '!' exclusions, more than the {MAX_PAGE_RANGE_PAGES} allowed"
         ));
     }
     Ok(range)

@@ -75,6 +75,33 @@ pub enum FormatBreakSignal {
     SceneBreaks,
 }
 
+/// What a chapter break rule looks for: the rule itself, or a format rule's signal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum ChapterBreakMatch {
+    Headings,
+    ChapterLabel,
+    Numeral,
+    StartsWith,
+    Centered,
+    Bold,
+    SceneBreaks,
+    Regex,
+}
+
+/// The matches that read a block's text, so `max_chars` and `include_headings` apply to them.
+/// A headings rule takes every heading at its levels, and a scene break has no text.
+pub(crate) const TEXT_MATCHES: [ChapterBreakMatch; 6] = [
+    ChapterBreakMatch::ChapterLabel,
+    ChapterBreakMatch::Numeral,
+    ChapterBreakMatch::StartsWith,
+    ChapterBreakMatch::Centered,
+    ChapterBreakMatch::Bold,
+    ChapterBreakMatch::Regex,
+];
+
 /// Arguments of `find_chapter_breaks`.
 #[derive(Debug, Clone, Deserialize)]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS), ts(optional_fields))]
@@ -241,9 +268,22 @@ impl Matcher {
         })
     }
 
+    fn kind(&self) -> ChapterBreakMatch {
+        match self {
+            Self::Headings(_) => ChapterBreakMatch::Headings,
+            Self::ChapterLabel => ChapterBreakMatch::ChapterLabel,
+            Self::Numeral => ChapterBreakMatch::Numeral,
+            Self::StartsWith { .. } => ChapterBreakMatch::StartsWith,
+            Self::Centered => ChapterBreakMatch::Centered,
+            Self::Bold => ChapterBreakMatch::Bold,
+            Self::SceneBreaks => ChapterBreakMatch::SceneBreaks,
+            Self::Regex(_) => ChapterBreakMatch::Regex,
+        }
+    }
+
     /// Whether the rule reads the block's text, so short-text limits apply.
     fn reads_text(&self) -> bool {
-        !matches!(self, Self::Headings(_) | Self::SceneBreaks)
+        TEXT_MATCHES.contains(&self.kind())
     }
 
     fn matches_title(&self, title: &str) -> bool {
@@ -294,10 +334,7 @@ fn regex_error(error: regex::Error) -> SplitError {
                 .rev()
                 .find_map(|line| line.trim().strip_prefix("error:"))
                 .map_or_else(|| full.lines().next().unwrap_or_default(), str::trim);
-            SplitError::Rejected {
-                reason: ErrorReason::InvalidPattern,
-                message: format!("pattern is not a valid regular expression: {cause}"),
-            }
+            SplitError::InvalidPattern(cause.to_owned())
         }
     }
 }
@@ -803,6 +840,92 @@ mod tests {
         work
     }
 
+    /// The length limit and the headings switch change what a rule finds exactly when the
+    /// contract lists its match as one that reads text.
+    #[test]
+    fn text_limits_apply_to_exactly_the_matches_the_contract_lists() {
+        use ChapterBreakMatch as M;
+        fn rule_for(kind: ChapterBreakMatch) -> ChapterBreakRule {
+            let format = |signal| ChapterBreakRule::Format { signal };
+            match kind {
+                M::Headings => ChapterBreakRule::Headings { levels: Vec::new() },
+                M::ChapterLabel => ChapterBreakRule::ChapterLabel,
+                M::Numeral => ChapterBreakRule::Numeral,
+                M::StartsWith => ChapterBreakRule::StartsWith {
+                    prefix: "Chap".into(),
+                    case_sensitive: false,
+                },
+                M::Centered => format(FormatBreakSignal::Centered),
+                M::Bold => format(FormatBreakSignal::Bold),
+                M::SceneBreaks => format(FormatBreakSignal::SceneBreaks),
+                M::Regex => ChapterBreakRule::Regex {
+                    pattern: "Chapter".into(),
+                    case_sensitive: false,
+                },
+            }
+        }
+        assert_eq!(
+            crate::model::bounds::BOUNDS.chapter_split.text_matches,
+            TEXT_MATCHES
+        );
+        let heading_at = 5;
+        let work = work_of(vec![
+            para("Opening prose"),
+            Block::Paragraph {
+                content: vec![Inline::Strong(text("Chapter 12"))],
+                align: Some(TextAlign::Center),
+            },
+            para("body one"),
+            para("XII"),
+            para("body two"),
+            Block::heading(2, text("Chapter 13")),
+            para("body three"),
+            Block::SceneBreak,
+            para("end"),
+        ]);
+        let scan = |rule, max_chars, include_headings| {
+            find_chapter_breaks(
+                &work,
+                &FindChapterBreaksArgs {
+                    scope_node_ids: None,
+                    rule,
+                    max_chars,
+                    include_headings,
+                },
+            )
+            .expect("scan")
+            .candidates
+            .iter()
+            .map(|c| c.block_index)
+            .collect::<Vec<_>>()
+        };
+        for kind in [
+            M::Headings,
+            M::ChapterLabel,
+            M::Numeral,
+            M::StartsWith,
+            M::Centered,
+            M::Bold,
+            M::SceneBreaks,
+            M::Regex,
+        ] {
+            assert_eq!(Matcher::new(&rule_for(kind)).unwrap().kind(), kind);
+            let reads = TEXT_MATCHES.contains(&kind);
+            let all = scan(rule_for(kind), None, None);
+            assert!(!all.is_empty(), "{kind:?}");
+            let short = scan(rule_for(kind), Some(2), None);
+            assert_eq!(short.is_empty(), reads, "{kind:?}: {short:?}");
+            if !reads {
+                assert_eq!(short, all, "{kind:?}");
+            }
+            let no_headings = scan(rule_for(kind), None, Some(false));
+            let without_heading: Vec<_> =
+                all.iter().copied().filter(|&i| i != heading_at).collect();
+            let expected = if reads { &without_heading } else { &all };
+            assert_eq!(&no_headings, expected, "{kind:?}");
+        }
+    }
+
     fn find(work: &Work, rule: ChapterBreakRule) -> ChapterBreakReport {
         find_chapter_breaks(
             work,
@@ -1035,20 +1158,24 @@ mod tests {
             assert_eq!(range.got, got as f64);
             assert_eq!(range.max, MAX_SPLIT_PATTERN_CHARS as f64);
         }
-        for (pattern, want) in [
-            ("(a{1,100}){1,100}", ErrorReason::PatternTooComplex),
-            (r"(?:\w{100}){100}", ErrorReason::PatternTooComplex),
-            ("(unclosed", ErrorReason::InvalidPattern),
-            ("a{2,1}", ErrorReason::InvalidPattern),
-        ] {
+        for pattern in ["(a{1,100}){1,100}", r"(?:\w{100}){100}"] {
             let SplitError::Rejected { reason, message } =
                 refusal(&work, regex(pattern.into()), None)
             else {
                 panic!("{pattern} is rejected");
             };
-            assert_eq!(reason, want, "{pattern}");
-            assert!(!message.contains('\n'), "{message}");
+            assert_eq!(reason, ErrorReason::PatternTooComplex, "{pattern}");
             assert!(!message.contains(pattern), "{message}");
+        }
+        // The engine's cause is one line of its own, without the pattern drawn above a caret.
+        for (pattern, want) in [("(unclosed", "unclosed group"), ("a{2,1}", "invalid")] {
+            let SplitError::InvalidPattern(cause) = refusal(&work, regex(pattern.into()), None)
+            else {
+                panic!("{pattern} is not a regular expression");
+            };
+            assert!(cause.contains(want), "{cause}");
+            assert!(!cause.contains('\n'), "{cause}");
+            assert!(!cause.contains(pattern), "{cause}");
         }
         for (rule, field) in [
             (

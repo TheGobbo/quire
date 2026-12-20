@@ -1269,6 +1269,78 @@ fn library_removal_keeps_fallback_ink_restorable_across_chapter_merges_and_split
     }
 }
 
+/// A chapter split off in history can later print on its own while its source stays
+/// excluded, so font removal has to credit the new chapter with the joined text.
+#[test]
+fn library_removal_keeps_fallback_ink_of_a_split_chapter_included_after_its_excluded_source() {
+    use quire_core::diagnostics::WarningDetail;
+
+    let prints_mark = |s: &mut QuireSession| {
+        let diag = s.compile_and_inspect(1).unwrap();
+        diag.structured_warnings.iter().any(|w| {
+            matches!(&w.detail, Some(WarningDetail::FallbackFontUsed { family, .. })
+                if family == "PortSystem Serif")
+        })
+    };
+    let para = |text: &str| Block::paragraph(vec![Inline::Text(text.into())]);
+    let mut work = portable_make_work();
+    work.tree = vec![
+        LiteraryNode {
+            id: NodeId(1),
+            kind: NodeKind::Chapter,
+            title: "Chapter 1".into(),
+            blocks: vec![
+                para("First."),
+                Block::heading(2, vec![Inline::Text("Chapter 2".into())]),
+                para("Second."),
+            ],
+            children: Vec::new(),
+        },
+        LiteraryNode {
+            id: NodeId(2),
+            kind: NodeKind::Chapter,
+            title: "Chapter 3".into(),
+            blocks: vec![para("Third.")],
+            children: Vec::new(),
+        },
+    ];
+    let archive = export_project_archive(&Project::from_work(work)).unwrap();
+    let mut author = QuireSession::new();
+    author.add_font_bytes(common::load_test_font_bytes().expect("bundled regular"));
+    author.load_project_archive(&archive).unwrap();
+    // No state before the split prints the mark: it is written only once the
+    // chapter is excluded.
+    author
+        .update_node(NodeId(1), None, None, Some(true))
+        .unwrap();
+    author
+        .edit_block(NodeId(1), 2, "A musical mark \u{f001}.".into())
+        .unwrap();
+    let file = "Script.ttf";
+    author.add_user_font_bytes(file, portable_fallback_font());
+    let split = author
+        .split_literary_at(&[SplitPoint::title(NodeId(1), 1)], None)
+        .unwrap();
+    let guest = split.created_node_ids[0];
+    author.update_node(guest, None, None, Some(false)).unwrap();
+    assert!(prints_mark(&mut author));
+    let expected = author.archive_font_key();
+    assert_eq!(expected.len(), 1);
+    author.undo().unwrap();
+    author.undo().unwrap();
+    assert!(!prints_mark(&mut author));
+
+    let plan = author
+        .prepare_font_removal(&[file.into()], Some(author.state_version()), None)
+        .unwrap();
+    author.apply_font_removal(plan);
+    assert!(author.archive_font_key().is_empty());
+    author.redo().unwrap();
+    author.redo().unwrap();
+    assert_eq!(author.archive_font_key(), expected);
+    assert!(prints_mark(&mut author));
+}
+
 #[test]
 fn historical_fallbacks_follow_printed_captions_labels_and_scene_artwork() {
     use quire_core::model::{ChapterLabelMode, ImagePlacement, ImageSpecPatch};

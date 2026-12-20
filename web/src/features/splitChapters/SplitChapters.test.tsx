@@ -47,23 +47,25 @@ async function mount(candidates: ChapterBreakCandidate[] = BREAKS) {
     vi.useRealTimers();
   });
   await act(async () => state().openSplitChapters());
-  await act(async () =>
+  const render = (rules: boolean) =>
     root.render(
       <I18nProvider initialLocale="en">
         <StudioStoreContext.Provider value={store}>
-          <SplitRulesPane />
+          {rules && <SplitRulesPane />}
           <SplitChaptersReviewBody tool="chapters" onClose={vi.fn()} />
           <TextEditView />
         </StudioStoreContext.Provider>
       </I18nProvider>,
-    ),
-  );
+    );
+  await act(async () => render(true));
+  /** Mounts or leaves the rules pane, as the phone Rules sub-view and its Back do. */
+  const showRules = (on: boolean) => act(async () => render(on));
   const find = <T extends HTMLElement = HTMLElement>(id: string) =>
     host.querySelector<T>(`[data-testid="${id}"]`);
   const click = (id: string) => act(async () => find(id)!.click());
   const footer = () => find<HTMLButtonElement>('btn-split-chapters-apply')!;
   const isDisabled = (el: HTMLElement) => el.hasAttribute('disabled') || el.getAttribute('aria-disabled') === 'true';
-  return { client, state, host, find, click, footer, isDisabled };
+  return { client, store, state, host, find, click, footer, isDisabled, showRules };
 }
 
 it('switching the rule rescans the book and lists what the new rule finds', async () => {
@@ -101,6 +103,18 @@ it('shows each chapter the plan leaves: what stays before the first break and th
   expect(find('split-candidate-1-9')!.textContent).toContain('90 words');
 });
 
+it('a checked break on the opening block stands for the renamed chapter, so no opening row repeats it', async () => {
+  const { find, click } = await mount();
+  expect(find('split-opening-1')).toBeNull();
+  // Its own row names the title the chapter takes and the words it keeps.
+  expect(find('split-candidate-1-0')!.textContent).toMatch(/Chapter 0Renames chapter\d+ words/);
+  await click('split-check-1-0');
+  expect(find('split-opening-1')!.textContent).toMatch(/^Before the first break:Chapter 0\d+ words$/);
+  await click('split-check-1-1');
+  await click('split-check-1-9');
+  expect(find('split-opening-1')!.textContent).toBe('No break checked: the chapter stays whole.');
+});
+
 it('disables a break the core refuses and says why', async () => {
   const { find } = await mount([...BREAKS, makeChapterBreak(1, 12, { unavailable: 'empty_chapter' })]);
   const check = find('split-check-1-12')!;
@@ -113,7 +127,7 @@ it('draws a non-destructive break above each candidate block of the open chapter
   const { find, click, state } = await mount([makeChapterBreak(1, 1)]);
   const divider = () => find('chapter-break-1-1');
   expect(divider()!.getAttribute('data-checked')).toBe('true');
-  expect(divider()!.textContent).toBe('New chapterChapter 1');
+  expect(divider()!.textContent).toBe('New chapter·Chapter 1');
   await click('split-check-1-1');
   expect(divider()!.getAttribute('data-checked')).toBe('false');
   expect(find('block-card-1-1')).not.toBeNull();
@@ -145,14 +159,61 @@ it('rescans a typed prefix after a pause and keeps its trailing space', async ()
   });
 });
 
-it('offers the length limit only to rules that read block text', async () => {
+it('keeps a prefix typed inside the pause when the rules pane closes', async () => {
+  const { find, state, showRules } = await mount();
+  await act(async () => state().setSplitRule({ starts_with: { prefix: '', case_sensitive: false } }));
+  vi.useFakeTimers();
+  await act(async () => setInputValue(find<HTMLInputElement>('split-rule-prefix')!, 'Episode '));
+  await showRules(false);
+  expect(state().splitTool.rule).toEqual({ starts_with: { prefix: 'Episode ', case_sensitive: false } });
+});
+
+it('never writes a draft typed in one book into the next book opened', async () => {
   const { find, state } = await mount();
+  await act(async () => state().setSplitRule({ regex: { pattern: '', case_sensitive: false } }));
+  vi.useFakeTimers();
+  await act(async () => setInputValue(find<HTMLInputElement>('split-rule-pattern')!, '^Part '));
+  // The next book resets the rule, which removes the pattern field with its draft.
+  await act(async () => state().importManuscript(makeFile('next.epub', [0x50, 0x4b, 0x03, 0x04])));
+  expect(find('split-rule-pattern')).toBeNull();
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(300);
+  });
+  expect(state().splitTool.rule).toBe('chapter_label');
+});
+
+it('the case switch sends the text typed inside the pause with the new case, in one rule', async () => {
+  const { client, find, click, state } = await mount();
+  await act(async () => state().setSplitRule({ starts_with: { prefix: '', case_sensitive: false } }));
+  vi.mocked(client.findChapterBreaks).mockClear();
+  vi.useFakeTimers();
+  await act(async () => setInputValue(find<HTMLInputElement>('split-rule-prefix')!, 'Episode '));
+  await click('split-case-sensitive');
+  const sent = { starts_with: { prefix: 'Episode ', case_sensitive: true } };
+  expect(state().splitTool.rule).toEqual(sent);
+  expect(vi.mocked(client.findChapterBreaks).mock.calls.map(([args]) => args.rule)).toEqual([sent]);
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(300);
+  });
+  expect(state().splitTool.rule).toEqual(sent);
+  expect(client.findChapterBreaks).toHaveBeenCalledTimes(1);
+});
+
+it('offers the length limit only to the rules the core says read block text', async () => {
+  const { find, state, store } = await mount();
   expect(find('split-max-chars')).not.toBeNull();
   await act(async () => state().setSplitRule({ headings: {} }));
   expect(find('split-max-chars')).toBeNull();
   await act(async () => state().setSplitRule({ format: { signal: 'scene_breaks' } }));
   expect(find('split-max-chars')).toBeNull();
   await act(async () => state().setSplitRule({ format: { signal: 'bold' } }));
+  expect(find('split-max-chars')).not.toBeNull();
+  // The list comes from the contract, not from a copy of the core's rule in the Studio.
+  const structure = state().structure!;
+  const bounds = { ...structure.bounds, chapter_split: { ...structure.bounds.chapter_split, text_matches: ['headings' as const] } };
+  await act(async () => store.setState({ structure: { ...structure, bounds } }));
+  expect(find('split-max-chars')).toBeNull();
+  await act(async () => state().setSplitRule({ headings: {} }));
   expect(find('split-max-chars')).not.toBeNull();
 });
 

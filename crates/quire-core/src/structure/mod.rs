@@ -6,10 +6,10 @@ mod split;
 pub(crate) mod subtitles;
 
 pub use chapter_breaks::{
-    ChapterBreakCandidate, ChapterBreakNodeCount, ChapterBreakReport, ChapterBreakRule,
-    FindChapterBreaksArgs, FormatBreakSignal, SplitBlockKind,
+    ChapterBreakCandidate, ChapterBreakMatch, ChapterBreakNodeCount, ChapterBreakReport,
+    ChapterBreakRule, FindChapterBreaksArgs, FormatBreakSignal, SplitBlockKind,
 };
-pub(crate) use chapter_breaks::{find_chapter_breaks, holds_labelled_chapters};
+pub(crate) use chapter_breaks::{TEXT_MATCHES, find_chapter_breaks, holds_labelled_chapters};
 pub use literary::{
     MergeLiteraryDelta, group_literary_nodes, merge_literary_with_previous,
     preceding_leaf_sibling_id, ungroup_literary_node, update_node_metadata,

@@ -1,5 +1,6 @@
 import type {
   ChapterBreakCandidate,
+  ChapterBreakMatch,
   ChapterBreakReport,
   ChapterBreakRule,
   FormatBreakSignal,
@@ -70,16 +71,21 @@ export function defaultRule(kind: ChapterBreakRuleKind): ChapterBreakRule {
   }
 }
 
+/** What the core's `text_matches` bound names a rule by: its kind, or a format rule's signal. */
+export function chapterBreakMatch(rule: ChapterBreakRule): ChapterBreakMatch {
+  if (typeof rule === 'string') return rule;
+  if ('format' in rule) return rule.format.signal;
+  if ('headings' in rule) return 'headings';
+  if ('starts_with' in rule) return 'starts_with';
+  return 'regex';
+}
+
 /**
- * Whether the length limit and the headings switch change what the rule finds: the core reads
- * them for text and format rules, but a headings rule reads every heading and a scene break has
- * no text.
+ * Whether the length limit and the headings switch change what the rule finds, as the core's
+ * `ChapterSplitBounds.text_matches` says.
  */
-export function readsBlockText(rule: ChapterBreakRule): boolean {
-  if (typeof rule === 'string') return true;
-  if ('headings' in rule) return false;
-  if ('format' in rule) return rule.format.signal !== 'scene_breaks';
-  return true;
+export function readsBlockText(rule: ChapterBreakRule, textMatches: readonly ChapterBreakMatch[]): boolean {
+  return textMatches.includes(chapterBreakMatch(rule));
 }
 
 /** A split chapter as the dry run plans it: what stays behind, then the chapters cut from it. */
@@ -131,8 +137,6 @@ export type SplitReviewRow =
       nodeId: number;
       /** Checked candidates in the chapter; none leaves it whole. */
       checked: number;
-      /** A checked candidate opens the chapter, so the split renames it. */
-      renamed: boolean;
       /** What the dry run leaves of the chapter, once it is known. */
       fact: SplitChapterFact | null;
     }
@@ -147,8 +151,10 @@ export type SplitReviewRow =
 
 /**
  * Flattens the review into rows: a group per chapter, and for an open chapter an opening row
- * and its candidates. Words come from the dry run when its chapters line up with the checked
- * candidates (the core lists the chapters each split leaves in the same reading order).
+ * and its candidates. The opening row says what stays before the first break; a checked break
+ * on the opening block renames the chapter, and its own row already shows that title and words.
+ * Words come from the dry run when its chapters line up with the checked candidates (the core
+ * lists the chapters each split leaves in the same reading order).
  */
 export function buildSplitRows(
   byChapter: Map<number, ChapterBreakCandidate[]>,
@@ -182,14 +188,15 @@ export function buildSplitRows(
         if (c.retitles_opening) words.set(splitCandidateKey(c), planned.source.words);
       }
     }
-    rows.push({
-      kind: 'opening',
-      key: `opening-${nodeId}`,
-      nodeId,
-      checked: checked.length,
-      renamed: checked.some((c) => c.retitles_opening),
-      fact: matches ? planned.source : null,
-    });
+    if (!checked.some((c) => c.retitles_opening)) {
+      rows.push({
+        kind: 'opening',
+        key: `opening-${nodeId}`,
+        nodeId,
+        checked: checked.length,
+        fact: matches ? planned.source : null,
+      });
+    }
     for (const candidate of candidates) {
       const key = splitCandidateKey(candidate);
       const on = isChecked(candidate);
