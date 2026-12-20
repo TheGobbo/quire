@@ -1055,6 +1055,29 @@ for (const [locale, code] of [['en-US', 'en'], ['de-DE', 'de'], ['fr-FR', 'fr']]
   });
 }
 
+test('a ! entry leaves its pages out of the plan, and a range that leaves none says why in German', async ({ page }) => {
+  const id = (name: string) => page.getByTestId(name);
+  const de = catalogs.de;
+  const selected = (count: number) =>
+    de['warn.pageRangeSelected'].replace('{selected}', String(count)).replace('{total}', '16');
+  await page.addInitScript(() => window.localStorage.setItem('quire.locale', 'de'));
+  await openStudio(page);
+  await importPdfFromWelcome(page, 'covers.pdf', buildSamplePdf({ pages: 16, title: 'Covers' }), 'Covers');
+  await expect(id('imposed-sheet-stage')).toBeVisible();
+  await openSignatures(page, 'gatherings');
+  const range = id('input-page-range');
+  await expect(range).toHaveAttribute('placeholder', de['impose.pageRangePlaceholder']);
+  await setField(page, 'input-page-range', '!1');
+  await expect(id('signatures-warnings')).toContainText(selected(15));
+  await expect(id('page-range-error')).toHaveCount(0);
+  await range.fill('1-16, !1-');
+  await range.press('Enter');
+  await expect(id('page-range-error')).toHaveText(de['impose.pageRangeError.empty']);
+  await setField(page, 'input-page-range', '!1, !16');
+  await expect(id('page-range-error')).toHaveCount(0);
+  await expect(id('signatures-warnings')).toContainText(selected(14));
+});
+
 test('the active print pass is visible before the first sheet or one-click export', async ({ page }) => {
   const id = (name: string) => page.getByTestId(name);
   await openStudio(page);

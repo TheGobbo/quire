@@ -772,8 +772,8 @@ fn mcp_schema_bounds_match_core_runtime_validation_at_edges() {
 
 #[test]
 fn mcp_tools_list_is_transport_clean_within_byte_budget_and_free_of_ticket_refs() {
-    // Ceiling for compact `tools/list` JSON: 41,950 B. The 59 tools measure 41,939 B over stdio and
-    // 41,767 B over HTTP, so a new field has to shorten wording elsewhere. The ceiling was 41,600 B
+    // Ceiling for compact `tools/list` JSON: 41,950 B. The 59 tools measure 41,949 B over stdio and
+    // 41,777 B over HTTP, so a new field has to shorten wording elsewhere. The ceiling was 41,600 B
     // until `reset_settings` (402 B) arrived and 41,900 B until `split_chapter` took block lists;
     // its meaning lives in the server instructions, and TODO.md tracks trimming 150 B of schema
     // prose. Never raise it past `HARD_CEILING_BYTES`.

@@ -911,13 +911,14 @@ pub struct ImpositionPatch {
         schemars(range(min = 0, max = 8), description = "Blank leaves after.")
     )]
     pub back_flyleaves: Option<usize>,
-    /// Rebuild signatures from a 1-based page selection. Pass `null` for all pages.
+    /// Rebuild signatures from a 1-based page selection; `!N` entries drop pages. Pass `null`
+    /// for all pages.
     #[serde(default, deserialize_with = "crate::model::deserialize_double_option")]
     #[cfg_attr(
         feature = "schemars",
         schemars(
             with = "Option<String>",
-            description = "1-based: '1-16,25-32'; null=all"
+            description = "1-based: '1-16,25-32'; !N skips; null=all"
         )
     )]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable, type = "string | null"))]

@@ -123,6 +123,7 @@ const REASON_MESSAGES: Partial<Record<ErrorReason, MessageKey>> = {
   invalid_structure: 'errors.invalidStructure',
   invalid_settings: 'errors.invalidSettings',
   invalid_page_range: 'impose.pageRangeError.syntax',
+  empty_page_range: 'impose.pageRangeError.empty',
 };
 
 /** Why a source manuscript could not be read, completing `errors.importFailed`. */
@@ -853,6 +854,8 @@ function formatWarningDetail(detail: WarningDetail, i18n: WarningI18n): string {
           return t('warn.pageRangeTooManyPages', { limit: fi(detail.limit ?? 0) });
         case 'invalid':
           return t('warn.pageRangeInvalid');
+        case 'empty':
+          return t('warn.pageRangeEmpty');
       }
       break;
     case 'empty_signature_pass': {

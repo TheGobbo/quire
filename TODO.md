@@ -156,6 +156,7 @@ record of finished work here. New features go in [docs/IDEAS.md](docs/IDEAS.md).
   book, `woodcut_images` drop caps, `custom_signatures`, and `custom_fonts`.
 - **Calibration sheet 1/4 and 3/4 fold rulers.** Consider optional quarter-fold rulers on the calibration
   sheet for Octavo and Sextodecimo scale checks.
-- **Win back MCP schema bytes.** `split_chapter` pushed compact `tools/list` to 41,939 B over stdio, 61 B
-  under the 42,000 B hard ceiling. Trim about 150 B of schema prose elsewhere and lower the soft ceiling in
+- **Win back MCP schema bytes.** `split_chapter` and the `!N` page-range note pushed compact `tools/list`
+  to 41,949 B over stdio, 51 B under the 42,000 B hard ceiling. Trim about 150 B of schema prose
+  elsewhere and lower the soft ceiling in
   `mcp_tools_list_is_transport_clean_within_byte_budget_and_free_of_ticket_refs` to match.

@@ -156,6 +156,8 @@ pub enum ErrorReason {
     InvalidSettings,
     InvalidPageRange,
     TooManySelectedPages,
+    /// The `!` entries of a page range leave no page to impose.
+    EmptyPageRange,
     NoFonts,
     InvalidImposeOption,
     ImageTooLarge,
@@ -400,6 +402,8 @@ pub enum SpecError {
     InvalidPageRange(String),
     #[error("page_range selects more than {0} pages")]
     TooManySelectedPages(usize),
+    #[error("page_range excludes every selected page")]
+    EmptyPageRange,
     #[error("{0}")]
     Structure(String),
     #[error("physical book {0} title must not be empty")]
@@ -416,6 +420,7 @@ impl SpecError {
             Self::Range(_) | Self::Room(_) | Self::Settings(_) => ErrorReason::InvalidSettings,
             Self::InvalidPageRange(_) => ErrorReason::InvalidPageRange,
             Self::TooManySelectedPages(_) => ErrorReason::TooManySelectedPages,
+            Self::EmptyPageRange => ErrorReason::EmptyPageRange,
             Self::Structure(_) => ErrorReason::InvalidStructure,
             Self::MissingBookTitle(_) => ErrorReason::MissingBookTitle,
             Self::MissingAsset(_) => ErrorReason::MissingAsset,

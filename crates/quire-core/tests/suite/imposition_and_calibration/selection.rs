@@ -341,6 +341,71 @@ fn uncompiled_ranges_reject_only_selections_that_cannot_fit_any_document() {
 }
 
 #[test]
+fn excluded_pages_leave_the_saved_plan_and_a_range_that_keeps_nothing_is_refused() {
+    use quire_core::error::{ErrorCode, ErrorReason};
+
+    let mut session = QuireSession::new();
+    session
+        .import_pdf(Some("source.pdf"), synthetic_pdf(12, 148., 210.))
+        .unwrap();
+    let set_range = |session: &mut QuireSession, range: &str| {
+        session.set_imposition(
+            1,
+            ImpositionPatch {
+                page_range: Some(Some(range.into())),
+                ..Default::default()
+            },
+        )
+    };
+    for (raw, pages) in [
+        ("!1", (2..=12).collect::<Vec<usize>>()),
+        ("!1, !12", (2..=11).collect()),
+        ("1-6, !2-3, 5", vec![1, 4, 5, 6, 5]),
+    ] {
+        let plan = set_range(&mut session, raw)
+            .unwrap()
+            .compiled_signature_plan
+            .unwrap();
+        let sources: Vec<usize> = plan.source_page_indices.unwrap();
+        assert_eq!(
+            sources,
+            pages.iter().map(|p| p - 1).collect::<Vec<_>>(),
+            "{raw}"
+        );
+        assert_eq!(plan.logical_pages, pages.len(), "{raw}");
+    }
+    let depth = session.undo_depth();
+    let kept = session.get_volume_settings(1).unwrap().imposition;
+    for raw in ["!13", "1-4, !1-4", "!1-", "!!1"] {
+        let error = set_range(&mut session, raw).unwrap_err().to_structured();
+        assert_eq!(error.code, ErrorCode::InvalidInput, "{raw}");
+        match raw {
+            "!13" => assert_eq!(error.range.map(|r| (r.max, r.got)), Some((12.0, 13.0))),
+            "!!1" => assert_eq!(error.reason, Some(ErrorReason::InvalidPageRange)),
+            _ => assert_eq!(error.reason, Some(ErrorReason::EmptyPageRange), "{raw}"),
+        }
+        assert_eq!(session.undo_depth(), depth);
+        assert_eq!(session.get_volume_settings(1).unwrap().imposition, kept);
+    }
+
+    // Before typesetting, an open entry can still keep a page as the book grows.
+    let mut draft = QuireSession::new();
+    draft
+        .import_source(
+            &quire_core::importer::MarkdownImporter,
+            b"# Opening\n\nText.",
+        )
+        .unwrap();
+    for raw in ["!1", "!1, !200", "1-, !1-10"] {
+        assert!(set_range(&mut draft, raw).is_ok(), "{raw}");
+    }
+    for raw in ["!1-", "1-5, !1-5", "5-, !5-"] {
+        let error = set_range(&mut draft, raw).unwrap_err().to_structured();
+        assert_eq!(error.reason, Some(ErrorReason::EmptyPageRange), "{raw}");
+    }
+}
+
+#[test]
 fn one_gathering_uses_only_the_sheets_required_by_selected_pages_and_flyleaves() {
     use ImpositionFormat::{Folio, Octavo, Quarto, Sextodecimo};
     for format in [Folio, Quarto, Octavo, Sextodecimo] {

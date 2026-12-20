@@ -661,7 +661,8 @@ front_flyleaves: number,
  */
 back_flyleaves: number, 
 /**
- * Rebuild signatures from a 1-based page selection. For an exact reprint, export the original signature.
+ * Rebuild signatures from a 1-based page selection, such as `1-8, 25-32`. A `!` entry drops
+ * pages, so `!1` keeps every page but the first. For an exact reprint, export the original signature.
  */
 page_range?: string | null, 
 /**
@@ -1741,7 +1742,8 @@ front_flyleaves?: number,
  */
 back_flyleaves?: number, 
 /**
- * Rebuild signatures from a 1-based page selection. Pass `null` for all pages.
+ * Rebuild signatures from a 1-based page selection; `!N` entries drop pages. Pass `null`
+ * for all pages.
  */
 page_range?: string | null, 
 /**
@@ -1936,7 +1938,7 @@ export type ClipSide = "front" | "back" | "both";
 
 export type ImpositionShiftField = "print_offset_x_mm" | "print_offset_y_mm" | "back_offset_x_mm" | "back_offset_y_mm";
 
-export type PageRangeErrorKind = "out_of_bounds" | "too_many_pages" | "invalid";
+export type PageRangeErrorKind = "out_of_bounds" | "too_many_pages" | "invalid" | "empty";
 
 export type SystemFontSkipReason = "restricted_license" | "too_large";
 
@@ -2193,7 +2195,7 @@ export type OversizeErrorDetails = { volume_id: number, words: number, estimated
 
 export type MarkupErrorDetail = { "kind": "unsupported_alias", tag: string, canonical: string, } | { "kind": "unsupported_tag", tag: string, } | { "kind": "tag_attributes", tag: string, } | { "kind": "mismatched_close", found: string, expected: string, } | { "kind": "closing_br" } | { "kind": "unexpected_close", tag: string, } | { "kind": "self_closing", tag: string, } | { "kind": "unclosed_tag", tag: string, expected: string, } | { "kind": "nested_footnote" } | { "kind": "empty_tag", tag: string, } | { "kind": "nested_in_plain_tag", tag: string, } | { "kind": "rt_outside_ruby" } | { "kind": "ruby_format" } | { "kind": "unescaped_lt" } | { "kind": "malformed_close", tag: string, } | { "kind": "invalid_entity", entity: string, } | { "kind": "nesting_too_deep", max: number, } | { "kind": "too_large" } | { "kind": "nul_byte" };
 
-export type ErrorReason = "empty_file" | "quire_as_source" | "docm_unsupported" | "doc_legacy_unsupported" | "odt_unsupported" | "docx_not_enabled" | "docx_is_epub" | "invalid_docx" | "invalid_text_encoding" | "html_tag_soup" | "unsupported_format" | "not_zip" | "drm" | "content_limit" | "import_size_limit" | "missing_package" | "no_content" | "malformed_markup" | "corrupt_container" | "combine_too_many_files" | "combine_too_large" | "combine_pdf_or_quire" | "append_pdf_or_quire" | "replace_pdf_or_quire" | "replacement_expired" | "missing_book_title" | "pdf_invalid" | "pdf_encrypted" | "pdf_empty" | "pdf_too_large" | "pdf_page_tree_limit" | "pdf_page_content_limit" | "missing_manifest" | "unsupported_version" | "missing_asset" | "archive_size_limit" | "unsafe_path" | "bad_manifest" | "corrupt_zip" | "invalid_structure" | "invalid_settings" | "invalid_page_range" | "too_many_selected_pages" | "no_fonts" | "invalid_impose_option" | "image_too_large" | "image_pixel_limit" | "page_hidden" | "would_empty_book" | "text_outside_trim" | "invalid_image" | "no_illustrations" | "signature_index_min" | "invalid_color" | "invalid_inline_markup" | "invalid_pattern" | "pattern_too_complex";
+export type ErrorReason = "empty_file" | "quire_as_source" | "docm_unsupported" | "doc_legacy_unsupported" | "odt_unsupported" | "docx_not_enabled" | "docx_is_epub" | "invalid_docx" | "invalid_text_encoding" | "html_tag_soup" | "unsupported_format" | "not_zip" | "drm" | "content_limit" | "import_size_limit" | "missing_package" | "no_content" | "malformed_markup" | "corrupt_container" | "combine_too_many_files" | "combine_too_large" | "combine_pdf_or_quire" | "append_pdf_or_quire" | "replace_pdf_or_quire" | "replacement_expired" | "missing_book_title" | "pdf_invalid" | "pdf_encrypted" | "pdf_empty" | "pdf_too_large" | "pdf_page_tree_limit" | "pdf_page_content_limit" | "missing_manifest" | "unsupported_version" | "missing_asset" | "archive_size_limit" | "unsafe_path" | "bad_manifest" | "corrupt_zip" | "invalid_structure" | "invalid_settings" | "invalid_page_range" | "too_many_selected_pages" | "empty_page_range" | "no_fonts" | "invalid_impose_option" | "image_too_large" | "image_pixel_limit" | "page_hidden" | "would_empty_book" | "text_outside_trim" | "invalid_image" | "no_illustrations" | "signature_index_min" | "invalid_color" | "invalid_inline_markup" | "invalid_pattern" | "pattern_too_complex";
 
 export type FontAdmissionErrorCode = "invalid_filename" | "zip_rejected" | "invalid_container" | "too_many_collection_faces" | "duplicate_face_offset" | "duplicate_table_tag" | "table_out_of_bounds" | "invalid_cmap" | "invalid_table_header" | "invalid_loca" | "invalid_cpal" | "invalid_colr" | "unclipped_colr_fill" | "colr_budget_exceeded" | "colr_cycle_or_depth" | "invalid_palette_index" | "open_type_parse_failed" | "empty_family_name" | "shaping_or_subsetting_failed" | "internal_parser_panic";
 

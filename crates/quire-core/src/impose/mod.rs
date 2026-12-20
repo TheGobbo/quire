@@ -54,6 +54,7 @@ pub use sewing::SewingLayout;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::diagnostics::PageRangeErrorKind::{self, Empty, Invalid, OutOfBounds, TooManyPages};
     use crate::pdf::dominant_page_size_pt;
     use std::collections::BTreeSet;
 
@@ -93,10 +94,7 @@ mod tests {
 
     #[test]
     fn page_range_errors_report_the_first_exceeded_bound_after_syntax_validation() {
-        use crate::diagnostics::{
-            PageRangeErrorKind::{Invalid, OutOfBounds, TooManyPages},
-            WarningDetail,
-        };
+        use crate::diagnostics::WarningDetail;
         let cap = MAX_PAGE_RANGE_PAGES;
         assert_eq!(parse_page_range("1-", cap).unwrap().len(), cap);
         for (raw, total, expected, bound) in [
@@ -120,6 +118,190 @@ mod tests {
                 "{raw} of {total}"
             );
         }
+    }
+
+    fn page_range_reason(raw: &str, total: usize) -> Option<PageRangeErrorKind> {
+        use crate::diagnostics::WarningDetail;
+        match plan::parse_page_range_structured(raw, total) {
+            Ok(_) => None,
+            Err(err) => match err.detail {
+                Some(WarningDetail::PageRangeInvalid { reason, .. }) => Some(reason),
+                other => panic!("{raw} of {total}: {other:?}"),
+            },
+        }
+    }
+
+    #[test]
+    fn excluded_pages_leave_every_other_selected_copy_in_request_order() {
+        for (raw, total, expected) in [
+            ("!1", 5, vec![1, 2, 3, 4]),
+            ("! 1", 3, vec![1, 2]),
+            ("!1-3, !10-", 12, (3..9).collect()),
+            (
+                "1-20, !5, !12-14",
+                20,
+                (0..4).chain(5..11).chain(14..20).collect(),
+            ),
+            ("1-4, 3-6, !3", 6, vec![0, 1, 3, 3, 4, 5]),
+            ("9-10, !2, 1-3, !2", 10, vec![8, 9, 0, 2]),
+        ] {
+            assert_eq!(parse_page_range(raw, total).unwrap(), expected, "{raw}");
+        }
+        let both_ends = parse_page_range("!1, !200", 200).unwrap();
+        assert!(both_ends.iter().copied().eq(1..199));
+
+        // Every small mix of entries and exclusions matches a page-by-page filter.
+        let entries = ["1", "2", "3", "1-2", "2-4", "1-", "3-", "4-4"];
+        for total in 1..=4 {
+            for mask in 0_u32..1 << (2 * entries.len()) {
+                let mut parts = Vec::new();
+                let mut kept = Vec::new();
+                let mut dropped = Vec::new();
+                for (bit, entry) in entries.iter().enumerate() {
+                    if mask & (1 << bit) != 0 {
+                        parts.push(entry.to_string());
+                        kept.push(*entry);
+                    }
+                    if mask & (1 << (bit + entries.len())) != 0 {
+                        parts.push(format!("!{entry}"));
+                        dropped.push(*entry);
+                    }
+                }
+                if dropped.is_empty() || mask.count_ones() > 4 {
+                    continue;
+                }
+                let raw = parts.join(", ");
+                let pages = |entry: &str| {
+                    let (start, end) = entry.split_once('-').unwrap_or((entry, entry));
+                    let start: usize = start.parse().unwrap();
+                    let end = end.parse().unwrap_or(total);
+                    start..=end
+                };
+                let fits = |e: &&str| {
+                    let span = pages(e);
+                    *span.start() <= total && *span.end() <= total
+                };
+                if !kept.iter().chain(&dropped).all(fits) {
+                    let reason = page_range_reason(&raw, total);
+                    assert_eq!(reason, Some(OutOfBounds), "{raw} of {total}");
+                    continue;
+                }
+                let requested: Vec<usize> = if kept.is_empty() {
+                    (1..=total).collect()
+                } else {
+                    kept.iter().flat_map(|e| pages(e)).collect()
+                };
+                let expected: Vec<usize> = requested
+                    .into_iter()
+                    .filter(|p| !dropped.iter().any(|e| pages(e).contains(p)))
+                    .map(|p| p - 1)
+                    .collect();
+                match parse_page_range(&raw, total) {
+                    Ok(selected) => assert_eq!(selected, expected, "{raw} of {total}"),
+                    Err(_) => {
+                        assert!(expected.is_empty(), "{raw} of {total}");
+                        let reason = page_range_reason(&raw, total);
+                        assert_eq!(reason, Some(Empty), "{raw} of {total}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn exclusions_are_checked_against_the_document_and_never_ignored() {
+        let cap = MAX_PAGE_RANGE_PAGES;
+        for (raw, total, expected) in [
+            ("!", 5, Some(Invalid)),
+            ("1, !", 5, Some(Invalid)),
+            ("!!1", 5, Some(Invalid)),
+            ("!0", 5, Some(Invalid)),
+            ("!5-3", 5, Some(Invalid)),
+            ("1-!5", 5, Some(Invalid)),
+            ("!-3", 5, Some(Invalid)),
+            ("1 !2", 5, Some(Invalid)),
+            ("!200", 150, Some(OutOfBounds)),
+            ("1-5, !6", 5, Some(OutOfBounds)),
+            ("6, !1", 5, Some(OutOfBounds)),
+            ("!3-", 2, Some(OutOfBounds)),
+            ("1-4, !1-4", 4, Some(Empty)),
+            ("1-4, 2, !1-", 4, Some(Empty)),
+            ("!1-", 4, Some(Empty)),
+            ("!1-2, !3-", 4, Some(Empty)),
+            // The document bound applies before the selection cap.
+            (&format!("1-, 1-, !{}", cap + 2), cap + 1, Some(OutOfBounds)),
+            (&format!("1-{}, !1", cap + 1), cap + 1, None),
+            (&format!("1-{}, !1", cap + 2), cap + 2, Some(TooManyPages)),
+            ("!1", usize::MAX, Some(TooManyPages)),
+            ("!2-", usize::MAX, None),
+            (&format!("!{}", usize::MAX), usize::MAX, Some(TooManyPages)),
+        ] {
+            assert_eq!(page_range_reason(raw, total), expected, "{raw} of {total}");
+        }
+        assert_eq!(
+            parse_page_range(&format!("1-{}, !1", cap + 1), cap + 1)
+                .unwrap()
+                .len(),
+            cap
+        );
+    }
+
+    #[test]
+    fn exclusion_work_is_bounded_by_entry_counts_and_the_selection_cap() {
+        let cap = MAX_PAGE_RANGE_PAGES;
+        // Odd pages survive between cap exclusions, so the whole huge document
+        // selects exactly the cap without visiting the excluded tail page by page.
+        let mut exclusions: Vec<String> = (1..cap).map(|k| format!("!{}", 2 * k)).collect();
+        exclusions.push(format!("!{}-", 2 * cap));
+        let raw = exclusions.join(",");
+        let selected = parse_page_range(&raw, usize::MAX).unwrap();
+        assert!(selected.iter().copied().eq((0..cap).map(|k| 2 * k)));
+
+        // Cap entries against cap exclusions, with every entry inside the gaps.
+        let entries = vec!["1"; cap].join(",");
+        let gaps: Vec<String> = (1..=cap).map(|k| format!("!{}", 2 * k)).collect();
+        let crossed = format!("{entries},{}", gaps.join(","));
+        assert_eq!(parse_page_range(&crossed, 2 * cap).unwrap(), vec![0; cap]);
+
+        // One exclusion past the cap is refused, whatever its position.
+        for extra in ["!1", "!3-"] {
+            let over = format!("{extra},{raw}");
+            assert_eq!(
+                page_range_reason(&over, usize::MAX),
+                Some(Invalid),
+                "{extra}"
+            );
+            let error = validate_page_range_syntax(&over).unwrap_err();
+            assert!(
+                error.contains(&format!("more than the {cap} allowed")),
+                "{error}"
+            );
+        }
+        // A syntax error still wins over the exclusion count.
+        assert!(
+            validate_page_range_syntax(&format!("{raw},!0,!1"))
+                .unwrap_err()
+                .contains("1-based")
+        );
+    }
+
+    #[test]
+    fn an_uncompiled_range_with_exclusions_fails_only_when_no_book_length_keeps_a_page() {
+        use crate::error::SpecError;
+        let check = |raw: &str| {
+            let range = crate::model::parse_page_range_segments(raw).unwrap();
+            plan::checked_page_range(&range, None)
+        };
+        for raw in ["!1", "!1, !200", "1-, !1-10", "!2-", "3-, !1-5", "1-3, !2"] {
+            assert!(check(raw).is_ok(), "{raw}");
+        }
+        for raw in ["!1-", "1-5, !1-5", "5-, !5-", "2, 2, !1-3"] {
+            assert_eq!(check(raw).unwrap_err(), SpecError::EmptyPageRange, "{raw}");
+        }
+        assert_eq!(
+            check(&format!("1-{}, !1", MAX_PAGE_RANGE_PAGES + 2)).unwrap_err(),
+            SpecError::TooManySelectedPages(MAX_PAGE_RANGE_PAGES)
+        );
     }
 
     #[test]

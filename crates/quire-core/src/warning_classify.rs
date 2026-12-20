@@ -172,6 +172,8 @@ pub enum PageRangeErrorKind {
     OutOfBounds,
     TooManyPages,
     Invalid,
+    /// The `!` entries exclude every selected page.
+    Empty,
 }
 
 /// Why a referenced native system font was skipped instead of embedded into a `.quire` archive.

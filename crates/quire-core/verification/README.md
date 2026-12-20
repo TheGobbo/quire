@@ -15,7 +15,10 @@ and WASM builds require no verifier or proof dependencies.
 [page_range.rs](page_range.rs) checks the [range expansion](../src/model/page_range.rs)
 that supplies source indices to the planner and renderer. The proof starts after
 syntax validation. It assumes a positive start for each segment and an inclusive
-end at or after that start, or an open end.
+end at or after that start, or an open end. A range with `!` entries reaches the
+expansion through `select_page_range`, which cuts the excluded pages out of each
+entry first and passes on only closed entries inside the document. The proof
+covers that expansion, not the cut.
 
 - On success, the Rust vector equals the concatenation of the requested ranges
   in order. Open ranges reach the last page. Every index is zero-based and
@@ -246,7 +249,7 @@ The checks cover every cell in `rendered_cell`, including reprints and reversed 
 
 Outside the bounds established above, callers must supply representable
 sizes and consistent inputs. The Rust suite checks page-range string parsing,
-the [callers](../src/impose/plan.rs) passing the expanded indices to
+the removal of `!` entries, the [callers](../src/impose/plan.rs) passing the expanded indices to
 `plan_pages`, the lazy [preflight traversal](../src/impose/fold.rs) and
 the [renderer](../src/impose/render.rs) using the ordered sides to paint
 source forms into exported PDFs. Those calls, allocation failures, physical

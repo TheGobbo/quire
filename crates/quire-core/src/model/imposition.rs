@@ -10,7 +10,7 @@ use super::binding::PageDirection;
 #[cfg(not(verus_keep_ghost))]
 use super::bounds::{BOUNDS, SHEET_HEIGHT_DEFAULT_MM, SHEET_WIDTH_DEFAULT_MM};
 #[cfg(not(verus_keep_ghost))]
-use super::page_range::PageRangeSegment;
+use super::page_range::{PageRangeSegment, ParsedPageRange};
 #[cfg(not(verus_keep_ghost))]
 use crate::error::{RangeUnit, RoomShortfall, SpecError};
 
@@ -443,7 +443,8 @@ pub struct ImpositionSpec {
     #[cfg_attr(not(verus_keep_ghost), serde(default))]
     #[cfg_attr(feature = "schemars", schemars(range(min = 0, max = 8)))]
     pub back_flyleaves: usize,
-    /// Rebuild signatures from a 1-based page selection. For an exact reprint, export the original signature.
+    /// Rebuild signatures from a 1-based page selection, such as `1-8, 25-32`. A `!` entry drops
+    /// pages, so `!1` keeps every page but the first. For an exact reprint, export the original signature.
     #[cfg_attr(not(verus_keep_ghost), serde(default))]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub page_range: Option<String>,
@@ -560,9 +561,7 @@ impl ImpositionSpec {
         self.validate_and_parse_range().map(drop)
     }
 
-    pub(crate) fn validate_and_parse_range(
-        &self,
-    ) -> Result<Option<Vec<PageRangeSegment>>, SpecError> {
+    pub(crate) fn validate_and_parse_range(&self) -> Result<Option<ParsedPageRange>, SpecError> {
         let b = BOUNDS.imposition;
         let mm = Some(RangeUnit::Mm);
         b.sheet_width_mm
@@ -675,22 +674,35 @@ impl Default for ImpositionSpec {
     }
 }
 
-/// Parses and validates the syntax of a 1-based page range string such as `"1-16"` or `"1-8, 25-32, 40-"`.
+/// Parses and validates the syntax of a 1-based page range string such as `"1-16"`,
+/// `"1-8, 25-32, 40-"` or `"!1, !200"`. A `!` before an entry excludes its pages.
 #[cfg(not(verus_keep_ghost))]
-pub(crate) fn parse_page_range_segments(raw: &str) -> Result<Vec<PageRangeSegment>, String> {
+pub(crate) fn parse_page_range_segments(raw: &str) -> Result<ParsedPageRange, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err("page_range cannot be empty".into());
     }
-    let mut segments = Vec::new();
+    let mut range = ParsedPageRange {
+        includes: Vec::new(),
+        excludes: Vec::new(),
+    };
+    let mut excluded_entries = 0usize;
     for part in trimmed.split(',') {
-        let tok = part.trim();
+        let entry = part.trim();
+        let (excluded, tok) = match entry.strip_prefix('!') {
+            Some(rest) => (true, rest.trim_start()),
+            None => (false, entry),
+        };
         if tok.is_empty() {
-            return Err(format!("page_range '{raw}' contains an empty range entry"));
+            return Err(if excluded {
+                format!("page_range '{raw}' has a '!' with no page after it")
+            } else {
+                format!("page_range '{raw}' contains an empty range entry")
+            });
         }
         let segment = if let Some((start_s, end_s)) = tok.split_once('-') {
             let start: usize = start_s.trim().parse().map_err(|_| {
-                format!("page_range '{raw}': invalid start page '{start_s}' in '{tok}'")
+                format!("page_range '{raw}': invalid start page '{start_s}' in '{entry}'")
             })?;
             if start == 0 {
                 return Err(format!(
@@ -702,7 +714,7 @@ pub(crate) fn parse_page_range_segments(raw: &str) -> Result<Vec<PageRangeSegmen
                 None
             } else {
                 let end: usize = end_trimmed.parse().map_err(|_| {
-                    format!("page_range '{raw}': invalid end page '{end_s}' in '{tok}'")
+                    format!("page_range '{raw}': invalid end page '{end_s}' in '{entry}'")
                 })?;
                 if end < start {
                     return Err(format!(
@@ -715,7 +727,7 @@ pub(crate) fn parse_page_range_segments(raw: &str) -> Result<Vec<PageRangeSegmen
         } else {
             let single: usize = tok
                 .parse()
-                .map_err(|_| format!("page_range '{raw}': invalid page number '{tok}'"))?;
+                .map_err(|_| format!("page_range '{raw}': invalid page number '{entry}'"))?;
             if single == 0 {
                 return Err(format!(
                     "page_range '{raw}': page numbers are 1-based (got 0)"
@@ -726,16 +738,28 @@ pub(crate) fn parse_page_range_segments(raw: &str) -> Result<Vec<PageRangeSegmen
                 end: Some(single),
             }
         };
-        // Each entry selects at least one page. Expansion must stop by the first
-        // excess entry, but syntax errors anywhere in the input still take priority.
-        if segments.len() <= MAX_PAGE_RANGE_PAGES {
-            segments.push(segment);
+        if excluded {
+            // Dropping an exclusion would print a page the user excluded, so
+            // too many of them is an error, reported after any syntax error.
+            excluded_entries += 1;
+            if excluded_entries <= MAX_PAGE_RANGE_PAGES {
+                range.excludes.push(segment);
+            }
+        } else if range.includes.len() <= MAX_PAGE_RANGE_PAGES {
+            // Each entry selects at least one page. Expansion must stop by the first
+            // excess entry, but syntax errors anywhere in the input still take priority.
+            range.includes.push(segment);
         }
     }
-    Ok(segments)
+    if excluded_entries > MAX_PAGE_RANGE_PAGES {
+        return Err(format!(
+            "page_range has {excluded_entries} '!' entries, more than the {MAX_PAGE_RANGE_PAGES} allowed"
+        ));
+    }
+    Ok(range)
 }
 
-/// Validates syntax of a 1-based page range string such as `"1-16"` or `"1-8, 25-32, 40-"`.
+/// Validates syntax of a 1-based page range string such as `"1-16"`, `"1-8, 25-32, 40-"` or `"!1"`.
 #[cfg(not(verus_keep_ghost))]
 pub fn validate_page_range_syntax(raw: &str) -> Result<(), String> {
     parse_page_range_segments(raw).map(|_| ())

@@ -190,6 +190,10 @@ describe('humanizeError', () => {
       new QuireError('too long', 'invalid_input', { reason: 'too_many_selected_pages', limit: 140 }),
       (t) => t('warn.pageRangeTooManyPages', { limit: 140 }),
     );
+    expectLocalized(
+      new QuireError('nothing left', 'invalid_input', { reason: 'empty_page_range' }),
+      (t) => t('impose.pageRangeError.empty'),
+    );
     expect(
       humanizeError(range({ field: 'trim_width_mm', min: 50, max: 500, unit: 'mm', got: 10 }), en.t)
         .message,
@@ -902,6 +906,7 @@ describe('humanizeError', () => {
       { kind: 'page_range_invalid', reason: 'out_of_bounds', limit: 16 },
       { kind: 'page_range_invalid', reason: 'too_many_pages', limit: 2000 },
       { kind: 'page_range_invalid', reason: 'invalid' },
+      { kind: 'page_range_invalid', reason: 'empty' },
       { kind: 'custom_signatures_short', requested_sheets: 1, needed_sheets: 5 },
       { kind: 'empty_signature_pass', signature: 1, backs_only: false },
       { kind: 'empty_signature_pass', signature: 2, backs_only: true },

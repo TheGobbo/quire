@@ -2,8 +2,8 @@ use super::packing::plan_pages;
 use crate::diagnostics::{PageRangeErrorKind, StructuredWarning};
 use crate::error::{RangeUnit, RangeViolation, SpecError};
 use crate::model::{
-    DuplexMode, ImpositionSpec, MAX_PAGE_RANGE_PAGES, PageRangeSegment, PhysicalBook, RangeLimit,
-    SignaturePlan, expand_page_range, parse_page_range_segments,
+    DuplexMode, ImpositionSpec, MAX_PAGE_RANGE_PAGES, ParsedPageRange, PhysicalBook, RangeLimit,
+    SignaturePlan, parse_page_range_segments, select_page_range,
 };
 
 impl ImpositionSpec {
@@ -27,20 +27,35 @@ pub fn parse_page_range(raw: &str, total_pages: usize) -> Result<Vec<usize>, Str
 }
 
 pub(crate) fn checked_page_range(
-    segments: &[PageRangeSegment],
+    range: &ParsedPageRange,
     total_pages: Option<usize>,
 ) -> Result<Vec<usize>, SpecError> {
     // Before typesetting, the highest requested page is a lower bound. Extending
     // the book can only add pages to open ranges, never rescue an excessive draft.
     let highest = || {
-        segments
+        range
+            .includes
             .iter()
+            .chain(&range.excludes)
             .map(|s| s.end.unwrap_or(s.start))
             .max()
             .unwrap_or_default()
     };
-    let total_pages = total_pages.unwrap_or_else(highest);
-    expand_page_range(segments, total_pages, MAX_PAGE_RANGE_PAGES).map_err(|bound| match bound {
+    let select = |total| select_page_range(range, total, MAX_PAGE_RANGE_PAGES);
+    let selected = match total_pages {
+        Some(total) => select(total),
+        None => {
+            let probe = highest();
+            // `!1` leaves nothing of a one-page book. One more page shows whether an
+            // open entry keeps a page as the book grows, or the exclusions cover all.
+            let open = range.includes.is_empty() || range.includes.iter().any(|s| s.end.is_none());
+            match select(probe) {
+                Err(RangeLimit::Empty) if open && probe < usize::MAX => select(probe + 1),
+                selected => selected,
+            }
+        }
+    };
+    selected.map_err(|bound| match bound {
         RangeLimit::Document(total) => SpecError::Range(RangeViolation {
             field: "page_range".into(),
             min: 1.0,
@@ -49,6 +64,7 @@ pub(crate) fn checked_page_range(
             got: highest() as f64,
         }),
         RangeLimit::Selection(limit) => SpecError::TooManySelectedPages(limit),
+        RangeLimit::Empty => SpecError::EmptyPageRange,
     })
 }
 
@@ -56,10 +72,10 @@ pub(crate) fn parse_page_range_structured(
     raw: &str,
     total_pages: usize,
 ) -> Result<Vec<usize>, Box<StructuredWarning>> {
-    let segments = parse_page_range_segments(raw).map_err(|msg| {
+    let range = parse_page_range_segments(raw).map_err(|msg| {
         StructuredWarning::page_range_invalid(PageRangeErrorKind::Invalid, None, msg)
     })?;
-    checked_page_range(&segments, Some(total_pages)).map_err(|err| {
+    checked_page_range(&range, Some(total_pages)).map_err(|err| {
         Box::new(match err {
             SpecError::Range(_) => StructuredWarning::page_range_invalid(
                 PageRangeErrorKind::OutOfBounds,
@@ -72,6 +88,11 @@ pub(crate) fn parse_page_range_structured(
                 PageRangeErrorKind::TooManyPages,
                 Some(limit),
                 err.to_string(),
+            ),
+            SpecError::EmptyPageRange => StructuredWarning::page_range_invalid(
+                PageRangeErrorKind::Empty,
+                None,
+                format!("page_range '{raw}' excludes every selected page"),
             ),
             _ => StructuredWarning::page_range_invalid(
                 PageRangeErrorKind::Invalid,
