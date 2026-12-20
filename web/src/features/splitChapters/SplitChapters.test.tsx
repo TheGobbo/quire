@@ -1,0 +1,170 @@
+// @vitest-environment happy-dom
+import { act } from 'react';
+import { createRoot } from 'react-dom/client';
+import { expect, it, onTestFinished, vi } from 'vitest';
+import type { ChapterBreakCandidate, FindChapterBreaksArgs, SplitPoint } from '@/client/types';
+import { TextEditView } from '@/features/canvas/TextEditView';
+import { I18nProvider } from '@/i18n';
+import { createStudioStore } from '@/state/store/createStudioStore';
+import {
+  createMockClient,
+  makeChapterBreak,
+  makeChapterBreakReport,
+  makeFile,
+  makeSplitPlan,
+  setInputValue,
+} from '@/state/store/testHarness';
+import { StudioStoreContext } from '@/state/studioStore';
+import { SplitChaptersReviewBody } from './SplitChaptersReviewBody';
+import { SplitRulesPane } from './SplitRulesPane';
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const BREAKS = [makeChapterBreak(1, 0), makeChapterBreak(1, 1), makeChapterBreak(1, 9)];
+
+async function mount(candidates: ChapterBreakCandidate[] = BREAKS) {
+  const client = createMockClient({
+    findChapterBreaks: vi.fn(async (args: FindChapterBreaksArgs) =>
+      makeChapterBreakReport(args.rule === 'numeral' ? [makeChapterBreak(1, 5)] : candidates),
+    ),
+    splitAt: vi.fn(async (points: SplitPoint[]) => makeSplitPlan(points)),
+  });
+  const { store, dispose } = createStudioStore({
+    createClient: async () => client,
+    localStorage: null,
+    sessionStorage: null,
+  });
+  const state = store.getState;
+  await state().connectClient();
+  await state().importManuscript(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
+  await state().selectNode(1, true);
+  const host = document.body.appendChild(document.createElement('div'));
+  const root = createRoot(host);
+  onTestFinished(() => {
+    act(() => root.unmount());
+    dispose();
+    host.remove();
+    vi.useRealTimers();
+  });
+  await act(async () => state().openSplitChapters());
+  await act(async () =>
+    root.render(
+      <I18nProvider initialLocale="en">
+        <StudioStoreContext.Provider value={store}>
+          <SplitRulesPane />
+          <SplitChaptersReviewBody tool="chapters" onClose={vi.fn()} />
+          <TextEditView />
+        </StudioStoreContext.Provider>
+      </I18nProvider>,
+    ),
+  );
+  const find = <T extends HTMLElement = HTMLElement>(id: string) =>
+    host.querySelector<T>(`[data-testid="${id}"]`);
+  const click = (id: string) => act(async () => find(id)!.click());
+  const footer = () => find<HTMLButtonElement>('btn-split-chapters-apply')!;
+  const isDisabled = (el: HTMLElement) => el.hasAttribute('disabled') || el.getAttribute('aria-disabled') === 'true';
+  return { client, state, host, find, click, footer, isDisabled };
+}
+
+it('switching the rule rescans the book and lists what the new rule finds', async () => {
+  const { client, find } = await mount();
+  expect(find('split-candidate-1-9')).not.toBeNull();
+  const select = find('split-rule-kind')!;
+  await act(async () => {
+    const wheel = new WheelEvent('wheel', { deltaY: 120, bubbles: true, cancelable: true });
+    Object.defineProperty(wheel, 'ctrlKey', { value: true });
+    select.dispatchEvent(wheel);
+  });
+  expect(vi.mocked(client.findChapterBreaks).mock.calls.at(-1)?.[0].rule).toBe('numeral');
+  expect(find('split-candidate-1-9')).toBeNull();
+  expect(find('split-candidate-1-5')).not.toBeNull();
+});
+
+it('unchecking a break replans the split, and the footer names the chapters the dry run leaves', async () => {
+  const { click, footer, client, isDisabled } = await mount();
+  expect(footer().textContent).toBe('Split into 3 chapters');
+  await click('split-check-1-9');
+  expect(vi.mocked(client.splitAt).mock.calls.at(-1)?.[0].map((p) => p.block_index)).toEqual([0, 1]);
+  expect(footer().textContent).toBe('Split into 2 chapters');
+  await click('split-check-1-1');
+  expect(footer().textContent).toBe('Rename opening chapter');
+  expect(isDisabled(footer())).toBe(false);
+  await click('split-check-1-0');
+  expect(footer().textContent).toBe('Split');
+  expect(isDisabled(footer())).toBe(true);
+});
+
+it('shows each chapter the plan leaves: what stays before the first break and the words of each cut', async () => {
+  const { find } = await mount([makeChapterBreak(1, 4), makeChapterBreak(1, 9)]);
+  expect(find('split-opening-1')!.textContent).toBe('Before the first break:Chapter 050 words');
+  expect(find('split-candidate-1-4')!.textContent).toContain('40 words');
+  expect(find('split-candidate-1-9')!.textContent).toContain('90 words');
+});
+
+it('disables a break the core refuses and says why', async () => {
+  const { find } = await mount([...BREAKS, makeChapterBreak(1, 12, { unavailable: 'empty_chapter' })]);
+  const check = find('split-check-1-12')!;
+  expect(check.hasAttribute('disabled') || check.getAttribute('aria-disabled') === 'true').toBe(true);
+  expect(check.closest('label')!.getAttribute('data-q-tip')).toBe('Would leave an empty chapter');
+  expect(find('split-candidate-1-12')!.textContent).toContain('Would leave an empty chapter');
+});
+
+it('draws a non-destructive break above each candidate block of the open chapter, accented while checked', async () => {
+  const { find, click, state } = await mount([makeChapterBreak(1, 1)]);
+  const divider = () => find('chapter-break-1-1');
+  expect(divider()!.getAttribute('data-checked')).toBe('true');
+  expect(divider()!.textContent).toBe('New chapterChapter 1');
+  await click('split-check-1-1');
+  expect(divider()!.getAttribute('data-checked')).toBe('false');
+  expect(find('block-card-1-1')).not.toBeNull();
+  await act(async () => state().closeEditReview('close'));
+  expect(divider()).toBeNull();
+});
+
+it('holds the split while a text draft is open', async () => {
+  const { find, footer, state, isDisabled } = await mount();
+  expect(isDisabled(footer())).toBe(false);
+  await act(async () => state().setTextDraft('1:0', 'Unsaved edit'));
+  expect(isDisabled(footer())).toBe(true);
+  expect(find('edit-panel-drafts-note')).not.toBeNull();
+});
+
+it('rescans a typed prefix after a pause and keeps its trailing space', async () => {
+  const { client, find, state } = await mount();
+  await act(async () => state().setSplitRule({ starts_with: { prefix: '', case_sensitive: false } }));
+  vi.mocked(client.findChapterBreaks).mockClear();
+  vi.useFakeTimers();
+  const input = find<HTMLInputElement>('split-rule-prefix')!;
+  await act(async () => setInputValue(input, 'Episode '));
+  expect(client.findChapterBreaks).not.toHaveBeenCalled();
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(300);
+  });
+  expect(vi.mocked(client.findChapterBreaks).mock.calls.at(-1)?.[0].rule).toEqual({
+    starts_with: { prefix: 'Episode ', case_sensitive: false },
+  });
+});
+
+it('offers the length limit only to rules that read block text', async () => {
+  const { find, state } = await mount();
+  expect(find('split-max-chars')).not.toBeNull();
+  await act(async () => state().setSplitRule({ headings: {} }));
+  expect(find('split-max-chars')).toBeNull();
+  await act(async () => state().setSplitRule({ format: { signal: 'scene_breaks' } }));
+  expect(find('split-max-chars')).toBeNull();
+  await act(async () => state().setSplitRule({ format: { signal: 'bold' } }));
+  expect(find('split-max-chars')).not.toBeNull();
+});
+
+it('mounts only a window of rows for a book with thousands of breaks, and says when the list is cut', async () => {
+  const many = Array.from({ length: 3200 }, (_, i) => makeChapterBreak(1, i + 1));
+  const { host, find, client } = await mount(many);
+  vi.mocked(client.findChapterBreaks).mockResolvedValue({
+    ...makeChapterBreakReport(many),
+    total_candidates: 7000,
+    truncated: true,
+  });
+  await act(async () => find('btn-split-chapters-rescan')!.click());
+  expect(host.querySelectorAll('[data-testid^="split-candidate-"]').length).toBeLessThan(100);
+  expect(find('split-truncated-note')!.textContent).toBe('Showing the first 3,200 of 7,000.');
+});

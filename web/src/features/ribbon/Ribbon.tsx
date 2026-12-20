@@ -373,10 +373,10 @@ export function Ribbon() {
 
         {!isPhone && (
           <div className={styles.ribbonPanels} hidden={ribbonCollapsed}>
-            <QTabsPanel value="file" className={styles.fileCommands}>
+            <QTabsPanel value="file" className={styles.compactCommands}>
               <FileTab onOpen={openFile} />
             </QTabsPanel>
-            <QTabsPanel value="manuscript">
+            <QTabsPanel value="manuscript" className={styles.compactCommands}>
               <ManuscriptTab dialogController={structureDialogActions} />
             </QTabsPanel>
             <QTabsPanel value="design">

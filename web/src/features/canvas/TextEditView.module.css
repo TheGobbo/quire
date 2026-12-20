@@ -180,6 +180,51 @@
   background: var(--q-bg-surface);
 }
 
+/* Split Chapters preview: a rule above a block where a chapter would start. It takes the text
+   column's side margins, starts its cue where the prose starts, and never covers the block below
+   it. */
+.msChapterBreak {
+  --ms-side: 104px;
+  display: flex;
+  align-items: center;
+  gap: var(--q-space-1);
+  margin-block: var(--q-space-2) var(--q-space-1);
+  margin-inline: var(--ms-side);
+  padding: var(--q-space-05) var(--q-space-1);
+  border-block-start: var(--q-border-w-strong) dashed var(--q-border-strong);
+  font-size: var(--q-text-xs);
+  color: var(--q-ink-muted);
+  min-width: 0;
+}
+
+.msChapterBreakOn {
+  border-block-start-style: solid;
+  border-block-start-color: var(--q-accent-fill);
+  color: var(--q-accent);
+}
+
+.msChapterBreakActive {
+  background: var(--q-accent-subtle);
+}
+
+.msChapterBreakCue {
+  flex-shrink: 0;
+  font-weight: var(--q-weight-medium);
+}
+
+.msChapterBreakTitle {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--q-ink-primary);
+}
+
+.msChapterBreakUntitled {
+  font-style: italic;
+  color: var(--q-ink-muted);
+}
+
 /* Accent rule in the left margin marks the block being edited. */
 .msBlock::before {
   content: '';
@@ -280,7 +325,9 @@
 .msBlock:hover .msTools,
 .msBlock:focus-within .msTools,
 .msBlockEditing .msTools,
-.msBlockDirty .msTools {
+.msBlockDirty .msTools,
+/* An open menu keeps its tools up: the pointer leaves the block to reach its items. */
+.msTools:has([aria-expanded='true']) {
   opacity: 1;
   pointer-events: auto;
 }
@@ -292,7 +339,8 @@
     padding: 16px 8px 22px 8px;
   }
 
-  .msBlock {
+  .msBlock,
+  .msChapterBreak {
     --ms-side: 36px;
   }
 
@@ -320,8 +368,9 @@
   /* A column taller than its block runs past later blocks, so only the block you point at or
      work in (editing, or keyboard focus in it) opens one: a kept or unsaved block no longer holds
      its column open, and its rule in the left margin still shows it. The column you point at
-     sits on top. Mouse focus left on a tool after a click does not hold a column open. */
-  .msBlock:not(:hover, .msBlockEditing, :has(:focus-visible)) .msTools {
+     sits on top. Mouse focus left on a tool after a click does not hold a column open; an open
+     menu does, since the pointer leaves the block to reach its items. */
+  .msBlock:not(:hover, .msBlockEditing, :has(:focus-visible), :has([aria-expanded='true'])) .msTools {
     opacity: 0;
     pointer-events: none;
   }
@@ -341,7 +390,8 @@
     padding: 14px 4px 20px 4px;
   }
 
-  .msBlock {
+  .msBlock,
+  .msChapterBreak {
     --ms-side: 30px;
   }
 

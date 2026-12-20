@@ -1,6 +1,9 @@
 import type { ProblemEntry } from '@/client/diagnosticReport';
 import { matchedSheetPresetId } from '@/client/sheetPresets';
 import type {
+  ChapterBreakCandidate,
+  ChapterBreakReport,
+  ChapterBreakRule,
   ChapterOverride,
   ImpositionPatch,
   ImpositionSpec,
@@ -8,18 +11,21 @@ import type {
   PageArtworkFraming,
   PageArtworkFramingPatch,
   ProjectCapabilities,
+  SplitPoint,
   StructureReport,
   TypographyPatch,
   VolumeSettingsView,
 } from '@/client/types';
 import type {
   CachedVolumeCompile,
+  ChapterBreakRuleKind,
   EditToolState,
   ExportPreflightDelivery,
   PageDesignTarget,
   StorageLike,
   StudioModal,
   StudioModalKind,
+  SplitToolState,
   StudioState,
 } from './types';
 import type { SmartRule } from '@/client/types';
@@ -73,6 +79,66 @@ export function initialEditToolState(): EditToolState {
     listScrollTop: 0,
     peekItems: [],
   };
+}
+
+/** The review a scan, a dry run and the reader built; the rule and its limits stay. */
+const CLEARED_SPLIT_REVIEW = {
+  scanKey: null,
+  scanPending: false,
+  scanError: null,
+  scanReport: null,
+  dryRunReport: null,
+  dryRunPending: false,
+  dryRunError: null,
+  activeCandidateKey: null,
+} satisfies Partial<SplitToolState>;
+
+export function initialSplitToolState(): SplitToolState {
+  return {
+    rule: 'chapter_label',
+    rulesByKind: {},
+    maxChars: null,
+    includeHeadings: true,
+    excludedKeys: [],
+    ...CLEARED_SPLIT_REVIEW,
+  };
+}
+
+/** Split Chapters closed or switched to another tool: its next opening scans afresh. */
+export function clearedSplitReview(tool: SplitToolState): SplitToolState {
+  return { ...tool, ...CLEARED_SPLIT_REVIEW, excludedKeys: [] };
+}
+
+/** Key of a chapter break candidate: its chapter and block. */
+export function splitCandidateKey(c: Pick<ChapterBreakCandidate, 'node_id' | 'block_index'>): string {
+  return `${c.node_id}:${c.block_index}`;
+}
+
+/** Every checked candidate the core can split at, in the report's reading order. */
+export function checkedSplitPoints(
+  report: ChapterBreakReport,
+  excludedKeys: readonly string[],
+): SplitPoint[] {
+  const excluded = new Set(excludedKeys);
+  return report.candidates
+    .filter((c) => !c.unavailable && !excluded.has(splitCandidateKey(c)))
+    .map((c) => ({ node_id: c.node_id, block_index: c.block_index, keep_block: false }));
+}
+
+/** A prefix or pattern the reader has not typed yet: there is nothing to scan for. */
+export function ruleAwaitsText(rule: ChapterBreakRule): boolean {
+  if (typeof rule === 'string') return false;
+  if ('starts_with' in rule) return rule.starts_with.prefix === '';
+  if ('regex' in rule) return rule.regex.pattern === '';
+  return false;
+}
+
+export function chapterBreakRuleKind(rule: ChapterBreakRule): ChapterBreakRuleKind {
+  if (typeof rule === 'string') return rule;
+  if ('headings' in rule) return 'headings';
+  if ('starts_with' in rule) return 'starts_with';
+  if ('format' in rule) return 'format';
+  return 'regex';
 }
 
 /** Bundled public-domain 1906 tutorial book (Oscar Wilde / Wallace Goldsmith, Project Gutenberg #14522). */

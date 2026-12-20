@@ -344,7 +344,8 @@
   content: attr(data-label);
 }
 
-.selectContent {
+.selectContent,
+.menuContent {
   z-index: 60;
   min-width: 160px;
   max-height: 280px;
@@ -357,12 +358,14 @@
   padding: 4px;
 }
 
-.selectContent:focus-visible {
+.selectContent:focus-visible,
+.menuContent:focus-visible {
   outline: none;
   box-shadow: var(--q-shadow-md);
 }
 
-.selectItem {
+.selectItem,
+.menuItem {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -379,12 +382,15 @@
 }
 
 .selectItem[data-highlighted]:not([data-disabled]),
-.selectItem:hover:not([data-disabled]) {
+.selectItem:hover:not([data-disabled]),
+.menuItem[data-highlighted]:not([data-disabled]),
+.menuItem:hover:not([data-disabled]) {
   background: var(--q-bg-hover);
   transition-duration: var(--q-dur-in);
 }
 
-.selectItem:active:not([data-disabled]) {
+.selectItem:active:not([data-disabled]),
+.menuItem:active:not([data-disabled]) {
   background: var(--q-bg-active);
   transition-duration: var(--q-dur-press);
 }
@@ -394,7 +400,8 @@
   font-weight: var(--q-weight-strong);
 }
 
-.selectItem[data-disabled] {
+.selectItem[data-disabled],
+.menuItem[data-disabled] {
   opacity: var(--q-disabled-opacity);
   cursor: not-allowed;
 }
@@ -404,6 +411,25 @@
   margin-block-start: 4px;
   padding-block-start: 4px;
   border-block-start: 1px solid var(--q-border-subtle);
+}
+
+/* A menu item stacks its label over an optional reason line, and keeps its width to the menu's.
+   The menu sits in its trigger's DOM, so it takes pointer events even when a hover-revealed
+   toolbar around the trigger turns them off. */
+.menuContent {
+  max-width: min(320px, calc(100vw - 16px));
+  pointer-events: auto;
+}
+
+.menuItem {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 1px;
+}
+
+.menuItemDetail {
+  font-size: var(--q-text-xs);
+  color: var(--q-ink-muted);
 }
 
 .selectGroupLabel {

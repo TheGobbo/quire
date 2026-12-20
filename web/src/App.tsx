@@ -352,8 +352,10 @@ function PhoneReturnBar() {
   const {
     rightToolPanel,
     editTool,
+    activeCandidateKey,
     inspectorPeek,
     patchEditTool,
+    setSplitActiveCandidate,
     setInspectorPeek,
     returnToInspectorFromPeek,
     selectNode,
@@ -363,8 +365,10 @@ function PhoneReturnBar() {
   } = useStudioShallow((s) => ({
     rightToolPanel: s.rightToolPanel,
     editTool: s.editTool,
+    activeCandidateKey: s.splitTool.activeCandidateKey,
     inspectorPeek: s.inspectorPeek,
     patchEditTool: s.patchEditTool,
+    setSplitActiveCandidate: s.setSplitActiveCandidate,
     setInspectorPeek: s.setInspectorPeek,
     returnToInspectorFromPeek: s.returnToInspectorFromPeek,
     selectNode: s.selectNode,
@@ -384,9 +388,9 @@ function PhoneReturnBar() {
   if (rightToolPanel !== null && editTool.peeking) {
     const items = editTool.peekItems;
     const total = items.length;
-    const curIdx = editTool.currentOccurrenceKey
-      ? items.findIndex((it) => it.key === editTool.currentOccurrenceKey)
-      : -1;
+    // Split Chapters steps through its candidates; the text reviews through their changes.
+    const currentKey = rightToolPanel === 'chapters' ? activeCandidateKey : editTool.currentOccurrenceKey;
+    const curIdx = currentKey ? items.findIndex((it) => it.key === currentKey) : -1;
     const pos = curIdx >= 0 ? curIdx : 0;
     config = {
       label: t(proofingTool(rightToolPanel).titleKey),
@@ -398,7 +402,8 @@ function PhoneReturnBar() {
         const next = (pos + delta + total) % total;
         const item = items[next];
         if (!item) return;
-        patchEditTool({ currentOccurrenceKey: item.key });
+        if (rightToolPanel === 'chapters') setSplitActiveCandidate(item.key);
+        else patchEditTool({ currentOccurrenceKey: item.key });
         void jumpToBlock(item.nodeId, item.blockIndex ?? 0);
       },
     };

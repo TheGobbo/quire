@@ -5,6 +5,8 @@ import {
   type NodeKind,
   type PhysicalSplitSpec,
   type QuireClient,
+  type SplitLiteraryResult,
+  type SplitPoint,
   type StructureReport,
   type VolumeEstimate,
 } from '@/client/types';
@@ -40,7 +42,7 @@ export type StructureSliceActions = Pick<
   | 'ungroupLiterary'
   | 'updateNode'
   | 'mergeNodeWithPrevious'
-  | 'splitChapterAtHeading'
+  | 'splitChaptersAt'
 >;
 
 export function createStructureSlice(
@@ -107,7 +109,7 @@ export function createStructureSlice(
    * leave drafts pointing at moved blocks.
    */
   const changeChapterBoundary = async <R>(
-    sourceId: number,
+    sourceIds: readonly number[],
     run: (client: QuireClient) => Promise<R>,
     describe: (res: R) => {
       nodeIds: number[];
@@ -123,7 +125,7 @@ export function createStructureSlice(
     }
     const startPick = selection.snapshot();
     const editingSource = startPick.nodeId !== null &&
-      chapterLocation(state.structure, startPick.nodeId).leafId === sourceId;
+      sourceIds.includes(chapterLocation(state.structure, startPick.nodeId).leafId);
     const ok = await h.whileBooksChange(() =>
       h.textWrites.rewrite('all', () => h.withStructuralLock(() =>
         h.runAction(async (client) => {
@@ -158,6 +160,16 @@ export function createStructureSlice(
               });
             }
           }
+          // Split candidates are keyed by block index, which the change moved in these chapters.
+          const moved = new Set(outcome.nodeIds);
+          const keptChecks = cur.splitTool.excludedKeys.filter(
+            (key) => !moved.has(Number(key.slice(0, key.indexOf(':')))),
+          );
+          if (keptChecks.length !== cur.splitTool.excludedKeys.length) {
+            set((s) => ({ splitTool: { ...s.splitTool, excludedKeys: keptChecks, activeCandidateKey: null } }));
+          }
+          // So are the Text view's selected blocks.
+          if (cur.textSelection && moved.has(cur.textSelection.nodeId)) set({ textSelection: null });
           if (cur.rightToolPanel !== null || cur.editFindBarOpen) {
             cur.triggerEditToolRescan(null);
           }
@@ -167,6 +179,22 @@ export function createStructureSlice(
       )),
     );
     return ok === true;
+  };
+
+  const splitToast = (res: SplitLiteraryResult): string => {
+    const titleOf = (nodeId: number | undefined) =>
+      res.chapters.find((chapter) => chapter.node_id === nodeId)?.title.trim() ?? '';
+    if (res.nodes_created === 0) {
+      const title = res.nodes_retitled === 1 ? titleOf(res.retitled_node_ids[0]) : '';
+      return title
+        ? deps.i18n.t('toast.splitRenamedChapter', { title })
+        : deps.i18n.tp('toast.splitRenamedChapters', res.nodes_retitled);
+    }
+    if (res.nodes_created > 1) return deps.i18n.tp('toast.splitNewChapters', res.nodes_created);
+    const title = titleOf(res.created_node_ids[0]);
+    return title
+      ? deps.i18n.t('toast.splitAtHeading', { title })
+      : deps.i18n.t('toast.splitAtHeadingUntitled');
   };
 
   return {
@@ -415,7 +443,7 @@ export function createStructureSlice(
 
     mergeNodeWithPrevious: (nodeId: number) =>
       changeChapterBoundary(
-        nodeId,
+        [nodeId],
         (client) => client.mergeLiteraryWithPrevious(nodeId),
         (res) => ({
           nodeIds: [res.target_node_id, res.merged_node_id],
@@ -429,22 +457,25 @@ export function createStructureSlice(
         }),
       ),
 
-    splitChapterAtHeading: (nodeId: number, blockIndex: number) =>
-      changeChapterBoundary(
-        nodeId,
-        (client) => client.splitAt([{ node_id: nodeId, block_index: blockIndex, keep_block: false }]),
+    splitChaptersAt: async (points: SplitPoint[], expectedStateVersion?: number) => {
+      const version = expectedStateVersion ??
+        (points.length > 1 ? get().structure?.state_version : undefined);
+      const ok = await changeChapterBoundary(
+        [...new Set(points.map((p) => p.node_id))],
+        (client) => client.splitAt(points, version),
         (res) => {
-          // The chapter the block now opens: a new one, or the source renamed in place.
+          // One point selects the chapter its block now opens; many keep the reader at the first.
           const opened = res.chapters[res.chapters.length - 1];
-          const title = opened?.title.trim() ?? '';
           return {
             nodeIds: res.chapters.map((chapter) => chapter.node_id),
-            selectId: opened?.node_id ?? res.first_affected_node_id,
-            toast: title
-              ? deps.i18n.t('toast.splitAtHeading', { title })
-              : deps.i18n.t('toast.splitAtHeadingUntitled'),
+            selectId: points.length === 1 && opened ? opened.node_id : res.first_affected_node_id,
+            toast: splitToast(res),
           };
         },
-      ),
+      );
+      // A refused split can mean the book moved on since the scan: read the candidates again.
+      if (!ok && get().rightToolPanel === 'chapters') void get().scanChapterBreaks({ force: true });
+      return ok;
+    },
   };
 }

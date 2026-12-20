@@ -212,9 +212,10 @@
   min-width: 0;
 }
 
-/* File keeps Save and Download in view together at compact desktop widths. */
+/* File keeps Save and Download in view together, and Manuscript all of its commands, at compact
+   desktop widths. */
 @media (max-width: 1180px) {
-  .fileCommands {
+  .compactCommands {
     --q-ribbon-btn-w: var(--q-ribbon-btn-w-compact);
     --q-ribbon-btn-w-wide: var(--q-ribbon-btn-w-compact-wide);
     --q-ribbon-btn-min: 9cap;

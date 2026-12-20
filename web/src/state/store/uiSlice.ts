@@ -3,6 +3,7 @@ import type { ChapterOverridePatch, MemoryProfile } from '@/client/types';
 import { activeImageWarnings, collectCountedEngineWarnings } from '@/features/panels/inspectorWarnings';
 import {
   activeModalOf,
+  clearedSplitReview,
   closeModalPatch,
   isDownloadPathname,
   trimCompiledVolumeCache,
@@ -199,6 +200,7 @@ export function createUiSlice(
         leftPaneOpen: false,
         leftPaneBeforeNarrowing: state.leftPaneBeforeNarrowing === null ? null : false,
       }),
+      ...(state.rightToolPanel === 'chapters' && { splitTool: clearedSplitReview(state.splitTool) }),
       editTool: {
         ...state.editTool,
         leftPaneAutoOpened: false,
@@ -724,6 +726,7 @@ export function createUiSlice(
       const state = get();
       if (panel !== null) {
         if (!state.structure || !state.capabilities.can_edit_text) return;
+        if (panel === 'chapters' && !state.capabilities.can_typeset) return;
         const prevCanvasView = state.canvasView;
         const needLeftPane = !state.leftPaneOpen && state.leftPaneBeforeNarrowing === null;
         const switchingMode = state.rightToolPanel !== panel;
@@ -738,6 +741,9 @@ export function createUiSlice(
           inspectorOpen: false,
           inspectorPeek: null,
           leftPaneOpen: needLeftPane ? true : s.leftPaneOpen,
+          ...(switchingMode && s.rightToolPanel === 'chapters' && {
+            splitTool: clearedSplitReview(s.splitTool),
+          }),
           editTool: {
             ...s.editTool,
             leftPaneAutoOpened: needLeftPane ? true : s.editTool.leftPaneAutoOpened,
@@ -749,6 +755,8 @@ export function createUiSlice(
                   currentOccurrenceKey: null,
                   listScrollTop: 0,
                   peekItems: [],
+                  // Split Chapters draws no text marks; a previous review's marks would linger.
+                  ...(panel === 'chapters' && { nodeMatchCounts: {}, activeChapterMarks: {} }),
                 }
               : {}),
           },
@@ -792,14 +800,22 @@ export function createUiSlice(
         editTool: { ...s.editTool, ...patch },
       })),
 
-    triggerEditToolRescan: (nodeId = null) =>
+    triggerEditToolRescan: (nodeId = null) => {
+      // Split Chapters rescans its whole scope: an edit can move any candidate's block index.
+      // The review's own rescan at the new book version then finds this scan already asked for.
+      if (get().rightToolPanel === 'chapters') {
+        void get().scanChapterBreaks({ force: true });
+        return;
+      }
       set((s) => ({
         editTool: {
           ...s.editTool,
           rescanToken: s.editTool.rescanToken + 1,
           rescanNodeId: nodeId,
         },
-      })),
+      }));
+    },
+
     setCommandPaletteOpen: (open: boolean) =>
       set((s) =>
         open

@@ -10,6 +10,8 @@ import type {
   AssetBatchStageReport,
   BookDiagnostics,
   BootProgress,
+  ChapterBreakReport,
+  ChapterBreakRule,
   OversizeErrorDetails,
   ChapterOverridePatch,
   ChapterPreview,
@@ -46,6 +48,8 @@ import type {
   SettingResetFields,
   SmartRule,
   SmartTypographyOptions,
+  SplitLiteraryResult,
+  SplitPoint,
   StructureReport,
   StructuredWarning,
   TextFormat,
@@ -63,7 +67,8 @@ export type RibbonTabId = 'file' | 'manuscript' | 'design' | 'print';
 export type CanvasViewMode = 'spread' | 'edit' | 'imposed';
 export type InspectorTabId = 'trailing' | 'widows' | 'images' | 'overrides' | 'warnings';
 export type LeftPaneTab = 'literary' | 'physical';
-export type RightToolPanel = 'smart' | 'find' | null;
+/** The proofing tool beside the Text view: Smart Typography, Find & Replace or Split Chapters. */
+export type RightToolPanel = 'smart' | 'find' | 'chapters' | null;
 export type AppRoute = 'studio' | 'download';
 export type BusyKind = 'structural' | 'preview';
 export type ManuscriptDownload = ManuscriptExportReport & { filename: string };
@@ -234,6 +239,41 @@ export interface EditToolState {
   listScrollTop: number;
   /** Ordered visible occurrences for Prev/Next stepping from the phone return bar. */
   peekItems: Array<{ key: string; nodeId: number; blockIndex: number | null }>;
+}
+
+/** Which kind of rule finds chapter breaks: the tag of a `ChapterBreakRule`. */
+export type ChapterBreakRuleKind =
+  | 'chapter_label'
+  | 'numeral'
+  | 'starts_with'
+  | 'headings'
+  | 'format'
+  | 'regex';
+
+/**
+ * Split Chapters review. Candidates are keyed `${node_id}:${block_index}`; every available
+ * candidate is checked unless its key is in `excludedKeys`.
+ */
+export interface SplitToolState {
+  rule: ChapterBreakRule;
+  /** The last rule of each kind, so switching back restores the typed prefix or pattern. */
+  rulesByKind: Partial<Record<ChapterBreakRuleKind, ChapterBreakRule>>;
+  /** Longest block text that text and format rules read; set from `ContractBounds` on open. */
+  maxChars: number | null;
+  includeHeadings: boolean;
+  excludedKeys: string[];
+  /** Identity of the latest requested scan (rule, limits, scope and book version). */
+  scanKey: string | null;
+  scanPending: boolean;
+  /** Localized reason the latest scan failed. */
+  scanError: string | null;
+  scanReport: ChapterBreakReport | null;
+  /** The chapters the checked candidates would leave, from a dry run of `splitAt`. */
+  dryRunReport: SplitLiteraryResult | null;
+  dryRunPending: boolean;
+  dryRunError: string | null;
+  /** Candidate the reader last jumped to, highlighted in the list and the Text view. */
+  activeCandidateKey: string | null;
 }
 
 export interface InspectorPeekItem {
@@ -437,6 +477,7 @@ export interface StudioState {
   rightToolPanel: RightToolPanel;
   editFindBarOpen: boolean;
   editTool: EditToolState;
+  splitTool: SplitToolState;
   spotlight: SpotlightTarget | null;
   exportPreflight: ExportPreflightState | null;
   selectedImageAssetId: string | null;
@@ -669,6 +710,20 @@ export interface StudioActions {
   closeEditReview: (mode?: 'close' | 'return_to_quick') => void;
   patchEditTool: (patch: Partial<EditToolState>) => void;
   triggerEditToolRescan: (nodeId?: number | null) => void;
+  /** Opens the Split Chapters review beside the Text view (manuscripts only). */
+  openSplitChapters: () => void;
+  /** Sets the rule and rescans; the previous rule's checks no longer apply. */
+  setSplitRule: (rule: ChapterBreakRule) => void;
+  setSplitMaxChars: (maxChars: number) => void;
+  setSplitIncludeHeadings: (include: boolean) => void;
+  /**
+   * Lists the blocks the rule matches in the review scope. Skips a scan identical to the latest
+   * one unless `force`. A reply that a newer scan or another book superseded is dropped.
+   */
+  scanChapterBreaks: (opts?: { force?: boolean }) => Promise<void>;
+  /** Checks or unchecks candidates by key and plans the split they leave with a dry run. */
+  checkSplitCandidates: (keys: readonly string[], checked: boolean) => void;
+  setSplitActiveCandidate: (key: string | null) => void;
   setCommandPaletteOpen: (open: boolean) => void;
   pulseSpotlight: (selector: string, label?: string) => void;
   clearSpotlight: () => void;
@@ -859,8 +914,11 @@ export interface StudioActions {
   ) => Promise<boolean>;
   /** Appends a leaf chapter to its preceding leaf sibling and selects the result. */
   mergeNodeWithPrevious: (nodeId: number) => Promise<boolean>;
-  /** Starts a new chapter at an existing heading block and selects it. */
-  splitChapterAtHeading: (nodeId: number, blockIndex: number) => Promise<boolean>;
+  /**
+   * Starts chapters at the given blocks in one undo step. More than one point needs the
+   * `state_version` they were chosen at (the open book's by default). Toasts only on success.
+   */
+  splitChaptersAt: (points: SplitPoint[], expectedStateVersion?: number) => Promise<boolean>;
 
   configureImage: (assetId: string, patch: ImageSpecPatch) => Promise<boolean>;
   setImageDpiCaps: (enabled: boolean) => Promise<boolean>;

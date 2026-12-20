@@ -1,8 +1,9 @@
 import { type ComponentType, type ReactNode, type Ref, useEffect, useMemo, useState } from 'react';
 import { useI18n, type MessageKey } from '@/i18n';
+import { ruleAwaitsText } from '@/state/store/helpers';
 import { type StudioStore, useStudioSelector, useStudioShallow } from '@/state/studioStore';
 import { QButton, QPendingSpinner, QWindowedList, type QWindowedListHandle } from '@/ui';
-import { ChevronRight, type IconProps, Quote, RefreshCw, Replace, X } from '@/ui/icons';
+import { ChevronRight, type IconProps, Quote, RefreshCw, Replace, Scissors, X } from '@/ui/icons';
 import { EditScope } from './EditScope';
 import { proofingTool, type ProofingTool } from './proofingTools';
 import styles from './EditReview.module.css';
@@ -38,6 +39,14 @@ export const PROOFING_CHROME: Record<ProofingTool, ProofingChrome> = {
     ribbonTestId: 'ribbon-find-replace',
     canRescan: (s) => Boolean(s.editTool.findQuery),
     escapeReturnsToQuickFind: true,
+  },
+  chapters: {
+    icon: Scissors,
+    dialogTestId: 'split-chapters-panel',
+    rescanTestId: 'btn-split-chapters-rescan',
+    ribbonTestId: 'ribbon-split-chapters',
+    rulesTitleKey: 'edit.rulesHeading',
+    canRescan: (s) => !ruleAwaitsText(s.splitTool.rule),
   },
 };
 

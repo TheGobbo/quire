@@ -279,6 +279,57 @@ describe('humanizeError', () => {
     }
   });
 
+  it('labels every field a chapter break scan or split range-checks in all five locales', () => {
+    const rust = ['chapter_breaks.rs', 'split.rs']
+      .map((file) => readFileSync(new URL(`../../../crates/quire-core/src/structure/${file}`, import.meta.url), 'utf8'))
+      .join('\n');
+    const fields = new Set(
+      [
+        ...rust.matchAll(/out_of_range\(\s*"([a-z_]+)"/g),
+        ...rust.matchAll(/check_pattern_len\(\s*"([a-z_]+)"/g),
+        ...rust.matchAll(/field: "([a-z_]+)"\.into\(\)/g),
+      ].map((m) => m[1]),
+    );
+    expect([...fields].sort()).toEqual(['levels', 'max_chars', 'pattern', 'points', 'prefix', 'scope_node_ids']);
+    for (const field of fields) {
+      const err = new QuireError(`${field} must be between 1 and 6`, 'invalid_input', {
+        reason: 'invalid_settings',
+        range: { field, min: 1, max: 6, got: 9 },
+      });
+      for (const { code, tr } of ALL) {
+        // An unlabeled field would print its core name where the label goes.
+        const unlabeled = [
+          tr.t('errors.valueBetween', { field: field.charAt(0).toUpperCase() + field.slice(1), min: '1', max: '6' }),
+          tr.t('errors.lengthBetween', { field, min: '1', max: '6' }),
+        ];
+        expect(unlabeled, `${code}:${field}`).not.toContain(humanizeError(err, tr.t).message);
+      }
+    }
+    const prefix = new QuireError('prefix must be between 1 and 256', 'invalid_input', {
+      reason: 'invalid_settings',
+      range: { field: 'prefix', min: 1, max: 256, got: 0 },
+    });
+    expectLocalized(prefix, (t) =>
+      t('errors.lengthBetween', { field: t('chapterSplit.prefixLabel'), min: '1', max: '256' }),
+    );
+  });
+
+  it('reads an invalid chapter break pattern as a localized sentence that keeps the engine cause', () => {
+    const err = new QuireError('pattern is not a valid regular expression: unclosed group', 'invalid_input', {
+      reason: 'invalid_pattern',
+    });
+    expectLocalized(err, (t) => t('errors.invalidPattern', { cause: 'unclosed group' }));
+  });
+
+  it('names the size limit of a chapter break pattern that compiles too large', () => {
+    const err = new QuireError('pattern compiles past the 1048576-byte limit', 'invalid_input', {
+      reason: 'pattern_too_complex',
+      limit: MIB,
+    });
+    expectLocalized(err, (t) => t('errors.patternTooComplex', { size: formatByteLimit(MIB, t) }));
+    expect(humanizeError(err, en.t).message).toBe('This pattern is too complex: it needs more than 1 MB. Simplify it.');
+  });
+
   it('labels MCP schema range errors by the core field their argument path ends in', () => {
     const mcpRange = (r: RangeViolation) =>
       new QuireError(`${r.field} must be between ${r.min} and ${r.max}`, 'invalid_input', {
@@ -1576,18 +1627,12 @@ describe('formatSmartTypographyToast', () => {
     }
   });
 
-  it('gives per-format single-chapter heading guidance and table truncation notes across all 5 locales', () => {
-    // HTML users are never told to add `# `.
-    const htmlNoHeadings = {
+  it('points every headingless import to Split Chapters, never to source edits, and notes table truncation across all 5 locales', () => {
+    const noHeadings = (format: 'html' | 'docx' | 'markdown' | 'plain_text') => ({
       code: 'general' as const,
       message: 'raw',
-      detail: { kind: 'import_no_headings_single_chapter' as const, format: 'html' as const },
-    };
-    const docxNoHeadings = {
-      code: 'general' as const,
-      message: 'raw',
-      detail: { kind: 'import_no_headings_single_chapter' as const, format: 'docx' as const },
-    };
+      detail: { kind: 'import_no_headings_single_chapter' as const, format },
+    });
     const tableTruncated = {
       code: 'dropped_content' as const,
       message: 'raw',
@@ -1597,25 +1642,19 @@ describe('formatSmartTypographyToast', () => {
         max_columns: 64,
       },
     };
-    for (const { code, tr } of [{ code: 'en', tr: en }, ...NON_ENGLISH]) {
-      const htmlMsg = formatStructuredWarning(htmlNoHeadings, tr);
-      expect(htmlMsg, `${code}:html`).toContain('<h1>');
-      expect(htmlMsg, `${code}:html`).toContain('<h2>');
-      expect(htmlMsg, `${code}:html`).not.toContain('# ');
-      expect(htmlMsg, `${code}:html`).not.toContain('—');
-
-      const docxMsg = formatStructuredWarning(docxNoHeadings, tr);
-      expect(docxMsg, `${code}:docx`).not.toContain('# ');
-      expect(docxMsg, `${code}:docx`).not.toContain('—');
+    for (const { code, tr } of ALL) {
+      for (const format of ['html', 'docx', 'markdown', 'plain_text'] as const) {
+        const msg = formatStructuredWarning(noHeadings(format), tr);
+        expect(msg, `${code}:${format}`).toContain(tr.t('chapterSplit.title'));
+        expect(msg, `${code}:${format}`).not.toMatch(/#|<h\d/);
+        expect(msg, `${code}:${format}`).not.toContain('—');
+        if (code !== 'en') expectCleanTranslated(code, msg);
+      }
 
       const tblMsg = formatStructuredWarning(tableTruncated, tr);
       expect(tblMsg, `${code}:table`).toContain('64');
       expect(tblMsg, `${code}:table`).not.toContain('—');
-      if (code !== 'en') {
-        expectCleanTranslated(code, htmlMsg);
-        expectCleanTranslated(code, docxMsg);
-        expectCleanTranslated(code, tblMsg);
-      }
+      if (code !== 'en') expectCleanTranslated(code, tblMsg);
     }
   });
 

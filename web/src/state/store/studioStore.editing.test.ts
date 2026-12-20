@@ -27,7 +27,7 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
     })],
     ['renaming', (s) => s.updateNode(1, 'Changed')],
     ['merging', (s) => s.mergeNodeWithPrevious(2)],
-    ['splitting', (s) => s.splitChapterAtHeading(1, 1)],
+    ['splitting', (s) => s.splitChaptersAt([{ node_id: 1, block_index: 1, keep_block: false }])],
     ['editing a block', (s) => s.editBlock(1, 0, 'Updated')],
     ['deleting a block', (s) => s.deleteBlock(1, 0)],
     ['deleting multiple blocks', (s) => s.deleteBlocks(1, [0, 1])],

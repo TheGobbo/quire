@@ -114,10 +114,10 @@ test.describe('Chapter Boundaries, Untitled Labels & Structure Decision', () => 
     await expect(page.getByTestId('text-edit-view')).toBeVisible();
 
     const headingCard = page.locator('[data-testid^="block-card-"]').filter({
-      has: page.locator('[data-testid^="split-at-heading-"]'),
+      hasText: /Second Movement/,
     }).first();
     await headingCard.hover();
-    const splitBtn = headingCard.locator('[data-testid^="split-at-heading-"]');
+    const splitBtn = headingCard.locator('[data-testid^="split-chapter-"]');
     await expect(splitBtn).toBeVisible();
     await expect(splitBtn).toBeEnabled();
     await expectCleanAudit(page, 'text-view-split-button');

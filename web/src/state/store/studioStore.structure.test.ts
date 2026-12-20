@@ -31,7 +31,7 @@ describe('structural writes', () => {
     ['organizeLiteraryGroup', (s) => s.organizeGroup('part', 'Part', [1, 2])],
     ['ungroupLiterary', (s) => s.ungroupLiterary(3)],
     ['mergeLiteraryWithPrevious', (s) => s.mergeNodeWithPrevious(2)],
-    ['splitAt', (s) => s.splitChapterAtHeading(1, 1)],
+    ['splitAt', (s) => s.splitChaptersAt([{ node_id: 1, block_index: 1, keep_block: false }])],
     ['setPhysicalSplits', (s) => s.setPhysicalSplits([{ title: 'Book', node_ids: [1] }])],
   ] as const satisfies ReadonlyArray<[keyof QuireClient, (s: StudioStore) => Promise<unknown>]>;
 
@@ -369,8 +369,8 @@ describe('createStudioStore (chapter boundaries)', () => {
     const { client, handle, store } = await openStore();
     store.getState().setCanvasView('edit');
 
-    expect(await store.getState().splitChapterAtHeading(1, 2)).toBe(true);
-    expect(client.splitAt).toHaveBeenCalledWith([{ node_id: 1, block_index: 2, keep_block: false }]);
+    expect(await store.getState().splitChaptersAt([{ node_id: 1, block_index: 2, keep_block: false }])).toBe(true);
+    expect(client.splitAt).toHaveBeenCalledWith([{ node_id: 1, block_index: 2, keep_block: false }], undefined);
     expect(store.getState().selectedNodeId).toBe(99);
     expect(store.getState().activeChapter?.node_id).toBe(99);
     expect(store.getState().lastToast).toBe('Split off "Second Half" as a new chapter');
@@ -382,7 +382,7 @@ describe('createStudioStore (chapter boundaries)', () => {
     expect(store.getState().capabilities.can_typeset).toBe(false);
 
     expect(await store.getState().mergeNodeWithPrevious(2)).toBe(false);
-    expect(await store.getState().splitChapterAtHeading(1, 0)).toBe(false);
+    expect(await store.getState().splitChaptersAt([{ node_id: 1, block_index: 0, keep_block: false }])).toBe(false);
     expect(client.mergeLiteraryWithPrevious).not.toHaveBeenCalled();
     expect(client.splitAt).not.toHaveBeenCalled();
     handle.dispose();
@@ -393,7 +393,7 @@ describe('createStudioStore (chapter boundaries)', () => {
     store.getState().setTextDraft('2:0', 'Unsaved edit');
 
     expect(await store.getState().mergeNodeWithPrevious(2)).toBe(false);
-    expect(await store.getState().splitChapterAtHeading(1, 2)).toBe(false);
+    expect(await store.getState().splitChaptersAt([{ node_id: 1, block_index: 2, keep_block: false }])).toBe(false);
     expect(client.mergeLiteraryWithPrevious).not.toHaveBeenCalled();
     expect(client.splitAt).not.toHaveBeenCalled();
     expect(store.getState().textDrafts).toEqual({ '2:0': expect.anything() });
@@ -452,7 +452,7 @@ describe('createStudioStore (chapter boundaries)', () => {
       skippedKeys: ['1:2:0', '99:0:0', '7:0:0'],
       skipsResetChapter: null,
     });
-    expect(await store.getState().splitChapterAtHeading(1, 2)).toBe(true);
+    expect(await store.getState().splitChaptersAt([{ node_id: 1, block_index: 2, keep_block: false }])).toBe(true);
     expect(store.getState().editTool.skippedKeys).toEqual(['7:0:0']);
     expect(store.getState().editTool.rescanToken).toBe(rescanBefore + 2);
     handle.dispose();

@@ -34,7 +34,7 @@ export interface SplitsOptionsContext {
   /** Title of the first group a split falls inside while Keep groups is on. */
   insideGroupTitle: string | null;
   onSuggest: () => void;
-  /** Content under the settings (the chapter list on a phone, where the stage has no room). */
+  /** Content under the settings: the Split Chapters note, and the chapter list on a phone, where the stage has no room. */
   after?: ReactNode;
 }
 

@@ -1,7 +1,7 @@
 import { type ReactNode, useEffect, useRef, useState } from 'react';
 import styles from './ToolIntro.module.css';
 
-export type ToolIntroId = 'smart' | 'inspector';
+export type ToolIntroId = 'smart' | 'chapters' | 'inspector';
 
 /** Remembers, per tool, that the learner has used it once. */
 export function toolIntroKey(tool: ToolIntroId): string {

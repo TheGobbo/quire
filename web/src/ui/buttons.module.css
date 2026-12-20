@@ -549,6 +549,17 @@
   font-variant-numeric: tabular-nums;
 }
 
+.iconDot {
+  position: absolute;
+  inset-block-start: -2px;
+  inset-inline-end: -4px;
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--q-accent-fill);
+  box-shadow: 0 0 0 1.5px var(--q-bg-ribbon);
+}
+
 /* Oklab keeps the accent's hue; an oklch blend with the near-grey surface can drift it. */
 .iconCountBadgeAccent {
   border-color: var(--q-accent);

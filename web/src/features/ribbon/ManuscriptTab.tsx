@@ -8,6 +8,7 @@ import {
   Image as ImageIcon,
   Merge,
   Pencil,
+  Scissors,
   SmartTypography,
   Split,
 } from '@/ui/icons';
@@ -49,6 +50,8 @@ export function ManuscriptTab({ dialogController }: { dialogController: Structur
     openQuickFind,
     closeQuickFind,
     closeEditReview,
+    openSplitChapters,
+    splitHint,
     setImagesModalOpen,
   } = useStudioShallow((s) => ({
     structure: s.structure,
@@ -70,6 +73,8 @@ export function ManuscriptTab({ dialogController }: { dialogController: Structur
     openQuickFind: s.openQuickFind,
     closeQuickFind: s.closeQuickFind,
     closeEditReview: s.closeEditReview,
+    openSplitChapters: s.openSplitChapters,
+    splitHint: Boolean(s.structure?.single_chapter_split_hint),
     setImagesModalOpen: s.setImagesModalOpen,
   }));
 
@@ -133,6 +138,7 @@ export function ManuscriptTab({ dialogController }: { dialogController: Structur
   );
   const lowDpiText = lowDpiCount > 0 ? tp('images.warningCount', lowDpiCount) : '';
   const findActive = editFindBarOpen || rightToolPanel === 'find';
+  const splitActive = rightToolPanel === 'chapters';
 
   return (
     <QToolbar
@@ -232,6 +238,20 @@ export function ManuscriptTab({ dialogController }: { dialogController: Structur
             }
           }}
           {...cmdLabel(t('structure.mergePrevious'))}
+        />
+        <QButton
+          variant="ribbon"
+          icon={<QBadgedIcon icon={<Scissors />} count={0} dot={splitHint} testId="split-chapters-hint" />}
+          title={splitHint ? t('tip.splitChaptersHint') : t('tip.splitChapters')}
+          active={splitActive}
+          pressed={splitActive}
+          disabled={!canTypeset || structuralBusy}
+          testId="ribbon-split-chapters"
+          onClick={() => {
+            if (splitActive) closeEditReview('close');
+            else openSplitChapters();
+          }}
+          {...cmdLabel(t('chapterSplit.title'))}
         />
         <QButton
           variant="ribbon"

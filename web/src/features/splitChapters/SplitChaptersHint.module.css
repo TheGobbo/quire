@@ -1,0 +1,11 @@
+/* A quiet note that offers Split Chapters where a long single chapter shows. */
+.hint {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--q-space-1) var(--q-space-2);
+  margin: 0;
+  font-size: var(--q-text-xs);
+  line-height: var(--q-leading-sm);
+  color: var(--q-ink-secondary);
+}

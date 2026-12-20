@@ -5,6 +5,7 @@ import type { NodeSummary, StructureReport, VolumeEstimate } from '@/client/type
 import { buildSignatureRuns } from '@/features/canvas/signatureRuns';
 import { revealCurrentSignature, useActiveSignature } from '@/features/canvas/useActiveSignature';
 import { type ProofingTool, proofingTool } from '@/features/editReview/proofingTools';
+import { SplitChaptersHint } from '@/features/splitChapters/SplitChaptersHint';
 import { pageRefFormatter, useI18n } from '@/i18n';
 import { bulkBoilerplateIds, findAncestorIds, nodeDisplayTitle } from '@/state/structureTree';
 import { type LeftPaneTab, useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
@@ -664,7 +665,8 @@ function ChaptersView({
     selectedNodeId,
     editFindBarOpen,
     rightToolPanel,
-    nodeMatchCounts,
+    reviewMatchCounts,
+    splitByNode,
     selectNode,
     selectVolume,
     setNodeExcluded,
@@ -676,13 +678,21 @@ function ChaptersView({
     selectedNodeId: s.selectedNodeId,
     editFindBarOpen: s.editFindBarOpen,
     rightToolPanel: s.rightToolPanel,
-    nodeMatchCounts: s.editTool.nodeMatchCounts,
+    reviewMatchCounts: s.editTool.nodeMatchCounts,
+    splitByNode: s.rightToolPanel === 'chapters' ? s.splitTool.scanReport?.by_node : undefined,
     selectNode: s.selectNode,
     selectVolume: s.selectVolume,
     setNodeExcluded: s.setNodeExcluded,
     loadMoreTreeNodes: s.loadMoreTreeNodes,
     loadAllTreeNodes: s.loadAllTreeNodes,
   }));
+  // Split Chapters counts the chapter breaks each chapter holds; the text reviews count changes.
+  const nodeMatchCounts = useMemo(
+    () => splitByNode
+      ? Object.fromEntries(splitByNode.map((entry) => [entry.node_id, entry.candidates]))
+      : reviewMatchCounts,
+    [splitByNode, reviewMatchCounts],
+  );
   const showMatchBadges = editFindBarOpen || rightToolPanel !== null;
   const hasAnyMatchCounts = showMatchBadges && Object.keys(nodeMatchCounts).length > 0;
   const { shelves, selectedVolId, expandedIds, setExpandedIds, isBookOpen, toggleBook, excludedOpen, setExcludedOpen } =
@@ -861,6 +871,14 @@ function ChaptersView({
           testId="literary-tree"
           onChange={NOOP_SELECT}
           onActivate={activateRow}
+        />
+        <SplitChaptersHint
+          testId="pane-split-chapters-hint"
+          className={styles.splitHint}
+          onOpen={(open) => {
+            open();
+            onSelectItem?.();
+          }}
         />
         {structure.tree_truncated && (
           <div className={styles.treeLoadMore}>

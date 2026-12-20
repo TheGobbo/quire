@@ -512,7 +512,7 @@ const WORKS: Work[] = [
   {
     name: 'splitting a chapter at a heading',
     covers: refreshCovers,
-    run: (s) => s.splitChapterAtHeading(2, 1),
+    run: (s) => s.splitChaptersAt([{ node_id: 2, block_index: 1, keep_block: false }]),
   },
   {
     name: 'grouping chapters',

@@ -726,7 +726,7 @@ describe('text writes and chapter refreshes', () => {
   const changes: [string, (state: StudioStore) => Promise<unknown>][] = [
     ['undo', (s) => s.undo()],
     ['redo', (s) => s.redo()],
-    ['split', (s) => s.splitChapterAtHeading(1, 1)],
+    ['split', (s) => s.splitChaptersAt([{ node_id: 1, block_index: 1, keep_block: false }])],
     ['merge', (s) => s.mergeNodeWithPrevious(2)],
     ['cleanup', (s) => s.applySmartTypography({ dryRun: false })],
     ['replace', (s) => s.replaceText({

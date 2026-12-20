@@ -236,7 +236,16 @@ const FIELD_LABELS: Record<string, MessageKey> = {
   'sewing_marks.margin_mm': 'impose.sewingMargin',
   'sewing_marks.tape_width_mm': 'impose.sewingTape',
   signature_index: 'errors.field.signatureIndex',
+  max_chars: 'chapterSplit.maxLength',
+  levels: 'chapterSplit.levels',
+  prefix: 'chapterSplit.prefixLabel',
+  pattern: 'chapterSplit.rule.regex',
+  points: 'chapterSplit.field.points',
+  scope_node_ids: 'chapterSplit.field.scope',
 };
+
+/** Fields whose bounds count characters although the core reports no unit. */
+const CHARACTER_FIELDS = new Set(['prefix', 'pattern']);
 
 const COUNTED_UNITS: Partial<Record<NonNullable<RangeViolation['unit']>, MessageKey>> = {
   characters: 'errors.field.characters',
@@ -271,6 +280,9 @@ function formatRange(range: RangeViolation, t: Translate): string {
   const label = key ? t(key) : field;
   if (unit === 'characters' && min === 0) {
     return t('errors.maxCharacters', { field: label, max });
+  }
+  if (CHARACTER_FIELDS.has(rangeFieldPath(field).split('.').pop() ?? '')) {
+    return t('errors.lengthBetween', { field: label, min: String(min), max: String(max) });
   }
   const unitKey = unit && COUNTED_UNITS[unit];
   let maxText = unit ? `${max} ${unitKey ? t(unitKey) : unit}` : String(max);
@@ -370,6 +382,12 @@ function localize(err: QuireError, t: Translate): string | HumanError | null {
   if (reason === 'would_empty_book') return t('errors.wouldEmptyBook', { dialog: t('structure.explicitTitle') });
   if (reason === 'page_hidden') return t('errors.pageHidden');
   if (reason === 'invalid_inline_markup') return t('errors.markupInvalid');
+  if (reason === 'invalid_pattern') {
+    // The core names the fault after its own lead-in, in the regular expression's terms.
+    const lead = err.message.indexOf(': ');
+    const cause = (lead < 0 ? err.message : err.message.slice(lead + 2)).trim();
+    return t('errors.invalidPattern', { cause });
+  }
   if (detail.room) return formatRoom(detail.room, t);
   if (detail.range) return formatRange(detail.range, t);
   if (reason === 'pdf_page_tree_limit' && limit !== undefined) {
@@ -408,6 +426,7 @@ function localize(err: QuireError, t: Translate): string | HumanError | null {
     const size = formatByteLimit(limit, t);
     if (reason === 'combine_too_large') return t('errors.combineTooLarge', { size });
     if (reason === 'image_too_large') return t('errors.imageTooLarge', { size });
+    if (reason === 'pattern_too_complex') return t('errors.patternTooComplex', { size });
     if (code === 'project_archive_full') return t('errors.projectArchiveFull', { size });
     if (code === 'payload_too_large') return t('errors.requestTooLarge', { size });
   }
@@ -1147,16 +1166,8 @@ function formatWarningDetail(detail: WarningDetail, i18n: WarningI18n): string {
       return t('warn.archiveNewerVersion', { found: detail.found, supported: detail.supported });
     case 'import_title_paragraph_removed':
       return t('warn.importTitleParagraphRemoved', { title: detail.title });
-    case 'import_no_headings_single_chapter': {
-      const format = formatSourceFormatLabel(detail.format, t);
-      if (detail.format === 'html') {
-        return t('warn.importNoHeadingsSingleChapterHtml', { format });
-      }
-      if (detail.format === 'docx') {
-        return t('warn.importNoHeadingsSingleChapterDocx', { format });
-      }
-      return t('warn.importNoHeadingsSingleChapter', { format });
-    }
+    case 'import_no_headings_single_chapter':
+      return t('warn.importNoHeadingsSingleChapter', { format: formatSourceFormatLabel(detail.format, t) });
     case 'import_structure_summary': {
       const format = formatSourceFormatLabel(detail.format, t);
       const chapters = tp('warn.importChaptersCount', detail.chapter_count, {

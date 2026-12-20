@@ -1,8 +1,12 @@
 import { vi } from 'vitest';
 import type {
+  ChapterBreakCandidate,
+  ChapterBreakReport,
   ChapterPreview,
   ChapterView,
   QuireClient,
+  SplitLiteraryResult,
+  SplitPoint,
   StructureReport,
   VolumeSettingsView,
 } from '@/client/types';
@@ -112,6 +116,67 @@ export function makePreview(nodeId: number): ChapterPreview {
     truncated: false,
     svgs: ['<svg></svg>'],
     warnings: [],
+  };
+}
+
+/** A chapter break at `blockIndex`; block 0 renames its chapter instead of adding one. */
+export function makeChapterBreak(
+  nodeId: number,
+  blockIndex: number,
+  extra?: Partial<ChapterBreakCandidate>,
+): ChapterBreakCandidate {
+  return {
+    node_id: nodeId,
+    block_index: blockIndex,
+    block_kind: 'paragraph',
+    centered: false,
+    bold: false,
+    title: `Chapter ${blockIndex}`,
+    retitles_opening: blockIndex === 0,
+    resulting_words: 100,
+    preview_snippet: 'It was a dark night.',
+    ...extra,
+  };
+}
+
+export function makeChapterBreakReport(
+  candidates: ChapterBreakCandidate[],
+  stateVersion = 0,
+): ChapterBreakReport {
+  const byNode = new Map<number, number>();
+  for (const c of candidates) byNode.set(c.node_id, (byNode.get(c.node_id) ?? 0) + 1);
+  return {
+    state_version: stateVersion,
+    total_candidates: candidates.length,
+    truncated: false,
+    by_node: [...byNode].map(([node_id, count]) => ({ node_id, candidates: count })),
+    candidates,
+  };
+}
+
+/**
+ * The split of chapter 1 at `points`, as the core reports it: the source chapter, then one new
+ * chapter (ids from 100, `10 * block` words) per point past block 0.
+ */
+export function makeSplitPlan(points: readonly Pick<SplitPoint, 'node_id' | 'block_index'>[]): SplitLiteraryResult {
+  const created = points.filter((p) => p.block_index > 0);
+  return {
+    state_version: 0,
+    nodes_created: created.length,
+    nodes_retitled: points.length - created.length,
+    created_node_ids: created.map((_, i) => 100 + i),
+    retitled_node_ids: points.filter((p) => p.block_index === 0).map((p) => p.node_id),
+    first_affected_node_id: points[0]?.node_id ?? 1,
+    chapters: [
+      { node_id: 1, title: 'Chapter 0', words: 50, blocks: 2, created: false },
+      ...created.map((p, i) => ({
+        node_id: 100 + i,
+        title: `Chapter ${p.block_index}`,
+        words: 10 * p.block_index,
+        blocks: 2,
+        created: true,
+      })),
+    ],
   };
 }
 

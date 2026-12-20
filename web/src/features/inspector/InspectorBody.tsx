@@ -50,6 +50,7 @@ import {
   Split,
 } from '@/ui/icons';
 import { ToolIntro } from '@/features/panels/ToolIntro';
+import { SplitChaptersHint } from '@/features/splitChapters/SplitChaptersHint';
 import { InspectorImagesSection } from './InspectorImagesSection';
 import { InspectorOverridesSection } from './InspectorOverridesSection';
 import { CappedSectionList, InspectorBrief, InspectorRow } from './InspectorRow';
@@ -225,6 +226,8 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
   );
 
   const structureDecision = isPdfProject ? null : (structure?.structure_decision ?? null);
+  const joinedSpineFiles = structureDecision?.toc?.joined_spine_files ?? 0;
+  const splitHint = structure?.single_chapter_split_hint === true;
   const sourceFormat = structure?.source_format;
   const handleCopyImportReport = useCallback(async () => {
     if (!structure || isPdfProject) return;
@@ -1013,7 +1016,7 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
               renderRow={renderWarning}
             />
           )}
-          {(infoNotes.length > 0 || structureDecision || hasImportWarnings) && (
+          {(infoNotes.length > 0 || structureDecision || hasImportWarnings || splitHint) && (
             <div className={styles.importFoot}>
               <div className={styles.rowDetail}>
                 {infoNotes.length > 0 && (
@@ -1044,6 +1047,14 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
                     />
                   </p>
                 )}
+                {joinedSpineFiles > 0 && (
+                  <p data-testid="inspector-joined-spine-files">
+                    {i18n.tp('inspector.joinedSpineFiles', joinedSpineFiles, {
+                      count: formatNumber(joinedSpineFiles, 0),
+                    })}
+                  </p>
+                )}
+                <SplitChaptersHint testId="inspector-split-chapters-hint" />
               </div>
               {hasImportWarnings && (
                 <QButton

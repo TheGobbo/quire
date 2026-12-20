@@ -72,10 +72,10 @@ function measureTab(page: Page, tab: string): Promise<TabMetrics> {
       }
       return px;
     };
-    // Only File uses compact widths. A tab's own CSS cannot redefine its expected width.
-    const compactFile = tabId === 'file' && matchMedia('(max-width: 1180px)').matches;
-    const btnW = readTokenPx(compactFile ? '--q-ribbon-btn-w-compact' : '--q-ribbon-btn-w');
-    const btnWWide = readTokenPx(compactFile ? '--q-ribbon-btn-w-compact-wide' : '--q-ribbon-btn-w-wide');
+    // Only File and Manuscript use compact widths. A tab's own CSS cannot redefine its expected width.
+    const compactTab = (tabId === 'file' || tabId === 'manuscript') && matchMedia('(max-width: 1180px)').matches;
+    const btnW = readTokenPx(compactTab ? '--q-ribbon-btn-w-compact' : '--q-ribbon-btn-w');
+    const btnWWide = readTokenPx(compactTab ? '--q-ribbon-btn-w-compact-wide' : '--q-ribbon-btn-w-wide');
     const commands = [
       ...toolbar.querySelectorAll<HTMLElement>(
         '[data-q-slot="button"][data-q-variant="ribbon"], [data-q-slot="button"][data-q-variant="ribbonPrimary"]',

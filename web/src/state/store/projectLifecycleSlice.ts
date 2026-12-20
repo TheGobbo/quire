@@ -23,6 +23,7 @@ import {
   currentReport,
   findFirstLeafNodeId,
   initialEditToolState,
+  initialSplitToolState,
   MEMORY_PROFILE_VIEW,
   sniffDroppedFileKind,
   structureSlicePatch,
@@ -205,6 +206,7 @@ export function createProjectLifecycleSlice(
     rightToolPanel: null,
     editFindBarOpen: false,
     editTool: initialEditToolState(),
+    splitTool: initialSplitToolState(),
     pendingCombineFiles: null,
   });
 
@@ -725,7 +727,14 @@ export function createProjectLifecycleSlice(
     } else {
       const count =
         report.volumes.reduce((sum, v) => sum + v.chapter_count, 0) || report.chapter_count;
-      h.pushToast('ok', deps.i18n.tp('toast.importedChapters', count, { title: report.title }));
+      // A book that reads as one long chapter offers Split Chapters right where the import lands.
+      h.pushToast(
+        'ok',
+        deps.i18n.tp('toast.importedChapters', count, { title: report.title }),
+        report.single_chapter_split_hint
+          ? { label: deps.i18n.t('chapterSplit.title'), onClick: () => get().openSplitChapters() }
+          : undefined,
+      );
     }
   };
 

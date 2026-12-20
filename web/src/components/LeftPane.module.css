@@ -368,6 +368,10 @@ button.volumeCard:disabled {
   padding: 8px;
 }
 
+.splitHint {
+  padding: 4px 8px 8px;
+}
+
 /* "In print" ink checkbox: membership mark in primary ink on --q-bg-active when checked. */
 .treeExcludeBtn {
   display: inline-grid;

@@ -865,7 +865,7 @@ describe('inspectorWarnings', () => {
     const enReport = buildImportReport(mockStructure, enI18n);
     expect(enReport).toContain('Field Notes');
     expect(enReport).toContain(enI18n.t('import.format.plain_text'));
-    expect(enReport).toContain('# ');
+    expect(enReport).toContain(enI18n.t('chapterSplit.title'));
     expect(enReport).not.toContain('—');
 
     for (const loc of [ptI18n, esI18n, frI18n, deI18n]) {

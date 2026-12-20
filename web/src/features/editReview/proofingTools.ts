@@ -42,6 +42,14 @@ const TextDiffRulesPane = lazy(() =>
 const TextDiffReviewBody = lazy(() =>
   import('./TextDiffReviewBody').then((m) => ({ default: m.TextDiffReviewBody })),
 );
+const SplitRulesPane = lazy(() =>
+  import('@/features/splitChapters/SplitRulesPane').then((m) => ({ default: m.SplitRulesPane })),
+);
+const SplitChaptersReviewBody = lazy(() =>
+  import('@/features/splitChapters/SplitChaptersReviewBody').then((m) => ({
+    default: m.SplitChaptersReviewBody,
+  })),
+);
 
 /**
  * One entry per proofing tool. This module loads with the Studio, so entries hold only titles and
@@ -50,6 +58,7 @@ const TextDiffReviewBody = lazy(() =>
 const PROOFING_TOOLS: { [T in ProofingTool]: ProofingToolEntry<T> } = {
   smart: { titleKey: 'edit.smartTypography', RulesPane: TextDiffRulesPane, ReviewBody: TextDiffReviewBody },
   find: { titleKey: 'edit.findReplace', RulesPane: TextDiffRulesPane, ReviewBody: TextDiffReviewBody },
+  chapters: { titleKey: 'chapterSplit.title', RulesPane: SplitRulesPane, ReviewBody: SplitChaptersReviewBody },
 };
 
 /** Keeps the entry's components typed for `tool`, so `<entry.ReviewBody tool={tool} />` checks. */

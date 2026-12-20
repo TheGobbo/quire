@@ -2,11 +2,12 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { QuireError, type StructureReport } from '@/client/types';
 import { formatBookChanges, humanizeError } from '@/client/humanizeError';
 import { FullTreeDialog } from '@/features/FullTreeDialog';
+import { SplitChaptersHint } from '@/features/splitChapters/SplitChaptersHint';
 import treeStyles from '@/features/FullTreeDialog.module.css';
 import { useDirtyGuard, useDirtyState, useReportDirty } from '@/features/useDirtyGuard';
 import { useI18n } from '@/i18n';
 import { activeModalOf, useStudioShallow } from '@/state/studioStore';
-import { QBadge, QButton, QOptionsDialog, usePhoneLayout } from '@/ui';
+import { QBadge, QButton, QOptionsDialog, useOptionsDialogActions, usePhoneLayout } from '@/ui';
 import { TriangleAlert } from '@/ui/icons';
 import {
   buildSplitsSections,
@@ -21,6 +22,17 @@ import styles from './Splits.module.css';
 
 // The shell's stage needs the xl frame's definite height to give the chapter list its room.
 const DIALOG_SIZE = 'xl';
+
+/**
+ * A book that reads as one long chapter has no chapter boundary to split books at: Split Chapters
+ * comes first. It leaves through the dialog's guard, as Close does.
+ */
+function SplitChaptersLink() {
+  const dialog = useOptionsDialogActions();
+  return (
+    <SplitChaptersHint testId="split-books-split-chapters-hint" onOpen={(open) => dialog.requestCloseAnd(open)} />
+  );
+}
 
 interface SplitBooksEditorProps {
   structure: StructureReport;
@@ -97,7 +109,12 @@ function SplitBooksEditor({ structure, initialTargetPages, onRefresh, onClose }:
     suggestionApplied: editor.barMatchesSuggestion,
     insideGroupTitle: editor.insideGroupTitle,
     onSuggest: editor.suggest,
-    after: phone ? <SplitsList editor={editor} /> : undefined,
+    after: (
+      <>
+        <SplitChaptersLink />
+        {phone && <SplitsList editor={editor} />}
+      </>
+    ),
   });
 
   const refresh = applying ? undefined : onRefresh;

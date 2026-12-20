@@ -16,6 +16,7 @@ import {
 } from '@/ui/icons';
 import {
   type Dispatch,
+  Fragment,
   memo,
   type ReactNode,
   type RefObject,
@@ -30,20 +31,25 @@ import {
 } from 'react';
 import { createPortal, flushSync } from 'react-dom';
 import type {
+  ChapterBreakCandidate,
   BlockAlignPatch,
   EditBlockOptions,
   EditBlockResult,
   ImageDiagnostic,
   PlainSpanKind,
   ReadableBlock,
+  SplitChapterUnavailableReason,
+  SplitPoint,
   TextFormat,
 } from '@/client/types';
 import { QuickFindBar } from '@/features/editReview/QuickFindBar';
+import { UNAVAILABLE_REASONS } from '@/features/splitChapters/splitChaptersModel';
 import { detectVisitorPlatform } from '@/features/panels/visitorPlatform';
 import type { ParagraphPractice } from '@/features/tutorial/useParagraphPractice';
 import { TextChangeMarks } from '@/features/tutorial/TextChangeMarks';
 import { type MessageKey, numberFormat, type Translate, useI18n } from '@/i18n';
 import { blockEnd, firstBlock } from '@/state/store/chapterWindow';
+import { splitCandidateKey } from '@/state/store/helpers';
 import { remapDeletedBlockKey } from '@/state/store/runtimeHelpers';
 import { draftLostTarget } from '@/state/store/textWrites';
 import type { EditTextMark, TextDraft } from '@/state/store/types';
@@ -59,6 +65,7 @@ import {
   useCoarsePointer,
   usePhoneLayout,
 } from '@/ui';
+import { QMenu } from '@/ui/QMenu';
 import studioStyles from '@/components/studio.module.css';
 import { DraftRecovery } from './DraftRecovery';
 import { InlineRuns } from './InlineRuns';
@@ -83,6 +90,23 @@ export { setPhoneKeyBarHostEl };
 const EDITABLE_KINDS = new Set(['paragraph', 'heading', 'preformatted']);
 // Headings are left out: the engine already keeps every subheading with the text below it.
 const KEEP_WITH_NEXT_KINDS = new Set(['paragraph', 'preformatted', 'scene_break', 'image']);
+
+/**
+ * What a block's Scissors does, read from the core's split facts: rename the chapter from its
+ * opening block, split at a heading or scene break, or ask a paragraph how it opens the chapter.
+ * `null` draws no Scissors: nothing can start a chapter there, or nothing explains why not.
+ */
+type SpotSplit = 'rename' | 'heading' | 'sceneBreak' | 'paragraph';
+
+function spotSplitOf(block: ReadableBlock): SpotSplit | null {
+  if (block.split_retitles_chapter) return 'rename';
+  const explained = block.can_split_chapter === true || Boolean(block.split_chapter_unavailable_reason);
+  if (block.kind === 'heading') return explained ? 'heading' : null;
+  if (block.kind === 'scene_break') return explained ? 'sceneBreak' : null;
+  // Past the opening block a paragraph can always stay as the first text of an untitled chapter.
+  if (block.kind === 'paragraph' && block.index > 0) return 'paragraph';
+  return null;
+}
 
 type MarkupToolId = 'b' | 'i' | 'sup' | 'sub' | 'br' | 'fn' | 'ruby';
 
@@ -256,6 +280,49 @@ function ParagraphHint({ practice }: { practice: ParagraphPractice }) {
   );
 }
 
+/**
+ * Where Split Chapters would start a chapter, drawn above the block while its review is open:
+ * accented when checked, dashed and muted when unchecked or unavailable. It changes nothing.
+ */
+const ChapterBreakDivider = memo(function ChapterBreakDivider({
+  candidate,
+  checked,
+  active,
+  t,
+}: {
+  candidate: ChapterBreakCandidate;
+  checked: boolean;
+  active: boolean;
+  t: Translate;
+}) {
+  const title = candidate.title.trim();
+  const cue = candidate.unavailable
+    ? t(UNAVAILABLE_REASONS[candidate.unavailable])
+    : !checked
+      ? t('chapterSplit.dividerSkipped')
+      : candidate.retitles_opening
+        ? t('chapterSplit.cue.renames')
+        : t('chapterSplit.dividerNew');
+  return (
+    <div
+      className={`${styles.msChapterBreak} ${checked ? styles.msChapterBreakOn : ''} ${
+        active ? styles.msChapterBreakActive : ''
+      }`}
+      data-checked={checked}
+      data-testid={`chapter-break-${candidate.node_id}-${candidate.block_index}`}
+    >
+      <Scissors size={12} aria-hidden="true" />
+      <span className={styles.msChapterBreakCue}>{cue}</span>
+      <span
+        className={`${styles.msChapterBreakTitle} ${title ? '' : styles.msChapterBreakUntitled}`}
+        data-q-user-text={title ? '' : undefined}
+      >
+        {title || t('chapterSplit.untitled')}
+      </span>
+    </div>
+  );
+});
+
 interface BlockCardProps {
   nodeId: number;
   block: ReadableBlock;
@@ -293,7 +360,8 @@ interface BlockCardProps {
   onOpenEditor: (nodeId: number, blockIndex: number) => void;
   onToggleSelect: (nodeId: number, blockIndex: number, checked: boolean) => void;
   onToggleKeepWithNext: (nodeId: number, blockIndex: number) => Promise<void>;
-  onSplitAtHeading: (nodeId: number, blockIndex: number) => Promise<void>;
+  maxTitleChars: number;
+  onSplitChapter: (point: SplitPoint) => Promise<void>;
   onDeleteBlock: (nodeId: number, blockIndex: number) => void;
   onOpenImages: (open: boolean, focusAssetId?: string | null, focusOccurrenceKey?: string) => void;
   onMarkClick: (key: string) => void;
@@ -348,7 +416,8 @@ const BlockCard = memo(function BlockCard({
   onOpenEditor,
   onToggleSelect,
   onToggleKeepWithNext,
-  onSplitAtHeading,
+  maxTitleChars,
+  onSplitChapter,
   onDeleteBlock,
   onOpenImages,
   onMarkClick,
@@ -403,10 +472,21 @@ const BlockCard = memo(function BlockCard({
         ? t('edit.keepWithNextHiddenTip')
         : null;
   const keptWithNext = isKeptWithNext && keepWithNextBlockedTip === null;
-  const splitTip = hasAnyDraft ? t('structure.saveDraftsFirst') : t('edit.splitChapterTip');
-  // A block that opens its chapter would rename the chapter, not split it; this button only
-  // splits.
-  const canSplitHere = block.can_split_chapter === true && block.split_retitles_chapter !== true;
+  const spotSplit = spotSplitOf(block);
+  const canSplitHere = block.can_split_chapter === true;
+  const splitHeld = !canTypeset || hasAnyDraft || structuralBusy;
+  const unavailableTip = (reason: SplitChapterUnavailableReason) =>
+    reason === 'title_too_long'
+      ? t('edit.splitChapterTitleTooLongTip', { max: numberFormat(locale, 0).format(maxTitleChars) })
+      : t(UNAVAILABLE_REASONS[reason]);
+  const splitTip = (ready: string) =>
+    hasAnyDraft
+      ? t('structure.saveDraftsFirst')
+      : canSplitHere || spotSplit === 'paragraph' || !block.split_chapter_unavailable_reason
+        ? ready
+        : unavailableTip(block.split_chapter_unavailable_reason);
+  const splitAt = (keepBlock: boolean) =>
+    void onSplitChapter({ node_id: nodeId, block_index: block.index, keep_block: keepBlock });
 
   const restoreEditFocus = (previous: Element) => {
     const blockIdx = block.index;
@@ -666,7 +746,7 @@ const BlockCard = memo(function BlockCard({
           applyMarkupTool(e.target, e.key.toLowerCase() as 'b' | 'i');
           return;
         }
-        if (e.key === 'Escape' && isActive) {
+        if (e.key === 'Escape' && isActive && !e.defaultPrevented) {
           if (showPlainEnterError && !isDirty) {
             e.preventDefault();
             e.stopPropagation();
@@ -723,22 +803,53 @@ const BlockCard = memo(function BlockCard({
             onClick={() => void onToggleKeepWithNext(nodeId, block.index)}
           />
         )}
-        {block.kind === 'heading' && (
+        {spotSplit === 'paragraph' ? (
+          <QMenu<'title' | 'untitled'>
+            size="xs"
+            icon={<Scissors size={13} />}
+            ariaLabel={t('edit.splitChapterAria', { index: blockNumber })}
+            title={splitTip(t('edit.splitChapterParagraphTip'))}
+            disabled={splitHeld}
+            testId={`split-chapter-${nodeId}-${block.index}`}
+            items={[
+              {
+                value: 'title',
+                label: t('edit.splitUseAsTitle'),
+                disabled: !canSplitHere,
+                // The core gives a paragraph too long to be a title no reason: it is prose.
+                detail: canSplitHere
+                  ? undefined
+                  : unavailableTip(block.split_chapter_unavailable_reason ?? 'title_too_long'),
+                testId: `split-chapter-title-${nodeId}-${block.index}`,
+              },
+              {
+                value: 'untitled',
+                label: t('edit.splitUntitled'),
+                testId: `split-chapter-untitled-${nodeId}-${block.index}`,
+              },
+            ]}
+            onAction={(choice) => splitAt(choice === 'untitled')}
+          />
+        ) : spotSplit && (
           <QButton
             variant="ghost"
             size="xs"
             icon={<Scissors size={13} />}
-            ariaLabel={t('edit.splitChapterAria', { index: blockNumber })}
-            title={
-              canSplitHere
-                ? splitTip
-                : block.split_chapter_unavailable_reason === 'title_too_long'
-                  ? t('edit.splitChapterTitleTooLongTip')
-                  : t('edit.splitChapterUnavailableTip')
+            ariaLabel={
+              spotSplit === 'rename'
+                ? t('edit.renameChapterFromBlockAria', { index: blockNumber })
+                : t('edit.splitChapterAria', { index: blockNumber })
             }
-            disabled={!canTypeset || hasAnyDraft || structuralBusy || !canSplitHere}
-            testId={`split-at-heading-${nodeId}-${block.index}`}
-            onClick={() => void onSplitAtHeading(nodeId, block.index)}
+            title={splitTip(
+              spotSplit === 'rename'
+                ? t('edit.renameChapterFromBlockTip')
+                : spotSplit === 'sceneBreak'
+                  ? t('edit.splitChapterSceneBreakTip')
+                  : t('edit.splitChapterTip'),
+            )}
+            disabled={splitHeld || !canSplitHere}
+            testId={`split-chapter-${nodeId}-${block.index}`}
+            onClick={() => splitAt(false)}
           />
         )}
         <QButton
@@ -1192,7 +1303,7 @@ export function TextEditView({
     editBlock,
     deleteBlock,
     deleteBlocks,
-    splitChapterAtHeading,
+    splitChaptersAt,
     structuralBusy,
     toggleKeepWithNext,
     loadMoreBlocks,
@@ -1201,6 +1312,9 @@ export function TextEditView({
     inspectorPeekActive,
     setPhoneKeyBarActive,
     reviewPanel,
+    splitReport,
+    splitExcluded,
+    splitActiveKey,
   } = useStudioShallow((s) => ({
     runtime: s.runtime,
     canTypeset: s.capabilities.can_typeset,
@@ -1236,27 +1350,31 @@ export function TextEditView({
     editBlock: s.editBlock,
     deleteBlock: s.deleteBlock,
     deleteBlocks: s.deleteBlocks,
-    splitChapterAtHeading: s.splitChapterAtHeading,
+    splitChaptersAt: s.splitChaptersAt,
     structuralBusy: s.structuralBusy,
     toggleKeepWithNext: s.toggleKeepWithNext,
     loadMoreBlocks: s.loadMoreBlocks,
     images: s.images,
     editPeeking: s.rightToolPanel !== null && s.editTool.peeking,
     reviewPanel: s.rightToolPanel,
+    splitReport: s.rightToolPanel === 'chapters' ? s.splitTool.scanReport : null,
+    splitExcluded: s.splitTool.excludedKeys,
+    splitActiveKey: s.splitTool.activeCandidateKey,
     inspectorPeekActive: s.inspectorPeek !== null,
     setPhoneKeyBarActive: s.setPhoneKeyBarActive,
   }));
 
-  // While a review (Smart Typography or Find & Replace) is open, Text view shows the chapter as
-  // the changes leave it (After) or as it is (Now). Each opening of a review starts on Now, where
-  // the marks show what will change before the learner reads the result.
+  // While a text review (Smart Typography or Find & Replace) is open, Text view shows the chapter
+  // as the changes leave it (After) or as it is (Now). Each opening of a review starts on Now,
+  // where the marks show what will change before the learner reads the result.
+  const textReview = reviewPanel === 'smart' || reviewPanel === 'find';
   const [resultView, setResultView] = useState<'now' | 'after'>('now');
   const [resultViewPanel, setResultViewPanel] = useState(reviewPanel);
   if (resultViewPanel !== reviewPanel) {
     setResultViewPanel(reviewPanel);
     setResultView('now');
   }
-  const showResult = reviewPanel !== null && resultView === 'after';
+  const showResult = textReview && resultView === 'after';
 
   const isPhone = usePhoneLayout();
   const keyBarHost = useSyncExternalStore(
@@ -1272,7 +1390,22 @@ export function TextEditView({
   }, [structure, selectedNodeId]);
 
   const chapterNodeId = activeChapter?.node_id ?? null;
+  // Split Chapters candidates of this chapter by block, while the scan still describes its text.
+  const reviewVersion = structure?.review_version ?? 0;
+  const chapterBreaks = useMemo(() => {
+    if (!splitReport || !activeChapter || splitReport.state_version < reviewVersion) return null;
+    if (activeChapter.state_version !== undefined && activeChapter.state_version < reviewVersion) return null;
+    const excluded = new Set(splitExcluded);
+    const byBlock = new Map<number, { candidate: ChapterBreakCandidate; checked: boolean; key: string }>();
+    for (const candidate of splitReport.candidates) {
+      if (candidate.node_id !== activeChapter.node_id) continue;
+      const key = splitCandidateKey(candidate);
+      byBlock.set(candidate.block_index, { candidate, key, checked: !candidate.unavailable && !excluded.has(key) });
+    }
+    return byBlock;
+  }, [splitReport, activeChapter, reviewVersion, splitExcluded]);
   const chapterStart = activeChapter ? firstBlock(activeChapter) : 0;
+  const maxTitleChars = structure?.bounds.chapter_split.max_title_chars ?? 0;
   const selectedIndices = useMemo(
     () =>
       new Set(textSelection && textSelection.nodeId === chapterNodeId ? textSelection.indices : []),
@@ -1312,19 +1445,29 @@ export function TextEditView({
 
   const splittingRef = useRef(false);
   const hasAnyDraft = Object.keys(textDrafts).length > 0;
-  const runSplitAtHeading = useCallback(
-    async (nodeId: number, blockIndex: number) => {
+  // One split at a time: the block indices of a second press were read before the first moved them.
+  const runSplit = useCallback(
+    async (points: SplitPoint[], stateVersion?: number) => {
       if (splittingRef.current) return;
       splittingRef.current = true;
       try {
-        const ok = await splitChapterAtHeading(nodeId, blockIndex);
+        const ok = await splitChaptersAt(points, stateVersion);
         if (ok) setActiveBlockKey(null);
       } finally {
         splittingRef.current = false;
       }
     },
-    [splitChapterAtHeading],
+    [splitChaptersAt],
   );
+  const runSpotSplit = useCallback((point: SplitPoint) => runSplit([point]), [runSplit]);
+  // The selected blocks that can open a chapter with their own line as its title (or, for a scene
+  // break, untitled); the others stay where they are.
+  const selectedSplitPoints = useMemo(() => {
+    if (!activeChapter || selectedIndices.size === 0) return [];
+    return activeChapter.blocks
+      .filter((block) => selectedIndices.has(block.index) && block.can_split_chapter === true)
+      .map((block): SplitPoint => ({ node_id: activeChapter.node_id, block_index: block.index, keep_block: false }));
+  }, [activeChapter, selectedIndices]);
 
   const runDelete = useCallback(
     async (nodeId: number, indices: number[], batch: boolean) => {
@@ -1667,7 +1810,7 @@ export function TextEditView({
 
   return (
     <div
-      className={`${styles.textViewShell} ${reviewPanel !== null ? styles.edReview : ''}`}
+      className={`${styles.textViewShell} ${textReview ? styles.edReview : ''}`}
       data-testid="text-edit-view"
       inert={editorInert}
     >
@@ -1723,7 +1866,7 @@ export function TextEditView({
             </div>
 
             <div className={styles.editorHeaderActions}>
-              {reviewPanel !== null && (
+              {textReview && (
                 <span data-q-tip={t('edit.resultViewTip')}>
                   <QSegmentedControl
                     value={resultView}
@@ -1750,6 +1893,27 @@ export function TextEditView({
                 <span className={styles.editorMarkupLabel}>{t('edit.markupMode')}</span>
               </QButton>
 
+              {canTypeset && selectedSplitPoints.length > 0 && (
+                <QButton
+                  variant="secondary"
+                  size="xs"
+                  icon={<Scissors size={13} />}
+                  disabled={hasAnyDraft || structuralBusy}
+                  title={
+                    hasAnyDraft
+                      ? t('structure.saveDraftsFirst')
+                      : selectedSplitPoints.length < selectedIndices.size
+                        ? tp('edit.splitSelectedSkipsTip', selectedIndices.size - selectedSplitPoints.length, {
+                            count: formatNumber(selectedIndices.size - selectedSplitPoints.length, 0),
+                          })
+                        : t('edit.splitSelectedTip')
+                  }
+                  testId="btn-split-selected-blocks"
+                  onClick={() => void runSplit(selectedSplitPoints, activeChapter.state_version)}
+                >
+                  {t('edit.splitSelectedBlocks')} ({formatNumber(selectedSplitPoints.length, 0)})
+                </QButton>
+              )}
               {selectedIndices.size > 0 && (
                 <QButton
                   variant="danger"
@@ -1822,63 +1986,75 @@ export function TextEditView({
             {activeChapter.blocks.map((block) => {
               const draftKey = `${activeChapter.node_id}:${block.index}`;
               const assetId = block.kind === 'image' ? block.asset_id?.trim() || null : null;
-              const isHeading = block.kind === 'heading';
+              // Only blocks with a Scissors re-render when drafts or structural work come and go.
+              const splits = spotSplitOf(block) !== null;
+              const chapterBreak = chapterBreaks?.get(block.index);
               return (
-                <BlockCard
-                  key={block.index}
-                  nodeId={activeChapter.node_id}
-                  block={block}
-                  draft={textDrafts[draftKey]}
-                  detached={detached.has(draftKey)}
-                  saving={savingText[draftKey]}
-                  blockError={textBlockErrors[draftKey] ?? null}
-                  isExplicitlyActive={activeBlockKey === draftKey}
-                  formatOverride={blockFormatOverrides[draftKey]}
-                  defaultFormat={textEditFormat}
-                  showPlainEnterError={plainEnterErrorKey === draftKey}
-                  hasActiveSelection={selectionState.key === draftKey && selectionState.hasSelection}
-                  mobileFormatOpen={mobileFormatOpenKey === draftKey}
-                  phoneKeyBarHost={isPhone && draftKey === phoneKeyBarKey ? keyBarHost : null}
-                  isSelected={selectedIndices.has(block.index)}
-                  isFocused={
-                    focusedBlock !== null &&
-                    focusedBlock.nodeId === activeChapter.node_id &&
-                    focusedBlock.blockIndex === block.index
-                  }
-                  isKeptWithNext={keepWithNextSet.has(block.index)}
-                  blockMarks={activeChapterMarks[block.index]}
-                  imageItem={assetId ? imageByAsset.get(assetId) : undefined}
-                  bookDir={bookDir}
-                  sceneBreakGlyph={sceneBreakGlyph}
-                  footnoteLabel={footnoteLabel}
-                  showResult={showResult}
-                  isPhone={isPhone}
-                  practice={practice?.key === draftKey ? practice : undefined}
-                  canTypeset={isHeading ? canTypeset : false}
-                  hasAnyDraft={isHeading ? hasAnyDraft : false}
-                  structuralBusy={isHeading ? structuralBusy : false}
-                  deleting={deleting}
-                  markupTools={markupTools}
-                  stageRef={stageRef}
-                  storeApi={storeApi}
-                  t={t}
-                  locale={locale}
-                  onOpenEditor={openBlockEditor}
-                  onToggleSelect={toggleSelect}
-                  onToggleKeepWithNext={toggleKeepWithNext}
-                  onSplitAtHeading={runSplitAtHeading}
-                  onDeleteBlock={deleteSingleBlock}
-                  onOpenImages={setImagesModalOpen}
-                  onMarkClick={handleMarkClick}
-                  onSetTextDraft={setTextDraft}
-                  onClearBlockError={clearTextBlockError}
-                  onEditBlock={editBlock}
-                  onSetActiveBlockKey={setActiveBlockKey}
-                  onSetBlockFormatOverrides={setBlockFormatOverrides}
-                  onSetPlainEnterErrorKey={setPlainEnterErrorKey}
-                  onSetSelectionState={setSelectionState}
-                  onSetMobileFormatOpenKey={setMobileFormatOpenKey}
-                />
+                <Fragment key={block.index}>
+                  {chapterBreak && (
+                    <ChapterBreakDivider
+                      candidate={chapterBreak.candidate}
+                      checked={chapterBreak.checked}
+                      active={splitActiveKey === chapterBreak.key}
+                      t={t}
+                    />
+                  )}
+                  <BlockCard
+                    nodeId={activeChapter.node_id}
+                    block={block}
+                    draft={textDrafts[draftKey]}
+                    detached={detached.has(draftKey)}
+                    saving={savingText[draftKey]}
+                    blockError={textBlockErrors[draftKey] ?? null}
+                    isExplicitlyActive={activeBlockKey === draftKey}
+                    formatOverride={blockFormatOverrides[draftKey]}
+                    defaultFormat={textEditFormat}
+                    showPlainEnterError={plainEnterErrorKey === draftKey}
+                    hasActiveSelection={selectionState.key === draftKey && selectionState.hasSelection}
+                    mobileFormatOpen={mobileFormatOpenKey === draftKey}
+                    phoneKeyBarHost={isPhone && draftKey === phoneKeyBarKey ? keyBarHost : null}
+                    isSelected={selectedIndices.has(block.index)}
+                    isFocused={
+                      focusedBlock !== null &&
+                      focusedBlock.nodeId === activeChapter.node_id &&
+                      focusedBlock.blockIndex === block.index
+                    }
+                    isKeptWithNext={keepWithNextSet.has(block.index)}
+                    blockMarks={activeChapterMarks[block.index]}
+                    imageItem={assetId ? imageByAsset.get(assetId) : undefined}
+                    bookDir={bookDir}
+                    sceneBreakGlyph={sceneBreakGlyph}
+                    footnoteLabel={footnoteLabel}
+                    showResult={showResult}
+                    isPhone={isPhone}
+                    practice={practice?.key === draftKey ? practice : undefined}
+                    canTypeset={splits ? canTypeset : false}
+                    hasAnyDraft={splits ? hasAnyDraft : false}
+                    structuralBusy={splits ? structuralBusy : false}
+                    maxTitleChars={maxTitleChars}
+                    deleting={deleting}
+                    markupTools={markupTools}
+                    stageRef={stageRef}
+                    storeApi={storeApi}
+                    t={t}
+                    locale={locale}
+                    onOpenEditor={openBlockEditor}
+                    onToggleSelect={toggleSelect}
+                    onToggleKeepWithNext={toggleKeepWithNext}
+                    onSplitChapter={runSpotSplit}
+                    onDeleteBlock={deleteSingleBlock}
+                    onOpenImages={setImagesModalOpen}
+                    onMarkClick={handleMarkClick}
+                    onSetTextDraft={setTextDraft}
+                    onClearBlockError={clearTextBlockError}
+                    onEditBlock={editBlock}
+                    onSetActiveBlockKey={setActiveBlockKey}
+                    onSetBlockFormatOverrides={setBlockFormatOverrides}
+                    onSetPlainEnterErrorKey={setPlainEnterErrorKey}
+                    onSetSelectionState={setSelectionState}
+                    onSetMobileFormatOpenKey={setMobileFormatOpenKey}
+                  />
+                </Fragment>
               );
             })}
           </div>

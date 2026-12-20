@@ -1,0 +1,157 @@
+/* Split Chapters rules pane: rule picker, its options, and the text limits. */
+.ruleHint {
+  margin: 0;
+  font-size: var(--q-text-xs);
+  line-height: var(--q-leading-sm);
+  color: var(--q-ink-secondary);
+}
+
+.ruleTextRow {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--q-space-1);
+}
+
+.ruleTextRow > :first-child {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.levelChips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--q-space-1);
+}
+
+.ruleLimits {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--q-space-2) var(--q-space-3);
+}
+
+/* Opening row: what stays of a chapter before its first break. */
+.openingRow {
+  display: flex;
+  align-items: center;
+  gap: var(--q-space-2);
+  height: 30px;
+  padding: 0 var(--q-space-2) 0 calc(var(--q-space-3) + var(--q-check-size) + 6px);
+  background: var(--q-bg-chrome);
+  font-size: var(--q-text-xs);
+  color: var(--q-ink-secondary);
+  box-sizing: border-box;
+}
+
+.openingLabel {
+  flex-shrink: 0;
+  color: var(--q-ink-muted);
+}
+
+.openingTitle {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--q-ink-primary);
+}
+
+/* Candidate row: checkbox, block number, and a two-line jump button. */
+.candidateRow {
+  display: grid;
+  grid-template-columns: auto 40px minmax(0, 1fr);
+  align-items: center;
+  gap: 6px;
+  height: 46px;
+  padding: 0 var(--q-space-2) 0 var(--q-space-3);
+  background: var(--q-bg-chrome);
+  box-sizing: border-box;
+  transition: background-color var(--q-dur-out) var(--q-ease);
+}
+
+.candidateRow:hover {
+  background: var(--q-bg-hover);
+}
+
+.candidateRowActive {
+  background: var(--q-selected-bg);
+  box-shadow: inset var(--q-border-w-strong) 0 0 var(--q-accent);
+}
+
+.candidateRowOff {
+  color: var(--q-ink-muted);
+}
+
+.candidateMain {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: var(--q-space-05);
+  min-width: 0;
+  height: 100%;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: var(--q-text-xs);
+  text-align: start;
+  cursor: pointer;
+}
+
+.candidateMain:focus-visible {
+  outline: var(--q-focus-w) solid var(--q-focus-ring);
+  outline-offset: var(--q-focus-offset-inset);
+  box-shadow: var(--q-focus-shadow-inset);
+  border-radius: var(--q-radius-xs);
+}
+
+.candidateLine,
+.candidateSnippet {
+  display: flex;
+  align-items: center;
+  gap: var(--q-space-1);
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.candidateTitle {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: var(--q-weight-medium);
+}
+
+.untitled {
+  font-style: italic;
+  font-weight: var(--q-weight-regular);
+  color: var(--q-ink-muted);
+}
+
+.rowWords {
+  flex-shrink: 0;
+  margin-inline-start: auto;
+  font-variant-numeric: tabular-nums;
+  color: var(--q-ink-secondary);
+}
+
+.candidateSnippet {
+  color: var(--q-ink-muted);
+}
+
+.snippetText {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.unavailableNote {
+  flex-shrink: 0;
+  color: var(--q-warn);
+}
+
+.errorText {
+  color: var(--q-danger);
+}

@@ -10,6 +10,7 @@ import { createExportSlice } from './exportSlice';
 import {
   EMPTY_CAPABILITIES,
   initialEditToolState,
+  initialSplitToolState,
   isDownloadPathname,
   LEFT_PANE_DRAWER_MAX_WIDTH,
   readCompileLimitOverride,
@@ -25,6 +26,7 @@ import { createProjectLifecycleSlice } from './projectLifecycleSlice';
 import { createRenderSlice } from './renderSlice';
 import { createRuntimeHelpers } from './runtimeHelpers';
 import { createSelectionController, INITIAL_SELECTION } from './selection';
+import { createSplitToolSlice } from './splitToolSlice';
 import { createStructureSlice } from './structureSlice';
 import type {
   I18nBridge,
@@ -226,6 +228,7 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
 
     const ui = createUiSlice(sliceSet, get, rt, deps, h, internals);
     const structure = createStructureSlice(sliceSet, get, rt, deps, h, internals, selection);
+    const splitTool = createSplitToolSlice(sliceSet, get, deps);
 
     // A submitted edit can still be awaiting the engine when the user heads Home.
     // Keep the original promise so callers can clear the draft before the exit check.
@@ -296,6 +299,7 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
       rightToolPanel: null,
       editFindBarOpen: false,
       editTool: initialEditToolState(),
+      splitTool: initialSplitToolState(),
       spotlight: null,
       exportPreflight: null,
       selectedImageAssetId: null,
@@ -389,6 +393,7 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
       ...bookshelf,
       ...exports,
       ...structure,
+      ...splitTool,
       appendManuscript: trackEdit(project.actions.appendManuscript),
       ...editor.actions,
       editBlock: trackEdit(h.textWrites.order(editor.actions.editBlock)),

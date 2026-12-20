@@ -51,9 +51,11 @@ import {
   PanelLeft,
   Printer,
   RotateCcw,
+  Scissors,
   SheetFold,
   Type,
 } from '@/ui/icons';
+import { QMenu } from '@/ui/QMenu';
 import styles from './KitchenSink.module.css';
 import { sampleText, toolbarStyle, type KitchenCase } from './kitchenCase';
 
@@ -634,6 +636,26 @@ export function PatternsAndBehaviorSection({ onRaiseToast, replay }: PatternsAnd
               unit={t('unit.mm')}
               testId="ks-input-margin"
               onChange={setMarginMm}
+            />
+            <QMenu<'title' | 'untitled'>
+              size="xs"
+              icon={<Scissors size={13} />}
+              ariaLabel={t('edit.splitChapterParagraphTip')}
+              title={t('edit.splitChapterParagraphTip')}
+              testId="ks-menu"
+              items={[
+                {
+                  value: 'title',
+                  label: t('edit.splitUseAsTitle'),
+                  disabled: true,
+                  detail: t('edit.splitChapterTitleTooLongTip', { max: '500' }),
+                  testId: 'ks-menu-disabled',
+                },
+                { value: 'untitled', label: t('edit.splitUntitled'), testId: 'ks-menu-item' },
+              ]}
+              onAction={(choice) =>
+                onRaiseToast('ok', choice === 'title' ? t('edit.splitUseAsTitle') : t('edit.splitUntitled'))
+              }
             />
           </div>
           <div className={styles.fieldRow}>
