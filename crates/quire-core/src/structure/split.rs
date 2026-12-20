@@ -8,9 +8,11 @@ use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
+use crate::error::{ErrorReason, RangeViolation};
 use crate::importer::outline::split_heading_title_and_footnotes;
 use crate::model::{Block, Inline, LiteraryNode, NodeId, NodeKind, Work};
 use crate::policy::{MAX_IMPORT_NODES, MAX_SPLIT_CANDIDATES, MAX_TITLE_CHARS};
+use crate::structure::chapter_breaks::title_exceeds;
 use crate::structure::relocation::BlockRelocation;
 use crate::structure::seams::{HostSeams, Retitle, Seam, SeamDelta};
 
@@ -26,6 +28,7 @@ pub struct SplitPoint {
     /// dropped (a scene break, giving an untitled chapter). `true`: the block stays as the first
     /// block of an untitled chapter that starts there.
     #[serde(default)]
+    #[cfg_attr(feature = "ts-rs", ts(as = "Option<_>", optional))]
     pub keep_block: bool,
 }
 
@@ -49,7 +52,8 @@ pub enum SplitChapterUnavailableReason {
     TitleTooLong,
     /// A chapter would be left with no blocks.
     EmptyChapter,
-    /// The block opens its chapter, so nothing would come before the new one.
+    /// The block opens its chapter, so nothing would come before the new one, and it holds no
+    /// title to rename the chapter with.
     AtChapterStart,
 }
 
@@ -100,9 +104,16 @@ pub(crate) fn validate_point(
     }
     match block {
         Block::Heading { content, .. } | Block::Paragraph { content, .. } => {
+            if title_exceeds(content, MAX_TITLE_CHARS) {
+                return Err(PointError::Unavailable(Reason::TitleTooLong));
+            }
             let (title, footnotes) = split_heading_title_and_footnotes(content);
             if title.chars().count() > MAX_TITLE_CHARS {
                 return Err(PointError::Unavailable(Reason::TitleTooLong));
+            }
+            // Renaming a chapter to nothing would only erase its title.
+            if block_index == 0 && title.trim().is_empty() {
+                return Err(PointError::Unavailable(Reason::AtChapterStart));
             }
             if following + usize::from(!footnotes.is_empty()) == 0 {
                 return Err(PointError::Unavailable(Reason::EmptyChapter));
@@ -118,16 +129,35 @@ pub(crate) fn validate_point(
     }
 }
 
-/// `(can_split, unavailable_reason)` for a title point at `block_index` on its own. Blocks that
-/// can never start a chapter that way return `(false, None)`.
+/// Whether a block can start a chapter as a title point on its own, as the Text view shows it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SplitAvailability {
+    pub(crate) can_split: bool,
+    /// Why not, when the block could otherwise start one. A paragraph too long to be a title is
+    /// ordinary prose, so it carries no reason.
+    pub(crate) reason: Option<SplitChapterUnavailableReason>,
+    /// The split renames the chapter from its own first block.
+    pub(crate) retitles: bool,
+}
+
 pub(crate) fn split_point_availability(
     node: &LiteraryNode,
     block_index: usize,
-) -> (bool, Option<SplitChapterUnavailableReason>) {
-    match validate_point(node, block_index, false, node.blocks.len()) {
+) -> SplitAvailability {
+    let (can_split, reason) = match validate_point(node, block_index, false, node.blocks.len()) {
         Ok(_) => (true, None),
+        Err(PointError::Unavailable(SplitChapterUnavailableReason::TitleTooLong))
+            if matches!(node.blocks[block_index], Block::Paragraph { .. }) =>
+        {
+            (false, None)
+        }
         Err(PointError::Unavailable(reason)) => (false, Some(reason)),
         Err(_) => (false, None),
+    };
+    SplitAvailability {
+        can_split,
+        reason,
+        retitles: can_split && block_index == 0,
     }
 }
 
@@ -138,17 +168,35 @@ pub(crate) fn default_split_kind(parent_kind: NodeKind) -> NodeKind {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum SplitError {
     NodeNotFound(NodeId),
     Invalid(String),
+    /// A count or length outside its bounds.
+    OutOfRange(RangeViolation),
+    /// Invalid input with a typed cause adapters phrase on their own.
+    Rejected {
+        reason: ErrorReason,
+        message: String,
+    },
 }
 
 impl SplitError {
+    pub(crate) fn out_of_range(field: &str, min: usize, max: usize, got: usize) -> Self {
+        Self::OutOfRange(RangeViolation {
+            field: field.into(),
+            min: min as f64,
+            max: max as f64,
+            unit: None,
+            got: got as f64,
+        })
+    }
+
     pub(crate) fn into_message(self) -> String {
         match self {
             Self::NodeNotFound(id) => format!("node {} not found", id.0),
-            Self::Invalid(message) => message,
+            Self::Invalid(message) | Self::Rejected { message, .. } => message,
+            Self::OutOfRange(range) => range.to_string(),
         }
     }
 }
@@ -198,14 +246,13 @@ pub(crate) fn plan_split(
     points: &[SplitPoint],
     min_next_id: u32,
 ) -> Result<SplitLiteraryDelta, SplitError> {
-    if points.is_empty() {
-        return Err(SplitError::Invalid("points must not be empty".into()));
-    }
-    if points.len() > MAX_SPLIT_CANDIDATES {
-        return Err(SplitError::Invalid(format!(
-            "at most {MAX_SPLIT_CANDIDATES} split points are accepted at once (got {})",
-            points.len()
-        )));
+    if points.is_empty() || points.len() > MAX_SPLIT_CANDIDATES {
+        return Err(SplitError::out_of_range(
+            "points",
+            1,
+            MAX_SPLIT_CANDIDATES,
+            points.len(),
+        ));
     }
     let mut seen = HashSet::with_capacity(points.len());
     let mut by_node: HashMap<NodeId, Vec<usize>> = HashMap::new();
@@ -356,11 +403,9 @@ pub fn split_literary_at(
     Ok(delta)
 }
 
+/// Cutting the seams also raises `next_node_id` past every new chapter.
 pub(crate) fn apply_split(work: &mut Work, delta: &SplitLiteraryDelta) {
     delta.seams.split(work);
-    if let Some(last) = delta.created_node_ids.iter().map(|id| id.0).max() {
-        work.next_node_id = Some(work.next_node_id.unwrap_or(0).max(last + 1));
-    }
 }
 
 /// Words in each block, as prefix sums, so any run of blocks counts in O(1).
@@ -401,44 +446,62 @@ mod tests {
     }
 
     #[test]
-    fn availability_reports_typed_reasons_for_headings_paragraphs_and_scene_breaks() {
+    fn availability_reports_typed_reasons_for_headings_and_scene_breaks_but_not_prose() {
         use SplitChapterUnavailableReason as Reason;
         let long_title = "T".repeat(MAX_TITLE_CHARS + 1);
         let node = chapter(
             1,
             "",
             vec![
+                // An empty opening block has no title to rename the chapter with.
                 Block::heading(2, vec![]),
                 Block::paragraph(text("Body")),
                 Block::heading(2, text(&long_title)),
                 Block::heading(2, text("Valid Heading")),
                 Block::SceneBreak,
                 Block::paragraph(text("After")),
+                Block::paragraph(text(&long_title)),
                 Block::list(false, vec![text("item")]),
                 Block::heading(2, text("Trailing")),
             ],
         );
         let got: Vec<_> = (0..node.blocks.len())
-            .map(|i| split_point_availability(&node, i))
+            .map(|i| {
+                let a = split_point_availability(&node, i);
+                (a.can_split, a.reason, a.retitles)
+            })
             .collect();
         assert_eq!(
             got,
             vec![
-                (true, None),
-                (true, None),
-                (false, Some(Reason::TitleTooLong)),
-                (true, None),
-                (true, None),
-                (true, None),
-                (false, None),
-                (false, Some(Reason::EmptyChapter)),
+                (false, Some(Reason::AtChapterStart), false),
+                (true, None, false),
+                (false, Some(Reason::TitleTooLong), false),
+                (true, None, false),
+                (true, None, false),
+                (true, None, false),
+                // Prose too long to be a title is not a split candidate worth explaining.
+                (false, None, false),
+                (false, None, false),
+                (false, Some(Reason::EmptyChapter), false),
             ]
         );
         let opens = chapter(2, "", vec![Block::SceneBreak, Block::paragraph(text("x"))]);
+        let at_start = split_point_availability(&opens, 0);
         assert_eq!(
-            split_point_availability(&opens, 0),
+            (at_start.can_split, at_start.reason),
             (false, Some(Reason::AtChapterStart))
         );
+        let titled = chapter(
+            3,
+            "",
+            vec![
+                Block::heading(1, text("Chapter One")),
+                Block::paragraph(text("x")),
+            ],
+        );
+        let renames = split_point_availability(&titled, 0);
+        assert!(renames.can_split && renames.retitles);
     }
 
     #[test]
@@ -533,7 +596,7 @@ mod tests {
             ..Work::default()
         };
         let cases: [(&[SplitPoint], &str); 5] = [
-            (&[], "must not be empty"),
+            (&[], "between 1 and"),
             (
                 &[
                     SplitPoint::title(NodeId(1), 1),

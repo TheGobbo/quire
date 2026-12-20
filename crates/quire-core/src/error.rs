@@ -170,6 +170,10 @@ pub enum ErrorReason {
     InvalidColor,
     /// Inline canonical markup syntax failed validation (typed details in `StructuredError.markup`).
     InvalidInlineMarkup,
+    /// A chapter break pattern is not a valid regular expression.
+    InvalidPattern,
+    /// A chapter break pattern compiles past the size limit (`limit`, in bytes).
+    PatternTooComplex,
 }
 
 impl ErrorReason {
@@ -185,6 +189,7 @@ impl ErrorReason {
             Self::PdfPageContentLimit => {
                 Some(crate::policy::MAX_PAGE_CONTENT_DECOMPRESS_BYTES as u64)
             }
+            Self::PatternTooComplex => Some(crate::policy::MAX_SPLIT_REGEX_COMPILED_BYTES as u64),
             _ => None,
         }
     }

@@ -954,13 +954,21 @@ export class LocalHttpQuireClient implements QuireClient {
     });
   }
 
-  async splitAt(points: SplitPoint[], expectedStateVersion?: number): Promise<SplitLiteraryResult> {
+  async splitAt(
+    points: SplitPoint[],
+    expectedStateVersion?: number,
+    dryRun = false,
+  ): Promise<SplitLiteraryResult> {
     const result = await this.postSessionCommand<SplitLiteraryResult>(
       'split-at',
-      { points, expected_state_version: expectedStateVersion },
+      {
+        points,
+        expected_state_version: expectedStateVersion,
+        ...(dryRun ? { dry_run: true } : {}),
+      },
       'Chapter split failed',
     );
-    this.invalidateCompiledUrls();
+    if (!dryRun) this.invalidateCompiledUrls();
     return result;
   }
 
@@ -988,6 +996,7 @@ export class LocalHttpQuireClient implements QuireClient {
         if (isSessionExpiredError(resp.status, raw)) return SESSION_EXPIRED;
         throw buildHttpQuireError(raw, `${failure} (${resp.status})`, undefined, resp.status);
       }
+      this.observeLibrary(resp);
       return readReply<T>(resp);
     });
     if (outcome.sessionExpired) throw this.sessionLost(outcome.expiredSessionId);

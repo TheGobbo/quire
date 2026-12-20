@@ -480,7 +480,7 @@ fn build_tool_definitions(transport: McpTransport) -> Value {
         tool_def::<SplitChapterMcpArgs>(
             transport,
             "split_chapter",
-            "Split a chapter at blocks into new chapters.",
+            "Split a chapter at blocks.",
             false,
         ),
         tool_def::<SetExplicitSplitsMcpArgs>(

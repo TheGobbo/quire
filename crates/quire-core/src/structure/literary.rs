@@ -412,7 +412,7 @@ mod tests {
             work.tree[0].blocks[1],
             Block::Heading { ref content, .. } if content.is_empty()
         ));
-        assert_eq!(split_point_availability(&work.tree[0], 1), (true, None));
+        assert!(split_point_availability(&work.tree[0], 1).can_split);
 
         // Splitting the merged seam restores the merged chapter with its own kind.
         let mut unmerged = work.clone();

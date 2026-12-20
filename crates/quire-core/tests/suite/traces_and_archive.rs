@@ -1141,6 +1141,134 @@ fn library_removal_keeps_fallback_ink_in_current_and_restorable_text() {
     }
 }
 
+/// History can hold text that only lives in a chapter on the far side of a merge or a split,
+/// so a font removal has to follow undo and redo across chapter boundaries.
+#[test]
+fn library_removal_keeps_fallback_ink_restorable_across_chapter_merges_and_splits() {
+    use quire_core::diagnostics::{WarningCode, WarningDetail};
+
+    // The mark may print in either chapter, so only its family and glyph are checked.
+    let prints_mark = |s: &mut QuireSession| {
+        let diag = s.compile_and_inspect(1).unwrap();
+        let mut found = false;
+        for warning in &diag.structured_warnings {
+            assert_ne!(warning.code, WarningCode::MissingGlyphs, "{warning:?}");
+            if let Some(WarningDetail::FallbackFontUsed { family, sample }) = &warning.detail {
+                assert_eq!(
+                    (family.as_str(), sample.as_str()),
+                    ("PortSystem Serif", "\u{f001}")
+                );
+                found = true;
+            }
+        }
+        found
+    };
+    let regular = common::load_test_font_bytes().expect("bundled regular");
+    let fallback = portable_fallback_font();
+    let marked = "A musical mark \u{f001}.";
+    let para = |text: &str| Block::paragraph(vec![Inline::Text(text.into())]);
+    let book = |chapters: Vec<Vec<Block>>| {
+        let mut work = portable_make_work();
+        work.tree = chapters
+            .into_iter()
+            .enumerate()
+            .map(|(i, blocks)| LiteraryNode {
+                id: NodeId(i as u32 + 1),
+                kind: NodeKind::Chapter,
+                title: format!("Chapter {}", i + 1),
+                blocks,
+                children: Vec::new(),
+            })
+            .collect();
+        export_project_archive(&Project::from_work(work)).unwrap()
+    };
+    let two = book(vec![vec![para("First.")], vec![para("Second.")]]);
+    let joined = |opening: &str| {
+        book(vec![vec![
+            para(opening),
+            Block::heading(2, vec![Inline::Text("Chapter 2".into())]),
+            para("Second."),
+        ]])
+    };
+    for case in [
+        "undo a merge",
+        "undo a split",
+        "redo a split",
+        "redo a merge",
+    ] {
+        let mut author = QuireSession::new();
+        author.add_font_bytes(regular.clone());
+        let file = "Script.ttf";
+        let add_font = |s: &mut QuireSession| {
+            s.add_user_font_bytes(file, fallback.clone());
+            assert!(prints_mark(s));
+            s.archive_font_key()
+        };
+        let expected = match case {
+            "undo a merge" => {
+                author.load_project_archive(&two).unwrap();
+                author.edit_block(NodeId(2), 0, marked.into()).unwrap();
+                let key = add_font(&mut author);
+                author
+                    .edit_block(NodeId(2), 0, "No symbols.".into())
+                    .unwrap();
+                author.merge_literary_with_previous(NodeId(2)).unwrap();
+                key
+            }
+            "undo a split" => {
+                author.load_project_archive(&joined(marked)).unwrap();
+                let key = add_font(&mut author);
+                author
+                    .edit_block(NodeId(1), 0, "No symbols.".into())
+                    .unwrap();
+                author
+                    .split_literary_at(&[SplitPoint::title(NodeId(1), 1)], None)
+                    .unwrap();
+                key
+            }
+            "redo a split" => {
+                author.load_project_archive(&joined("First.")).unwrap();
+                let split = author
+                    .split_literary_at(&[SplitPoint::title(NodeId(1), 1)], None)
+                    .unwrap();
+                let guest = split.created_node_ids[0];
+                author.edit_block(guest, 0, marked.into()).unwrap();
+                let key = add_font(&mut author);
+                author.undo().unwrap();
+                author.undo().unwrap();
+                key
+            }
+            _ => {
+                author.load_project_archive(&two).unwrap();
+                author.edit_block(NodeId(2), 0, marked.into()).unwrap();
+                let key = add_font(&mut author);
+                author.merge_literary_with_previous(NodeId(2)).unwrap();
+                author.undo().unwrap();
+                author.undo().unwrap();
+                key
+            }
+        };
+        assert_eq!(expected.len(), 1, "{case}");
+        assert!(!prints_mark(&mut author), "{case}");
+        let depths = (author.undo_depth(), author.redo_depth());
+        let plan = author
+            .prepare_font_removal(&[file.into()], Some(author.state_version()), None)
+            .unwrap();
+        author.apply_font_removal(plan);
+        assert_eq!((author.undo_depth(), author.redo_depth()), depths, "{case}");
+        assert!(author.archive_font_key().is_empty(), "{case}");
+        for _ in 0..2 {
+            if case.starts_with("undo") {
+                author.undo().unwrap();
+            } else {
+                author.redo().unwrap();
+            }
+        }
+        assert_eq!(author.archive_font_key(), expected, "{case}");
+        assert!(prints_mark(&mut author), "{case}");
+    }
+}
+
 #[test]
 fn historical_fallbacks_follow_printed_captions_labels_and_scene_artwork() {
     use quire_core::model::{ChapterLabelMode, ImagePlacement, ImageSpecPatch};

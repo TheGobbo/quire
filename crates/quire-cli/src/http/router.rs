@@ -1453,18 +1453,31 @@ where
     else {
         return Ok(ConnAction::Close);
     };
-    let Some(result) = with_session(stream, state, sid, &srv, reply.cors_origin, |server| {
-        server
-            .session
-            .execute(command(args))
-            .map(|out| serde_json::to_value(&out))
-    })?
+    let Some((result, library_updates)) =
+        with_session(stream, state, sid, &srv, reply.cors_origin, |server| {
+            // A font removed or added in another tab must not reach this edit unseen.
+            server.sync_library();
+            let result = server
+                .session
+                .execute(command(args))
+                .map(|out| serde_json::to_value(&out));
+            (result, server.library_updates)
+        })?
     else {
         return Ok(ConnAction::Close);
     };
     match result {
         Ok(Ok(value)) => {
-            write_json_opts(stream, "200 OK", &value, reply.ok_opts())?;
+            write_json_opts(
+                stream,
+                "200 OK",
+                &value,
+                ResponseOptions {
+                    session_id: Some(sid),
+                    library_updates,
+                    ..reply.ok_opts()
+                },
+            )?;
             Ok(reply.ok_action())
         }
         Ok(Err(e)) => {

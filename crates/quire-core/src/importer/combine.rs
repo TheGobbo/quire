@@ -233,6 +233,7 @@ fn build_combined_structure_decision(
             acc.non_linear_items = acc.non_linear_items.saturating_add(t.non_linear_items);
             acc.entries_over_limit = acc.entries_over_limit.saturating_add(t.entries_over_limit);
             acc.lone_chapter_unwrapped |= t.lone_chapter_unwrapped;
+            acc.joined_spine_files = acc.joined_spine_files.saturating_add(t.joined_spine_files);
         }
     }
 
@@ -2277,5 +2278,33 @@ mod tests {
         assert_eq!(decision.chapter_count, 3);
         assert_eq!(decision.heading_counts[0], 2);
         assert_eq!(decision.heading_counts[1], 3);
+    }
+
+    #[test]
+    fn a_combined_book_counts_every_spine_file_its_sources_joined() {
+        let decision = |joined| StructureDecision {
+            policy: StructurePolicy::Auto,
+            split_rule: ImportSplitRule::SingleChapter,
+            part_level: None,
+            chapter_level: None,
+            heading_counts: [0; 6],
+            part_count: 0,
+            chapter_count: 1,
+            untitled_chapters: 0,
+            untitled_parts: 0,
+            dropped_empty_subheadings: 0,
+            dropped_empty_sections: 0,
+            preamble: PreambleDecision::default(),
+            toc: Some(TocResolution {
+                joined_spine_files: joined,
+                ..TocResolution::default()
+            }),
+        };
+        let combined = build_combined_structure_decision(
+            StructurePolicy::Auto,
+            &[],
+            &[decision(2), decision(3)],
+        );
+        assert_eq!(combined.toc.map(|t| t.joined_spine_files), Some(5));
     }
 }

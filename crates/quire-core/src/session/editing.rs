@@ -42,8 +42,8 @@ use crate::structure::{
     SplitPoint, SplitPreviewReport, VolumeEstimate, apply_split,
     auto_split_physical_books_with_exclusions, build_book_pages_sequence,
     build_compiled_toc_preview, estimate_volume_pagination, find_chapter_breaks,
-    group_literary_nodes_with_detail, has_chapter_labels, merge_literary_with_previous, plan_split,
-    preceding_leaf_sibling_id, preview_auto_splits_from_table_with_exclusions,
+    group_literary_nodes_with_detail, holds_labelled_chapters, merge_literary_with_previous,
+    plan_split, preceding_leaf_sibling_id, preview_auto_splits_from_table_with_exclusions,
     preview_explicit_splits_from_table_with_exclusions, relocation::BlockRelocation,
     set_physical_splits_with_pattern_and_exclusions, summarize_volumes, summarize_volumes_counted,
     unassigned_non_boilerplate_nodes_excluding, ungroup_literary_node,
@@ -1142,24 +1142,7 @@ impl QuireSession {
             }
 
             let work = self.project()?.work().expect("editable work checked");
-            let node_map = work.node_map();
-            let fact = |id: NodeId, created: bool| {
-                let node = node_map[&id];
-                SplitChapterFact {
-                    node_id: id,
-                    title: node.title.clone(),
-                    words: node.own_word_count(),
-                    blocks: node.blocks.len(),
-                    created,
-                }
-            };
-            let chapters = hosts
-                .iter()
-                .flat_map(|(host, guests)| {
-                    std::iter::once(fact(*host, false))
-                        .chain(guests.iter().map(|&guest| fact(guest, true)))
-                })
-                .collect();
+            let chapters = split_facts(&hosts, &work.node_map());
             Ok(SplitLiteraryResult {
                 state_version: 0,
                 nodes_created: created_node_ids.len(),
@@ -1185,6 +1168,46 @@ impl QuireSession {
                 rep.nodes_created,
                 rep.nodes_retitled
             )
+        })
+    }
+
+    /// What [`split_literary_at`](Self::split_literary_at) would make of `points`, without
+    /// changing anything: the same checks and errors, and the chapters it would leave, counted
+    /// exactly. Only the chapters being split are copied.
+    pub fn preview_split_literary_at(
+        &self,
+        points: &[SplitPoint],
+        expected_state_version: Option<u64>,
+    ) -> Result<SplitLiteraryResult, SessionError> {
+        self.require_editable_work("split_at")?;
+        self.check_expected_state_version(expected_state_version)?;
+        let project = self.project()?;
+        let work = project
+            .work()
+            .ok_or(SessionError::UnsupportedForPdf("split_at"))?;
+        let min_next_id = max_volume_node_ref(&project.volumes).saturating_add(1);
+        let delta = plan_split(work, points, min_next_id).map_err(split_error)?;
+        self.edit_archive_capacity()?
+            .after(split_archive_growth(&delta, &project.volumes))
+            .map_err(EditError::ArchiveFull)?;
+        let live = work.node_map();
+        let mut cut = Work {
+            tree: delta
+                .hosts
+                .iter()
+                .map(|(host, _)| live[host].clone())
+                .collect(),
+            ..Work::default()
+        };
+        delta.seams.split(&mut cut);
+        Ok(SplitLiteraryResult {
+            state_version: self.state_version,
+            nodes_created: delta.created_node_ids.len(),
+            nodes_retitled: delta.retitled_node_ids.len(),
+            first_affected_node_id: delta.hosts[0].0,
+            chapters: split_facts(&delta.hosts, &cut.node_map()),
+            created_node_ids: delta.created_node_ids,
+            retitled_node_ids: delta.retitled_node_ids,
         })
     }
 
@@ -2516,25 +2539,49 @@ fn collect_volume_source_captions(
     source_captions
 }
 
-/// The largest node ID any physical book's settings name, live or not.
-/// Whether the book's body is one chapter that is long or holds chapter labels. The label scan
-/// stops at the second label it finds.
+/// Whether the book's body is one chapter that is long or reads as several labelled chapters.
 fn single_chapter_split_hint(leaves: &[&LiteraryNode], own_words: &HashMap<NodeId, usize>) -> bool {
     let mut chapters = leaves.iter().filter(|node| node.kind == NodeKind::Chapter);
     let (Some(chapter), None) = (chapters.next(), chapters.next()) else {
         return false;
     };
     own_words.get(&chapter.id).copied().unwrap_or(0) >= SINGLE_CHAPTER_SPLIT_HINT_MIN_WORDS
-        || has_chapter_labels(chapter, 2)
+        || holds_labelled_chapters(chapter)
+}
+
+/// Each split chapter followed by the chapters cut from it, as they stand in `nodes`.
+fn split_facts(
+    hosts: &[(NodeId, Vec<NodeId>)],
+    nodes: &HashMap<NodeId, &LiteraryNode>,
+) -> Vec<SplitChapterFact> {
+    let fact = |id: NodeId, created: bool| {
+        let node = nodes[&id];
+        SplitChapterFact {
+            node_id: id,
+            title: node.title.clone(),
+            words: node.own_word_count(),
+            blocks: node.blocks.len(),
+            created,
+        }
+    };
+    hosts
+        .iter()
+        .flat_map(|(host, guests)| {
+            std::iter::once(fact(*host, false)).chain(guests.iter().map(|&guest| fact(guest, true)))
+        })
+        .collect()
 }
 
 fn split_error(error: SplitError) -> SessionError {
     match error {
         SplitError::NodeNotFound(id) => SessionError::NodeNotFound(id.0),
         SplitError::Invalid(message) => SessionError::InvalidInput(message),
+        SplitError::OutOfRange(range) => SessionError::OutOfRange(range),
+        SplitError::Rejected { reason, message } => SessionError::Rejected { reason, message },
     }
 }
 
+/// The largest node ID any physical book's settings name, live or not.
 fn max_volume_node_ref(volumes: &[PhysicalBook]) -> u32 {
     volumes
         .iter()
@@ -2588,7 +2635,8 @@ fn split_archive_growth(delta: &SplitLiteraryDelta, volumes: &[PhysicalBook]) ->
                 blocks: Vec::new(),
                 children: Vec::new(),
             };
-            growth += json_bytes(&shell) + 1 + listings * (json_bytes(&seam.guest) + 1);
+            // The guest's blocks leave the host's list and lose the comma that joined them to it.
+            growth += json_bytes(&shell) + 1 + listings * (json_bytes(&seam.guest) + 1) - 1;
             growth += seam.prefix.iter().map(|b| json_bytes(b) + 1).sum::<i64>();
             growth -= seam
                 .separator

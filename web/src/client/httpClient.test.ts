@@ -1980,6 +1980,7 @@ describe('LocalHttpQuireClient', () => {
       await expect(
         client.splitAt([{ node_id: 5, block_index: 3, keep_block: false }]),
       ).resolves.toEqual({ nodes_created: 1, created_node_ids: [12] });
+      await client.splitAt([{ node_id: 5, block_index: 3 }], 9, true);
       await expect(
         client.findChapterBreaks({ rule: { headings: { levels: [2] } } }),
       ).resolves.toEqual({ total_candidates: 0, candidates: [] });
@@ -2002,6 +2003,14 @@ describe('LocalHttpQuireClient', () => {
         {
           name: 'split-at',
           args: { points: [{ node_id: 5, block_index: 3, keep_block: false }] },
+        },
+        {
+          name: 'split-at',
+          args: {
+            points: [{ node_id: 5, block_index: 3 }],
+            expected_state_version: 9,
+            dry_run: true,
+          },
         },
         { name: 'chapter-breaks', args: { rule: { headings: { levels: [2] } } } },
         { name: 'import_source', args: { upload_id: 'up-1', filename: 'a.md' } },

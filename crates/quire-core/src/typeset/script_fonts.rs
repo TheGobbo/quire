@@ -13,6 +13,7 @@ use crate::model::{
     ProjectSource, Work, primary_lang_subtag,
 };
 use crate::session::TypographyPatch;
+use crate::structure::seams::{HostSeams, SeamDelta};
 
 use super::fonts::FontRegistry;
 use super::markup::{chapter_label, escape_typst_string, resolve_end_page_lines_for_work};
@@ -523,14 +524,12 @@ pub(crate) fn collect_cjk_ext_b_chars(nodes: &[&LiteraryNode]) -> Vec<char> {
     ext_b_samples(nodes, None)
 }
 
-fn ext_b_samples(
-    nodes: &[&LiteraryNode],
-    history: Option<&HashMap<NodeId, &LiteraryNode>>,
-) -> Vec<char> {
+fn ext_b_samples(nodes: &[&LiteraryNode], history: Option<&FontScanSummary<'_>>) -> Vec<char> {
     let mut out = Vec::new();
-    for source in nodes.iter().filter_map(|n| match history {
-        Some(sources) => sources.get(&n.id).copied(),
-        None => Some(*n),
+    for source in nodes.iter().flat_map(|n| match history {
+        Some(summary) if summary.raw_ext_b.contains(&n.id) => summary.sources_of(n.id).to_vec(),
+        Some(_) => Vec::new(),
+        None => vec![*n],
     }) {
         collect_cjk_ext_b_from_str(&source.title, &mut out);
         collect_cjk_ext_b_from_blocks(&source.blocks, &mut out);
@@ -736,7 +735,7 @@ pub(crate) fn volume_archive_fallbacks(
         &[book.layout.font_family.trim()],
         text.work.language_for(&book.layout),
         Some(fonts),
-        &ext_b_samples(nodes, summary.map(|s| &s.raw_ext_b)),
+        &ext_b_samples(nodes, summary),
     );
     scan_volume_fallbacks(text, book, nodes, fonts, &base, true)
 }
@@ -1029,10 +1028,17 @@ impl SeenGlyphs {
 /// Distinct printable glyphs are enough to replay an ordered fallback scan.
 /// Keep source references for raw Extension B sampling (including Ruby and
 /// hidden captions) and for illustrated nodes when caption overrides change.
+///
+/// A projected node normally comes from one source node. Restoring a merge folds
+/// each guest's sources and the seam's blocks into its host; restoring a split
+/// leaves the host with the joined sources (a superset of its glyphs) and opens
+/// each guest empty until an older entry restores its text.
 #[derive(Default)]
 pub(crate) struct FontScanSummary<'a> {
-    raw_ext_b: HashMap<NodeId, &'a LiteraryNode>,
-    illustrated: HashMap<NodeId, &'a LiteraryNode>,
+    sources: HashMap<NodeId, Vec<&'a LiteraryNode>>,
+    seam_blocks: HashMap<NodeId, Vec<Block>>,
+    raw_ext_b: HashSet<NodeId>,
+    illustrated: HashSet<NodeId>,
 }
 
 impl<'a> FontScanSummary<'a> {
@@ -1052,42 +1058,54 @@ impl<'a> FontScanSummary<'a> {
         node: &'a LiteraryNode,
         overrides: &BTreeMap<AssetId, ImageSpec>,
     ) -> LiteraryNode {
-        if collect_cjk_ext_b_chars(&[node]).is_empty() {
-            self.raw_ext_b.remove(&node.id);
-        } else {
-            self.raw_ext_b.insert(node.id, node);
-        }
+        self.sources.insert(node.id, vec![node]);
+        self.seam_blocks.remove(&node.id);
         LiteraryNode {
             id: node.id,
             kind: node.kind,
             title: node.title.clone(),
-            blocks: self.blocks(node, overrides),
+            blocks: self.blocks(node.id, overrides),
             children: self.outline(&node.children, overrides),
         }
     }
 
-    fn blocks(
-        &mut self,
-        node: &'a LiteraryNode,
-        overrides: &BTreeMap<AssetId, ImageSpec>,
-    ) -> Vec<Block> {
+    fn sources_of(&self, id: NodeId) -> &[&'a LiteraryNode] {
+        self.sources.get(&id).map_or(&[], Vec::as_slice)
+    }
+
+    fn blocks(&mut self, id: NodeId, overrides: &BTreeMap<AssetId, ImageSpec>) -> Vec<Block> {
+        let sources = self.sources.get(&id).map_or(&[][..], Vec::as_slice);
+        if collect_cjk_ext_b_chars(sources).is_empty() {
+            self.raw_ext_b.remove(&id);
+        } else {
+            self.raw_ext_b.insert(id);
+        }
         let mut seen = SeenGlyphs::default();
         let mut text = String::new();
-        let (scene, images) = scan_node_blocks(node, overrides, &mut |run| {
-            text.extend(run.chars().filter(|&ch| seen.insert(ch)));
-        });
+        let (mut scene, mut images) = (false, false);
+        for source in sources {
+            let (s, i) = scan_node_blocks(source, overrides, &mut |run| {
+                text.extend(run.chars().filter(|&ch| seen.insert(ch)));
+            });
+            scene |= s;
+            images |= i;
+        }
+        let filled = sources.iter().any(|source| !source.blocks.is_empty());
         if images {
-            self.illustrated.insert(node.id, node);
+            self.illustrated.insert(id);
         } else {
-            self.illustrated.remove(&node.id);
+            self.illustrated.remove(&id);
         }
         let mut blocks = Vec::new();
         // Even a block with no printable glyphs makes its container a chapter.
-        if !node.blocks.is_empty() {
+        if filled {
             blocks.push(Block::paragraph(vec![Inline::Text(text)]));
         }
         if scene {
             blocks.push(Block::SceneBreak);
+        }
+        if let Some(seam) = self.seam_blocks.get(&id) {
+            blocks.extend(seam.iter().cloned());
         }
         blocks
     }
@@ -1104,10 +1122,98 @@ impl<'a> FontScanSummary<'a> {
                 *node = self.summarize(source, overrides);
                 continue;
             }
-            if captions_changed && let Some(&source) = self.illustrated.get(&node.id) {
-                node.blocks = self.blocks(source, overrides);
+            if captions_changed && self.illustrated.contains(&node.id) {
+                node.blocks = self.blocks(node.id, overrides);
             }
             self.update(&mut node.children, changed, overrides, captions_changed);
+        }
+    }
+
+    /// Restores a split in the projection: retitles each host and opens its guests after it.
+    pub(crate) fn split_seams(&mut self, nodes: &mut Vec<LiteraryNode>, delta: &SeamDelta) {
+        let hosts: HashMap<NodeId, &HostSeams> = delta.hosts.iter().map(|h| (h.host, h)).collect();
+        self.split_in(nodes, &hosts);
+    }
+
+    fn split_in(&mut self, siblings: &mut Vec<LiteraryNode>, hosts: &HashMap<NodeId, &HostSeams>) {
+        if siblings.iter().any(|n| hosts.contains_key(&n.id)) {
+            for mut node in std::mem::take(siblings) {
+                let Some(host) = hosts.get(&node.id) else {
+                    siblings.push(node);
+                    continue;
+                };
+                if let Some(retitle) = &host.retitle {
+                    node.title.clone_from(&retitle.separated_title);
+                }
+                siblings.push(node);
+                for seam in &host.seams {
+                    self.sources.remove(&seam.guest);
+                    self.seam_blocks.remove(&seam.guest);
+                    self.raw_ext_b.remove(&seam.guest);
+                    self.illustrated.remove(&seam.guest);
+                    siblings.push(LiteraryNode {
+                        id: seam.guest,
+                        kind: seam.guest_kind,
+                        title: seam.guest_title.clone(),
+                        blocks: vec![Block::paragraph(vec![Inline::Text(String::new())])],
+                        children: Vec::new(),
+                    });
+                }
+            }
+        }
+        for node in siblings.iter_mut() {
+            self.split_in(&mut node.children, hosts);
+        }
+    }
+
+    /// Restores a merge in the projection: folds each guest, and the blocks at its seam, into
+    /// its host.
+    pub(crate) fn merge_seams(
+        &mut self,
+        nodes: &mut Vec<LiteraryNode>,
+        delta: &SeamDelta,
+        overrides: &BTreeMap<AssetId, ImageSpec>,
+    ) {
+        let hosts: HashMap<NodeId, &HostSeams> = delta.hosts.iter().map(|h| (h.host, h)).collect();
+        self.merge_in(nodes, &hosts, overrides);
+    }
+
+    fn merge_in(
+        &mut self,
+        siblings: &mut Vec<LiteraryNode>,
+        hosts: &HashMap<NodeId, &HostSeams>,
+        overrides: &BTreeMap<AssetId, ImageSpec>,
+    ) {
+        if siblings.iter().any(|n| hosts.contains_key(&n.id)) {
+            let mut old = std::mem::take(siblings).into_iter().peekable();
+            while let Some(mut node) = old.next() {
+                if let Some(host) = hosts.get(&node.id) {
+                    let mut seam_blocks = self.seam_blocks.remove(&node.id).unwrap_or_default();
+                    if let Some(retitle) = &host.retitle {
+                        node.title.clone_from(&retitle.joined_title);
+                        seam_blocks.push(retitle.joined_head.clone());
+                    }
+                    let mut sources = self.sources.remove(&node.id).unwrap_or_default();
+                    for seam in &host.seams {
+                        seam_blocks.extend(seam.separator.iter().cloned());
+                        if old.peek().is_some_and(|guest| guest.id == seam.guest) {
+                            old.next();
+                        }
+                        sources.extend(self.sources.remove(&seam.guest).unwrap_or_default());
+                        seam_blocks
+                            .extend(self.seam_blocks.remove(&seam.guest).unwrap_or_default());
+                        self.raw_ext_b.remove(&seam.guest);
+                        self.illustrated.remove(&seam.guest);
+                    }
+                    self.sources.insert(node.id, sources);
+                    self.seam_blocks.insert(node.id, seam_blocks);
+                    node.blocks = self.blocks(node.id, overrides);
+                }
+                siblings.push(node);
+            }
+        }
+        for node in siblings.iter_mut() {
+            self.merge_in(&mut node.children, hosts, overrides);
         }
     }
 }
@@ -1917,7 +2023,7 @@ mod tests {
                 let samples = super::collect_cjk_ext_b_chars(&[&nodes[0], &nodes[1]]);
                 assert_eq!(samples[..limit], chars[..limit]);
                 assert_eq!(
-                    super::ext_b_samples(&[&outline[0], &outline[1]], Some(&summary.raw_ext_b)),
+                    super::ext_b_samples(&[&outline[0], &outline[1]], Some(&summary)),
                     samples
                 );
             }

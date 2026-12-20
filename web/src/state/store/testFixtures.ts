@@ -80,6 +80,12 @@ export const TEST_CONTRACT_BOUNDS: ContractBounds = {
     max_combine_input_bytes: 256 * 1024 * 1024,
     max_preset_json_bytes: 256 * 1024,
   },
+  chapter_split: {
+    max_chars: { min: 1, max: 500, default: 120 },
+    max_title_chars: 500,
+    max_pattern_chars: 256,
+    max_candidates: 5000,
+  },
   split_target_pages: { min: 24, max: 1200, default: 300 },
   preview_pages: { min: 1, max: 20, default: 4 },
   imposition: {

@@ -404,9 +404,9 @@ const BlockCard = memo(function BlockCard({
         : null;
   const keptWithNext = isKeptWithNext && keepWithNextBlockedTip === null;
   const splitTip = hasAnyDraft ? t('structure.saveDraftsFirst') : t('edit.splitChapterTip');
-  // A heading that opens its chapter would rename the chapter, not split it; this button only
+  // A block that opens its chapter would rename the chapter, not split it; this button only
   // splits.
-  const canSplitHere = block.can_split_chapter === true && block.index > 0;
+  const canSplitHere = block.can_split_chapter === true && block.split_retitles_chapter !== true;
 
   const restoreEditFocus = (previous: Element) => {
     const blockIdx = block.index;

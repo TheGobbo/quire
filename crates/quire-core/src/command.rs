@@ -149,6 +149,10 @@ pub struct SplitAtArgs {
     pub points: Vec<SplitPoint>,
     /// Required with more than one point: the `state_version` the points were chosen at.
     pub expected_state_version: Option<u64>,
+    /// Report the chapters the split would leave without changing anything.
+    #[serde(default)]
+    #[cfg_attr(feature = "ts-rs", ts(as = "Option<_>", optional))]
+    pub dry_run: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -806,9 +810,13 @@ impl QuireSession {
                 OrganizeLiteraryCommand::MergeWithPrevious { node_id } => Ok(
                     CoreOutput::LiteraryMerged(self.merge_literary_with_previous(node_id)?),
                 ),
-                OrganizeLiteraryCommand::SplitAt(args) => Ok(CoreOutput::LiterarySplit(
-                    self.split_literary_at(&args.points, args.expected_state_version)?,
-                )),
+                OrganizeLiteraryCommand::SplitAt(args) => {
+                    Ok(CoreOutput::LiterarySplit(if args.dry_run {
+                        self.preview_split_literary_at(&args.points, args.expected_state_version)?
+                    } else {
+                        self.split_literary_at(&args.points, args.expected_state_version)?
+                    }))
+                }
             },
             CoreCommand::FindChapterBreaks(args) => Ok(CoreOutput::ChapterBreaks(Box::new(
                 self.find_chapter_breaks(&args)?,

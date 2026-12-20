@@ -198,6 +198,10 @@ pub struct ReadableBlock {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub split_chapter_unavailable_reason: Option<SplitChapterUnavailableReason>,
+    /// The block opens its chapter, so splitting here renames the chapter from the block
+    /// instead of adding one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub split_retitles_chapter: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -284,10 +288,10 @@ pub fn read_chapter_with(
                 image_overrides,
                 options,
             );
-            let (can_split, unavailable_reason) =
-                crate::structure::split_point_availability(node, index);
-            block.can_split_chapter = can_split;
-            block.split_chapter_unavailable_reason = unavailable_reason;
+            let split = crate::structure::split_point_availability(node, index);
+            block.can_split_chapter = split.can_split;
+            block.split_chapter_unavailable_reason = split.reason;
+            block.split_retitles_chapter = split.retitles;
             block
         })
         .collect();
@@ -540,6 +544,7 @@ fn build_readable_block(
         plain_spans,
         can_split_chapter: false,
         split_chapter_unavailable_reason: None,
+        split_retitles_chapter: false,
     }
 }
 

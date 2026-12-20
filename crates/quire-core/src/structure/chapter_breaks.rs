@@ -6,6 +6,9 @@
 
 use std::collections::HashSet;
 
+use crate::error::{ErrorReason, RangeViolation};
+use crate::importer::postprocess::{collapse_inline_ws, is_collapsible_ws, is_invisible_junk};
+
 use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
 
@@ -13,9 +16,9 @@ use crate::importer::outline::split_heading_title_and_footnotes;
 use crate::model::work::{
     chapter_label_words, is_cjk_numeral, is_roman_numeral, is_word_numeral, normalize_chapter_char,
 };
-use crate::model::{Block, Inline, LiteraryNode, NodeId, TextAlign, Work};
+use crate::model::{Block, Inline, LiteraryNode, NodeId, TextAlign, Work, count_inline_words};
 use crate::policy::{
-    DEFAULT_SPLIT_MAX_CHARS, MAX_SPLIT_CANDIDATES, MAX_SPLIT_PATTERN_CHARS,
+    DEFAULT_SPLIT_MAX_CHARS, MAX_IMPORT_NODES, MAX_SPLIT_CANDIDATES, MAX_SPLIT_PATTERN_CHARS,
     MAX_SPLIT_REGEX_COMPILED_BYTES, MAX_SPLIT_REGEX_DFA_BYTES, MAX_TITLE_CHARS,
 };
 use crate::structure::split::{
@@ -32,6 +35,7 @@ pub enum ChapterBreakRule {
     /// Headings at these levels (every level when empty).
     Headings {
         #[serde(default)]
+        #[cfg_attr(feature = "ts-rs", ts(as = "Option<_>", optional))]
         levels: Vec<u8>,
     },
     /// A chapter label (`Chapter 3`, `Capítulo IV`, `第三章`) or a standalone `Prologue`,
@@ -43,6 +47,7 @@ pub enum ChapterBreakRule {
     StartsWith {
         prefix: String,
         #[serde(default)]
+        #[cfg_attr(feature = "ts-rs", ts(as = "Option<_>", optional))]
         case_sensitive: bool,
     },
     /// A formatting signal.
@@ -51,6 +56,7 @@ pub enum ChapterBreakRule {
     Regex {
         pattern: String,
         #[serde(default)]
+        #[cfg_attr(feature = "ts-rs", ts(as = "Option<_>", optional))]
         case_sensitive: bool,
     },
 }
@@ -191,11 +197,11 @@ enum Matcher {
 }
 
 impl Matcher {
-    fn new(rule: &ChapterBreakRule) -> Result<Self, String> {
+    fn new(rule: &ChapterBreakRule) -> Result<Self, SplitError> {
         Ok(match rule {
             ChapterBreakRule::Headings { levels } => {
-                if let Some(bad) = levels.iter().find(|l| !(1..=6).contains(*l)) {
-                    return Err(format!("heading level {bad} is outside 1..=6"));
+                if let Some(&bad) = levels.iter().find(|l| !(1..=6).contains(*l)) {
+                    return Err(SplitError::out_of_range("levels", 1, 6, usize::from(bad)));
                 }
                 Self::Headings(levels.clone())
             }
@@ -205,14 +211,12 @@ impl Matcher {
                 prefix,
                 case_sensitive,
             } => {
-                let prefix = prefix.trim();
-                check_pattern_len("prefix", prefix)?;
+                // Titles collapse their spaces and drop leading ones; a trailing space stays, so
+                // `Part ` finds `Part I` and not `Partner`.
+                let prefix = collapse_inline_ws(prefix.trim_start());
+                check_pattern_len("prefix", &prefix, prefix.trim().is_empty())?;
                 Self::StartsWith {
-                    prefix: if *case_sensitive {
-                        prefix.to_string()
-                    } else {
-                        prefix.to_lowercase()
-                    },
+                    prefix,
                     case_sensitive: *case_sensitive,
                 }
             }
@@ -225,18 +229,13 @@ impl Matcher {
                 pattern,
                 case_sensitive,
             } => {
-                check_pattern_len("pattern", pattern)?;
+                check_pattern_len("pattern", pattern, pattern.is_empty())?;
                 let regex = RegexBuilder::new(pattern)
                     .case_insensitive(!case_sensitive)
                     .size_limit(MAX_SPLIT_REGEX_COMPILED_BYTES)
                     .dfa_size_limit(MAX_SPLIT_REGEX_DFA_BYTES)
                     .build()
-                    .map_err(|e| match e {
-                        regex::Error::CompiledTooBig(_) => format!(
-                            "pattern compiles past the {MAX_SPLIT_REGEX_COMPILED_BYTES}-byte limit"
-                        ),
-                        other => format!("invalid pattern: {other}"),
-                    })?;
+                    .map_err(regex_error)?;
                 Self::Regex(regex)
             }
         })
@@ -263,17 +262,44 @@ impl Matcher {
     }
 }
 
-fn check_pattern_len(what: &str, text: &str) -> Result<(), String> {
-    if text.is_empty() {
-        return Err(format!("{what} must not be empty"));
-    }
-    let chars = text.chars().count();
-    if chars > MAX_SPLIT_PATTERN_CHARS {
-        return Err(format!(
-            "{what} has {chars} characters (maximum {MAX_SPLIT_PATTERN_CHARS})"
+/// A blank prefix or pattern counts as zero characters.
+fn check_pattern_len(what: &str, text: &str, blank: bool) -> Result<(), SplitError> {
+    let chars = if blank { 0 } else { text.chars().count() };
+    if !(1..=MAX_SPLIT_PATTERN_CHARS).contains(&chars) {
+        return Err(SplitError::out_of_range(
+            what,
+            1,
+            MAX_SPLIT_PATTERN_CHARS,
+            chars,
         ));
     }
     Ok(())
+}
+
+/// One line naming what is wrong with a pattern. The regex crate's own message draws the
+/// pattern with a caret under the fault across several lines; only its closing `error:` line
+/// is kept.
+fn regex_error(error: regex::Error) -> SplitError {
+    match error {
+        regex::Error::CompiledTooBig(_) => SplitError::Rejected {
+            reason: ErrorReason::PatternTooComplex,
+            message: format!(
+                "pattern compiles past the {MAX_SPLIT_REGEX_COMPILED_BYTES}-byte limit"
+            ),
+        },
+        other => {
+            let full = other.to_string();
+            let cause = full
+                .lines()
+                .rev()
+                .find_map(|line| line.trim().strip_prefix("error:"))
+                .map_or_else(|| full.lines().next().unwrap_or_default(), str::trim);
+            SplitError::Rejected {
+                reason: ErrorReason::InvalidPattern,
+                message: format!("pattern is not a valid regular expression: {cause}"),
+            }
+        }
+    }
 }
 
 /// One block a rule matched, before availability is known.
@@ -363,12 +389,15 @@ pub(crate) fn find_chapter_breaks(
 ) -> Result<ChapterBreakReport, SplitError> {
     let max_chars = args.max_chars.unwrap_or(DEFAULT_SPLIT_MAX_CHARS);
     if !(1..=MAX_TITLE_CHARS).contains(&max_chars) {
-        return Err(SplitError::Invalid(format!(
-            "max_chars must be between 1 and {MAX_TITLE_CHARS} (got {max_chars})"
-        )));
+        return Err(SplitError::out_of_range(
+            "max_chars",
+            1,
+            MAX_TITLE_CHARS,
+            max_chars,
+        ));
     }
     let scan = Scan {
-        matcher: Matcher::new(&args.rule).map_err(SplitError::Invalid)?,
+        matcher: Matcher::new(&args.rule)?,
         max_chars,
         include_headings: args.include_headings.unwrap_or(true),
     };
@@ -414,15 +443,17 @@ fn push_candidates(
     let mut end = node.blocks.len();
     let mut judged = Vec::with_capacity(matched.len());
     for m in matched.iter().rev() {
-        let (title, unavailable) = match validate_point(node, m.block_index, false, end) {
-            Ok(PointShape::Title { title, .. }) => (title, None),
-            Ok(PointShape::SceneBreak | PointShape::Keep) => (String::new(), None),
-            Err(PointError::Unavailable(reason)) => (m.title.clone(), Some(reason)),
+        let (title, notes, unavailable) = match validate_point(node, m.block_index, false, end) {
+            Ok(PointShape::Title { title, footnotes }) => (title, footnotes, None),
+            Ok(PointShape::SceneBreak | PointShape::Keep) => (String::new(), Vec::new(), None),
+            Err(PointError::Unavailable(reason)) => (m.title.clone(), Vec::new(), Some(reason)),
             // Matches are leaf blocks of splittable kinds; nothing else reaches here.
             Err(_) => continue,
         };
         // `end` is a later block or the chapter's length, so the body is never reversed.
         let body_start = m.block_index + 1;
+        // Notes lifted out of a consumed title open the new chapter, as `split_at` places them.
+        let lifted = (!notes.is_empty()).then(|| Block::paragraph(footnote_text(&notes)));
         judged.push(ChapterBreakCandidate {
             node_id: node.id,
             block_index: m.block_index,
@@ -431,9 +462,9 @@ fn push_candidates(
             centered: m.centered,
             bold: m.bold,
             title,
-            retitles_opening: m.block_index == 0,
-            resulting_words: words[end] - words[body_start],
-            preview_snippet: preview_snippet(&node.blocks[body_start..end]),
+            retitles_opening: m.block_index == 0 && m.block_kind != SplitBlockKind::SceneBreak,
+            resulting_words: words[end] - words[body_start] + count_inline_words(&notes),
+            preview_snippet: preview_snippet(lifted.iter().chain(&node.blocks[body_start..end])),
             unavailable,
         });
         if unavailable.is_none() {
@@ -443,40 +474,66 @@ fn push_candidates(
     out.extend(judged.into_iter().rev().take(room));
 }
 
-/// Whether `node` holds at least `at_least` chapter labels that could each split it, stopping
-/// as soon as it does. Feeds `single_chapter_split_hint`.
-pub(crate) fn has_chapter_labels(node: &LiteraryNode, at_least: usize) -> bool {
+/// Whether `node` reads as two or more labelled chapters: a labelled opening (its title, or a
+/// label at its first block) and labels after it that could split it all together, or two such
+/// labels. Stops as soon as it knows. Feeds `single_chapter_split_hint`.
+pub(crate) fn holds_labelled_chapters(node: &LiteraryNode) -> bool {
     let scan = Scan {
         matcher: Matcher::ChapterLabel,
         max_chars: DEFAULT_SPLIT_MAX_CHARS,
         include_headings: true,
     };
-    let len = node.blocks.len();
-    (0..len)
-        .filter(|&i| scan.matched(node, i).is_some() && validate_point(node, i, false, len).is_ok())
-        .take(at_least)
-        .count()
-        >= at_least
+    let mut opening = is_chapter_label(&node.title);
+    let mut labels = 0usize;
+    let mut end = node.blocks.len();
+    for i in (0..node.blocks.len()).rev() {
+        if scan.matched(node, i).is_none() || validate_point(node, i, false, end).is_err() {
+            continue;
+        }
+        if i == 0 {
+            opening = true;
+        } else {
+            labels += 1;
+            end = i;
+        }
+        if labels + usize::from(opening) >= 2 {
+            return true;
+        }
+    }
+    false
 }
 
 /// The leaf chapters a scan reads, in reading order and each once.
+/// A group's own opening blocks are never a chapter here: `split_at` cannot cut a group, so
+/// they would only report candidates that never split. An empty scope reads nothing, as it
+/// does for `replace_text`.
 fn scoped_chapters<'a>(
     work: &'a Work,
     scope: Option<&[NodeId]>,
 ) -> Result<Vec<&'a LiteraryNode>, SplitError> {
-    let leaves = work.reading_order_nodes();
-    let Some(scope) = scope.filter(|ids| !ids.is_empty()) else {
-        return Ok(leaves);
+    let leaves = work
+        .reading_order_nodes()
+        .into_iter()
+        .filter(|node| node.children.is_empty());
+    let Some(scope) = scope else {
+        return Ok(leaves.collect());
     };
+    if scope.len() > MAX_IMPORT_NODES {
+        return Err(SplitError::OutOfRange(RangeViolation {
+            field: "scope_node_ids".into(),
+            min: 0.0,
+            max: MAX_IMPORT_NODES as f64,
+            unit: None,
+            got: scope.len() as f64,
+        }));
+    }
+    let nodes = work.node_map();
     let mut wanted = HashSet::new();
     for &id in scope {
-        let node = work.find_node(id).ok_or(SplitError::NodeNotFound(id))?;
+        let node = nodes.get(&id).ok_or(SplitError::NodeNotFound(id))?;
         collect_leaves(node, &mut wanted);
     }
-    Ok(leaves
-        .into_iter()
-        .filter(|node| wanted.contains(&node.id))
-        .collect())
+    Ok(leaves.filter(|node| wanted.contains(&node.id)).collect())
 }
 
 fn collect_leaves(node: &LiteraryNode, out: &mut HashSet<NodeId>) {
@@ -508,14 +565,18 @@ fn visit_title_text(inlines: &[Inline], visit: &mut impl FnMut(&str) -> bool) ->
     true
 }
 
-/// Whether the title text of `inlines`, with whitespace runs counted once, runs past `limit`
-/// characters. Stops reading at the first character past it and never allocates.
-fn title_exceeds(inlines: &[Inline], limit: usize) -> bool {
+/// Whether the title text of `inlines` runs past `limit` characters, counted as the stored
+/// title is: invisible junk dropped and each run of collapsible spaces counted once. Stops
+/// reading at the first character past it and never allocates.
+pub(crate) fn title_exceeds(inlines: &[Inline], limit: usize) -> bool {
     let mut count = 0usize;
     let mut in_space = true;
     !visit_title_text(inlines, &mut |text| {
         for c in text.chars() {
-            let space = c.is_whitespace();
+            if is_invisible_junk(c) {
+                continue;
+            }
+            let space = is_collapsible_ws(c);
             if !(space && in_space) {
                 count += 1;
             }
@@ -541,8 +602,9 @@ fn all_bold(inlines: &[Inline]) -> bool {
                 bold || !visible
             }
             Inline::Ruby { base, .. } => {
-                *seen = true;
-                bold || base.trim().is_empty()
+                let visible = !base.trim().is_empty();
+                *seen |= visible;
+                bold || !visible
             }
             Inline::Footnote(_) | Inline::LineBreak => true,
         })
@@ -551,8 +613,19 @@ fn all_bold(inlines: &[Inline]) -> bool {
     walk(inlines, false, &mut seen) && seen
 }
 
+/// The text inside `notes`, unwrapped from their footnote markers.
+fn footnote_text(notes: &[Inline]) -> Vec<Inline> {
+    notes
+        .iter()
+        .flat_map(|note| match note {
+            Inline::Footnote(children) => children.clone(),
+            other => vec![other.clone()],
+        })
+        .collect()
+}
+
 /// Up to 80 characters of the first block in `blocks` with text.
-fn preview_snippet(blocks: &[Block]) -> String {
+fn preview_snippet<'a>(blocks: impl IntoIterator<Item = &'a Block>) -> String {
     for block in blocks {
         let mut out = String::new();
         let mut chars = 0usize;
@@ -598,16 +671,21 @@ fn preview_snippet(blocks: &[Block]) -> String {
     String::new()
 }
 
-/// `s` without `prefix`, comparing letters without regard to case.
+/// `s` without `prefix`, comparing letters without regard to case. Both sides are compared as
+/// full lowercase mappings, so a letter that lowercases to two (`İ` to `i̇`) still matches.
 fn strip_prefix_ignore_case<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
-    let mut rest = s.char_indices();
-    for p in prefix.chars() {
-        let (_, c) = rest.next()?;
-        if c != p && !c.to_lowercase().eq(p.to_lowercase()) {
-            return None;
+    let mut want = prefix.chars().flat_map(char::to_lowercase).peekable();
+    for (i, c) in s.char_indices() {
+        if want.peek().is_none() {
+            return Some(&s[i..]);
+        }
+        for low in c.to_lowercase() {
+            if want.next() != Some(low) {
+                return None;
+            }
         }
     }
-    Some(rest.next().map_or("", |(i, _)| &s[i..]))
+    want.peek().is_none().then_some("")
 }
 
 /// Whether `token` is a chapter number: up to four digits (any script `normalize_chapter_char`
@@ -923,31 +1001,80 @@ mod tests {
         assert_eq!(titles, ["Chapter 1", "Chapter 2"]);
     }
 
+    fn refusal(work: &Work, rule: ChapterBreakRule, max_chars: Option<usize>) -> SplitError {
+        find_chapter_breaks(
+            work,
+            &FindChapterBreaksArgs {
+                scope_node_ids: None,
+                rule,
+                max_chars,
+                include_headings: None,
+            },
+        )
+        .expect_err("refused")
+    }
+
     #[test]
-    fn oversized_and_malformed_patterns_are_refused_before_scanning() {
+    fn oversized_and_malformed_patterns_are_refused_with_typed_one_line_causes() {
         let work = work_of(vec![para("Chapter 1"), para("text")]);
-        for (pattern, needle) in [
-            ("a".repeat(MAX_SPLIT_PATTERN_CHARS + 1), "maximum"),
-            ("(a{1,100}){1,100}".to_string(), "byte limit"),
-            (r"(?:\w{100}){100}".to_string(), "byte limit"),
-            ("(unclosed".to_string(), "invalid pattern"),
-            (String::new(), "must not be empty"),
+        let regex = |pattern: String| ChapterBreakRule::Regex {
+            pattern,
+            case_sensitive: false,
+        };
+        for (pattern, got) in [
+            (
+                "a".repeat(MAX_SPLIT_PATTERN_CHARS + 1),
+                MAX_SPLIT_PATTERN_CHARS + 1,
+            ),
+            (String::new(), 0),
         ] {
-            let err = find_chapter_breaks(
-                &work,
-                &FindChapterBreaksArgs {
-                    scope_node_ids: None,
-                    rule: ChapterBreakRule::Regex {
-                        pattern,
-                        case_sensitive: false,
-                    },
-                    max_chars: None,
-                    include_headings: None,
+            let SplitError::OutOfRange(range) = refusal(&work, regex(pattern), None) else {
+                panic!("length is a range");
+            };
+            assert_eq!(range.field, "pattern");
+            assert_eq!(range.got, got as f64);
+            assert_eq!(range.max, MAX_SPLIT_PATTERN_CHARS as f64);
+        }
+        for (pattern, want) in [
+            ("(a{1,100}){1,100}", ErrorReason::PatternTooComplex),
+            (r"(?:\w{100}){100}", ErrorReason::PatternTooComplex),
+            ("(unclosed", ErrorReason::InvalidPattern),
+            ("a{2,1}", ErrorReason::InvalidPattern),
+        ] {
+            let SplitError::Rejected { reason, message } =
+                refusal(&work, regex(pattern.into()), None)
+            else {
+                panic!("{pattern} is rejected");
+            };
+            assert_eq!(reason, want, "{pattern}");
+            assert!(!message.contains('\n'), "{message}");
+            assert!(!message.contains(pattern), "{message}");
+        }
+        for (rule, field) in [
+            (
+                ChapterBreakRule::StartsWith {
+                    prefix: "   ".into(),
+                    case_sensitive: false,
                 },
-            )
-            .expect_err("refused")
-            .into_message();
-            assert!(err.contains(needle), "{err}");
+                "prefix",
+            ),
+            (ChapterBreakRule::Headings { levels: vec![7] }, "levels"),
+        ] {
+            let SplitError::OutOfRange(range) = refusal(&work, rule, None) else {
+                panic!("{field} is a range");
+            };
+            assert_eq!(range.field, field);
+        }
+        for max_chars in [0, MAX_TITLE_CHARS + 1] {
+            let SplitError::OutOfRange(range) =
+                refusal(&work, ChapterBreakRule::ChapterLabel, Some(max_chars))
+            else {
+                panic!("max_chars is a range");
+            };
+            assert_eq!(
+                (range.field.as_str(), range.got),
+                ("max_chars", max_chars as f64)
+            );
         }
         let err = find_chapter_breaks(
             &work,
@@ -977,14 +1104,170 @@ mod tests {
     }
 
     #[test]
-    fn the_title_test_stops_reading_at_the_limit() {
+    fn the_title_test_stops_reading_at_the_limit_and_counts_as_titles_are_stored() {
         assert!(!title_exceeds(&text("  Chapter   1  "), 9));
         assert!(title_exceeds(&text("Chapter 12345"), 9));
+        // Invisible junk never reaches a stored title, so it never counts toward the limit.
+        assert!(!title_exceeds(
+            &text("\u{feff}Chapter\u{1} 1\u{feff}\u{feff}"),
+            9
+        ));
+        // A typographic space is kept in the title, so each one counts.
+        assert!(title_exceeds(&text("Tome\u{a0}\u{a0}\u{a0}\u{a0}2"), 7));
         assert!(!all_bold(&text("plain")));
         assert!(all_bold(&[
             Inline::Strong(text("Bold")),
             Inline::Text(" ".into())
         ]));
         assert!(!all_bold(&[Inline::Text(" ".into())]));
+        // A ruby with an empty base shows nothing, so it does not make a block bold.
+        assert!(!all_bold(&[Inline::Ruby {
+            base: " ".into(),
+            annotation: "x".into(),
+        }]));
+    }
+
+    #[test]
+    fn spelled_numbers_one_to_twelve_label_chapters_in_every_latin_language() {
+        let languages: [(&str, [&str; 12]); 5] = [
+            (
+                "Chapter",
+                [
+                    "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten",
+                    "Eleven", "Twelve",
+                ],
+            ),
+            (
+                "Capítulo",
+                [
+                    "Um", "Dois", "Três", "Quatro", "Cinco", "Seis", "Sete", "Oito", "Nove", "Dez",
+                    "Onze", "Doze",
+                ],
+            ),
+            (
+                "Capítulo",
+                [
+                    "Uno", "Dos", "Tres", "Cuatro", "Cinco", "Seis", "Siete", "Ocho", "Nueve",
+                    "Diez", "Once", "Doce",
+                ],
+            ),
+            (
+                "Chapitre",
+                [
+                    "Un", "Deux", "Trois", "Quatre", "Cinq", "Six", "Sept", "Huit", "Neuf", "Dix",
+                    "Onze", "Douze",
+                ],
+            ),
+            (
+                "Kapitel",
+                [
+                    "Eins", "Zwei", "Drei", "Vier", "Fünf", "Sechs", "Sieben", "Acht", "Neun",
+                    "Zehn", "Elf", "Zwölf",
+                ],
+            ),
+        ];
+        for (word, numbers) in languages {
+            for number in numbers {
+                let label = format!("{word} {number}");
+                assert!(is_chapter_label(&label), "{label}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_prefix_keeps_its_trailing_space_and_matches_letters_with_long_lowercase_forms() {
+        let work = work_of(vec![
+            para("Part I"),
+            para("one"),
+            para("Partner talk"),
+            para("two"),
+            para("PART II"),
+            para("three"),
+        ]);
+        let starts = |prefix: &str| {
+            find(
+                &work,
+                ChapterBreakRule::StartsWith {
+                    prefix: prefix.into(),
+                    case_sensitive: false,
+                },
+            )
+            .candidates
+            .iter()
+            .map(|c| c.block_index)
+            .collect::<Vec<_>>()
+        };
+        assert_eq!(starts("Part "), [0, 4]);
+        assert_eq!(starts("  part"), [0, 2, 4]);
+        assert!(strip_prefix_ignore_case("İstanbul", "i̇stan").is_some());
+        assert_eq!(strip_prefix_ignore_case("İstanbul", "İSTAN"), Some("bul"));
+        assert!(strip_prefix_ignore_case("Istanbul", "i̇stan").is_none());
+    }
+
+    #[test]
+    fn a_scan_reads_only_chapters_and_an_empty_scope_reads_nothing() {
+        let mut work = Work::default();
+        work.tree.push(LiteraryNode {
+            id: NodeId(1),
+            kind: NodeKind::Part,
+            title: "Part One".into(),
+            // A part's own opening prose, which `split_at` can never cut.
+            blocks: vec![para("Chapter 0"), para("intro")],
+            children: vec![
+                LiteraryNode {
+                    id: NodeId(2),
+                    kind: NodeKind::Chapter,
+                    title: "Chapter 1".into(),
+                    blocks: vec![para("prose"), para("Chapter 2"), para("more")],
+                    children: Vec::new(),
+                },
+                LiteraryNode {
+                    id: NodeId(3),
+                    kind: NodeKind::Chapter,
+                    title: "Chapter 3".into(),
+                    blocks: vec![para("prose"), para("Chapter 4"), para("more")],
+                    children: Vec::new(),
+                },
+            ],
+        });
+        work.next_node_id = Some(4);
+        for scope in [None, Some(vec![NodeId(1)])] {
+            let report = find_chapter_breaks(
+                &work,
+                &FindChapterBreaksArgs {
+                    scope_node_ids: scope,
+                    rule: ChapterBreakRule::ChapterLabel,
+                    max_chars: None,
+                    include_headings: None,
+                },
+            )
+            .expect("scan");
+            assert!(!report.truncated);
+            assert_eq!(report.total_candidates, report.candidates.len());
+            let nodes: Vec<_> = report.by_node.iter().map(|n| n.node_id).collect();
+            assert_eq!(nodes, [NodeId(2), NodeId(3)]);
+        }
+        let empty = find_chapter_breaks(
+            &work,
+            &FindChapterBreaksArgs {
+                scope_node_ids: Some(Vec::new()),
+                rule: ChapterBreakRule::ChapterLabel,
+                max_chars: None,
+                include_headings: None,
+            },
+        )
+        .expect("scan");
+        assert_eq!(empty.total_candidates, 0);
+        let too_many = find_chapter_breaks(
+            &work,
+            &FindChapterBreaksArgs {
+                scope_node_ids: Some(vec![NodeId(2); MAX_IMPORT_NODES + 1]),
+                rule: ChapterBreakRule::ChapterLabel,
+                max_chars: None,
+                include_headings: None,
+            },
+        )
+        .expect_err("scope cap");
+        assert!(matches!(too_many, SplitError::OutOfRange(ref r) if r.field == "scope_node_ids"));
     }
 }

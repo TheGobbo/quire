@@ -737,9 +737,14 @@ export interface QuireClient {
   mergeLiteraryWithPrevious(nodeId: NodeId): Promise<LiteraryMergeResult>;
   /**
    * Splits chapters at chosen blocks in one undo step. More than one point needs the
-   * `state_version` the points were chosen at.
+   * `state_version` the points were chosen at. A dry run changes nothing and reports the
+   * chapters the split would leave.
    */
-  splitAt(points: SplitPoint[], expectedStateVersion?: number): Promise<SplitLiteraryResult>;
+  splitAt(
+    points: SplitPoint[],
+    expectedStateVersion?: number,
+    dryRun?: boolean,
+  ): Promise<SplitLiteraryResult>;
   /** Lists blocks that could open a chapter, judged as `splitAt` would judge them. */
   findChapterBreaks(args: FindChapterBreaksArgs): Promise<ChapterBreakReport>;
 

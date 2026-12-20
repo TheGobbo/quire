@@ -100,6 +100,24 @@ export type EditBounds = { max_find_replace_chars: number, max_block_bytes: numb
 
 export type ImportBounds = { max_combine_files: number, max_combine_input_bytes: number, max_preset_json_bytes: number, };
 
+export type ChapterSplitBounds = { 
+/**
+ * Longest block text, in characters, that text and format rules read.
+ */
+max_chars: IntBound, 
+/**
+ * Longest title a split may take from a block.
+ */
+max_title_chars: number, 
+/**
+ * Longest prefix or pattern a rule accepts, in characters.
+ */
+max_pattern_chars: number, 
+/**
+ * Most candidates a report lists, and most points one split takes.
+ */
+max_candidates: number, };
+
 export type ImpositionBounds = { sheet_width_mm: NumericBound, sheet_height_mm: NumericBound, sheets_per_signature: IntBound, creep_mm: NumericBound, back_offset_x_mm: NumericBound, back_offset_y_mm: NumericBound, print_offset_x_mm: NumericBound, print_offset_y_mm: NumericBound, sheet_margin_mm: NumericBound, front_flyleaves: IntBound, back_flyleaves: IntBound, paper_caliper_mm: NumericBound, 
 /**
  * Range `preview_imposition` accepts. Only `paper_caliper_mm` can be saved.
@@ -110,7 +128,7 @@ export type CompileLimits = { max_words: number, max_pages: number, };
 
 export type CompileBounds = { low_memory: CompileLimits, balanced: CompileLimits, fast: CompileLimits, words_per_override_page: number, };
 
-export type ContractBounds = { layout: LayoutBounds, nudge: NudgeBounds, chapter_override: ChapterOverrideBounds, image: ImageBounds, page_artwork: PageArtworkBounds, page_design: PageDesignBounds, edit: EditBounds, import: ImportBounds, split_target_pages: IntBound, 
+export type ContractBounds = { layout: LayoutBounds, nudge: NudgeBounds, chapter_override: ChapterOverrideBounds, image: ImageBounds, page_artwork: PageArtworkBounds, page_design: PageDesignBounds, edit: EditBounds, import: ImportBounds, chapter_split: ChapterSplitBounds, split_target_pages: IntBound, 
 /**
  * Pages one chapter preview renders.
  */
@@ -1114,7 +1132,12 @@ can_split_chapter?: boolean,
  * Why this heading, paragraph, or scene break cannot start a new chapter when
  * `can_split_chapter` is `false`.
  */
-split_chapter_unavailable_reason?: SplitChapterUnavailableReason | null, };
+split_chapter_unavailable_reason?: SplitChapterUnavailableReason | null, 
+/**
+ * The block opens its chapter, so splitting here renames the chapter from the block
+ * instead of adding one.
+ */
+split_retitles_chapter?: boolean, };
 
 export type ChapterView = { node_id: NodeId, kind: NodeKind, title: string, 
 /**
@@ -2170,7 +2193,7 @@ export type OversizeErrorDetails = { volume_id: number, words: number, estimated
 
 export type MarkupErrorDetail = { "kind": "unsupported_alias", tag: string, canonical: string, } | { "kind": "unsupported_tag", tag: string, } | { "kind": "tag_attributes", tag: string, } | { "kind": "mismatched_close", found: string, expected: string, } | { "kind": "closing_br" } | { "kind": "unexpected_close", tag: string, } | { "kind": "self_closing", tag: string, } | { "kind": "unclosed_tag", tag: string, expected: string, } | { "kind": "nested_footnote" } | { "kind": "empty_tag", tag: string, } | { "kind": "nested_in_plain_tag", tag: string, } | { "kind": "rt_outside_ruby" } | { "kind": "ruby_format" } | { "kind": "unescaped_lt" } | { "kind": "malformed_close", tag: string, } | { "kind": "invalid_entity", entity: string, } | { "kind": "nesting_too_deep", max: number, } | { "kind": "too_large" } | { "kind": "nul_byte" };
 
-export type ErrorReason = "empty_file" | "quire_as_source" | "docm_unsupported" | "doc_legacy_unsupported" | "odt_unsupported" | "docx_not_enabled" | "docx_is_epub" | "invalid_docx" | "invalid_text_encoding" | "html_tag_soup" | "unsupported_format" | "not_zip" | "drm" | "content_limit" | "import_size_limit" | "missing_package" | "no_content" | "malformed_markup" | "corrupt_container" | "combine_too_many_files" | "combine_too_large" | "combine_pdf_or_quire" | "append_pdf_or_quire" | "replace_pdf_or_quire" | "replacement_expired" | "missing_book_title" | "pdf_invalid" | "pdf_encrypted" | "pdf_empty" | "pdf_too_large" | "pdf_page_tree_limit" | "pdf_page_content_limit" | "missing_manifest" | "unsupported_version" | "missing_asset" | "archive_size_limit" | "unsafe_path" | "bad_manifest" | "corrupt_zip" | "invalid_structure" | "invalid_settings" | "invalid_page_range" | "too_many_selected_pages" | "no_fonts" | "invalid_impose_option" | "image_too_large" | "image_pixel_limit" | "page_hidden" | "would_empty_book" | "text_outside_trim" | "invalid_image" | "no_illustrations" | "signature_index_min" | "invalid_color" | "invalid_inline_markup";
+export type ErrorReason = "empty_file" | "quire_as_source" | "docm_unsupported" | "doc_legacy_unsupported" | "odt_unsupported" | "docx_not_enabled" | "docx_is_epub" | "invalid_docx" | "invalid_text_encoding" | "html_tag_soup" | "unsupported_format" | "not_zip" | "drm" | "content_limit" | "import_size_limit" | "missing_package" | "no_content" | "malformed_markup" | "corrupt_container" | "combine_too_many_files" | "combine_too_large" | "combine_pdf_or_quire" | "append_pdf_or_quire" | "replace_pdf_or_quire" | "replacement_expired" | "missing_book_title" | "pdf_invalid" | "pdf_encrypted" | "pdf_empty" | "pdf_too_large" | "pdf_page_tree_limit" | "pdf_page_content_limit" | "missing_manifest" | "unsupported_version" | "missing_asset" | "archive_size_limit" | "unsafe_path" | "bad_manifest" | "corrupt_zip" | "invalid_structure" | "invalid_settings" | "invalid_page_range" | "too_many_selected_pages" | "no_fonts" | "invalid_impose_option" | "image_too_large" | "image_pixel_limit" | "page_hidden" | "would_empty_book" | "text_outside_trim" | "invalid_image" | "no_illustrations" | "signature_index_min" | "invalid_color" | "invalid_inline_markup" | "invalid_pattern" | "pattern_too_complex";
 
 export type FontAdmissionErrorCode = "invalid_filename" | "zip_rejected" | "invalid_container" | "too_many_collection_faces" | "duplicate_face_offset" | "duplicate_table_tag" | "table_out_of_bounds" | "invalid_cmap" | "invalid_table_header" | "invalid_loca" | "invalid_cpal" | "invalid_colr" | "unclipped_colr_fill" | "colr_budget_exceeded" | "colr_cycle_or_depth" | "invalid_palette_index" | "open_type_parse_failed" | "empty_family_name" | "shaping_or_subsetting_failed" | "internal_parser_panic";
 
@@ -2348,7 +2371,7 @@ export type SplitPoint = { node_id: NodeId, block_index: number,
  * dropped (a scene break, giving an untitled chapter). `true`: the block stays as the first
  * block of an untitled chapter that starts there.
  */
-keep_block: boolean, };
+keep_block?: boolean, };
 
 export type SplitAtArgs = { 
 /**
@@ -2358,13 +2381,17 @@ points: Array<SplitPoint>,
 /**
  * Required with more than one point: the `state_version` the points were chosen at.
  */
-expected_state_version?: number, };
+expected_state_version?: number, 
+/**
+ * Report the chapters the split would leave without changing anything.
+ */
+dry_run?: boolean, };
 
 export type OrganizeLiteraryCommand = { "group": { kind: NodeKind, title: string, member_ids: Array<NodeId>, } } | { "ungroup": { node_id: NodeId, } } | { "update": { node_id: NodeId, title?: string, kind?: NodeKind, excluded?: boolean, } } | { "merge_with_previous": { node_id: NodeId, } } | { "split_at": SplitAtArgs };
 
 export type FormatBreakSignal = "centered" | "bold" | "scene_breaks";
 
-export type ChapterBreakRule = { "headings": { levels: Array<number>, } } | "chapter_label" | "numeral" | { "starts_with": { prefix: string, case_sensitive: boolean, } } | { "format": { signal: FormatBreakSignal, } } | { "regex": { pattern: string, case_sensitive: boolean, } };
+export type ChapterBreakRule = { "headings": { levels?: Array<number>, } } | "chapter_label" | "numeral" | { "starts_with": { prefix: string, case_sensitive?: boolean, } } | { "format": { signal: FormatBreakSignal, } } | { "regex": { pattern: string, case_sensitive?: boolean, } };
 
 export type FindChapterBreaksArgs = { 
 /**

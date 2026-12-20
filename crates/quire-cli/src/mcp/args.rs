@@ -185,7 +185,7 @@ impl From<UpdateNodeMcpArgs> for OrganizeLiteraryCommand {
 #[serde(deny_unknown_fields)]
 pub(super) struct SplitChapterMcpArgs {
     pub(super) node_id: NodeId,
-    #[schemars(length(min = 1))]
+    #[schemars(length(min = 1, max = quire_core::policy::MAX_SPLIT_CANDIDATES))]
     pub(super) block_indices: Vec<usize>,
     pub(super) expected_state_version: u64,
     #[serde(default)]
@@ -205,6 +205,7 @@ impl From<SplitChapterMcpArgs> for OrganizeLiteraryCommand {
                 })
                 .collect(),
             expected_state_version: Some(a.expected_state_version),
+            dry_run: false,
         })
     }
 }

@@ -274,15 +274,26 @@ describe('quire-core mirror parity', () => {
       expect(report.candidates.map((c) => [c.block_index, c.title, c.unavailable ?? null])).toEqual([
         [1, 'Chapter 2', null],
       ]);
-      const split = run<SplitLiteraryResult>(book, {
-        organize_literary: {
-          split_at: {
-            points: [{ node_id: report.candidates[0]!.node_id, block_index: 1, keep_block: false }],
-            expected_state_version: report.state_version,
+      const splitAt = (dryRun: boolean) =>
+        run<SplitLiteraryResult>(book, {
+          organize_literary: {
+            split_at: {
+              points: [{ node_id: report.candidates[0]!.node_id, block_index: 1 }],
+              expected_state_version: report.state_version,
+              dry_run: dryRun,
+            },
           },
-        },
-      });
+        });
+      const preview = splitAt(true);
+      expect(preview.state_version).toBe(report.state_version);
+      const split = splitAt(false);
       expect(split.chapters.map((c) => c.title)).toEqual(['Serial', 'Chapter 2']);
+      expect(split.chapters).toEqual(preview.chapters);
+      expect(() => run(book, { find_chapter_breaks: { rule: { regex: { pattern: '(' } } } })).toThrow(
+        expect.objectContaining({
+          structured: expect.objectContaining({ code: 'invalid_input', reason: 'invalid_pattern' }),
+        }),
+      );
 
       pdf.import_source_named('scan.pdf', buildSamplePdf({ title: 'Scan', pages: 4 }));
       for (const cmd of [

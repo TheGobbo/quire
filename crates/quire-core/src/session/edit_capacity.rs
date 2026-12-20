@@ -157,6 +157,40 @@ fn bulk_edit_capacity_matches_export_across_text_shapes_and_caption_scopes() {
 }
 
 #[test]
+fn chapter_split_capacity_matches_export_for_titles_renames_and_kept_blocks() {
+    use crate::structure::SplitPoint;
+
+    let mut project = illustrated_project();
+    // Undo keeps the node ID high-water mark, so start it where a split moves it without
+    // changing its width; the sizes compared are then the split's alone.
+    project.work_mut().unwrap().next_node_id = Some(10);
+    let kept = |index| SplitPoint {
+        keep_block: true,
+        ..SplitPoint::title(NodeId(1), index)
+    };
+    for points in [
+        vec![SplitPoint::title(NodeId(1), 1)],
+        vec![SplitPoint::title(NodeId(1), 0)],
+        vec![kept(2)],
+        vec![
+            SplitPoint::title(NodeId(1), 0),
+            kept(2),
+            kept(4),
+            SplitPoint::title(NodeId(2), 1),
+        ],
+    ] {
+        check_boundary(&project, true, |s, dry| {
+            let version = Some(s.state_version());
+            if dry {
+                s.preview_split_literary_at(&points, version).map(drop)
+            } else {
+                s.split_literary_at(&points, version).map(drop)
+            }
+        });
+    }
+}
+
+#[test]
 fn a_later_shrink_offsets_earlier_growth_in_a_single_edit() {
     let mut project = illustrated_project();
     let work = project.work_mut().unwrap();

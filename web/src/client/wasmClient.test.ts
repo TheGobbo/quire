@@ -713,6 +713,7 @@ describe('WasmWorkerQuireClient', () => {
           7,
         ),
       ).resolves.toEqual({ nodes_created: 1, created_node_ids: [12] });
+      await client.splitAt([{ node_id: 5, block_index: 3 }], 7, true);
       await client.findChapterBreaks({ rule: 'chapter_label', max_chars: 80 });
       await client.importManuscript('a.md', new Uint8Array([1]));
       await client.importManuscript('b.md', new Uint8Array([1]), 'h2_chapters');
@@ -738,6 +739,20 @@ describe('WasmWorkerQuireClient', () => {
                     { node_id: 5, block_index: 9, keep_block: true },
                   ],
                   expected_state_version: 7,
+                },
+              },
+            },
+          ],
+        },
+        {
+          method: 'command',
+          args: [
+            {
+              organize_literary: {
+                split_at: {
+                  points: [{ node_id: 5, block_index: 3 }],
+                  expected_state_version: 7,
+                  dry_run: true,
                 },
               },
             },

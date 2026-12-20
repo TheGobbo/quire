@@ -49,20 +49,26 @@ impl<'a> HistoryText<'a> {
         }
         self.custom
             .extend(delta.restore_custom_assets.iter().map(|(id, a)| (id, a)));
+        let mut changed = HashMap::new();
         match &snapshot.tree {
             TreeSnapshot::Full(nodes) => {
                 self.summary = FontScanSummary::default();
                 self.work.tree = self.summary.outline(nodes, overrides);
+                return;
             }
-            TreeSnapshot::Unchanged if !captions_changed => {}
-            tree => {
-                let mut changed = HashMap::new();
-                if let TreeSnapshot::Nodes(nodes) = tree {
-                    changed.extend(nodes.iter().map(|(id, node)| (*id, node)));
-                }
+            TreeSnapshot::Unchanged => {}
+            TreeSnapshot::Nodes(nodes) => {
+                changed.extend(nodes.iter().map(|(id, node)| (*id, node)));
+            }
+            TreeSnapshot::Split(seams) => self.summary.split_seams(&mut self.work.tree, seams),
+            TreeSnapshot::Merge(seams) => {
                 self.summary
-                    .update(&mut self.work.tree, &changed, overrides, captions_changed);
+                    .merge_seams(&mut self.work.tree, seams, overrides);
             }
+        }
+        if !changed.is_empty() || captions_changed {
+            self.summary
+                .update(&mut self.work.tree, &changed, overrides, captions_changed);
         }
     }
 }

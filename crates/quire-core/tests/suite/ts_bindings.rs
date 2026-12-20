@@ -56,12 +56,12 @@ use quire_core::library_rules::FontRemovalTargets;
 use quire_core::model::{
     AccentTargets, AccentTargetsPatch, AddedPage, AddedPageKind, AddedPagePosition, AddedPageStart,
     AssetId, BookLanguage, ChapterHeadingOrnamentPosition, ChapterHeadingStyle, ChapterLabelMode,
-    ChapterLabelWord, ChapterOverride, ChapterOverrideBounds, ChapterStart, CompileBounds,
-    CompileLimits, ContractBounds, DropCapStyle, EditBounds, ImageAlignment, ImageBounds,
-    ImagePlacement, ImageRotation, ImageSpec, ImageSpecPatch, ImportBounds, ImpositionBounds,
-    Inline, IntBound, LayoutBounds, LayoutSpec, MarginAnchor, NodeId, NodeKind, NudgeBounds,
-    NumericBound, OpeningLeadIn, OpeningLeadInStyle, PageArtworkBounds, PageArtworkFit,
-    PageArtworkFraming, PageArtworkFramingPatch, PageDesignBounds, PageDirection,
+    ChapterLabelWord, ChapterOverride, ChapterOverrideBounds, ChapterSplitBounds, ChapterStart,
+    CompileBounds, CompileLimits, ContractBounds, DropCapStyle, EditBounds, ImageAlignment,
+    ImageBounds, ImagePlacement, ImageRotation, ImageSpec, ImageSpecPatch, ImportBounds,
+    ImpositionBounds, Inline, IntBound, LayoutBounds, LayoutSpec, MarginAnchor, NodeId, NodeKind,
+    NudgeBounds, NumericBound, OpeningLeadIn, OpeningLeadInStyle, PageArtworkBounds,
+    PageArtworkFit, PageArtworkFraming, PageArtworkFramingPatch, PageDesignBounds, PageDirection,
     PageNumberPosition, PageSizeMode, PdfSourceInfo, PlainInlineSpan, PlainSpanKind,
     ProjectCapabilities, RunningHeadRecto, SourceFormat, SourceKind, SourceWritingMode, TextAlign,
     TextCase, TextDirection, TocConfig, TocStyle, TrimPreset,
@@ -131,6 +131,7 @@ fn render_core_ts() -> String {
     export_decl::<PageDesignBounds>(&cfg, &mut out);
     export_decl::<EditBounds>(&cfg, &mut out);
     export_decl::<ImportBounds>(&cfg, &mut out);
+    export_decl::<ChapterSplitBounds>(&cfg, &mut out);
     export_decl::<ImpositionBounds>(&cfg, &mut out);
     export_decl::<CompileLimits>(&cfg, &mut out);
     export_decl::<CompileBounds>(&cfg, &mut out);

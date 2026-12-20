@@ -2053,10 +2053,12 @@ pub(crate) fn is_word_numeral(low: &str) -> bool {
                 | "dois"
                 | "duas"
                 | "três"
+                | "quatro"
                 | "sete"
                 | "oito"
                 | "nove"
                 | "dez"
+                | "doze"
         )
     {
         return true;

@@ -354,6 +354,21 @@ pub struct EditBounds {
     pub max_undo_depth: usize,
 }
 
+/// Limits of finding chapter breaks and splitting chapters (`DA-09`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+pub struct ChapterSplitBounds {
+    /// Longest block text, in characters, that text and format rules read.
+    pub max_chars: IntBound,
+    /// Longest title a split may take from a block.
+    pub max_title_chars: usize,
+    /// Longest prefix or pattern a rule accepts, in characters.
+    pub max_pattern_chars: usize,
+    /// Most candidates a report lists, and most points one split takes.
+    pub max_candidates: usize,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
@@ -412,6 +427,7 @@ pub struct ContractBounds {
     pub page_design: PageDesignBounds,
     pub edit: EditBounds,
     pub import: ImportBounds,
+    pub chapter_split: ChapterSplitBounds,
     pub split_target_pages: IntBound,
     /// Pages one chapter preview renders.
     pub preview_pages: IntBound,
@@ -685,6 +701,16 @@ impl ContractBounds {
                 max_combine_files: MAX_COMBINE_FILES,
                 max_combine_input_bytes: MAX_COMBINE_INPUT_BYTES,
                 max_preset_json_bytes: crate::policy::MAX_PRESET_JSON_BYTES,
+            },
+            chapter_split: ChapterSplitBounds {
+                max_chars: IntBound {
+                    min: 1,
+                    max: crate::policy::MAX_TITLE_CHARS,
+                    default: crate::policy::DEFAULT_SPLIT_MAX_CHARS,
+                },
+                max_title_chars: crate::policy::MAX_TITLE_CHARS,
+                max_pattern_chars: crate::policy::MAX_SPLIT_PATTERN_CHARS,
+                max_candidates: crate::policy::MAX_SPLIT_CANDIDATES,
             },
             split_target_pages: IntBound {
                 min: SPLIT_TARGET_PAGES_MIN,

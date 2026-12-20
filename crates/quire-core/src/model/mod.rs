@@ -16,9 +16,10 @@ use crate::error::{RangeUnit, SpecError};
 use bounds::BOUNDS;
 
 pub use bounds::{
-    ChapterOverrideBounds, CompileBounds, CompileLimits, ContractBounds, EditBounds, ImageBounds,
-    ImportBounds, ImpositionBounds, IntBound, LayoutBounds, MAX_COMBINE_FILES,
-    MAX_COMBINE_INPUT_BYTES, NudgeBounds, NumericBound, PageArtworkBounds, PageDesignBounds,
+    ChapterOverrideBounds, ChapterSplitBounds, CompileBounds, CompileLimits, ContractBounds,
+    EditBounds, ImageBounds, ImportBounds, ImpositionBounds, IntBound, LayoutBounds,
+    MAX_COMBINE_FILES, MAX_COMBINE_INPUT_BYTES, NudgeBounds, NumericBound, PageArtworkBounds,
+    PageDesignBounds,
 };
 
 pub(crate) use imposition::parse_page_range_segments;

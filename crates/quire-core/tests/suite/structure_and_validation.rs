@@ -4677,6 +4677,13 @@ fn safety_policy_constants_single_source() {
         "MAX_COLR_TOTAL_PAINTS",
         "MAX_COLR_PAINT_VISITS",
         "MAX_REPLACE_REVIEW_ROWS",
+        "MAX_IMPORT_NODES",
+        "MAX_SPLIT_CANDIDATES",
+        "MAX_SPLIT_PATTERN_CHARS",
+        "MAX_SPLIT_REGEX_COMPILED_BYTES",
+        "MAX_SPLIT_REGEX_DFA_BYTES",
+        "DEFAULT_SPLIT_MAX_CHARS",
+        "SINGLE_CHAPTER_SPLIT_HINT_MIN_WORDS",
     ];
 
     let crates_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
@@ -4728,6 +4735,13 @@ fn safety_policy_constants_single_source() {
         "MAX_COLR_GLYPH_PAINTS",
         "MAX_COLR_TOTAL_PAINTS",
         "MAX_REPLACE_REVIEW_ROWS",
+        "MAX_IMPORT_NODES",
+        "MAX_SPLIT_CANDIDATES",
+        "MAX_SPLIT_PATTERN_CHARS",
+        "MAX_SPLIT_REGEX_COMPILED_BYTES",
+        "MAX_SPLIT_REGEX_DFA_BYTES",
+        "DEFAULT_SPLIT_MAX_CHARS",
+        "SINGLE_CHAPTER_SPLIT_HINT_MIN_WORDS",
     ] {
         assert!(
             policy_consts.iter().any(|c| c == name),
@@ -4946,17 +4960,35 @@ fn merge_with_previous_and_split_at_seeded_state_machine() {
             });
         if let Some((nid, heading_idx, orig_blocks)) = splittable {
             let before_split = project_structure_snapshot(&session);
-            let CoreOutput::LiterarySplit(split_rep) = session
-                .execute(CoreCommand::OrganizeLiterary(
-                    OrganizeLiteraryCommand::SplitAt(quire_core::command::SplitAtArgs {
+            let split_at = |dry_run| {
+                CoreCommand::OrganizeLiterary(OrganizeLiteraryCommand::SplitAt(
+                    quire_core::command::SplitAtArgs {
                         points: vec![SplitPoint::title(nid, heading_idx)],
                         expected_state_version: None,
-                    }),
+                        dry_run,
+                    },
                 ))
-                .expect("split at heading")
+            };
+            // A dry run changes nothing and reports exactly the chapters the split makes.
+            let depth = session.undo_depth();
+            let CoreOutput::LiterarySplit(preview) = session
+                .execute(split_at(true))
+                .expect("preview split at heading")
             else {
                 panic!("expected LiterarySplit");
             };
+            assert_eq!(project_structure_snapshot(&session), before_split);
+            assert_eq!(session.undo_depth(), depth);
+            assert_eq!(preview.state_version, session.state_version());
+            let CoreOutput::LiterarySplit(split_rep) =
+                session.execute(split_at(false)).expect("split at heading")
+            else {
+                panic!("expected LiterarySplit");
+            };
+            assert_eq!(
+                (&preview.chapters, &preview.created_node_ids),
+                (&split_rep.chapters, &split_rep.created_node_ids)
+            );
             let created_node_id = split_rep.created_node_ids[0];
             session
                 .project()

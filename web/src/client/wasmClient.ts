@@ -967,10 +967,18 @@ export class WasmWorkerQuireClient implements QuireClient {
     return this.command({ organize_literary: { merge_with_previous: { node_id: nodeId } } });
   }
 
-  splitAt(points: SplitPoint[], expectedStateVersion?: number): Promise<SplitLiteraryResult> {
+  splitAt(
+    points: SplitPoint[],
+    expectedStateVersion?: number,
+    dryRun = false,
+  ): Promise<SplitLiteraryResult> {
     return this.command({
       organize_literary: {
-        split_at: { points, expected_state_version: expectedStateVersion },
+        split_at: {
+          points,
+          expected_state_version: expectedStateVersion,
+          ...(dryRun ? { dry_run: true } : {}),
+        },
       },
     });
   }

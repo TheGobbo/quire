@@ -165,7 +165,7 @@ fn random_edit(session: &mut QuireSession, rng: &mut SeededRng) -> Option<String
     match rng.range(3) {
         0 => {
             let mut at = (0..len)
-                .filter(|&i| crate::structure::split_point_availability(node, i).0)
+                .filter(|&i| crate::structure::split_point_availability(node, i).can_split)
                 .collect::<Vec<_>>();
             rng.shuffle(&mut at);
             at.truncate(1 + rng.range(3));
@@ -490,11 +490,15 @@ fn paragraphs(words: usize) -> Vec<Block> {
 }
 
 fn single_chapter_hint(blocks: Vec<Block>) -> (QuireSession, bool) {
+    titled_chapter_hint("Pamphlet", blocks)
+}
+
+fn titled_chapter_hint(title: &str, blocks: Vec<Block>) -> (QuireSession, bool) {
     let mut work = Work::default();
     work.tree.push(LiteraryNode {
         id: NodeId(1),
         kind: NodeKind::Chapter,
-        title: "Pamphlet".into(),
+        title: title.into(),
         blocks,
         children: Vec::new(),
     });
@@ -528,6 +532,21 @@ fn a_single_long_or_labelled_chapter_is_hinted_for_splitting_and_a_short_story_i
             .single_chapter_split_hint,
         "two chapters are no longer one"
     );
+
+    // The first label may be the chapter's title, so one label in the text is the second.
+    let mut second = paragraphs(1_000);
+    second.push(Block::paragraph(text("Chapter 2".into())));
+    second.extend(paragraphs(1_000));
+    assert!(
+        titled_chapter_hint("Chapter 1", second).1,
+        "a titled first chapter"
+    );
+    // Two labels with nothing between them cannot both open a chapter.
+    let mut adjacent = paragraphs(1_000);
+    adjacent.push(Block::paragraph(text("Chapter 2".into())));
+    adjacent.push(Block::paragraph(text("Chapter 3".into())));
+    adjacent.extend(paragraphs(1_000));
+    assert!(!single_chapter_hint(adjacent).1, "back-to-back labels");
 }
 
 #[test]
@@ -560,4 +579,44 @@ fn chapter_break_reports_carry_the_state_version_a_split_checks() {
         .split_literary_at(&points, Some(report.state_version))
         .unwrap_err();
     assert!(matches!(stale, SessionError::StalePreview { .. }));
+
+    // A heading's note opens the chapter the heading names, so the candidate counts its words
+    // and previews its text, as the split and its dry run do.
+    let mut work = serial_chapter(0, 0);
+    work.tree[0].blocks = vec![
+        Block::paragraph(text("Opening words here".into())),
+        Block::heading(
+            2,
+            vec![
+                Inline::Text("Chapter 2".into()),
+                Inline::Footnote(text("A note of five words".into())),
+            ],
+        ),
+        Block::paragraph(text("alpha beta".into())),
+        Block::heading(2, text("Chapter 3".into())),
+        Block::paragraph(text("gamma".into())),
+    ];
+    let mut session = session_for(Project::from_work(work));
+    let report = session.find_chapter_breaks(&args).unwrap();
+    let points: Vec<SplitPoint> = report
+        .candidates
+        .iter()
+        .map(|c| SplitPoint::title(c.node_id, c.block_index))
+        .collect();
+    let words: Vec<usize> = report
+        .candidates
+        .iter()
+        .map(|c| c.resulting_words)
+        .collect();
+    assert_eq!(words, [7, 1]);
+    assert_eq!(report.candidates[0].preview_snippet, "A note of five words");
+    let preview = session
+        .preview_split_literary_at(&points, Some(report.state_version))
+        .unwrap();
+    let rep = session
+        .split_literary_at(&points, Some(report.state_version))
+        .unwrap();
+    assert_eq!(preview.chapters, rep.chapters);
+    let split_words: Vec<usize> = rep.chapters[1..].iter().map(|c| c.words).collect();
+    assert_eq!(split_words, words);
 }

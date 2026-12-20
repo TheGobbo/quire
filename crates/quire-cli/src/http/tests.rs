@@ -523,6 +523,15 @@ fn http_cross_session_asset_sync_serves_and_evicts_via_api_asset() {
     );
     assert!(check.contains(&format!("X-Quire-Library-Revision: {change}\r\n")));
     assert_eq!(srv_b.lock().unwrap().session.state_version(), change);
+    // The session command routes report it as well.
+    let (breaks, _) = post_json(
+        &state,
+        "/api/chapter-breaks",
+        &sid_b,
+        r#"{"rule":"numeral"}"#,
+    );
+    assert!(breaks.starts_with("HTTP/1.1 200 OK"), "{breaks}");
+    assert!(breaks.contains(&format!("X-Quire-Library-Revision: {change}\r\n")));
 
     // Session A removes `star-orn` -> Session B immediately sees 404 and drops it from custom_assets!
     let rm_body = serde_json::json!({
@@ -1644,16 +1653,45 @@ fn chapter_break_and_split_routes_edit_the_session_and_refuse_pdf_projects() {
         .collect();
     let version = report["state_version"].as_u64().unwrap();
 
+    let preview_body = serde_json::json!({
+        "points": points,
+        "expected_state_version": version,
+        "dry_run": true,
+    })
+    .to_string();
+    let (resp, preview) = post_json(&state, "/api/split-at", &sid, &preview_body);
+    assert!(resp.starts_with("HTTP/1.1 200 OK"), "{resp}");
+    assert_eq!(preview["nodes_created"], 2);
+    assert_eq!(preview["state_version"], version);
+    assert_eq!(srv.lock().unwrap().session.state_version(), version);
+
     let split_body =
         serde_json::json!({ "points": points, "expected_state_version": version }).to_string();
     let (resp, split) = post_json(&state, "/api/split-at", &sid, &split_body);
     assert!(resp.starts_with("HTTP/1.1 200 OK"), "{resp}");
     assert_eq!(split["nodes_created"], 2);
     assert_eq!(split["chapters"][2]["title"], "Chapter 3");
+    assert_eq!(split["chapters"], preview["chapters"]);
     assert_eq!(
         srv.lock().unwrap().session.state_version(),
         split["state_version"].as_u64().unwrap()
     );
+
+    // A volume-sized scope fits the route as it fits WASM; an empty one reads nothing.
+    let wide = serde_json::json!({
+        "rule": "chapter_label",
+        "scope_node_ids": vec![1; 20_000],
+    })
+    .to_string();
+    assert!(wide.len() > 16 * 1024);
+    for (scope, total) in [
+        (wide.as_str(), 0),
+        (r#"{"rule":"numeral","scope_node_ids":[]}"#, 0),
+    ] {
+        let (resp, report) = post_json(&state, "/api/chapter-breaks", &sid, scope);
+        assert!(resp.starts_with("HTTP/1.1 200 OK"), "{resp}");
+        assert_eq!(report["total_candidates"], total);
+    }
 
     for (path, body, code) in [
         ("/api/split-at", split_body.as_str(), "stale_preview"),
