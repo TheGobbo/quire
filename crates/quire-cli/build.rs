@@ -133,19 +133,24 @@ fn should_skip_native_embed(rel_slash: &str) -> bool {
     (rel_slash.starts_with("assets/quire_wasm_bg") && rel_slash.ends_with(".wasm"))
         || rel_slash.starts_with("screenshots/")
         || rel_slash.contains("quire.worker")
-        || rel_slash == "index.html"
         || rel_slash.ends_with("/index.html")
-        || rel_slash == "landing-locale.js"
-        || rel_slash == "404.html"
-        || rel_slash == "404-locale.js"
-        || rel_slash == "og-image.png"
-        || rel_slash == "robots.txt"
-        || rel_slash == "sitemap.xml"
-        || rel_slash == "_headers"
-        || rel_slash == "_redirects"
-        || rel_slash == "release.json"
-        || rel_slash == "sw.js"
+        || WEB_ONLY_FILES.contains(&rel_slash)
 }
+
+/// The web-only files `should_skip_native_embed` names exactly, as paths under `web/dist`.
+pub(crate) const WEB_ONLY_FILES: &[&str] = &[
+    "index.html",
+    "landing-locale.js",
+    "404.html",
+    "404-locale.js",
+    "og-image.jpg",
+    "robots.txt",
+    "sitemap.xml",
+    "_headers",
+    "_redirects",
+    "release.json",
+    "sw.js",
+];
 
 fn guess_mime(path: &Path) -> &'static str {
     match path

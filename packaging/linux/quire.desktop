@@ -2,9 +2,9 @@
 Type=Application
 Name=Quire
 GenericName=Bookbinding Studio
-Comment=Typeset EPUB books and impose EPUB or PDF pages into print-ready duplex signatures
+Comment=Typeset EPUB, DOCX, or Markdown books and impose them or finished PDFs into print-ready duplex signatures
 Exec=quire
 Icon=quire
 Terminal=false
 Categories=Office;Publishing;Graphics;
-Keywords=bookbinding;epub;pdf;typeset;typst;imposition;signatures;
+Keywords=bookbinding;epub;docx;markdown;pdf;typeset;typst;imposition;signatures;

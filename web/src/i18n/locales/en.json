@@ -2982,5 +2982,7 @@
   "toast.splitNewChapters.one": "Split off {count} new chapter",
   "toast.splitNewChapters.other": "Split off {count} new chapters",
   "inspector.joinedSpineFiles.one": "{count} untitled source file was joined to the chapter before it",
-  "inspector.joinedSpineFiles.other": "{count} untitled source files were joined to the chapters before them"
+  "inspector.joinedSpineFiles.other": "{count} untitled source files were joined to the chapters before them",
+  "inspector.joinedSpineFilesOneChapter.one": "{count} untitled source file was joined to the chapter before it",
+  "inspector.joinedSpineFilesOneChapter.other": "{count} untitled source files were joined to the single chapter before them"
 }

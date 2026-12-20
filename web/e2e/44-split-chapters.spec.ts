@@ -1,6 +1,14 @@
 import { expect, type Page, test } from './test';
 import { buildZip } from './fixtures';
-import { dismissVisibleNotices, expectBackLayerReleased, importEpubFromWelcome, openStudio, openTab, settleAnimations } from './helpers';
+import {
+  dismissVisibleNotices,
+  expectBackLayerReleased,
+  importEpubFromWelcome,
+  openStudio,
+  openTab,
+  settleAnimations,
+  settleEdit,
+} from './helpers';
 
 interface AuditReport {
   clippedControls: Array<{ testId: string | null; reason: string; text: string }>;
@@ -243,7 +251,7 @@ test.describe('Split Chapters', () => {
     await loneChapterId(page);
     await id(page, 'status-inspector-toggle').click();
     await expect(id(page, 'inspector-joined-spine-files')).toHaveText(
-      '3 untitled source files were joined to the chapters before them',
+      '3 untitled source files were joined to the single chapter before them',
     );
     await id(page, 'craft-inspector-close').click();
 
@@ -377,7 +385,9 @@ test.describe('Split Chapters', () => {
     await expect(treeRows(page)).toHaveCount(1);
   });
 
-  test('on a phone the review sheet drills into rules, peeks at a break and splits', async ({ page }) => {
+  test('on a phone the review sheet drills into rules, peeks at a break and splits, and the split survives a reload', async ({
+    page,
+  }, testInfo) => {
     await page.emulateMedia({ reducedMotion: 'reduce' });
     await openStudio(page, { width: 390, height: 844 });
     await importEpubFromWelcome(page, 'lone.epub', LONE_EPUB, LONE_TITLE);
@@ -404,12 +414,24 @@ test.describe('Split Chapters', () => {
     await id(page, 'phone-return-back').click();
     await expect(sheet).toBeVisible();
 
-    await id(page, 'btn-split-chapters-apply').click();
-    await expect(candidates(page)).toHaveCount(0);
+    await settleEdit(page, LONE_TITLE, async () => {
+      await id(page, 'btn-split-chapters-apply').click();
+      await expect(candidates(page)).toHaveCount(0);
+    });
     await id(page, 'btn-edit-review-close').click();
     await expect(sheet).toBeHidden();
     await expectBackLayerReleased(page);
     await expectCleanAudit(page, 'phone-after-split');
+    await id(page, 'toggle-left-pane').click();
+    await expect(treeRows(page)).toHaveCount(3);
+
+    await page.reload();
+    if (testInfo.project.name === 'local-native') {
+      await id(page, 'btn-restore-draft').click();
+    } else {
+      await page.locator('[data-testid^="welcome-shelf-open-"]').filter({ hasText: LONE_TITLE }).click();
+    }
+    await expect(id(page, 'project-title')).toHaveText(LONE_TITLE);
     await id(page, 'toggle-left-pane').click();
     await expect(treeRows(page)).toHaveCount(3);
   });

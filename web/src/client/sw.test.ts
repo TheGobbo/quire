@@ -669,4 +669,16 @@ describe('Service Worker offline PWA & Studio warming', () => {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it('precaches every icon the Studio page declares, and every precached static file ships in public/', () => {
+    const list = /const PRECACHE_URLS = \[([\s\S]*?)\];/.exec(SW_SOURCE)?.[1] ?? '';
+    const precached = [...list.matchAll(/'([^']+)'/g)].map((m) => m[1]!);
+    const studioHtml = fs.readFileSync(path.join(WEB_ROOT, 'studio.html'), 'utf8');
+    const icons = [...studioHtml.matchAll(/<link rel="(?:icon|manifest)"[^>]*href="([^"]+)"/g)].map((m) => m[1]!);
+    expect(icons).toContain('/favicon.ico');
+    expect(precached).toEqual(expect.arrayContaining(icons));
+    for (const url of precached.filter((u) => path.extname(u))) {
+      expect(fs.existsSync(path.join(WEB_ROOT, 'public', url)), `sw.js precaches ${url}, which public/ lacks`).toBe(true);
+    }
+  });
 });

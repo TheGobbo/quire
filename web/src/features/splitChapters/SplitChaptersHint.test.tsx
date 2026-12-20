@@ -26,6 +26,20 @@ const DECISION: StructureDecision = {
   preamble: 'none',
 };
 
+/** How the contents list resolved when `joined` untitled spine files had no entry of their own. */
+function tocJoining(joined: number): NonNullable<StructureDecision['toc']> {
+  return {
+    in_text_entries: 0,
+    alias_entries: 0,
+    dangling_entries: 0,
+    nav_lists_skipped: 0,
+    non_linear_items: 0,
+    entries_over_limit: 0,
+    lone_chapter_unwrapped: false,
+    joined_spine_files: joined,
+  };
+}
+
 /** An EPUB whose contents list names one chapter, read as one long chapter. */
 function oneLongChapter(joinedSpineFiles = 0): StructureReport {
   const two = makeEpubReport();
@@ -34,19 +48,7 @@ function oneLongChapter(joinedSpineFiles = 0): StructureReport {
     chapter_count: 1,
     total_nodes: 1,
     single_chapter_split_hint: true,
-    structure_decision: {
-      ...DECISION,
-      toc: {
-        in_text_entries: 0,
-        alias_entries: 0,
-        dangling_entries: 0,
-        nav_lists_skipped: 0,
-        non_linear_items: 0,
-        entries_over_limit: 0,
-        lone_chapter_unwrapped: false,
-        joined_spine_files: joinedSpineFiles,
-      },
-    },
+    structure_decision: { ...DECISION, toc: tocJoining(joinedSpineFiles) },
     volumes: [{ ...two.volumes[0], chapter_count: 1, node_count: 1, last_node: 1, node_ids: [1] }],
     tree: [two.tree[0]],
   };
@@ -111,13 +113,23 @@ it('the Chapters tab offers Split Chapters under a lone long chapter while the t
 it.each([
   [0, null],
   [1, '1 untitled source file was joined to the chapter before it'],
-  [3, '3 untitled source files were joined to the chapters before them'],
-])('the Inspector counts the untitled files an EPUB joined (%i) and offers Split Chapters', async (joined, line) => {
+  [3, '3 untitled source files were joined to the single chapter before them'],
+])('the Inspector counts the untitled files an EPUB joined to its single chapter (%i) and offers Split Chapters', async (joined, line) => {
   const { state, find, click } = await mount(oneLongChapter(joined), <InspectorBody />);
   await act(async () => state().openInspector({ addSections: ['warnings'] }));
   expect(find('inspector-joined-spine-files')?.textContent ?? null).toBe(line);
   await click('inspector-split-chapters-hint-open');
   expect(state().rightToolPanel).toBe('chapters');
+});
+
+it.each([
+  [1, '1 untitled source file was joined to the chapter before it'],
+  [3, '3 untitled source files were joined to the chapters before them'],
+])('the Inspector says the untitled files an EPUB joined (%i) went to the chapters before them when it has several', async (joined, line) => {
+  const decision = { ...DECISION, chapter_count: 2, toc: tocJoining(joined) };
+  const { state, find } = await mount(makeEpubReport({ structure_decision: decision }), <InspectorBody />);
+  await act(async () => state().openInspector({ addSections: ['warnings'] }));
+  expect(find('inspector-joined-spine-files')?.textContent).toBe(line);
 });
 
 it('the Inspector stays quiet about splitting a book that already has its chapters', async () => {

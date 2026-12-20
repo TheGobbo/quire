@@ -2982,5 +2982,7 @@
   "toast.splitNewChapters.one": "{count} nouveau chapitre créé",
   "toast.splitNewChapters.other": "{count} nouveaux chapitres créés",
   "inspector.joinedSpineFiles.one": "{count} fichier source sans titre a été joint au chapitre précédent",
-  "inspector.joinedSpineFiles.other": "{count} fichiers source sans titre ont été joints aux chapitres précédents"
+  "inspector.joinedSpineFiles.other": "{count} fichiers source sans titre ont été joints aux chapitres précédents",
+  "inspector.joinedSpineFilesOneChapter.one": "{count} fichier source sans titre a été joint au chapitre précédent",
+  "inspector.joinedSpineFilesOneChapter.other": "{count} fichiers source sans titre ont été joints au seul chapitre précédent"
 }

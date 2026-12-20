@@ -1,7 +1,41 @@
 import { readWorkspaceMeta } from '../scripts/workspace-meta.mjs';
+import type { APIRequestContext, Page } from '@playwright/test';
 import { expect, test } from './test';
 
 const { homepage: SITE } = readWorkspaceMeta();
+
+// The SVG follows the live accent; the ICO and the 48px multiples serve browsers and search
+// results that skip SVG icons.
+const ICON_LINKS = [
+  { href: '/favicon.ico', type: null, sizes: 'any', mime: /^image\/(x-icon|vnd\.microsoft\.icon)/ },
+  { href: '/favicon.svg', type: 'image/svg+xml', sizes: null, mime: /^image\/svg\+xml/ },
+  { href: '/icon-48.png', type: 'image/png', sizes: '48x48', mime: /^image\/png/ },
+  { href: '/icon-192.png', type: 'image/png', sizes: '192x192', mime: /^image\/png/ },
+];
+
+/**
+ * The page declares the four icon links, and each icon URL serves its image type. In the Studio
+ * the SVG link carries the live accent tile and the raster links stay as served.
+ */
+async function expectIconLinks(page: Page, request: APIRequestContext, { studio = false } = {}): Promise<void> {
+  const links = await page
+    .locator('link[rel="icon"]')
+    .evaluateAll((els) =>
+      els.map((el) => ({ href: el.getAttribute('href'), type: el.getAttribute('type'), sizes: el.getAttribute('sizes') })),
+    );
+  expect(links).toEqual(
+    ICON_LINKS.map(({ href, type, sizes }) => ({
+      href: studio && type === 'image/svg+xml' ? expect.stringMatching(/^data:image\/svg\+xml,/) : href,
+      type,
+      sizes,
+    })),
+  );
+  for (const { href, mime } of ICON_LINKS) {
+    const resp = await request.get(href);
+    expect(resp.status(), href).toBe(200);
+    expect(resp.headers()['content-type'], href).toMatch(mime);
+  }
+}
 
 test.describe('SEO Static Landing Page & Route Split', () => {
   // `/` redirects a Portuguese browser to `/pt-br/`; these checks are for the English page.
@@ -75,6 +109,7 @@ test.describe('SEO Static Landing Page & Route Split', () => {
     expect(seoMeta.execScriptSrcs).toEqual(['/theme-init.js', '/landing-locale.js']);
     expect(seoMeta.ldTypes).toContain('SoftwareApplication');
     expect(seoMeta.ldTypes).toContain('FAQPage');
+    await expectIconLinks(page, request);
 
     // Hero carries exactly two actions; Try the Tutorial lives in the footer after Download.
     await expect(page.locator('.cta-row a')).toHaveCount(2);
@@ -379,6 +414,7 @@ test.describe('SEO Static Landing Page & Route Split', () => {
 
   test('404 page shares the landing masthead, theme sync, and recovery navigation (Browser Mode)', async ({
     page,
+    request,
   }, testInfo) => {
     test.skip(testInfo.project.name !== 'browser-wasm', '404 page is hosted on web/Cloudflare Pages');
 
@@ -390,6 +426,7 @@ test.describe('SEO Static Landing Page & Route Split', () => {
     await expect(page.locator('#err-overview')).toHaveAttribute('href', '/');
     await expect(page.locator('#err-download')).toHaveAttribute('href', '/download');
     await expect(page.getByTestId('landing-lang-switcher').locator('a')).toHaveCount(5);
+    await expectIconLinks(page, request);
 
     const topBorder = await page.evaluate(() => getComputedStyle(document.body).borderTopWidth);
     expect(topBorder).toBe('0px');
@@ -400,6 +437,7 @@ test.describe('SEO Static Landing Page & Route Split', () => {
 
   test('Local Native mode opens directly into Studio at / without the marketing landing page', async ({
     page,
+    request,
   }, testInfo) => {
     test.skip(testInfo.project.name !== 'local-native', 'Local Native direct-to-Studio check');
 
@@ -410,6 +448,7 @@ test.describe('SEO Static Landing Page & Route Split', () => {
     );
     await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
     await expect(page.getByTestId('landing-open-studio')).toHaveCount(0);
+    await expectIconLinks(page, request, { studio: true });
 
     // With no overview page to go to, the brand on /download is a button back to the Studio.
     await page.goto('/download');

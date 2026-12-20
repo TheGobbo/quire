@@ -1049,9 +1049,13 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
                 )}
                 {joinedSpineFiles > 0 && (
                   <p data-testid="inspector-joined-spine-files">
-                    {i18n.tp('inspector.joinedSpineFiles', joinedSpineFiles, {
-                      count: formatNumber(joinedSpineFiles, 0),
-                    })}
+                    {i18n.tp(
+                      structureDecision?.chapter_count === 1
+                        ? 'inspector.joinedSpineFilesOneChapter'
+                        : 'inspector.joinedSpineFiles',
+                      joinedSpineFiles,
+                      { count: formatNumber(joinedSpineFiles, 0) },
+                    )}
                   </p>
                 )}
                 <SplitChaptersHint testId="inspector-split-chapters-hint" />

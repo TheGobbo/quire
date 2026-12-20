@@ -2982,5 +2982,7 @@
   "toast.splitNewChapters.one": "{count} neues Kapitel abgetrennt",
   "toast.splitNewChapters.other": "{count} neue Kapitel abgetrennt",
   "inspector.joinedSpineFiles.one": "{count} unbenannte Quelldatei wurde an das vorige Kapitel angehängt",
-  "inspector.joinedSpineFiles.other": "{count} unbenannte Quelldateien wurden an die vorigen Kapitel angehängt"
+  "inspector.joinedSpineFiles.other": "{count} unbenannte Quelldateien wurden an die vorigen Kapitel angehängt",
+  "inspector.joinedSpineFilesOneChapter.one": "{count} unbenannte Quelldatei wurde an das vorige Kapitel angehängt",
+  "inspector.joinedSpineFilesOneChapter.other": "{count} unbenannte Quelldateien wurden an das einzige vorige Kapitel angehängt"
 }

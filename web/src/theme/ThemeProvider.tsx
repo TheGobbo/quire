@@ -64,7 +64,7 @@ function getSystemTheme(): ResolvedTheme {
 }
 
 function syncBrandFavicon(): void {
-  const icon = document.querySelector<HTMLLinkElement>('link[rel="icon"]');
+  const icon = document.querySelector<HTMLLinkElement>('link[rel="icon"][type="image/svg+xml"]');
   if (!icon) return;
   const probe = document.createElement('span');
   probe.hidden = true;

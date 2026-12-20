@@ -37,7 +37,7 @@ async function expectBrandGlyph(scope: Locator) {
 
 /** Decodes the live favicon data URL into SVG markup. */
 async function readFaviconSvg(page: Page) {
-  const href = (await page.locator('link[rel="icon"]').getAttribute('href')) ?? '';
+  const href = (await page.locator('link[rel="icon"][type="image/svg+xml"]').getAttribute('href')) ?? '';
   expect(href.startsWith('data:image/svg+xml,')).toBe(true);
   return decodeURIComponent(href.slice('data:image/svg+xml,'.length));
 }
