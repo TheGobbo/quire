@@ -183,20 +183,28 @@ impl From<UpdateNodeMcpArgs> for OrganizeLiteraryCommand {
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub(super) struct SplitAtHeadingMcpArgs {
+pub(super) struct SplitChapterMcpArgs {
     pub(super) node_id: NodeId,
-    /// Heading block that opens the new chapter.
-    pub(super) block_index: usize,
+    #[schemars(length(min = 1))]
+    pub(super) block_indices: Vec<usize>,
+    pub(super) expected_state_version: u64,
+    #[serde(default)]
+    pub(super) keep_blocks: bool,
 }
 
-impl From<SplitAtHeadingMcpArgs> for OrganizeLiteraryCommand {
-    fn from(a: SplitAtHeadingMcpArgs) -> Self {
+impl From<SplitChapterMcpArgs> for OrganizeLiteraryCommand {
+    fn from(a: SplitChapterMcpArgs) -> Self {
         Self::SplitAt(quire_core::command::SplitAtArgs {
-            points: vec![quire_core::structure::SplitPoint::title(
-                a.node_id,
-                a.block_index,
-            )],
-            expected_state_version: None,
+            points: a
+                .block_indices
+                .into_iter()
+                .map(|block_index| quire_core::structure::SplitPoint {
+                    node_id: a.node_id,
+                    block_index,
+                    keep_block: a.keep_blocks,
+                })
+                .collect(),
+            expected_state_version: Some(a.expected_state_version),
         })
     }
 }

@@ -55,7 +55,7 @@ Quire is a local-first bookbinding engine: it turns manuscripts (EPUB, DOCX, HTM
 Workflow:
 1. Open: `import_source`, `import_manuscripts`, `load_project_archive`, or `open_from_bookshelf`. Extend with `append_manuscript`.
 2. Inspect: `inspect_structure`, `get_volume_settings`. PDF projects (`source_kind: 'pdf'`) skip to step 5.
-3. Structure: `group_nodes`, `ungroup_node`, `update_node`, `merge_with_previous`, `split_chapter_at_heading`, `set_explicit_splits`, `auto_split_books`.
+3. Structure: `group_nodes`, `ungroup_node`, `update_node`, `merge_with_previous`, `split_chapter`, `set_explicit_splits`, `auto_split_books`.
 4. Text and art: `read_chapter`, `edit_block`, `delete_blocks`, `replace_text`, `smart_typography`, `inspect_images`, `configure_image`, `set_image_dpi_caps`, `replace_book_asset`, `undo`, `redo`.
 5. Style and output: `set_typography`, `set_imposition`, `reset_settings`, `preview_chapter`, `compile_book`, `nudge_trailing_pages`, `impose_pdf`, `export_test_print`, `export_manuscript`, `export_preset`, `apply_preset`.
 6. Keep: `save_project_archive`, `save_to_bookshelf`.
@@ -64,7 +64,8 @@ Previews: parameter-only changes take `dry_run: true` (plus `expected_state_vers
 
 Printing: `compile_book` and full-volume `impose_pdf` accept `proof: true` for previews with image placeholders. Replace or hide oversized images before final export. Use a full imposed proof to inspect pages hidden by creep or back offsets. Signature PDFs and ZIPs are always final.
 
-For `edit_block` and `delete_blocks`, pass `state_version` from `read_chapter` as `expected_state_version`. Any project change can advance this version. On `stale_preview`, read the chapter again and verify the target blocks before retrying.
+For `edit_block`, `delete_blocks`, and `split_chapter`, pass `state_version` from `read_chapter` as `expected_state_version`. Any project change can advance this version. On `stale_preview`, read the chapter again and verify the target blocks before retrying.
+`split_chapter` turns each heading or short paragraph into a new chapter's title and each scene break into an untitled chapter's start; a title at block 0 renames the chapter. With `keep_blocks: true`, each block stays as the first text of an untitled chapter.
 For `undo` and `redo`, check `undo_scope` or `redo_scope` in `inspect_structure` and pass its `state_version` as `expected_state_version`. On `stale_preview`, inspect history again.
 
 For local asset changes, pass `library.library_revision` from `list_local_assets` as `expected_library_revision` to guard the affected names across native hosts. On `local_asset_library_changed`, list again and confirm the new contents before retrying.

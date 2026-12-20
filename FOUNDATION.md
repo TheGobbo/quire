@@ -126,7 +126,8 @@ multi-alternative writeup (or this list grows past ~15 entries), graduate it to
   Quire edits existing manuscripts for print readiness (spot fixes, block deletion, Find & Replace,
   Smart Typography, per-block alignment, tag-wrapping markup bar, single-page binder inserts such as
   title verso/credits/colophon and dedication, chapter-boundary import repair via undoable merge
-  with previous chapter or split at an existing heading, and print-prep image framing with Download
+  with previous chapter or split at chosen blocks (consuming a heading or paragraph as the new title,
+  or starting an untitled chapter), and print-prep image framing with Download
   All / Replace All) and controls book-wide typography plus imposition. Quire deliberately stays out
   of prose authoring from scratch ("new blank book"), WYSIWYG / `contentEditable` / ProseMirror rich
   editors, cross-block word-processor surgery (splitting/merging/reordering arbitrary prose blocks

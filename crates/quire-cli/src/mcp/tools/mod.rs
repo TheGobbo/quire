@@ -32,7 +32,7 @@ impl McpServer {
             "ungroup_node" => self.tool_ungroup_node(args),
             "update_node" => self.tool_update_node(args),
             "merge_with_previous" => self.tool_merge_with_previous(args),
-            "split_chapter_at_heading" => self.tool_split_chapter_at_heading(args),
+            "split_chapter" => self.tool_split_chapter(args),
             "set_explicit_splits" => self.tool_set_explicit_splits(args),
             "auto_split_books" => self.tool_auto_split_books(args),
             "read_chapter" => self.tool_read_chapter(args),

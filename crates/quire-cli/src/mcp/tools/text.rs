@@ -9,7 +9,7 @@ use quire_core::typeset::str_contains_cjk;
 use crate::mcp::args::{
     AutoSplitBooksMcpArgs, DeleteBlocksMcpArgs, EditBlockMcpArgs, GroupNodesMcpArgs,
     HistoryMcpArgs, NodeRefMcpArgs, ReplaceTextMcpArgs, SetExplicitSplitsMcpArgs,
-    SmartTypographyMcpArgs, SplitAtHeadingMcpArgs, UpdateNodeMcpArgs,
+    SmartTypographyMcpArgs, SplitChapterMcpArgs, UpdateNodeMcpArgs,
 };
 use crate::mcp::validate::parse_args;
 use crate::mcp::{McpServer, McpToolError, to_json};
@@ -79,11 +79,8 @@ impl McpServer {
         ))
     }
 
-    pub(super) fn tool_split_chapter_at_heading(
-        &mut self,
-        args: &Value,
-    ) -> Result<Value, McpToolError> {
-        let parsed: SplitAtHeadingMcpArgs = parse_args(args)?;
+    pub(super) fn tool_split_chapter(&mut self, args: &Value) -> Result<Value, McpToolError> {
+        let parsed: SplitChapterMcpArgs = parse_args(args)?;
         self.run_json_command(CoreCommand::OrganizeLiterary(parsed.into()))
     }
 

@@ -4,6 +4,14 @@ What changed for people who use Quire, newest first. Write under `## Unreleased`
 one a binder would notice. `make release` renames that heading to the version and copies the section
 into the release tag, which is where the GitHub release notes come from.
 
+## Unreleased
+
+- **Split a chapter at any paragraph, not only at a heading.** A heading or short paragraph becomes
+  the new chapter's title, and a scene break starts an untitled chapter.
+- **MCP `split_chapter_at_heading` is now `split_chapter`.** It takes `block_indices`, the
+  `expected_state_version` from `read_chapter`, and `keep_blocks` to keep the blocks as text. Let your
+  client read the tool list again.
+
 ## 2026.12.20
 
 ### Before you update

@@ -22,7 +22,7 @@ use super::args::{
     PreviewImpositionMcpArgs, ProjectIdMcpArgs, RegisterFontMcpArgs, RegisterLocalAssetMcpArgs,
     RemoveFontsMcpArgs, RemoveLocalAssetMcpArgs, ReplaceBookAssetMcpArgs, ReplaceTextMcpArgs,
     SaveProjectArchiveMcpArgs, SaveToBookshelfMcpArgs, SetExplicitSplitsMcpArgs,
-    SetImpositionMcpArgs, SetTypographyMcpArgs, SmartTypographyMcpArgs, SplitAtHeadingMcpArgs,
+    SetImpositionMcpArgs, SetTypographyMcpArgs, SmartTypographyMcpArgs, SplitChapterMcpArgs,
     StageAssetBatchMcpArgs, StageReplaceManuscriptMcpArgs, UpdateNodeMcpArgs,
 };
 
@@ -477,10 +477,10 @@ fn build_tool_definitions(transport: McpTransport) -> Value {
             "Merge a chapter onto its preceding sibling.",
             false,
         ),
-        tool_def::<SplitAtHeadingMcpArgs>(
+        tool_def::<SplitChapterMcpArgs>(
             transport,
-            "split_chapter_at_heading",
-            "Split a chapter at a heading block.",
+            "split_chapter",
+            "Split a chapter at blocks into new chapters.",
             false,
         ),
         tool_def::<SetExplicitSplitsMcpArgs>(

@@ -217,20 +217,17 @@ fn mcp_import_pdf_guards_epub_tools_imposes_and_persists_to_bookshelf() {
     );
     let split_err = srv
         .dispatch_tool(
-            "split_chapter_at_heading",
-            &json!({ "node_id": 1, "block_index": 0 }),
+            "split_chapter",
+            &json!({ "node_id": 1, "block_indices": [1], "expected_state_version": 0 }),
             None,
         )
-        .expect_err("split_at_heading must fail on PDF");
+        .expect_err("split_chapter must fail on PDF");
     assert_eq!(
         split_err.structured.code,
         quire_core::error::ErrorCode::UnsupportedForPdf.as_str()
     );
     assert!(
-        split_err
-            .structured
-            .message
-            .contains("'split_chapter_at_heading'"),
+        split_err.structured.message.contains("'split_chapter'"),
         "expected MCP tool name in UnsupportedForPdf error, got: {}",
         split_err.structured.message
     );

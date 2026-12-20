@@ -2440,30 +2440,44 @@ fn mcp_structure_policy_decision_and_merge_split_round_trip() {
     let first_id = tree[0]["id"].as_u64().unwrap();
     let second_id = tree[1]["id"].as_u64().unwrap();
 
-    // 3. A split refuses a block past the chapter with `invalid_input` and splits cleanly at
-    //    the `## Sub Section` heading block (block_index 1).
-    let out_of_range = srv
-        .dispatch_tool(
-            "split_chapter_at_heading",
-            &json!({
-                "node_id": first_id,
-                "block_index": 99
-            }),
-            None,
-        )
-        .expect_err("a split past the chapter's blocks must fail");
-    assert_eq!(out_of_range.structured.code, "invalid_input");
+    // 3. `split_chapter` needs a non-empty block list and the current state version, refuses a
+    //    block past the chapter, and splits cleanly at the `## Sub Section` heading (block 1).
+    let version = auto_imported["state_version"].as_u64().unwrap();
+    for (args, code) in [
+        (
+            json!({ "node_id": first_id, "block_indices": [1] }),
+            "invalid_input",
+        ),
+        (
+            json!({ "node_id": first_id, "block_indices": [], "expected_state_version": version }),
+            "invalid_input",
+        ),
+        (
+            json!({ "node_id": first_id, "block_indices": [99], "expected_state_version": version }),
+            "invalid_input",
+        ),
+        (
+            json!({ "node_id": first_id, "block_indices": [1], "expected_state_version": version + 1 }),
+            "stale_preview",
+        ),
+    ] {
+        let refused = srv
+            .dispatch_tool("split_chapter", &args, None)
+            .expect_err("a malformed or stale split must fail");
+        assert_eq!(refused.structured.code, code, "{args}");
+    }
 
     let split = srv
         .dispatch_tool(
-            "split_chapter_at_heading",
+            "split_chapter",
             &json!({
                 "node_id": first_id,
-                "block_index": 1
+                "block_indices": [1],
+                "expected_state_version": version
             }),
             None,
         )
-        .expect("split_at_heading on heading block");
+        .expect("split at the heading block");
     let created_id = split["created_node_ids"][0].as_u64().unwrap();
     assert_eq!(split["chapters"][1]["title"], "Sub Section");
 
