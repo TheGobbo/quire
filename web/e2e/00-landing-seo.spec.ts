@@ -29,9 +29,9 @@ test.describe('SEO Static Landing Page & Route Split', () => {
     expect(sitemapXml).toContain(`${SITE}/fr/`);
     expect(sitemapXml).toContain(`${SITE}/de/`);
 
-    const ogResp = await request.get('/og-image.png');
+    const ogResp = await request.get('/og-image.jpg');
     expect(ogResp.status()).toBe(200);
-    expect(ogResp.headers()['content-type']).toContain('image/png');
+    expect(ogResp.headers()['content-type']).toContain('image/jpeg');
 
     // Missing hashed assets must return 404 (never HTML fallback).
     const missingAssetResp = await request.get('/assets/nonexistent-chunk-seo-check.js');
@@ -67,7 +67,7 @@ test.describe('SEO Static Landing Page & Route Split', () => {
     expect(seoMeta.desc.length).toBeGreaterThan(80);
     expect(seoMeta.canonical).toBe(`${SITE}/`);
     expect(seoMeta.ogTitle).toContain('Quire');
-    expect(seoMeta.ogImage).toBe(`${SITE}/og-image.png`);
+    expect(seoMeta.ogImage).toBe(`${SITE}/og-image.jpg`);
     expect(seoMeta.twitterCard).toBe('summary_large_image');
     // No inline code (the CSP forbids it); the only scripts are the same-origin theme and locale
     // glue.
