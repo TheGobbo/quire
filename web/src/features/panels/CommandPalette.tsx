@@ -481,13 +481,13 @@ export function CommandPalette() {
         id: 'print-offset-x',
         label: t('impose.printOffsetX'),
         hint: t('tip.printOffsetX'),
-        keywords: 'center centre centering paper middle print position image shift whole print delta x horizontal',
+        keywords: 'center centre centering paper middle x print position image shift x whole print delta x horizontal',
       }),
       setting('print', '[data-testid="input-print-offset-y"]', {
         id: 'print-offset-y',
         label: t('impose.printOffsetY'),
         hint: t('tip.printOffsetY'),
-        keywords: 'center centre centering paper middle print position image shift whole print delta y vertical',
+        keywords: 'center centre centering paper middle y print position image shift y whole print delta y vertical',
       }),
       setting('print', '[data-testid="input-offset-x"]', {
         id: 'back-offset-x',

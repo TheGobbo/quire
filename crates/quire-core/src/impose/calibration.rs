@@ -277,8 +277,8 @@ const WEDGE_SIZE: f64 = 8.0 * MM;
 const WEDGE_LABEL_SIZE: f64 = 7.0;
 const WEDGE_LABEL_DROP: f64 = 6.0;
 /// The shortest arm a lower corner target keeps beside the hints, and the
-/// smallest size the hints set to make room for it. A row beside the paper
-/// middle Y ruler can still set smaller to clear it, though on any supported
+/// smallest size the hints set to make room for it. A row beside the image
+/// shift Y ruler can still set smaller to clear it, though on any supported
 /// stock and offset never below `MIN_TEXT_SIZE`.
 const MIN_CORNER_ARM: f64 = 5.0 * MM;
 const MIN_HINT_SIZE: f64 = 4.0;
@@ -1330,7 +1330,7 @@ mod tests {
         )
     }
 
-    /// Whether a number is a image shift X ruler label: those sit in rows across
+    /// Whether a number is an image shift X ruler label: those sit in rows across
     /// the vertical crease, while image shift Y labels sit in columns.
     fn in_x_ruler(t: &Text, texts: &[Text]) -> bool {
         let numbered = |o: &&Text| o.text.parse::<i32>().is_ok();
