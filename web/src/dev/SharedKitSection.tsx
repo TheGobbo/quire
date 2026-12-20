@@ -236,6 +236,12 @@ export function SharedKitSection() {
         ],
       },
       {
+        id: 'note',
+        label: 'An info row spans the sheet on the card surface, with no status hue. It holds no setting.',
+        control: 'info',
+        testId: 'ks-opt-info',
+      },
+      {
         id: 'client',
         label: t('settings.mcpClient'),
         control: 'segment',

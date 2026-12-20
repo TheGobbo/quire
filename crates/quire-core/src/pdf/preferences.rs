@@ -105,7 +105,7 @@ fn settings_keywords(spec: &ImpositionSpec, file: &PrintFile) -> String {
         hundredths(spec.sheet_height_mm)
     );
     let offsets = format!(
-        "middle {}; back {}",
+        "shift {}; back {}",
         pair(spec.print_offset_x_mm, spec.print_offset_y_mm),
         pair(spec.back_offset_x_mm, spec.back_offset_y_mm)
     );
@@ -171,7 +171,7 @@ mod tests {
         let keywords = settings_keywords(&spec, &PrintFile::Calibration);
         assert!(
             keywords.ends_with(
-                "; 215.9x279.4 mm; long-edge flip; middle +0.00/+0.00 mm; back +0.00/-1.26 mm"
+                "; 215.9x279.4 mm; long-edge flip; shift +0.00/+0.00 mm; back +0.00/-1.26 mm"
             ),
             "{keywords}"
         );

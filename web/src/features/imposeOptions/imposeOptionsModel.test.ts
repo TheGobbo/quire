@@ -133,10 +133,12 @@ describe('Impose Options section contracts', () => {
 });
 
 describe('the calibration sheet in Printer & duplex', () => {
-  it('lists Paper middle before Back, both bound to the core bounds and previewed live', () => {
+  it('lists Image shift before Back, both bound to the core bounds and previewed live', () => {
     const duplex = buildImposeOptionsSections(buildTestSectionsContext()).find((section) => section.id === 'duplex')!;
     const ids = duplex.items.map((item) => item.id);
-    const order = ['print_offset_x_mm', 'print_offset_y_mm', 'back_offset_x_mm', 'back_offset_y_mm', 'calibration_sheet'];
+    const order = [
+      'print_offset_x_mm', 'print_offset_y_mm', 'back_offset_x_mm', 'back_offset_y_mm', 'calibration_note', 'calibration_sheet',
+    ];
     expect(ids.slice(ids.indexOf(order[0]), ids.indexOf(order[0]) + order.length)).toEqual(order);
     for (const id of order.slice(0, 4)) {
       expect(duplex.items.find((item) => item.id === id), id).toMatchObject({ control: 'number', boundKey: id, step: 0.25 });
@@ -144,7 +146,18 @@ describe('the calibration sheet in Printer & duplex', () => {
     }
   });
 
-  it('sits right under the back shift it measures and downloads the sheet, held while output is', () => {
+  it('explains itself in a note right under the back shift it measures', () => {
+    const duplex = buildImposeOptionsSections(buildTestSectionsContext()).find((section) => section.id === 'duplex')!;
+    const ids = duplex.items.map((item) => item.id);
+    expect(duplex.items[ids.indexOf('back_offset_y_mm') + 1]).toMatchObject({
+      id: 'calibration_note',
+      control: 'info',
+      part: 'registration',
+      label: 'impose.calibrationNote',
+    });
+  });
+
+  it('downloads the sheet from a labelled row under its note, held while output is', () => {
     let downloads = 0;
     for (const outputHeld of [false, true]) {
       const duplex = buildImposeOptionsSections({
@@ -153,8 +166,15 @@ describe('the calibration sheet in Printer & duplex', () => {
         onDownloadCalibrationSheet: () => { downloads += 1; },
       }).find((section) => section.id === 'duplex')!;
       const ids = duplex.items.map((item) => item.id);
-      const row = duplex.items[ids.indexOf('back_offset_y_mm') + 1]!;
-      expect(row).toMatchObject({ id: 'calibration_sheet', control: 'button', testId: 'impose-options-calibration' });
+      const row = duplex.items[ids.indexOf('calibration_note') + 1]!;
+      // A label and a button, so the button lines up with the controls above and below it.
+      expect(row).toMatchObject({
+        id: 'calibration_sheet',
+        control: 'button',
+        label: 'impose.calibrationSheetLabel',
+        testId: 'impose-options-calibration',
+      });
+      expect('wide' in row && row.wide).toBeFalsy();
       if (!('onAction' in row)) throw new Error('the calibration row is a button');
       const values = { ...defaultSpec(), paper_caliper_mm: bounds.paper_caliper_mm.default };
       expect(row.buttonHeld?.(values)).toBe(outputHeld);

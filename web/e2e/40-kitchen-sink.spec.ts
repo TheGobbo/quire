@@ -393,3 +393,41 @@ test('an options dialog list stage scrolls its rows under a cue and keeps each o
     ], `${width}x${height}`).toEqual([]);
   }
 });
+
+test('An options info row spans the sheet on the card surface with readable ink in Light and Dark', async ({ page }) => {
+  await page.goto(new URL('kitchen-sink', server.resolvedUrls!.local[0]).href);
+  const note = page.getByTestId('ks-opt-info');
+  await expect(note).toBeVisible();
+  for (const theme of ['light', 'dark'] as const) {
+    await page.emulateMedia({ colorScheme: theme });
+    await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
+    // The note paints with the neutral tokens, never a status hue, and fills its row.
+    const paint = await note.evaluate((el) => {
+      const probe = document.createElement('p');
+      probe.style.cssText =
+        'background-color: var(--q-bg-card); border: var(--q-border-w) solid var(--q-border-subtle); color: var(--q-ink-secondary)';
+      el.parentElement!.append(probe);
+      const [mine, want] = [getComputedStyle(el), getComputedStyle(probe)];
+      const rowEl = el.closest('[data-field]')!;
+      const row = rowEl.getBoundingClientRect();
+      const pad = getComputedStyle(rowEl);
+      const content = row.width - parseFloat(pad.paddingLeft) - parseFloat(pad.paddingRight);
+      const box = el.getBoundingClientRect();
+      const result = {
+        background: mine.backgroundColor === want.backgroundColor,
+        border: mine.borderTopColor === want.borderTopColor,
+        ink: mine.color === want.color,
+        fills: Math.abs(box.width - content) < 2,
+      };
+      probe.remove();
+      return result;
+    });
+    expect(paint, theme).toEqual({ background: true, border: true, ink: true, fills: true });
+    const audit = await page.evaluate(() =>
+      (window as unknown as { __quireAgent: { auditLayout(): LayoutAudit } }).__quireAgent.auditLayout());
+    expect(
+      audit.contrastIssues.filter((issue) => issue.testId === 'ks-opt-info'),
+      theme,
+    ).toEqual([]);
+  }
+});

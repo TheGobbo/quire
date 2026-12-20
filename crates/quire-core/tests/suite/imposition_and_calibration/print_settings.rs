@@ -97,7 +97,7 @@ fn every_imposed_pdf_records_its_print_settings_and_keeps_the_source_information
         .expect("set_imposition");
     let expected = format!(
         "Quire {QUIRE_VERSION}; Folio; 297x210 mm; manual duplex; short-edge flip; \
-         middle +1.25/-0.50 mm; back +0.00/+2.00 mm; creep manual 0.40 mm; caliper {:.3} mm; \
+         shift +1.25/-0.50 mm; back +0.00/+2.00 mm; creep manual 0.40 mm; caliper {:.3} mm; \
          margin 4.00 mm; scaling original",
         settings.paper_caliper_mm
     );
@@ -155,7 +155,7 @@ fn every_imposed_pdf_records_its_print_settings_and_keeps_the_source_information
     assert!(
         keywords.starts_with(&format!(
             "Quire {QUIRE_VERSION}; Test print; Folio; 297x210 mm; duplex; short-edge flip; \
-             middle +1.25/-0.50 mm; back +0.00/+2.00 mm; creep manual "
+             shift +1.25/-0.50 mm; back +0.00/+2.00 mm; creep manual "
         )),
         "{keywords}"
     );
@@ -197,7 +197,7 @@ fn imposed_pdfs_record_settings_with_direct_or_missing_source_information() {
         let keywords = keywords.expect("/Keywords");
         assert!(keywords.starts_with(&format!(
             "Quire {QUIRE_VERSION}; Quarto; 215.9x279.4 mm; backs only; long-edge flip; \
-             middle +0.00/+0.00 mm; back +0.00/-1.50 mm; creep auto "
+             shift +0.00/+0.00 mm; back +0.00/-1.50 mm; creep auto "
         )));
         assert!(
             keywords.ends_with(" mm; caliper 0.100 mm; margin 2.50 mm; scaling fit"),
@@ -245,15 +245,15 @@ fn the_calibration_sheet_records_and_prints_the_offsets_it_was_made_with() {
         text(&info(&pdf), b"Keywords").as_deref(),
         Some(&*format!(
             "Quire {QUIRE_VERSION}; Calibration sheet; 210x297 mm; long-edge flip; \
-             middle +1.25/-0.50 mm; back +0.00/+2.25 mm"
+             shift +1.25/-0.50 mm; back +0.00/+2.25 mm"
         ))
     );
     let doc = Document::load_mem(&pdf).unwrap();
     let front = decode_page_ops(&doc, 1);
     let back = decode_page_ops(&doc, 2);
     for words in [
-        "Made with Paper middle X +1.25, Y -0.50; Back X +0.00, Y +2.25 mm.",
-        "Refold a reprint for Paper middle. Light: Back only.",
+        "Made with Image shift X +1.25, Y -0.50; Back X +0.00, Y +2.25 mm.",
+        "Refold a reprint for Image shift. Light: Back only.",
         "never Fit to page",
         "the first that prints is your printer's margin.",
         "(Measure the frame: ",

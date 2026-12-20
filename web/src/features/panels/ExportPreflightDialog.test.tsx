@@ -154,7 +154,7 @@ const SHEET_ROWS = {
   Sides: 'Both sides, flip on short edge',
   Paper: 'A4 landscape (297\u00a0×\u00a0210\u00a0mm)',
   Fold: 'Folio (2 pages per side)',
-  Printer: 'Paper\u00a0middle\u00a00\u00a0/\u00a00\u00a0mm · Back\u00a00\u00a0/\u00a00\u00a0mm',
+  Printer: 'Image\u00a0shift\u00a00\u00a0/\u00a00\u00a0mm · Back\u00a00\u00a0/\u00a00\u00a0mm',
 };
 const USUAL_FINDINGS = [
   '2images that may print blurry',
@@ -299,11 +299,11 @@ describe('the check before a Print Sheets PDF', () => {
       print_offset_x_mm: 0, print_offset_y_mm: 1, back_offset_x_mm: 0.5, back_offset_y_mm: -0.25,
     });
     await book.request((s) => s.requestExportPdf('imposed'));
-    expect(book.read()?.rows.Printer).toBe('Paper\u00a0middle\u00a00\u00a0/\u00a0+1.0\u00a0mm · Back\u00a0+0.5\u00a0/\u00a0\u22120.25\u00a0mm');
+    expect(book.read()?.rows.Printer).toBe('Image\u00a0shift\u00a00\u00a0/\u00a0+1.0\u00a0mm · Back\u00a0+0.5\u00a0/\u00a0\u22120.25\u00a0mm');
     expect(book.byTestId('preflight-change-printer')?.textContent).toBe('Change');
   });
 
-  it('names an unchecked printer once, in its own row, and Check printer opens Paper middle ΔX', async () => {
+  it('names an unchecked printer once, in its own row, and Check printer opens Image shift ΔX', async () => {
     const book = await openBook({ ...USUAL, structured_warnings: [UNCHECKED] }, { printer_checked: false });
     await book.request((s) => s.requestExportPdf('imposed'));
     expect(book.read()).toMatchObject({
