@@ -2553,7 +2553,7 @@
   "warn.importUntitledParts.other": "{count} parties avaient des titres vides et affichent des libellés numérotés jusqu'à ce que vous les renommiez.",
   "warn.importUntitledPartsAndChapters": "{parts} et {chapters} avaient des titres vides et affichent des libellés numérotés jusqu'à ce que vous les renommiez.",
   "toast.action.merge_literary_with_previous": "fusion de chapitres",
-  "toast.action.split_literary_at_heading": "scission de chapitre",
+  "toast.action.split_chapter": "scission de chapitre",
   "structure.saveDraftsFirst": "Appliquez ou abandonnez les brouillons de texte avant de modifier les limites des chapitres",
   "toast.mergedWithPrevious": "Fusionné avec le chapitre précédent",
   "toast.mergedWithPreviousRemovedBook": "Fusionné avec le chapitre précédent et Livre {volume} vide supprimé",

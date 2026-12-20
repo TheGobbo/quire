@@ -6,8 +6,7 @@ pub use crate::model::count_inline_words;
 use crate::model::{Inline, count_script_words};
 use crate::warning_classify::StructuredWarning;
 
-/// Maximum literary nodes (sections/chapters) accepted in a single import.
-pub const MAX_IMPORT_NODES: usize = 20_000;
+pub use crate::policy::MAX_IMPORT_NODES;
 /// Maximum structural blocks (paragraphs, headings, list items, table rows, images, etc.).
 /// Sized for dialogue-heavy multi-million-word serials (~10 words/paragraph) while still stopping
 /// multi-million-block `<p>` bombs early during streaming parse.

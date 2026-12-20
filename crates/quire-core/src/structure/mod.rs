@@ -1,17 +1,22 @@
+mod chapter_breaks;
 mod literary;
 pub(crate) mod relocation;
 pub(crate) mod seams;
+mod split;
 pub(crate) mod subtitles;
 
+pub use chapter_breaks::{
+    ChapterBreakCandidate, ChapterBreakNodeCount, ChapterBreakReport, ChapterBreakRule,
+    FindChapterBreaksArgs, FormatBreakSignal, SplitBlockKind,
+};
+pub(crate) use chapter_breaks::{find_chapter_breaks, has_chapter_labels};
 pub use literary::{
-    MergeLiteraryDelta, SplitChapterUnavailableReason, SplitLiteraryDelta, group_literary_nodes,
-    merge_literary_with_previous, preceding_leaf_sibling_id, split_literary_at_heading,
-    ungroup_literary_node, update_node_metadata,
+    MergeLiteraryDelta, group_literary_nodes, merge_literary_with_previous,
+    preceding_leaf_sibling_id, ungroup_literary_node, update_node_metadata,
 };
-pub(crate) use literary::{
-    group_literary_nodes_with_detail, split_node_at_heading_availability,
-    update_node_metadata_with_detail,
-};
+pub(crate) use literary::{group_literary_nodes_with_detail, update_node_metadata_with_detail};
+pub use split::{SplitChapterUnavailableReason, SplitLiteraryDelta, SplitPoint, split_literary_at};
+pub(crate) use split::{SplitError, apply_split, plan_split, split_point_availability};
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 

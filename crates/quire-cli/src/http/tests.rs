@@ -1522,6 +1522,12 @@ fn session_wrapper_drops_panicked_and_poisoned_sessions_on_every_route() {
             "/mcp",
             r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#,
         ),
+        ("POST", "/api/chapter-breaks", r#"{"rule":"chapter_label"}"#),
+        (
+            "POST",
+            "/api/split-at",
+            r#"{"points":[{"node_id":1,"block_index":1}]}"#,
+        ),
     ];
     for (method, target, body) in routes {
         let (sid, srv) = state.create_session().unwrap();
@@ -1562,6 +1568,136 @@ fn session_wrapper_drops_panicked_and_poisoned_sessions_on_every_route() {
         );
     }
 
+    let _ = fs::remove_dir_all(&tmp_root);
+}
+
+fn post_json(
+    state: &Arc<HttpAppState>,
+    path: &str,
+    sid: &str,
+    body: &str,
+) -> (String, serde_json::Value) {
+    let resp = send_raw_http(
+        state,
+        &format!(
+            "POST {path} HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nMcp-Session-Id: {sid}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        ),
+    );
+    let json = serde_json::from_str(resp.split_once("\r\n\r\n").map_or("", |(_, b)| b))
+        .unwrap_or(serde_json::Value::Null);
+    (resp, json)
+}
+
+#[test]
+fn chapter_break_and_split_routes_edit_the_session_and_refuse_pdf_projects() {
+    use quire_core::model::{Block, Inline};
+
+    let (tmp_root, host) = temp_host("chapter-routes");
+    let state = Arc::new(
+        HttpAppState::new(
+            test_endpoints(),
+            false,
+            Arc::new(AtomicBool::new(false)),
+            host,
+        )
+        .unwrap(),
+    );
+    let para = |s: &str| Block::paragraph(vec![Inline::Text(s.into())]);
+    let archive = export_project_archive(&Project::from_work(Work {
+        tree: vec![LiteraryNode {
+            id: NodeId(1),
+            kind: NodeKind::Chapter,
+            title: "Serial".into(),
+            blocks: vec![
+                para("Opening words."),
+                para("Chapter 2"),
+                para("Middle words."),
+                para("Chapter 3"),
+                para("Closing words."),
+            ],
+            children: Vec::new(),
+        }],
+        ..Default::default()
+    }))
+    .unwrap();
+    let (sid, srv) = state.create_session().unwrap();
+    srv.lock()
+        .unwrap()
+        .session
+        .load_project_archive(&archive)
+        .unwrap();
+
+    let (resp, report) = post_json(
+        &state,
+        "/api/chapter-breaks",
+        &sid,
+        r#"{"rule":"chapter_label"}"#,
+    );
+    assert!(resp.starts_with("HTTP/1.1 200 OK"), "{resp}");
+    assert_eq!(report["total_candidates"], 2);
+    let points: Vec<serde_json::Value> = report["candidates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| serde_json::json!({ "node_id": c["node_id"], "block_index": c["block_index"] }))
+        .collect();
+    let version = report["state_version"].as_u64().unwrap();
+
+    let split_body =
+        serde_json::json!({ "points": points, "expected_state_version": version }).to_string();
+    let (resp, split) = post_json(&state, "/api/split-at", &sid, &split_body);
+    assert!(resp.starts_with("HTTP/1.1 200 OK"), "{resp}");
+    assert_eq!(split["nodes_created"], 2);
+    assert_eq!(split["chapters"][2]["title"], "Chapter 3");
+    assert_eq!(
+        srv.lock().unwrap().session.state_version(),
+        split["state_version"].as_u64().unwrap()
+    );
+
+    for (path, body, code) in [
+        ("/api/split-at", split_body.as_str(), "stale_preview"),
+        (
+            "/api/split-at",
+            r#"{"points":[{"node_id":1,"block_index":1}],"extra":1}"#,
+            "invalid_input",
+        ),
+        (
+            "/api/chapter-breaks",
+            r#"{"rule":{"regex":{"pattern":"("}}}"#,
+            "invalid_input",
+        ),
+        (
+            "/api/chapter-breaks",
+            r#"{"rule":"chapter_label","scope_node_ids":[42]}"#,
+            "node_not_found",
+        ),
+    ] {
+        let (resp, error) = post_json(&state, path, &sid, body);
+        assert!(resp.starts_with("HTTP/1.1 4"), "{path} {body}: {resp}");
+        assert_eq!(error["code"], code, "{path} {body}: {resp}");
+    }
+
+    let pdf =
+        quire_core::impose::generate_calibration_sheet_pdf(&ImpositionSpec::default()).unwrap();
+    let (pdf_sid, pdf_srv) = state.create_session().unwrap();
+    pdf_srv
+        .lock()
+        .unwrap()
+        .session
+        .import_pdf(Some("scan.pdf"), pdf)
+        .unwrap();
+    for (path, body) in [
+        ("/api/chapter-breaks", r#"{"rule":"chapter_label"}"#),
+        (
+            "/api/split-at",
+            r#"{"points":[{"node_id":1,"block_index":1}]}"#,
+        ),
+    ] {
+        let (resp, error) = post_json(&state, path, &pdf_sid, body);
+        assert!(resp.starts_with("HTTP/1.1 4"), "{path}: {resp}");
+        assert_eq!(error["code"], "unsupported_for_pdf", "{path}: {resp}");
+    }
     let _ = fs::remove_dir_all(&tmp_root);
 }
 

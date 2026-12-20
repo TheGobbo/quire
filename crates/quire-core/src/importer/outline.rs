@@ -138,6 +138,11 @@ pub struct TocResolution {
     /// so that chapter was read as a wrapper and its entries became the chapters.
     #[serde(default)]
     pub lone_chapter_unwrapped: bool,
+    /// Untitled reading-order files with no contents entry, joined to the chapter before them.
+    /// A book whose contents list names one chapter but whose spine holds many files shows
+    /// here as one long chapter worth splitting.
+    #[serde(default)]
+    pub joined_spine_files: usize,
 }
 
 /// Format-agnostic outline item fed by Markdown, DOCX, and Plain Text parsers into [`build_outline_tree`].

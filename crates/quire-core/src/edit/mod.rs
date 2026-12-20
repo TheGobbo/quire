@@ -189,10 +189,11 @@ pub struct ReadableBlock {
     /// UTF-16 cue spans for footnotes, ruby annotations, and line breaks in `text`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub plain_spans: Vec<PlainInlineSpan>,
-    /// Whether this top-level heading block can start a new chapter via `split_literary_at_heading`.
+    /// Whether this top-level heading, paragraph, or scene break can start a new chapter as a
+    /// title point of `split_at`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub can_split_chapter: bool,
-    /// Specific reason a top-level heading block cannot start a new chapter when
+    /// Why this heading, paragraph, or scene break cannot start a new chapter when
     /// `can_split_chapter` is `false`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
@@ -284,7 +285,7 @@ pub fn read_chapter_with(
                 options,
             );
             let (can_split, unavailable_reason) =
-                crate::structure::split_node_at_heading_availability(node, index);
+                crate::structure::split_point_availability(node, index);
             block.can_split_chapter = can_split;
             block.split_chapter_unavailable_reason = unavailable_reason;
             block

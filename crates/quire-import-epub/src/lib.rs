@@ -183,6 +183,7 @@ impl Importer for EpubImporter {
         let mut seen_spine_idrefs: HashSet<&str> = HashSet::new();
         let mut missing_spine_paths: HashSet<&str> = HashSet::new();
         let mut seen_titles: HashSet<String> = HashSet::new();
+        let mut joined_spine_files = 0usize;
         let mut linked_image_targets: HashMap<AssetId, String> = HashMap::new();
         let mut lightbox_full_images: HashMap<String, AssetId> = HashMap::new();
         let mut data_uri_seq = 0usize;
@@ -425,6 +426,7 @@ impl Importer for EpubImporter {
                 {
                     prev.blocks.extend(sec.blocks);
                     prev.align_origins.extend(sec.align_origins);
+                    joined_spine_files += 1;
                     continue;
                 }
                 // Merge a heading-less table-only TOC continuation whose `<title>` duplicates an
@@ -667,6 +669,7 @@ impl Importer for EpubImporter {
                 nav_lists_skipped,
                 non_linear_items: opf.non_linear_spine_items,
                 entries_over_limit: toc.labels_over_limit,
+                joined_spine_files,
                 ..TocResolution::default()
             },
         );

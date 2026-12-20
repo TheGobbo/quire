@@ -2553,7 +2553,7 @@
   "warn.importUntitledParts.other": "{count} Teile hatten leere Überschriften und zeigen nummerierte Bezeichnungen, bis du sie umbenennst.",
   "warn.importUntitledPartsAndChapters": "{parts} und {chapters} hatten leere Überschriften und zeigen nummerierte Bezeichnungen, bis du sie umbenennst.",
   "toast.action.merge_literary_with_previous": "Kapitel zusammenführen",
-  "toast.action.split_literary_at_heading": "Kapitel teilen",
+  "toast.action.split_chapter": "Kapitel teilen",
   "structure.saveDraftsFirst": "Vor dem Ändern der Kapitelgrenzen Textentwürfe anwenden oder verwerfen",
   "toast.mergedWithPrevious": "Mit dem vorigen Kapitel zusammengeführt",
   "toast.mergedWithPreviousRemovedBook": "Mit dem vorigen Kapitel zusammengeführt und leeres Buch {volume} entfernt",

@@ -324,6 +324,7 @@ impl Compound for TocResolution {
             non_linear_items: usize,
             entries_over_limit: usize,
             lone_chapter_unwrapped: bool,
+            joined_spine_files: usize,
         );
         Ok(Some(TocResolution {
             in_text_entries: in_text_entries.unwrap_or(0),
@@ -333,6 +334,7 @@ impl Compound for TocResolution {
             non_linear_items: non_linear_items.unwrap_or(0),
             entries_over_limit: entries_over_limit.unwrap_or(0),
             lone_chapter_unwrapped: lone_chapter_unwrapped.unwrap_or(false),
+            joined_spine_files: joined_spine_files.unwrap_or(0),
         }))
     }
 }

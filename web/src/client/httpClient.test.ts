@@ -1926,15 +1926,22 @@ describe('LocalHttpQuireClient', () => {
     }
   });
 
-  it('sends chapter boundary actions and structure policies over MCP only when set', async () => {
+  it('sends chapter boundary actions to their routes and structure policies only when set', async () => {
     const calls: Array<{ name: string; args: Record<string, unknown> }> = [];
     const replies: Record<string, unknown> = {
       merge_with_previous: { merged_node_id: 5, target_node_id: 4 },
-      split_chapter_at_heading: { original_node_id: 5, created_node_id: 12, title: 'Interlude' },
+      'split-at': { nodes_created: 1, created_node_ids: [12] },
+      'chapter-breaks': { total_candidates: 0, candidates: [] },
     };
     let uploads = 0;
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
+      const route = /\/api\/(split-at|chapter-breaks)$/.exec(url)?.[1];
+      if (route) {
+        expect(new Headers(init?.headers).get('Mcp-Session-Id')).toBe('sid-boundary');
+        calls.push({ name: route, args: JSON.parse(String(init?.body)) as Record<string, unknown> });
+        return jsonResponse(replies[route]);
+      }
       if (url.includes('/api/upload')) {
         uploads += 1;
         return jsonResponse({ upload_id: `up-${uploads}` });
@@ -1970,11 +1977,12 @@ describe('LocalHttpQuireClient', () => {
         merged_node_id: 5,
         target_node_id: 4,
       });
-      await expect(client.splitLiteraryAtHeading(5, 3)).resolves.toEqual({
-        original_node_id: 5,
-        created_node_id: 12,
-        title: 'Interlude',
-      });
+      await expect(
+        client.splitAt([{ node_id: 5, block_index: 3, keep_block: false }]),
+      ).resolves.toEqual({ nodes_created: 1, created_node_ids: [12] });
+      await expect(
+        client.findChapterBreaks({ rule: { headings: { levels: [2] } } }),
+      ).resolves.toEqual({ total_candidates: 0, candidates: [] });
       const bytes = new Uint8Array([1]);
       await client.importManuscript('a.md', bytes);
       await client.importManuscript('b.md', bytes, 'h2_chapters');
@@ -1991,7 +1999,11 @@ describe('LocalHttpQuireClient', () => {
 
       expect(calls).toEqual([
         { name: 'merge_with_previous', args: { node_id: 5 } },
-        { name: 'split_chapter_at_heading', args: { node_id: 5, block_index: 3 } },
+        {
+          name: 'split-at',
+          args: { points: [{ node_id: 5, block_index: 3, keep_block: false }] },
+        },
+        { name: 'chapter-breaks', args: { rule: { headings: { levels: [2] } } } },
         { name: 'import_source', args: { upload_id: 'up-1', filename: 'a.md' } },
         {
           name: 'import_source',

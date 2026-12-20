@@ -939,6 +939,7 @@ describe('inspectorWarnings', () => {
         non_linear_items: 0,
         entries_over_limit: 4,
         lone_chapter_unwrapped: false,
+        joined_spine_files: 0,
       },
     };
     expect(structureDecisionRows(epub, enI18n)).toEqual([

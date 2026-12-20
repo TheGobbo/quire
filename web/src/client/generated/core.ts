@@ -46,7 +46,13 @@ entries_over_limit: number,
  * The contents list gave one body chapter that kept its own entries as in-text headings,
  * so that chapter was read as a wrapper and its entries became the chapters.
  */
-lone_chapter_unwrapped: boolean, };
+lone_chapter_unwrapped: boolean, 
+/**
+ * Untitled reading-order files with no contents entry, joined to the chapter before them.
+ * A book whose contents list names one chapter but whose spine holds many files shows
+ * here as one long chapter worth splitting.
+ */
+joined_spine_files: number, };
 
 export type StructureDecision = { policy: StructurePolicy, split_rule: ImportSplitRule, part_level?: number | null, chapter_level?: number | null, heading_counts: [number, number, number, number, number, number], part_count: number, chapter_count: number, untitled_chapters: number, untitled_parts: number, dropped_empty_subheadings: number, dropped_empty_sections: number, preamble: PreambleDecision, 
 /**
@@ -963,9 +969,89 @@ export type LiteraryMergeReport = { merged_node_id: NodeId, target_node_id: Node
  */
 removed_volume_id?: number | null, };
 
-export type LiterarySplitReport = { original_node_id: NodeId, created_node_id: NodeId, title: string, };
+export type SplitChapterFact = { node_id: NodeId, 
+/**
+ * Stored title, empty for an untitled chapter.
+ */
+title: string, words: number, blocks: number, 
+/**
+ * `true` for a chapter the split created, `false` for a source chapter.
+ */
+created: boolean, };
+
+export type SplitLiteraryResult = { state_version: number, nodes_created: number, nodes_retitled: number, 
+/**
+ * New chapters in reading order.
+ */
+created_node_ids: Array<NodeId>, 
+/**
+ * Chapters renamed from their own first block.
+ */
+retitled_node_ids: Array<NodeId>, 
+/**
+ * The first chapter the split changed, in reading order.
+ */
+first_affected_node_id: NodeId, 
+/**
+ * Every chapter the split changed, in reading order: each source chapter, then the
+ * chapters cut from it.
+ */
+chapters: Array<SplitChapterFact>, };
+
+export type SplitBlockKind = "heading" | "paragraph" | "scene_break";
+
+export type ChapterBreakCandidate = { node_id: NodeId, block_index: number, block_kind: SplitBlockKind, heading_level?: number | null, centered: boolean, bold: boolean, 
+/**
+ * The title the split gives the chapter; empty for a scene break.
+ */
+title: string, 
+/**
+ * The block opens its chapter, so the split renames that chapter instead of adding one.
+ */
+retitles_opening: boolean, 
+/**
+ * Words of the chapter this candidate would open, up to the next available candidate.
+ */
+resulting_words: number, 
+/**
+ * The start of the text that would follow the title.
+ */
+preview_snippet: string, 
+/**
+ * Why the block cannot split, judged with every available candidate in its chapter.
+ */
+unavailable?: SplitChapterUnavailableReason | null, };
+
+export type ChapterBreakNodeCount = { node_id: NodeId, candidates: number, };
+
+export type ChapterBreakReport = { 
+/**
+ * Pass it to `split_at` as `expected_state_version`.
+ */
+state_version: number, 
+/**
+ * Every candidate found, listed or not.
+ */
+total_candidates: number, 
+/**
+ * More candidates were found than the report lists.
+ */
+truncated: boolean, 
+/**
+ * Chapters with at least one candidate, in reading order.
+ */
+by_node: Array<ChapterBreakNodeCount>, 
+/**
+ * Candidates in reading order, at most 5,000.
+ */
+candidates: Array<ChapterBreakCandidate>, };
 
 export type StructureReport = { quire_version: string, source_kind: SourceKind, source_format?: SourceFormat | null, capabilities: ProjectCapabilities, pdf_source?: PdfSourceInfo | null, title: string, authors: Array<string>, language?: string | null, detected_language?: string | null, source_page_direction?: PageDirection | null, source_writing_mode?: SourceWritingMode | null, total_nodes: number, chapter_count: number, 
+/**
+ * The book is one long body chapter, or one that holds chapter labels, so splitting it at
+ * chosen blocks is worth offering (`DA-09`).
+ */
+single_chapter_split_hint: boolean, 
 /**
  * Content nodes omitted from every book, independent of the requested tree window.
  */
@@ -1012,7 +1098,7 @@ export type PlainInlineSpan = { kind: PlainSpanKind, start: number, end: number,
 
 export type Inline = { "type": "text", "data": string } | { "type": "emphasis", "data": Array<Inline> } | { "type": "strong", "data": Array<Inline> } | { "type": "superscript", "data": string } | { "type": "subscript", "data": string } | { "type": "ruby", "data": { base: string, annotation: string, } } | { "type": "footnote", "data": Array<Inline> } | { "type": "line_break" };
 
-export type SplitChapterUnavailableReason = "title_too_long" | "leading_untitled_heading" | "empty_trailing_heading";
+export type SplitChapterUnavailableReason = "title_too_long" | "empty_chapter" | "at_chapter_start";
 
 export type ReadableBlock = { index: number, kind: string, text: string, markup?: string | null, align?: TextAlign | null, heading_level?: number | null, inlines?: Array<Inline> | null, children?: Array<ReadableBlock> | null, list_items?: Array<Array<Inline>> | null, list_items_markup?: Array<string> | null, table_headers?: Array<Array<Inline>> | null, table_headers_markup?: Array<string> | null, table_rows?: Array<Array<Array<Inline>>> | null, table_rows_markup?: Array<Array<string>> | null, asset_id?: AssetId | null, caption?: string | null, alt?: string | null, 
 /**
@@ -1020,11 +1106,12 @@ export type ReadableBlock = { index: number, kind: string, text: string, markup?
  */
 plain_spans?: Array<PlainInlineSpan>, 
 /**
- * Whether this top-level heading block can start a new chapter via `split_literary_at_heading`.
+ * Whether this top-level heading, paragraph, or scene break can start a new chapter as a
+ * title point of `split_at`.
  */
 can_split_chapter?: boolean, 
 /**
- * Specific reason a top-level heading block cannot start a new chapter when
+ * Why this heading, paragraph, or scene break cannot start a new chapter when
  * `can_split_chapter` is `false`.
  */
 split_chapter_unavailable_reason?: SplitChapterUnavailableReason | null, };
@@ -2255,7 +2342,44 @@ export type InspectStructureArgs = { tree_offset: number, tree_limit: number, };
 
 export type GetVolumeSettingsArgs = { volume_id: number, };
 
-export type OrganizeLiteraryCommand = { "group": { kind: NodeKind, title: string, member_ids: Array<NodeId>, } } | { "ungroup": { node_id: NodeId, } } | { "update": { node_id: NodeId, title?: string, kind?: NodeKind, excluded?: boolean, } } | { "merge_with_previous": { node_id: NodeId, } } | { "split_at_heading": { node_id: NodeId, block_index: number, } };
+export type SplitPoint = { node_id: NodeId, block_index: number, 
+/**
+ * `false`: the block becomes the new chapter's title (a heading or short paragraph) or is
+ * dropped (a scene break, giving an untitled chapter). `true`: the block stays as the first
+ * block of an untitled chapter that starts there.
+ */
+keep_block: boolean, };
+
+export type SplitAtArgs = { 
+/**
+ * Blocks that open chapters, at most 5,000.
+ */
+points: Array<SplitPoint>, 
+/**
+ * Required with more than one point: the `state_version` the points were chosen at.
+ */
+expected_state_version?: number, };
+
+export type OrganizeLiteraryCommand = { "group": { kind: NodeKind, title: string, member_ids: Array<NodeId>, } } | { "ungroup": { node_id: NodeId, } } | { "update": { node_id: NodeId, title?: string, kind?: NodeKind, excluded?: boolean, } } | { "merge_with_previous": { node_id: NodeId, } } | { "split_at": SplitAtArgs };
+
+export type FormatBreakSignal = "centered" | "bold" | "scene_breaks";
+
+export type ChapterBreakRule = { "headings": { levels: Array<number>, } } | "chapter_label" | "numeral" | { "starts_with": { prefix: string, case_sensitive: boolean, } } | { "format": { signal: FormatBreakSignal, } } | { "regex": { pattern: string, case_sensitive: boolean, } };
+
+export type FindChapterBreaksArgs = { 
+/**
+ * Chapters to scan; a part or other group scans its chapters. Omitted scans the whole book.
+ */
+scope_node_ids?: Array<NodeId>, rule: ChapterBreakRule, 
+/**
+ * Longest block text, in characters, that text and format rules read (default 120, at
+ * most 500). Headings rules read every heading.
+ */
+max_chars?: number, 
+/**
+ * Whether text and format rules also read headings (default true).
+ */
+include_headings?: boolean, };
 
 export type PhysicalSplitsCommand = { "explicit": { splits: Array<PhysicalSplitSpec>, subtitle_pattern?: string, dry_run: boolean, expected_state_version?: number, } } | { "auto": { node_ids?: Array<NodeId>, target_pages: number, title_prefix?: string, subtitle_pattern?: string, respect_containers: boolean, dry_run: boolean, expected_state_version?: number, } };
 
@@ -2392,5 +2516,5 @@ export type GetTracesArgs = {
  */
 clear: boolean, };
 
-export type CoreCommand = { "inspect_structure": InspectStructureArgs } | { "get_volume_settings": GetVolumeSettingsArgs } | { "organize_literary": OrganizeLiteraryCommand } | { "set_physical_splits": PhysicalSplitsCommand } | { "read_chapter": ReadChapterArgs } | { "edit_text": EditTextCommand } | "undo" | "redo" | { "undo_at": number } | { "redo_at": number } | { "inspect_images": InspectImagesArgs } | { "configure_image": ConfigureImageArgs } | { "set_image_dpi_caps": SetImageDpiCapsArgs } | { "apply_book_asset_batch": ApplyBookAssetBatchCommand } | { "discard_book_asset_batch": DiscardBookAssetBatchCommand } | { "export_preset": ExportPresetArgs } | { "inspect_preset": InspectPresetArgs } | { "apply_preset": ApplyPresetArgs } | { "apply_replace_manuscript": ApplyReplaceManuscriptArgs } | { "discard_replace_manuscript": DiscardReplaceManuscriptArgs } | { "set_typography": SetTypographyArgs } | { "set_imposition": SetImpositionArgs } | { "reset_settings": ResetSettingsArgs } | { "preview_imposition": PreviewImpositionArgs } | { "nudge_trailing_pages": NudgeTrailingPagesArgs } | { "preview_chapter": PreviewChapterArgs } | { "compile_book": CompileBookArgs } | { "impose_pdf": ImposePdfArgs } | { "set_session_limits": SetSessionLimitsArgs } | { "get_traces": GetTracesArgs } | "close_project";
+export type CoreCommand = { "inspect_structure": InspectStructureArgs } | { "get_volume_settings": GetVolumeSettingsArgs } | { "organize_literary": OrganizeLiteraryCommand } | { "find_chapter_breaks": FindChapterBreaksArgs } | { "set_physical_splits": PhysicalSplitsCommand } | { "read_chapter": ReadChapterArgs } | { "edit_text": EditTextCommand } | "undo" | "redo" | { "undo_at": number } | { "redo_at": number } | { "inspect_images": InspectImagesArgs } | { "configure_image": ConfigureImageArgs } | { "set_image_dpi_caps": SetImageDpiCapsArgs } | { "apply_book_asset_batch": ApplyBookAssetBatchCommand } | { "discard_book_asset_batch": DiscardBookAssetBatchCommand } | { "export_preset": ExportPresetArgs } | { "inspect_preset": InspectPresetArgs } | { "apply_preset": ApplyPresetArgs } | { "apply_replace_manuscript": ApplyReplaceManuscriptArgs } | { "discard_replace_manuscript": DiscardReplaceManuscriptArgs } | { "set_typography": SetTypographyArgs } | { "set_imposition": SetImpositionArgs } | { "reset_settings": ResetSettingsArgs } | { "preview_imposition": PreviewImpositionArgs } | { "nudge_trailing_pages": NudgeTrailingPagesArgs } | { "preview_chapter": PreviewChapterArgs } | { "compile_book": CompileBookArgs } | { "impose_pdf": ImposePdfArgs } | { "set_session_limits": SetSessionLimitsArgs } | { "get_traces": GetTracesArgs } | "close_project";
 

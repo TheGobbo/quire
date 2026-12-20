@@ -9,6 +9,7 @@ use quire_core::model::{
     AssetId, AssetStore, Block, Inline, LiteraryNode, NodeId, NodeKind, Project, Work, WorkMetadata,
 };
 use quire_core::session::{QuireSession, TocPatch, TypographyPatch};
+use quire_core::structure::SplitPoint;
 use quire_core::trace::{TraceBuffer, TraceLevel};
 
 #[test]
@@ -4347,15 +4348,15 @@ fn archive_roundtrip_keeps_deliberate_exclusions_and_a_reopened_split_inherits_t
     );
 
     let split_rep = reopened
-        .split_literary_at_heading(NodeId(1), 1)
+        .split_literary_at(&[SplitPoint::title(NodeId(1), 1)], None)
         .expect("split merged BackMatter heading after archive reopen");
-    assert_eq!(split_rep.title, "Afterword");
+    assert_eq!(split_rep.chapters[1].title, "Afterword");
     let created = reopened
         .project()
         .unwrap()
         .work()
         .unwrap()
-        .find_node(split_rep.created_node_id)
+        .find_node(split_rep.created_node_ids[0])
         .expect("restored node");
     assert_eq!(
         created.kind,

@@ -990,6 +990,14 @@ const CHAPTER_WORDS: &[(&[&str], &str, &str)] = &[
     (&["ko"], "제", "장"),
 ];
 
+/// Every `(before, after)` pair of [`CHAPTER_WORDS`], for recognizing a chapter label in any
+/// supported language.
+pub(crate) fn chapter_label_words() -> impl Iterator<Item = (&'static str, &'static str)> {
+    CHAPTER_WORDS
+        .iter()
+        .map(|&(_, before, after)| (before, after))
+}
+
 fn chapter_word_parts(lang: Option<&str>) -> Option<(&'static str, &'static str)> {
     let primary = lang.map(primary_lang_subtag).unwrap_or_default();
     CHAPTER_WORDS
@@ -1844,7 +1852,8 @@ pub fn image_source_caption(blocks: &[Block], idx: usize) -> Option<Caption<'_>>
     }
 }
 
-fn is_roman_numeral(s: &str) -> bool {
+/// Whether lowercase ASCII `s` is a well-formed Roman numeral (`iv`, `xlii`), at most 15 letters.
+pub(crate) fn is_roman_numeral(s: &str) -> bool {
     if s.is_empty() || s.len() > 15 {
         return false;
     }
@@ -1901,6 +1910,19 @@ fn is_roman_numeral_label(s: &str) -> bool {
         && is_roman_numeral(&s[..s.len() - 1])
 }
 
+/// ASCII digit for an Arabic-Indic, Eastern Arabic-Indic, or fullwidth digit, and normalized
+/// Arabic bare alef for hamza/madda forms so `الفصل ١`, `الفصل الأول`, `الفصل الاول`, and `第１章`
+/// all match cleanly.
+pub(crate) fn normalize_chapter_char(c: char) -> char {
+    match c {
+        '\u{0660}'..='\u{0669}' => char::from(b'0' + (u32::from(c) - 0x0660) as u8),
+        '\u{06F0}'..='\u{06F9}' => char::from(b'0' + (u32::from(c) - 0x06F0) as u8),
+        '\u{FF10}'..='\u{FF19}' => char::from(b'0' + (u32::from(c) - 0xFF10) as u8),
+        'أ' | 'إ' | 'آ' | 'ٱ' => 'ا',
+        _ => c,
+    }
+}
+
 fn normalize_fullwidth_digits(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for ch in s.chars() {
@@ -1929,7 +1951,8 @@ fn closing_bracket(open: char) -> Option<char> {
     }
 }
 
-fn is_cjk_numeral(s: &str) -> bool {
+/// Whether `s` is one to eight CJK numeral characters (`十二`, `三百`).
+pub(crate) fn is_cjk_numeral(s: &str) -> bool {
     let count = s.chars().count();
     (1..=8).contains(&count)
         && s.chars().all(|c| {
@@ -1969,7 +1992,9 @@ fn is_english_tens_word(s: &str) -> bool {
     )
 }
 
-fn is_word_numeral(low: &str) -> bool {
+/// Whether lowercase `low` spells a small number in English, German, French, Spanish, or
+/// Portuguese (`twenty-one`, `zwölf`, `onze`).
+pub(crate) fn is_word_numeral(low: &str) -> bool {
     if is_english_unit_word(low)
         || is_english_tens_word(low)
         || matches!(

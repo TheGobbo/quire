@@ -675,7 +675,7 @@ describe('WasmWorkerQuireClient', () => {
     const sent: PostedMessage[] = [];
     const replies: Record<string, unknown> = {
       merge_with_previous: { merged_node_id: 5, target_node_id: 4 },
-      split_at_heading: { original_node_id: 5, created_node_id: 12, title: 'Interlude' },
+      split_at: { nodes_created: 1, created_node_ids: [12] },
     };
     class FakeWorker {
       onmessage: ((event: MessageEvent) => void) | null = null;
@@ -704,11 +704,16 @@ describe('WasmWorkerQuireClient', () => {
         merged_node_id: 5,
         target_node_id: 4,
       });
-      await expect(client.splitLiteraryAtHeading(5, 3)).resolves.toEqual({
-        original_node_id: 5,
-        created_node_id: 12,
-        title: 'Interlude',
-      });
+      await expect(
+        client.splitAt(
+          [
+            { node_id: 5, block_index: 3, keep_block: false },
+            { node_id: 5, block_index: 9, keep_block: true },
+          ],
+          7,
+        ),
+      ).resolves.toEqual({ nodes_created: 1, created_node_ids: [12] });
+      await client.findChapterBreaks({ rule: 'chapter_label', max_chars: 80 });
       await client.importManuscript('a.md', new Uint8Array([1]));
       await client.importManuscript('b.md', new Uint8Array([1]), 'h2_chapters');
       await client.appendManuscript('c.md', new Uint8Array([1]), {
@@ -724,7 +729,23 @@ describe('WasmWorkerQuireClient', () => {
         },
         {
           method: 'command',
-          args: [{ organize_literary: { split_at_heading: { node_id: 5, block_index: 3 } } }],
+          args: [
+            {
+              organize_literary: {
+                split_at: {
+                  points: [
+                    { node_id: 5, block_index: 3, keep_block: false },
+                    { node_id: 5, block_index: 9, keep_block: true },
+                  ],
+                  expected_state_version: 7,
+                },
+              },
+            },
+          ],
+        },
+        {
+          method: 'command',
+          args: [{ find_chapter_breaks: { rule: 'chapter_label', max_chars: 80 } }],
         },
         { method: 'importManuscript', args: ['a.md', new Uint8Array([1]), undefined] },
         { method: 'importManuscript', args: ['b.md', new Uint8Array([1]), 'h2_chapters'] },

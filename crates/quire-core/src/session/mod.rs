@@ -49,10 +49,10 @@ use font_library::{BookFontKey, BookFontTier};
 pub use image_specs::ImageDpiCapsReport;
 pub use import_export::ArchiveExportResult;
 pub use patches::{
-    ChapterOverridePatch, HistoryScope, ImpositionPatch, LiteraryMergeReport, LiterarySplitReport,
-    MarginsHeld, NodeSummary, NudgeAction, NudgeReport, RedoReport, SettingFields,
-    SewingMarksPatch, StructureReport, TocPatch, TrimPresetFit, TypographyPatch,
-    TypographyPreviewReport, UndoReport, VolumeSettingsView,
+    ChapterOverridePatch, HistoryScope, ImpositionPatch, LiteraryMergeReport, MarginsHeld,
+    NodeSummary, NudgeAction, NudgeReport, RedoReport, SettingFields, SewingMarksPatch,
+    SplitChapterFact, SplitLiteraryResult, StructureReport, TocPatch, TrimPresetFit,
+    TypographyPatch, TypographyPreviewReport, UndoReport, VolumeSettingsView,
 };
 
 pub const MAX_READ_CHAPTER_BLOCKS: usize = 200;

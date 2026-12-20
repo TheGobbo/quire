@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::*;
 use crate::model::{NodeKind, Work};
+use crate::structure::SplitPoint;
 use crate::testkit::{SeededRng, run_seeded};
 
 const PLATE: &str = "plate.png";
@@ -163,12 +164,26 @@ fn random_edit(session: &mut QuireSession, rng: &mut SeededRng) -> Option<String
     let (id, len) = (node.id, node.blocks.len());
     match rng.range(3) {
         0 => {
-            let at = (0..len)
-                .filter(|&i| crate::structure::split_node_at_heading_availability(node, i).0)
+            let mut at = (0..len)
+                .filter(|&i| crate::structure::split_point_availability(node, i).0)
                 .collect::<Vec<_>>();
-            let &index = at.get(rng.range(at.len().max(1)))?;
-            session.split_literary_at_heading(id, index).ok()?;
-            Some(format!("split {} at {index}", id.0))
+            rng.shuffle(&mut at);
+            at.truncate(1 + rng.range(3));
+            let mut points: Vec<SplitPoint> = at
+                .iter()
+                .map(|&index| SplitPoint {
+                    node_id: id,
+                    block_index: index,
+                    keep_block: index > 0 && rng.bool_pct(30),
+                })
+                .collect();
+            if points.is_empty() {
+                return None;
+            }
+            points.sort_by_key(|p| p.block_index);
+            let version = session.state_version;
+            session.split_literary_at(&points, Some(version)).ok()?;
+            Some(format!("split {} at {points:?}", id.0))
         }
         1 => {
             session.merge_literary_with_previous(id).ok()?;
@@ -239,7 +254,7 @@ fn splitting_a_long_chapter_keeps_boundary_sized_history_without_evicting_steps(
     for step in 0..MAX_UNDO_DEPTH {
         let heading = 2 * (HEADINGS - 1 - step);
         session
-            .split_literary_at_heading(NodeId(1), heading)
+            .split_literary_at(&[SplitPoint::title(NodeId(1), heading)], None)
             .unwrap();
     }
     assert_eq!(session.undo_stack.len(), MAX_UNDO_DEPTH);
@@ -258,4 +273,291 @@ fn splitting_a_long_chapter_keeps_boundary_sized_history_without_evicting_steps(
     let tree = &session.project().unwrap().work().unwrap().tree;
     assert_eq!(tree.len(), 1);
     assert_eq!(tree[0].blocks.len(), HEADINGS * 2);
+}
+
+/// Each leaf's title, then each block's text, in reading order and trimmed as titles are.
+/// Scene breaks hold no text.
+fn reading_text(work: &Work) -> Vec<String> {
+    let mut out = Vec::new();
+    for node in work.reading_order_nodes() {
+        out.push(node.title.clone());
+        for block in &node.blocks {
+            if !matches!(block, Block::SceneBreak) {
+                out.push(block.plain_text().trim().to_string());
+            }
+        }
+    }
+    out.retain(|t| !t.is_empty());
+    out
+}
+
+fn scene_project(rng: &mut SeededRng) -> Work {
+    let mut work = Work::default();
+    let mut serial = 0;
+    for id in 1..=4u32 {
+        let mut blocks = Vec::new();
+        for _ in 0..(2 + rng.range(10)) {
+            serial += 1;
+            blocks.push(match rng.range(5) {
+                0 => Block::heading(2, text(format!("Heading {serial}"))),
+                1 => Block::SceneBreak,
+                2 => Block::paragraph(text(format!("Short {serial}"))),
+                _ => Block::paragraph(text(format!("prose {serial} {}", "word ".repeat(30)))),
+            });
+        }
+        work.tree.push(LiteraryNode {
+            id: NodeId(id),
+            kind: NodeKind::Chapter,
+            title: if rng.bool_pct(50) {
+                format!("Chapter {id}")
+            } else {
+                String::new()
+            },
+            blocks,
+            children: Vec::new(),
+        });
+    }
+    work.next_node_id = Some(5);
+    work
+}
+
+#[test]
+fn split_points_conserve_text_never_leave_an_empty_chapter_and_validate_before_changing() {
+    run_seeded("split_points_conserve_text", 64, |_, rng| {
+        let mut session = session_for(Project::from_work(scene_project(rng)));
+        for _ in 0..12 {
+            let work = session.project().unwrap().work().unwrap();
+            let mut points = Vec::new();
+            for node in work.reading_order_nodes() {
+                for index in 0..node.blocks.len() {
+                    if rng.bool_pct(25) {
+                        points.push(SplitPoint {
+                            node_id: node.id,
+                            block_index: index,
+                            keep_block: rng.bool_pct(25),
+                        });
+                    }
+                }
+            }
+            if points.is_empty() {
+                continue;
+            }
+            rng.shuffle(&mut points);
+            let old_titles: BTreeMap<NodeId, String> = work
+                .reading_order_nodes()
+                .into_iter()
+                .map(|n| (n.id, n.title.clone()))
+                .collect();
+            let mut expected = reading_text(work);
+            let before = state_with(&session, false);
+            let depth = session.undo_stack.len();
+            let version = session.state_version;
+            let Ok(rep) = session.split_literary_at(&points, Some(version)) else {
+                assert_eq!(
+                    state_with(&session, false),
+                    before,
+                    "a refused split changed the book"
+                );
+                assert_eq!(session.undo_stack.len(), depth);
+                assert_eq!(session.state_version, version);
+                continue;
+            };
+            let step = format!("{points:?}");
+            assert_eq!(
+                session.undo_stack.len(),
+                depth + 1,
+                "{step}: one undo entry"
+            );
+            assert_eq!(rep.nodes_created, rep.created_node_ids.len());
+            assert_eq!(rep.nodes_retitled, rep.retitled_node_ids.len());
+            assert_eq!(rep.state_version, session.state_version);
+            let work = session.project().unwrap().work().unwrap();
+            for node in work.reading_order_nodes() {
+                assert!(
+                    !node.blocks.is_empty(),
+                    "{step}: node {} is empty",
+                    node.id.0
+                );
+            }
+            // A retitled chapter's old title is the one text a split replaces.
+            for id in &rep.retitled_node_ids {
+                let old = &old_titles[id];
+                if let Some(pos) = expected.iter().position(|t| t == old) {
+                    expected.remove(pos);
+                }
+            }
+            assert_eq!(reading_text(work), expected, "{step}: text not conserved");
+
+            let after = state(&session);
+            session.undo().unwrap();
+            assert_eq!(state_with(&session, false), before, "{step}: undo");
+            session.redo().unwrap();
+            assert_eq!(state(&session), after, "{step}: redo");
+        }
+    });
+}
+
+fn serial_chapter(sections: usize, prose_words: usize) -> Work {
+    let prose = "word ".repeat(prose_words);
+    let mut blocks = Vec::with_capacity(sections * 2);
+    for i in 0..sections {
+        blocks.push(Block::heading(2, text(format!("Section {i}"))));
+        blocks.push(Block::paragraph(text(format!("{i} {prose}"))));
+    }
+    let mut work = Work::default();
+    work.tree.push(LiteraryNode {
+        id: NodeId(1),
+        kind: NodeKind::Chapter,
+        title: "Everything".into(),
+        blocks,
+        children: Vec::new(),
+    });
+    work
+}
+
+#[test]
+fn three_thousand_points_split_in_one_pass_with_one_boundary_sized_undo_entry() {
+    const SECTIONS: usize = 3_000;
+    let work = serial_chapter(SECTIONS, 200);
+    let mut session = session_for(Project::from_work(work));
+    let before = state_with(&session, false);
+    let points: Vec<SplitPoint> = (0..SECTIONS)
+        .map(|i| SplitPoint::title(NodeId(1), 2 * i))
+        .collect();
+    let version = session.state_version;
+    let rep = session.split_literary_at(&points, Some(version)).unwrap();
+    assert_eq!((rep.nodes_created, rep.nodes_retitled), (SECTIONS - 1, 1));
+    assert_eq!(rep.first_affected_node_id, NodeId(1));
+    let tree = &session.project().unwrap().work().unwrap().tree;
+    assert_eq!(tree.len(), SECTIONS);
+    assert!(tree.iter().all(|n| n.blocks.len() == 1));
+    assert_eq!(
+        tree[SECTIONS - 1].title,
+        format!("Section {}", SECTIONS - 1)
+    );
+    assert_eq!(session.undo_stack.len(), 1);
+    let history = estimate_tree_snapshot_bytes(&session.undo_stack[0].snap.tree);
+    // About 1 KiB of prose per section stays out of history; each boundary keeps its heading.
+    assert!(
+        history < SECTIONS * 512,
+        "the undo entry keeps {history} bytes for {SECTIONS} boundaries"
+    );
+    let after = state(&session);
+    session.undo().unwrap();
+    assert_eq!(state_with(&session, false), before);
+    session.redo().unwrap();
+    assert_eq!(state(&session), after);
+}
+
+#[test]
+fn a_multi_point_split_needs_the_current_state_version() {
+    let mut session = session_for(Project::from_work(serial_chapter(4, 3)));
+    let before = state(&session);
+    let points = [
+        SplitPoint::title(NodeId(1), 2),
+        SplitPoint::title(NodeId(1), 4),
+    ];
+    let missing = session.split_literary_at(&points, None).unwrap_err();
+    assert!(
+        matches!(missing, SessionError::InvalidInput(_)),
+        "{missing:?}"
+    );
+    let current = session.state_version;
+    let stale = session
+        .split_literary_at(&points, Some(current + 1))
+        .unwrap_err();
+    assert!(
+        matches!(stale, SessionError::StalePreview { .. }),
+        "{stale:?}"
+    );
+    let repeated = session
+        .split_literary_at(&[points[0], points[0]], Some(current))
+        .unwrap_err();
+    assert!(
+        matches!(repeated, SessionError::InvalidInput(_)),
+        "{repeated:?}"
+    );
+    assert_eq!(state(&session), before);
+    assert_eq!(session.state_version, current);
+    assert!(session.undo_stack.is_empty());
+    session.split_literary_at(&points, Some(current)).unwrap();
+}
+
+fn paragraphs(words: usize) -> Vec<Block> {
+    (0..words / 100)
+        .map(|i| Block::paragraph(text(format!("{i} {}", "word ".repeat(99)))))
+        .collect()
+}
+
+fn single_chapter_hint(blocks: Vec<Block>) -> (QuireSession, bool) {
+    let mut work = Work::default();
+    work.tree.push(LiteraryNode {
+        id: NodeId(1),
+        kind: NodeKind::Chapter,
+        title: "Pamphlet".into(),
+        blocks,
+        children: Vec::new(),
+    });
+    let session = session_for(Project::from_work(work));
+    let hint = session
+        .inspect_structure(0, 50)
+        .unwrap()
+        .single_chapter_split_hint;
+    (session, hint)
+}
+
+#[test]
+fn a_single_long_or_labelled_chapter_is_hinted_for_splitting_and_a_short_story_is_not() {
+    assert!(!single_chapter_hint(paragraphs(2_000)).1, "a short story");
+    assert!(single_chapter_hint(paragraphs(10_000)).1, "a long chapter");
+
+    let mut labelled = vec![Block::paragraph(text("Chapter 1".into()))];
+    labelled.extend(paragraphs(1_000));
+    labelled.push(Block::paragraph(text("Chapter 2".into())));
+    labelled.extend(paragraphs(1_000));
+    let label_at = labelled.len() - 11;
+    let (mut session, hint) = single_chapter_hint(labelled);
+    assert!(hint, "a short pamphlet with chapter labels");
+    session
+        .split_literary_at(&[SplitPoint::title(NodeId(1), label_at)], None)
+        .unwrap();
+    assert!(
+        !session
+            .inspect_structure(0, 50)
+            .unwrap()
+            .single_chapter_split_hint,
+        "two chapters are no longer one"
+    );
+}
+
+#[test]
+fn chapter_break_reports_carry_the_state_version_a_split_checks() {
+    let mut session = session_for(Project::from_work(serial_chapter(3, 5)));
+    let args = crate::structure::FindChapterBreaksArgs {
+        scope_node_ids: None,
+        rule: crate::structure::ChapterBreakRule::Headings { levels: vec![2] },
+        max_chars: None,
+        include_headings: None,
+    };
+    let report = session.find_chapter_breaks(&args).unwrap();
+    assert_eq!(report.state_version, session.state_version);
+    assert_eq!(report.total_candidates, 3);
+    let points: Vec<SplitPoint> = report
+        .candidates
+        .iter()
+        .filter(|c| c.unavailable.is_none())
+        .map(|c| SplitPoint::title(c.node_id, c.block_index))
+        .collect();
+    let rep = session
+        .split_literary_at(&points, Some(report.state_version))
+        .unwrap();
+    assert_eq!(rep.chapters.len(), 3);
+    for (fact, candidate) in rep.chapters.iter().zip(&report.candidates) {
+        assert_eq!(fact.title, candidate.title);
+        assert_eq!(fact.words, candidate.resulting_words);
+    }
+    let stale = session
+        .split_literary_at(&points, Some(report.state_version))
+        .unwrap_err();
+    assert!(matches!(stale, SessionError::StalePreview { .. }));
 }

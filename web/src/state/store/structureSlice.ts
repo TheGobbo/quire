@@ -432,14 +432,19 @@ export function createStructureSlice(
     splitChapterAtHeading: (nodeId: number, blockIndex: number) =>
       changeChapterBoundary(
         nodeId,
-        (client) => client.splitLiteraryAtHeading(nodeId, blockIndex),
-        (res) => ({
-          nodeIds: [res.original_node_id, res.created_node_id],
-          selectId: res.created_node_id,
-          toast: res.title.trim()
-            ? deps.i18n.t('toast.splitAtHeading', { title: res.title.trim() })
-            : deps.i18n.t('toast.splitAtHeadingUntitled'),
-        }),
+        (client) => client.splitAt([{ node_id: nodeId, block_index: blockIndex, keep_block: false }]),
+        (res) => {
+          // The chapter the block now opens: a new one, or the source renamed in place.
+          const opened = res.chapters[res.chapters.length - 1];
+          const title = opened?.title.trim() ?? '';
+          return {
+            nodeIds: res.chapters.map((chapter) => chapter.node_id),
+            selectId: opened?.node_id ?? res.first_affected_node_id,
+            toast: title
+              ? deps.i18n.t('toast.splitAtHeading', { title })
+              : deps.i18n.t('toast.splitAtHeadingUntitled'),
+          };
+        },
       ),
   };
 }

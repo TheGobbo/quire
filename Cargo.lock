@@ -1521,6 +1521,7 @@ dependencies = [
  "lopdf",
  "png",
  "quire-core",
+ "regex",
  "roxmltree 0.21.2",
  "schemars",
  "serde",

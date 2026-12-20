@@ -9,7 +9,7 @@ use quire_core::command::{
     GetVolumeSettingsArgs, ImposePdfArgs, InspectImagesArgs, InspectStructureArgs,
     NudgeTrailingPagesArgs, OrganizeLiteraryCommand, PhysicalSplitsCommand, PreviewChapterArgs,
     PreviewImpositionArgs, ReadChapterArgs, SessionLimitsReport, SetImpositionArgs,
-    SetSessionLimitsArgs, SetTypographyArgs,
+    SetSessionLimitsArgs, SetTypographyArgs, SplitAtArgs,
 };
 use quire_core::diagnostics::{
     BookDiagnostics, BreakIssueKind, ChapterMetrics, ClipSide, FolioMark, ImportSplitRule,
@@ -68,17 +68,18 @@ use quire_core::model::{
 };
 use quire_core::session::{
     ApplyReplaceManuscriptArgs, ChapterOverridePatch, ChromeAssetAction, ChromeAssetMigrationItem,
-    ChromeAssetPolicy, HistoryScope, ImpositionPatch, LiteraryMergeReport, LiterarySplitReport,
-    NodeSummary, NudgeAction, NudgeReport, RedoReport, ReplaceImageConflict,
-    ReplaceImageConflictPolicy, ReplaceManuscriptStageOptions, ReplaceManuscriptStageReport,
-    ReplaceMatchDecision, ReplaceMatchEvidence, ReplaceMatchReviewKind, ReplaceMatchReviewRow,
-    SewingMarksPatch, SplitsMigrationStatus, StructureReport, TocPatch, TrimPresetFit,
-    TypographyPatch, TypographyPreviewReport, UndoReport, VolumeSettingsView,
+    ChromeAssetPolicy, HistoryScope, ImpositionPatch, LiteraryMergeReport, NodeSummary,
+    NudgeAction, NudgeReport, RedoReport, ReplaceImageConflict, ReplaceImageConflictPolicy,
+    ReplaceManuscriptStageOptions, ReplaceManuscriptStageReport, ReplaceMatchDecision,
+    ReplaceMatchEvidence, ReplaceMatchReviewKind, ReplaceMatchReviewRow, SewingMarksPatch,
+    SplitChapterFact, SplitLiteraryResult, SplitsMigrationStatus, StructureReport, TocPatch,
+    TrimPresetFit, TypographyPatch, TypographyPreviewReport, UndoReport, VolumeSettingsView,
 };
 use quire_core::structure::{
-    BookPageEntry, BookPageFacing, BookPageInactiveReason, BookPageKey, LeafSplitEstimate,
-    PhysicalSplitSpec, SplitPreviewReport, SplitSuggestion, SplitSuggestionVolume, TocPreviewEntry,
-    VolumeEstimate,
+    BookPageEntry, BookPageFacing, BookPageInactiveReason, BookPageKey, ChapterBreakCandidate,
+    ChapterBreakNodeCount, ChapterBreakReport, ChapterBreakRule, FindChapterBreaksArgs,
+    FormatBreakSignal, LeafSplitEstimate, PhysicalSplitSpec, SplitBlockKind, SplitPoint,
+    SplitPreviewReport, SplitSuggestion, SplitSuggestionVolume, TocPreviewEntry, VolumeEstimate,
 };
 use quire_core::typeset::{
     ActiveFontRef, ChapterPreview, EndPageLines, FontAdmissionErrorCode, FontDecision,
@@ -227,7 +228,12 @@ fn render_core_ts() -> String {
     export_decl::<BoilerplateCandidate>(&cfg, &mut out);
     export_decl::<NodeSummary>(&cfg, &mut out);
     export_decl::<LiteraryMergeReport>(&cfg, &mut out);
-    export_decl::<LiterarySplitReport>(&cfg, &mut out);
+    export_decl::<SplitChapterFact>(&cfg, &mut out);
+    export_decl::<SplitLiteraryResult>(&cfg, &mut out);
+    export_decl::<SplitBlockKind>(&cfg, &mut out);
+    export_decl::<ChapterBreakCandidate>(&cfg, &mut out);
+    export_decl::<ChapterBreakNodeCount>(&cfg, &mut out);
+    export_decl::<ChapterBreakReport>(&cfg, &mut out);
     export_decl::<StructureReport>(&cfg, &mut out);
     export_decl::<TextAlign>(&cfg, &mut out);
     export_decl::<TextFormat>(&cfg, &mut out);
@@ -361,7 +367,12 @@ fn render_core_ts() -> String {
     // Command wire form
     export_decl::<InspectStructureArgs>(&cfg, &mut out);
     export_decl::<GetVolumeSettingsArgs>(&cfg, &mut out);
+    export_decl::<SplitPoint>(&cfg, &mut out);
+    export_decl::<SplitAtArgs>(&cfg, &mut out);
     export_decl::<OrganizeLiteraryCommand>(&cfg, &mut out);
+    export_decl::<FormatBreakSignal>(&cfg, &mut out);
+    export_decl::<ChapterBreakRule>(&cfg, &mut out);
+    export_decl::<FindChapterBreaksArgs>(&cfg, &mut out);
     export_decl::<PhysicalSplitsCommand>(&cfg, &mut out);
     export_decl::<ReadChapterArgs>(&cfg, &mut out);
     export_decl::<ReplaceOptions>(&cfg, &mut out);

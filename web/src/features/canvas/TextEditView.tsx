@@ -404,6 +404,9 @@ const BlockCard = memo(function BlockCard({
         : null;
   const keptWithNext = isKeptWithNext && keepWithNextBlockedTip === null;
   const splitTip = hasAnyDraft ? t('structure.saveDraftsFirst') : t('edit.splitChapterTip');
+  // A heading that opens its chapter would rename the chapter, not split it; this button only
+  // splits.
+  const canSplitHere = block.can_split_chapter === true && block.index > 0;
 
   const restoreEditFocus = (previous: Element) => {
     const blockIdx = block.index;
@@ -727,15 +730,13 @@ const BlockCard = memo(function BlockCard({
             icon={<Scissors size={13} />}
             ariaLabel={t('edit.splitChapterAria', { index: blockNumber })}
             title={
-              block.can_split_chapter === true
+              canSplitHere
                 ? splitTip
                 : block.split_chapter_unavailable_reason === 'title_too_long'
                   ? t('edit.splitChapterTitleTooLongTip')
                   : t('edit.splitChapterUnavailableTip')
             }
-            disabled={
-              !canTypeset || hasAnyDraft || structuralBusy || block.can_split_chapter !== true
-            }
+            disabled={!canTypeset || hasAnyDraft || structuralBusy || !canSplitHere}
             testId={`split-at-heading-${nodeId}-${block.index}`}
             onClick={() => void onSplitAtHeading(nodeId, block.index)}
           />

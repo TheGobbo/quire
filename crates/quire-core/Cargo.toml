@@ -29,6 +29,9 @@ skrifa = { version = "0.42.1", default-features = false }
 roxmltree = "0.21.2"
 data-url = "0.3.2"
 flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
+# Same version and default features typst-library already links, so the WASM
+# bundle gains only the chapter-break call sites, not a second regex engine.
+regex = "1.13.2"
 
 [dev-dependencies]
 quire-core = { path = ".", features = ["testkit"] }

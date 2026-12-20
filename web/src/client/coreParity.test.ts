@@ -6,13 +6,16 @@ import { buildSampleFontZip, buildSamplePdf } from '../../e2e/fixtures';
 import { DEFAULT_FONT_FAMILY } from '@/client/fontSummary';
 import { matchedSheetPresetId, SHEET_PRESETS } from '@/client/sheetPresets';
 import { buildSignatureRuns, signatureSlot } from '@/features/canvas/signatureRuns';
+import type { CoreCommand } from '@/client/generated/core';
 import type {
   BookDiagnostics,
+  ChapterBreakReport,
   DuplexMode,
   ImpositionPreviewResult,
   SettingFields,
   SettingResetFields,
   SignaturePlan,
+  SplitLiteraryResult,
   StructuredWarning,
   StructureReport,
   VolumeSettingsView,
@@ -253,6 +256,52 @@ describe('quire-core mirror parity', () => {
       }
     } finally {
       s.free();
+    }
+  });
+
+  it('finds and splits chapter breaks in a manuscript and refuses both on a PDF, as native does', () => {
+    initSync({ module: readFileSync(path.join(REPO_ROOT, 'web/src/wasm-pkg/quire_wasm_bg.wasm')) });
+    const book = new WasmQuireSession();
+    const pdf = new WasmQuireSession();
+    try {
+      const run = <T,>(s: WasmQuireSession, cmd: CoreCommand) =>
+        JSON.parse(s.execute_command(JSON.stringify(cmd))) as T;
+      book.import_source_named(
+        'serial.md',
+        new TextEncoder().encode('# Serial\n\nOpening words.\n\nChapter 2\n\nMore words.\n'),
+      );
+      const report = run<ChapterBreakReport>(book, { find_chapter_breaks: { rule: 'chapter_label' } });
+      expect(report.candidates.map((c) => [c.block_index, c.title, c.unavailable ?? null])).toEqual([
+        [1, 'Chapter 2', null],
+      ]);
+      const split = run<SplitLiteraryResult>(book, {
+        organize_literary: {
+          split_at: {
+            points: [{ node_id: report.candidates[0]!.node_id, block_index: 1, keep_block: false }],
+            expected_state_version: report.state_version,
+          },
+        },
+      });
+      expect(split.chapters.map((c) => c.title)).toEqual(['Serial', 'Chapter 2']);
+
+      pdf.import_source_named('scan.pdf', buildSamplePdf({ title: 'Scan', pages: 4 }));
+      for (const cmd of [
+        { find_chapter_breaks: { rule: 'chapter_label' } },
+        {
+          organize_literary: {
+            split_at: { points: [{ node_id: 1, block_index: 1, keep_block: false }] },
+          },
+        },
+      ] satisfies CoreCommand[]) {
+        expect(() => run(pdf, cmd)).toThrow(
+          expect.objectContaining({
+            structured: expect.objectContaining({ code: 'unsupported_for_pdf' }),
+          }),
+        );
+      }
+    } finally {
+      book.free();
+      pdf.free();
     }
   });
 

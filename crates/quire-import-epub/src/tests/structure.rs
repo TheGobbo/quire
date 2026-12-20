@@ -1158,6 +1158,58 @@ fn untitled_linear_spine_files_after_toc_chapter_merge_while_non_linear_and_plat
     );
     assert_eq!(work.tree[1].title, "Frontispiece Plate");
     assert_eq!(work.tree[3].kind, NodeKind::Chapter);
+    assert_eq!(joined_spine_files(&work), 2);
+}
+
+fn joined_spine_files(work: &quire_core::model::Work) -> usize {
+    work.structure_decision
+        .as_ref()
+        .and_then(|decision| decision.toc)
+        .map_or(0, |toc| toc.joined_spine_files)
+}
+
+#[test]
+fn a_one_entry_contents_over_many_spine_files_counts_the_files_it_joins() {
+    let opf = br#"<?xml version="1.0"?>
+<package version="3.0" xmlns="http://www.idpf.org/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/">
+  <metadata><dc:title>The Serial</dc:title><dc:language>en</dc:language></metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="p1" href="part1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="p2" href="part2.xhtml" media-type="application/xhtml+xml"/>
+    <item id="p3" href="part3.xhtml" media-type="application/xhtml+xml"/>
+    <item id="p4" href="part4.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine>
+    <itemref idref="p1"/>
+    <itemref idref="p2"/>
+    <itemref idref="p3"/>
+    <itemref idref="p4"/>
+  </spine>
+</package>"#;
+    let nav = br#"<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>Nav</title></head><body><nav epub:type="toc"><ol><li><a href="part1.xhtml">The Serial</a></li></ol></nav></body></html>"#;
+    let file = |n: usize| {
+        let heading = if n == 1 { "<h1>The Serial</h1>" } else { "" };
+        format!(
+            r#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>The Serial</title></head><body>{heading}<p>Chapter {n}</p><p>Installment {n} prose.</p></body></html>"#
+        )
+    };
+    let files: Vec<String> = (1..=4).map(file).collect();
+    let epub = build_epub(&[
+        ("OEBPS/content.opf", opf),
+        ("OEBPS/nav.xhtml", nav),
+        ("OEBPS/part1.xhtml", files[0].as_bytes()),
+        ("OEBPS/part2.xhtml", files[1].as_bytes()),
+        ("OEBPS/part3.xhtml", files[2].as_bytes()),
+        ("OEBPS/part4.xhtml", files[3].as_bytes()),
+    ]);
+    let work = EpubImporter.import(&epub).expect("import one-entry epub");
+    assert_eq!(
+        work.tree.len(),
+        1,
+        "the files join into the one listed chapter"
+    );
+    assert_eq!(joined_spine_files(&work), 3);
 }
 
 #[test]

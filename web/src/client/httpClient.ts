@@ -12,6 +12,7 @@ import {
   type AssetBinary,
   type BookDiagnostics,
   type BookshelfEntry,
+  type ChapterBreakReport,
   type ChapterPreview,
   type ChapterView,
   type CombineInput,
@@ -23,6 +24,7 @@ import {
   type ExportManuscriptFormat,
   type ExportManuscriptInput,
   type ExportPresetArgs,
+  type FindChapterBreaksArgs,
   type FontRegisterResult,
   type FontUploadName,
   type FontRemoval,
@@ -38,7 +40,6 @@ import {
   type ImpositionSpec,
   type LibraryChange,
   type LiteraryMergeResult,
-  type LiterarySplitResult,
   type LocalAssetListing,
   type MemoryProfile,
   type NodeId,
@@ -59,6 +60,8 @@ import {
   type ReplaceTextOptions,
   type SetSessionLimitsArgs,
   type SmartTypographyOptions,
+  type SplitLiteraryResult,
+  type SplitPoint,
   type SplitPreviewReport,
   type StagedBatchFilePayload,
   type RuntimeInfo,
@@ -643,7 +646,6 @@ export class LocalHttpQuireClient implements QuireClient {
       case 'ungroup_node':
       case 'update_node':
       case 'merge_with_previous':
-      case 'split_chapter_at_heading':
       case 'undo':
       case 'redo':
       case 'configure_image':
@@ -952,11 +954,44 @@ export class LocalHttpQuireClient implements QuireClient {
     });
   }
 
-  async splitLiteraryAtHeading(nodeId: NodeId, blockIndex: number): Promise<LiterarySplitResult> {
-    return this.callTool<LiterarySplitResult>('split_chapter_at_heading', {
-      node_id: nodeId,
-      block_index: blockIndex,
+  async splitAt(points: SplitPoint[], expectedStateVersion?: number): Promise<SplitLiteraryResult> {
+    const result = await this.postSessionCommand<SplitLiteraryResult>(
+      'split-at',
+      { points, expected_state_version: expectedStateVersion },
+      'Chapter split failed',
+    );
+    this.invalidateCompiledUrls();
+    return result;
+  }
+
+  async findChapterBreaks(args: FindChapterBreaksArgs): Promise<ChapterBreakReport> {
+    return this.postSessionCommand<ChapterBreakReport>(
+      'chapter-breaks',
+      args,
+      'Chapter break search failed',
+    );
+  }
+
+  /**
+   * Posts one session command that has its own route instead of an agent tool. It shares the
+   * command queue with tool calls, so it lands in order with the edits around it.
+   */
+  private async postSessionCommand<T>(path: string, body: unknown, failure: string): Promise<T> {
+    const outcome = await this.sessionRequest<T>(this.commands, async () => {
+      const resp = await request(`${this.baseUrl}/api/${path}`, {
+        method: 'POST',
+        headers: this.headers({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify(body),
+      });
+      if (!resp.ok) {
+        const raw = await resp.text().catch(() => resp.statusText);
+        if (isSessionExpiredError(resp.status, raw)) return SESSION_EXPIRED;
+        throw buildHttpQuireError(raw, `${failure} (${resp.status})`, undefined, resp.status);
+      }
+      return readReply<T>(resp);
     });
+    if (outcome.sessionExpired) throw this.sessionLost(outcome.expiredSessionId);
+    return outcome.response;
   }
 
   async setPhysicalSplits(

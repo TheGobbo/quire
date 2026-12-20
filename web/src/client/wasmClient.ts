@@ -32,6 +32,7 @@ import {
   type AssetBinary,
   type BookDiagnostics,
   type BootProgress,
+  type ChapterBreakReport,
   type ChapterPreview,
   type ChapterView,
   type CombineInput,
@@ -42,6 +43,7 @@ import {
   type PrintExport,
   type ExportManuscriptInput,
   type ExportPresetArgs,
+  type FindChapterBreaksArgs,
   type FontRegisterResult,
   type FontUploadName,
   type FontRemoval,
@@ -57,7 +59,6 @@ import {
   type ImpositionSpec,
   type LibraryChange,
   type LiteraryMergeResult,
-  type LiterarySplitResult,
   type LocalAssetListing,
   type MemoryProfile,
   type NodeId,
@@ -76,6 +77,8 @@ import {
   type ReplaceReport,
   type ReplaceTextOptions,
   type SmartTypographyOptions,
+  type SplitLiteraryResult,
+  type SplitPoint,
   type SplitPreviewReport,
   type StagedBatchFilePayload,
   type RuntimeInfo,
@@ -964,10 +967,16 @@ export class WasmWorkerQuireClient implements QuireClient {
     return this.command({ organize_literary: { merge_with_previous: { node_id: nodeId } } });
   }
 
-  splitLiteraryAtHeading(nodeId: NodeId, blockIndex: number): Promise<LiterarySplitResult> {
+  splitAt(points: SplitPoint[], expectedStateVersion?: number): Promise<SplitLiteraryResult> {
     return this.command({
-      organize_literary: { split_at_heading: { node_id: nodeId, block_index: blockIndex } },
+      organize_literary: {
+        split_at: { points, expected_state_version: expectedStateVersion },
+      },
     });
+  }
+
+  findChapterBreaks(args: FindChapterBreaksArgs): Promise<ChapterBreakReport> {
+    return this.command({ find_chapter_breaks: args });
   }
 
   setPhysicalSplits(

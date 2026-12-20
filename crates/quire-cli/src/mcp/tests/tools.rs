@@ -2440,19 +2440,19 @@ fn mcp_structure_policy_decision_and_merge_split_round_trip() {
     let first_id = tree[0]["id"].as_u64().unwrap();
     let second_id = tree[1]["id"].as_u64().unwrap();
 
-    // 3. `split_at_heading` refuses non-heading blocks with `invalid_input` and splits cleanly
-    //    at the `## Sub Section` heading block (block_index 1).
-    let non_heading = srv
+    // 3. A split refuses a block past the chapter with `invalid_input` and splits cleanly at
+    //    the `## Sub Section` heading block (block_index 1).
+    let out_of_range = srv
         .dispatch_tool(
             "split_chapter_at_heading",
             &json!({
                 "node_id": first_id,
-                "block_index": 0
+                "block_index": 99
             }),
             None,
         )
-        .expect_err("split_at_heading on paragraph must fail");
-    assert_eq!(non_heading.structured.code, "invalid_input");
+        .expect_err("a split past the chapter's blocks must fail");
+    assert_eq!(out_of_range.structured.code, "invalid_input");
 
     let split = srv
         .dispatch_tool(
@@ -2464,8 +2464,8 @@ fn mcp_structure_policy_decision_and_merge_split_round_trip() {
             None,
         )
         .expect("split_at_heading on heading block");
-    let created_id = split["created_node_id"].as_u64().unwrap();
-    assert_eq!(split["title"], "Sub Section");
+    let created_id = split["created_node_ids"][0].as_u64().unwrap();
+    assert_eq!(split["chapters"][1]["title"], "Sub Section");
 
     // 4. `merge_with_previous` merges the untitled chapter into the newly split chapter cleanly,
     //    and `undo` restores the exact pre-merge tree.

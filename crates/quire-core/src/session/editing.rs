@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+use crate::archive::json_bytes;
 use crate::batch_zip::{
     MAX_BATCH_FILES, MAX_BATCH_INPUT_BYTES, MAX_BATCH_UNMATCHED_ROWS, basename_from_raw,
     charge_batch_bytes, extract_asset_batch_zip, extract_asset_batch_zip_with_limits,
@@ -35,15 +36,17 @@ use crate::model::{
     is_cjk_traditionally_vertical_language,
     layout::default_toc_title_for_language,
 };
+use crate::policy::SINGLE_CHAPTER_SPLIT_HINT_MIN_WORDS;
 use crate::structure::{
-    PhysicalSplitSpec, SplitPreviewReport, VolumeEstimate,
+    ChapterBreakReport, FindChapterBreaksArgs, PhysicalSplitSpec, SplitError, SplitLiteraryDelta,
+    SplitPoint, SplitPreviewReport, VolumeEstimate, apply_split,
     auto_split_physical_books_with_exclusions, build_book_pages_sequence,
-    build_compiled_toc_preview, estimate_volume_pagination, group_literary_nodes_with_detail,
-    merge_literary_with_previous, preceding_leaf_sibling_id,
-    preview_auto_splits_from_table_with_exclusions,
+    build_compiled_toc_preview, estimate_volume_pagination, find_chapter_breaks,
+    group_literary_nodes_with_detail, has_chapter_labels, merge_literary_with_previous, plan_split,
+    preceding_leaf_sibling_id, preview_auto_splits_from_table_with_exclusions,
     preview_explicit_splits_from_table_with_exclusions, relocation::BlockRelocation,
-    set_physical_splits_with_pattern_and_exclusions, split_literary_at_heading, summarize_volumes,
-    summarize_volumes_counted, unassigned_non_boilerplate_nodes_excluding, ungroup_literary_node,
+    set_physical_splits_with_pattern_and_exclusions, summarize_volumes, summarize_volumes_counted,
+    unassigned_non_boilerplate_nodes_excluding, ungroup_literary_node,
     update_node_metadata_with_detail,
 };
 use crate::trace::Stopwatch;
@@ -52,9 +55,9 @@ use crate::typeset::{
 };
 
 use super::{
-    HistoryScope, LiteraryMergeReport, LiterarySplitReport, MAX_READ_CHAPTER_BLOCKS, MarginsHeld,
-    QuireSession, StructureReport, TreeSnapshot, TrimPresetFit, VolumeSettingsView,
-    prune_occurrence_caption_overrides_for_node, summarize_siblings,
+    HistoryScope, LiteraryMergeReport, MAX_READ_CHAPTER_BLOCKS, MarginsHeld, QuireSession,
+    SplitChapterFact, SplitLiteraryResult, StructureReport, TreeSnapshot, TrimPresetFit,
+    VolumeSettingsView, prune_occurrence_caption_overrides_for_node, summarize_siblings,
 };
 
 impl From<EditError> for SessionError {
@@ -169,6 +172,7 @@ impl QuireSession {
                     source_writing_mode: None,
                     total_nodes: 0,
                     chapter_count: 0,
+                    single_chapter_split_hint: false,
                     excluded_node_count: 0,
                     total_words: 0,
                     asset_count: 0,
@@ -298,6 +302,8 @@ impl QuireSession {
                         .iter()
                         .filter(|node| node.kind == NodeKind::Chapter)
                         .count(),
+                    single_chapter_split_hint: project.capabilities().can_typeset
+                        && single_chapter_split_hint(&leaves, &own_words),
                     excluded_node_count: leaves
                         .iter()
                         .filter(|node| !owner_volumes.contains_key(&node.id))
@@ -1058,108 +1064,143 @@ impl QuireSession {
         })
     }
 
-    /// Splits a leaf chapter at an existing `Block::Heading` (`block_index`) into two sibling
-    /// chapters (`DA-09`), updating physical book membership, `keep_with_next_blocks`, and
-    /// per-occurrence image caption overrides with single-step Undo/Redo.
-    pub fn split_literary_at_heading(
+    /// Splits chapters at chosen blocks in one undo step (`DA-09`). Every point is validated
+    /// before anything changes; each chapter is cut once, physical books list the new chapters
+    /// after their source, and keep-with-next tags, image captions, and exclusions follow their
+    /// blocks. More than one point requires `expected_state_version`.
+    pub fn split_literary_at(
         &mut self,
-        node_id: NodeId,
-        block_index: usize,
-    ) -> Result<LiterarySplitReport, SessionError> {
+        points: &[SplitPoint],
+        expected_state_version: Option<u64>,
+    ) -> Result<SplitLiteraryResult, SessionError> {
         let sw = Stopwatch::start();
         let mut pending = None;
         let res = (|| {
-            self.require_editable_work("split_literary_at_heading")?;
-            if self
-                .project()?
-                .work()
-                .and_then(|w| w.find_node(node_id))
-                .is_none()
-            {
-                return Err(SessionError::NodeNotFound(node_id.0));
+            self.require_editable_work("split_at")?;
+            if points.len() > 1 && expected_state_version.is_none() {
+                return Err(SessionError::InvalidInput(
+                    "expected_state_version is required to split at more than one point".into(),
+                ));
             }
-            pending =
-                Some(self.begin_edit(self.capture_meta_snapshot("split_literary_at_heading"))?);
+            self.check_expected_state_version(expected_state_version)?;
+            let project = self.project()?;
+            let work = project
+                .work()
+                .ok_or(SessionError::UnsupportedForPdf("split_at"))?;
+            // Settings may still name a node ID no chapter holds; a new chapter never reuses it.
+            let min_next_id = max_volume_node_ref(&project.volumes).saturating_add(1);
+            let delta = plan_split(work, points, min_next_id).map_err(split_error)?;
+            let growth = split_archive_growth(&delta, &project.volumes);
+            self.edit_archive_capacity()?
+                .after(growth)
+                .map_err(EditError::ArchiveFull)?;
+
+            pending = Some(self.begin_edit(self.capture_meta_snapshot("split_chapter"))?);
             let project = self.project_mut()?;
-            let max_vol_ref = project
-                .volumes
-                .iter()
-                .flat_map(|v| {
-                    v.node_ids
-                        .iter()
-                        .chain(v.layout.divider_page_assets.keys())
-                        .chain(v.layout.divider_page_framings.keys())
-                        .chain(v.layout.chapter_overrides.keys())
-                        .chain(v.layout.keep_with_next_blocks.keys())
-                        .copied()
-                        .chain(
-                            v.layout
-                                .added_pages
-                                .iter()
-                                .filter_map(|p| match p.position {
-                                    AddedPagePosition::AfterDivider { node_id } => Some(node_id),
-                                    _ => None,
-                                }),
-                        )
-                })
-                .map(|id| id.0)
-                .max()
-                .unwrap_or(0);
             let work = project
                 .work_mut()
-                .ok_or(SessionError::UnsupportedForPdf("split_literary_at_heading"))?;
-            if max_vol_ref > 0 {
-                work.next_node_id = Some(
-                    work.next_node_id
-                        .unwrap_or(0)
-                        .max(max_vol_ref.saturating_add(1)),
-                );
-            }
-            let delta = split_literary_at_heading(work, node_id, block_index)
-                .map_err(SessionError::InvalidInput)?;
-            let new_id = delta.created_node_id;
+                .ok_or(SessionError::UnsupportedForPdf("split_at"))?;
+            apply_split(work, &delta);
+            let SplitLiteraryDelta {
+                created_node_ids,
+                retitled_node_ids,
+                hosts,
+                seams,
+                relocation,
+            } = delta;
             if let Some(edit) = pending.as_mut() {
-                edit.history.snap.tree = TreeSnapshot::Merge(delta.seams);
+                edit.history.snap.tree = TreeSnapshot::Merge(seams);
             }
 
+            let guests_of: HashMap<NodeId, &[NodeId]> = hosts
+                .iter()
+                .filter(|(_, guests)| !guests.is_empty())
+                .map(|(host, guests)| (*host, guests.as_slice()))
+                .collect();
             for vol in &mut project.volumes {
-                if let Some(pos) = vol.node_ids.iter().position(|&id| id == node_id) {
-                    vol.node_ids.insert(pos + 1, new_id);
+                if !vol.node_ids.iter().any(|id| guests_of.contains_key(id)) {
+                    continue;
+                }
+                let mut ids = Vec::with_capacity(vol.node_ids.len() + created_node_ids.len());
+                for &id in &vol.node_ids {
+                    ids.push(id);
+                    if let Some(guests) = guests_of.get(&id) {
+                        ids.extend_from_slice(guests);
+                    }
+                }
+                vol.node_ids = ids;
+            }
+            relocation.apply(&mut project.volumes, &mut project.image_overrides);
+            project.refresh_book_subtitles()?;
+            for (host, guests) in &hosts {
+                if self.exclusions.ids.contains(host) {
+                    let anchor = self.exclusions.anchors.get(host).copied();
+                    for &guest in guests {
+                        self.exclusions.exclude(guest, anchor);
+                    }
                 }
             }
-            let mut relocation = BlockRelocation::default();
-            relocation.push_run(node_id, 0, Some((node_id, 0)));
-            relocation.push_run(node_id, block_index, None);
-            relocation.push_run(
-                node_id,
-                block_index + 1,
-                Some((new_id, delta.footnote_prefix_blocks)),
-            );
-            relocation.apply(&mut project.volumes, &mut project.image_overrides);
 
-            self.project_mut()?.refresh_book_subtitles()?;
-            if self.exclusions.ids.contains(&node_id) {
-                let anchor = self.exclusions.anchors.get(&node_id).copied();
-                self.exclusions.exclude(new_id, anchor);
-            }
-
-            Ok(LiterarySplitReport {
-                original_node_id: node_id,
-                created_node_id: new_id,
-                title: delta.title,
+            let work = self.project()?.work().expect("editable work checked");
+            let node_map = work.node_map();
+            let fact = |id: NodeId, created: bool| {
+                let node = node_map[&id];
+                SplitChapterFact {
+                    node_id: id,
+                    title: node.title.clone(),
+                    words: node.own_word_count(),
+                    blocks: node.blocks.len(),
+                    created,
+                }
+            };
+            let chapters = hosts
+                .iter()
+                .flat_map(|(host, guests)| {
+                    std::iter::once(fact(*host, false))
+                        .chain(guests.iter().map(|&guest| fact(guest, true)))
+                })
+                .collect();
+            Ok(SplitLiteraryResult {
+                state_version: 0,
+                nodes_created: created_node_ids.len(),
+                nodes_retitled: retitled_node_ids.len(),
+                first_affected_node_id: hosts[0].0,
+                created_node_ids,
+                retitled_node_ids,
+                chapters,
             })
         })();
         if let (Ok(rep), Some(edit)) = (&res, &mut pending) {
             edit.history.snap.scope =
-                HistoryScope::nodes(vec![rep.original_node_id, rep.created_node_id]);
+                HistoryScope::nodes(rep.chapters.iter().map(|c| c.node_id).collect());
         }
-        let res = self.finish_structure_edit(pending, res);
-        self.record_result("split_literary_at_heading", &sw, res, |rep| {
+        let mut res = self.finish_structure_edit(pending, res);
+        if let Ok(rep) = &mut res {
+            rep.state_version = self.state_version;
+        }
+        self.record_result("split_at", &sw, res, |rep| {
             format!(
-                "split node {} at block {} into node {}",
-                rep.original_node_id.0, block_index, rep.created_node_id.0
+                "split at {} point(s): {} chapter(s) created, {} retitled",
+                points.len(),
+                rep.nodes_created,
+                rep.nodes_retitled
             )
         })
+    }
+
+    /// Lists the blocks that could open a chapter under `args.rule` (`DA-09`), each judged by
+    /// the validator `split_literary_at` runs. Read-only.
+    pub fn find_chapter_breaks(
+        &self,
+        args: &FindChapterBreaksArgs,
+    ) -> Result<ChapterBreakReport, SessionError> {
+        let work = self
+            .project()?
+            .work()
+            .ok_or(SessionError::UnsupportedForPdf("find_chapter_breaks"))?;
+        let mut report = find_chapter_breaks(work, args).map_err(split_error)?;
+        report.state_version = self.state_version;
+        Ok(report)
     }
 
     pub fn set_physical_splits(
@@ -2473,4 +2514,88 @@ fn collect_volume_source_captions(
         source_captions.entry(asset_id).or_insert(caption);
     }
     source_captions
+}
+
+/// The largest node ID any physical book's settings name, live or not.
+/// Whether the book's body is one chapter that is long or holds chapter labels. The label scan
+/// stops at the second label it finds.
+fn single_chapter_split_hint(leaves: &[&LiteraryNode], own_words: &HashMap<NodeId, usize>) -> bool {
+    let mut chapters = leaves.iter().filter(|node| node.kind == NodeKind::Chapter);
+    let (Some(chapter), None) = (chapters.next(), chapters.next()) else {
+        return false;
+    };
+    own_words.get(&chapter.id).copied().unwrap_or(0) >= SINGLE_CHAPTER_SPLIT_HINT_MIN_WORDS
+        || has_chapter_labels(chapter, 2)
+}
+
+fn split_error(error: SplitError) -> SessionError {
+    match error {
+        SplitError::NodeNotFound(id) => SessionError::NodeNotFound(id.0),
+        SplitError::Invalid(message) => SessionError::InvalidInput(message),
+    }
+}
+
+fn max_volume_node_ref(volumes: &[PhysicalBook]) -> u32 {
+    volumes
+        .iter()
+        .flat_map(|v| {
+            v.node_ids
+                .iter()
+                .chain(v.layout.divider_page_assets.keys())
+                .chain(v.layout.divider_page_framings.keys())
+                .chain(v.layout.chapter_overrides.keys())
+                .chain(v.layout.keep_with_next_blocks.keys())
+                .copied()
+                .chain(
+                    v.layout
+                        .added_pages
+                        .iter()
+                        .filter_map(|p| match p.position {
+                            AddedPagePosition::AfterDivider { node_id } => Some(node_id),
+                            _ => None,
+                        }),
+                )
+        })
+        .map(|id| id.0)
+        .max()
+        .unwrap_or(0)
+}
+
+/// Archive bytes a split adds: each new chapter's shell and listing in the books that hold its
+/// source, the notes lifted out of consumed titles, and renamed titles, less the consumed blocks.
+fn split_archive_growth(delta: &SplitLiteraryDelta, volumes: &[PhysicalBook]) -> i64 {
+    let mut listed: HashMap<NodeId, i64> = HashMap::new();
+    for id in volumes.iter().flat_map(|v| &v.node_ids) {
+        *listed.entry(*id).or_default() += 1;
+    }
+    let mut growth = 0i64;
+    for host in &delta.seams.hosts {
+        let listings = listed.get(&host.host).copied().unwrap_or(0);
+        if let Some(retitle) = &host.retitle {
+            growth += json_bytes(&retitle.separated_title) - json_bytes(&retitle.joined_title)
+                + retitle
+                    .separated_head
+                    .as_ref()
+                    .map_or(0, |b| json_bytes(b) + 1)
+                - json_bytes(&retitle.joined_head)
+                - 1;
+        }
+        for seam in &host.seams {
+            let shell = LiteraryNode {
+                id: seam.guest,
+                kind: seam.guest_kind,
+                title: seam.guest_title.clone(),
+                blocks: Vec::new(),
+                children: Vec::new(),
+            };
+            growth += json_bytes(&shell) + 1 + listings * (json_bytes(&seam.guest) + 1);
+            growth += seam.prefix.iter().map(|b| json_bytes(b) + 1).sum::<i64>();
+            growth -= seam
+                .separator
+                .iter()
+                .map(|b| json_bytes(b) + 1)
+                .sum::<i64>();
+        }
+    }
+    growth
 }

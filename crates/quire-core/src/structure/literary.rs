@@ -4,8 +4,6 @@
 
 use std::collections::HashSet;
 
-use serde::{Deserialize, Serialize};
-
 use crate::edit::EditError;
 use crate::model::{Block, LiteraryNode, NodeId, NodeKind, Work, validate_text_field};
 use crate::policy::MAX_TITLE_CHARS;
@@ -273,27 +271,6 @@ pub struct MergeLiteraryDelta {
     pub(crate) seams: SeamDelta,
 }
 
-/// Why a top-level heading block cannot start a new chapter via [`split_literary_at_heading`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
-#[serde(rename_all = "snake_case")]
-pub enum SplitChapterUnavailableReason {
-    TitleTooLong,
-    LeadingUntitledHeading,
-    EmptyTrailingHeading,
-}
-
-/// Outcome of [`split_literary_at_heading`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SplitLiteraryDelta {
-    pub created_node_id: NodeId,
-    pub title: String,
-    /// Number of leading footnote blocks prepended ahead of the split tail blocks (usually `0`).
-    pub footnote_prefix_blocks: usize,
-    /// The new boundary; merging it restores the split chapter exactly.
-    pub(crate) seams: SeamDelta,
-}
-
 /// Returns the immediately preceding leaf sibling of `node_id` within its sibling slice, if both
 /// `node_id` and that preceding sibling are leaves.
 pub fn preceding_leaf_sibling_id(work: &Work, node_id: NodeId) -> Option<NodeId> {
@@ -395,218 +372,11 @@ fn sibling_position(siblings: &[LiteraryNode], id: NodeId) -> Option<(&[Literary
         .find_map(|n| sibling_position(&n.children, id))
 }
 
-enum SplitValidationError {
-    Container {
-        node_id: NodeId,
-    },
-    OutOfRange {
-        node_id: NodeId,
-        block_index: usize,
-        len: usize,
-    },
-    NotAHeading {
-        node_id: NodeId,
-        block_index: usize,
-    },
-    TitleTooLong {
-        node_id: NodeId,
-        block_index: usize,
-        title_chars: usize,
-    },
-    LeadingUntitledHeading {
-        node_id: NodeId,
-    },
-    EmptyTrailingHeading {
-        node_id: NodeId,
-        block_index: usize,
-    },
-}
-
-impl SplitValidationError {
-    fn unavailable_reason(&self) -> Option<SplitChapterUnavailableReason> {
-        match self {
-            Self::TitleTooLong { .. } => Some(SplitChapterUnavailableReason::TitleTooLong),
-            Self::LeadingUntitledHeading { .. } => {
-                Some(SplitChapterUnavailableReason::LeadingUntitledHeading)
-            }
-            Self::EmptyTrailingHeading { .. } => {
-                Some(SplitChapterUnavailableReason::EmptyTrailingHeading)
-            }
-            Self::Container { .. } | Self::OutOfRange { .. } | Self::NotAHeading { .. } => None,
-        }
-    }
-
-    fn into_message(self) -> String {
-        match self {
-            Self::Container { node_id } => {
-                format!("cannot split container node {} at heading", node_id.0)
-            }
-            Self::OutOfRange {
-                node_id,
-                block_index,
-                len,
-            } => format!(
-                "block_index {block_index} out of range for node {} (len {len})",
-                node_id.0
-            ),
-            Self::NotAHeading {
-                node_id,
-                block_index,
-            } => format!(
-                "block {block_index} in node {} is not a heading; chapters can only be split at an existing heading block",
-                node_id.0
-            ),
-            Self::TitleTooLong {
-                node_id,
-                block_index,
-                title_chars,
-            } => format!(
-                "heading at block {block_index} in node {} exceeds maximum chapter title length ({title_chars} > {})",
-                node_id.0,
-                crate::policy::MAX_TITLE_CHARS
-            ),
-            Self::LeadingUntitledHeading { node_id } => format!(
-                "cannot split untitled node {} at block 0: no preceding content would remain",
-                node_id.0
-            ),
-            Self::EmptyTrailingHeading {
-                node_id,
-                block_index,
-            } => format!(
-                "cannot split node {} at empty trailing heading block {block_index}",
-                node_id.0
-            ),
-        }
-    }
-}
-
-/// Validates whether `node` can split into a new sibling chapter at `block_index`, returning the
-/// extracted chapter title and any heading footnotes on success.
-fn validate_split_at_heading(
-    node: &LiteraryNode,
-    block_index: usize,
-) -> Result<(String, Vec<crate::model::Inline>), SplitValidationError> {
-    if !node.children.is_empty() {
-        return Err(SplitValidationError::Container { node_id: node.id });
-    }
-    let block = node
-        .blocks
-        .get(block_index)
-        .ok_or(SplitValidationError::OutOfRange {
-            node_id: node.id,
-            block_index,
-            len: node.blocks.len(),
-        })?;
-    let Block::Heading { content, .. } = block else {
-        return Err(SplitValidationError::NotAHeading {
-            node_id: node.id,
-            block_index,
-        });
-    };
-    let (title, footnotes) = crate::importer::outline::split_heading_title_and_footnotes(content);
-    let title_chars = title.chars().count();
-    if title_chars > crate::policy::MAX_TITLE_CHARS {
-        return Err(SplitValidationError::TitleTooLong {
-            node_id: node.id,
-            block_index,
-            title_chars,
-        });
-    }
-    if block_index == 0 && node.title.trim().is_empty() {
-        return Err(SplitValidationError::LeadingUntitledHeading { node_id: node.id });
-    }
-    let has_tail_blocks = block_index + 1 < node.blocks.len() || !footnotes.is_empty();
-    if title.is_empty() && !has_tail_blocks {
-        return Err(SplitValidationError::EmptyTrailingHeading {
-            node_id: node.id,
-            block_index,
-        });
-    }
-    Ok((title, footnotes))
-}
-
-/// Returns `(can_split, unavailable_reason)` for `(node, block_index)` from the single source of
-/// truth used by [`split_literary_at_heading`]. Non-heading blocks return `(false, None)`.
-pub(crate) fn split_node_at_heading_availability(
-    node: &LiteraryNode,
-    block_index: usize,
-) -> (bool, Option<SplitChapterUnavailableReason>) {
-    match validate_split_at_heading(node, block_index) {
-        Ok(_) => (true, None),
-        Err(err) => (false, err.unavailable_reason()),
-    }
-}
-
-fn default_split_kind(parent_kind: NodeKind) -> NodeKind {
-    match parent_kind {
-        NodeKind::FrontMatter | NodeKind::Chapter | NodeKind::BackMatter => parent_kind,
-        NodeKind::Part | NodeKind::Volume | NodeKind::Book => NodeKind::Chapter,
-    }
-}
-
-/// Splits leaf chapter `node_id` at an existing `Block::Heading` (`block_index`) into two sibling
-/// chapters (`DA-09`), using the heading's plain text as the new chapter's title and refusing
-/// non-heading blocks cleanly. The new chapter inherits the split node's leaf `NodeKind`.
-pub fn split_literary_at_heading(
-    work: &mut Work,
-    node_id: NodeId,
-    block_index: usize,
-) -> Result<SplitLiteraryDelta, String> {
-    let new_id = {
-        let node_map = work.node_map();
-        if !node_map.contains_key(&node_id) {
-            return Err(format!("node {} not found", node_id.0));
-        }
-        let live_max = node_map.keys().map(|id| id.0).max().unwrap_or(0);
-        let candidate = work
-            .next_node_id
-            .unwrap_or(0)
-            .max(live_max.saturating_add(1));
-        if candidate == u32::MAX || node_map.contains_key(&NodeId(candidate)) {
-            return Err("node ID space exhausted".into());
-        }
-        NodeId(candidate)
-    };
-    let node = work.find_node(node_id).expect("node checked");
-    let (title, footnotes) =
-        validate_split_at_heading(node, block_index).map_err(SplitValidationError::into_message)?;
-    let footnote_prefix_blocks = usize::from(!footnotes.is_empty());
-    let prefix = if footnotes.is_empty() {
-        Vec::new()
-    } else {
-        vec![Block::Paragraph {
-            content: footnotes,
-            align: None,
-        }]
-    };
-    let seams = SeamDelta {
-        hosts: vec![HostSeams {
-            host: node_id,
-            retitle: None,
-            seams: vec![Seam {
-                at: block_index,
-                separator: vec![node.blocks[block_index].clone()],
-                guest: new_id,
-                guest_kind: default_split_kind(node.kind),
-                guest_title: title.clone(),
-                prefix,
-            }],
-        }],
-    };
-    seams.split(work);
-    work.next_node_id = Some(new_id.0.saturating_add(1));
-    Ok(SplitLiteraryDelta {
-        created_node_id: new_id,
-        title,
-        footnote_prefix_blocks,
-        seams,
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::model::Inline;
+    use crate::structure::split::{SplitPoint, split_literary_at, split_point_availability};
 
     #[test]
     fn merge_and_split_untitled_chapters_and_preserve_leaf_node_kind() {
@@ -642,10 +412,7 @@ mod tests {
             work.tree[0].blocks[1],
             Block::Heading { ref content, .. } if content.is_empty()
         ));
-        assert_eq!(
-            split_node_at_heading_availability(&work.tree[0], 1),
-            (true, None)
-        );
+        assert_eq!(split_point_availability(&work.tree[0], 1), (true, None));
 
         // Splitting the merged seam restores the merged chapter with its own kind.
         let mut unmerged = work.clone();
@@ -654,9 +421,8 @@ mod tests {
         assert_eq!(unmerged.tree[1].title, "");
         assert_eq!(unmerged.tree[0].blocks.len(), 1);
 
-        let split = split_literary_at_heading(&mut work, NodeId(1), 1)
+        split_literary_at(&mut work, &[SplitPoint::title(NodeId(1), 1)])
             .expect("split back untitled chapter");
-        assert_eq!(split.title, "");
         assert_eq!(work.tree.len(), 2);
         assert_eq!(work.tree[1].kind, NodeKind::FrontMatter);
         assert_eq!(work.tree[1].title, "");
@@ -689,63 +455,5 @@ mod tests {
             merge_literary_with_previous(&mut empty_prev, NodeId(2)).expect("merge into empty");
         assert_eq!(empty_delta.block_shift, 0);
         assert_eq!(empty_prev.tree[0].blocks.len(), 1);
-
-        // 3. A split inherits the split node's leaf NodeKind (FrontMatter).
-        let mut fm = Work {
-            tree: vec![LiteraryNode {
-                id: NodeId(1),
-                kind: NodeKind::FrontMatter,
-                title: "Foreword".into(),
-                blocks: vec![
-                    Block::paragraph(vec![Inline::Text("First.".into())]),
-                    Block::heading(2, vec![Inline::Text("Acknowledgments".into())]),
-                    Block::paragraph(vec![Inline::Text("Thanks.".into())]),
-                ],
-                children: Vec::new(),
-            }],
-            ..Work::default()
-        };
-        let fm_split =
-            split_literary_at_heading(&mut fm, NodeId(1), 1).expect("split front matter");
-        assert_eq!(fm_split.title, "Acknowledgments");
-        assert_eq!(fm.tree[1].kind, NodeKind::FrontMatter);
-    }
-
-    #[test]
-    fn split_node_at_heading_availability_reports_typed_unavailable_reasons() {
-        let long_title = "T".repeat(MAX_TITLE_CHARS + 1);
-        let node = LiteraryNode {
-            id: NodeId(1),
-            kind: NodeKind::Chapter,
-            title: String::new(),
-            blocks: vec![
-                Block::heading(2, vec![]),
-                Block::paragraph(vec![Inline::Text("Body".into())]),
-                Block::heading(2, vec![Inline::Text(long_title)]),
-                Block::heading(2, vec![Inline::Text("Valid Heading".into())]),
-                Block::paragraph(vec![Inline::Text("After".into())]),
-                Block::heading(2, vec![]),
-            ],
-            children: Vec::new(),
-        };
-        assert_eq!(
-            split_node_at_heading_availability(&node, 0),
-            (
-                false,
-                Some(SplitChapterUnavailableReason::LeadingUntitledHeading)
-            )
-        );
-        assert_eq!(
-            split_node_at_heading_availability(&node, 2),
-            (false, Some(SplitChapterUnavailableReason::TitleTooLong))
-        );
-        assert_eq!(split_node_at_heading_availability(&node, 3), (true, None));
-        assert_eq!(
-            split_node_at_heading_availability(&node, 5),
-            (
-                false,
-                Some(SplitChapterUnavailableReason::EmptyTrailingHeading)
-            )
-        );
     }
 }

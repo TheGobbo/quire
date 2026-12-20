@@ -24,9 +24,12 @@ import type {
   ImageDpiCapsReport,
   ImageSpec,
   ImageSpecPatch,
+  ChapterBreakReport,
+  FindChapterBreaksArgs,
   LiteraryMergeReport,
-  LiterarySplitReport,
   ManuscriptExportReport,
+  SplitLiteraryResult,
+  SplitPoint,
   MarkupErrorDetail,
   MemoryProfile,
   NodeId,
@@ -163,7 +166,6 @@ export type {
   LightTableGeometry,
   LineBounds,
   LiteraryMergeReport,
-  LiterarySplitReport,
   MarkBox,
   MarkLine,
   MarkLineStyle,
@@ -247,7 +249,17 @@ export type {
   SourceWritingMode,
   SpecialPageKind,
   SpecialPageMarker,
+  ChapterBreakCandidate,
+  ChapterBreakNodeCount,
+  ChapterBreakReport,
+  ChapterBreakRule,
+  FindChapterBreaksArgs,
+  FormatBreakSignal,
+  SplitBlockKind,
+  SplitChapterFact,
   SplitChapterUnavailableReason,
+  SplitLiteraryResult,
+  SplitPoint,
   SplitPreviewReport,
   SplitSuggestion,
   SplitSuggestionVolume,
@@ -386,7 +398,6 @@ export type AppendInput = WithDefaultStructurePolicy<AppendOptions>;
 
 export type LiteraryMergeResult = LiteraryMergeReport;
 
-export type LiterarySplitResult = LiterarySplitReport;
 
 export type ExportManuscriptInput = Partial<Omit<ExportManuscriptArgs, 'format'>> & {
   format: ExportManuscriptFormat;
@@ -724,7 +735,13 @@ export interface QuireClient {
   /** Sets any supplied title, kind, and print exclusion as one undo step. */
   updateNode(nodeId: number, title?: string, kind?: NodeKind, excluded?: boolean): Promise<void>;
   mergeLiteraryWithPrevious(nodeId: NodeId): Promise<LiteraryMergeResult>;
-  splitLiteraryAtHeading(nodeId: NodeId, blockIndex: number): Promise<LiterarySplitResult>;
+  /**
+   * Splits chapters at chosen blocks in one undo step. More than one point needs the
+   * `state_version` the points were chosen at.
+   */
+  splitAt(points: SplitPoint[], expectedStateVersion?: number): Promise<SplitLiteraryResult>;
+  /** Lists blocks that could open a chapter, judged as `splitAt` would judge them. */
+  findChapterBreaks(args: FindChapterBreaksArgs): Promise<ChapterBreakReport>;
 
   setPhysicalSplits(
     specs: PhysicalSplitSpec[],

@@ -26,11 +26,14 @@ use crate::impose::{
 };
 use crate::model::{AssetId, ImageSpec, ImageSpecPatch, NodeId, NodeKind};
 use crate::session::{
-    ApplyReplaceManuscriptArgs, ImpositionPatch, LiteraryMergeReport, LiterarySplitReport,
-    NudgeReport, QuireSession, RedoReport, StructureReport, TypographyPatch,
-    TypographyPreviewReport, UndoReport, VolumeSettingsView,
+    ApplyReplaceManuscriptArgs, ImpositionPatch, LiteraryMergeReport, NudgeReport, QuireSession,
+    RedoReport, SplitLiteraryResult, StructureReport, TypographyPatch, TypographyPreviewReport,
+    UndoReport, VolumeSettingsView,
 };
-use crate::structure::{PhysicalSplitSpec, SplitPreviewReport, VolumeEstimate};
+use crate::structure::{
+    ChapterBreakReport, FindChapterBreaksArgs, PhysicalSplitSpec, SplitPoint, SplitPreviewReport,
+    VolumeEstimate,
+};
 use crate::trace::DiagnosticBundle;
 use crate::typeset::{ChapterPreview, MemoryProfile, PreviewFormat, PreviewPageKind};
 
@@ -133,10 +136,19 @@ pub enum OrganizeLiteraryCommand {
     MergeWithPrevious {
         node_id: NodeId,
     },
-    SplitAtHeading {
-        node_id: NodeId,
-        block_index: usize,
-    },
+    SplitAt(SplitAtArgs),
+}
+
+/// Splits chapters at chosen blocks in one undo step (`DA-09`).
+#[derive(Debug, Clone, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS), ts(optional_fields))]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct SplitAtArgs {
+    /// Blocks that open chapters, at most 5,000.
+    pub points: Vec<SplitPoint>,
+    /// Required with more than one point: the `state_version` the points were chosen at.
+    pub expected_state_version: Option<u64>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -553,6 +565,7 @@ pub enum CoreCommand {
     InspectStructure(InspectStructureArgs),
     GetVolumeSettings(GetVolumeSettingsArgs),
     OrganizeLiterary(OrganizeLiteraryCommand),
+    FindChapterBreaks(FindChapterBreaksArgs),
     SetPhysicalSplits(PhysicalSplitsCommand),
     ReadChapter(ReadChapterArgs),
     EditText(EditTextCommand),
@@ -632,7 +645,8 @@ pub enum CoreOutput {
         excluded: Option<bool>,
     },
     LiteraryMerged(LiteraryMergeReport),
-    LiterarySplit(LiterarySplitReport),
+    LiterarySplit(SplitLiteraryResult),
+    ChapterBreaks(Box<ChapterBreakReport>),
     PhysicalSplits(Vec<VolumeEstimate>),
     PhysicalSplitsPreview(Box<SplitPreviewReport>),
     Chapter(ChapterView),
@@ -792,13 +806,13 @@ impl QuireSession {
                 OrganizeLiteraryCommand::MergeWithPrevious { node_id } => Ok(
                     CoreOutput::LiteraryMerged(self.merge_literary_with_previous(node_id)?),
                 ),
-                OrganizeLiteraryCommand::SplitAtHeading {
-                    node_id,
-                    block_index,
-                } => Ok(CoreOutput::LiterarySplit(
-                    self.split_literary_at_heading(node_id, block_index)?,
+                OrganizeLiteraryCommand::SplitAt(args) => Ok(CoreOutput::LiterarySplit(
+                    self.split_literary_at(&args.points, args.expected_state_version)?,
                 )),
             },
+            CoreCommand::FindChapterBreaks(args) => Ok(CoreOutput::ChapterBreaks(Box::new(
+                self.find_chapter_breaks(&args)?,
+            ))),
             CoreCommand::SetPhysicalSplits(sub) => match sub {
                 PhysicalSplitsCommand::Explicit {
                     splits,

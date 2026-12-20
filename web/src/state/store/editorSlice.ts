@@ -84,7 +84,7 @@ const HISTORY_ACTION_MAP = {
   group_literary: 'toast.action.group_literary',
   ungroup_literary: 'toast.action.ungroup_literary',
   merge_literary_with_previous: 'toast.action.merge_literary_with_previous',
-  split_literary_at_heading: 'toast.action.split_literary_at_heading',
+  split_chapter: 'toast.action.split_chapter',
   update_node: 'toast.action.update_node',
   set_physical_splits: 'toast.action.set_physical_splits',
   set_node_excluded: 'toast.action.set_node_excluded',

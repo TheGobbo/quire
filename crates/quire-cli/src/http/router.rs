@@ -10,7 +10,8 @@ use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use serde_json::json;
 
 use quire_core::command::{
-    CoreCommand, CoreOutput, PreviewImpositionArgs, execute_preview_imposition,
+    CoreCommand, CoreOutput, OrganizeLiteraryCommand, PreviewImpositionArgs, SplitAtArgs,
+    execute_preview_imposition,
 };
 use quire_core::error::{ErrorCode, ErrorReason, SessionError};
 use quire_core::library_rules::{
@@ -509,6 +510,24 @@ fn handle_single_request(
         ("POST", "/api/impose/preview") => {
             handle_impose_preview(stream, &body, req_session_id, state, reply)
         }
+        ("POST", "/api/chapter-breaks") => handle_session_command(
+            stream,
+            &body,
+            req_session_id,
+            state,
+            reply,
+            CoreCommand::FindChapterBreaks,
+        ),
+        ("POST", "/api/split-at") => handle_session_command(
+            stream,
+            &body,
+            req_session_id,
+            state,
+            reply,
+            |args: SplitAtArgs| {
+                CoreCommand::OrganizeLiterary(OrganizeLiteraryCommand::SplitAt(args))
+            },
+        ),
         ("POST", "/api/close") => handle_close(stream, req_session_id, state, reply),
         ("POST", "/api/shutdown") => handle_shutdown(stream, state, cors_origin),
         ("POST", "/api/upload") => {
@@ -1392,6 +1411,75 @@ fn handle_impose_preview(
                 None,
                 reply.cors_origin,
             )?;
+            Ok(ConnAction::Close)
+        }
+    }
+}
+
+/// Runs one session command whose arguments are the whole JSON body, answering with its
+/// output. Chapter breaks and multi-point splits travel this way: neither is an agent tool.
+fn handle_session_command<A>(
+    stream: &mut TcpStream,
+    body: &[u8],
+    req_session_id: Option<&str>,
+    state: &HttpAppState,
+    reply: ReplyContext<'_>,
+    command: impl FnOnce(A) -> CoreCommand,
+) -> Result<ConnAction, String>
+where
+    A: serde::de::DeserializeOwned + schemars::JsonSchema + 'static,
+{
+    let value = match serde_json::from_slice::<serde_json::Value>(body) {
+        Ok(v) => v,
+        Err(e) => {
+            write_session_error(
+                stream,
+                &SessionError::InvalidInput(e.to_string()),
+                None,
+                reply.cors_origin,
+            )?;
+            return Ok(ConnAction::Close);
+        }
+    };
+    let args = match parse_validated_json::<A>(&value) {
+        Ok(v) => v,
+        Err(structured) => {
+            write_structured_error_value(stream, json!(structured), None, reply.cors_origin)?;
+            return Ok(ConnAction::Close);
+        }
+    };
+    let Some((sid, srv, _slot_guard)) =
+        require_session_slot(stream, req_session_id, state, reply.cors_origin)?
+    else {
+        return Ok(ConnAction::Close);
+    };
+    let Some(result) = with_session(stream, state, sid, &srv, reply.cors_origin, |server| {
+        server
+            .session
+            .execute(command(args))
+            .map(|out| serde_json::to_value(&out))
+    })?
+    else {
+        return Ok(ConnAction::Close);
+    };
+    match result {
+        Ok(Ok(value)) => {
+            write_json_opts(stream, "200 OK", &value, reply.ok_opts())?;
+            Ok(reply.ok_action())
+        }
+        Ok(Err(e)) => {
+            write_json_error(
+                stream,
+                "500 Internal Server Error",
+                "internal",
+                &format!("failed to serialize the result: {e}"),
+                None,
+                reply.cors_origin,
+            )?;
+            Ok(ConnAction::Close)
+        }
+        Err(err) => {
+            write_session_error(stream, &err, None, reply.cors_origin)?;
             Ok(ConnAction::Close)
         }
     }

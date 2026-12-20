@@ -2553,7 +2553,7 @@
   "warn.importUntitledParts.other": "{count} partes tinham títulos vazios e mostram rótulos numerados até serem renomeadas.",
   "warn.importUntitledPartsAndChapters": "{parts} e {chapters} tinham títulos vazios e mostram rótulos numerados até serem renomeados.",
   "toast.action.merge_literary_with_previous": "junção de capítulos",
-  "toast.action.split_literary_at_heading": "divisão de capítulo",
+  "toast.action.split_chapter": "divisão de capítulo",
   "structure.saveDraftsFirst": "Aplique ou descarte os rascunhos de texto antes de mudar os limites dos capítulos",
   "toast.mergedWithPrevious": "Unido ao capítulo anterior",
   "toast.mergedWithPreviousRemovedBook": "Unido ao capítulo anterior e Livro {volume} vazio removido",

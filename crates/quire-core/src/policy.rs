@@ -13,6 +13,59 @@
 /// ~2x headroom while bounding title-page and running-header layout cost.
 pub const MAX_TITLE_CHARS: usize = 500;
 
+/// Maximum literary nodes (sections and chapters) in one book, whether an import creates them or
+/// a chapter split does.
+///
+/// Calibration: the largest real serials reach about 3,000 chapters plus a few hundred parts and
+/// matter sections. 20,000 keeps over six times that while bounding tree walks, structure
+/// reports, and the undo scope of a whole-book edit.
+pub const MAX_IMPORT_NODES: usize = 20_000;
+
+/// Maximum split points accepted at once and chapter-break candidates listed in one report.
+/// A report past it lists the first candidates in reading order, says `truncated`, and still
+/// counts every match.
+///
+/// Calibration: a single-file serial holds at most about 3,000 chapter headings, the book size
+/// the 3,000-chapter scaling target covers. 5,000 keeps two thirds more while bounding one report
+/// at about 2 MiB of JSON and one split at one undo record of 5,000 boundaries.
+pub const MAX_SPLIT_CANDIDATES: usize = 5_000;
+
+/// Characters a chapter-break `StartsWith` prefix or `Regex` pattern may hold.
+///
+/// Calibration: chapter patterns people write (`^(Chapter|CHAPTER) [0-9IVXLC]+$`, a localized
+/// list of section words) stay under 80 characters. 256 keeps three times that while bounding
+/// what the regex compiler parses.
+pub const MAX_SPLIT_PATTERN_CHARS: usize = 256;
+
+/// Heap the regex compiler may use for one chapter-break pattern; a larger program is refused.
+///
+/// Calibration: a 256-character alternation of section words with Unicode case folding compiles
+/// to under 64 KiB. 256 KiB keeps four times that while refusing repetition bombs such as
+/// `(a{1,100}){1,100}` before they reach Browser WASM memory.
+pub const MAX_SPLIT_REGEX_COMPILED_BYTES: usize = 256 * 1024;
+
+/// Heap the lazy DFA may cache while one chapter-break pattern runs. Past it the matcher falls
+/// back to a slower search with the same linear-time bound, never to an error.
+///
+/// Calibration: matching short titles of a 3,000-chapter book keeps the cache under 32 KiB.
+/// 256 KiB keeps eight times that within Browser WASM memory.
+pub const MAX_SPLIT_REGEX_DFA_BYTES: usize = 256 * 1024;
+
+/// Longest block text, in characters, that chapter-break rules read as a possible title unless a
+/// request sets `max_chars`. Longer blocks are prose and are skipped without allocating.
+///
+/// Calibration: chapter headings in the 82-book EPUB corpus stay under 80 characters with their
+/// subtitles. 120 leaves room for long subtitles while still skipping almost every paragraph of
+/// narrative prose. A request may raise it to `MAX_TITLE_CHARS`.
+pub const DEFAULT_SPLIT_MAX_CHARS: usize = 120;
+
+/// Words above which a book with a single body chapter is reported as worth splitting
+/// (`single_chapter_split_hint`). This is an advisory threshold, not a resource bound.
+///
+/// Calibration: a short story runs under 7,500 words and is fine as one chapter. A text past
+/// 8,000 words is a novelette or longer, which real books divide into chapters.
+pub const SINGLE_CHAPTER_SPLIT_HINT_MIN_WORDS: usize = 8_000;
+
 /// Maximum table columns kept per imported table; wider rows are truncated with a warning.
 ///
 /// Calibration: book tables rarely pass 12 columns and wide reference tables reach about 30.

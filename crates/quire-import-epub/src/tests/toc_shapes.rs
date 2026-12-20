@@ -1232,7 +1232,8 @@ fn a_demoted_heading_splits_back_and_a_part_child_merges() {
         .iter()
         .position(|b| matches!(b, Block::Heading { .. }))
         .expect("an in-text heading");
-    quire_core::structure::split_literary_at_heading(&mut work, first, index)
+    let point = quire_core::structure::SplitPoint::title(first, index);
+    quire_core::structure::split_literary_at(&mut work, &[point])
         .expect("the in-text TOC heading splits back into a chapter");
     assert_eq!(work.tree.len(), 3);
     assert_eq!(work.tree[1].title, "Section 1a");

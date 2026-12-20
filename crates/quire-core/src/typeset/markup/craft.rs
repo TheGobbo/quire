@@ -1,6 +1,7 @@
 //! Book-design styling shared by the chapter opener, running heads, and opening paragraph:
 //! letter case, the accent ink, derived chapter labels, and the opening lead-in.
 
+use crate::model::work::normalize_chapter_char;
 use crate::model::{
     ChapterLabelMode, ChapterLabelWord, LayoutSpec, OpeningLeadIn, OpeningLeadInStyle, TextCase,
     primary_lang_subtag,
@@ -139,19 +140,6 @@ enum Follow {
     NonAlphanumeric,
     /// Only punctuation (spaces allowed before it), after a bare numeral such as `4.`.
     Punctuation,
-}
-
-/// ASCII digit for an Arabic-Indic, Eastern Arabic-Indic, or fullwidth digit, and normalized
-/// Arabic bare alef for hamza/madda forms so `الفصل ١`, `الفصل الأول`, `الفصل الاول`, and `第１章`
-/// all match cleanly.
-fn normalize_chapter_char(c: char) -> char {
-    match c {
-        '\u{0660}'..='\u{0669}' => char::from(b'0' + (u32::from(c) - 0x0660) as u8),
-        '\u{06F0}'..='\u{06F9}' => char::from(b'0' + (u32::from(c) - 0x06F0) as u8),
-        '\u{FF10}'..='\u{FF19}' => char::from(b'0' + (u32::from(c) - 0xFF10) as u8),
-        'أ' | 'إ' | 'آ' | 'ٱ' => 'ا',
-        _ => c,
-    }
 }
 
 fn normalize_chapter_text(s: &str) -> String {

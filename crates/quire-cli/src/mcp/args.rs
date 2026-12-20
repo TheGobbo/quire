@@ -191,10 +191,13 @@ pub(super) struct SplitAtHeadingMcpArgs {
 
 impl From<SplitAtHeadingMcpArgs> for OrganizeLiteraryCommand {
     fn from(a: SplitAtHeadingMcpArgs) -> Self {
-        Self::SplitAtHeading {
-            node_id: a.node_id,
-            block_index: a.block_index,
-        }
+        Self::SplitAt(quire_core::command::SplitAtArgs {
+            points: vec![quire_core::structure::SplitPoint::title(
+                a.node_id,
+                a.block_index,
+            )],
+            expected_state_version: None,
+        })
     }
 }
 

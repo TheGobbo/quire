@@ -31,7 +31,7 @@ describe('structural writes', () => {
     ['organizeLiteraryGroup', (s) => s.organizeGroup('part', 'Part', [1, 2])],
     ['ungroupLiterary', (s) => s.ungroupLiterary(3)],
     ['mergeLiteraryWithPrevious', (s) => s.mergeNodeWithPrevious(2)],
-    ['splitLiteraryAtHeading', (s) => s.splitChapterAtHeading(1, 1)],
+    ['splitAt', (s) => s.splitChapterAtHeading(1, 1)],
     ['setPhysicalSplits', (s) => s.setPhysicalSplits([{ title: 'Book', node_ids: [1] }])],
   ] as const satisfies ReadonlyArray<[keyof QuireClient, (s: StudioStore) => Promise<unknown>]>;
 
@@ -370,7 +370,7 @@ describe('createStudioStore (chapter boundaries)', () => {
     store.getState().setCanvasView('edit');
 
     expect(await store.getState().splitChapterAtHeading(1, 2)).toBe(true);
-    expect(client.splitLiteraryAtHeading).toHaveBeenCalledWith(1, 2);
+    expect(client.splitAt).toHaveBeenCalledWith([{ node_id: 1, block_index: 2, keep_block: false }]);
     expect(store.getState().selectedNodeId).toBe(99);
     expect(store.getState().activeChapter?.node_id).toBe(99);
     expect(store.getState().lastToast).toBe('Split off "Second Half" as a new chapter');
@@ -384,7 +384,7 @@ describe('createStudioStore (chapter boundaries)', () => {
     expect(await store.getState().mergeNodeWithPrevious(2)).toBe(false);
     expect(await store.getState().splitChapterAtHeading(1, 0)).toBe(false);
     expect(client.mergeLiteraryWithPrevious).not.toHaveBeenCalled();
-    expect(client.splitLiteraryAtHeading).not.toHaveBeenCalled();
+    expect(client.splitAt).not.toHaveBeenCalled();
     handle.dispose();
   });
 
@@ -395,7 +395,7 @@ describe('createStudioStore (chapter boundaries)', () => {
     expect(await store.getState().mergeNodeWithPrevious(2)).toBe(false);
     expect(await store.getState().splitChapterAtHeading(1, 2)).toBe(false);
     expect(client.mergeLiteraryWithPrevious).not.toHaveBeenCalled();
-    expect(client.splitLiteraryAtHeading).not.toHaveBeenCalled();
+    expect(client.splitAt).not.toHaveBeenCalled();
     expect(store.getState().textDrafts).toEqual({ '2:0': expect.anything() });
     expect(store.getState().lastToast).toBe(
       'Apply or discard text drafts before changing chapter boundaries',

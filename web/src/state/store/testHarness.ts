@@ -33,6 +33,7 @@ export function makeEpubReport(overrides?: Partial<StructureReport>): StructureR
     authors: ['Jane Binder'],
     total_nodes: 2,
     chapter_count: 2,
+    single_chapter_split_hint: false,
     excluded_node_count: 0,
     total_words: 1200,
     asset_count: 0,
@@ -342,10 +343,24 @@ export function createMockClient(
       merged_node_id: nodeId,
       target_node_id: nodeId - 1,
     }),
-    splitLiteraryAtHeading: async (nodeId: number) => ({
-      original_node_id: nodeId,
-      created_node_id: 99,
-      title: 'Second Half',
+    splitAt: async (points) => ({
+      state_version: currentReport.state_version + 1,
+      nodes_created: 1,
+      nodes_retitled: 0,
+      created_node_ids: [99],
+      retitled_node_ids: [],
+      first_affected_node_id: points[0]!.node_id,
+      chapters: [
+        { node_id: points[0]!.node_id, title: 'First Half', words: 10, blocks: 2, created: false },
+        { node_id: 99, title: 'Second Half', words: 12, blocks: 3, created: true },
+      ],
+    }),
+    findChapterBreaks: async () => ({
+      state_version: currentReport.state_version,
+      total_candidates: 0,
+      truncated: false,
+      by_node: [],
+      candidates: [],
     }),
     getVolumeSettings: async () => currentSettings,
     setTypography: async (_volId, patch) => {

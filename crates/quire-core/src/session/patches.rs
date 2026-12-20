@@ -57,13 +57,35 @@ pub struct LiteraryMergeReport {
     pub removed_volume_id: Option<u32>,
 }
 
-/// Result returned when splitting a leaf chapter at an existing heading block (`DA-09`).
+/// One chapter a split cut out or changed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
-pub struct LiterarySplitReport {
-    pub original_node_id: NodeId,
-    pub created_node_id: NodeId,
+pub struct SplitChapterFact {
+    pub node_id: NodeId,
+    /// Stored title, empty for an untitled chapter.
     pub title: String,
+    pub words: usize,
+    pub blocks: usize,
+    /// `true` for a chapter the split created, `false` for a source chapter.
+    pub created: bool,
+}
+
+/// Result of splitting chapters at chosen blocks (`DA-09`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+pub struct SplitLiteraryResult {
+    pub state_version: u64,
+    pub nodes_created: usize,
+    pub nodes_retitled: usize,
+    /// New chapters in reading order.
+    pub created_node_ids: Vec<NodeId>,
+    /// Chapters renamed from their own first block.
+    pub retitled_node_ids: Vec<NodeId>,
+    /// The first chapter the split changed, in reading order.
+    pub first_affected_node_id: NodeId,
+    /// Every chapter the split changed, in reading order: each source chapter, then the
+    /// chapters cut from it.
+    pub chapters: Vec<SplitChapterFact>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -94,6 +116,10 @@ pub struct StructureReport {
     pub source_writing_mode: Option<SourceWritingMode>,
     pub total_nodes: usize,
     pub chapter_count: usize,
+    /// The book is one long body chapter, or one that holds chapter labels, so splitting it at
+    /// chosen blocks is worth offering (`DA-09`).
+    #[serde(default)]
+    pub single_chapter_split_hint: bool,
     /// Content nodes omitted from every book, independent of the requested tree window.
     #[serde(default)]
     pub excluded_node_count: usize,

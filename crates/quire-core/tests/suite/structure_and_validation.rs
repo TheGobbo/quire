@@ -8,7 +8,7 @@ use quire_core::model::{
     Project, Work, WorkMetadata,
 };
 use quire_core::session::{ImpositionPatch, MAX_COMPILE_WORDS, QuireSession, TypographyPatch};
-use quire_core::structure::PhysicalSplitSpec;
+use quire_core::structure::{PhysicalSplitSpec, SplitPoint};
 
 fn make_flat_work(chapter_count: u32, words_per_chapter: usize) -> Work {
     let body = "bindery ".repeat(words_per_chapter);
@@ -1415,8 +1415,8 @@ fn node_exclusion_set_is_idempotent_and_combined_update_is_one_undo_step() {
 
 mod exclusion_restoration {
     use super::{
-        Block, Inline, NodeId, PhysicalSplitSpec, QuireSession, TypographyPatch, common,
-        make_flat_work,
+        Block, Inline, NodeId, PhysicalSplitSpec, QuireSession, SplitPoint, TypographyPatch,
+        common, make_flat_work,
     };
     use quire_core::session::ChapterOverridePatch;
 
@@ -1831,9 +1831,9 @@ mod exclusion_restoration {
             .unwrap();
         set_excluded(&mut session, 3, true);
         let created = session
-            .split_literary_at_heading(NodeId(3), 1)
+            .split_literary_at(&[SplitPoint::title(NodeId(3), 1)], None)
             .unwrap()
-            .created_node_id;
+            .created_node_ids[0];
         reopen(&mut session);
         set_excluded(&mut session, created.0, false);
         assert_eq!(
@@ -4747,7 +4747,7 @@ fn project_structure_snapshot(session: &QuireSession) -> serde_json::Value {
 }
 
 #[test]
-fn pdf_projects_reject_merge_with_previous_and_split_at_heading() {
+fn pdf_projects_reject_merge_with_previous_split_at_and_chapter_break_search() {
     use quire_core::error::ErrorCode;
     use quire_core::impose::{ImpositionSpec, generate_calibration_sheet_pdf};
 
@@ -4761,14 +4761,21 @@ fn pdf_projects_reject_merge_with_previous_and_split_at_heading() {
         .expect_err("PDF merge must fail");
     assert_eq!(pdf_merge_err.code(), ErrorCode::UnsupportedForPdf);
     let pdf_split_err = pdf_session
-        .split_literary_at_heading(NodeId(1), 0)
+        .split_literary_at(&[SplitPoint::title(NodeId(1), 0)], None)
         .expect_err("PDF split must fail");
     assert_eq!(pdf_split_err.code(), ErrorCode::UnsupportedForPdf);
+    let pdf_find_err = pdf_session
+        .execute(CoreCommand::FindChapterBreaks(
+            serde_json::from_value(serde_json::json!({"rule": "chapter_label"})).unwrap(),
+        ))
+        .err()
+        .expect("PDF chapter break search must fail");
+    assert_eq!(pdf_find_err.code(), ErrorCode::UnsupportedForPdf);
     assert_eq!(pdf_session.undo_depth(), 0);
 }
 
 #[test]
-fn merge_with_previous_and_split_at_heading_seeded_state_machine() {
+fn merge_with_previous_and_split_at_seeded_state_machine() {
     use quire_core::command::{CoreCommand, CoreOutput, OrganizeLiteraryCommand};
     use quire_core::error::ErrorCode;
     use quire_core::testkit::run_seeded;
@@ -4909,15 +4916,20 @@ fn merge_with_previous_and_split_at_heading_seeded_state_machine() {
             .merge_literary_with_previous(first_leaf)
             .expect_err("first leaf cannot merge with previous");
         assert_eq!(err_first.code(), ErrorCode::InvalidInput);
+        let kept_opening = SplitPoint {
+            node_id: first_leaf,
+            block_index: 0,
+            keep_block: true,
+        };
         let err_para = session
-            .split_literary_at_heading(first_leaf, 0)
-            .expect_err("paragraph block 0 cannot split");
+            .split_literary_at(&[kept_opening], None)
+            .expect_err("a chapter's opening block cannot start a new chapter");
         assert_eq!(err_para.code(), ErrorCode::InvalidInput);
         assert_eq!(session.undo_depth(), undo_before_errs);
         assert_eq!(project_structure_snapshot(&session), proj_before_errs);
 
         // Find a leaf with a heading block at index 1 and verify Split -> Undo == exact original,
-        // Redo == post-split, and MergeWithPrevious(SplitAtHeading) preserves all blocks & validates.
+        // Redo == post-split, and MergeWithPrevious(SplitAt) preserves all blocks & validates.
         let splittable = session
             .project()
             .unwrap()
@@ -4929,23 +4941,23 @@ fn merge_with_previous_and_split_at_heading_seeded_state_machine() {
                 n.blocks
                     .iter()
                     .enumerate()
-                    .find(|(_, b)| matches!(b, Block::Heading { .. }))
+                    .find(|&(i, b)| i > 0 && matches!(b, Block::Heading { .. }))
                     .map(|(idx, _)| (n.id, idx, n.blocks.clone()))
             });
         if let Some((nid, heading_idx, orig_blocks)) = splittable {
             let before_split = project_structure_snapshot(&session);
             let CoreOutput::LiterarySplit(split_rep) = session
                 .execute(CoreCommand::OrganizeLiterary(
-                    OrganizeLiteraryCommand::SplitAtHeading {
-                        node_id: nid,
-                        block_index: heading_idx,
-                    },
+                    OrganizeLiteraryCommand::SplitAt(quire_core::command::SplitAtArgs {
+                        points: vec![SplitPoint::title(nid, heading_idx)],
+                        expected_state_version: None,
+                    }),
                 ))
                 .expect("split at heading")
             else {
                 panic!("expected LiterarySplit");
             };
-            let created_node_id = split_rep.created_node_id;
+            let created_node_id = split_rep.created_node_ids[0];
             session
                 .project()
                 .unwrap()
@@ -4986,7 +4998,7 @@ fn merge_with_previous_and_split_at_heading_seeded_state_machine() {
                     .unwrap()
                     .blocks,
                 orig_blocks,
-                "MergeWithPrevious(SplitAtHeading) must conserve blocks losslessly"
+                "MergeWithPrevious(SplitAt) must conserve blocks losslessly"
             );
 
             // Undo of merge restores exact post-split project.
@@ -5057,9 +5069,7 @@ fn merge_with_previous_and_split_at_heading_seeded_state_machine() {
 }
 
 #[test]
-fn split_at_heading_guards_phantom_untitled_node_and_remaps_caption_overrides() {
-    use quire_core::error::ErrorCode;
-
+fn an_opening_heading_retitles_without_an_empty_chapter_and_caption_overrides_follow_splits() {
     let mut img_assets = AssetStore::default();
     let img_id = img_assets.insert(
         "plate.svg",
@@ -5091,10 +5101,15 @@ fn split_at_heading_guards_phantom_untitled_node_and_remaps_caption_overrides() 
         ..Default::default()
     };
     let mut guard_session = common::make_session(untitled_work, false).unwrap();
-    let phantom_err = guard_session
-        .split_literary_at_heading(NodeId(1), 0)
-        .expect_err("splitting untitled node at block 0 must fail");
-    assert_eq!(phantom_err.code(), ErrorCode::InvalidInput);
+    let retitled = guard_session
+        .split_literary_at(&[SplitPoint::title(NodeId(1), 0)], None)
+        .expect("an opening heading retitles its chapter");
+    assert_eq!((retitled.nodes_created, retitled.nodes_retitled), (0, 1));
+    let tree = &guard_session.project().unwrap().work().unwrap().tree;
+    assert_eq!(tree.len(), 1, "no empty chapter is left before the heading");
+    assert_eq!(tree[0].title, "First Heading");
+    assert_eq!(tree[0].blocks[0].plain_text(), "Body prose.");
+    guard_session.undo().expect("undo retitle");
     assert_eq!(guard_session.undo_depth(), 0);
 
     let mut occ = std::collections::BTreeMap::new();
@@ -5109,10 +5124,10 @@ fn split_at_heading_guards_phantom_untitled_node_and_remaps_caption_overrides() 
         )
         .expect("configure occurrence caption override");
     let split_rep = guard_session
-        .split_literary_at_heading(NodeId(1), 2)
+        .split_literary_at(&[SplitPoint::title(NodeId(1), 2)], None)
         .expect("split at second heading");
-    let split_id = split_rep.created_node_id;
-    assert_eq!(split_rep.title, "Second Heading");
+    let split_id = split_rep.created_node_ids[0];
+    assert_eq!(split_rep.chapters[1].title, "Second Heading");
     let after_split_occ = &guard_session
         .project()
         .unwrap()
@@ -5280,7 +5295,7 @@ fn readable_block_exposes_split_chapter_availability_and_typed_unavailable_reaso
             .iter()
             .map(|b| b.can_split_chapter)
             .collect::<Vec<_>>(),
-        vec![false, false, true, false, false]
+        vec![true, true, true, false, false]
     );
     assert_eq!(
         view.blocks
@@ -5288,11 +5303,11 @@ fn readable_block_exposes_split_chapter_availability_and_typed_unavailable_reaso
             .map(|b| b.split_chapter_unavailable_reason)
             .collect::<Vec<_>>(),
         vec![
-            Some(SplitChapterUnavailableReason::LeadingUntitledHeading),
+            None,
             None,
             None,
             Some(SplitChapterUnavailableReason::TitleTooLong),
-            Some(SplitChapterUnavailableReason::EmptyTrailingHeading),
+            Some(SplitChapterUnavailableReason::EmptyChapter),
         ]
     );
 
@@ -5303,7 +5318,7 @@ fn readable_block_exposes_split_chapter_availability_and_typed_unavailable_reaso
         .unwrap()
         .next_node_id;
     let overlong_err = split_guard_sess
-        .split_literary_at_heading(NodeId(1), 3)
+        .split_literary_at(&[SplitPoint::title(NodeId(1), 3)], None)
         .expect_err("heading exceeding MAX_TITLE_CHARS must be rejected rather than truncated");
     assert_eq!(overlong_err.code(), ErrorCode::InvalidInput);
     assert_eq!(
@@ -5399,22 +5414,22 @@ fn undo_restores_merged_node_kinds_and_a_manual_split_inherits_the_split_node_ki
     // 3. A manual split is a new edit: the new chapter takes the split node's leaf kind and the
     //    empty separator heading still recovers an untitled chapter.
     let split_untitled = sess
-        .split_literary_at_heading(NodeId(1), 3)
+        .split_literary_at(&[SplitPoint::title(NodeId(1), 3)], None)
         .expect("split back untitled chapter");
-    assert_eq!(split_untitled.title, "");
+    assert_eq!(split_untitled.chapters[1].title, "");
     let split_appendix = sess
-        .split_literary_at_heading(NodeId(1), 1)
+        .split_literary_at(&[SplitPoint::title(NodeId(1), 1)], None)
         .expect("split back appendix");
-    assert_eq!(split_appendix.title, "Appendix A");
+    assert_eq!(split_appendix.chapters[1].title, "Appendix A");
     let work = sess.project().unwrap().work().unwrap();
     for created in [
-        split_untitled.created_node_id,
-        split_appendix.created_node_id,
+        split_untitled.created_node_ids[0],
+        split_appendix.created_node_ids[0],
     ] {
         assert_eq!(work.find_node(created).unwrap().kind, NodeKind::FrontMatter);
     }
     assert_eq!(
-        work.find_node(split_untitled.created_node_id)
+        work.find_node(split_untitled.created_node_ids[0])
             .unwrap()
             .blocks[0]
             .plain_text(),
@@ -7663,6 +7678,7 @@ fn core_command_wire_name(cmd: &CoreCommand) -> &'static str {
         CoreCommand::InspectStructure(_) => "inspect_structure",
         CoreCommand::GetVolumeSettings(_) => "get_volume_settings",
         CoreCommand::OrganizeLiterary(_) => "organize_literary",
+        CoreCommand::FindChapterBreaks(_) => "find_chapter_breaks",
         CoreCommand::SetPhysicalSplits(_) => "set_physical_splits",
         CoreCommand::ReadChapter(_) => "read_chapter",
         CoreCommand::EditText(_) => "edit_text",
@@ -7713,7 +7729,12 @@ fn every_json_core_command_parses_from_its_wire_form_and_byte_commands_do_not() 
         r#"{"organize_literary":{"ungroup":{"node_id":3}}}"#,
         r#"{"organize_literary":{"update":{"node_id":3,"title":"T","kind":"chapter","excluded":true}}}"#,
         r#"{"organize_literary":{"merge_with_previous":{"node_id":3}}}"#,
-        r#"{"organize_literary":{"split_at_heading":{"node_id":3,"block_index":2}}}"#,
+        r#"{"organize_literary":{"split_at":{"points":[{"node_id":3,"block_index":2}]}}}"#,
+        r#"{"organize_literary":{"split_at":{"points":[{"node_id":3,"block_index":2,"keep_block":true},{"node_id":3,"block_index":5}],"expected_state_version":7}}}"#,
+        r#"{"find_chapter_breaks":{"rule":"chapter_label"}}"#,
+        r#"{"find_chapter_breaks":{"scope_node_ids":[1],"rule":{"regex":{"pattern":"^Part","case_sensitive":true}},"max_chars":80,"include_headings":false}}"#,
+        r#"{"find_chapter_breaks":{"rule":{"format":{"signal":"scene_breaks"}}}}"#,
+        r#"{"find_chapter_breaks":{"rule":{"headings":{"levels":[1,2]}}}}"#,
         r#"{"set_physical_splits":{"explicit":{"splits":[{"title":"A","node_ids":[1]}],"subtitle_pattern":"Book {n}","dry_run":true,"expected_state_version":4}}}"#,
         r#"{"set_physical_splits":{"auto":{"node_ids":[1],"target_pages":300,"title_prefix":"P","respect_containers":false,"dry_run":false}}}"#,
         r#"{"read_chapter":{"node_id":1,"offset":0,"limit":40,"format":"markup","include_inlines":true}}"#,
@@ -7770,7 +7791,7 @@ fn every_json_core_command_parses_from_its_wire_form_and_byte_commands_do_not() 
     );
     assert_eq!(
         seen.len(),
-        31,
+        32,
         "every JSON command variant has a wire sample"
     );
 
@@ -8079,8 +8100,8 @@ fn seeded_command_walk_keeps_history_exact_and_reported_scopes_truthful() {
                     "excluded": excluded}}}))
             }
             11 => cmd(json!({"organize_literary": {"merge_with_previous": {"node_id": leaf}}})),
-            12 => cmd(json!({"organize_literary": {"split_at_heading": {
-                "node_id": leaf, "block_index": block}}})),
+            12 => cmd(json!({"organize_literary": {"split_at": {
+                "points": [{"node_id": leaf, "block_index": block, "keep_block": rng.bool_pct(20)}]}}})),
             13 => {
                 let ids: Vec<u32> = leaves.iter().map(|l| l.0).collect();
                 let cut = 1 + rng.range(ids.len().max(2) - 1);
