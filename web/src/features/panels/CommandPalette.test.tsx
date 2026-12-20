@@ -57,4 +57,16 @@ describe('the command palette', () => {
       expect(await search(query), query).toMatch(/^Page size/);
     }
   });
+
+  it('finds each print shift by the words a binder types, whatever the tips around it say', async () => {
+    const { search } = await mountPalette();
+    for (const [query, label] of [
+      ['back offset x', /^Back ΔX/],
+      ['back offset y', /^Back ΔY/],
+      ['image shift x', /^Image shift ΔX/],
+      ['paper middle y', /^Image shift ΔY/],
+    ] as const) {
+      expect(await search(query), query).toMatch(label);
+    }
+  });
 });

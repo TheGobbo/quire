@@ -1390,40 +1390,95 @@
     },
     {
       "id": "print-offset",
-      "term": "print position correction",
+      "term": "image shift",
       "domain": "imposition",
       "partOfSpeech": "noun",
-      "description": "Small horizontal (ΔX) or vertical (ΔY) shift of the whole print, front and back together, so the middle of the print lands on the middle of the paper. The field label names the target, the paper middle, with ΔX and ΔY so the user can match it to the X and Y the calibration sheet prints; the trade terms print position and image shift belong in tips, help and Ctrl+K.",
+      "description": "Small horizontal (ΔX) or vertical (ΔY) shift of the whole print, front and back together, so the middle of the print lands on the middle of the paper. The field label uses the printer-driver term image shift with ΔX and ΔY, so the user can match it to the X and Y the calibration sheet prints; print position and the middle of the paper belong in tips and help.",
       "preferred": {
         "en": [
-          "Paper middle ΔX",
-          "Paper middle ΔY",
-          "print position",
-          "image shift"
+          "Image shift ΔX",
+          "Image shift ΔY",
+          "print position"
         ],
         "pt-BR": [
-          "Meio do papel ΔX",
-          "Meio do papel ΔY",
-          "posição de impressão",
-          "deslocamento da imagem"
+          "Deslocamento da imagem ΔX",
+          "Deslocamento da imagem ΔY",
+          "posição de impressão"
         ],
         "es": [
-          "Centro del papel ΔX",
-          "Centro del papel ΔY",
-          "posición de impresión",
-          "desplazamiento de imagen"
+          "Desplazamiento de imagen ΔX",
+          "Desplazamiento de imagen ΔY",
+          "posición de impresión"
         ],
         "fr": [
-          "Milieu du papier ΔX",
-          "Milieu du papier ΔY",
-          "position d'impression",
-          "décalage de l'image"
+          "Décalage d’image ΔX",
+          "Décalage d’image ΔY",
+          "position d'impression"
         ],
         "de": [
-          "Papiermitte ΔX",
-          "Papiermitte ΔY",
-          "Druckposition",
-          "Bildverschiebung"
+          "Bildversatz ΔX",
+          "Bildversatz ΔY",
+          "Druckposition"
+        ]
+      },
+      "forbidden": {
+        "en": [
+          {
+            "pattern": "Paper middle",
+            "match": "word",
+            "caseSensitive": true,
+            "reason": "The field label was renamed to the printer term for this shift; the old label names the paper middle, which the shift aims at, not the control.",
+            "rejects": [
+              "Paper middle ΔX"
+            ]
+          }
+        ],
+        "pt-BR": [
+          {
+            "pattern": "Meio do papel",
+            "match": "word",
+            "caseSensitive": true,
+            "reason": "The field label was renamed to the printer term for this shift; the old label names the paper middle, which the shift aims at, not the control.",
+            "rejects": [
+              "Meio do papel ΔX"
+            ]
+          }
+        ],
+        "es": [
+          {
+            "pattern": "Centro del papel",
+            "match": "word",
+            "caseSensitive": true,
+            "reason": "The field label was renamed to the printer term for this shift; the old label names the paper middle, which the shift aims at, not the control.",
+            "rejects": [
+              "Centro del papel ΔX"
+            ]
+          }
+        ],
+        "fr": [
+          {
+            "pattern": "Milieu du papier",
+            "match": "word",
+            "caseSensitive": true,
+            "reason": "The field label was renamed to the printer term for this shift; the old label names the paper middle, which the shift aims at, not the control.",
+            "rejects": [
+              "Milieu du papier ΔX"
+            ]
+          }
+        ],
+        "de": [
+          {
+            "pattern": "Papiermitte",
+            "match": "word",
+            "caseSensitive": true,
+            "reason": "The field label was renamed to the printer term for this shift; the old label names the paper middle, which the shift aims at, not the control.",
+            "rejects": [
+              "Papiermitte ΔX"
+            ],
+            "allowKeys": [
+              "warn.printerNotChecked"
+            ]
+          }
         ]
       }
     },

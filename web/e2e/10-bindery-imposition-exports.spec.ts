@@ -983,7 +983,7 @@ test('the print check names an unchecked printer, and one calibration value chec
   await setField(page, 'input-print-offset-x', '0.5');
   await expect(id('impose-options-printer-true')).toHaveCount(0);
   await id('impose-options-close').click();
-  await expect(id('preflight-choices')).toContainText('Paper middle +0.5 / 0 mm', { timeout: 60_000 });
+  await expect(id('preflight-choices')).toContainText('Image shift +0.5 / 0 mm', { timeout: 60_000 });
   await expect(id('preflight-change-printer')).toHaveText('Change');
   // The sample's pages fill the sheet, so the 0.5 mm shift moves their edges off it. Only the
   // page box of an imported page is known, so that is a note, never a finding.
@@ -996,6 +996,64 @@ test('the print check names an unchecked printer, and one calibration value chec
   await expect(id('inspector-info-notes')).toContainText('The print shift clips a page');
   await expect(id('craft-inspector-body')).not.toContainText('Printer not checked');
 });
+
+const catalogs = Object.fromEntries(
+  (['en', 'de', 'fr'] as const).map((code) => [
+    code,
+    JSON.parse(readFileSync(new URL(`../src/i18n/locales/${code}.json`, import.meta.url), 'utf8')) as Record<string, string>,
+  ]),
+);
+
+for (const [locale, code] of [['en-US', 'en'], ['de-DE', 'de'], ['fr-FR', 'fr']] as const) {
+  test.describe(`Printer & duplex in ${code}`, () => {
+    test.use({ locale });
+
+    test('the calibration note spans the section and the printer buttons line up under Back', async ({ page }) => {
+      const id = (name: string) => page.getByTestId(name);
+      const row = (field: string) => page.locator(`[data-field="${field}"]`);
+      await openStudio(page, { width: 1366, height: 768 });
+      await importPdfFromWelcome(page, 'aligned.pdf', buildSamplePdf({ pages: 16, title: 'Aligned' }), 'Aligned');
+      await openImposeOptions(page, 'duplex');
+      const note = id('impose-options-calibration-note');
+      await expect(note).toHaveText(catalogs[code]['impose.calibrationNote']);
+      await expect(row('calibration_sheet')).toContainText(catalogs[code]['impose.calibrationSheetLabel']);
+      await expect(id('impose-options-printer-true')).toBeVisible();
+      for (const theme of ['light', 'dark'] as const) {
+        await page.emulateMedia({ colorScheme: theme });
+        await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
+        for (const viewport of [{ width: 1366, height: 768 }, { width: 1024, height: 768 }, { width: 390, height: 844 }]) {
+          const where = `${code}, ${theme}, ${viewport.width}x${viewport.height}`;
+          await page.setViewportSize(viewport);
+          await row('printer_checked').scrollIntoViewIfNeeded();
+          const box = async (locator: Locator) => (await locator.boundingBox())!;
+          const [back, sheet, prints] = await Promise.all(
+            ['back_offset_y_mm', 'calibration_sheet', 'printer_checked'].map((field) => box(row(field).locator(':scope > :last-child'))),
+          );
+          const [noteRow, noteBox] = await Promise.all([box(row('calibration_note')), box(note)]);
+          // The note fills its row, label column included; each button starts in the control
+          // column of the Back field above it, never flush left under the note.
+          expect(noteBox.x - noteRow.x, where).toBeLessThan(2);
+          expect(noteRow.x + noteRow.width - (noteBox.x + noteBox.width), where).toBeLessThan(2);
+          for (const button of [sheet, prints]) expect(Math.abs(button.x - back.x), where).toBeLessThan(1);
+          if (viewport.width > 390) expect(sheet.x - noteBox.x, where).toBeGreaterThan(40);
+          await expect
+            .poll(() =>
+              page.evaluate(() => {
+                const audit = window.__quireAgent.auditLayout();
+                return {
+                  clipped: audit.clippedControls,
+                  overflow: audit.horizontalOverflows,
+                  overlapping: audit.overlappingControls,
+                  contrast: audit.contrastIssues,
+                };
+              }),
+            { message: where })
+            .toEqual({ clipped: [], overflow: [], overlapping: [], contrast: [] });
+        }
+      }
+    });
+  });
+}
 
 test('the active print pass is visible before the first sheet or one-click export', async ({ page }) => {
   const id = (name: string) => page.getByTestId(name);
@@ -2028,7 +2086,7 @@ test.describe('Impose & Sewing Options figures', () => {
     await expect(edge).toHaveCount(1);
   });
 
-  test('light table: Paper middle moves the front and back pages together, Back moves the back alone', async ({ page }) => {
+  test('light table: Image shift moves the front and back pages together, Back moves the back alone', async ({ page }) => {
     await openTutorialImpose(page, { width: 1366, height: 800 });
     await openOptionsSection(page, 'duplex', 'impose-options-dialog');
     await page.getByTestId('impose-preview-duplex').click();
@@ -2045,8 +2103,8 @@ test.describe('Impose & Sewing Options figures', () => {
     const typed = await page.evaluate(() =>
       (window as unknown as { __quireAgent: Agent }).__quireAgent.act({
         steps: [
-          { ref: 'Paper middle ΔX', action: 'setValue', args: [2] },
-          { ref: 'Paper middle ΔY', action: 'setValue', args: [-1.5] },
+          { ref: 'Image shift ΔX', action: 'setValue', args: [2] },
+          { ref: 'Image shift ΔY', action: 'setValue', args: [-1.5] },
         ],
       }),
     );
@@ -2065,7 +2123,7 @@ test.describe('Impose & Sewing Options figures', () => {
     await expect.poll(async () => (await back()).x).toBeLessThan(moved.x);
     expect(await front()).toEqual(moved);
 
-    // Hovering Paper middle accents the front pages and the part around the whole print.
+    // Hovering Image shift accents the front pages and the part around the whole print.
     await page.getByTestId('input-print-offset-x').hover();
     await expect(page.getByTestId('impose-preview-front-blocks')).toHaveAttribute('data-linked', '');
     await expect(page.getByTestId('impose-preview-center')).toHaveAttribute('data-linked', '');

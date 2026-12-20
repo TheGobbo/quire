@@ -122,7 +122,7 @@ test.describe('Style & Imposition Presets and Staged Replace Manuscript Source',
     // Printer offsets belong to the book's own printer: the summary never offers them, and the
     // book says it keeps its own.
     await expect(summary).not.toContainText('Back ΔX');
-    await expect(id('preset-kept')).toContainText('Printer check: Paper middle and Back');
+    await expect(id('preset-kept')).toContainText('Printer check: Image shift and Back');
     await expect(id('preset-apply-dropzone')).toContainText('defaults');
     await expect(apply).toBeEnabled();
 
@@ -148,7 +148,7 @@ test.describe('Style & Imposition Presets and Staged Replace Manuscript Source',
     });
     await expect(summary).toContainText('Fronts only');
     await expect(summary).not.toContainText('Back ΔX');
-    await expect(id('preset-kept')).toContainText('Printer check: Paper middle and Back');
+    await expect(id('preset-kept')).toContainText('Printer check: Image shift and Back');
     await expect(summary).toContainText('unknown_edge');
     await expect(summary).not.toContainText('Ignored typeface');
     await release.evaluate((finish) => finish());

@@ -1034,6 +1034,21 @@
   padding-block: var(--q-space-1);
 }
 
+/* A neutral note across the row: the banner's geometry on the card surface, no status hue.
+   It fills the row's flex control cell, however short its text. */
+.optInfo {
+  flex: 1 1 100%;
+  margin: 0;
+  padding: var(--q-space-2) var(--q-space-3);
+  border: var(--q-border-w) solid var(--q-border-subtle);
+  border-radius: var(--q-radius-sm);
+  background-color: var(--q-bg-card);
+  color: var(--q-ink-secondary);
+  font-size: var(--q-text-xs);
+  line-height: var(--q-leading-xs);
+  overflow-wrap: anywhere;
+}
+
 /* Align the label with the first action even when a note, log or result follows it. */
 .optFixedCompact .optRow:not(.optRowWide),
 .optRow:not(.optRowWide):has(> .optControl > .optWhyUnder) {
