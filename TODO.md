@@ -39,7 +39,7 @@ record of finished work here. New features go in [docs/IDEAS.md](docs/IDEAS.md).
   my last check". On phones, the Impose Options preview could give portrait sheets more height.
 - **Calibration preview shows where the paper middle is.** Owner idea. Impose Options' duplex and calibration
   preview has no Y reference for Folio. Minimal first: a fixed paper-centre cross, or both midlines, behind
-  the blocks when guides are on or while Paper middle ΔX / ΔY is edited. It is a guide only, with no
+  the blocks when guides are on or while Image shift ΔX / ΔY is edited. It is a guide only, with no
   TypeScript copy of the `calibration.rs` geometry. Richer: a `Book` / `Test sheet` switch in the duplex
   preview toolbar, like Creep's `Sheet / Stacked / Edge`, which hover or focus on Download Calibration Sheet
   could peek at. The test sheet must be the core's rendered calibration sheet (Preview Fidelity), not a
@@ -112,7 +112,7 @@ record of finished work here. New features go in [docs/IDEAS.md](docs/IDEAS.md).
     full typeset. Alternative: key it on the PDF source.
   - The short ends and lone lines readout, and "Layout clean" with it, sit on the right beside the warnings
     pill. Alternative: keep them on the left after the state label.
-  - The note reuses the warning's wording ("Move Paper middle ΔX toward 0"). Alternative: a gentler sentence
+  - The note reuses the warning's wording ("Move Image shift ΔX toward 0"). Alternative: a gentler sentence
     (1 new string, 5 locales).
 - **`data-testid` in production code.** About 35 lookups use it, against AGENTS.md. Use refs or semantic
   attributes and add a lint rule.

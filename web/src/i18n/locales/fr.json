@@ -685,7 +685,7 @@
   "impose.collationMarksPlain": "ordre des cahiers",
   "impose.calibrationSheet": "Télécharger la feuille de calibration",
   "impose.calibrationSheetLabel": "Feuille de test",
-  "impose.calibrationNote": "Imprimez à 100 % (taille réelle), jamais avec Ajuster à la page. Lisez sur les traits de 1 mm la bordure que votre imprimante n’imprime pas, pour la Marge extérieure de feuille. Pliez bord sur bord dans les deux sens pour Décalage d’image X et Y, regardez à contre-jour pour Verso X et Y, et ajoutez chaque lecture. Au-delà de l’in-folio, les erreurs de pliage à la main s’additionnent : vérifiez donc l’alignement à plat plutôt que sur un cahier plié.",
+  "impose.calibrationNote": "Imprimez à 100 % (taille réelle), jamais avec Ajuster à la page. Lisez sur les traits de 1 mm le bord que votre imprimante n’imprime pas, pour la Marge extérieure de feuille. Pliez bord sur bord dans les deux sens pour Décalage d’image X et Y, regardez à contre-jour pour Verso X et Y, et ajoutez chaque lecture. Au-delà de l’in-folio, les erreurs de pliage à la main s’additionnent : vérifiez donc l’alignement à plat plutôt que sur un cahier plié.",
   "impose.checkPrinter": "Contrôler l’imprimante",
   "impose.printerTrue": "Mon imprimante imprime juste",
   "impose.printerTrueNote": "Toutes les lectures à 0",
