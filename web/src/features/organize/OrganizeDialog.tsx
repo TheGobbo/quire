@@ -159,14 +159,16 @@ function Organizer({ structure, refreshing, close }: {
     const title = nodeDisplayTitle(node);
     const container = node.children.length > 0;
     const checked = selection.has(id);
+    const dividerDepth = item.rails.reduce((count, rail) => count + (rail.last ? 0 : 1), 0);
     return (
       <div
         className={styles.row}
-        style={style}
+        style={{ ...style, '--divider-depth': dividerDepth || undefined } as CSSProperties}
         data-testid={`organize-row-${id}`}
         data-selected={checked || undefined}
         data-container={container || undefined}
         data-excluded={excluded || undefined}
+        data-divider-depth={dividerDepth || undefined}
         role="group"
         aria-label={title}
       >

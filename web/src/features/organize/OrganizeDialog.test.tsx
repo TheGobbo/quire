@@ -106,3 +106,18 @@ it('collapsing retains selected leaves, and a hidden anchor cannot extend a rang
   await shift(5);
   expect(get('organize-check-2')!.getAttribute('aria-checked')).toBe('false');
 });
+
+it('insets row dividers past continuing ancestor rails and resets at container boundaries', async () => {
+  const { store, get } = await mount();
+  const report = store.getState().structure!;
+  const [one, two] = report.tree;
+  const inner = { ...one, id: 6, title: 'Inner', kind: 'part' as const, block_count: 0, children: [one, two] };
+  const outer = { ...one, id: 5, title: 'Outer', kind: 'volume' as const, block_count: 0, children: [inner, { ...two, id: 7 }] };
+  await act(async () => store.setState({ structure: { ...report, tree: [outer, { ...two, id: 8 }] } }));
+  expect(get('organize-row-5')!.getAttribute('data-divider-depth')).toBeNull();
+  expect(get('organize-row-6')!.getAttribute('data-divider-depth')).toBe('1');
+  expect(get('organize-row-1')!.getAttribute('data-divider-depth')).toBe('2');
+  expect(get('organize-row-2')!.getAttribute('data-divider-depth')).toBe('1');
+  expect(get('organize-row-7')!.getAttribute('data-divider-depth')).toBeNull();
+  expect(get('organize-row-8')!.getAttribute('data-divider-depth')).toBeNull();
+});

@@ -68,7 +68,7 @@
 .divider {
   width: 1px;
   height: 14px;
-  margin-inline-start: var(--q-space-1);
+  margin-inline: var(--q-space-05);
   background: var(--q-border-subtle);
 }
 

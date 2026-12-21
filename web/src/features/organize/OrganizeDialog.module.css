@@ -97,7 +97,20 @@
   grid-template-columns: auto minmax(0, 1fr) minmax(180px, 24%) 156px 240px;
   align-items: center;
   gap: var(--q-space-3);
-  box-shadow: inset 0 -1px var(--q-border-subtle);
+}
+
+.row::after {
+  content: '';
+  position: absolute;
+  inset-block-end: 0;
+  inset-inline: 0;
+  height: 1px;
+  background: var(--q-border-subtle);
+  pointer-events: none;
+}
+
+.row[data-divider-depth]::after {
+  inset-inline-start: calc(var(--inset) + var(--divider-depth) * var(--indent));
 }
 
 .row[data-container] {

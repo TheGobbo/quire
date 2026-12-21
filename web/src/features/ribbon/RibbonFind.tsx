@@ -257,6 +257,11 @@ export function RibbonFind() {
         <span className={styles.count} data-testid="ribbon-find-count" title={count} aria-live="polite">{count}</span>
         <QButton variant="ghost" size="xs" icon={<ChevronRight />} ariaLabel={t('edit.findNext')}
           title={t('edit.findNext')} testId="ribbon-find-next" disabled={!canStep} onClick={() => stepMatch(1)} />
+        <QButton variant="ghost" size="xs" title={t('tip.findReplace')} testId="ribbon-find-replace"
+          disabled={!structure} onClick={() => setProofingTool('find')}>
+          {t('edit.replaceMore')}
+        </QButton>
+        <span className={styles.divider} aria-hidden="true" />
         <QPopover trigger="Aa" label={t('edit.findOptionsAria')} active={optionsActive}
           disabled={!structure} testId="ribbon-find-options">
           <div className={styles.options}>
@@ -282,11 +287,6 @@ export function RibbonFind() {
             </div>
           </div>
         </QPopover>
-        <span className={styles.divider} aria-hidden="true" />
-        <QButton variant="ghost" size="xs" title={t('tip.findReplace')} testId="ribbon-find-replace"
-          disabled={!structure} onClick={() => setProofingTool('find')}>
-          {t('edit.replaceMore')}
-        </QButton>
       </div>
     </div>
   );

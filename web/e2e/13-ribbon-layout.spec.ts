@@ -774,7 +774,7 @@ for (const locale of ALL_LOCALES) {
           );
         expect(groups, `${where}: groups and their commands`).toEqual(
           MANUSCRIPT_GROUPS.map((group, index) => index === 2 && !phone
-            ? ['ribbon-find-prev', 'ribbon-find-next', 'ribbon-find-options', ...group] : group),
+            ? ['ribbon-find-prev', 'ribbon-find-next', group[0], 'ribbon-find-options', ...group.slice(1)] : group),
         );
         await expectCleanBars(page, where);
         if (phone) {
