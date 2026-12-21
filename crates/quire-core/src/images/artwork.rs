@@ -98,7 +98,11 @@ pub(crate) fn inspect_placed_artwork(
 pub(super) enum ArtworkUse<'a> {
     Settings,
     Printed(&'a PrintedDecorations),
-    Review(&'a BTreeMap<AssetId, ImageSpec>),
+    Review {
+        overrides: &'a BTreeMap<AssetId, ImageSpec>,
+        /// Whether the typesetter can print the file with this ID.
+        readable: &'a dyn Fn(&AssetId) -> bool,
+    },
 }
 
 fn has_scene_break(blocks: &[Block]) -> bool {
@@ -126,7 +130,7 @@ pub(super) fn visit_artwork<'a>(
         ArtworkUse::Printed(d) => Some(d),
         _ => None,
     };
-    let reviewing = matches!(usage, ArtworkUse::Review(_));
+    let reviewing = matches!(usage, ArtworkUse::Review { .. });
     let layout = &book.layout;
     let mut inspect_page = |role: ImageRole,
                             node_id: Option<NodeId>,
@@ -215,14 +219,17 @@ pub(super) fn visit_artwork<'a>(
         }
         let default_framing = PageArtworkFraming::default();
         for cid in dividers {
-            if let Some(aid) = layout.divider_page_assets.get(&cid) {
+            let artwork = layout.divider_page_assets.get(&cid);
+            if let Some(aid) = artwork {
                 let framing = layout
                     .divider_page_framings
                     .get(&cid)
                     .unwrap_or(&default_framing);
                 inspect_page(ImageRole::DividerPage, Some(cid), None, aid, framing);
-            } else {
-                prints_title_divider = true;
+            }
+            // Artwork that is missing or does not load leaves the title with its ornament.
+            if let ArtworkUse::Review { readable, .. } = usage {
+                prints_title_divider |= !artwork.is_some_and(readable);
             }
         }
     }
@@ -341,7 +348,7 @@ pub(super) fn visit_artwork<'a>(
             &|w, h| (height * f64::from(w.max(1)) / f64::from(h.max(1)), height),
         );
     };
-    if let ArtworkUse::Review(overrides) = usage {
+    if let ArtworkUse::Review { overrides, .. } = usage {
         let mut largest = BTreeMap::new();
         for node in nodes {
             if let Some((aid, lines)) =

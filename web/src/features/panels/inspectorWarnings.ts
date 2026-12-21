@@ -543,9 +543,11 @@ export function collectEngineWarnings(
     if (w.detail?.kind === 'unreadable_image' && oversized.has(w.detail.asset_id)) return false;
     const formatted = formatStructuredWarning(w, i18n);
     const chapter = warningChapter(w);
+    // One picture can sit behind both headings and dividers. Only the row's heading tells them apart.
+    const role = w.detail?.kind === 'heading_ornament_not_faded' ? w.detail.role : '';
     const key = chapter != null
       ? `${w.code}:${chapter}:${w.source_block?.block_index ?? ''}:${formatted}`
-      : w.page ? `${w.page}:${formatted}` : formatted;
+      : `${role}:${w.page || ''}:${formatted}`;
     if (seen.has(key)) return false;
     seen.add(key);
     return true;

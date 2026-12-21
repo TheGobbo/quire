@@ -638,6 +638,37 @@ fn a_reset_refuses_unknown_unresettable_partial_and_pdf_typography_fields() {
     );
 }
 
+/// Studio reads the gap between two versions to tell whether another write came between them.
+#[test]
+fn an_accepted_settings_write_counts_as_one_version_and_an_unchanged_one_as_none() {
+    for (name, mut session) in fixtures() {
+        let check = |session: &mut QuireSession, what: &str, advance: u64| {
+            let before = view(session).state_version;
+            let after = match what {
+                "paper" => {
+                    session.set_imposition(1, imposition(json!({ "paper_caliper_mm": 0.21 })))
+                }
+                // A Fit page follows the sheet, so this one can typeset the book again.
+                "sheet" => session.set_imposition(1, sheet(330.0, 483.0, "folio")),
+                "body" => session.set_typography(1, typography(json!({ "font_size_pt": 9.5 }))),
+                _ => reset(session, &[], &["paper_caliper_mm"]),
+            }
+            .unwrap_or_else(|e| panic!("{name}: {what}: {e}"));
+            assert_eq!(after.state_version, before + advance, "{name}: {what}");
+            assert_eq!(view(session).state_version, after.state_version);
+        };
+        let typeset = session_is_epub(&session);
+        for what in ["paper", "sheet", "body", "reset"] {
+            if what == "body" && !typeset {
+                continue;
+            }
+            for advance in [1, 0] {
+                check(&mut session, what, advance);
+            }
+        }
+    }
+}
+
 #[test]
 fn a_stale_version_refuses_the_reset() {
     let mut session = book(PLAIN, None);

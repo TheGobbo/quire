@@ -1934,7 +1934,9 @@ impl LayoutSpec {
             height_mm: bounds
                 .chapter_heading_ornament_height_mm
                 .clamp(self.chapter_heading_ornament_height_mm),
-            opacity: self.chapter_heading_ornament_opacity,
+            opacity: bounds
+                .chapter_heading_ornament_opacity
+                .clamp(self.chapter_heading_ornament_opacity),
         })
     }
 
@@ -1947,7 +1949,9 @@ impl LayoutSpec {
             height_mm: bounds
                 .divider_ornament_height_mm
                 .clamp(self.divider_ornament_height_mm),
-            opacity: self.divider_ornament_opacity,
+            opacity: bounds
+                .divider_ornament_opacity
+                .clamp(self.divider_ornament_opacity),
         })
     }
 

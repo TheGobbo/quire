@@ -235,8 +235,13 @@ pub struct NumericBound {
 
 impl NumericBound {
     /// The nearest value inside `min..=max`, for output built from settings no one validated.
+    /// A value that is not finite has no nearest one and reads as the default.
     pub fn clamp(self, value: f64) -> f64 {
-        value.clamp(self.min, self.max)
+        if value.is_finite() {
+            value.clamp(self.min, self.max)
+        } else {
+            self.default
+        }
     }
 
     /// Rejects a value that is not finite or lies outside `min..=max`.
@@ -859,8 +864,8 @@ impl ContractBounds {
 mod tests {
     use super::*;
     use crate::model::{
-        ChapterOverride, DropCapStyle, ImageSpec, ImpositionSpec, LayoutSpec, NodeId,
-        PageArtworkFraming, SewingMarksSpec, TocConfig,
+        AssetId, ChapterHeadingOrnamentPosition, ChapterOverride, DropCapStyle, ImageSpec,
+        ImpositionSpec, LayoutSpec, NodeId, PageArtworkFraming, SewingMarksSpec, TocConfig,
     };
 
     #[test]
@@ -1051,6 +1056,53 @@ mod tests {
                 };
                 assert!(room.fields().iter().any(|f| f == edited), "{room:?}");
             }
+        }
+    }
+
+    /// Output can be built from a layout no one validated, so its numbers have to be printable.
+    #[test]
+    fn a_clamp_gives_a_finite_value_inside_its_bounds_whatever_it_reads() {
+        let b = BOUNDS.layout;
+        for bound in [
+            b.chapter_heading_ornament_opacity,
+            b.divider_ornament_opacity,
+            b.divider_ornament_height_mm,
+        ] {
+            for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, bound.default] {
+                assert_eq!(bound.clamp(value), bound.default, "{value}");
+            }
+            assert_eq!(bound.clamp(bound.min - 1.0), bound.min);
+            assert_eq!(bound.clamp(bound.max + 1.0), bound.max);
+        }
+
+        let asset = Some(AssetId("vine".into()));
+        for (opacity, faded) in [
+            (f64::NAN, None),
+            (-3.0, Some(0.1)),
+            (0.0, Some(0.1)),
+            (0.4, Some(0.4)),
+            (7.0, None),
+        ] {
+            let layout = LayoutSpec {
+                chapter_heading_ornament_asset: asset.clone(),
+                chapter_heading_ornament_position: ChapterHeadingOrnamentPosition::Behind,
+                chapter_heading_ornament_height_mm: f64::NAN,
+                chapter_heading_ornament_opacity: opacity,
+                divider_ornament_asset: asset.clone(),
+                divider_ornament_position: ChapterHeadingOrnamentPosition::Behind,
+                divider_ornament_height_mm: f64::NAN,
+                divider_ornament_opacity: opacity,
+                ..LayoutSpec::default()
+            };
+            let printed: Vec<_> = layout
+                .title_ornaments()
+                .map(|ornament| (ornament.fade(), ornament.height_mm))
+                .collect();
+            let heights = [
+                b.chapter_heading_ornament_height_mm.default,
+                b.divider_ornament_height_mm.default,
+            ];
+            assert_eq!(printed, heights.map(|h| (faded, h)), "opacity {opacity}");
         }
     }
 

@@ -704,6 +704,78 @@ describe('Output tracks the accepted book revision', () => {
     }
   });
 
+  it.each<[string, TypographyPatch]>([
+    ['a body size', { font_size_pt: 12 }],
+    ['a title', { title: 'Second printing' }],
+  ])('leaves the sheets out of date when a thickness write answers before %s edit the engine took first', async (_, patch) => {
+    const { handle, client, state, saved } = await openVersionedBook();
+    const late = holdReply(client.setTypography);
+    try {
+      const old = selectCurrentSheets(state())!;
+      const writing = state().updateTypography(patch, false);
+      await late.entered;
+
+      expect(await state().updateImposition({ paper_caliper_mm: 0.2 })).toBe(true);
+      expect(saved().state_version).toBe(old.state_version + 2);
+      expect(state().volumeSettings).toMatchObject({
+        state_version: saved().state_version, paper_caliper_mm: 0.2,
+      });
+      expect(selectCurrentSheets(state())).toBeNull();
+
+      late.release();
+      expect(await writing).toBe(true);
+      expect(state()).toMatchObject(retired);
+      const sheets = await state().imposeActiveVolume();
+      expect(sheets?.state_version).toBe(saved().state_version);
+      expect(selectCurrentSheets(state())).toBe(sheets);
+    } finally {
+      late.release();
+      handle.dispose();
+    }
+  });
+
+  it.each<[string, boolean, (c: QuireClient) => Promise<unknown>]>([
+    // The other client writes through the same engine, and this store never hears of it.
+    ['another client changed the book first', true, (c) => c.configureImage('figure.png', { grayscale: true })],
+    ['its reply went missing', false, async (c) => {
+      const write = c.setImposition;
+      vi.spyOn(c, 'setImposition').mockImplementationOnce(async (...args) => {
+        await write(...args);
+        throw new QuireError('offline', 'network_error');
+      });
+    }],
+  ])('imposes again for a thickness write when %s', async (_, accepted, interfere) => {
+    const { handle, client, state, saved } = await openVersionedBook();
+    try {
+      const old = selectCurrentSheets(state())!;
+      await interfere(client);
+      expect(await state().updateImposition({ paper_caliper_mm: 0.2 })).toBe(accepted);
+      expect(state().volumeSettings).toMatchObject({
+        state_version: saved().state_version, paper_caliper_mm: 0.2,
+      });
+      expect(state().imposedOutput?.state_version).toBe(old.state_version);
+      expect(selectCurrentSheets(state())).toBeNull();
+
+      await vi.waitFor(() => expect(selectCurrentSheets(state())?.state_version).toBe(saved().state_version));
+      expect(client.imposePdf).toHaveBeenCalledTimes(2);
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  // The title page prints these lines, so they move the pages as much as the layout does.
+  it.each(['title', 'subtitle', 'author_line'] as const)('retires the pages once a print write shows another %s', async (line) => {
+    const { handle, client, state } = await openVersionedBook();
+    try {
+      await client.setTypography(1, { [line]: 'Second printing' });
+      expect(await state().updateImposition({ paper_caliper_mm: 0.2 })).toBe(true);
+      expect(state().volumeSettings?.[line]).toBe('Second printing');
+      expect(state()).toMatchObject(retired);
+    } finally {
+      handle.dispose();
+    }
+  });
+
   it('keeps the sheets when an unchanged write answers before the engine refuses a queued edit', async () => {
     const { handle, client, state } = await openVersionedBook();
     let refuse!: () => void;
@@ -2007,6 +2079,7 @@ describe('createStudioStore (layout, compile & dialog handoffs)', () => {
         setImposition: vi.fn(async (_volId, patch) => {
           settings = {
             ...settings,
+            state_version: settings.state_version + 1,
             paper_caliper_mm: patch.paper_caliper_mm ?? settings.paper_caliper_mm,
             imposition: {
               ...settings.imposition,

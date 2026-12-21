@@ -554,6 +554,21 @@ describe('inspectorWarnings', () => {
     expect(distinctIndexes).toHaveLength(2);
   });
 
+  it('keeps one warning for each title whose ornament could not be faded, when both use the same picture', () => {
+    const unfaded = (['chapter_heading_ornament', 'divider_ornament'] as const).map((role) => ({
+      code: 'general' as const,
+      message: 'Behind-title ornament could not be faded',
+      informational: false,
+      detail: { kind: 'heading_ornament_not_faded' as const, role, asset_id: 'vine.svg' },
+    }));
+    // The settings and the typeset book both report them.
+    const reported = { warnings: [], structured_warnings: unfaded };
+    for (const { locale, i18n } of testCatalogs) {
+      const kept = collectEngineWarnings({ volumeSettings: reported, diagnostics: reported }, i18n);
+      expect(kept, locale).toEqual(unfaded);
+    }
+  });
+
   const translators = [
     { locale: 'en', tr: t },
     { locale: 'pt-BR', tr: pt },

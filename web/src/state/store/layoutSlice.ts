@@ -68,9 +68,11 @@ function refreshBindingWarnings(output: RenderedSheets, settings: VolumeSettings
   };
 }
 
-/** The layout and contents settings decide the printed pages, whichever write moved them. */
+/** The title page lines, the layout and the contents settings decide the printed pages, whichever
+ * write moved them. */
 function pagesMoved(before: VolumeSettingsView, after: VolumeSettingsView): boolean {
-  const pages = ({ layout, toc }: VolumeSettingsView) => JSON.stringify([layout, toc]);
+  const pages = ({ title, subtitle, author_line, layout, toc }: VolumeSettingsView) =>
+    JSON.stringify([title, subtitle, author_line, layout, toc]);
   return pages(before) !== pages(after);
 }
 
@@ -347,7 +349,10 @@ export function createLayoutSlice(
               }
               return true;
             }
+            // In manual creep a new thickness moves no ink. The core counts every commit, so a gap
+            // after the settings this write started from is a change the sheets do not show.
             const caliperOnly =
+              acknowledged && prior?.state_version === updated.state_version - 1 &&
               isCaliperOnlyPatch(nextPatch) && updated.imposition.creep_mode !== 'auto';
             if (!caliperOnly && rt.lastImposedMeta?.volumeId === volId && !rt.lastImposedMeta.stale) {
               rt.lastImposedMeta = { ...rt.lastImposedMeta, stale: true };
@@ -384,14 +389,12 @@ export function createLayoutSlice(
 
             syncCompiledPlan(updated);
 
-            if (caliperOnly) {
-              // The same ink still serves the new thickness, but only if it was current before
-              // this write: another one that is still settling can have superseded it.
-              const sheets = state.imposedOutput;
-              if (prior && sheets && !state.reimposeOwed && sheets.state_version === prior.state_version &&
-                  JSON.stringify(sheets.imposition) === JSON.stringify(updated.imposition)) {
-                set({ imposedOutput: refreshBindingWarnings(sheets, updated) });
-              }
+            // The same ink still serves the new thickness, but only if it was current before this
+            // write: another one that is still settling can have superseded it.
+            const sheets = state.imposedOutput;
+            if (caliperOnly && sheets && !state.reimposeOwed && sheets.state_version === prior.state_version &&
+                JSON.stringify(sheets.imposition) === JSON.stringify(updated.imposition)) {
+              set({ imposedOutput: refreshBindingWarnings(sheets, updated) });
               return true;
             }
 

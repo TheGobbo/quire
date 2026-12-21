@@ -567,12 +567,16 @@ export const STEPS: readonly TutorialStep[] = [
     body: 'tutorial.step.spreads.body',
     teaches: ['spread', 'text_view'],
     requires: [],
-    // Both page counters start at 1 with no position carried over from Text view, so a return
+    // Both page counters start at 1 with no position carried over from another view, so a return
     // from the `edit` step cannot leave a page turn pending that ticks the first row by itself.
+    // Setting a page counts as the reader's own navigation. A book still on its opening spread is
+    // left alone, so its first Typeset shows the title page.
     starter: async (get) => {
+      const { canvasView, activeSpreadPage, previewSpreadPage } = get();
+      const elsewhere = canvasView !== 'spread';
       get().switchCanvasView('spread', { syncPosition: false });
-      get().setActiveSpreadPage(1);
-      get().setPreviewSpreadPage(1);
+      if (elsewhere || activeSpreadPage !== 1) get().setActiveSpreadPage(1);
+      if (elsewhere || previewSpreadPage !== 1) get().setPreviewSpreadPage(1);
     },
     rows: [
       {

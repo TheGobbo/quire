@@ -574,13 +574,15 @@ fn an_ornament_that_cannot_be_faded_is_reported_for_its_own_slot() {
 }
 
 /// The settings always report the ornament's print resolution. The compiled book reports it on
-/// the first divider that prints it, and a replacement is measured only while one does.
+/// the first divider that prints it, and a replacement is measured only while one does. Artwork
+/// that does not load covers no divider.
 #[test]
 fn divider_ornament_resolution_follows_the_dividers_that_print_it() {
     let stamp = AssetId("stamp.png".into());
     let mut assets = AssetStore::default();
     assets.insert(stamp.0.clone(), "image/png", common::make_png(32, 32));
     let plate = assets.insert("plate.png", "image/png", common::make_png(1200, 1600));
+    let bad = assets.insert("bad.png", "image/png", b"not a picture".to_vec());
     let Some(mut session) = common::make_session(divided_work(assets), true) else {
         return;
     };
@@ -603,17 +605,26 @@ fn divider_ornament_resolution_follows_the_dividers_that_print_it() {
             .unwrap();
         (review.rows[0].dpi_before, review.rows[0].dpi_after)
     };
-    for covered in [vec![], vec![10], vec![10, 20]] {
-        let first = [10, 20].into_iter().find(|id| !covered.contains(id));
+    // The artwork of the outer and the inner divider.
+    for artwork in [
+        [None, None],
+        [Some(&plate), None],
+        [Some(&plate), Some(&plate)],
+        [Some(&bad), Some(&plate)],
+        [Some(&plate), Some(&bad)],
+    ] {
+        let dividers = [10, 20].into_iter().zip(artwork);
+        let first = dividers
+            .clone()
+            .find_map(|(id, art)| (art != Some(&plate)).then_some(id));
         let settings = session
             .set_typography(
                 1,
                 TypographyPatch {
                     divider_ornament_asset: Some(Some(stamp.clone())),
                     divider_ornament_height_mm: Some(20.32),
-                    divider_page_assets: covered
-                        .iter()
-                        .map(|id| (NodeId(*id), Some(plate.clone())))
+                    divider_page_assets: dividers
+                        .map(|(id, art)| (NodeId(id), art.cloned()))
                         .collect(),
                     ..Default::default()
                 },
@@ -638,7 +649,7 @@ fn divider_ornament_resolution_follows_the_dividers_that_print_it() {
         assert_eq!(
             printed.map(|d| d.effective_dpi),
             first.map(|_| Some(40.0)),
-            "{covered:?}"
+            "{artwork:?}"
         );
         assert_eq!(
             batch(&mut session),
@@ -646,7 +657,7 @@ fn divider_ornament_resolution_follows_the_dividers_that_print_it() {
                 Some(_) => (Some(40.0), Some(80.0)),
                 None => (None, None),
             },
-            "{covered:?}"
+            "{artwork:?}"
         );
     }
 }
