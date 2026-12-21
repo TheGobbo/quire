@@ -1088,7 +1088,9 @@ export interface StudioRuntime {
   lastSyncedSpreadSeq: number;
   textNavSeq: number;
   lastSyncedTextSeq: number;
-  lastNavSource: 'spread' | 'text' | null;
+  sheetNavSeq: number;
+  lastSyncedSheetSeq: number;
+  lastNavSource: 'spread' | 'text' | 'imposed' | null;
   textScrollToken: number;
   textReadingBlockByNode: Map<number, number>;
   /** Opening baseline text/markup captured when a text draft starts, for save conflict checks. */

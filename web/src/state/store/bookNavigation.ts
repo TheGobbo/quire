@@ -1,4 +1,5 @@
 import type { QuireClient } from '@/client/types';
+import { compileLandingPage, selectionPageInput } from '@/features/canvas/readingSync';
 import { chapterLocation } from '@/state/structureTree';
 import { cacheCompiledVolume, MEMORY_PROFILE_VIEW, STUDIO_READ_CHAPTER_OPTS } from './helpers';
 import { renderedSheets, showSheets } from './renderedSheets';
@@ -34,11 +35,19 @@ export function createBookNavigation(
       const settings = get().volumeSettings;
       const imposed = settings ? renderedSheets(settings, await client.imposePdf(pick.volumeId)) : null;
       if (!current()) return get().projectGen === pick.gen;
+      const curState = get();
+      const leafId = curState.selectedNodeId !== null
+        ? chapterLocation(curState.structure, curState.selectedNodeId).leafId
+        : curState.activeChapter?.node_id ?? null;
+      const readingBlock = leafId !== null ? (rt.textReadingBlockByNode.get(leafId) ?? 0) : 0;
       set((s) => ({
         compiledPdfBytes: s.memoryProfile === 'low_memory' ? null : s.compiledPdfBytes,
-        ...showSheets(s, imposed),
+        ...showSheets(s, imposed, { readingBlock, lastNavSource: rt.lastNavSource }),
         compileState: 'ready',
       }));
+      rt.lastSyncedSpreadSeq = rt.spreadNavSeq;
+      rt.lastSyncedTextSeq = rt.textNavSeq;
+      rt.lastSyncedSheetSeq = rt.sheetNavSeq;
       return true;
     } catch (err) {
       if (!current()) return get().projectGen === pick.gen;
@@ -231,18 +240,35 @@ export function createBookNavigation(
           return loadInitialSheets(client, pick, async (current) => {
             const compiled = await client.compileBook(volumeId, { fetchPdf: false });
             if (!current()) return;
+            const s = get();
+            const leafId = s.selectedNodeId !== null
+              ? chapterLocation(s.structure, s.selectedNodeId).leafId
+              : s.activeChapter?.node_id ?? null;
+            const landingPage = compileLandingPage({
+              ...selectionPageInput(s, {
+                diagnostics: compiled.diagnostics,
+                readingBlock: leafId !== null ? (rt.textReadingBlockByNode.get(leafId) ?? 0) : 0,
+              }),
+              volumeId,
+              activeSpreadPage: s.activeSpreadPage,
+              preservePage: false,
+            });
             cacheCompiledVolume(
               rt.compiledByVol,
               volumeId,
               {
                 diagnostics: compiled.diagnostics,
                 compiledPdfBytes: compiled.pdfBytes,
-                activeSpreadPage: 1,
+                activeSpreadPage: landingPage,
               },
-              get().memoryProfile,
-              get().isPdfProject,
+              s.memoryProfile,
+              s.isPdfProject,
             );
-            set({ diagnostics: compiled.diagnostics, compiledPdfBytes: compiled.pdfBytes });
+            set({
+              diagnostics: compiled.diagnostics,
+              compiledPdfBytes: compiled.pdfBytes,
+              activeSpreadPage: landingPage,
+            });
             const compiledSettings = await client.getVolumeSettings(volumeId);
             if (!current()) return;
             set({ volumeSettings: h.withQueuedOptimistic(volumeId, compiledSettings) });

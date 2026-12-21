@@ -881,4 +881,78 @@ test.describe('Close Book, ribbon/canvas coupling, Sheets impose card & Physical
       'tutorial-finish-shelf',
     ]);
   });
+
+  test('external chapter navigation auto-reveals in LeftPane and editing keeps Manuscript, Design, and Print synced', async ({
+    page,
+  }) => {
+    await openStudio(page, { width: 1366, height: 768 });
+    // 45 chapters ensure Chapter 42 sits well below the 768px LeftPane viewport and lands past Sheet 1.
+    const md = Array.from({ length: 45 }, (_, i) => {
+      const n = i + 1;
+      const needle = n === 42 ? 'quicksilver-beacon' : 'ordinary';
+      return `# Chapter ${n}\n\nParagraph one of chapter ${n} with ${needle} ink.\n\nParagraph two of chapter ${n}.\n`;
+    }).join('\n');
+    await page.getByTestId('input-import-file').setInputFiles({
+      name: 'forty-five.md',
+      mimeType: 'text/markdown',
+      buffer: Buffer.from(md, 'utf8'),
+    });
+    await expect(page.getByTestId('tree-node-1')).toBeVisible({ timeout: 20_000 });
+
+    // Switch to Manuscript and jump to Chapter 42 via Ribbon Find (off-screen in LeftPane).
+    await openTab(page, 'manuscript');
+    const findInput = page.getByTestId('ribbon-find');
+    await findInput.fill('quicksilver-beacon');
+    await expect(page.getByTestId('ribbon-find-count')).toContainText('of 1', { timeout: 15_000 });
+    await page.getByTestId('ribbon-find-next').click();
+
+    // LeftPane must auto-reveal Chapter 42 cleanly inside left-pane-scroll.
+    const ch42 = page.getByTestId('tree-node-42');
+    await expect(ch42).toHaveAttribute('aria-selected', 'true', { timeout: 15_000 });
+    await expect
+      .poll(async () =>
+        page.evaluate(() => {
+          const pane = document.querySelector<HTMLElement>('[data-testid="left-pane-scroll"]');
+          const row = document.querySelector<HTMLElement>('[data-testid="tree-node-42"]');
+          if (!pane || !row) return false;
+          const p = pane.getBoundingClientRect();
+          const r = row.getBoundingClientRect();
+          return pane.scrollTop > 200 && r.top >= p.top - 1 && r.bottom <= p.bottom + 1;
+        }),
+      )
+      .toBe(true);
+
+    // Edit block 0 in Chapter 42 so compile/impose must run fresh from Chapter 42.
+    await page.getByTestId('edit-block-42-0').press('Enter');
+    const editor = page.getByTestId('block-editor-42-0');
+    await editor.fill('Revised paragraph one of chapter 42 with quicksilver-beacon ink.');
+    await page.getByTestId('save-block-42-0').click();
+    await expect(page.getByTestId('block-prose-42-0')).toContainText('Revised paragraph one', {
+      timeout: 15_000,
+    });
+
+    // Switch Manuscript -> Print and impose fresh sheets: lands past Sheet 1 (NOT Sheet 1 Front!).
+    await openTab(page, 'print');
+    await page.getByTestId('ribbon-impose-view').click();
+    const studio = page.locator('[data-quire-studio]');
+    await expect(studio).toHaveAttribute('data-quire-compile-state', 'ready', { timeout: 45_000 });
+    await expect(page.getByTestId('imposed-sheet-stage')).toBeVisible({ timeout: 30_000 });
+    const imposedToolbar = page.getByTestId('imposed-toolbar');
+    const sheetNum = Number((await imposedToolbar.getAttribute('data-quire-sheet-index')) ?? '1');
+    expect(sheetNum).toBeGreaterThan(1);
+
+    // Switch Print -> Design (even with lazily fetched reading PDF): lands on Chapter 42's page (> 1).
+    await openTab(page, 'design');
+    await expect(page.getByTestId('spread-stage')).toBeVisible({ timeout: 30_000 });
+    const spreadPage = await page.evaluate(() => window.__quireAgent.getCraftTelemetry().activeSpreadPage);
+    expect(spreadPage).toBeGreaterThan(10);
+
+    // Manual sidebar scroll back to top must stay put when switching views without changing chapter.
+    await page.getByTestId('left-pane-scroll').evaluate((el) => {
+      el.scrollTop = 0;
+    });
+    await openTab(page, 'manuscript');
+    const scrollAfter = await page.getByTestId('left-pane-scroll').evaluate((el) => el.scrollTop);
+    expect(scrollAfter).toBe(0);
+  });
 });

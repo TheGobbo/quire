@@ -1,5 +1,20 @@
-import type { BookDiagnostics, ChapterMetrics } from '@/client/types';
-import { spreadStart } from './spreadMath';
+import type {
+  BookDiagnostics,
+  ChapterMetrics,
+  ChapterView,
+  DuplexMode,
+  SignaturePlan,
+  StructureReport,
+} from '@/client/types';
+import { chapterLocation } from '@/state/structureTree';
+import { signatureOfSheet } from './signatureRuns';
+import {
+  decodeOutputSide,
+  encodeOutputSide,
+  sheetIndexForPage,
+  sheetLocationForPage,
+  spreadStart,
+} from './spreadMath';
 
 export interface SpreadChapterHit {
   chapter: ChapterMetrics;
@@ -10,6 +25,50 @@ export interface SpreadChapterHit {
 export interface TextDraftTarget {
   nodeId: number;
   blockIndex: number;
+}
+
+export interface SelectionPageInput {
+  diagnostics: BookDiagnostics | null | undefined;
+  structure: StructureReport | null | undefined;
+  nodeId: number | null;
+  chapter?: Pick<ChapterView, 'node_id' | 'total_blocks'> | null;
+  readingBlock?: number;
+  /** 1-based page inside Quick Preview when matching the selected chapter. */
+  previewSpreadPage?: number;
+  chapterPreviewNodeId?: number | null;
+  /** Specific illustration occurrence key (`nodeId:blockIndex`) when jumping to a figure. */
+  occurrenceKey?: string;
+}
+
+/** Minimal store state shape accepted by the cross-view position helpers. */
+export interface ReadingPositionSnapshot {
+  diagnostics: BookDiagnostics | null;
+  structure: StructureReport | null;
+  activeVolumeId: number;
+  selectedNodeId: number | null;
+  activeChapter: Pick<ChapterView, 'node_id' | 'total_blocks'> | null;
+  activeSpreadPage: number;
+  previewSpreadPage: number;
+  chapterPreview: { node_id: number } | null;
+}
+
+export interface SelectionPageTarget {
+  /** 1-based compiled book page. */
+  page: number;
+  kind: 'figure' | 'divider' | 'chapter';
+  chapter?: ChapterMetrics;
+  divider?: NonNullable<BookDiagnostics['special_pages']>[number];
+}
+
+export interface TargetSheetResolution {
+  /** 0-based output PDF side index (clamped when `outputPdfPages` is provided). */
+  sheetIndex: number;
+  /** 1-based physical sheet number and side holding the target page. */
+  location: { sheetNum: number; side: 'front' | 'back' };
+  /** True when the target's side was omitted by `fronts_only`/`backs_only` and we fell back to `shownSide`. */
+  omittedSide: boolean;
+  /** Physical side actually displayed at `sheetIndex`. */
+  shownSide: 'front' | 'back';
 }
 
 /** A printed page can contain several chapters. Keep the selected one while it is on that page. */
@@ -150,4 +209,231 @@ export function pickFirstDraftTarget(
     return a.blockIndex - b.blockIndex;
   });
   return eligible[0];
+}
+
+/**
+ * Resolves the 1-based compiled book page for the current selection (figure occurrence, container
+ * divider at block 0, or chapter with reading-block / preview-page offset). Returns `null` when
+ * uncompiled or when the selected item is excluded from the active compiled book.
+ */
+export function targetPageForSelection(input: SelectionPageInput): SelectionPageTarget | null {
+  const { diagnostics, structure, nodeId, chapter: activeChapter, occurrenceKey } = input;
+  if (!diagnostics || diagnostics.total_pages <= 0) return null;
+  const clamp = (page: number) => Math.max(1, Math.min(diagnostics.total_pages, Math.round(page)));
+  const loc = nodeId !== null ? chapterLocation(structure ?? null, nodeId) : null;
+  const leafId = loc ? loc.leafId : (activeChapter?.node_id ?? null);
+  const chapter = leafId !== null ? diagnostics.chapters.find((c) => c.node_id === leafId) : undefined;
+
+  if (occurrenceKey) {
+    const figPage = diagnostics.image_pages?.[occurrenceKey];
+    if (figPage !== undefined) {
+      return { page: clamp(figPage), kind: 'figure', chapter };
+    }
+  }
+
+  const readingBlock = Math.max(0, input.readingBlock ?? 0);
+  if (nodeId !== null && loc?.container && loc.volumeId !== null && readingBlock === 0) {
+    const divider = diagnostics.special_pages?.find(
+      (p) => p.kind === 'divider_page' && p.node_id === nodeId,
+    );
+    if (divider) {
+      return { page: clamp(divider.page), kind: 'divider', divider, chapter };
+    }
+  }
+
+  if (!chapter) return null;
+  if (readingBlock > 0 && activeChapter && activeChapter.node_id === leafId && activeChapter.total_blocks > 0) {
+    return {
+      page: clamp(blockIndexToSpreadPage(readingBlock, activeChapter.total_blocks, chapter.start_page, chapter.end_page)),
+      kind: 'chapter',
+      chapter,
+    };
+  }
+  if ((input.previewSpreadPage ?? 1) > 1 && input.chapterPreviewNodeId === leafId) {
+    return {
+      page: clamp(Math.min(chapter.end_page, chapter.start_page + Math.round(input.previewSpreadPage!) - 1)),
+      kind: 'chapter',
+      chapter,
+    };
+  }
+  return { page: clamp(chapter.start_page), kind: 'chapter', chapter };
+}
+
+/**
+ * True when the reader is still at the opening of the active book (first chapter, block 0,
+ * page 1 of Quick Preview), so a default compile lands on Page 1 (Title Page).
+ */
+export function isAtBookOpening(input: {
+  structure: StructureReport | null | undefined;
+  volumeId: number;
+  diagnostics: BookDiagnostics;
+  nodeId: number | null;
+  readingBlock: number;
+  previewSpreadPage: number;
+}): boolean {
+  if (input.readingBlock > 0 || input.previewSpreadPage > 1) {
+    return false;
+  }
+  if (input.nodeId === null) return true;
+  const loc = chapterLocation(input.structure ?? null, input.nodeId);
+  if (loc.container) return false;
+  const activeVol = input.structure?.volumes.find((v) => v.volume_id === input.volumeId);
+  const firstNode = activeVol?.first_node ?? input.diagnostics.chapters[0]?.node_id ?? null;
+  return firstNode !== null && input.nodeId === firstNode;
+}
+
+/**
+ * Computes the 1-based Spread page after compiling a book: preserves `activeSpreadPage` when
+ * `preservePage` is set, keeps Page 1 (Title Page) at book opening, and otherwise lands on
+ * `targetPageForSelection` (non-first chapter, container divider, reading block, or preview page).
+ */
+export function compileLandingPage(
+  input: SelectionPageInput & {
+    volumeId: number;
+    activeSpreadPage: number;
+    preservePage: boolean;
+  },
+): number {
+  const total = Math.max(1, input.diagnostics?.total_pages ?? 1);
+  const clamp = (page: number) => Math.max(1, Math.min(total, Math.round(page)));
+  if (input.preservePage) return clamp(input.activeSpreadPage);
+  if (!input.diagnostics) return 1;
+  const readingBlock = Math.max(0, input.readingBlock ?? 0);
+  const previewSpreadPage = input.previewSpreadPage ?? 1;
+  if (
+    isAtBookOpening({
+      structure: input.structure,
+      volumeId: input.volumeId,
+      diagnostics: input.diagnostics,
+      nodeId: input.nodeId,
+      readingBlock,
+      previewSpreadPage,
+    })
+  ) {
+    return 1;
+  }
+  const target = targetPageForSelection(input);
+  return target ? clamp(target.page) : 1;
+}
+
+/** Convenience adapter from a store snapshot to `SelectionPageInput`. */
+export function selectionPageInput(
+  state: ReadingPositionSnapshot,
+  overrides?: {
+    diagnostics?: BookDiagnostics | null;
+    nodeId?: number | null;
+    readingBlock?: number;
+    occurrenceKey?: string;
+  },
+): SelectionPageInput {
+  return {
+    diagnostics: overrides?.diagnostics !== undefined ? overrides.diagnostics : state.diagnostics,
+    structure: state.structure,
+    nodeId: overrides?.nodeId !== undefined ? overrides.nodeId : state.selectedNodeId,
+    chapter: state.activeChapter,
+    readingBlock: overrides?.readingBlock ?? 0,
+    previewSpreadPage: state.previewSpreadPage,
+    chapterPreviewNodeId: state.chapterPreview?.node_id ?? null,
+    occurrenceKey: overrides?.occurrenceKey,
+  };
+}
+
+/**
+ * Maps a 1-based compiled book page to the 0-based output PDF index in `plan`, accounting for
+ * `source_page_indices` (exclusions / custom ranges) and `fronts_only` / `backs_only` fallback.
+ */
+export function sheetIndexForTargetPage(
+  plan: SignaturePlan,
+  targetPage: number,
+  duplexMode: DuplexMode = 'duplex',
+  reverseManualBacks = true,
+  outputPdfPages?: number,
+): TargetSheetResolution | null {
+  const outputSide = (page: number) => sheetIndexForPage(plan, page, duplexMode, reverseManualBacks);
+  let logicalPage = targetPage;
+  const selected = plan.source_page_indices;
+  if (selected) {
+    // A later copy can print even when the first falls on an omitted side.
+    const source = targetPage - 1;
+    const printed = selected.findIndex((index, i) => index === source && outputSide(i + 1) !== null);
+    logicalPage = (printed >= 0 ? printed : selected.indexOf(source)) + 1;
+  }
+  const location = sheetLocationForPage(plan, logicalPage);
+  if (!location) return null;
+  const clamp = (idx: number) =>
+    outputPdfPages && outputPdfPages > 0 ? Math.max(0, Math.min(idx, outputPdfPages - 1)) : idx;
+  const exact = outputSide(logicalPage);
+  if (exact !== null) {
+    return {
+      sheetIndex: clamp(exact),
+      location,
+      omittedSide: false,
+      shownSide: location.side,
+    };
+  }
+  if (duplexMode === 'fronts_only' || duplexMode === 'backs_only') {
+    const shownSide = duplexMode === 'fronts_only' ? 'front' : 'back';
+    const fallbackIdx = encodeOutputSide(
+      location.sheetNum,
+      shownSide,
+      plan.total_sheets,
+      duplexMode,
+      reverseManualBacks,
+    );
+    return {
+      sheetIndex: clamp(fallbackIdx),
+      location,
+      omittedSide: true,
+      shownSide,
+    };
+  }
+  return null;
+}
+
+/**
+ * Sorted unique 1-based source pages printed on the physical sheet side at `activeSheetIndex`,
+ * alongside all sorted unique 1-based source pages on both sides of that physical sheet.
+ */
+export function sourcePagesOnSheet(
+  plan: SignaturePlan,
+  activeSheetIndex: number,
+  duplexMode: DuplexMode = 'duplex',
+  reverseManualBacks = true,
+): { sidePages: number[]; sheetPages: number[] } {
+  if (!plan.logical_pages || plan.total_sheets <= 0) {
+    return { sidePages: [], sheetPages: [] };
+  }
+  const { sheetNum, side } = decodeOutputSide(
+    activeSheetIndex,
+    plan.total_sheets,
+    duplexMode,
+    reverseManualBacks,
+  );
+  const sig = signatureOfSheet(plan, sheetNum);
+  if (sig <= 0) return { sidePages: [], sheetPages: [] };
+
+  const contentStart = plan.front_flyleaf_pages + plan.leading_blank_pages;
+  let sheetCursor = 0;
+  for (let i = 0; i < sig - 1; i += 1) {
+    sheetCursor += plan.sheets_per_sig[i];
+  }
+  const sigSheets = plan.sheets_per_sig[sig - 1] ?? 0;
+  const pageOffset = sheetCursor * plan.pages_per_sheet;
+  const pageCount = sigSheets * plan.pages_per_sheet;
+  const firstLogical = Math.max(0, pageOffset - contentStart);
+  const endLogical = Math.min(plan.logical_pages, pageOffset + pageCount - contentStart);
+
+  const sideSet = new Set<number>();
+  const sheetSet = new Set<number>();
+  for (let logical = firstLogical; logical < endLogical; logical += 1) {
+    const loc = sheetLocationForPage(plan, logical + 1);
+    if (!loc || loc.sheetNum !== sheetNum) continue;
+    const srcPage = (plan.source_page_indices?.[logical] ?? logical) + 1;
+    sheetSet.add(srcPage);
+    if (loc.side === side) sideSet.add(srcPage);
+  }
+  return {
+    sidePages: [...sideSet].sort((a, b) => a - b),
+    sheetPages: [...sheetSet].sort((a, b) => a - b),
+  };
 }

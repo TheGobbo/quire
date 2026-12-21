@@ -7,7 +7,7 @@ import { revealCurrentSignature, useActiveSignature } from '@/features/canvas/us
 import { SplitChaptersHint } from '@/features/splitChapters/SplitChaptersHint';
 import { SectionMenu } from '@/features/structure/SectionMenu';
 import { pageRefFormatter, useI18n } from '@/i18n';
-import { bulkBoilerplateIds, findAncestorIds, hasOwnContent, nodeDisplayTitle, printedNodeIds } from '@/state/structureTree';
+import { bulkBoilerplateIds, findAncestorIds, findNodeSummary, hasOwnContent, nodeDisplayTitle, printedNodeIds } from '@/state/structureTree';
 import { type LeftPaneTab, useStudioShallow } from '@/state/studioStore';
 import { QBadge, QButton, QPendingSpinner, QSegmentedControl, QTree, QTreeItem } from '@/ui';
 import styles from './LeftPane.module.css';
@@ -759,6 +759,28 @@ function ChaptersView({
     compiledDiagnostics: s.canvasView === 'edit' ? null : s.diagnostics,
   }));
   const [signaturesOpen, setSignaturesOpen] = useState(true);
+  // Reveal the active chapter on mount (reopening Chapters tab, drawer, or new project) and
+  // whenever `selectedNodeId` changes, never when the same selected row merely moves between
+  // folders via include/exclude (where `useMovedChapterFocus` owns focus and `preventScroll`).
+  const [revealState, setRevealState] = useState(() => ({
+    nodeId: selectedNodeId,
+    token: selectedNodeId !== null ? 1 : 0,
+    doneToken: 0,
+  }));
+  if (selectedNodeId !== revealState.nodeId) {
+    setRevealState((prev) => ({
+      nodeId: selectedNodeId,
+      token: selectedNodeId !== null ? prev.token + 1 : prev.token,
+      doneToken: prev.doneToken,
+    }));
+  }
+  const pendingRevealToken =
+    revealState.nodeId !== null && revealState.token > revealState.doneToken
+      ? revealState.token
+      : null;
+  const markRevealed = useCallback((token: number) => {
+    setRevealState((prev) => (prev.doneToken >= token ? prev : { ...prev, doneToken: token }));
+  }, []);
   // Spread shows each compiled row's opening page; Print maps that opening page to its signature;
   // Manuscript keeps word counts on every row.
   const startPages = useMemo(
@@ -774,8 +796,16 @@ function ChaptersView({
     folders;
 
   // Folders need every printed chapter's metadata, or books past the tree window render empty.
-  // A failed load says so and offers a retry instead of a "Loading" note that never ends.
-  const needsFullTree = shelves !== null && structure.tree_truncated;
+  // A selection outside a truncated single-book outline also expands the outline so LeftPane can
+  // highlight and auto-reveal the active chapter.
+  const selectedMissingFromTree = useMemo(
+    () =>
+      structure.tree_truncated &&
+      selectedNodeId !== null &&
+      findNodeSummary(structure.tree, selectedNodeId) === null,
+    [structure.tree, structure.tree_truncated, selectedNodeId],
+  );
+  const needsFullTree = (shelves !== null && structure.tree_truncated) || selectedMissingFromTree;
   const [fullTreeFailed, setFullTreeFailed] = useState(false);
   const loadFullTree = useCallback(
     () =>
@@ -961,6 +991,8 @@ function ChaptersView({
           value={selectedValue}
           expanded={expandedIds}
           onExpandedChange={setExpandedIds}
+          revealToken={pendingRevealToken}
+          onRevealed={markRevealed}
           testId="literary-tree"
           onChange={NOOP_SELECT}
           onActivate={activateRow}
@@ -1062,6 +1094,8 @@ function ChaptersView({
                   value={selectedVolId === id ? selectedValue : null}
                   expanded={expandedIds}
                   onExpandedChange={bookExpandedHandlers[bookIndex]}
+                  revealToken={selectedVolId === id ? pendingRevealToken : null}
+                  onRevealed={markRevealed}
                   testId={`book-tree-${id}`}
                   onChange={NOOP_SELECT}
                   onActivate={activateRow}
@@ -1122,6 +1156,8 @@ function ChaptersView({
                 renderItem={renderExcludedItem}
                 ariaLabel={t('pane.excludedSection', { count: shelves.excluded.length })}
                 value={selectedVolId === null ? selectedValue : null}
+                revealToken={selectedVolId === null ? pendingRevealToken : null}
+                onRevealed={markRevealed}
                 testId="excluded-tree"
                 onChange={NOOP_SELECT}
                 onActivate={activateRow}

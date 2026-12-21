@@ -1450,13 +1450,17 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     });
     await expect(page.getByTestId('craft-inspector')).not.toContainText(/Done:/);
 
-    // Test Print shows blank versos explicitly rather than silently skipping them.
+    // Recompiling keeps the reader on the tuned chapter instead of resetting to Page 1.
     await page.getByTestId('craft-inspector-close').click();
-    await page.getByTestId('btn-next-spread').click();
+    await expect(page.getByTestId('spread-indicator')).not.toContainText(/^Page 1 of /);
+
+    // Jump to Chapter 1 (spread 2-3): Test Print shows blank versos explicitly rather than skipping them.
+    await page.getByTestId('tree-node-1').click();
     await page.getByTestId('btn-open-test-print').click();
     const testPrint = page.getByTestId('test-print-dialog');
     await expect(testPrint).toBeVisible();
     await expect(page.getByTestId('test-print-pick-p2')).toContainText('(blank)');
+    await page.getByTestId('test-print-pick-p2').click();
     await expect(page.getByTestId('test-print-blank-note')).toBeVisible();
     await page.getByTestId('test-print-pick-p3').click();
     await expect(page.getByTestId('test-print-blank-note')).toBeHidden();

@@ -1,11 +1,12 @@
 import type { BookDiagnostics } from '@/client/generated/core';
 import { formatStructuredWarningAtPage, toStructuredList } from '@/client/humanizeError';
 import type { ImposedOutput, QuireClient } from '@/client/types';
-import { chapterOnPage } from '@/features/canvas/readingSync';
+import { chapterOnPage, compileLandingPage, selectionPageInput } from '@/features/canvas/readingSync';
 import { encodeOutputSide } from '@/features/canvas/spreadMath';
 import { countedWarnings } from '@/features/panels/inspectorWarnings';
 import { preflightSources, printPreflight } from '@/features/panels/printPreflight';
 import { comparingPageBreaks } from '@/features/tutorial/steps';
+import { chapterLocation } from '@/state/structureTree';
 import {
   cacheCompiledVolume,
   imposedFilenameSuffix,
@@ -274,20 +275,36 @@ export function createRenderSlice(
     return out?.diagnostics ?? null;
   };
 
+  const readingBlockForState = () => {
+    const s = get();
+    const leafId = s.selectedNodeId !== null
+      ? chapterLocation(s.structure, s.selectedNodeId).leafId
+      : s.activeChapter?.node_id ?? null;
+    return leafId !== null ? (rt.textReadingBlockByNode.get(leafId) ?? 0) : 0;
+  };
+
   /** Compiles the volume and stores its diagnostics and optional reading PDF; null once no longer current. */
   const compileVolume = async (
     client: QuireClient,
     volId: number,
     stillCurrent: () => boolean,
     fetchPdf = true,
-    requestedPage?: number,
+    opts?: { preservePage?: boolean },
   ) => {
     const out = fetchPdf
       ? await client.compileBook(volId)
       : await client.compileBook(volId, { fetchPdf: false });
     if (!stillCurrent()) return null;
-    const activeSpreadPage = requestedPage === undefined ? get().activeSpreadPage
-      : Math.max(1, Math.min(requestedPage, out.diagnostics.total_pages));
+    const s = get();
+    const activeSpreadPage = compileLandingPage({
+      ...selectionPageInput(s, {
+        diagnostics: out.diagnostics,
+        readingBlock: readingBlockForState(),
+      }),
+      volumeId: volId,
+      activeSpreadPage: s.activeSpreadPage,
+      preservePage: opts?.preservePage ?? false,
+    });
     cacheCompiledVolume(
       rt.compiledByVol,
       volId,
@@ -296,8 +313,8 @@ export function createRenderSlice(
         compiledPdfBytes: out.pdfBytes,
         activeSpreadPage,
       },
-      get().memoryProfile,
-      get().isPdfProject,
+      s.memoryProfile,
+      s.isPdfProject,
     );
     set({
       diagnostics: out.diagnostics,
@@ -541,10 +558,12 @@ export function createRenderSlice(
         const imposed = renderedSheets(settings, await client.imposePdf(volId));
         if (!current()) return null;
         const dropReading = get().memoryProfile === 'low_memory';
+        const hadPrior = get().imposedOutput !== null;
+        const readingBlock = readingBlockForState();
         set((s) => ({
           // Drop the reading PDF from React/pdf.js while viewing imposed sheets to halve JS RAM.
           compiledPdfBytes: dropReading ? null : s.compiledPdfBytes,
-          ...showSheets(s, imposed),
+          ...showSheets(s, imposed, { readingBlock, lastNavSource: rt.lastNavSource }),
           diagnostics:
             s.diagnostics && imposed.plan
               ? {
@@ -560,6 +579,13 @@ export function createRenderSlice(
               : s.diagnostics,
           compileState: 'ready',
         }));
+        if (!hadPrior) {
+          rt.lastSyncedSpreadSeq = rt.spreadNavSeq;
+          rt.lastSyncedTextSeq = rt.textNavSeq;
+          rt.lastSyncedSheetSeq = rt.sheetNavSeq;
+          const cached = rt.compiledByVol.get(volId);
+          if (cached) cached.activeSpreadPage = get().activeSpreadPage;
+        }
         return imposed;
       },
       automatic ? undefined : deps.i18n.t('busy.impose', { id: volId }),
@@ -704,15 +730,16 @@ export function createRenderSlice(
       const volId = get().activeVolumeId;
       if (!(await waitForPrint()) || !h.isStillActive(gen, volId)) return null;
       const current = captureOutput();
-      const requestedPage = preservePage ? get().activeSpreadPage : 1;
       set({ compileState: 'compiling' });
       const res = await runOutput(
         current,
         async (client) => {
-          const out = await compileVolume(client, volId, current, true, requestedPage);
+          const out = await compileVolume(client, volId, current, true, { preservePage });
           if (!out || !current()) return null;
           set({ compileState: 'ready' });
           rt.lastSyncedSpreadSeq = rt.spreadNavSeq;
+          rt.lastSyncedTextSeq = rt.textNavSeq;
+          rt.lastSyncedSheetSeq = rt.sheetNavSeq;
           h.pushToast(
             'ok',
             deps.i18n.tp('toast.compiled', out.diagnostics.signature_plan.total_sheets, {
@@ -745,6 +772,8 @@ export function createRenderSlice(
 
     setActiveSheetIndex: (idx) => {
       sheetNavigation += 1;
+      rt.sheetNavSeq += 1;
+      rt.lastNavSource = 'imposed';
       set({ activeSheetIndex: idx });
     },
 
@@ -770,6 +799,8 @@ export function createRenderSlice(
         spec.duplex_mode,
         spec.reverse_manual_backs,
       );
+      rt.sheetNavSeq += 1;
+      rt.lastNavSource = 'imposed';
       set({ activeSheetIndex: sheetIndex(side, sheets) });
     },
 

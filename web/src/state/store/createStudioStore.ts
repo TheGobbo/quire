@@ -131,6 +131,8 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
     lastSyncedSpreadSeq: 0,
     textNavSeq: 0,
     lastSyncedTextSeq: 0,
+    sheetNavSeq: 0,
+    lastSyncedSheetSeq: 0,
     lastNavSource: null,
     textScrollToken: 0,
     textReadingBlockByNode: new Map(),

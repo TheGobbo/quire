@@ -30,6 +30,13 @@ export interface QTreeProps<N extends QTreeNode = QTreeNode> {
   onActivate?: (value: string) => void;
   expanded?: string[];
   onExpandedChange?: (expanded: string[]) => void;
+  /**
+   * Controlled reveal token. When non-null and not yet fulfilled, scrolls `value` into view once
+   * the row is present and measured, then invokes `onRevealed(token)`. Omit to auto-reveal on any
+   * change to a non-null `value`.
+   */
+  revealToken?: number | null;
+  onRevealed?: (token: number) => void;
   ariaLabel: string;
   testId?: string;
 }
@@ -38,6 +45,8 @@ export interface QTreeProps<N extends QTreeNode = QTreeNode> {
 const OVERSCAN = 12;
 /** One-line row height when the `--q-tree-row-h` token cannot be read (server render). */
 const FALLBACK_ROW_PX = 28;
+/** Edge margin when auto-revealing an off-screen selection (matches `scrollElementIntoContainer`). */
+const REVEAL_EDGE_PAD_PX = 12;
 
 const EMPTY: string[] = [];
 const LabelEdges = React.createContext<ReturnType<typeof filenameEdges> | undefined>(undefined);
@@ -66,6 +75,8 @@ export function QTree<N extends QTreeNode>({
   onActivate,
   expanded,
   onExpandedChange,
+  revealToken,
+  onRevealed,
   ariaLabel,
   testId,
 }: QTreeProps<N>) {
@@ -131,6 +142,8 @@ export function QTree<N extends QTreeNode>({
   );
 
   const [range, setRange] = useState(() => windowRange(offsets, 0, FALLBACK_ROW_PX * OVERSCAN * 2, 0));
+  const [layoutReady, setLayoutReady] = useState(false);
+  const [hasViewport, setHasViewport] = useState(false);
   const offsetsRef = useRef(offsets);
   const scrollRafRef = useRef<number | null>(null);
   const updateRange = useCallback(() => {
@@ -151,12 +164,15 @@ export function QTree<N extends QTreeNode>({
     const root = body.parentElement;
     // The row height token and the gap change with the layout (a phone has taller rows).
     const readLayout = () => {
-      if (!root) return;
-      const style = getComputedStyle(root);
-      setGap(Number.parseFloat(style.rowGap) || 0);
-      const px = Number.parseFloat(style.getPropertyValue('--q-tree-row-h')) || FALLBACK_ROW_PX;
-      rowPxRef.current = px;
-      setRowPx(px);
+      if (root) {
+        const style = getComputedStyle(root);
+        setGap(Number.parseFloat(style.rowGap) || 0);
+        const px = Number.parseFloat(style.getPropertyValue('--q-tree-row-h')) || FALLBACK_ROW_PX;
+        rowPxRef.current = px;
+        setRowPx(px);
+      }
+      setHasViewport(Boolean(scroller && scroller.clientHeight > 0));
+      setLayoutReady(true);
     };
     readLayout();
     const observer = new ResizeObserver(() => {
@@ -213,20 +229,68 @@ export function QTree<N extends QTreeNode>({
   // Document order is row order, so a screen reader and Tab meet the rows as they show.
   mounted.sort((a, b) => a - b);
 
-  /** Scrolls row `index` into view and mounts the rows around it. */
-  const revealRow = (index: number) => {
-    const body = bodyRef.current;
-    const scroller = scrollerRef.current;
-    if (!body || !scroller || index < 0 || index >= rows.length) return;
-    const viewTop = scroller.getBoundingClientRect().top;
-    const bodyTop = body.getBoundingClientRect().top;
-    const rowTop = bodyTop + offsets[index] + gapBefore(index);
-    const rowBottom = bodyTop + offsets[index + 1];
-    if (rowTop < viewTop) scroller.scrollTop -= viewTop - rowTop;
-    else if (rowBottom > viewTop + scroller.clientHeight)
-      scroller.scrollTop += rowBottom - (viewTop + scroller.clientHeight);
-    updateRange();
-  };
+  /** Scrolls row `index` into view (`block: 'nearest'`) and mounts the rows around it. */
+  const revealRow = useCallback(
+    (index: number, edgePad = 0) => {
+      const body = bodyRef.current;
+      const scroller = scrollerRef.current;
+      if (!body || !scroller || scroller.clientHeight <= 0 || index < 0 || index >= rows.length) {
+        return;
+      }
+      const viewTop = scroller.getBoundingClientRect().top;
+      const viewBottom = viewTop + scroller.clientHeight;
+      const bodyTop = body.getBoundingClientRect().top;
+      const rowTop = bodyTop + offsetsRef.current[index] + gapBefore(index);
+      const rowBottom = bodyTop + offsetsRef.current[index + 1];
+      const pad = edgePad > 0 ? Math.min(edgePad, Math.floor(scroller.clientHeight / 4)) : 0;
+      let delta = 0;
+      if (rowTop < viewTop) {
+        delta = rowTop - viewTop - pad;
+      } else if (rowBottom > viewBottom) {
+        delta = rowBottom - viewBottom + pad;
+        if (rowTop - delta < viewTop) delta = rowTop - viewTop - pad;
+      }
+      if (delta !== 0) {
+        const rawNext = Math.max(0, Math.round(scroller.scrollTop + delta));
+        const maxScroll = scroller.scrollHeight - scroller.clientHeight;
+        scroller.scrollTop = maxScroll > 0 ? Math.min(maxScroll, rawNext) : rawNext;
+      }
+      updateRange();
+    },
+    [rows.length, gapBefore, updateRange],
+  );
+
+  const lastRevealedTokenRef = useRef<number | null>(null);
+  const lastRevealedValueRef = useRef<string | null>(null);
+  const onRevealedRef = useRef(onRevealed);
+  useLayoutEffect(() => {
+    onRevealedRef.current = onRevealed;
+  }, [onRevealed]);
+
+  // Auto-reveal controlled selection once mounted, measured, and present in `rows`, without
+  // fighting subsequent manual scrolling once a given selection/token has been revealed.
+  useLayoutEffect(() => {
+    if (value === null) {
+      if (revealToken === undefined) lastRevealedValueRef.current = null;
+      return;
+    }
+    if (!layoutReady || !hasViewport) return;
+    const controlled = revealToken !== undefined;
+    if (controlled) {
+      if (revealToken === null || revealToken === lastRevealedTokenRef.current) return;
+    } else if (value === lastRevealedValueRef.current) {
+      return;
+    }
+    const index = indexOf.get(value);
+    if (index === undefined) return;
+    revealRow(index, REVEAL_EDGE_PAD_PX);
+    if (controlled) {
+      lastRevealedTokenRef.current = revealToken;
+      onRevealedRef.current?.(revealToken);
+    } else {
+      lastRevealedValueRef.current = value;
+    }
+  }, [value, revealToken, layoutReady, hasViewport, indexOf, revealRow]);
 
   /**
    * ArrowRight on an open branch and ArrowLeft to a scrolled-off parent: mount the destination row

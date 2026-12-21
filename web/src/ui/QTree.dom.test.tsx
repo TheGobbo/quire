@@ -190,4 +190,67 @@ describe('QTree off-screen zero mounting and StrictMode keyboard focus', () => {
     act(() => root.unmount());
     vi.unstubAllGlobals();
   });
+
+  it('auto-reveals an externally selected off-screen row and preserves subsequent manual scroll', () => {
+    const scroller = document.createElement('div');
+    scroller.style.overflowY = 'auto';
+    Object.defineProperty(scroller, 'clientHeight', { configurable: true, value: 240 });
+    Object.defineProperty(scroller, 'scrollHeight', { configurable: true, value: 2400 });
+    scroller.scrollTop = 0;
+    document.body.appendChild(scroller);
+
+    const mount = document.createElement('div');
+    scroller.appendChild(mount);
+    const root = createRoot(mount);
+
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      if (this === scroller) return domRect(0, 0, 260, 240);
+      if (
+        this.getAttribute('role') === 'tree' ||
+        this.parentElement?.getAttribute('role') === 'tree'
+      ) {
+        return domRect(0, -scroller.scrollTop, 260, 2400);
+      }
+      return domRect(0, 0, 260, 28);
+    });
+
+    const items = makeNestedNodes(80);
+    const renderTree = (value: string | null) => (
+      <QTree
+        items={items}
+        value={value}
+        expanded={['part-1']}
+        onChange={() => {}}
+        ariaLabel="Chapters"
+        renderItem={(node) => (
+          <QTreeItem
+            value={node.value}
+            label={node.label}
+            branch={node.children !== undefined}
+            testId={`row-${node.value}`}
+          />
+        )}
+      />
+    );
+
+    act(() => root.render(renderTree('ch-1')));
+    expect(scroller.scrollTop).toBe(0);
+
+    // Selecting row ch-60 (index 60 -> 1680..1708px) scrolls it cleanly into the 240px viewport.
+    act(() => root.render(renderTree('ch-60')));
+    const rowTop = 60 * 28 - scroller.scrollTop;
+    const rowBottom = 61 * 28 - scroller.scrollTop;
+    expect(scroller.scrollTop).toBeGreaterThan(1000);
+    expect(rowTop).toBeGreaterThanOrEqual(0);
+    expect(rowBottom).toBeLessThanOrEqual(240);
+
+    // Manual scroll back to top must stay put across unrelated re-renders while value is unchanged.
+    scroller.scrollTop = 0;
+    act(() => root.render(renderTree('ch-60')));
+    expect(scroller.scrollTop).toBe(0);
+
+    act(() => root.unmount());
+  });
 });

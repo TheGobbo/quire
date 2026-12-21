@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { createBrowserDraftStore } from '@/client/draftStore';
 import { createVirtualBrowser } from '@/client/testBrowserStorage';
 import { QuireError, type HistoryScope } from '@/client/types';
+import { decodeOutputSide } from '@/features/canvas/spreadMath';
 import { createStudioStore } from './createStudioStore';
 import { LEFT_PANE_DRAWER_MAX_WIDTH } from './helpers';
 import type { StudioStore } from './types';
@@ -2083,5 +2084,260 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
     expect(store.getState().structure?.undo_depth).toBe(1);
     expect(store.getState().hasUnsavedChanges).toBe(true);
     handle.dispose();
+  });
+
+  it('keeps reading position synced across Manuscript, Design, and Print after edits, compiles, fresh imposes, and lazy PDF fetches', async () => {
+    const base = makeEpubReport();
+    const leaf = (id: number) => ({
+      ...base.tree[0]!,
+      id,
+      title: `Chapter ${id}`,
+      block_count: 20,
+    });
+    // Two books: Book 1 has Chapters 1..2; Book 2 has Chapters 86..89 (modeling Book 5 Chapter 89).
+    const book1Ids = [1, 2];
+    const book2Ids = [86, 87, 88, 89];
+    const sigPlanFor = (pages: number) => ({
+      ...BASE_SIGNATURE_PLAN,
+      logical_pages: pages,
+      padded_pages: Math.ceil(pages / 16) * 16,
+      blank_pages: Math.ceil(pages / 16) * 16 - pages,
+      trailing_blank_pages: Math.ceil(pages / 16) * 16 - pages,
+      pages_per_sheet: 4,
+      minimum_sheets: Math.ceil(pages / 4),
+      total_sheets: Math.ceil(pages / 16) * 4,
+      sheets_per_sig: Array.from({ length: Math.ceil(pages / 16) }, () => 4),
+    });
+    const report = makeEpubReport({
+      total_nodes: book1Ids.length + book2Ids.length,
+      chapter_count: book1Ids.length + book2Ids.length,
+      tree: [...book1Ids, ...book2Ids].map(leaf),
+      volumes: [
+        {
+          ...base.volumes[0]!,
+          volume_id: 1,
+          title: 'Book 1',
+          chapter_count: book1Ids.length,
+          node_count: book1Ids.length,
+          first_node: book1Ids[0],
+          last_node: book1Ids[book1Ids.length - 1],
+          node_ids: book1Ids,
+          estimated_signature_plan: sigPlanFor(16),
+        },
+        {
+          ...base.volumes[0]!,
+          volume_id: 2,
+          title: 'Book 2',
+          chapter_count: book2Ids.length,
+          node_count: book2Ids.length,
+          first_node: book2Ids[0],
+          last_node: book2Ids[book2Ids.length - 1],
+          node_ids: book2Ids,
+          estimated_signature_plan: sigPlanFor(32),
+        },
+      ],
+    });
+    const makeBlocks = (nodeId: number) =>
+      Array.from({ length: 20 }, (_, i) => ({
+        index: i,
+        kind: 'paragraph' as const,
+        text: `Chapter ${nodeId} paragraph ${i}`,
+      }));
+    const compileFor = (volId: number) => {
+      const ids = volId === 1 ? book1Ids : book2Ids;
+      // Page 1 = Title Page, Page 2 = Blank verso, chapters take 6 pages each starting at page 3.
+      const totalPages = 2 + ids.length * 6;
+      const plan = sigPlanFor(totalPages);
+      return {
+        totalPages,
+        plan,
+        chapters: ids.map((id, idx) => ({
+          node_id: id,
+          title: `Chapter ${id}`,
+          start_page: 3 + idx * 6,
+          end_page: 8 + idx * 6,
+          page_span: 6,
+          trailing_lines: 14,
+          trailing_fill_ratio: 0.6,
+        })),
+      };
+    };
+    const settingsByVol = new Map<number, ReturnType<typeof makeTestVolumeSettings>>([
+      [1, { ...makeTestVolumeSettings(), volume_id: 1 }],
+      [2, { ...makeTestVolumeSettings(), volume_id: 2 }],
+    ]);
+    let pageRangeOverride: string | null = null;
+    const mockClient = createMockClient({
+      importManuscript: vi.fn(async () => report),
+      inspectStructure: vi.fn(async () => report),
+      getVolumeSettings: vi.fn(async (volId: number) => ({
+        ...settingsByVol.get(volId)!,
+        imposition: {
+          ...settingsByVol.get(volId)!.imposition,
+          page_range: pageRangeOverride,
+        },
+      })),
+      readChapter: vi.fn(async (nodeId: number, offset = 0, limit = 80) => ({
+        node_id: nodeId,
+        title: `Chapter ${nodeId}`,
+        kind: 'chapter' as const,
+        word_count: 1000,
+        total_blocks: 20,
+        blocks: makeBlocks(nodeId).slice(offset, offset + limit),
+      })),
+      compileBook: vi.fn(async (volId: number, opts?: { fetchPdf?: boolean }) => {
+        const info = compileFor(volId);
+        return {
+          diagnostics: {
+            total_pages: info.totalPages,
+            blank_verso_pages: [2],
+            estimated_spine_mm: 1.5,
+            chapters: info.chapters,
+            short_trailing_pages: [],
+            widows_and_orphans: [],
+            image_warnings: [],
+            signature_plan: info.plan,
+            warnings: [],
+            structured_warnings: [],
+          },
+          pdfBytes: opts?.fetchPdf === false ? null : new Uint8Array([0x25, 0x50, 0x44, 0x46]),
+        };
+      }),
+      imposePdf: vi.fn(async (volId: number) => {
+        const info = compileFor(volId);
+        const imp = settingsByVol.get(volId)!.imposition;
+        const plan = pageRangeOverride === '!1'
+          ? {
+              ...info.plan,
+              logical_pages: info.totalPages - 1,
+              source_page_indices: Array.from({ length: info.totalPages - 1 }, (_, i) => i + 1),
+            }
+          : info.plan;
+        return {
+          plan,
+          warnings: [],
+          pdfBytes: new Uint8Array([0x25, 0x50, 0x44, 0x46]),
+          outputPdfPages: imp.duplex_mode.endsWith('_only') ? plan.total_sheets : plan.total_sheets * 2,
+        };
+      }),
+      setImposition: vi.fn(async (volId: number, patch) => {
+        const prev = settingsByVol.get(volId)!;
+        const next = { ...prev, imposition: { ...prev.imposition, ...patch } };
+        settingsByVol.set(volId, next);
+        return next;
+      }),
+    });
+
+    const handle = createStudioStore({
+      createClient: async () => mockClient,
+      localStorage: null,
+      sessionStorage: null,
+      triggerDownload: vi.fn(),
+    });
+    const state = handle.store.getState;
+    try {
+      await state().connectClient();
+      await state().importManuscript(makeFile('epic.epub', [0x50, 0x4b, 0x03, 0x04]));
+
+      // (e) Fresh Book 1 initial compile at Chapter 1 block 0 still lands on Page 1 (Title Page),
+      // and fresh impose lands on Sheet 1 Front.
+      await state().compileActiveVolume();
+      expect(state().activeSpreadPage).toBe(1);
+      await state().imposeActiveVolume();
+      expect(state().activeSheetIndex).toBe(0);
+
+      // Navigate to Book 2 Chapter 89 (pages 21..26), edit block 12 in Manuscript -> invalidates compile.
+      await state().selectNode(89, true);
+      expect(state().activeVolumeId).toBe(2);
+      expect(state().selectedNodeId).toBe(89);
+      state().setTextDraft('89:12', 'Revised block 12 in Chapter 89');
+      expect(await state().applyTextDraft('89:12')).toBe(true);
+      expect(state().diagnostics).toBeNull();
+      expect(state().imposedOutput).toBeNull();
+
+      // (a) Compiling after the Manuscript edit lands directly on Chapter 89's page for block 12
+      // (21 + floor(12 * 6 / 20) = 24), NOT Page 1!
+      await state().compileActiveVolume();
+      expect(state().activeSpreadPage).toBe(24);
+
+      // Edit block 12 again so diagnostics & imposedOutput are cleared (prior === null).
+      state().setTextDraft('89:12', 'Second revision in Chapter 89');
+      expect(await state().applyTextDraft('89:12')).toBe(true);
+      expect(state().diagnostics).toBeNull();
+      expect(state().imposedOutput).toBeNull();
+
+      // (b) Switching Manuscript -> Print and imposing fresh sheets lands directly on Chapter 89's
+      // imposed sheet AND updates activeSpreadPage to 24 (even though fetchPdf was false!).
+      state().setRibbonTab('print');
+      expect(state().canvasView).toBe('imposed');
+      const sheets = await state().imposeActiveVolume();
+      expect(sheets).not.toBeNull();
+      expect(state().compiledPdfBytes).toBeNull();
+      expect(state().activeSpreadPage).toBe(24);
+      const book2Plan = sheets!.plan!;
+      // Page 24 in a 32-page 4-sheets-per-sig folio plan lives in Signature 2, Sheet 8 Back.
+      expect(
+        decodeOutputSide(state().activeSheetIndex, book2Plan.total_sheets, 'duplex', true),
+      ).toEqual({ sheetNum: 8, side: 'back' });
+
+      // (c) Switching Print -> Design while compiledPdfBytes is still null (lazily fetched by
+      // StudioLifecycle) keeps activeSpreadPage on Chapter 89 (24)!
+      state().setRibbonTab('design');
+      expect(state().canvasView).toBe('spread');
+      expect(state().compiledPdfBytes).toBeNull();
+      expect(state().activeSpreadPage).toBe(24);
+
+      // Even if activeSpreadPage was stale (1) while diagnostics exist and compiledPdfBytes is null
+      // and textMoved is false, switching Manuscript -> Design still syncs to Chapter 89 (24)!
+      state().setRibbonTab('manuscript');
+      handle.store.setState({ activeSpreadPage: 1, compiledPdfBytes: null });
+      state().setRibbonTab('design');
+      expect(state().activeSpreadPage).toBe(24);
+
+      // (d) Turning Design to Chapter 86 (page 5) and switching Design -> Print jumps activeSheetIndex
+      // to the sheet holding page 5 (Sheet 3 Front in Signature 1).
+      state().setActiveSpreadPage(5);
+      state().setRibbonTab('print');
+      expect(
+        decodeOutputSide(state().activeSheetIndex, book2Plan.total_sheets, 'duplex', true),
+      ).toEqual({ sheetNum: 3, side: 'front' });
+
+      // Clicking Chapter 87 in Print jumps activeSheetIndex to page 9's sheet, then switching
+      // Print -> Design (with compiledPdfBytes === null) updates activeSpreadPage to Chapter 87 (9).
+      await state().selectNode(87);
+      expect(state().canvasView).toBe('imposed');
+      state().setRibbonTab('design');
+      expect(state().activeSpreadPage).toBe(9);
+
+      // Navigating signatures in Print (jumpToSignature(2)) and switching Print -> Design or Manuscript
+      // follows the inspected signature sheet!
+      state().setRibbonTab('print');
+      await state().jumpToSignature(2);
+      state().setRibbonTab('design');
+      expect(state().activeSpreadPage).toBe(17);
+
+      state().setRibbonTab('print');
+      await state().jumpToSignature(1);
+      state().setRibbonTab('manuscript');
+      await vi.waitFor(() => expect(state().activeChapter?.node_id).toBe(86));
+
+      // Fresh impose with source_page_indices (!1) + fronts_only fallback still lands cleanly on
+      // Chapter 89's printed sheet without resetting to Sheet 1.
+      await state().selectNode(89, true);
+      state().setTextDraft('89:12', 'Third revision');
+      expect(await state().applyTextDraft('89:12')).toBe(true);
+      pageRangeOverride = '!1';
+      await state().updateImposition({ duplex_mode: 'fronts_only', page_range: '!1' });
+      state().setRibbonTab('print');
+      const frontsSheets = await state().imposeActiveVolume();
+      expect(frontsSheets).not.toBeNull();
+      expect(state().activeSpreadPage).toBe(24);
+      // With !1, source page 24 shifts to logical page 23 -> Signature 2, Sheet 8 Front (index 7).
+      expect(
+        decodeOutputSide(state().activeSheetIndex, frontsSheets!.plan!.total_sheets, 'fronts_only', true),
+      ).toEqual({ sheetNum: 8, side: 'front' });
+    } finally {
+      handle.dispose();
+    }
   });
 });

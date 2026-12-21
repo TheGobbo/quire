@@ -172,6 +172,8 @@ export function createProjectLifecycleSlice(
     rt.lastSyncedSpreadSeq = 0;
     rt.textNavSeq = 0;
     rt.lastSyncedTextSeq = 0;
+    rt.sheetNavSeq = 0;
+    rt.lastSyncedSheetSeq = 0;
     rt.lastNavSource = null;
     rt.textReadingBlockByNode.clear();
     rt.textDraftBases.clear();

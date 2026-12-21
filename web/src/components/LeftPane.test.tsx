@@ -246,3 +246,144 @@ it('Spread falls back to word count for chapters absent from the active compiled
   expect(find('tree-node-2')!.textContent).not.toContain('p.');
   expect(find('toggle-exclude-1')).not.toBeNull();
 });
+
+it('auto-reveals an externally selected chapter inside multi-book folders, preserves manual scroll, and does not hijack exclude moves', async () => {
+  // 7 books x 15 chapters (105 chapters total): > BOOK_FOLDERS_OPEN_LIMIT (6), so Book 5 starts
+  // collapsed until selected, and Chapter 69 (Book 5, chapter 9) sits far below a 240px viewport.
+  const base = makeEpubReport();
+  const template = base.tree[0]!;
+  const BOOKS = 7;
+  const PER_BOOK = 15;
+  const ROW_H = 28;
+  const FOLDER_HEAD_H = 30;
+  const tree = Array.from({ length: BOOKS * PER_BOOK }, (_, idx) => ({
+    ...template,
+    id: idx + 1,
+    title: `Chapter ${idx + 1}`,
+  }));
+  const volumes = Array.from({ length: BOOKS }, (_, b) => {
+    const start = b * PER_BOOK + 1;
+    const node_ids = Array.from({ length: PER_BOOK }, (_, k) => start + k);
+    return {
+      ...base.volumes[0]!,
+      volume_id: b + 1,
+      title: `Book ${b + 1}`,
+      chapter_count: PER_BOOK,
+      node_count: PER_BOOK,
+      first_node: node_ids[0],
+      last_node: node_ids[node_ids.length - 1],
+      node_ids,
+      estimated_signature_plan: TWO_SIG_PLAN,
+    };
+  });
+  const multiBook: StructureReport = {
+    ...base,
+    total_nodes: tree.length,
+    chapter_count: tree.length,
+    tree,
+    volumes,
+  };
+
+  const { store, find, update } = await mount(multiBook);
+  const scroller = find('left-pane-scroll')!;
+  const VIEW_H = 240;
+  scroller.style.overflowY = 'auto';
+  Object.defineProperty(scroller, 'clientHeight', { configurable: true, value: VIEW_H });
+  Object.defineProperty(scroller, 'scrollHeight', { configurable: true, value: 4000 });
+  scroller.scrollTop = 0;
+
+  // Compute deterministic vertical layout for each mounted book/excluded tree inside left-pane-scroll.
+  const rectSpy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+    this: HTMLElement,
+  ) {
+    const makeRect = (top: number, height: number) =>
+      ({
+        x: 0,
+        y: top,
+        left: 0,
+        top,
+        width: 260,
+        height,
+        right: 260,
+        bottom: top + height,
+        toJSON: () => ({}),
+      }) as DOMRect;
+    if (this === scroller) return makeRect(0, VIEW_H);
+    const treeRoot = this.getAttribute('role') === 'tree' ? this : this.parentElement;
+    if (treeRoot?.getAttribute('role') === 'tree') {
+      const tid = treeRoot.getAttribute('data-testid') ?? '';
+      let y = 0;
+      for (let b = 1; b <= BOOKS; b += 1) {
+        y += FOLDER_HEAD_H;
+        const panel = find(`book-tree-${b}`);
+        if (tid === `book-tree-${b}`) {
+          return makeRect(y - scroller.scrollTop, PER_BOOK * ROW_H);
+        }
+        if (panel) y += PER_BOOK * ROW_H;
+      }
+      if (tid === 'excluded-tree') {
+        y += FOLDER_HEAD_H;
+        return makeRect(y - scroller.scrollTop, ROW_H * 2);
+      }
+    }
+    return makeRect(0, ROW_H);
+  });
+  try {
+    // Open Books 1..4 so Book 5 sits well below the 240px viewport (4 * (30 + 15*28) = 1800px).
+    for (let b = 2; b <= 4; b += 1) {
+      await act(async () => find(`book-folder-toggle-${b}`)!.click());
+    }
+    expect(find('book-tree-5')).toBeNull();
+    expect(scroller.scrollTop).toBe(0);
+
+    // External navigation to Book 5, Chapter 69 (index 8 inside Book 5): opens Book 5 (while
+    // Book 1 auto-collapses since volumes.length > 6 and Books 2..4 were explicitly opened) and
+    // scrolls Chapter 69 cleanly into .leftPaneScroll.
+    const targetNode = 4 * PER_BOOK + 9; // 69 (9th chapter of Book 5)
+    await update({ activeVolumeId: 5, selectedNodeId: targetNode });
+    expect(find('book-tree-5')).not.toBeNull();
+    const expectedStaticTop = 5 * FOLDER_HEAD_H + 3 * PER_BOOK * ROW_H + 8 * ROW_H;
+    const revealedTop = expectedStaticTop - scroller.scrollTop;
+    const revealedBottom = revealedTop + ROW_H;
+    expect(scroller.scrollTop).toBeGreaterThan(1000);
+    expect(revealedTop).toBeGreaterThanOrEqual(0);
+    expect(revealedBottom).toBeLessThanOrEqual(VIEW_H);
+
+    // Manual scroll back to top is preserved on unrelated re-renders while selection stays on 69.
+    scroller.scrollTop = 0;
+    await update({ canvasView: 'edit' });
+    expect(scroller.scrollTop).toBe(0);
+
+    // Moving the already-selected chapter 69 into Excluded (without changing selectedNodeId) must
+    // NOT snap scrollTop down to the Excluded section (leaving useMovedChapterFocus in charge).
+    await update({
+      structure: {
+        ...multiBook,
+        volumes: multiBook.volumes.map((v) =>
+          v.volume_id === 5
+            ? { ...v, node_ids: v.node_ids!.filter((id) => id !== targetNode) }
+            : v,
+        ),
+      },
+    });
+    expect(find('excluded-tree')).not.toBeNull();
+    expect(scroller.scrollTop).toBe(0);
+
+    // Reopening the Chapters tab after visiting Books reveals the selected chapter again.
+    await update({
+      structure: multiBook,
+      activeVolumeId: 5,
+      selectedNodeId: targetNode,
+      leftPaneTab: 'physical',
+    });
+    scroller.scrollTop = 0;
+    await update({ leftPaneTab: 'literary' });
+    const reopenedTop = expectedStaticTop - scroller.scrollTop;
+    expect(scroller.scrollTop).toBeGreaterThan(1000);
+    expect(reopenedTop).toBeGreaterThanOrEqual(0);
+    expect(reopenedTop + ROW_H).toBeLessThanOrEqual(VIEW_H);
+    expect(store.getState().selectedNodeId).toBe(targetNode);
+  } finally {
+    rectSpy.mockRestore();
+  }
+});

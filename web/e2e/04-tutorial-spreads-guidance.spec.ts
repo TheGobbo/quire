@@ -1528,12 +1528,12 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     await exercise('svg-preview-stage', 'preview-svg-page-2');
     await openTab(page, 'design');
     await page.getByTestId('ribbon-compile-book').click();
-    await expect(page.getByTestId('spread-page-1')).toBeVisible({ timeout: 40_000 });
-    await page.getByTestId('btn-next-spread').click();
-    await exercise('spread-stage', 'spread-page-2');
+    // Compiling from Quick Preview page 2 lands on the matching compiled chapter spread (pages 4-5).
+    await expect(page.getByTestId('spread-page-4')).toBeVisible({ timeout: 40_000 });
+    await exercise('spread-stage', 'spread-page-4');
     await openTab(page, 'print');
     await page.getByTestId('ribbon-impose-view').click();
-    await exercise('imposed-sheet-stage', 'imposed-side-1');
+    await exercise('imposed-sheet-stage', 'imposed-side-4');
   });
 
   test('zooming on a paired sheet keeps the chosen side and steps from its actual width fit', async ({ page }) => {
@@ -1594,6 +1594,11 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     });
     await expect(page.getByTestId('spread-stage')).toBeVisible();
     const spreadBar = page.getByTestId('spread-toolbar');
+    // Compiling from Quick Preview spread 2-3 keeps the reader on the matching compiled spread (4-5).
+    await expect(spreadBar).toHaveAttribute('data-quire-spread-left-page', '4');
+    // Step back to solo page 1 to verify solo-page framing during zoom.
+    await page.getByTestId('btn-prev-spread').click();
+    await page.getByTestId('btn-prev-spread').click();
     await expect(spreadBar).toHaveAttribute('data-quire-spread-right-page', '1');
     await expectSoloPageFramedWhileZooming(page, 'spread-stage', 'spread-page-1');
 
