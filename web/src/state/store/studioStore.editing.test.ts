@@ -3359,6 +3359,20 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
       front_flyleaf_pages: 0,
       back_flyleaf_pages: 0,
     };
+    const sigPlan9To16 = {
+      sheets_per_sig: [2],
+      minimum_sheets: 2,
+      total_sheets: 2,
+      logical_pages: 8,
+      padded_pages: 8,
+      pages_per_sheet: 4,
+      blank_pages: 0,
+      leading_blank_pages: 0,
+      trailing_blank_pages: 0,
+      front_flyleaf_pages: 0,
+      back_flyleaf_pages: 0,
+      source_page_indices: [8, 9, 10, 11, 12, 13, 14, 15],
+    };
     const makeBlocks = (nodeId: number, count: number) =>
       Array.from({ length: count }, (_, i) => ({
         index: i,
@@ -3425,6 +3439,7 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
     let imposeCalls = 0;
     let onImposeCompleted: (() => void) | null = null;
     let holdSetImposition: { onEntered: () => void; release?: () => void } | null = null;
+    let holdInspectStructure: { onEntered: () => void; release?: () => void } | null = null;
     const heldReads = new Map<
       number,
       { onEntered: () => void; release?: () => void }
@@ -3432,7 +3447,17 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
 
     const mockClient = createMockClient({
       importManuscript: vi.fn(async () => currentReport()),
-      inspectStructure: vi.fn(async () => currentReport()),
+      inspectStructure: vi.fn(async () => {
+        if (holdInspectStructure) {
+          const held = holdInspectStructure;
+          holdInspectStructure = null;
+          held.onEntered();
+          await new Promise<void>((resolve) => {
+            held.release = resolve;
+          });
+        }
+        return currentReport();
+      }),
       getVolumeSettings: vi.fn(async () => ({ ...volSettings, state_version: structureVersion })),
       setImposition: vi.fn(async (_volId: number, patch) => {
         if (holdSetImposition) {
@@ -3517,13 +3542,14 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
       })),
       imposePdf: vi.fn(async () => {
         imposeCalls += 1;
+        const plan = volSettings.imposition.page_range === '9-16' ? sigPlan9To16 : sigPlan16;
         const result = {
-          plan: sigPlan16,
+          plan,
           warnings: [],
           pdfBytes: new Uint8Array([0x25, 0x50, 0x44, 0x46]),
           outputPdfPages: volSettings.imposition.duplex_mode.endsWith('_only')
-            ? sigPlan16.total_sheets
-            : sigPlan16.total_sheets * 2,
+            ? plan.total_sheets
+            : plan.total_sheets * 2,
         };
         queueMicrotask(() => onImposeCompleted?.());
         return result;
@@ -3608,9 +3634,12 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
 
       // 2b) Low Memory page_range change while leaving Print and releasing imposedOutput before
       //     layout settles marks retained sheet metadata stale so entering Manuscript does NOT
-      //     open excluded Chapter 1 from stale full-book metadata (and same across resetSettings).
+      //     trigger a readChapter for excluded Chapter 1 from stale full-book metadata.
       await state().selectNode(2, true);
       expect(state().activeChapter?.node_id).toBe(2);
+      if (state().pendingTextScrollBlock) {
+        state().clearPendingTextScroll(state().pendingTextScrollBlock!.token);
+      }
       state().setRibbonTab('print');
       await state().imposeActiveVolume();
       state().setActiveSheetIndex(2); // Sheet 2 Front [3, 14] -> Chapter 1
@@ -3629,22 +3658,89 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
       expect(await rangeWrite).toBe(true);
       expect(state().impositionPending).toBe(false);
       expect(state().reimposeOwed).toBe(false);
+      vi.mocked(mockClient.readChapter).mockClear();
       state().setRibbonTab('manuscript');
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(state().previewBusyLabel).toBeNull();
+      expect(mockClient.readChapter).not.toHaveBeenCalled();
       expect(state().activeChapter?.node_id).toBe(2);
       expect(state().selectedNodeId).toBe(2);
+      expect(state().pendingTextScrollBlock).toBeNull();
 
-      // Re-impose on '9-16', then release imposedOutput and reset page_range via resetSettings:
-      // retained metadata must likewise be marked stale so Manuscript does not open from it.
+      // 2b-i) resetSettings marks retained metadata stale synchronously BEFORE await inspectAfterWrite:
+      //       impose range '9-16' (Sheet 1 Front [9, 16] -> Ch 2), leave to Design, release imposedOutput,
+      //       start resetSettings with inspectStructure held, and enter Manuscript while held ->
+      //       retired '9-16' metadata is rejected without calling readChapter for Chapter 2.
+      await state().selectNode(1, true);
+      expect(state().activeChapter?.node_id).toBe(1);
+      if (state().pendingTextScrollBlock) {
+        state().clearPendingTextScroll(state().pendingTextScrollBlock!.token);
+      }
       state().setRibbonTab('print');
-      await state().imposeActiveVolume();
-      state().setActiveSheetIndex(2);
+      const rangeSheets = await state().imposeActiveVolume();
+      expect(rangeSheets?.plan?.source_page_indices).toEqual(sigPlan9To16.source_page_indices);
+      state().setActiveSheetIndex(0); // 9-16 Sheet 1 Front [9, 16] -> Chapter 2
       state().setRibbonTab('design');
       handle.store.setState({ imposedOutput: null });
-      expect(await state().resetSettings({ imposition: ['page_range'] })).toBe(true);
-      expect(state().impositionPending).toBe(false);
-      expect(state().reimposeOwed).toBe(false);
+
+      const resetInspectHold1 = { onEntered: () => {}, release: undefined as (() => void) | undefined };
+      const resetInspectEntered1 = new Promise<void>((resolve) => {
+        resetInspectHold1.onEntered = resolve;
+      });
+      holdInspectStructure = resetInspectHold1;
+      const resetPending1 = state().resetSettings({ imposition: ['page_range'] });
+      await resetInspectEntered1;
+      vi.mocked(mockClient.readChapter).mockClear();
       state().setRibbonTab('manuscript');
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(state().previewBusyLabel).toBeNull();
+      expect(mockClient.readChapter).not.toHaveBeenCalled();
+      expect(state().activeChapter?.node_id).toBe(1);
+      expect(state().selectedNodeId).toBe(1);
+      expect(state().pendingTextScrollBlock).toBeNull();
+      resetInspectHold1.release?.();
+      expect(await resetPending1).toBe(true);
+      expect(mockClient.readChapter).not.toHaveBeenCalled();
+
+      // 2b-ii) Opposite reply order: while resetSettings's inspectAfterWrite is still held, fresh
+      //        imposition publishes under the reset settings (full book) and Low Memory releases its
+      //        PDF; completing inspectAfterWrite must NOT mark the fresh metadata stale, so entering
+      //        Manuscript opens the fresh sheet's Chapter 1.
+      await state().updateImposition({ page_range: '9-16' });
+      await state().selectNode(2, true);
       expect(state().activeChapter?.node_id).toBe(2);
+      state().setRibbonTab('print');
+      await state().imposeActiveVolume();
+      state().setActiveSheetIndex(0);
+      state().setRibbonTab('design');
+      handle.store.setState({ imposedOutput: null });
+
+      const resetInspectHold2 = { onEntered: () => {}, release: undefined as (() => void) | undefined };
+      const resetInspectEntered2 = new Promise<void>((resolve) => {
+        resetInspectHold2.onEntered = resolve;
+      });
+      holdInspectStructure = resetInspectHold2;
+      const resetPending2 = state().resetSettings({ imposition: ['page_range'] });
+      await resetInspectEntered2;
+
+      // Fresh full-book imposition publishes under the reset settings while inspectAfterWrite is held.
+      state().setRibbonTab('print');
+      const freshFullSheets = await state().imposeActiveVolume();
+      expect(freshFullSheets?.plan?.total_sheets).toBe(sigPlan16.total_sheets);
+      state().setActiveSheetIndex(2); // full-book Sheet 2 Front [3, 14] -> Chapter 1
+      state().setRibbonTab('design');
+      expect(state().activeSpreadPage).toBe(3);
+      handle.store.setState({ imposedOutput: null });
+
+      // Completing inspectAfterWrite must leave the fresh full-book metadata non-stale.
+      resetInspectHold2.release?.();
+      expect(await resetPending2).toBe(true);
+      state().setRibbonTab('manuscript');
+      await vi.waitFor(() => expect(state().activeChapter?.node_id).toBe(1));
+      expect(state().selectedNodeId).toBe(1);
+      expect(state().pendingTextScrollBlock).toMatchObject({ nodeId: 1, blockIndex: 0 });
 
       // 2c) Caliper-only adjustment with manual creep committed while fronts_only re-imposition is
       //     owed must NEVER overwrite retained duplex geometry: releasing imposedOutput during the

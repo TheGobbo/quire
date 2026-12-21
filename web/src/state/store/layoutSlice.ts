@@ -333,6 +333,11 @@ export function createLayoutSlice(
             if (prior && !impositionStateDiffers(prior, updated)) return true;
             // A Fit page follows the paper and fold, so the core may have retypeset the book.
             const layoutMoved = !prior || JSON.stringify(prior.layout) !== JSON.stringify(updated.layout);
+            const caliperOnly =
+              isCaliperOnlyPatch(nextPatch) && updated.imposition.creep_mode !== 'auto';
+            if (!caliperOnly && rt.lastImposedMeta?.volumeId === volId && !rt.lastImposedMeta.stale) {
+              rt.lastImposedMeta = { ...rt.lastImposedMeta, stale: true };
+            }
             // Page & Paper shows the new page itself.
             const notice = prior && get().activeModal?.kind !== 'pagePaper' && get().activeVolumeId === volId
               ? fitPageNotice(numberLabels(), prior, updated)
@@ -365,15 +370,11 @@ export function createLayoutSlice(
 
             syncCompiledPlan(updated);
 
-            if (isCaliperOnlyPatch(nextPatch) && updated.imposition.creep_mode !== 'auto') {
+            if (caliperOnly) {
               if (state.imposedOutput && !state.reimposeOwed) {
                 set({ imposedOutput: refreshBindingWarnings(state.imposedOutput, updated) });
               }
               return true;
-            }
-
-            if (rt.lastImposedMeta?.volumeId === volId && !rt.lastImposedMeta.stale) {
-              rt.lastImposedMeta = { ...rt.lastImposedMeta, stale: true };
             }
 
             // A replacement for interrupted first sheets can be in flight before
@@ -766,7 +767,11 @@ export function createLayoutSlice(
           JSON.stringify(before.toc) !== JSON.stringify(updated.toc);
         const typeset = get().capabilities.can_preview_chapter;
         rt.compiledByVol.delete(volId);
-        if (pageMoved && typeset) retireLayoutOutput(volId, 'idle');
+        if (pageMoved && typeset) {
+          retireLayoutOutput(volId, 'idle');
+        } else if (rt.lastImposedMeta?.volumeId === volId && !rt.lastImposedMeta.stale) {
+          rt.lastImposedMeta = { ...rt.lastImposedMeta, stale: true };
+        }
         const inspected = await inspectAfterWrite(client, gen);
         if (gen !== get().projectGen) return false;
         if (!inspected) advanceLayoutHistory(updated.state_version);
@@ -784,9 +789,6 @@ export function createLayoutSlice(
         // Only the sheets changed: the canvas re-imposes, as after an imposition edit.
         h.retireInspectorPages();
         syncCompiledPlan(updated);
-        if (rt.lastImposedMeta?.volumeId === volId && !rt.lastImposedMeta.stale) {
-          rt.lastImposedMeta = { ...rt.lastImposedMeta, stale: true };
-        }
         if (!get().imposedOutput && !get().reimposeOwed) return true;
         rt.imposeSeq += 1;
         set({ reimposeOwed: true });
