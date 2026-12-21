@@ -3440,6 +3440,7 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
     let onImposeCompleted: (() => void) | null = null;
     let holdSetImposition: { onEntered: () => void; release?: () => void } | null = null;
     let holdInspectStructure: { onEntered: () => void; release?: () => void } | null = null;
+    let holdImposePdf: { onEntered: () => void; release?: () => void } | null = null;
     const heldReads = new Map<
       number,
       { onEntered: () => void; release?: () => void }
@@ -3543,13 +3544,22 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
       imposePdf: vi.fn(async () => {
         imposeCalls += 1;
         const plan = volSettings.imposition.page_range === '9-16' ? sigPlan9To16 : sigPlan16;
+        const outputPdfPages = volSettings.imposition.duplex_mode.endsWith('_only')
+          ? plan.total_sheets
+          : plan.total_sheets * 2;
+        if (holdImposePdf) {
+          const held = holdImposePdf;
+          holdImposePdf = null;
+          held.onEntered();
+          await new Promise<void>((resolve) => {
+            held.release = resolve;
+          });
+        }
         const result = {
           plan,
           warnings: [],
           pdfBytes: new Uint8Array([0x25, 0x50, 0x44, 0x46]),
-          outputPdfPages: volSettings.imposition.duplex_mode.endsWith('_only')
-            ? plan.total_sheets
-            : plan.total_sheets * 2,
+          outputPdfPages,
         };
         queueMicrotask(() => onImposeCompleted?.());
         return result;
@@ -3741,6 +3751,94 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
       await vi.waitFor(() => expect(state().activeChapter?.node_id).toBe(1));
       expect(state().selectedNodeId).toBe(1);
       expect(state().pendingTextScrollBlock).toMatchObject({ nodeId: 1, blockIndex: 0 });
+
+      // 2b-iii) Pre-commit render rejection on resetSettings: hold a pre-reset '9-16' imposePdf
+      //         response in Low Memory, call resetSettings and hold inspectAfterWrite, then release
+      //         the pre-reset imposePdf during inspectAfterWrite -> must be rejected cleanly so it
+      //         never publishes retired '9-16' sheets or flips retained metadata back to non-stale.
+      await state().updateImposition({ page_range: '9-16' });
+      await state().selectNode(1, true);
+      expect(state().activeChapter?.node_id).toBe(1);
+      if (state().pendingTextScrollBlock) {
+        state().clearPendingTextScroll(state().pendingTextScrollBlock!.token);
+      }
+      state().setRibbonTab('print');
+      handle.store.setState({ imposedOutput: null });
+      const preResetImposeHold = { onEntered: () => {}, release: undefined as (() => void) | undefined };
+      const preResetImposeEntered = new Promise<void>((resolve) => {
+        preResetImposeHold.onEntered = resolve;
+      });
+      holdImposePdf = preResetImposeHold;
+      const preResetImpose = state().imposeActiveVolume();
+      await preResetImposeEntered;
+      expect(state().compileState).toBe('imposing');
+
+      const resetInspectHold3 = { onEntered: () => {}, release: undefined as (() => void) | undefined };
+      const resetInspectEntered3 = new Promise<void>((resolve) => {
+        resetInspectHold3.onEntered = resolve;
+      });
+      holdInspectStructure = resetInspectHold3;
+      const resetPending3 = state().resetSettings({ imposition: ['page_range'] });
+      await resetInspectEntered3;
+
+      preResetImposeHold.release?.();
+      expect(await preResetImpose).toBeNull();
+      expect(state().imposedOutput).toBeNull();
+      expect(state().compileState).toBe('ready');
+
+      resetInspectHold3.release?.();
+      expect(await resetPending3).toBe(true);
+      vi.mocked(mockClient.readChapter).mockClear();
+      state().setRibbonTab('manuscript');
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(state().previewBusyLabel).toBeNull();
+      expect(mockClient.readChapter).not.toHaveBeenCalled();
+      expect(state().activeChapter?.node_id).toBe(1);
+      expect(state().selectedNodeId).toBe(1);
+
+      // 2b-iv) Symmetric pre-commit render rejection on updateImposition: a pre-write full-book
+      //        imposePdf resolving while updateImposition({ page_range: '9-16' }) awaits
+      //        inspectAfterWrite is likewise rejected without publishing stale full-book sheets.
+      await state().selectNode(2, true);
+      expect(state().activeChapter?.node_id).toBe(2);
+      if (state().pendingTextScrollBlock) {
+        state().clearPendingTextScroll(state().pendingTextScrollBlock!.token);
+      }
+      state().setRibbonTab('print');
+      handle.store.setState({ imposedOutput: null });
+      const preWriteImposeHold = { onEntered: () => {}, release: undefined as (() => void) | undefined };
+      const preWriteImposeEntered = new Promise<void>((resolve) => {
+        preWriteImposeHold.onEntered = resolve;
+      });
+      holdImposePdf = preWriteImposeHold;
+      const preWriteImpose = state().imposeActiveVolume();
+      await preWriteImposeEntered;
+
+      const writeInspectHold = { onEntered: () => {}, release: undefined as (() => void) | undefined };
+      const writeInspectEntered = new Promise<void>((resolve) => {
+        writeInspectHold.onEntered = resolve;
+      });
+      holdInspectStructure = writeInspectHold;
+      const writePending = state().updateImposition({ page_range: '9-16' });
+      await writeInspectEntered;
+
+      preWriteImposeHold.release?.();
+      expect(await preWriteImpose).toBeNull();
+      expect(state().imposedOutput).toBeNull();
+      expect(state().compileState).toBe('ready');
+
+      writeInspectHold.release?.();
+      expect(await writePending).toBe(true);
+      vi.mocked(mockClient.readChapter).mockClear();
+      state().setRibbonTab('manuscript');
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(state().previewBusyLabel).toBeNull();
+      expect(mockClient.readChapter).not.toHaveBeenCalled();
+      expect(state().activeChapter?.node_id).toBe(2);
+      expect(state().selectedNodeId).toBe(2);
+      await state().updateImposition({ page_range: null });
 
       // 2c) Caliper-only adjustment with manual creep committed while fronts_only re-imposition is
       //     owed must NEVER overwrite retained duplex geometry: releasing imposedOutput during the

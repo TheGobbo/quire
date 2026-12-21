@@ -734,10 +734,17 @@ export function createRenderSlice(
     rendering = { current, result };
     try {
       const imposed = await result;
-      if (!imposed && impSeq === rt.imposeSeq) {
+      if (!imposed && (impSeq === rt.imposeSeq || rendering?.result === result)) {
         finishInterrupted(current, gen, volId, 'imposing');
         // A write can interrupt the render and then leave the same book on screen.
-        if (!current() && h.isStillActive(gen, volId) && get().reimposeOwed) scheduleAutoImpose(volId, 0);
+        if (
+          impSeq === rt.imposeSeq &&
+          !current() &&
+          h.isStillActive(gen, volId) &&
+          get().reimposeOwed
+        ) {
+          scheduleAutoImpose(volId, 0);
+        }
       }
       return imposed;
     } finally {

@@ -133,8 +133,8 @@ export function createLayoutSlice(
     }
   };
 
-  const markLayoutUnsaved = () => {
-    h.markUnsaved();
+  const markLayoutUnsaved = (opts?: { bumpRevision?: boolean }) => {
+    h.markUnsaved(opts);
     const book = get().structure;
     if (book) h.scheduleDraftSnapshot(book.title, book.asset_bytes);
   };
@@ -331,13 +331,23 @@ export function createLayoutSlice(
 
             publishSettings(volId, updated);
             if (prior && !impositionStateDiffers(prior, updated)) return true;
+            // Advance editRevision synchronously at commit so any pre-commit compile or imposition
+            // render fails captureOutput() immediately instead of publishing during inspectAfterWrite.
+            rt.editRevision += 1;
+            h.syncDirtyFlag(true);
             // A Fit page follows the paper and fold, so the core may have retypeset the book.
             const layoutMoved = !prior || JSON.stringify(prior.layout) !== JSON.stringify(updated.layout);
             const caliperOnly =
               isCaliperOnlyPatch(nextPatch) && updated.imposition.creep_mode !== 'auto';
-            if (!caliperOnly && rt.lastImposedMeta?.volumeId === volId && !rt.lastImposedMeta.stale) {
-              rt.lastImposedMeta = { ...rt.lastImposedMeta, stale: true };
+            if (!caliperOnly) {
+              if (rt.lastImposedMeta?.volumeId === volId && !rt.lastImposedMeta.stale) {
+                rt.lastImposedMeta = { ...rt.lastImposedMeta, stale: true };
+              }
+              if (get().imposedOutput || get().reimposeOwed) {
+                rt.imposeSeq += 1;
+              }
             }
+            const commitImposeSeq = rt.imposeSeq;
             // Page & Paper shows the new page itself.
             const notice = prior && get().activeModal?.kind !== 'pagePaper' && get().activeVolumeId === volId
               ? fitPageNotice(numberLabels(), prior, updated)
@@ -347,7 +357,7 @@ export function createLayoutSlice(
             const inspected = await inspectAfterWrite(client, entryGen);
             if (get().projectGen !== entryGen) return false;
             if (!inspected) advanceLayoutHistory(updated.state_version);
-            markLayoutUnsaved();
+            markLayoutUnsaved({ bumpRevision: false });
 
             rt.compiledByVol.delete(volId);
             if (get().activeVolumeId !== volId) return true;
@@ -377,10 +387,12 @@ export function createLayoutSlice(
               return true;
             }
 
+            // If a fresh post-commit imposition already started during inspectAfterWrite,
+            // keep it intact instead of cancelling or scheduling a duplicate re-impose.
+            if (rt.imposeSeq !== commitImposeSeq) return true;
             // A replacement for interrupted first sheets can be in flight before
             // anything has reached the canvas. Retire it just like visible sheets.
             if (!state.imposedOutput && !state.reimposeOwed) return true;
-            rt.imposeSeq += 1;
             set({ reimposeOwed: true });
             return true;
           });
@@ -762,6 +774,10 @@ export function createLayoutSlice(
         publishSettings(volId, updated);
         // Settings already at their default leave the book and its history as they were.
         if (before?.volume_id === volId && before.state_version === updated.state_version) return true;
+        // Advance editRevision synchronously at commit so any pre-commit compile or imposition
+        // render fails captureOutput() immediately instead of publishing during inspectAfterWrite.
+        rt.editRevision += 1;
+        h.syncDirtyFlag(true);
         const pageMoved = before?.volume_id !== volId ||
           JSON.stringify(before.layout) !== JSON.stringify(updated.layout) ||
           JSON.stringify(before.toc) !== JSON.stringify(updated.toc);
@@ -769,13 +785,19 @@ export function createLayoutSlice(
         rt.compiledByVol.delete(volId);
         if (pageMoved && typeset) {
           retireLayoutOutput(volId, 'idle');
-        } else if (rt.lastImposedMeta?.volumeId === volId && !rt.lastImposedMeta.stale) {
-          rt.lastImposedMeta = { ...rt.lastImposedMeta, stale: true };
+        } else {
+          if (rt.lastImposedMeta?.volumeId === volId && !rt.lastImposedMeta.stale) {
+            rt.lastImposedMeta = { ...rt.lastImposedMeta, stale: true };
+          }
+          if (get().imposedOutput || get().reimposeOwed) {
+            rt.imposeSeq += 1;
+          }
         }
+        const commitImposeSeq = rt.imposeSeq;
         const inspected = await inspectAfterWrite(client, gen);
         if (gen !== get().projectGen) return false;
         if (!inspected) advanceLayoutHistory(updated.state_version);
-        markLayoutUnsaved();
+        markLayoutUnsaved({ bumpRevision: false });
         if (get().activeVolumeId !== volId) return true;
         const modal = get().activeModal?.kind;
         if (pageMoved && typeset) {
@@ -789,8 +811,8 @@ export function createLayoutSlice(
         // Only the sheets changed: the canvas re-imposes, as after an imposition edit.
         h.retireInspectorPages();
         syncCompiledPlan(updated);
+        if (rt.imposeSeq !== commitImposeSeq) return true;
         if (!get().imposedOutput && !get().reimposeOwed) return true;
-        rt.imposeSeq += 1;
         set({ reimposeOwed: true });
         if (defersImposeWork(modal)) {
           rt.pendingReimpose = true;
