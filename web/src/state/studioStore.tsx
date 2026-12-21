@@ -2,6 +2,9 @@ import React, { createContext, useContext, useEffect, useRef, useState } from 'r
 import { useStore } from 'zustand';
 import { useShallow } from 'zustand/react/shallow';
 import type { StoreApi } from 'zustand/vanilla';
+import { subscribeStudioUpdate } from '@/client/studioCache';
+import { checkNativeUpdateIfDue, writeDismissedUpdateVersion } from '@/client/updateCheck';
+import { APP_VERSION } from '@/client/version';
 import { TUTORIAL_STEP_COUNT } from '@/features/tutorial/progress';
 import { useI18n } from '@/i18n';
 import { useTheme } from '@/theme/ThemeProvider';
@@ -60,12 +63,23 @@ export {
 
 export const StudioStoreContext = createContext<StoreApi<StudioStore> | null>(null);
 
+function safeLocalStorage(): Storage | null {
+  try {
+    return typeof window !== 'undefined' ? window.localStorage : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Browser-only side effects isolated here so StudioProvider itself never re-renders children. */
-function StudioLifecycle({ handle }: { handle: StudioStoreHandle }) {
+export function StudioLifecycle({ handle }: { handle: StudioStoreHandle }) {
   const { t } = useI18n();
   const { store } = handle;
   const route = useStore(store, (s) => s.route);
   const ready = useStore(store, (s) => s.ready);
+  const runtimeMode = useStore(store, (s) => s.runtime?.mode ?? null);
+  const runtimeVersion = useStore(store, (s) => s.runtime?.version ?? APP_VERSION);
+  const autoCheckUpdates = useStore(store, (s) => s.autoCheckUpdates);
   const hasStructure = useStore(store, (s) => s.structure !== null);
   const hasDetachedText = useStore(store, (s) => s.detachedTextDrafts.length > 0);
   const canvasView = useStore(store, (s) => s.canvasView);
@@ -73,6 +87,10 @@ function StudioLifecycle({ handle }: { handle: StudioStoreHandle }) {
   const hasCompiledPdf = useStore(store, (s) => s.compiledPdfBytes !== null);
   const activeVolumeId = useStore(store, (s) => s.activeVolumeId);
   const tutorialQueryHandledRef = useRef(false);
+  const tRef = useRef(t);
+  useEffect(() => {
+    tRef.current = t;
+  }, [t]);
 
   // Sync document title with the active route and locale.
   useEffect(() => {
@@ -186,6 +204,78 @@ function StudioLifecycle({ handle }: { handle: StudioStoreHandle }) {
       cancelled = true;
     };
   }, [canvasView, hasDiagnostics, hasCompiledPdf, activeVolumeId, store]);
+
+  // Local Native quiet daily update check: opt-out in Settings, 24h throttled, silent on error.
+  useEffect(() => {
+    if (!ready || runtimeMode !== 'local_native' || !autoCheckUpdates) return;
+    let cancelled = false;
+    const storage = safeLocalStorage();
+    void checkNativeUpdateIfDue({
+      isNative: true,
+      currentVersion: runtimeVersion,
+      autoCheckEnabled: autoCheckUpdates,
+      storage,
+    }).then((outcome) => {
+      if (cancelled || outcome.status !== 'available') return;
+      const state = store.getState();
+      state.setLatestRelease(outcome.manifest);
+      if (outcome.notify) {
+        const version = outcome.manifest.version;
+        state.pushToast(
+          'neutral',
+          tRef.current('toast.updateAvailable', { version }),
+          {
+            label: tRef.current('common.download'),
+            onClick: () => store.getState().setRoute('download'),
+          },
+          {
+            onDismiss: () => writeDismissedUpdateVersion(storage, version),
+          },
+        );
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [ready, runtimeMode, runtimeVersion, autoCheckUpdates, store]);
+
+  // Browser PWA update notice: when a new build finishes installing while Studio is open,
+  // offer one quiet Reload toast and protect open text drafts before activating it.
+  useEffect(() => {
+    if (!ready || runtimeMode !== 'browser_wasm') return;
+    return subscribeStudioUpdate((applyUpdate) => {
+      const state = store.getState();
+      state.pushToast('neutral', tRef.current('toast.pwaUpdateReady'), {
+        label: tRef.current('common.reload'),
+        onClick: () => {
+          void (async () => {
+            const current = store.getState();
+            if (handle.hasPendingPatches() || current.browserSave === 'pending') {
+              await handle.flushBrowserSave();
+            }
+            const after = store.getState();
+            const textDraftCount = Object.keys(after.textDrafts).length;
+            const hasDrafts = textDraftCount > 0 || after.detachedTextDrafts.length > 0;
+            const saveUnsure = after.browserSave === 'failed' || after.browserSave === 'deleted';
+            if (hasDrafts || saveUnsure) {
+              after.pushToast(
+                'warn',
+                tRef.current('toast.pwaUpdateBlockedByDrafts'),
+                textDraftCount > 0
+                  ? {
+                      label: tRef.current('replace.reviewDrafts'),
+                      onClick: () => void store.getState().jumpToTextDraft(),
+                    }
+                  : undefined,
+              );
+              return;
+            }
+            applyUpdate();
+          })();
+        },
+      });
+    });
+  }, [ready, runtimeMode, handle, store]);
 
   return null;
 }

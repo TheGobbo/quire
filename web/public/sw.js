@@ -190,6 +190,10 @@ self.addEventListener('activate', (event) => {
 });
 
 self.addEventListener('message', (event) => {
+  if (event.data?.type === 'QUIRE_SKIP_WAITING') {
+    event.waitUntil(self.skipWaiting());
+    return;
+  }
   const downloadOnly = event.data?.type === 'QUIRE_WARM_DOWNLOAD';
   if (downloadOnly || event.data?.type === 'QUIRE_WARM_STUDIO') {
     // The first catalog can load before the worker controls the page. Only cache

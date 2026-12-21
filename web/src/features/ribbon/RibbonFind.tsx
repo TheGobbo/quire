@@ -252,41 +252,45 @@ export function RibbonFind() {
         )}
       </div>
       <div className={styles.actions}>
-        <QButton variant="ghost" size="xs" icon={<ChevronLeft />} ariaLabel={t('edit.findPrev')}
-          title={t('edit.findPrev')} testId="ribbon-find-prev" disabled={!canStep} onClick={() => stepMatch(-1)} />
-        <span className={styles.count} data-testid="ribbon-find-count" title={count} aria-live="polite">{count}</span>
-        <QButton variant="ghost" size="xs" icon={<ChevronRight />} ariaLabel={t('edit.findNext')}
-          title={t('edit.findNext')} testId="ribbon-find-next" disabled={!canStep} onClick={() => stepMatch(1)} />
-        <QButton variant="ghost" size="xs" title={t('tip.findReplace')} testId="ribbon-find-replace"
-          disabled={!structure} onClick={() => setProofingTool('find')}>
-          {t('edit.replaceMore')}
-        </QButton>
-        <span className={styles.divider} aria-hidden="true" />
-        <QPopover trigger="Aa" label={t('edit.findOptionsAria')} active={optionsActive}
-          disabled={!structure} testId="ribbon-find-options">
-          <div className={styles.options}>
-            <div className={styles.option}>
-              <QCheckbox label={t('edit.caseSensitive')} checked={caseSensitive}
-                onChange={(caseSensitive) => patchEditTool(changedFind({ caseSensitive }))} />
-              <span aria-hidden="true">Aa</span>
+        <div className={styles.stepper}>
+          <QButton variant="ghost" size="xs" icon={<ChevronLeft />} ariaLabel={t('edit.findPrev')}
+            title={t('edit.findPrev')} testId="ribbon-find-prev" disabled={!canStep} onClick={() => stepMatch(-1)} />
+          <span className={styles.count} data-testid="ribbon-find-count" title={count} aria-live="polite">{count}</span>
+          <QButton variant="ghost" size="xs" icon={<ChevronRight />} ariaLabel={t('edit.findNext')}
+            title={t('edit.findNext')} testId="ribbon-find-next" disabled={!canStep} onClick={() => stepMatch(1)} />
+        </div>
+        <div className={styles.trailing}>
+          <QButton variant="ghost" size="xs" title={t('tip.findReplace')} testId="ribbon-find-replace"
+            disabled={!structure} onClick={() => setProofingTool('find')}>
+            {t('edit.replaceMore')}
+          </QButton>
+          <span className={styles.divider} aria-hidden="true" />
+          <QPopover trigger="Aa" label={t('edit.findOptionsAria')} active={optionsActive}
+            disabled={!structure} testId="ribbon-find-options">
+            <div className={styles.options}>
+              <div className={styles.option}>
+                <QCheckbox label={t('edit.caseSensitive')} checked={caseSensitive}
+                  onChange={(caseSensitive) => patchEditTool(changedFind({ caseSensitive }))} />
+                <span aria-hidden="true">Aa</span>
+              </div>
+              <div className={styles.option}>
+                <QCheckbox label={t('edit.wholeWord')} checked={wholeWord}
+                  onChange={(wholeWord) => patchEditTool(changedFind({ wholeWord }))} />
+                <span aria-hidden="true">ab</span>
+              </div>
+              <div className={styles.option}>
+                <QCheckbox label={t('edit.includeTitles')} checked={includeTitles}
+                  onChange={(includeTitles) => patchEditTool(changedFind({ includeTitles }))} />
+              </div>
+              <div className={styles.reset}>
+                <QButton variant="ghost" size="xs" testId="ribbon-find-reset-options" disabled={!optionsActive}
+                  onClick={() => patchEditTool(changedFind(DEFAULT_FIND_OPTIONS))}>
+                  {t('edit.resetOptions')}
+                </QButton>
+              </div>
             </div>
-            <div className={styles.option}>
-              <QCheckbox label={t('edit.wholeWord')} checked={wholeWord}
-                onChange={(wholeWord) => patchEditTool(changedFind({ wholeWord }))} />
-              <span aria-hidden="true">ab</span>
-            </div>
-            <div className={styles.option}>
-              <QCheckbox label={t('edit.includeTitles')} checked={includeTitles}
-                onChange={(includeTitles) => patchEditTool(changedFind({ includeTitles }))} />
-            </div>
-            <div className={styles.reset}>
-              <QButton variant="ghost" size="xs" testId="ribbon-find-reset-options" disabled={!optionsActive}
-                onClick={() => patchEditTool(changedFind(DEFAULT_FIND_OPTIONS))}>
-                {t('edit.resetOptions')}
-              </QButton>
-            </div>
-          </div>
-        </QPopover>
+          </QPopover>
+        </div>
       </div>
     </div>
   );

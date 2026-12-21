@@ -990,6 +990,25 @@
   color: var(--q-warn);
 }
 
+.settingsIconWrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.settingsUpdateDot {
+  position: absolute;
+  inset-block-start: -2px;
+  inset-inline-end: -2px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--q-accent-fill);
+  box-shadow: 0 0 0 1.5px var(--q-bg-chrome);
+  pointer-events: none;
+}
+
 /* Compact header (e.g. 1024px, Native pt-BR with Quit): the Settings label folds away (the button
    keeps its aria-label and title) so the title keeps room to be read. */
 @media (max-width: 1200px) {

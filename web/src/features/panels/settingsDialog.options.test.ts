@@ -25,6 +25,7 @@ const values: SettingsDialogValues = {
   locale: 'en',
   memoryProfile: 'balanced',
   compileLimit: 'default',
+  autoCheckUpdates: true,
   mcpProvider: 'codex',
 };
 
@@ -133,6 +134,7 @@ describe('Studio Settings definition contract', () => {
       ['[data-testid="mcp-provider-claude"]', 'advanced', ''],
       ['[data-testid="settings-mcp-url-block"]', 'advanced', ''],
       ['[data-testid="settings-check-updates"]', 'help', ''],
+      ['[data-testid="settings-auto-check-updates"]', 'help', ''],
     ] as const;
     expect(verifyOptionsRevealSelectors(makeSections(true), values, [], '', cases)).toEqual([]);
     // Each surface that opens Settings on a control lands on the section that holds it.
@@ -141,9 +143,12 @@ describe('Studio Settings definition contract', () => {
       ([focus, selector]) => [selector, focusSection[focus as keyof typeof focusSection], ''] as const,
     );
     expect(verifyOptionsRevealSelectors(makeSections(true), values, [], '', focusCases)).toEqual([]);
-    // In the browser the native-only sections are hidden, so their controls cannot be revealed.
+    // In the browser the native-only sections and switches are hidden, so their controls cannot be revealed.
     expect(
       findOwnerForSelector(makeSections(false), values, '[data-testid="settings-mcp-url-block"]'),
+    ).toBeNull();
+    expect(
+      findOwnerForSelector(makeSections(false), values, '[data-testid="settings-auto-check-updates"]'),
     ).toBeNull();
   });
 

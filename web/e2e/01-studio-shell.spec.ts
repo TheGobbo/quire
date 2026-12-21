@@ -109,6 +109,12 @@ test.describe('Studio Shell, Theme & Explicit Updates', () => {
     }
 
     await openOptionsSection(page, 'help', 'settings-dialog');
+    if (expectedMode === 'local_native') {
+      await expect(page.getByTestId('settings-auto-check-updates')).toBeVisible();
+      await expect(page.getByTestId('settings-auto-check-updates')).toHaveAttribute('aria-checked', 'true');
+    } else {
+      await expect(page.getByTestId('settings-auto-check-updates')).toHaveCount(0);
+    }
     await page.getByTestId('settings-check-updates').click();
     await expect(page.getByTestId('settings-update-result')).toContainText(/up to date/i);
     expect(releaseFetches).toBe(1);

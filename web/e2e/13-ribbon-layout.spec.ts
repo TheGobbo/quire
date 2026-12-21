@@ -790,11 +790,24 @@ for (const locale of ALL_LOCALES) {
         }
         const find = page.getByTestId('ribbon-find');
         const options = page.getByTestId('ribbon-find-options');
+        const prev = page.getByTestId('ribbon-find-prev');
+        const count = page.getByTestId('ribbon-find-count');
         const next = page.getByTestId('ribbon-find-next');
-        const resting = await next.boundingBox();
+        const replace = page.getByTestId('ribbon-find-replace');
+        const restingPrev = (await prev.boundingBox())!;
+        const restingReplace = (await replace.boundingBox())!;
+        const restingOptions = (await options.boundingBox())!;
         await find.fill('the');
         await expect(next).toBeEnabled();
-        expect(await next.boundingBox(), where).toEqual(resting);
+        // `< 1 of N >` stays compactly grouped on the left while Replace and Aa stay pinned right.
+        expect(await prev.boundingBox(), `${where}: prev stays put`).toEqual(restingPrev);
+        expect(await replace.boundingBox(), `${where}: replace stays put`).toEqual(restingReplace);
+        expect(await options.boundingBox(), `${where}: options stays put`).toEqual(restingOptions);
+        const countBox = (await count.boundingBox())!;
+        const nextBox = (await next.boundingBox())!;
+        expect(countBox.x, `${where}: count sits right after prev`).toBeGreaterThanOrEqual(restingPrev.x + restingPrev.width);
+        expect(nextBox.x - (countBox.x + countBox.width), `${where}: next hugs count tightly`).toBeLessThanOrEqual(8);
+        expect(nextBox.x + nextBox.width, `${where}: stepper stays left of replace`).toBeLessThan(restingReplace.x);
         await expectCleanBars(page, where);
         await options.click();
         await expect(page.getByTestId('ribbon-find-reset-options')).toBeVisible();

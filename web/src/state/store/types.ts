@@ -574,6 +574,8 @@ export interface StudioState {
   dismissedOversize: string | null;
   /** Last `release.json` fetched this session (Settings update check or `/download`). */
   latestRelease: ReleaseManifest | null;
+  /** Whether Local Native checks `release.json` once a day on startup (persisted, default true). */
+  autoCheckUpdates: boolean;
   /** User-configurable memory vs speed profile synced to the engine & PDF canvas. */
   memoryProfile: MemoryProfile;
   /** Opt-in single-volume page limit override (`null` = profile default, `0` = unlimited, `> 0` = custom page cap). */
@@ -749,7 +751,13 @@ export interface StudioActions {
   setTutorialStep: (step: number | null) => void;
   setDismissedOversize: (key: string | null) => void;
   setLatestRelease: (manifest: ReleaseManifest | null) => void;
-  pushToast: (tone: ToastNotice['tone'], message: string, action?: ToastNotice['action']) => void;
+  setAutoCheckUpdates: (enabled: boolean) => void;
+  pushToast: (
+    tone: ToastNotice['tone'],
+    message: string,
+    action?: ToastNotice['action'],
+    opts?: { onDismiss?: () => void },
+  ) => void;
   openDiagnostics: () => void;
   /** Opens Settings on the section that holds `focus`. */
   openSettingsAt: (focus: SettingsFocus) => void;

@@ -41,30 +41,76 @@ export function signatureSlot(
   return logical < 0 || logical >= plan.logical_pages ? 'blank' : sourcePage(plan, logical);
 }
 
-/** Both lists need labels. Only the open map draws individual slots. */
-export function buildSignatureRuns(
+function forEachSignatureRange(
   plan: SignaturePlan,
-  { emptyLabel, pageRef }: { emptyLabel: string; pageRef?: PageRefFormatter },
-): SignatureRun[] {
+  visit: (entry: {
+    sig: number;
+    sheets: number;
+    firstSheet: number;
+    pageOffset: number;
+    pageCount: number;
+    firstLogical: number;
+    endLogical: number;
+  }) => void,
+) {
   const contentStart = plan.front_flyleaf_pages + plan.leading_blank_pages;
   let sheetCursor = 0;
-  return plan.sheets_per_sig.map((sheets, index) => {
+  for (let index = 0; index < plan.sheets_per_sig.length; index++) {
+    const sheets = plan.sheets_per_sig[index];
     const firstSheet = sheetCursor;
     const pageOffset = firstSheet * plan.pages_per_sheet;
     const pageCount = sheets * plan.pages_per_sheet;
-    const first = Math.max(0, pageOffset - contentStart);
-    const end = Math.min(plan.logical_pages, pageOffset + pageCount - contentStart);
-    const pages: number[] = [];
-    for (let logical = first; logical < end; logical++) pages.push(sourcePage(plan, logical));
-    sheetCursor += sheets;
-    return {
+    const firstLogical = Math.max(0, pageOffset - contentStart);
+    const endLogical = Math.min(plan.logical_pages, pageOffset + pageCount - contentStart);
+    visit({
       sig: index + 1,
       sheets,
       firstSheet,
       pageOffset,
       pageCount,
-      startPage: pages[0] ?? null,
-      rangeLabel: pages.length > 0 ? formatPageRuns(pages, pageRef) : emptyLabel,
-    };
+      firstLogical,
+      endLogical,
+    });
+    sheetCursor += sheets;
+  }
+}
+
+/** Maps each 1-based printed source page in `plan` to the first 1-based signature carrying it. */
+export function signatureBySourcePage(plan: SignaturePlan): Map<number, number> {
+  const map = new Map<number, number>();
+  if (!plan.logical_pages) return map;
+  forEachSignatureRange(plan, ({ sig, firstLogical, endLogical }) => {
+    for (let logical = firstLogical; logical < endLogical; logical++) {
+      const page = sourcePage(plan, logical);
+      if (!map.has(page)) map.set(page, sig);
+    }
   });
+  return map;
+}
+
+/** Both lists need labels. Only the open map draws individual slots. */
+export function buildSignatureRuns(
+  plan: SignaturePlan,
+  { emptyLabel, pageRef }: { emptyLabel: string; pageRef?: PageRefFormatter },
+): SignatureRun[] {
+  const runs: SignatureRun[] = [];
+  forEachSignatureRange(
+    plan,
+    ({ sig, sheets, firstSheet, pageOffset, pageCount, firstLogical, endLogical }) => {
+      const pages: number[] = [];
+      for (let logical = firstLogical; logical < endLogical; logical++) {
+        pages.push(sourcePage(plan, logical));
+      }
+      runs.push({
+        sig,
+        sheets,
+        firstSheet,
+        pageOffset,
+        pageCount,
+        startPage: pages[0] ?? null,
+        rangeLabel: pages.length > 0 ? formatPageRuns(pages, pageRef) : emptyLabel,
+      });
+    },
+  );
+  return runs;
 }

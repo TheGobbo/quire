@@ -27,7 +27,7 @@
   min-width: 0;
 }
 
-/* The header names a pane that has no switch: a PDF source, or the Sheets index of one book. */
+/* The header names a pane that has no switch (a PDF source). */
 .paneTitle {
   display: flex;
   align-items: center;
@@ -117,6 +117,84 @@ button.volumeCard:disabled {
   display: flex;
   flex-direction: column;
   gap: 4px;
+}
+
+/* Wrapper inside leftPaneScroll so collapsing Signatures resizes an ancestor of QTree. */
+.chaptersPane {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.signaturesSection {
+  display: flex;
+  flex-direction: column;
+  padding: 6px 6px 4px;
+  border-block-end: var(--q-border-w) solid var(--q-border-subtle);
+  min-width: 0;
+}
+
+.signaturesToggle {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  min-width: 0;
+  min-height: var(--q-tree-row-h);
+  padding-block: 3px;
+  padding-inline: 4px 10px;
+  border: 0;
+  border-radius: var(--q-radius-sm);
+  background: transparent;
+  color: var(--q-ink-secondary);
+  font: inherit;
+  font-size: var(--q-text-sm);
+  font-weight: var(--q-weight-strong);
+  text-align: start;
+  cursor: pointer;
+  transition-property: background-color, color;
+  transition-duration: var(--q-dur-out);
+  transition-timing-function: var(--q-ease);
+}
+
+.signaturesToggle:hover {
+  background-color: var(--q-bg-hover);
+  color: var(--q-ink-primary);
+  transition-duration: var(--q-dur-in);
+}
+
+.signaturesToggle:focus-visible {
+  outline: var(--q-focus-w) solid var(--q-focus-ring);
+  outline-offset: var(--q-focus-offset-inset);
+  box-shadow: var(--q-focus-shadow-inset);
+}
+
+.signaturesToggle > svg {
+  flex-shrink: 0;
+}
+
+.signaturesToggle[aria-expanded='true'] .bookFolderChevronIcon svg {
+  transform: rotate(90deg);
+}
+
+.signaturesBody {
+  padding: 4px 2px 6px;
+  min-width: 0;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.signaturesBody[hidden] {
+  display: none;
+}
+
+.signatureListCompact .volumeCard {
+  padding: 6px 10px;
+  min-width: 0;
+}
+
+.signatureListCompact .volumeCardTitle {
+  font-size: var(--q-text-sm);
 }
 
 .signatureListHead {

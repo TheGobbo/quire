@@ -2,7 +2,7 @@ import { selectCurrentSheets } from '@/state/store/helpers';
 import { Book, Check, ChevronRight, EyeOff, FileText, FolderTree, Layers, X } from '@/ui/icons';
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { BookDiagnostics, NodeSummary, SignaturePlan, StructureReport, VolumeEstimate } from '@/client/types';
-import { buildSignatureRuns } from '@/features/canvas/signatureRuns';
+import { buildSignatureRuns, signatureBySourcePage } from '@/features/canvas/signatureRuns';
 import { revealCurrentSignature, useActiveSignature } from '@/features/canvas/useActiveSignature';
 import { SplitChaptersHint } from '@/features/splitChapters/SplitChaptersHint';
 import { SectionMenu } from '@/features/structure/SectionMenu';
@@ -326,6 +326,7 @@ export function LeftPane({ onRequestClose }: { onRequestClose?: () => void } = {
     isPdfProject,
     diagnostics,
     imposedOutput,
+    currentSheets,
     canvasView,
     leftPaneTab,
     activeVolumeId,
@@ -338,6 +339,7 @@ export function LeftPane({ onRequestClose }: { onRequestClose?: () => void } = {
     isPdfProject: s.isPdfProject,
     diagnostics: s.diagnostics,
     imposedOutput: s.canvasView === 'imposed' ? s.imposedOutput : selectCurrentSheets(s),
+    currentSheets: selectCurrentSheets(s),
     canvasView: s.canvasView,
     leftPaneTab: s.leftPaneTab,
     activeVolumeId: s.activeVolumeId,
@@ -347,28 +349,25 @@ export function LeftPane({ onRequestClose }: { onRequestClose?: () => void } = {
     selectVolume: s.selectVolume,
   }));
   const folders = useBookFolders(structure);
-  const sheetsView = canvasView === 'imposed';
-  const multiBook = (structure?.volumes.length ?? 0) > 1;
-  // `leftPaneTab` names the pane's index in every view: 'physical' is the Books list, 'literary'
-  // is the view's own index (Chapters in Text and Spread, Signatures in Sheets).
-  const showSignatures = sheetsView && !(multiBook && leftPaneTab === 'physical');
   const navModeOptions = useMemo(
     () => [
       {
         value: 'literary' as const,
-        label: sheetsView ? t('pane.signatures') : t('pane.literary'),
+        label: t('pane.literary'),
         testId: 'left-tab-literary',
       },
       { value: 'physical' as const, label: t('pane.physical'), testId: 'left-tab-physical' },
     ],
-    [sheetsView, t],
+    [t],
   );
 
-  const sigPlan =
-    imposedOutput?.plan ??
-    diagnostics?.signature_plan ??
+  const activeEstimatePlan =
     structure?.volumes.find((v) => v.volume_id === activeVolumeId)?.estimated_signature_plan ??
     null;
+  const pdfSigPlan =
+    imposedOutput?.plan ?? diagnostics?.signature_plan ?? activeEstimatePlan;
+  const manuscriptSigPlan =
+    currentSheets?.plan ?? diagnostics?.signature_plan ?? activeEstimatePlan;
 
   if (isPdfProject && structure?.pdf_source) {
     const info = structure.pdf_source;
@@ -417,8 +416,8 @@ export function LeftPane({ onRequestClose }: { onRequestClose?: () => void } = {
               )}
             </div>
 
-            {sigPlan && (
-              <SignatureList plan={sigPlan} titled rowTestIdPrefix="pdf-sig-jump" onPick={onRequestClose} />
+            {pdfSigPlan && (
+              <SignatureList plan={pdfSigPlan} titled rowTestIdPrefix="pdf-sig-jump" onPick={onRequestClose} />
             )}
 
             <p className={styles.pdfNote}>{t('pane.pdfNote')}</p>
@@ -432,20 +431,13 @@ export function LeftPane({ onRequestClose }: { onRequestClose?: () => void } = {
     <aside className={styles.leftPane} aria-label={t('pane.navAria')} data-testid="left-pane">
       <div className={styles.leftPaneHeader} data-q-slot="pane-header">
         <div className={styles.leftPaneHeaderRow}>
-          {sheetsView && !multiBook ? (
-            <h2 className={styles.paneTitle}>
-              <Layers size={16} aria-hidden="true" />
-              {t('pane.signatures')}
-            </h2>
-          ) : (
-            <QSegmentedControl<LeftPaneTab>
-              ariaLabel={t('pane.navModeAria')}
-              value={leftPaneTab}
-              onChange={setLeftPaneTab}
-              testId="left-pane-switch"
-              options={navModeOptions}
-            />
-          )}
+          <QSegmentedControl<LeftPaneTab>
+            ariaLabel={t('pane.navModeAria')}
+            value={leftPaneTab}
+            onChange={setLeftPaneTab}
+            testId="left-pane-switch"
+            options={navModeOptions}
+          />
           {onRequestClose && (
             <QButton
               variant="ghost"
@@ -465,15 +457,12 @@ export function LeftPane({ onRequestClose }: { onRequestClose?: () => void } = {
           <div style={{ padding: 14, fontSize: 'var(--q-text-xs)', color: 'var(--q-ink-muted)' }}>
             {t('status.noProject')}
           </div>
-        ) : showSignatures ? (
-          <div className={styles.volumeList} data-testid="left-pane-signatures">
-            {sigPlan && <SignatureList plan={sigPlan} rowTestIdPrefix="sig-jump" onPick={onRequestClose} />}
-          </div>
         ) : leftPaneTab === 'literary' ? (
           <ChaptersView
             key={projectGen}
             structure={structure}
             folders={folders}
+            sigPlan={canvasView === 'imposed' ? manuscriptSigPlan : null}
             onSelectItem={onRequestClose}
           />
         ) : (
@@ -532,12 +521,15 @@ export function LeftPane({ onRequestClose }: { onRequestClose?: () => void } = {
 function SignatureList({
   plan,
   titled = false,
+  compact = false,
   rowTestIdPrefix,
   onPick,
 }: {
   plan: SignaturePlan;
   /** Head the rows with "Signatures (N)" when the pane header names something else. */
   titled?: boolean;
+  /** Tighter card padding inside the collapsible Print section above Chapters. */
+  compact?: boolean;
   rowTestIdPrefix: string;
   onPick?: () => void;
 }) {
@@ -560,7 +552,7 @@ function SignatureList({
   );
   if (items.length === 0) return null;
   return (
-    <div className={styles.signatureList}>
+    <div className={`${styles.signatureList} ${compact ? styles.signatureListCompact : ''}`}>
       {titled && (
         <div className={styles.signatureListHead}>
           {t('pane.signatures')} ({items.length})
@@ -664,6 +656,66 @@ function useMovedChapterFocus(shelves: Shelves | null) {
   return observe;
 }
 
+function PrintSignaturesSection({
+  plan,
+  open,
+  onToggle,
+  onSetOpen,
+  onPick,
+}: {
+  plan: SignaturePlan;
+  open: boolean;
+  onToggle: () => void;
+  onSetOpen: (open: boolean) => void;
+  onPick?: () => void;
+}) {
+  const { t, formatNumber } = useI18n();
+  const count = plan.sheets_per_sig.length;
+  if (!plan.logical_pages || count === 0) return null;
+  return (
+    <div
+      role="group"
+      aria-labelledby="left-pane-signatures-title"
+      className={styles.signaturesSection}
+    >
+      <button
+        type="button"
+        id="left-pane-signatures-title"
+        className={styles.signaturesToggle}
+        aria-expanded={open}
+        aria-controls="left-pane-signatures-panel"
+        data-testid="left-pane-signatures-toggle"
+        onClick={onToggle}
+        onKeyDown={(e) => {
+          if (e.key === 'ArrowRight' && !open) {
+            e.preventDefault();
+            onSetOpen(true);
+          } else if (e.key === 'ArrowLeft' && open) {
+            e.preventDefault();
+            onSetOpen(false);
+          }
+        }}
+      >
+        <span className={styles.bookFolderChevronIcon} aria-hidden="true">
+          <ChevronRight size={13} />
+        </span>
+        <Layers size={13} aria-hidden="true" />
+        <span className={styles.bookFolderTitle}>
+          {t('pane.signatures')} ({formatNumber(count, 0)})
+        </span>
+      </button>
+      <div
+        id="left-pane-signatures-panel"
+        className={styles.signaturesBody}
+        data-testid="left-pane-signatures"
+        hidden={!open}
+      >
+        {open && <SignatureList plan={plan} compact rowTestIdPrefix="sig-jump" onPick={onPick} />}
+      </div>
+    </div>
+  );
+}
+
 /**
  * Chapters tab. A single physical book shows the literary tree as is; several books show one
  * collapsible folder per book, derived from `structure.volumes`, plus an Excluded section.
@@ -672,10 +724,12 @@ function useMovedChapterFocus(shelves: Shelves | null) {
 function ChaptersView({
   structure,
   folders,
+  sigPlan,
   onSelectItem,
 }: {
   structure: StructureReport;
   folders: BookFolders;
+  sigPlan: SignaturePlan | null;
   onSelectItem?: () => void;
 }) {
   const { t, formatNumber } = useI18n();
@@ -689,7 +743,8 @@ function ChaptersView({
     setNodeExcluded,
     loadMoreTreeNodes,
     loadAllTreeNodes,
-    spreadDiagnostics,
+    canvasView,
+    compiledDiagnostics,
   } = useStudioShallow((s) => ({
     activeVolumeId: s.activeVolumeId,
     pendingVolumeId: s.pendingVolumeId,
@@ -700,12 +755,19 @@ function ChaptersView({
     setNodeExcluded: s.setNodeExcluded,
     loadMoreTreeNodes: s.loadMoreTreeNodes,
     loadAllTreeNodes: s.loadAllTreeNodes,
-    spreadDiagnostics: s.canvasView === 'spread' ? s.diagnostics : null,
+    canvasView: s.canvasView,
+    compiledDiagnostics: s.canvasView === 'edit' ? null : s.diagnostics,
   }));
-  // Spread numbers each row by the page it opens on in the compiled book, when the book prints it.
+  const [signaturesOpen, setSignaturesOpen] = useState(true);
+  // Spread shows each compiled row's opening page; Print maps that opening page to its signature;
+  // Manuscript keeps word counts on every row.
   const startPages = useMemo(
-    () => (spreadDiagnostics ? compiledStartPages(spreadDiagnostics) : null),
-    [spreadDiagnostics],
+    () => (compiledDiagnostics ? compiledStartPages(compiledDiagnostics) : null),
+    [compiledDiagnostics],
+  );
+  const sigByPage = useMemo(
+    () => (canvasView === 'imposed' && sigPlan ? signatureBySourcePage(sigPlan) : null),
+    [canvasView, sigPlan],
   );
   const showMatchBadges = Object.keys(nodeMatchCounts).length > 0;
   const { shelves, selectedVolId, expandedIds, setExpandedIds, isBookOpen, toggleBook, excludedOpen, setExcludedOpen } =
@@ -766,29 +828,40 @@ function ChaptersView({
         cont?: boolean;
         words?: number;
       },
-    ) => (
-      <ChapterRow
-        key={opts.key}
-        node={node}
-        rowKey={opts.key}
-        excluded={opts.excluded}
-        badge={opts.badge}
-        cont={opts.cont ?? false}
-        words={opts.words ?? node.word_count}
-        startPage={(opts.cont || opts.excluded ? undefined : startPages?.get(node.id)) ?? null}
-        active={selectedNodeId === node.id && !opts.cont}
-        boilerplate={boilerplateIds.has(node.id)}
-        sourceTitlePage={sourceTitlePageIds.has(node.id)}
-        pending={pendingExclude.has(node.id)}
-        matchCount={showMatchBadges ? (nodeMatchCounts[node.id] ?? 0) : null}
-        muteZeroMatch={showMatchBadges && (nodeMatchCounts[node.id] ?? 0) === 0}
-        toggleRef={toggleRef}
-        onToggleExclude={toggleExcluded}
-      />
-    ),
+    ) => {
+      const compiledPage = opts.cont || opts.excluded ? undefined : startPages?.get(node.id);
+      const startPage = canvasView === 'spread' ? (compiledPage ?? null) : null;
+      const signature =
+        canvasView === 'imposed' && compiledPage !== undefined
+          ? (sigByPage?.get(compiledPage) ?? null)
+          : null;
+      return (
+        <ChapterRow
+          key={opts.key}
+          node={node}
+          rowKey={opts.key}
+          excluded={opts.excluded}
+          badge={opts.badge}
+          cont={opts.cont ?? false}
+          words={opts.words ?? node.word_count}
+          startPage={startPage}
+          signature={signature}
+          active={selectedNodeId === node.id && !opts.cont}
+          boilerplate={boilerplateIds.has(node.id)}
+          sourceTitlePage={sourceTitlePageIds.has(node.id)}
+          pending={pendingExclude.has(node.id)}
+          matchCount={showMatchBadges ? (nodeMatchCounts[node.id] ?? 0) : null}
+          muteZeroMatch={showMatchBadges && (nodeMatchCounts[node.id] ?? 0) === 0}
+          toggleRef={toggleRef}
+          onToggleExclude={toggleExcluded}
+        />
+      );
+    },
     [
+      canvasView,
       selectedNodeId,
       startPages,
+      sigByPage,
       boilerplateIds,
       sourceTitlePageIds,
       pendingExclude,
@@ -866,9 +939,21 @@ function ChaptersView({
     [shelves, setExpandedIds],
   );
 
+  const printSignatures =
+    canvasView === 'imposed' && sigPlan ? (
+      <PrintSignaturesSection
+        plan={sigPlan}
+        open={signaturesOpen}
+        onToggle={() => setSignaturesOpen((v) => !v)}
+        onSetOpen={setSignaturesOpen}
+        onPick={onSelectItem}
+      />
+    ) : null;
+
   if (!shelves) {
     return (
-      <>
+      <div className={styles.chaptersPane}>
+        {printSignatures}
         <QTree
           items={literaryTree.items}
           renderItem={renderLiteraryItem}
@@ -903,12 +988,14 @@ function ChaptersView({
             </QButton>
           </div>
         )}
-      </>
+      </div>
     );
   }
 
   return (
-    <div className={styles.bookFolders} data-testid="literary-tree">
+    <div className={styles.chaptersPane}>
+      {printSignatures}
+      <div className={styles.bookFolders} data-testid="literary-tree">
       {shelves.books.map(({ vol, roots, missing }, bookIndex) => {
         const id = vol.volume_id;
         const open = isBookOpen(id);
@@ -1043,6 +1130,7 @@ function ChaptersView({
           </div>
         </div>
       )}
+      </div>
     </div>
   );
 }
@@ -1056,8 +1144,10 @@ interface ChapterRowProps {
   badge: boolean;
   cont: boolean;
   words: number;
-  /** First page in the compiled book, shown in place of `words` when known. */
+  /** First page in the compiled book (Design / Spread), shown in place of `words` when known. */
   startPage: number | null;
+  /** 1-based signature holding the compiled start page (Print / Sheets), when known. */
+  signature: number | null;
   active: boolean;
   boilerplate: boolean;
   /** A title page from the source, left out because Quire prints its own. */
@@ -1081,6 +1171,7 @@ const ChapterRow = memo(function ChapterRow({
   cont,
   words,
   startPage,
+  signature,
   active,
   boilerplate,
   sourceTitlePage,
@@ -1142,9 +1233,11 @@ const ChapterRow = memo(function ChapterRow({
             <span
               className={`${styles.nodeMeta} ${styles.treeWords} ${excluded ? styles.nodeMetaExcluded : ''} ${muteZeroMatch ? styles.treeZeroMatch : ''}`}
             >
-              {startPage !== null
-                ? t('canvas.pageNum', { page: formatNumber(startPage, 0) })
-                : formatNumber(words, 0)}
+              {signature !== null
+                ? t('pane.chapterSig', { sig: formatNumber(signature, 0) })
+                : startPage !== null
+                  ? t('canvas.pageNum', { page: formatNumber(startPage, 0) })
+                  : formatNumber(words, 0)}
             </span>
           )}
           {!cont && (

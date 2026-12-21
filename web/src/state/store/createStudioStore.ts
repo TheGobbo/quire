@@ -1,6 +1,7 @@
 import { createStore, type StoreApi } from 'zustand/vanilla';
 import { createBrowserDraftStore } from '@/client/draftStore';
 import { createQuireClient } from '@/client/factory';
+import { readAutoCheckUpdates } from '@/client/updateCheck';
 import { defaultTranslator } from '@/i18n';
 import { createAssetsSlice } from './assetsSlice';
 import { createBookshelfSlice } from './bookshelfSlice';
@@ -359,6 +360,7 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
       settingsFocus: null,
       dismissedOversize: null,
       latestRelease: null,
+      autoCheckUpdates: readAutoCheckUpdates(deps.localStorage),
       memoryProfile: readMemoryProfile(deps.localStorage),
       maxCompilePagesOverride: readCompileLimitOverride(deps.localStorage),
       lastGroupedNode: null,

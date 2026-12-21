@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
 import { collectStudioWarmAssets, stampStudioBuild } from '../../vite.config';
-import { registerStudioCache } from './studioCache';
+import { registerStudioCache, resetStudioUpdateForTests, subscribeStudioUpdate } from './studioCache';
 
 const WEB_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const SW_SOURCE = fs.readFileSync(path.join(WEB_ROOT, 'public/sw.js'), 'utf8');
@@ -667,6 +667,72 @@ describe('Service Worker offline PWA & Studio warming', () => {
       ]);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('calls self.skipWaiting() only when explicitly asked via QUIRE_SKIP_WAITING', async () => {
+    const harness = loadServiceWorker({});
+    await dispatchCacheEvent(harness, 'install');
+    expect(harness.skipWaiting).not.toHaveBeenCalled();
+
+    await dispatchCacheEvent(harness, 'message', { type: 'QUIRE_SKIP_WAITING' });
+    expect(harness.skipWaiting).toHaveBeenCalledTimes(1);
+  });
+
+  it('notifies update listeners once when a waiting worker installs over an active controller and reloads on controllerchange', async () => {
+    resetStudioUpdateForTests();
+    const idle: Array<() => void> = [];
+    const browser = Object.assign(new EventTarget(), { requestIdleCallback: (fn: () => void) => idle.push(fn) });
+    const workers = Object.assign(new EventTarget(), {
+      controller: null as ServiceWorker | null,
+      register: vi.fn(),
+    });
+    const installing = Object.assign(new EventTarget(), { state: 'installing', postMessage: vi.fn() });
+    const registration = Object.assign(new EventTarget(), {
+      waiting: null as ServiceWorker | null,
+      installing: null as ServiceWorker | null,
+      update: vi.fn(),
+    });
+    workers.register.mockResolvedValue(registration);
+    vi.stubGlobal('window', browser);
+    vi.stubGlobal('document', { documentElement: { lang: 'en' } });
+    const reload = vi.fn();
+    const onReady = vi.fn();
+    const unsub = subscribeStudioUpdate(onReady);
+    try {
+      // First install (no active controller) must never prompt to reload.
+      await registerStudioCache(workers as unknown as ServiceWorkerContainer, undefined, { reload });
+      registration.installing = installing as unknown as ServiceWorker;
+      registration.dispatchEvent(new Event('updatefound'));
+      registration.waiting = installing as unknown as ServiceWorker;
+      installing.state = 'installed';
+      installing.dispatchEvent(new Event('statechange'));
+      expect(onReady).not.toHaveBeenCalled();
+
+      // Subsequent update over an active controller notifies exactly once.
+      workers.controller = { postMessage: vi.fn() } as unknown as ServiceWorker;
+      const next = Object.assign(new EventTarget(), { state: 'installing', postMessage: vi.fn() });
+      registration.installing = next as unknown as ServiceWorker;
+      registration.dispatchEvent(new Event('updatefound'));
+      registration.waiting = next as unknown as ServiceWorker;
+      next.state = 'installed';
+      next.dispatchEvent(new Event('statechange'));
+      expect(onReady).toHaveBeenCalledTimes(1);
+
+      // Re-firing statechange for the same waiting worker never duplicates the toast.
+      next.dispatchEvent(new Event('statechange'));
+      expect(onReady).toHaveBeenCalledTimes(1);
+
+      const applyUpdate = onReady.mock.calls[0]![0] as () => void;
+      applyUpdate();
+      expect(next.postMessage).toHaveBeenCalledWith({ type: 'QUIRE_SKIP_WAITING' });
+      expect(reload).not.toHaveBeenCalled();
+      workers.dispatchEvent(new Event('controllerchange'));
+      expect(reload).toHaveBeenCalledTimes(1);
+    } finally {
+      unsub();
+      resetStudioUpdateForTests();
+      vi.unstubAllGlobals();
     }
   });
 

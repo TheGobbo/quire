@@ -190,6 +190,8 @@ export interface ToastNotice {
   summary?: { label: string; subject: string };
   /** Optional follow-up, e.g. "Details" on an error that opens Diagnostics. */
   action?: { label: string; onClick: () => void };
+  /** Called only when explicitly dismissed by the user (close button or action), not on timer expiry. */
+  onDismiss?: () => void;
 }
 
 interface Box {

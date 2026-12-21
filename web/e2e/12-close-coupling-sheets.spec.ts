@@ -214,7 +214,7 @@ test.describe('Close Book, ribbon/canvas coupling, Sheets impose card & Physical
     }
   });
 
-  test('the navigator follows the view at one width: start pages in Spread, signatures in Sheets, chapters in Text', async ({
+  test('the navigator keeps [ Chapters | Books ] across views with context metadata and collapsible Signatures in Sheets', async ({
     page,
   }) => {
     await openStudio(page, { width: 1366, height: 860 });
@@ -230,6 +230,8 @@ test.describe('Close Book, ribbon/canvas coupling, Sheets impose card & Physical
     const paneWidth = async () => (await pane.boundingBox())!.width;
     await id('view-mode-edit').click();
     await expect(id('literary-tree')).toBeVisible();
+    await expect(id('left-tab-literary')).toHaveText('Chapters');
+    await expect(id('left-tab-physical')).toHaveText('Books');
     const textWidth = await paneWidth();
 
     // Spread numbers a chapter row by the page it starts on once the book is compiled.
@@ -238,43 +240,78 @@ test.describe('Close Book, ribbon/canvas coupling, Sheets impose card & Physical
     const compiled = await page.evaluate(() => window.__quireAgent.waitForCompile(60_000));
     expect(compiled.compileState).toBe('ready');
     await expect(id('tree-node-2')).toContainText(/p\. \d+/);
+    await expect(id('left-pane-signatures')).toHaveCount(0);
     expect(await paneWidth()).toBe(textWidth);
 
-    // Sheets lists the signatures of the one book under a plain heading, and a row opens its signature.
+    // Switching back to Manuscript immediately updates chapter rows back to word counts.
+    await id('ribbon-tab-manuscript').click();
+    await expect(id('tree-node-2')).not.toContainText(/p\. \d+/);
+    await expect(id('tree-node-2')).toContainText(/\d+/);
+    expect(await paneWidth()).toBe(textWidth);
+
+    // Sheets keeps [ Chapters | Books ], shows Sig. N on chapter rows, and exposes collapsible Signatures (N).
     await id('view-mode-imposed').click();
     await id('btn-impose-from-canvas').click();
     await expect(id('imposed-sheet-stage')).toBeVisible({ timeout: 40_000 });
+    await expect(id('left-pane-switch')).toBeVisible();
+    await expect(id('left-tab-literary')).toHaveText('Chapters');
+    await expect(id('left-tab-physical')).toHaveText('Books');
+    await expect(id('literary-tree')).toBeVisible();
+    await expect(id('tree-node-2')).toContainText(/Sig\. \d+/);
+    await expect(id('tree-node-6')).toContainText(/Sig\. \d+/);
+
+    const sigToggle = id('left-pane-signatures-toggle');
     const signatures = id('left-pane-signatures');
+    await expect(sigToggle).toHaveAttribute('aria-expanded', 'true');
     await expect(signatures).toBeVisible();
-    await expect(id('literary-tree')).toHaveCount(0);
-    await expect(id('left-pane-switch')).toHaveCount(0);
     await expect(id('sig-jump-1')).toBeVisible();
     const sigCount = await signatures.locator('[data-testid^="sig-jump-"]').count();
     expect(sigCount).toBeGreaterThan(1);
     await id(`sig-jump-${sigCount}`).click();
     await expect(id('imposed-toolbar')).toContainText(`Sig ${sigCount}`);
     await expect(id(`sig-jump-${sigCount}`)).toHaveAttribute('aria-current', 'true');
+
+    // Clicking a chapter in Sheets jumps directly to the imposed sheet containing its start page.
+    await id('tree-node-2').click();
+    await expect(id('imposed-sheet-stage')).toBeVisible();
+    await id('tree-node-6').click();
+    await expect(id('imposed-sheet-stage')).toBeVisible();
+    const sigText6 = (await id('tree-node-6').textContent()) ?? '';
+    const expectedSig6 = /Sig\. (\d+)/.exec(sigText6)?.[1];
+    expect(expectedSig6).toBeTruthy();
+    await expect(id('imposed-toolbar')).toContainText(`Sig ${expectedSig6}`);
+
+    // Collapsing and reopening Signatures (N) works cleanly with zero layout issues.
+    await sigToggle.click();
+    await expect(sigToggle).toHaveAttribute('aria-expanded', 'false');
+    await expect(signatures).toBeHidden();
+    await sigToggle.click();
+    await expect(sigToggle).toHaveAttribute('aria-expanded', 'true');
+    await expect(signatures).toBeVisible();
     expect(await paneWidth()).toBe(textWidth);
 
-    // Text shows the chapters again, where a second book starts from a row's Section Menu.
+    // Text shows word counts again, where a second book starts from a row's Section Menu.
     await id('view-mode-edit').click();
     await expect(id('literary-tree')).toBeVisible();
     await expect(signatures).toHaveCount(0);
+    await expect(id('tree-node-2')).not.toContainText(/Sig\.|p\./);
     expect(await paneWidth()).toBe(textWidth);
     await chooseSectionAction(page, 4, 'startBook');
     await expect(id('book-folder-2')).toBeVisible();
 
-    // With two books, Sheets switches between their signatures and the books list.
+    // With two books, Sheets still keeps [ Chapters | Books ], shows folders + collapsible Signatures,
+    // and clicking a chapter in another book switches to that book cleanly.
     await id('view-mode-imposed').click();
-    const signaturesTab = id('left-tab-literary');
-    await expect(signaturesTab).toHaveText('Signatures');
-    await expect(signaturesTab).toHaveAttribute('aria-checked', 'true');
+    await expect(id('left-tab-literary')).toHaveText('Chapters');
+    await expect(id('left-tab-literary')).toHaveAttribute('aria-checked', 'true');
+    await expect(id('book-folder-1')).toBeVisible();
+    await expect(id('book-folder-2')).toBeVisible();
     await expect(signatures).toBeVisible();
     await id('left-tab-physical').click();
     await expect(id('physical-books-list')).toBeVisible();
     await expect(id('volume-card-2')).toBeVisible();
     await expect(signatures).toHaveCount(0);
-    await signaturesTab.click();
+    await id('left-tab-literary').click();
     await expect(signatures).toBeVisible();
     expect(await paneWidth()).toBe(textWidth);
 

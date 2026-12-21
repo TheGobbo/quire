@@ -87,6 +87,7 @@ export interface RuntimeHelpers extends ReturnType<typeof createWriteRecovery> {
     tone: ToastNotice['tone'],
     content: NoticeContent,
     action?: ToastNotice['action'],
+    opts?: { onDismiss?: () => void },
   ) => void;
   dismissToast: (id: number) => void;
   setToastsPaused: (paused: boolean) => void;
@@ -206,6 +207,7 @@ export function createRuntimeHelpers(
   };
 
   const dismissToast = (id: number) => {
+    const dismissed = get().toasts.find((item) => item.id === id);
     const timer = rt.toastTimers.get(id);
     if (timer !== undefined) {
       globalThis.clearTimeout(timer);
@@ -213,6 +215,7 @@ export function createRuntimeHelpers(
     }
     rt.toastDeadlines.delete(id);
     set((s) => ({ toasts: s.toasts.filter((item) => item.id !== id) }));
+    dismissed?.onDismiss?.();
   };
 
   const scheduleToastTimer = (id: number, delayMs: number) => {
@@ -254,7 +257,7 @@ export function createRuntimeHelpers(
     }
   };
 
-  const pushToast: RuntimeHelpers['pushToast'] = (tone, content, action) => {
+  const pushToast: RuntimeHelpers['pushToast'] = (tone, content, action, opts) => {
     const { message, summary } = typeof content === 'string' ? { message: content } : content;
     const id = rt.toastSeq++;
     const removedIds: number[] = [];
@@ -274,7 +277,10 @@ export function createRuntimeHelpers(
       }
       return {
         lastToast: message,
-        toasts: [...deduped.slice(-2), { id, tone, message, summary, action }],
+        toasts: [
+          ...deduped.slice(-2),
+          { id, tone, message, summary, action, ...(opts?.onDismiss && { onDismiss: opts.onDismiss }) },
+        ],
       };
     });
     for (const oldId of removedIds) {

@@ -18,6 +18,7 @@ export interface SettingsDialogValues {
   locale: string;
   memoryProfile: MemoryProfile;
   compileLimit: SettingsCompileLimit;
+  autoCheckUpdates: boolean;
   mcpProvider: SettingsMcpProvider;
 }
 
@@ -190,6 +191,17 @@ export function buildSettingsDialogSections(ctx: SettingsDialogBuilderContext): 
           testId: 'settings-check-updates',
           render: ctx.renderVersion,
         },
+        ...(isNative
+          ? [
+              {
+                id: 'autoCheckUpdates' as const,
+                label: t('settings.autoCheckUpdates'),
+                title: t('settings.autoCheckUpdatesTip'),
+                control: 'switch' as const,
+                testId: 'settings-auto-check-updates',
+              },
+            ]
+          : []),
         {
           id: 'diagnostics',
           label: t('settings.diagnostics'),

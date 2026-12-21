@@ -1,5 +1,6 @@
 import { humanizeError } from '@/client/humanizeError';
 import type { ChapterOverridePatch, MemoryProfile } from '@/client/types';
+import { writeAutoCheckUpdates } from '@/client/updateCheck';
 import { activeImageWarnings, collectCountedEngineWarnings } from '@/features/panels/inspectorWarnings';
 import {
   activeModalOf,
@@ -99,6 +100,7 @@ export type UiSliceActions = Pick<
   | 'setTutorialStep'
   | 'setDismissedOversize'
   | 'setLatestRelease'
+  | 'setAutoCheckUpdates'
   | 'pushToast'
   | 'dismissToast'
   | 'setToastsPaused'
@@ -855,6 +857,10 @@ export function createUiSlice(
     },
     setDismissedOversize: (key: string | null) => set({ dismissedOversize: key }),
     setLatestRelease: (manifest) => set({ latestRelease: manifest }),
+    setAutoCheckUpdates: (enabled: boolean) => {
+      set({ autoCheckUpdates: enabled });
+      writeAutoCheckUpdates(deps.localStorage, enabled);
+    },
 
     pushToast: h.pushToast,
     dismissToast: h.dismissToast,
