@@ -791,7 +791,10 @@ export function CommandPalette() {
         keywords: 'rename chapter title kind front matter back matter boilerplate',
         requiresBook: true,
         requiresCapability: 'can_edit_structure',
-        run: () => goTab('manuscript', '[data-testid="ribbon-rename-node"]', t('palette.cmd.renameNode.beacon')),
+        run: () => {
+          const s = storeApi.getState();
+          if (s.selectedNodeId !== null) s.setRenameNodeTarget(s.selectedNodeId);
+        },
       },
       {
         id: 'group-nodes',
@@ -801,7 +804,7 @@ export function CommandPalette() {
         keywords: 'group chapters part volume book container organize',
         requiresBook: true,
         requiresCapability: 'can_edit_structure',
-        run: () => goTab('manuscript', '[data-testid="ribbon-group-nodes"]', t('palette.cmd.groupNodes.beacon')),
+        run: () => storeApi.getState().setGroupNodesOpen(true),
       },
 
       // File, Assets & Studio

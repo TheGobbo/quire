@@ -1,11 +1,12 @@
 import { selectCurrentSheets } from '@/state/store/helpers';
 import { Book, Check, ChevronRight, EyeOff, FileText, FolderTree, Layers, X } from '@/ui/icons';
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import type { NodeSummary, StructureReport, VolumeEstimate } from '@/client/types';
+import type { BookDiagnostics, NodeSummary, SignaturePlan, StructureReport, VolumeEstimate } from '@/client/types';
 import { buildSignatureRuns } from '@/features/canvas/signatureRuns';
 import { revealCurrentSignature, useActiveSignature } from '@/features/canvas/useActiveSignature';
 import { type ProofingTool, proofingTool } from '@/features/editReview/proofingTools';
 import { SplitChaptersHint } from '@/features/splitChapters/SplitChaptersHint';
+import { SectionMenu } from '@/features/structure/SectionMenu';
 import { pageRefFormatter, useI18n } from '@/i18n';
 import { bulkBoilerplateIds, findAncestorIds, nodeDisplayTitle } from '@/state/structureTree';
 import { type LeftPaneTab, useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
@@ -340,8 +341,6 @@ export function LeftPane({ onRequestClose }: { onRequestClose?: () => void } = {
     projectGen,
     rightToolPanel,
     setLeftPaneTab,
-    setActiveSpreadPage,
-    jumpToSignature,
     selectVolume,
   } = useStudioShallow((s) => ({
     structure: s.structure,
@@ -355,32 +354,31 @@ export function LeftPane({ onRequestClose }: { onRequestClose?: () => void } = {
     projectGen: s.projectGen,
     rightToolPanel: s.rightToolPanel,
     setLeftPaneTab: s.setLeftPaneTab,
-    setActiveSpreadPage: s.setActiveSpreadPage,
-    jumpToSignature: s.jumpToSignature,
     selectVolume: s.selectVolume,
   }));
   const folders = useBookFolders(structure);
+  const sheetsView = canvasView === 'imposed';
+  const multiBook = (structure?.volumes.length ?? 0) > 1;
+  // `leftPaneTab` names the pane's index in every view: 'physical' is the Books list, 'literary'
+  // is the view's own index (Chapters in Text and Spread, Signatures in Sheets).
+  const showSignatures = sheetsView && !(multiBook && leftPaneTab === 'physical');
   const navModeOptions = useMemo(
     () => [
-      { value: 'literary' as const, label: t('pane.literary'), testId: 'left-tab-literary' },
+      {
+        value: 'literary' as const,
+        label: sheetsView ? t('pane.signatures') : t('pane.literary'),
+        testId: 'left-tab-literary',
+      },
       { value: 'physical' as const, label: t('pane.physical'), testId: 'left-tab-physical' },
     ],
-    [t],
+    [sheetsView, t],
   );
 
-  const pdfSigPlan =
+  const sigPlan =
     imposedOutput?.plan ??
     diagnostics?.signature_plan ??
-    structure?.volumes[0]?.estimated_signature_plan ??
+    structure?.volumes.find((v) => v.volume_id === activeVolumeId)?.estimated_signature_plan ??
     null;
-  const activeSig = useActiveSignature(isPdfProject ? pdfSigPlan : null);
-  const sigItems = useMemo(() => {
-    if (!isPdfProject || !pdfSigPlan?.logical_pages) return [];
-    return buildSignatureRuns(pdfSigPlan, {
-      emptyLabel: pdfSigPlan.blank_pages ? t('sig.rowBlanksOnly') : t('pane.pdfSigFlyleaves'),
-      pageRef: pageRefFormatter(t),
-    });
-  }, [isPdfProject, pdfSigPlan, t]);
 
   if (isPdfProject && structure?.pdf_source) {
     const info = structure.pdf_source;
@@ -388,7 +386,7 @@ export function LeftPane({ onRequestClose }: { onRequestClose?: () => void } = {
       <aside className={styles.leftPane} aria-label={t('pane.pdfSource')} data-testid="left-pane">
         <div className={styles.leftPaneHeader} data-q-slot="pane-header">
           <div className={styles.leftPaneHeaderRow}>
-            <h2 className={styles.pdfTitle}>
+            <h2 className={styles.paneTitle}>
               <FileText size={16} aria-hidden="true" />
               {t('pane.pdfSource')}
             </h2>
@@ -429,64 +427,11 @@ export function LeftPane({ onRequestClose }: { onRequestClose?: () => void } = {
               )}
             </div>
 
-            {sigItems.length > 0 && (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                <div
-                  style={{
-                    fontSize: 'var(--q-text-xs)',
-                    fontWeight: 600,
-                    color: 'var(--q-ink-muted)',
-                    paddingInline: 4,
-                    paddingBlockStart: 4,
-                  }}
-                >
-                  {t('pane.pdfSignatures')} ({sigItems.length})
-                </div>
-                {sigItems.map((item) => (
-                  <button
-                    key={item.sig}
-                    type="button"
-                    ref={item.sig === activeSig ? revealCurrentSignature : undefined}
-                    aria-current={item.sig === activeSig || undefined}
-                    className={`${styles.volumeCard} ${item.sig === activeSig ? styles.volumeCardActive : ''}`}
-                    disabled={canvasView === 'spread' && item.startPage === null}
-                    data-testid={`pdf-sig-jump-${item.sig}`}
-                    onClick={() => {
-                      if (canvasView === 'spread') {
-                        if (item.startPage !== null) {
-                          setActiveSpreadPage(item.startPage);
-                        }
-                      } else {
-                        void jumpToSignature(item.sig);
-                      }
-                      onRequestClose?.();
-                    }}
-                  >
-                    <div className={styles.signatureSummary}>
-                      <span className={styles.volumeCardTitle}>
-                        <Layers size={12} aria-hidden="true" />
-                        {t('pane.pdfSigItem', { sig: item.sig })}
-                      </span>
-                      <span className={styles.nodeMeta}>
-                        {item.rangeLabel} · {t('pane.sheetsAbbrev', { sheets: item.sheets })}
-                      </span>
-                    </div>
-                  </button>
-                ))}
-              </div>
+            {sigPlan && (
+              <SignatureList plan={sigPlan} titled rowTestIdPrefix="pdf-sig-jump" onPick={onRequestClose} />
             )}
 
-            <p
-              style={{
-                margin: 0,
-                padding: '6px 4px',
-                fontSize: 'var(--q-text-xs)',
-                lineHeight: 1.5,
-                color: 'var(--q-ink-muted)',
-              }}
-            >
-              {t('pane.pdfNote')}
-            </p>
+            <p className={styles.pdfNote}>{t('pane.pdfNote')}</p>
           </div>
         </div>
       </aside>
@@ -497,13 +442,20 @@ export function LeftPane({ onRequestClose }: { onRequestClose?: () => void } = {
     <aside className={styles.leftPane} aria-label={t('pane.navAria')} data-testid="left-pane">
       <div className={styles.leftPaneHeader} data-q-slot="pane-header">
         <div className={styles.leftPaneHeaderRow}>
-          <QSegmentedControl<LeftPaneTab>
-            ariaLabel={t('pane.navModeAria')}
-            value={leftPaneTab}
-            onChange={setLeftPaneTab}
-            testId="left-pane-switch"
-            options={navModeOptions}
-          />
+          {sheetsView && !multiBook ? (
+            <h2 className={styles.paneTitle}>
+              <Layers size={16} aria-hidden="true" />
+              {t('pane.signatures')}
+            </h2>
+          ) : (
+            <QSegmentedControl<LeftPaneTab>
+              ariaLabel={t('pane.navModeAria')}
+              value={leftPaneTab}
+              onChange={setLeftPaneTab}
+              testId="left-pane-switch"
+              options={navModeOptions}
+            />
+          )}
           {onRequestClose && (
             <QButton
               variant="ghost"
@@ -537,6 +489,10 @@ export function LeftPane({ onRequestClose }: { onRequestClose?: () => void } = {
         {!structure ? (
           <div style={{ padding: 14, fontSize: 'var(--q-text-xs)', color: 'var(--q-ink-muted)' }}>
             {t('status.noProject')}
+          </div>
+        ) : showSignatures ? (
+          <div className={styles.volumeList} data-testid="left-pane-signatures">
+            {sigPlan && <SignatureList plan={sigPlan} rowTestIdPrefix="sig-jump" onPick={onRequestClose} />}
           </div>
         ) : leftPaneTab === 'literary' ? (
           <ChaptersView
@@ -592,6 +548,95 @@ export function LeftPane({ onRequestClose }: { onRequestClose?: () => void } = {
       </div>
     </aside>
   );
+}
+
+/**
+ * The signatures of `plan` as jump rows, for a PDF source and for a manuscript's Sheets view.
+ * Spread jumps to a signature's first page; elsewhere the canvas opens its first sheet.
+ */
+function SignatureList({
+  plan,
+  titled = false,
+  rowTestIdPrefix,
+  onPick,
+}: {
+  plan: SignaturePlan;
+  /** Head the rows with "Signatures (N)" when the pane header names something else. */
+  titled?: boolean;
+  rowTestIdPrefix: string;
+  onPick?: () => void;
+}) {
+  const { t } = useI18n();
+  const { canvasView, setActiveSpreadPage, jumpToSignature } = useStudioShallow((s) => ({
+    canvasView: s.canvasView,
+    setActiveSpreadPage: s.setActiveSpreadPage,
+    jumpToSignature: s.jumpToSignature,
+  }));
+  const activeSig = useActiveSignature(plan);
+  const items = useMemo(
+    () =>
+      plan.logical_pages
+        ? buildSignatureRuns(plan, {
+            emptyLabel: plan.blank_pages ? t('sig.rowBlanksOnly') : t('pane.sigFlyleaves'),
+            pageRef: pageRefFormatter(t),
+          })
+        : [],
+    [plan, t],
+  );
+  if (items.length === 0) return null;
+  return (
+    <div className={styles.signatureList}>
+      {titled && (
+        <div className={styles.signatureListHead}>
+          {t('pane.signatures')} ({items.length})
+        </div>
+      )}
+      {items.map((item) => (
+        <button
+          key={item.sig}
+          type="button"
+          ref={item.sig === activeSig ? revealCurrentSignature : undefined}
+          aria-current={item.sig === activeSig || undefined}
+          className={`${styles.volumeCard} ${item.sig === activeSig ? styles.volumeCardActive : ''}`}
+          disabled={canvasView === 'spread' && item.startPage === null}
+          data-testid={`${rowTestIdPrefix}-${item.sig}`}
+          onClick={() => {
+            if (canvasView === 'spread') {
+              if (item.startPage !== null) {
+                setActiveSpreadPage(item.startPage);
+              }
+            } else {
+              void jumpToSignature(item.sig);
+            }
+            onPick?.();
+          }}
+        >
+          <div className={styles.signatureSummary}>
+            <span className={styles.volumeCardTitle}>
+              <Layers size={12} aria-hidden="true" />
+              {t('pane.sigItem', { sig: item.sig })}
+            </span>
+            <span className={styles.nodeMeta}>
+              {item.rangeLabel} · {t('pane.sheetsAbbrev', { sheets: item.sheets })}
+            </span>
+          </div>
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/**
+ * First printed page per node in the compiled book, from the same core markers Spread jumps to:
+ * a chapter's `start_page` and a container's divider page. Chapters of other books are absent.
+ */
+function compiledStartPages(diagnostics: BookDiagnostics): Map<number, number> {
+  const pages = new Map<number, number>();
+  for (const chapter of diagnostics.chapters) pages.set(chapter.node_id, chapter.start_page);
+  for (const marker of diagnostics.special_pages ?? []) {
+    if (marker.kind === 'divider_page' && marker.node_id != null) pages.set(marker.node_id, marker.page);
+  }
+  return pages;
 }
 
 /** A move between trees replaces the row. Capture focus only as its old control detaches. */
@@ -672,6 +717,7 @@ function ChaptersView({
     setNodeExcluded,
     loadMoreTreeNodes,
     loadAllTreeNodes,
+    spreadDiagnostics,
   } = useStudioShallow((s) => ({
     activeVolumeId: s.activeVolumeId,
     pendingVolumeId: s.pendingVolumeId,
@@ -685,7 +731,13 @@ function ChaptersView({
     setNodeExcluded: s.setNodeExcluded,
     loadMoreTreeNodes: s.loadMoreTreeNodes,
     loadAllTreeNodes: s.loadAllTreeNodes,
+    spreadDiagnostics: s.canvasView === 'spread' ? s.diagnostics : null,
   }));
+  // Spread numbers each row by the page it opens on in the compiled book, when the book prints it.
+  const startPages = useMemo(
+    () => (spreadDiagnostics ? compiledStartPages(spreadDiagnostics) : null),
+    [spreadDiagnostics],
+  );
   // Split Chapters counts the chapter breaks each chapter holds; the text reviews count changes.
   const nodeMatchCounts = useMemo(
     () => splitByNode
@@ -768,6 +820,7 @@ function ChaptersView({
         badge={opts.badge}
         cont={opts.cont ?? false}
         words={opts.words ?? node.word_count}
+        startPage={(opts.cont || opts.excluded ? undefined : startPages?.get(node.id)) ?? null}
         active={selectedNodeId === node.id && !opts.cont}
         boilerplate={boilerplateIds.has(node.id)}
         sourceTitlePage={sourceTitlePageIds.has(node.id)}
@@ -780,6 +833,7 @@ function ChaptersView({
     ),
     [
       selectedNodeId,
+      startPages,
       boilerplateIds,
       sourceTitlePageIds,
       pendingExclude,
@@ -1048,6 +1102,8 @@ interface ChapterRowProps {
   badge: boolean;
   cont: boolean;
   words: number;
+  /** First page in the compiled book, shown in place of `words` when known. */
+  startPage: number | null;
   active: boolean;
   boilerplate: boolean;
   /** A title page from the source, left out because Quire prints its own. */
@@ -1070,6 +1126,7 @@ const ChapterRow = memo(function ChapterRow({
   badge,
   cont,
   words,
+  startPage,
   active,
   boilerplate,
   sourceTitlePage,
@@ -1128,7 +1185,22 @@ const ChapterRow = memo(function ChapterRow({
             <span
               className={`${styles.nodeMeta} ${styles.treeWords} ${excluded ? styles.nodeMetaExcluded : ''} ${muteZeroMatch ? styles.treeZeroMatch : ''}`}
             >
-              {formatNumber(words, 0)}
+              {startPage !== null
+                ? t('canvas.pageNum', { page: formatNumber(startPage, 0) })
+                : formatNumber(words, 0)}
+            </span>
+          )}
+          {!cont && (
+            // The tree activates a row on Enter, Space and pointer presses: the menu keeps its own.
+            <span
+              className={`${styles.rowMenu} ${active ? styles.rowMenuActive : ''}`}
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={(e) => e.stopPropagation()}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') e.stopPropagation();
+              }}
+            >
+              <SectionMenu nodeId={node.id} title={nodeDisplayTitle(node)} surface="row" />
             </span>
           )}
           {!isContainer && (

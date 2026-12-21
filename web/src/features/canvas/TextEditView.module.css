@@ -44,16 +44,8 @@
   min-width: 0;
 }
 
-/* Long titles move the metadata below the title while the actions stay centred. */
-.editorIdentity {
-  display: flex;
-  flex: 1;
-  min-width: 0;
-  flex-wrap: wrap;
-  align-items: center;
-  column-gap: var(--q-space-2);
-}
-
+/* The chapter's title and size live on its title slip, so the actions sit at the end of the
+   row; a title shown here while the slip is unloaded keeps at least 64px beside them. */
 .editorHeaderActions {
   display: flex;
   align-items: center;
@@ -62,36 +54,12 @@
   gap: 6px;
   flex: 0 1 auto;
   min-width: 0;
+  max-width: 100%;
+  margin-inline-start: auto;
+}
+
+.editorHeader > h2 + .editorHeaderActions {
   max-width: calc(100% - 64px);
-}
-
-.editorTitle {
-  flex: 0 1 auto;
-  min-width: 0;
-  margin: 0;
-  font-family: var(--q-font-ui);
-  font-size: var(--q-text-md);
-  font-weight: var(--q-weight-strong);
-  line-height: var(--q-leading-md);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-/* Ellipsis can hide the letters of a horizontally scrolled match. */
-.editorTitle[data-find-hit] {
-  text-overflow: clip;
-}
-
-.editorMeta {
-  flex: 1 1 auto;
-  min-width: 0;
-  font-size: var(--q-text-sm);
-  line-height: var(--q-leading-sm);
-  color: var(--q-ink-muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 @container canvas-stage (max-width: 400px) {
@@ -141,6 +109,12 @@
   background: var(--q-bg-card);
   border: var(--q-border-w) solid var(--q-border-subtle);
   box-shadow: none;
+}
+
+/* Pointing at a seam's Merge Up tints the top of the sheet, the text that joins the chapter
+   above (ChapterSeam.module.css tints that chapter's fringe). */
+.manuscriptColumn:has([data-seam-merge] button:is(:hover, :focus-visible):not(:disabled, [aria-disabled='true'])) .manuscriptSheet {
+  background-image: linear-gradient(to bottom, var(--q-accent-subtle), transparent var(--q-space-16));
 }
 
 /* Keep search and chapter actions together so a rotation cannot scroll one row

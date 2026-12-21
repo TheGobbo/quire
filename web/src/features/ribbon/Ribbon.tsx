@@ -34,7 +34,7 @@ import { DesignTab } from './DesignTab';
 import { FileTab } from './FileTab';
 import { ManuscriptTab } from './ManuscriptTab';
 import { PrintTab } from './PrintTab';
-import { type GroupKind, type StructureDialogActions, StructureDialogs } from './StructureDialogs';
+import { type GroupKind, StructureDialogs } from './StructureDialogs';
 
 const BookOptionsDialog = lazy(() =>
   import('@/features/bookOptions/BookOptionsDialog').then((m) => ({
@@ -90,6 +90,7 @@ export function Ribbon() {
     bookOptionsMounted,
     pagePaperMounted,
     imposeOptionsMounted,
+    structureDialog,
     loadedStructureFonts,
     loadedAssetFonts,
     layoutFontFamily,
@@ -113,6 +114,8 @@ export function Ribbon() {
       s.activeModal?.kind === 'bookOptions' || suspendedModalOf(s) === 'bookOptions',
     pagePaperMounted: s.activeModal?.kind === 'pagePaper',
     imposeOptionsMounted: s.activeModal?.kind === 'imposeOptions',
+    structureDialog:
+      s.activeModal?.kind === 'renameNode' || s.activeModal?.kind === 'groupNodes' ? s.activeModal : null,
     loadedStructureFonts: s.structure?.loaded_font_families,
     loadedAssetFonts: s.localAssets?.loaded_font_families,
     layoutFontFamily: s.volumeSettings?.layout.font_family,
@@ -140,16 +143,7 @@ export function Ribbon() {
   // Shell-mounted file inputs and Manuscript dialogs so closing a phone tab sheet never drops a pick or dialog.
   const bookInputRef = useRef<HTMLInputElement | null>(null);
   const openFile = () => bookInputRef.current?.click();
-  const [groupOpen, setGroupOpen] = useState(false);
-  const [renameOpen, setRenameOpen] = useState(false);
   const [lastGroupKind, setLastGroupKind] = useState<GroupKind>('volume');
-  const structureDialogActions = useMemo<StructureDialogActions>(
-    () => ({
-      openGroup: () => setGroupOpen(true),
-      openRename: () => setRenameOpen(true),
-    }),
-    [],
-  );
 
   const fontFamilies = useMemo(
     () =>
@@ -222,7 +216,7 @@ export function Ribbon() {
       case 'file':
         return <FileTab onOpen={openFile} />;
       case 'manuscript':
-        return <ManuscriptTab dialogController={structureDialogActions} />;
+        return <ManuscriptTab />;
       case 'design':
         return <DesignTab fontFamilies={fontFamilies} />;
       case 'print':
@@ -234,12 +228,14 @@ export function Ribbon() {
     <>
       <BookFileInput ref={bookInputRef} />
       <BookFileInput append testId="ribbon-input-append" />
-      {(groupOpen || renameOpen) && (
+      {structureDialog && (
         <StructureDialogs
-          groupOpen={groupOpen}
-          renameOpen={renameOpen}
-          onGroupOpenChange={setGroupOpen}
-          onRenameOpenChange={setRenameOpen}
+          dialog={structureDialog}
+          onClose={() => {
+            const s = store.getState();
+            if (structureDialog.kind === 'renameNode') s.setRenameNodeTarget(null);
+            else s.setGroupNodesOpen(false);
+          }}
           lastGroupKind={lastGroupKind}
           onCommitGroupKind={setLastGroupKind}
         />
@@ -377,7 +373,7 @@ export function Ribbon() {
               <FileTab onOpen={openFile} />
             </QTabsPanel>
             <QTabsPanel value="manuscript" className={styles.compactCommands}>
-              <ManuscriptTab dialogController={structureDialogActions} />
+              <ManuscriptTab />
             </QTabsPanel>
             <QTabsPanel value="design">
               <DesignTab fontFamilies={fontFamilies} />

@@ -28,6 +28,10 @@ export interface QMenuProps<T extends string = string> {
   title?: string;
   disabled?: boolean;
   testId?: string;
+  /** Extra trigger class, such as one that shows the trigger only on row hover. */
+  triggerClassName?: string;
+  /** Runs as the menu opens or closes, so a caller can build `items` only when it opens. */
+  onOpenChange?: (open: boolean) => void;
 }
 
 /**
@@ -48,17 +52,20 @@ export function QMenu<T extends string = string>({
   title,
   disabled = false,
   testId,
+  triggerClassName,
+  onOpenChange,
 }: QMenuProps<T>) {
   const triggerClass = [
     buttonStyles.btn,
     buttonStyles[`btn-${size}`],
     buttonStyles[`btn-${variant}`],
     children === undefined && icon ? buttonStyles['btn-iconOnly'] : '',
+    triggerClassName,
   ]
     .filter(Boolean)
     .join(' ');
   return (
-    <Menu onAction={(value) => onAction(value as T)}>
+    <Menu onAction={(value) => onAction(value as T)} onOpenChange={onOpenChange && ((open) => onOpenChange(open))}>
       <MenuTrigger
         disabled={disabled}
         focusableWhenDisabled

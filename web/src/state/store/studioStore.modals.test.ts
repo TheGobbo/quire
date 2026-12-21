@@ -18,6 +18,8 @@ const OPEN: Record<StudioModalKind, (s: StudioStore) => void> = {
   pageDesign: (s) => s.setPageDesignTarget({ kind: 'title_page' }),
   splitBooks: (s) => s.openSplitEditor(),
   commandPalette: (s) => s.setCommandPaletteOpen(true),
+  renameNode: (s) => s.setRenameNodeTarget(1),
+  groupNodes: (s) => s.setGroupNodesOpen(true, 1),
   tutorialConfirm: (s) => s.setTutorialConfirmOpen(true),
   tutorialRemove: (s) => s.setTutorialRemoveOpen(true),
 };
@@ -35,6 +37,8 @@ const CLOSE: Record<StudioModalKind, (s: StudioStore) => void> = {
   pageDesign: (s) => s.setPageDesignTarget(null),
   splitBooks: (s) => s.closeSplitEditor(),
   commandPalette: (s) => s.setCommandPaletteOpen(false),
+  renameNode: (s) => s.setRenameNodeTarget(null),
+  groupNodes: (s) => s.setGroupNodesOpen(false),
   tutorialConfirm: (s) => s.setTutorialConfirmOpen(false),
   tutorialRemove: (s) => s.setTutorialRemoveOpen(false),
 };

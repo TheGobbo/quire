@@ -1,0 +1,165 @@
+import { useState } from 'react';
+import type { Translate } from '@/i18n';
+import { useI18n } from '@/i18n';
+import {
+  canStartBookAt,
+  findNodeSummary,
+  findPrecedingSibling,
+  nodeDisplayTitle,
+} from '@/state/structureTree';
+import { type StudioStore, useStudioStoreApi } from '@/state/studioStore';
+import { More } from '@/ui/icons';
+import { type QMenuItem, QMenu } from '@/ui/QMenu';
+
+/**
+ * Where the menu sits. A navigator row offers every action on its node; the shown chapter's own
+ * title slip edits title, kind and print inclusion in place, so it leaves those out.
+ */
+export type SectionMenuSurface = 'row' | 'slip';
+
+export type SectionAction =
+  | 'edit'
+  | 'merge'
+  | 'startBook'
+  | 'group'
+  | 'include'
+  | 'exclude'
+  | 'divider'
+  | 'ungroup';
+
+/**
+ * The actions one section offers, read from the store as the menu opens. Every rule comes from
+ * the core report (`can_merge_with_previous`, the books' `node_ids`), never a mirror of it.
+ */
+export function sectionMenuItems(
+  s: StudioStore,
+  nodeId: number,
+  surface: SectionMenuSurface,
+  t: Translate,
+): QMenuItem<SectionAction>[] {
+  const structure = s.structure;
+  const node = structure ? findNodeSummary(structure.tree, nodeId) : null;
+  if (!structure || !node) return [];
+  const busy = s.structuralBusy;
+  const testId = (action: SectionAction) => `section-menu-${action}-${nodeId}`;
+  if (node.children.length > 0) {
+    return [
+      { value: 'edit', label: t('section.editItem'), disabled: busy, testId: testId('edit') },
+      {
+        value: 'divider',
+        label: t('section.dividerPageItem'),
+        disabled: !s.capabilities.can_typeset,
+        testId: testId('divider'),
+      },
+      { value: 'ungroup', label: t('structure.ungroupSelected'), disabled: busy, testId: testId('ungroup') },
+    ];
+  }
+
+  const items: QMenuItem<SectionAction>[] = [];
+  if (surface === 'row') {
+    items.push({ value: 'edit', label: t('section.editItem'), disabled: busy, testId: testId('edit') });
+  }
+  const canMerge = s.capabilities.can_typeset && node.can_merge_with_previous;
+  const drafts = Object.keys(s.textDrafts).length > 0;
+  const previous = canMerge ? findPrecedingSibling(structure.tree, nodeId) : null;
+  items.push({
+    value: 'merge',
+    label: previous
+      ? t('section.mergeUpInto', { title: nodeDisplayTitle(previous) })
+      : t('structure.mergePrevious'),
+    detail: !canMerge
+      ? t('tip.mergePreviousUnavailable')
+      : drafts
+        ? t('structure.saveDraftsFirst')
+        : undefined,
+    disabled: !canMerge || drafts || busy,
+    testId: testId('merge'),
+  });
+  if (s.capabilities.can_split_volumes && canStartBookAt(structure, nodeId)) {
+    items.push({
+      value: 'startBook',
+      label: t('section.startBookHere'),
+      disabled: busy,
+      testId: testId('startBook'),
+    });
+  }
+  items.push({ value: 'group', label: t('section.groupItem'), disabled: busy, testId: testId('group') });
+  if (surface === 'row') {
+    const printed = new Set(structure.volumes.flatMap((v) => v.node_ids ?? []));
+    const included = printed.size === 0 || printed.has(nodeId);
+    items.push(
+      included
+        ? { value: 'exclude', label: t('section.excludeFromPrint'), disabled: busy, testId: testId('exclude') }
+        : { value: 'include', label: t('section.includeInPrint'), disabled: busy, testId: testId('include') },
+    );
+  }
+  return items;
+}
+
+/** Runs one Section Menu action on `nodeId` through the same store actions the dialogs use. */
+export function runSectionAction(s: StudioStore, nodeId: number, action: SectionAction): void {
+  switch (action) {
+    case 'edit':
+      s.setRenameNodeTarget(nodeId);
+      return;
+    case 'merge':
+      void s.mergeNodeWithPrevious(nodeId);
+      return;
+    case 'startBook':
+      void s.splitVolumeAtNode(nodeId);
+      return;
+    case 'group':
+      s.setGroupNodesOpen(true, nodeId);
+      return;
+    case 'include':
+    case 'exclude':
+      void s.setNodeExcluded(nodeId, action === 'exclude');
+      return;
+    case 'divider': {
+      const node = s.structure && findNodeSummary(s.structure.tree, nodeId);
+      if (node) s.setPageDesignTarget({ kind: 'divider_page', nodeId, title: nodeDisplayTitle(node) });
+      return;
+    }
+    case 'ungroup':
+      void s.ungroupLiterary(nodeId);
+  }
+}
+
+/**
+ * The `⋯` menu of one chapter or container (`DA-10`): the same body on a navigator row and on
+ * the paper's title slip, on desktop and phone. Its items are built only when it opens, so a
+ * long chapter list mounts a plain trigger per row and subscribes to nothing.
+ */
+export function SectionMenu({
+  nodeId,
+  title,
+  surface,
+  className,
+  testId,
+}: {
+  nodeId: number;
+  title: string;
+  surface: SectionMenuSurface;
+  className?: string;
+  testId?: string;
+}) {
+  const { t } = useI18n();
+  const store = useStudioStoreApi();
+  const [items, setItems] = useState<QMenuItem<SectionAction>[]>([]);
+  const label = t('section.menuAria', { title });
+  return (
+    <QMenu<SectionAction>
+      items={items}
+      icon={<More size={14} />}
+      size="xs"
+      ariaLabel={label}
+      title={label}
+      triggerClassName={className}
+      testId={testId ?? `section-menu-${nodeId}`}
+      onOpenChange={(open) => {
+        if (open) setItems(sectionMenuItems(store.getState(), nodeId, surface, t));
+      }}
+      onAction={(action) => runSectionAction(store.getState(), nodeId, action)}
+    />
+  );
+}

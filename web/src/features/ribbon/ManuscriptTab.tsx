@@ -1,32 +1,28 @@
 import { useMemo } from 'react';
 import {
-  BookMarked,
   EyeOff,
   FindReplace,
-  FolderMinus,
   FolderPlus,
   Image as ImageIcon,
-  Merge,
-  Pencil,
   Scissors,
   SmartTypography,
   Split,
 } from '@/ui/icons';
 import { isIllustrationWarning } from '@/features/panels/inspectorWarnings';
 import { useI18n } from '@/i18n';
-import { bulkBoilerplateIds, chapterLocation, findNodeSummary } from '@/state/structureTree';
+import { bulkBoilerplateIds } from '@/state/structureTree';
 import { useStudioShallow } from '@/state/studioStore';
 import { QBadgedIcon, QButton, QToolbar, QToolbarGroup, QToolbarSeparator } from '@/ui';
 import { ribbonCmdProps } from './ribbonLabels';
-import type { StructureDialogActions } from './StructureDialogs';
 import { useInFlight } from './useInFlight';
 
 /**
- * Manuscript ribbon, the Text view's tab: how the text splits into printed books, how chapters
- * group into parts, and the text tools. Group and Rename open dialogs that `Ribbon` mounts, so a
- * phone tab sheet can close without dropping them.
+ * Manuscript ribbon, the Text view's tab: book-wide commands only, grouped by what they act on
+ * (books, chapters, proofing, art). Actions on one chapter or container live on that object, in
+ * its Section Menu and on the paper's seams. Group Chapters opens a workspace dialog that
+ * `Ribbon` mounts, so a phone tab sheet can close without dropping it.
  */
-export function ManuscriptTab({ dialogController }: { dialogController: StructureDialogActions }) {
+export function ManuscriptTab() {
   const { locale, t, tp } = useI18n();
   const cmdLabel = (label: string, explicitAriaLabel?: string) =>
     ribbonCmdProps(label, locale, explicitAriaLabel);
@@ -34,16 +30,11 @@ export function ManuscriptTab({ dialogController }: { dialogController: Structur
     structure,
     activeVolumeId,
     images,
-    canSplitVolumes,
     structuralBusy,
-    selectedNodeId,
-    splitVolumeAtNode,
     openSplitEditor,
-    ungroupLiterary,
+    setGroupNodesOpen,
     excludeBoilerplate,
     canTypeset,
-    hasTextDrafts,
-    mergeNodeWithPrevious,
     editFindBarOpen,
     rightToolPanel,
     setRightToolPanel,
@@ -57,16 +48,11 @@ export function ManuscriptTab({ dialogController }: { dialogController: Structur
     structure: s.structure,
     activeVolumeId: s.activeVolumeId,
     images: s.images,
-    canSplitVolumes: s.capabilities.can_split_volumes,
     structuralBusy: s.structuralBusy,
-    selectedNodeId: s.selectedNodeId,
-    splitVolumeAtNode: s.splitVolumeAtNode,
     openSplitEditor: s.openSplitEditor,
-    ungroupLiterary: s.ungroupLiterary,
+    setGroupNodesOpen: s.setGroupNodesOpen,
     excludeBoilerplate: s.excludeBoilerplate,
     canTypeset: s.capabilities.can_typeset,
-    hasTextDrafts: Object.keys(s.textDrafts).length > 0,
-    mergeNodeWithPrevious: s.mergeNodeWithPrevious,
     editFindBarOpen: s.editFindBarOpen,
     rightToolPanel: s.rightToolPanel,
     setRightToolPanel: s.setRightToolPanel,
@@ -78,55 +64,15 @@ export function ManuscriptTab({ dialogController }: { dialogController: Structur
     setImagesModalOpen: s.setImagesModalOpen,
   }));
 
-  const { openGroup, openRename } = dialogController;
-
-  const [splitPending, runSplit] = useInFlight();
-  const [ungroupPending, runUngroup] = useInFlight();
   const [excludePending, runExclude] = useInFlight();
-  const [mergePending, runMerge] = useInFlight();
 
   const hasProject = Boolean(structure);
-  const selectedNode = useMemo(
-    () => (structure ? findNodeSummary(structure.tree, selectedNodeId) : null),
-    [structure, selectedNodeId],
-  );
-  const isSelectedContainer = Boolean(selectedNode && selectedNode.children.length > 0);
-  const canMerge = Boolean(canTypeset && selectedNode?.can_merge_with_previous);
-  const mergeTip = !canMerge
-    ? t('tip.mergePreviousUnavailable')
-    : hasTextDrafts
-      ? t('structure.saveDraftsFirst')
-      : t('tip.mergePrevious');
-  const volumeIndexByNode = useMemo(() => {
-    const map = new Map<number, number>();
-    for (const v of structure?.volumes ?? []) {
-      const ids = v.node_ids ?? [];
-      for (let i = 0; i < ids.length; i += 1) {
-        const prev = map.get(ids[i]);
-        if (prev === undefined || i > prev) {
-          map.set(ids[i], i);
-        }
-      }
-    }
-    return map;
-  }, [structure]);
-
   const boilerplateCount = useMemo(() => {
     const candidates = [...bulkBoilerplateIds(structure?.boilerplate_candidates ?? [])];
-    if (volumeIndexByNode.size === 0) return candidates.length;
-    return candidates.filter((id) => volumeIndexByNode.has(id)).length;
-  }, [structure, volumeIndexByNode]);
-
-  // A chapter that already opens its book has nothing to split.
-  const canSplitHere = useMemo(() => {
-    if (!structure || selectedNodeId === null || !canSplitVolumes) return false;
-    const directPos = volumeIndexByNode.get(selectedNodeId);
-    if (directPos !== undefined) return directPos > 0;
-    // Outside the loaded tree window: let the store load the full tree and decide.
-    if (!selectedNode) return structure.tree_truncated;
-    const leafPos = volumeIndexByNode.get(chapterLocation(structure, selectedNodeId).leafId);
-    return leafPos !== undefined && leafPos > 0;
-  }, [structure, selectedNodeId, selectedNode, canSplitVolumes, volumeIndexByNode]);
+    const printed = new Set(structure?.volumes.flatMap((v) => v.node_ids ?? []));
+    if (printed.size === 0) return candidates.length;
+    return candidates.filter((id) => printed.has(id)).length;
+  }, [structure]);
 
   const activeNodeIds = useMemo(() => {
     const activeVol = structure?.volumes.find((v) => v.volume_id === activeVolumeId);
@@ -149,7 +95,7 @@ export function ManuscriptTab({ dialogController }: { dialogController: Structur
       scrollLeftLabel={t('ribbon.scrollLeft')}
       scrollRightLabel={t('ribbon.scrollRight')}
     >
-      <QToolbarGroup label={t('structure.group.splits')} disabled={!hasProject}>
+      <QToolbarGroup label={t('ribbon.group.books')} disabled={!hasProject}>
         <QButton
           variant="ribbon"
           icon={<Split />}
@@ -159,18 +105,6 @@ export function ManuscriptTab({ dialogController }: { dialogController: Structur
           testId="ribbon-split-books"
           onClick={() => openSplitEditor()}
           {...cmdLabel(t('structure.editSplits'))}
-        />
-        <QButton
-          variant="ribbon"
-          icon={<BookMarked />}
-          title={t('tip.splitHere')}
-          disabled={!canSplitHere || structuralBusy}
-          busy={splitPending}
-          testId="ribbon-split-here"
-          onClick={() => {
-            if (selectedNodeId !== null) void runSplit(() => splitVolumeAtNode(selectedNodeId));
-          }}
-          {...cmdLabel(t('structure.splitAtCurrent'))}
         />
         {/* Always present, so the ribbon never reflows when the last candidate is excluded. */}
         <QButton
@@ -205,42 +139,7 @@ export function ManuscriptTab({ dialogController }: { dialogController: Structur
 
       <QToolbarSeparator />
 
-      <QToolbarGroup label={t('structure.group.literary')} disabled={!hasProject}>
-        <QButton
-          variant="ribbon"
-          icon={<FolderPlus />}
-          title={t('tip.groupNodes')}
-          disabled={!hasProject || structuralBusy}
-          testId="ribbon-group-nodes"
-          onClick={openGroup}
-          {...cmdLabel(t('structure.groupSelected'))}
-        />
-        <QButton
-          variant="ribbon"
-          icon={<FolderMinus />}
-          title={t('tip.ungroupNode')}
-          disabled={!isSelectedContainer || structuralBusy}
-          busy={ungroupPending}
-          testId="ribbon-ungroup-node"
-          onClick={() => {
-            if (selectedNodeId !== null) void runUngroup(() => ungroupLiterary(selectedNodeId));
-          }}
-          {...cmdLabel(t('structure.ungroupSelected'))}
-        />
-        <QButton
-          variant="ribbon"
-          icon={<Merge />}
-          title={mergeTip}
-          disabled={!canMerge || hasTextDrafts || structuralBusy}
-          busy={mergePending}
-          testId="ribbon-merge-previous"
-          onClick={() => {
-            if (selectedNodeId !== null) {
-              void runMerge(() => mergeNodeWithPrevious(selectedNodeId));
-            }
-          }}
-          {...cmdLabel(t('structure.mergePrevious'))}
-        />
+      <QToolbarGroup label={t('ribbon.group.chapters')} disabled={!hasProject}>
         <QButton
           variant="ribbon"
           icon={<QBadgedIcon icon={<Scissors />} count={0} dot={splitHintShown} testId="split-chapters-hint" />}
@@ -257,20 +156,18 @@ export function ManuscriptTab({ dialogController }: { dialogController: Structur
         />
         <QButton
           variant="ribbon"
-          icon={<Pencil />}
-          title={t('tip.renameNode')}
-          disabled={!selectedNode || structuralBusy}
-          testId="ribbon-rename-node"
-          onClick={() => {
-            if (selectedNode) openRename();
-          }}
-          {...cmdLabel(t('structure.renameTitle'))}
+          icon={<FolderPlus />}
+          title={t('tip.groupNodes')}
+          disabled={!hasProject || structuralBusy}
+          testId="ribbon-group-nodes"
+          onClick={() => setGroupNodesOpen(true)}
+          {...cmdLabel(t('structure.groupSelected'))}
         />
       </QToolbarGroup>
 
       <QToolbarSeparator />
 
-      <QToolbarGroup label={t('edit.group.text')} disabled={!hasProject}>
+      <QToolbarGroup label={t('ribbon.group.proofing')} disabled={!hasProject}>
         <QButton
           variant="ribbon"
           icon={<FindReplace />}
@@ -306,6 +203,11 @@ export function ManuscriptTab({ dialogController }: { dialogController: Structur
           }}
           {...cmdLabel(t('edit.smartTypography'))}
         />
+      </QToolbarGroup>
+
+      <QToolbarSeparator />
+
+      <QToolbarGroup label={t('ribbon.group.art')} disabled={!hasProject}>
         <QButton
           variant="ribbon"
           icon={

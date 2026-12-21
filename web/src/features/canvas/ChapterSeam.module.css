@@ -1,0 +1,138 @@
+/* Chapter seams: where the shown chapter meets its neighbors in manuscript order. */
+.seam {
+  display: flex;
+  flex-direction: column;
+  gap: var(--q-space-1);
+  min-width: 0;
+}
+
+/* The neighbor's nearest words: a dimmed strip of the page beside this one, open toward the
+   seam (the previous page's bottom edge, the next page's top edge). */
+.fringe {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  margin: 0;
+  padding: var(--q-space-2) var(--q-space-6);
+  border: var(--q-border-w) solid var(--q-border-subtle);
+  border-radius: var(--q-radius-md);
+  background: var(--q-bg-card);
+  color: var(--q-ink-muted);
+  font-family: var(--q-font-serif);
+  font-size: var(--q-text-sm);
+  line-height: var(--q-leading-sm);
+  text-align: start;
+  cursor: pointer;
+}
+
+.seam > .fringe:first-child {
+  border-block-start-style: dashed;
+  border-start-start-radius: 0;
+  border-start-end-radius: 0;
+}
+
+.seam > .fringe:last-child {
+  border-block-end-style: dashed;
+  border-end-start-radius: 0;
+  border-end-end-radius: 0;
+}
+
+.fringe:hover {
+  color: var(--q-ink-secondary);
+  border-color: var(--q-border-strong);
+}
+
+.fringeText {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+/* Merge Up joins the fringe's text to this chapter: pointing at it tints the fringe, and the
+   sheet's top edge in TextEditView.module.css, while it can run. */
+.seam:has([data-seam-merge] button:is(:hover, :focus-visible):not(:disabled, [aria-disabled='true'])) .fringe {
+  background: var(--q-accent-subtle);
+  border-color: var(--q-accent-fill);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .fringe {
+    transition:
+      background-color var(--q-dur-in) var(--q-ease),
+      border-color var(--q-dur-in) var(--q-ease),
+      color var(--q-dur-in) var(--q-ease);
+  }
+}
+
+/* Label, boundary tag, a rule filling the rest of the line, then the action. */
+.rule {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--q-space-1) var(--q-space-2);
+  min-width: 0;
+  min-height: var(--q-control-h-sm);
+  font-family: var(--q-font-ui);
+  font-size: var(--q-text-xs);
+  line-height: var(--q-leading-xs);
+  color: var(--q-ink-muted);
+}
+
+.rule::before {
+  content: '';
+  order: 2;
+  flex: 1 1 var(--q-space-6);
+  min-width: var(--q-space-6);
+  border-block-start: var(--q-border-w) solid var(--q-border-subtle);
+}
+
+.seam[data-seam-kind='part'] .rule::before {
+  border-block-start: calc(var(--q-border-w) * 3) double var(--q-accent-fill);
+}
+
+.seam[data-seam-kind='book'] .rule::before {
+  border-block-start: calc(var(--q-border-w-strong) * 2) solid var(--q-ink-secondary);
+}
+
+.label {
+  order: 0;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.boundary {
+  order: 1;
+  flex-shrink: 0;
+  padding: 0 var(--q-space-2);
+  border-radius: var(--q-radius-round);
+  font-weight: var(--q-weight-medium);
+}
+
+.seam[data-seam-kind='part'] .boundary {
+  background: var(--q-accent-subtle);
+  color: var(--q-accent);
+}
+
+.seam[data-seam-kind='book'] .boundary {
+  background: var(--q-bg-surface-subtle);
+  color: var(--q-ink-primary);
+  font-weight: var(--q-weight-strong);
+}
+
+.action {
+  order: 3;
+  display: inline-flex;
+  flex-shrink: 0;
+}
+
+@container manuscript (max-width: 480px) {
+  .fringe {
+    padding-inline: var(--q-space-3);
+  }
+}

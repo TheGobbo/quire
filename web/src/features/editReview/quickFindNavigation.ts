@@ -97,10 +97,10 @@ export function useQuickFindTarget(
     onResolve(el) {
       const lines = el.getClientRects();
       if (!visible(el, true, lines)) {
+        // A title match sits in a heading: on the chapter's title slip inside the scrolled
+        // manuscript, or in the pane header. Its own scroller brings the heading into view first.
         const heading = el.closest('h2');
-        if (heading) {
-          scrollElementIntoContainer(heading, { container: stageRef.current?.parentElement, behavior: 'instant' });
-        }
+        if (heading) scrollElementIntoContainer(heading, { behavior: 'instant' });
         scrollElementIntoContainer(el, {
           container: heading ?? stageRef.current, block: 'center', inline: 'nearest', behavior: 'instant',
           fallbackRect: lines[0],

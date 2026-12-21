@@ -977,6 +977,10 @@
     font-size: max(16px, var(--q-text-md));
   }
 
+  .menuItem {
+    min-height: 44px;
+  }
+
   .selectTriggerSm {
     min-height: 36px;
     font-size: max(16px, var(--q-text-sm));

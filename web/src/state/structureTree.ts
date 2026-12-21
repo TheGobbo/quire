@@ -46,6 +46,17 @@ export function findNodeDisplayTitle(nodes: NodeSummary[], id: number | null): s
   return node ? nodeDisplayTitle(node) : null;
 }
 
+/** The sibling just before node `id` under the same parent (`null` when first or not loaded). */
+export function findPrecedingSibling(nodes: NodeSummary[], id: number): NodeSummary | null {
+  const pos = nodes.findIndex((n) => n.id === id);
+  if (pos >= 0) return pos > 0 ? nodes[pos - 1] : null;
+  for (const n of nodes) {
+    const found = findPrecedingSibling(n.children, id);
+    if (found) return found;
+  }
+  return null;
+}
+
 /** Ids of content-bearing (leaf) nodes in reading order. */
 export function collectLeafIds(nodes: NodeSummary[], out: number[] = []): number[] {
   for (const n of nodes) {
@@ -70,6 +81,23 @@ export function chapterLocation(structure: StructureReport | null, nodeId: numbe
     }
   }
   return { volumeId: null, leafId: leaves[0] ?? nodeId, summary, container };
+}
+
+/**
+ * Whether a physical book can start at `nodeId`: it is printed and does not already open its
+ * book. A container starts its book at its first printed chapter. Outside the loaded tree window
+ * the answer is `true` while the tree is truncated, so the store can load the rest and decide.
+ */
+export function canStartBookAt(structure: StructureReport, nodeId: number): boolean {
+  const lastIndex = (id: number) => {
+    let best = -1;
+    for (const v of structure.volumes) best = Math.max(best, (v.node_ids ?? []).lastIndexOf(id));
+    return best;
+  };
+  const direct = lastIndex(nodeId);
+  if (direct >= 0) return direct > 0;
+  if (!findNodeSummary(structure.tree, nodeId)) return structure.tree_truncated;
+  return lastIndex(chapterLocation(structure, nodeId).leafId) > 0;
 }
 
 /**

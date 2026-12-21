@@ -9,7 +9,7 @@ import {
 import { FullTreeDialog } from '@/features/FullTreeDialog';
 import { useDirtyForm, useDirtyGuard } from '@/features/useDirtyGuard';
 import { useI18n } from '@/i18n';
-import { useStudioShallow } from '@/state/studioStore';
+import { useStudioSelector, useStudioShallow } from '@/state/studioStore';
 import {
   QBadge,
   QButton,
@@ -70,63 +70,52 @@ const GROUP_ROW_HEIGHT = 30;
 const COARSE_GROUP_ROW_HEIGHT = 42;
 const STACKED_GROUP_ROW_HEIGHT = 50;
 
-export interface StructureDialogActions {
-  openGroup: () => void;
-  openRename: () => void;
-}
-
 export interface StructureDialogsProps {
-  groupOpen: boolean;
-  renameOpen: boolean;
-  onGroupOpenChange: (open: boolean) => void;
-  onRenameOpenChange: (open: boolean) => void;
+  /** The open structure dialog and the node it acts on. */
+  dialog: { kind: 'renameNode'; nodeId: number } | { kind: 'groupNodes'; anchorNodeId: number | null };
+  onClose: () => void;
   lastGroupKind: GroupKind;
   onCommitGroupKind: (kind: GroupKind) => void;
 }
 
 /**
- * Mounted by `Ribbon` only while the Group or Rename dialog is open, so chapter clicks never
- * subscribe `Ribbon` to `selectedNodeId` or walk the literary tree while dialogs are closed.
+ * Mounted by `Ribbon` only while Group Chapters or Edit Section is the active workspace dialog,
+ * so chapter clicks never subscribe `Ribbon` to the literary tree while both are closed. Each
+ * acts on the node it was opened for, which need not be the selected one.
  */
-export function StructureDialogs({
-  groupOpen,
-  renameOpen,
-  onGroupOpenChange,
-  onRenameOpenChange,
-  lastGroupKind,
-  onCommitGroupKind,
-}: StructureDialogsProps) {
+export function StructureDialogs({ dialog, onClose, lastGroupKind, onCommitGroupKind }: StructureDialogsProps) {
   const { t } = useI18n();
+  const onOpenChange = (open: boolean) => {
+    if (!open) onClose();
+  };
+  if (dialog.kind === 'renameNode') {
+    return <RenameNodeDialog key={dialog.nodeId} nodeId={dialog.nodeId} onOpenChange={onOpenChange} />;
+  }
   return (
-    <>
-      {groupOpen && (
-        <FullTreeDialog
-          title={t('structure.groupSelected')}
-          testId="group-nodes"
-          onClose={() => onGroupOpenChange(false)}
-        >
-          {(structure) => (
-            <GroupNodesDialog
-              structure={structure}
-              initialKind={lastGroupKind}
-              onCommitKind={onCommitGroupKind}
-              onOpenChange={onGroupOpenChange}
-            />
-          )}
-        </FullTreeDialog>
+    <FullTreeDialog title={t('structure.groupSelected')} testId="group-nodes" onClose={onClose}>
+      {(structure) => (
+        <GroupNodesDialog
+          key={dialog.anchorNodeId ?? 'none'}
+          structure={structure}
+          anchorNodeId={dialog.anchorNodeId}
+          initialKind={lastGroupKind}
+          onCommitKind={onCommitGroupKind}
+          onOpenChange={onOpenChange}
+        />
       )}
-      {renameOpen && <RenameNodeDialog onOpenChange={onRenameOpenChange} />}
-    </>
+    </FullTreeDialog>
   );
 }
 
 function GroupNodesDialog({
   structure,
+  anchorNodeId,
   initialKind,
   onCommitKind,
   onOpenChange,
 }: {
   structure: StructureReport;
+  anchorNodeId: number | null;
   initialKind: GroupKind;
   onCommitKind: (kind: GroupKind) => void;
   onOpenChange: (open: boolean) => void;
@@ -135,16 +124,13 @@ function GroupNodesDialog({
   const coarsePointer = useMediaQuery('(pointer: coarse)');
   const stacked = useMediaQuery('(max-width: 480px)');
   const rowHeight = stacked ? STACKED_GROUP_ROW_HEIGHT : coarsePointer ? COARSE_GROUP_ROW_HEIGHT : GROUP_ROW_HEIGHT;
-  const { selectedNodeId, organizeGroup } = useStudioShallow((s) => ({
-    selectedNodeId: s.selectedNodeId,
-    organizeGroup: s.organizeGroup,
-  }));
+  const organizeGroup = useStudioSelector((s) => s.organizeGroup);
 
   const [initialForm] = useState<GroupForm>(() => ({
     kind: initialKind,
     title: t('structure.groupTitleDefault'),
-    parentId: findParentId(structure.tree, selectedNodeId),
-    selectedIds: selectedNodeId !== null ? [selectedNodeId] : [],
+    parentId: findParentId(structure.tree, anchorNodeId),
+    selectedIds: anchorNodeId !== null ? [anchorNodeId] : [],
   }));
   const group = useDirtyForm(initialForm, groupFormDiffers);
   const {
@@ -324,18 +310,23 @@ function GroupNodesDialog({
   );
 }
 
-function RenameNodeDialog({ onOpenChange }: { onOpenChange: (open: boolean) => void }) {
+function RenameNodeDialog({
+  nodeId,
+  onOpenChange,
+}: {
+  nodeId: number;
+  onOpenChange: (open: boolean) => void;
+}) {
   const { t } = useI18n();
-  const { structure, selectedNodeId, updateNode, setNodeExcluded } = useStudioShallow((s) => ({
+  const { structure, updateNode, setNodeExcluded } = useStudioShallow((s) => ({
     structure: s.structure,
-    selectedNodeId: s.selectedNodeId,
     updateNode: s.updateNode,
     setNodeExcluded: s.setNodeExcluded,
   }));
 
   const selectedNode = useMemo(
-    () => (structure ? findNodeSummary(structure.tree, selectedNodeId) : null),
-    [structure, selectedNodeId],
+    () => (structure ? findNodeSummary(structure.tree, nodeId) : null),
+    [structure, nodeId],
   );
   const isSelectedContainer = Boolean(selectedNode && selectedNode.children.length > 0);
 
@@ -373,7 +364,7 @@ function RenameNodeDialog({ onOpenChange }: { onOpenChange: (open: boolean) => v
     runRename(async () => {
       const title = renameTitle.trim();
       const was = rename.initial;
-      if (selectedNodeId === null || !renameHasChanges || (was.title.trim() !== '' && !title)) {
+      if (!selectedNode || !renameHasChanges || (was.title.trim() !== '' && !title)) {
         return;
       }
       const titleChanged = title !== was.title.trim();
@@ -383,12 +374,12 @@ function RenameNodeDialog({ onOpenChange }: { onOpenChange: (open: boolean) => v
       const ok =
         titleChanged || kindChanged
           ? await updateNode(
-              selectedNodeId,
+              nodeId,
               titleChanged ? title : undefined,
               kindChanged ? renameKind : undefined,
               exclusionChanged ? !renameIncluded : undefined,
             )
-          : await setNodeExcluded(selectedNodeId, !renameIncluded);
+          : await setNodeExcluded(nodeId, !renameIncluded);
       if (ok) onOpenChange(false);
     });
 

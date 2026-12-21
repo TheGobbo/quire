@@ -78,6 +78,8 @@ export type UiSliceActions = Pick<
   | 'setPagePaperOpen'
   | 'setImposeOptionsOpen'
   | 'setSignaturesDialogOpen'
+  | 'setRenameNodeTarget'
+  | 'setGroupNodesOpen'
   | 'setPageDesignTarget'
   | 'retargetPageDesign'
   | 'setRightToolPanel'
@@ -571,6 +573,21 @@ export function createUiSlice(
         if (!open) return closeModalPatch(s, 'exportManuscript');
         if (!s.structure) return s;
         return { activeModal: { kind: 'exportManuscript' }, ribbonSheetOpen: false };
+      }),
+    setRenameNodeTarget: (nodeId) =>
+      set((s) => {
+        if (nodeId === null) return closeModalPatch(s, 'renameNode');
+        if (!s.structure || !s.capabilities.can_edit_structure) return s;
+        return { activeModal: { kind: 'renameNode', nodeId }, ribbonSheetOpen: false };
+      }),
+    setGroupNodesOpen: (open, anchorNodeId) =>
+      set((s) => {
+        if (!open) return closeModalPatch(s, 'groupNodes');
+        if (!s.structure || !s.capabilities.can_edit_structure) return s;
+        return {
+          activeModal: { kind: 'groupNodes', anchorNodeId: anchorNodeId ?? s.selectedNodeId },
+          ribbonSheetOpen: false,
+        };
       }),
     setPresetDialogOpen: (open: boolean) =>
       set((s) => {

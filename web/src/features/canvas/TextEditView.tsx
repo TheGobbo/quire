@@ -2,7 +2,6 @@ import {
   AlignCenter,
   AlignLeft,
   AlignRight,
-  BookPages,
   Check,
   Code2,
   Image as ImageIcon,
@@ -53,7 +52,7 @@ import { splitCandidateKey } from '@/state/store/helpers';
 import { remapDeletedBlockKey } from '@/state/store/runtimeHelpers';
 import { draftLostTarget } from '@/state/store/textWrites';
 import type { EditTextMark, TextDraft } from '@/state/store/types';
-import { findNodeSummary, nodeDisplayTitle } from '@/state/structureTree';
+import { findNodeSummary } from '@/state/structureTree';
 import { useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
 import {
   modalDialogOpen,
@@ -67,6 +66,7 @@ import {
 } from '@/ui';
 import { QMenu } from '@/ui/QMenu';
 import studioStyles from '@/components/studio.module.css';
+import { ChapterSeamBottom, ChapterSeamTop } from './ChapterSeam';
 import { DraftRecovery } from './DraftRecovery';
 import { InlineRuns } from './InlineRuns';
 import { parseDraftKey } from './readingSync';
@@ -83,6 +83,7 @@ import {
   findTouchedPlainSpans,
   browserCjkHintSignature,
 } from './textViewCues';
+import { ChapterTitleHeading, DividerSlip, TitleSlip } from './TitleSlip';
 import styles from './TextEditView.module.css';
 
 export { setPhoneKeyBarHostEl };
@@ -178,15 +179,6 @@ function MarkupFormatButtons({
     </>
   );
 }
-
-const NODE_KIND_KEYS: Record<string, MessageKey> = {
-  front_matter: 'structure.kind.front_matter',
-  part: 'structure.kind.part',
-  volume: 'structure.kind.volume',
-  book: 'structure.kind.book',
-  chapter: 'structure.kind.chapter',
-  back_matter: 'structure.kind.back_matter',
-};
 
 const BLOCK_KIND_KEYS: Record<string, MessageKey> = {
   paragraph: 'edit.blockKind.paragraph',
@@ -1302,7 +1294,6 @@ export function TextEditView({
     markFocusedBlockScrolled,
     setImagesModalOpen,
     setAssetsOpen,
-    setPageDesignTarget,
     patchEditTool,
     editBlock,
     deleteBlock,
@@ -1349,7 +1340,6 @@ export function TextEditView({
     markFocusedBlockScrolled: s.markFocusedBlockScrolled,
     setImagesModalOpen: s.setImagesModalOpen,
     setAssetsOpen: s.setAssetsOpen,
-    setPageDesignTarget: s.setPageDesignTarget,
     patchEditTool: s.patchEditTool,
     editBlock: s.editBlock,
     deleteBlock: s.deleteBlock,
@@ -1573,11 +1563,13 @@ export function TextEditView({
           lo = mid + 1;
         }
       }
-      if (lo < len) {
-        const card = cards[lo] as HTMLElement;
-        const idx = Number(card.dataset.blockIndex);
+      // The title slip, draft recoveries and chapter-break dividers carry no block index: the
+      // reading block is the first block at or after the line.
+      for (let i = lo; i < len; i += 1) {
+        const idx = Number((cards[i] as HTMLElement).dataset.blockIndex);
         if (Number.isInteger(idx) && idx >= 0) {
           setTextReadingBlock(capturedGen, capturedNodeId, idx, true);
+          break;
         }
       }
     });
@@ -1805,14 +1797,19 @@ export function TextEditView({
     setPlainEnterErrorKey(null);
   };
 
-  const titleHit = reviewPanel === null && activeChapterMarks.title?.some((mark) => mark.current);
-  const chapterMeta = tp('edit.chapterMeta', activeChapter.word_count, {
-    id: activeChapter.node_id,
-    kind: NODE_KIND_KEYS[activeChapter.kind]
-      ? t(NODE_KIND_KEYS[activeChapter.kind])
-      : activeChapter.kind,
-    count: formatNumber(activeChapter.word_count, 0),
-  });
+  const titleMarks = {
+    marks: activeChapterMarks.title,
+    findHit: reviewPanel === null && Boolean(activeChapterMarks.title?.some((mark) => mark.current)),
+    showAfter: showResult,
+    footnoteLabel,
+    onClickMark: handleMarkClick,
+  };
+  // The seams and the title slip belong to the chapter's edges, so each shows only while the
+  // loaded block window reaches that edge.
+  const atChapterStart = chapterStart === 0;
+  const atChapterEnd = blockEnd(activeChapter) >= activeChapter.total_blocks;
+  const prevNeighbor = canTypeset && atChapterStart ? activeChapter.prev_neighbor : null;
+  const nextNeighbor = canTypeset && atChapterEnd ? activeChapter.next_neighbor : null;
 
   return (
     <div
@@ -1822,55 +1819,10 @@ export function TextEditView({
     >
       <div className={styles.edTextHead} data-q-slot="pane-header">
         <div className={styles.editorContainer}>
-          {selectedContainer && (
-            <div className={`${studioStyles.banner} ${studioStyles.inlineBanner}`}>
-              <span>
-                {withStrong(t('edit.dividerBanner'), 'title', nodeDisplayTitle(selectedContainer))}
-              </span>
-              <QButton
-                variant="secondary"
-                size="xs"
-                icon={<BookPages size={13} />}
-                title={t('tip.bookPages')}
-                onClick={() =>
-                  setPageDesignTarget({
-                    kind: 'divider_page',
-                    nodeId: selectedContainer.id,
-                    title: nodeDisplayTitle(selectedContainer),
-                  })
-                }
-              >
-                {t('pageDesign.dialogTitle')}
-              </QButton>
-            </div>
-          )}
-
           <div className={styles.editorHeader} data-sticky-header="">
-            <div className={styles.editorIdentity}>
-              <h2
-                className={styles.editorTitle}
-                data-find-hit={titleHit || undefined}
-                ref={(heading) => {
-                  if (!heading) return;
-                  heading.title = heading.textContent ?? '';
-                  const hit = titleHit && heading.querySelector('mark[aria-current=true]');
-                  if (hit) scrollElementIntoContainer(hit, { container: heading, inline: 'nearest' });
-                  else heading.scrollLeft = 0;
-                }}
-              >
-                <InlineRuns
-                  fallbackText={activeChapterMarks.title ? activeChapter.title : nodeDisplayTitle(activeChapter)}
-                  footnoteLabel={footnoteLabel}
-                  marks={activeChapterMarks.title}
-                  showAfter={showResult}
-                  onClickMark={handleMarkClick}
-                />
-              </h2>
-              <span className={styles.editorMeta} title={chapterMeta}>
-                {chapterMeta}
-              </span>
-            </div>
-
+            {!atChapterStart && (
+              <ChapterTitleHeading chapter={activeChapter} {...titleMarks} variant="head" />
+            )}
             <div className={styles.editorHeaderActions}>
               {textReview && (
                 <span data-q-tip={t('edit.resultViewTip')}>
@@ -1982,10 +1934,13 @@ export function TextEditView({
               {t('edit.loadEarlierBlocks')} ({formatNumber(chapterStart, 0)})
             </QButton>
           )}
+          {prevNeighbor && <ChapterSeamTop chapterId={activeChapter.node_id} neighbor={prevNeighbor} />}
+          {selectedContainer && <DividerSlip container={selectedContainer} canTypeset={canTypeset} />}
           <div
             ref={sheetRef}
             className={styles.manuscriptSheet}
           >
+            {atChapterStart && <TitleSlip key={activeChapter.node_id} chapter={activeChapter} {...titleMarks} />}
             {Array.from(detached, (key) => (
               <DraftRecovery key={key} draftKey={key} text={textDrafts[key].value} />
             ))}
@@ -2066,11 +2021,12 @@ export function TextEditView({
             })}
           </div>
 
-          {blockEnd(activeChapter) < activeChapter.total_blocks && (
+          {!atChapterEnd && (
             <QButton variant="secondary" size="sm" testId="btn-load-more-blocks" onClick={() => void loadMoreBlocks()}>
               {t('edit.loadMoreBlocks')} ({formatNumber(blockEnd(activeChapter), 0)}/{formatNumber(activeChapter.total_blocks, 0)})
             </QButton>
           )}
+          {nextNeighbor && <ChapterSeamBottom neighbor={nextNeighbor} />}
           <TextChangeMarks nodeId={activeChapter.node_id} />
         </div>
       </div>

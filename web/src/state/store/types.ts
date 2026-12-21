@@ -163,6 +163,10 @@ export type StudioModal =
   /** Split into Books, with an optional suggested pages-per-book target. */
   | { kind: 'splitBooks'; targetPages?: number }
   | { kind: 'commandPalette' }
+  /** Edit Section for one chapter or container, which need not be the selected one. */
+  | { kind: 'renameNode'; nodeId: number }
+  /** Group Chapters, with `anchorNodeId` checked in its sibling list when given. */
+  | { kind: 'groupNodes'; anchorNodeId: number | null }
   | { kind: 'tutorialConfirm' }
   | { kind: 'tutorialRemove' };
 
@@ -695,6 +699,10 @@ export interface StudioActions {
   setPagePaperOpen: (open: boolean, options?: PrintCheckReturn) => void;
   setImposeOptionsOpen: (open: boolean, options?: PrintCheckReturn) => void;
   setSignaturesDialogOpen: (open: boolean, options?: { view: 'map' }) => void;
+  /** Opens Edit Section for `nodeId`, or closes it with `null`. */
+  setRenameNodeTarget: (nodeId: number | null) => void;
+  /** Opens Group Chapters around `anchorNodeId` (the selected chapter by default), or closes it. */
+  setGroupNodesOpen: (open: boolean, anchorNodeId?: number | null) => void;
   setPageDesignTarget: (
     target: PageDesignTarget | null,
     opts?: { skipReturnToBookOptions?: boolean },

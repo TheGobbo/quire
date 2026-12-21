@@ -42,7 +42,7 @@ it('counts only the boilerplate that leaving out all of it would take, never a t
   await act(async () => root.render(
     <I18nProvider initialLocale="en">
       <StudioStoreContext.Provider value={store}>
-        <ManuscriptTab dialogController={{ openGroup: vi.fn(), openRename: vi.fn() }} />
+        <ManuscriptTab />
       </StudioStoreContext.Provider>
     </I18nProvider>,
   ));

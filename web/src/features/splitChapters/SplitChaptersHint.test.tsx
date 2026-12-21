@@ -114,7 +114,7 @@ it('the Chapters tab offers Split Chapters under a lone long chapter while the t
 it('the ribbon dot points to Split Chapters only while the tool is closed', async () => {
   const { state, find, click } = await mount(
     oneLongChapter(),
-    <ManuscriptTab dialogController={{ openGroup: vi.fn(), openRename: vi.fn() }} />,
+    <ManuscriptTab />,
   );
   const button = () => find('ribbon-split-chapters')!;
   expect(find('split-chapters-hint')).not.toBeNull();

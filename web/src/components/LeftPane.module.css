@@ -27,7 +27,8 @@
   min-width: 0;
 }
 
-.pdfTitle {
+/* The header names a pane that has no switch: a PDF source, or the Sheets index of one book. */
+.paneTitle {
   display: flex;
   align-items: center;
   gap: var(--q-space-2);
@@ -116,6 +117,28 @@ button.volumeCard:disabled {
   font-size: var(--q-text-md);
   font-weight: 600;
   color: var(--q-ink-primary);
+}
+
+.signatureList {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.signatureListHead {
+  padding-inline: 4px;
+  padding-block-start: 4px;
+  font-size: var(--q-text-xs);
+  font-weight: var(--q-weight-strong);
+  color: var(--q-ink-muted);
+}
+
+.pdfNote {
+  margin: 0;
+  padding: 6px 4px;
+  font-size: var(--q-text-xs);
+  line-height: 1.5;
+  color: var(--q-ink-muted);
 }
 
 .signatureSummary {
@@ -329,6 +352,22 @@ button.volumeCard:disabled {
   gap: 4px;
 }
 
+/* The Section Menu trigger keeps its slot so rows never reflow; it shows on the row a pointer or
+   focus is on, on the selected row, while open, and always for touch. */
+.rowMenu {
+  display: inline-flex;
+  opacity: 0;
+  transition: opacity var(--q-dur-out);
+}
+
+[data-q-slot='tree-item']:hover .rowMenu,
+[data-q-slot='tree-item']:focus-within .rowMenu,
+.rowMenuActive,
+.rowMenu:has([aria-expanded='true']) {
+  opacity: 1;
+  transition-duration: var(--q-dur-in);
+}
+
 .treeExcludedTag {
   display: inline-flex;
   align-items: center;
@@ -434,6 +473,10 @@ button.volumeCard:disabled {
 }
 
 @media (pointer: coarse) {
+  .rowMenu {
+    opacity: 1;
+  }
+
   /* Keep the mark aligned with the count and use the full button for touch hit testing. */
   .treeExcludeBtn {
     --touch-pad: calc((var(--q-action-h-compact) - var(--q-check-size)) / 2);

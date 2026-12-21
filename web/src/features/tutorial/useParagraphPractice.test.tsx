@@ -14,6 +14,9 @@ import { useParagraphPractice } from './useParagraphPractice';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
+/** A block's editor. Other fields share the view, such as the hidden form input of the title slip's select. */
+const EDITOR = 'textarea[data-testid^="block-editor-"]';
+
 function Lesson({ active }: { active: boolean }) {
   const manifest = useStudioSelector((s) => sampleFor(s.activeChapter));
   const practice = useParagraphPractice(active, manifest ?? sample);
@@ -101,7 +104,7 @@ describe('tutorial paragraph editor', () => {
     const lesson = () => host.querySelector('[data-testid="guide"]')!.textContent!;
     const target = () => host.querySelector('[data-target]')?.getAttribute('data-target');
     const selected = () => {
-      const field = host.querySelector('textarea')!;
+      const field = host.querySelector<HTMLTextAreaElement>(EDITOR)!;
       return field.value.slice(field.selectionStart, field.selectionEnd);
     };
     store.setState({ activeChapter: withText(original) });
@@ -140,7 +143,7 @@ describe('tutorial paragraph editor', () => {
     const other = { ...chapter, blocks: [{ ...chapter.blocks[0], text: 'REMOVE ME in a different sentence' }] };
     expect(sampleFor(other)).toBeNull();
     render(true);
-    const field = host.querySelector('textarea')!;
+    const field = host.querySelector<HTMLTextAreaElement>(EDITOR)!;
     expect(field.value.slice(field.selectionStart, field.selectionEnd)).toBe('REMOVE ME ');
     expect(host.querySelector('#tutorial-edit-hint')?.textContent).toContain('REMOVE ME');
     expect(store.getState().textDrafts).toEqual({});
@@ -153,10 +156,10 @@ describe('tutorial paragraph editor', () => {
     const { host, render, store, chapter } = mountLesson();
     const restore = () => host.querySelector<HTMLButtonElement>('[data-tutorial-target="tutorial-restore-paragraph"]');
     render(false);
-    expect(host.querySelector('textarea')).toBeNull();
+    expect(host.querySelector<HTMLTextAreaElement>(EDITOR)).toBeNull();
     render(true);
-    expect(host.querySelectorAll('textarea')).toHaveLength(1);
-    const field = host.querySelector('textarea')!;
+    expect(host.querySelectorAll(EDITOR)).toHaveLength(1);
+    const field = host.querySelector<HTMLTextAreaElement>(EDITOR)!;
     const selected = () => field.value.slice(field.selectionStart, field.selectionEnd);
     expect(document.activeElement).toBe(field);
     expect(selected()).toBe(`${sample.markerText} `);
@@ -186,7 +189,7 @@ describe('tutorial paragraph editor', () => {
       activeChapter: { ...chapter, total_blocks: chapter.total_blocks - 1, blocks: [{ ...chapter.blocks[1], index: 0 }] },
     }));
     expect(restore()).toBeNull();
-    expect(host.querySelector('textarea')).toBeNull();
+    expect(host.querySelector<HTMLTextAreaElement>(EDITOR)).toBeNull();
   });
 
   it.each([-1, 0, 1])('restores by dropping only its own draft when the chapter changed by %i paragraphs', (change) => {
@@ -234,7 +237,7 @@ describe('tutorial paragraph editor', () => {
     }
     const { host, render, store } = mountLesson();
     render(true);
-    const field = host.querySelector('textarea')!;
+    const field = host.querySelector<HTMLTextAreaElement>(EDITOR)!;
     const corrected = sample.markerParagraph.replace(`${sample.markerText} `, '');
     act(() => store.getState().setTextDraft('1:0', corrected));
     const actions = layout === 'phone' ? keyBar : host;

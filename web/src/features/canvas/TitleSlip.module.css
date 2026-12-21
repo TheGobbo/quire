@@ -1,0 +1,147 @@
+/* The title slip heads the chapter's paper, so its edges follow the prose margins of the blocks
+   below it (`.msBlock` in TextEditView.module.css). */
+.slip {
+  --slip-side: 108px;
+  display: flex;
+  flex-direction: column;
+  gap: var(--q-space-2);
+  min-width: 0;
+  margin-block-end: var(--q-space-3);
+  padding: 0 var(--slip-side) var(--q-space-3);
+  border-block-end: var(--q-border-w) dashed var(--q-border-subtle);
+}
+
+.bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--q-space-1) var(--q-space-3);
+  min-width: 0;
+}
+
+.meta {
+  min-width: 0;
+  font-size: var(--q-text-xs);
+  line-height: var(--q-leading-xs);
+  color: var(--q-ink-muted);
+}
+
+.barEnd {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--q-space-2);
+  margin-inline-start: auto;
+}
+
+.title {
+  min-width: 0;
+  margin: 0;
+  font-family: var(--q-font-serif);
+  font-size: var(--q-text-xl);
+  font-weight: var(--q-weight-strong);
+  line-height: var(--q-leading-xl);
+  color: var(--q-ink-primary);
+  overflow-wrap: anywhere;
+}
+
+.titleButton {
+  display: inline-block;
+  max-width: 100%;
+  margin: 0;
+  padding: 0 var(--q-space-1);
+  margin-inline-start: calc(var(--q-space-1) * -1);
+  border: 0;
+  border-radius: var(--q-radius-xs);
+  background: none;
+  font: inherit;
+  color: inherit;
+  text-align: start;
+  cursor: text;
+}
+
+.titleButton:hover {
+  background: var(--q-bg-hover);
+}
+
+.titleField {
+  min-width: 0;
+}
+
+/* The chapter's name in the pane header while the loaded blocks start past its title slip. */
+.headTitle {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  font-family: var(--q-font-ui);
+  font-size: var(--q-text-md);
+  font-weight: var(--q-weight-strong);
+  line-height: var(--q-leading-md);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Ellipsis can hide the letters of a horizontally scrolled match. */
+.headTitle[data-find-hit] {
+  text-overflow: clip;
+}
+
+.divider {
+  display: flex;
+  flex-direction: column;
+  gap: var(--q-space-2);
+  min-width: 0;
+  padding: var(--q-space-3) var(--q-space-4);
+  border: var(--q-border-w) solid var(--q-border-subtle);
+  border-radius: var(--q-radius-md);
+  background: var(--q-bg-card);
+}
+
+.dividerHead {
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+  color: var(--q-ink-muted);
+  font-size: var(--q-text-sm);
+  line-height: var(--q-leading-sm);
+}
+
+.dividerTitle {
+  font-family: var(--q-font-serif);
+  font-size: var(--q-text-lg);
+  line-height: var(--q-leading-lg);
+  color: var(--q-ink-primary);
+}
+
+.dividerKind {
+  white-space: nowrap;
+}
+
+.dividerNote {
+  margin: 0;
+  font-size: var(--q-text-sm);
+  line-height: var(--q-leading-sm);
+  color: var(--q-ink-secondary);
+}
+
+.dividerActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--q-space-2);
+}
+
+@container manuscript (max-width: 600px) {
+  .slip {
+    --slip-side: 40px;
+  }
+}
+
+@container manuscript (max-width: 400px) {
+  .slip {
+    --slip-side: 34px;
+  }
+
+  .divider {
+    padding-inline: var(--q-space-3);
+  }
+}
