@@ -140,9 +140,9 @@ record of finished work here. New features go in [docs/IDEAS.md](docs/IDEAS.md).
   `16-image-framing.spec.ts:1791` (slider width endpoint), `11-dogfooding.spec.ts:119` (Hyphenate clicks
   against a 3.5 s budget), and vitest `tutorial/ledger.test.ts`, which times out under parallel load.
   `spacingPractice.test.tsx` is under Release checks.
-- **Low Memory navigation tests.** After Low Memory frees the sheets PDF, store tests check the retained sheet
-  position (`rt.lastImposedMeta`) only when Manuscript opens the chapter on the sheet. Cover Manuscript to
-  Design, Print to Design, and a re-impose after a page turn, a scroll or a Quick Preview page.
+- **Low Memory navigation tests.** After Low Memory frees the sheets PDF, `studioStore.editing.test.ts` checks
+  that a re-impose keeps the physical sheet, that Design lands on its page, and that Manuscript opens its
+  chapter. A re-impose after a page turn, a scroll or a Quick Preview page is still untested.
 - **Studio first-visit bundle.** 1456.6 KiB, past the near-budget mark of 1445 KiB. The gate is 1520 KiB.
 - **Error codes for a missing node.** `update_node`, `preview_chapter`, and sibling handlers return `invalid_input` instead of `SessionError::NodeNotFound` (`node_not_found`) for a missing node.
 - **Fixed to Fit re-anchor rounding.** Switching the page from Fixed to Fit re-anchors it with a rounding

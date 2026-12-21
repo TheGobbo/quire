@@ -68,6 +68,12 @@ function refreshBindingWarnings(output: RenderedSheets, settings: VolumeSettings
   };
 }
 
+/** The layout and contents settings decide the printed pages, whichever write moved them. */
+function pagesMoved(before: VolumeSettingsView, after: VolumeSettingsView): boolean {
+  const pages = ({ layout, toc }: VolumeSettingsView) => JSON.stringify([layout, toc]);
+  return pages(before) !== pages(after);
+}
+
 function canCoalesceTypographyPatch(base: TypographyPatch, incoming: TypographyPatch): boolean {
   return !hasUnverifiedAccentColor(base) && !hasUnverifiedAccentColor(incoming);
 }
@@ -330,9 +336,17 @@ export function createLayoutSlice(
             confirmed.set(volId, updated);
 
             publishSettings(volId, updated);
-            if (prior && !impositionStateDiffers(prior, updated)) return true;
             // A Fit page follows the paper and fold, so the core may have retypeset the book.
-            const layoutMoved = !prior || JSON.stringify(prior.layout) !== JSON.stringify(updated.layout);
+            const layoutMoved = !prior || pagesMoved(prior, updated);
+            if (prior && !impositionStateDiffers(prior, updated)) {
+              // A patch that changed nothing can still be the first reply to show pages that a
+              // reset in flight has moved. Without a new version, only a queued edit differs.
+              if (layoutMoved && prior.state_version !== updated.state_version &&
+                  get().capabilities.can_preview_chapter) {
+                retireLayoutOutput(volId, 'idle');
+              }
+              return true;
+            }
             const caliperOnly =
               isCaliperOnlyPatch(nextPatch) && updated.imposition.creep_mode !== 'auto';
             if (!caliperOnly && rt.lastImposedMeta?.volumeId === volId && !rt.lastImposedMeta.stale) {
@@ -371,10 +385,10 @@ export function createLayoutSlice(
             syncCompiledPlan(updated);
 
             if (caliperOnly) {
-              // The same ink still serves the new thickness, unless a reset that is still
-              // settling changed the print choices it was rendered with.
+              // The same ink still serves the new thickness, but only if it was current before
+              // this write: another one that is still settling can have superseded it.
               const sheets = state.imposedOutput;
-              if (sheets && !state.reimposeOwed &&
+              if (prior && sheets && !state.reimposeOwed && sheets.state_version === prior.state_version &&
                   JSON.stringify(sheets.imposition) === JSON.stringify(updated.imposition)) {
                 set({ imposedOutput: refreshBindingWarnings(sheets, updated) });
               }
@@ -766,9 +780,7 @@ export function createLayoutSlice(
         publishSettings(volId, updated);
         // Settings already at their default leave the book and its history as they were.
         if (before?.volume_id === volId && before.state_version === updated.state_version) return true;
-        const pageMoved = before?.volume_id !== volId ||
-          JSON.stringify(before.layout) !== JSON.stringify(updated.layout) ||
-          JSON.stringify(before.toc) !== JSON.stringify(updated.toc);
+        const pageMoved = before?.volume_id !== volId || pagesMoved(before, updated);
         const typeset = get().capabilities.can_preview_chapter;
         rt.compiledByVol.delete(volId);
         if (pageMoved && typeset) {

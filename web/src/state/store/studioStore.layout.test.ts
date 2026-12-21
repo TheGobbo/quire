@@ -3,6 +3,7 @@ import {
   BeforeCommandError,
   QuireError,
   type ImposedOutput,
+  type QuireClient,
   type SettingResetFields,
   type StructuredWarning,
   type TypographyPatch,
@@ -61,12 +62,15 @@ async function openTypographyQueue(refuse: (patch: TypographyPatch) => boolean |
 async function openVersionedBook() {
   let saved: VolumeSettingsView = {
     ...applyOptimisticImposition(makeTestVolumeSettings(), { duplex_mode: 'fronts_only' }),
-    non_default: { typography: [], imposition: ['duplex_mode'] },
+    non_default: { typography: ['font_size_pt'], imposition: ['duplex_mode'] },
   };
   const commit = (next: VolumeSettingsView) => {
     saved = { ...next, state_version: saved.state_version + 1 };
     return saved;
   };
+  // A patch that changes nothing commits nothing, but its reply still carries the live settings.
+  const write = (volume_id: number, next: VolumeSettingsView) =>
+    ({ ...(JSON.stringify(next) === JSON.stringify(saved) ? saved : commit(next)), volume_id });
   const report = makeEpubReport();
   report.volumes = [1, 2].map((id) => ({
     ...report.volumes[0]!, volume_id: id, first_node: id, last_node: id, node_ids: [id],
@@ -76,10 +80,12 @@ async function openVersionedBook() {
     inspectStructure: vi.fn(async () => ({ ...report, state_version: saved.state_version })),
     checkLibrary: vi.fn(async () => undefined),
     getVolumeSettings: vi.fn(async (volume_id) => ({ ...saved, volume_id })),
-    setTypography: async (volume_id, patch) => commit({ ...applyOptimisticTypography(saved, patch), volume_id }),
-    setImposition: async (volume_id, patch) => commit({ ...applyOptimisticImposition(saved, patch), volume_id }),
-    resetSettings: async (volume_id) =>
-      commit({ ...applyOptimisticImposition(saved, { duplex_mode: 'duplex' }), volume_id }),
+    setTypography: vi.fn(async (volume_id, patch) => write(volume_id, applyOptimisticTypography(saved, patch))),
+    setImposition: async (volume_id, patch) => write(volume_id, applyOptimisticImposition(saved, patch)),
+    resetSettings: vi.fn(async (volume_id, { typography, imposition }) => {
+      const page = typography?.length ? applyOptimisticTypography(saved, { font_size_pt: 10 }) : saved;
+      return write(volume_id, imposition?.length ? applyOptimisticImposition(page, { duplex_mode: 'duplex' }) : page);
+    }),
     configureImage: async () => {
       commit(saved);
       return { ...makeTestImageDiagnostic(), caption_override: null };
@@ -648,6 +654,75 @@ describe('Output tracks the accepted book revision', () => {
       await vi.waitFor(() => expect(inkedPass(selectCurrentSheets(state()))).toBe('duplex'));
     } finally {
       report.release();
+      handle.dispose();
+    }
+  });
+
+  const retired = { diagnostics: null, compiledPdfBytes: null, imposedOutput: null, compileState: 'idle' };
+  it.each<[string, (c: QuireClient) => ReturnType<typeof holdReply>, (s: StudioStore) => Promise<boolean>, object]>([
+    // Pages measured for the old layout go with the first reply that shows the new one.
+    ['a typography reset', (c) => holdReply(c.resetSettings),
+      (s) => s.resetSettings({ typography: ['font_size_pt'] }), retired],
+    // Studio already shows the typed title, so only the edit's own reply can retire its pages.
+    ['a title edit', (c) => holdReply(c.setTypography),
+      (s) => s.updateTypography({ title: 'Second printing' }, false), {}],
+  ])('never brings back sheets that %s superseded before its reply', async (_, hold, start, onFirstReply) => {
+    const { handle, client, state, saved } = await openVersionedBook();
+    const late = hold(client);
+    try {
+      const old = selectCurrentSheets(state())!;
+      const { fold_marks } = old.imposition;
+      const writing = start(state());
+      await late.entered;
+      expect(saved().state_version).toBeGreaterThan(old.state_version);
+
+      // Toggled twice in Impose Options, the setting ends where it was. The write changes nothing,
+      // and its reply is the first to carry the superseding version.
+      state().setImposeOptionsOpen(true);
+      state().stageImposition({ fold_marks: !fold_marks });
+      state().stageImposition({ fold_marks });
+      state().setImposeOptionsOpen(false);
+      await vi.waitFor(() => expect(state().impositionPending).toBe(false));
+      expect(state().volumeSettings?.state_version).toBe(saved().state_version);
+      expect(selectCurrentSheets(state())).toBeNull();
+      expect(state()).toMatchObject(onFirstReply);
+
+      expect(await state().updateImposition({ paper_caliper_mm: 0.2 })).toBe(true);
+      expect(state().volumeSettings?.paper_caliper_mm).toBe(0.2);
+      expect(selectCurrentSheets(state())).toBeNull();
+      expect(state()).toMatchObject(onFirstReply);
+
+      late.release();
+      expect(await writing).toBe(true);
+      expect(state()).toMatchObject(retired);
+      const sheets = await state().imposeActiveVolume();
+      expect(sheets?.state_version).toBe(saved().state_version);
+      expect(selectCurrentSheets(state())).toBe(sheets);
+    } finally {
+      late.release();
+      handle.dispose();
+    }
+  });
+
+  it('keeps the sheets when an unchanged write answers before the engine refuses a queued edit', async () => {
+    const { handle, client, state } = await openVersionedBook();
+    let refuse!: () => void;
+    const refused = new Promise<void>((resolve) => { refuse = resolve; });
+    vi.mocked(client.setTypography).mockImplementationOnce(async () => {
+      await refused;
+      throw new QuireError('Rejected setting', 'invalid_input');
+    });
+    try {
+      const sheets = selectCurrentSheets(state())!;
+      const editing = state().updateTypography({ font_size_pt: 99 }, false);
+      expect(state().volumeSettings?.layout.font_size_pt).toBe(99);
+      expect(await state().updateImposition({ fold_marks: sheets.imposition.fold_marks })).toBe(true);
+      expect(selectCurrentSheets(state())).toBe(sheets);
+      refuse();
+      expect(await editing).toBe(false);
+      expect(selectCurrentSheets(state())).toBe(sheets);
+    } finally {
+      refuse();
       handle.dispose();
     }
   });
