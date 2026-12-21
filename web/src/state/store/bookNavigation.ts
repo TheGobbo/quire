@@ -1,6 +1,5 @@
 import type { QuireClient } from '@/client/types';
 import { compileLandingPage, selectionPageInput } from '@/features/canvas/readingSync';
-import { decodeOutputSide } from '@/features/canvas/spreadMath';
 import { chapterLocation } from '@/state/structureTree';
 import { cacheCompiledVolume, MEMORY_PROFILE_VIEW, STUDIO_READ_CHAPTER_OPTS } from './helpers';
 import { renderedSheets, showSheets } from './renderedSheets';
@@ -43,22 +42,12 @@ export function createBookNavigation(
       const readingBlock = leafId !== null ? (rt.textReadingBlockByNode.get(leafId) ?? 0) : 0;
       set((s) => ({
         compiledPdfBytes: s.memoryProfile === 'low_memory' ? null : s.compiledPdfBytes,
-        ...showSheets(s, imposed, { readingBlock, readingDest: rt.readingDest }),
+        ...showSheets(s, imposed, { readingBlock, navAuthority: rt.navAuthority }),
         compileState: 'ready',
       }));
-      if (rt.readingDest?.volId === pick.volumeId) {
-        const after = get();
-        rt.readingDest.applied.imposed = true;
-        if (imposed?.plan) {
-          rt.readingDest.sheet = decodeOutputSide(
-            after.activeSheetIndex,
-            imposed.plan.total_sheets,
-            imposed.imposition.duplex_mode,
-            imposed.imposition.reverse_manual_backs,
-          );
-        }
-        rt.readingDest.page = after.activeSpreadPage;
-        rt.readingDest.applied.spread = true;
+      if (rt.navAuthority?.volumeId === pick.volumeId) {
+        rt.navAuthority.synced.imposed = true;
+        rt.navAuthority.synced.spread = true;
       }
       return true;
     } catch (err) {
@@ -114,13 +103,13 @@ export function createBookNavigation(
     }
     // A repeated click keeps the switch that owns the settings, cache check and first sheets.
     if (sameBook && loadingVolume && selection.isPickCurrent(loadingVolume)) {
-      rt.readingDest = null;
+      rt.navAuthority = null;
       set({ activeSpreadPage: 1, previewSpreadPage: 1, activeSheetIndex: 0 });
       return null;
     }
     // Returning to the start of a loaded book only supersedes the chapter pick.
     if (sameBook && cur.volumeSettings && (cur.compiledPdfBytes || cur.imposedOutput)) {
-      rt.readingDest = null;
+      rt.navAuthority = null;
       const pick = selection.pick({
         volumeId,
         ...(firstNode !== null ? { nodeId: firstNode } : {}),
@@ -178,8 +167,8 @@ export function createBookNavigation(
           rt.imposeTimer = null;
         }
         rt.imposeSeq += 1;
-        if (targetNode === undefined) {
-          rt.readingDest = null;
+        if (targetNode === undefined || !sameBook) {
+          rt.navAuthority = null;
         }
         // Publish the destination and its book together. A direct chapter pick
         // owns its own text and preview reads once the book is ready.

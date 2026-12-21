@@ -139,22 +139,27 @@ export async function registerStudioCache(
         }, handshakeTimeoutMs);
         workers.addEventListener('controllerchange', onControllerChange);
         waiting.addEventListener('statechange', onStateChange);
-        if (typeof MessageChannel !== 'undefined') {
-          channel = new MessageChannel();
-          channel.port1.onmessage = (event: MessageEvent) => {
-            const payload = event.data as { status?: string; reason?: string } | null;
-            if (payload?.status === 'deferred' && payload.reason === 'other_tabs') {
-              finish('deferred_other_tabs');
-            }
-          };
-          channel.port1.onmessageerror = () => {
-            finish('timeout');
-          };
-          waiting.postMessage({ type: 'QUIRE_SKIP_WAITING' }, [channel.port2]);
-        } else {
-          // Without MessageChannel, sw.js still defers skipWaiting when peer tabs are open;
-          // the bounded timeout resets `applying` cleanly if activation does not occur.
-          waiting.postMessage({ type: 'QUIRE_SKIP_WAITING' });
+        try {
+          if (typeof MessageChannel !== 'undefined') {
+            channel = new MessageChannel();
+            channel.port1.onmessage = (event: MessageEvent) => {
+              const payload = event.data as { status?: string; reason?: string } | null;
+              if (payload?.status === 'deferred' && payload.reason === 'other_tabs') {
+                finish('deferred_other_tabs');
+              }
+            };
+            channel.port1.onmessageerror = () => {
+              finish('timeout');
+            };
+            waiting.postMessage({ type: 'QUIRE_SKIP_WAITING' }, [channel.port2]);
+          } else {
+            // Without MessageChannel, sw.js still defers skipWaiting when peer tabs are open;
+            // the bounded timeout resets `applying` cleanly if activation does not occur.
+            waiting.postMessage({ type: 'QUIRE_SKIP_WAITING' });
+          }
+        } catch {
+          finish('timeout');
+          return;
         }
         if (waiting.state === 'activated' && workers.controller === waiting) {
           tryReload();

@@ -91,13 +91,36 @@ export function QTree<N extends QTreeNode>({
   const [rowPx, setRowPx] = useState(FALLBACK_ROW_PX);
   const rowPxRef = useRef(rowPx);
   const [heights, setHeights] = useState<ReadonlyMap<string, number>>(() => new Map());
+  const [measureTick, setMeasureTick] = useState(0);
   const heightsVersionRef = useRef(0);
+  // Tracks an in-flight auto-reveal until the mounted row's measured rect sits inside the
+  // scrollport across two consecutive frames with stable ResizeObserver heights, or cancels
+  // immediately on manual user input.
+  const pendingRevealRef = useRef<{
+    key: string;
+    controlled: boolean;
+    token: number | null;
+    expectedScrollTop: number | null;
+    rafId: number | null;
+    stableFrames: number;
+    lastHeightsVersion: number;
+  } | null>(null);
   const rowElsRef = useRef<Set<HTMLDivElement>>(new Set());
   const slotByKeyRef = useRef<Map<string, HTMLDivElement>>(new Map());
   const rowObserverRef = useRef<ResizeObserver | null>(null);
   useEffect(() => {
     if (typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver((entries) =>
+    const observer = new ResizeObserver((entries) => {
+      let wakePendingReveal = false;
+      const pending = pendingRevealRef.current;
+      for (const entry of entries) {
+        const el = entry.target as HTMLElement;
+        const key = el.dataset.qTreeRow;
+        const h = entry.borderBoxSize?.[0]?.blockSize ?? el.getBoundingClientRect().height;
+        if (key !== undefined && h > 0 && pending && pending.key === key && pending.rafId === null) {
+          wakePendingReveal = true;
+        }
+      }
       setHeights((prev) => {
         let next: Map<string, number> | null = null;
         for (const entry of entries) {
@@ -113,8 +136,9 @@ export function QTree<N extends QTreeNode>({
         }
         if (next) heightsVersionRef.current += 1;
         return next ?? prev;
-      }),
-    );
+      });
+      if (wakePendingReveal) setMeasureTick((n) => n + 1);
+    });
     rowObserverRef.current = observer;
     for (const el of rowElsRef.current) observer.observe(el);
     return () => {
@@ -242,67 +266,65 @@ export function QTree<N extends QTreeNode>({
     (
       index: number,
       edgePad = 0,
-    ): { adjusted: boolean; scrollTop: number; inView: boolean; mountedRow: boolean } => {
+      opts?: { requireMeasured?: boolean },
+    ): { measured: boolean; delta: number; scrollTop: number } => {
       const body = bodyRef.current;
       const scroller = scrollerRef.current;
       if (!body || !scroller || scroller.clientHeight <= 0 || index < 0 || index >= rows.length) {
         return {
-          adjusted: false,
+          measured: false,
+          delta: 0,
           scrollTop: scroller?.scrollTop ?? 0,
-          inView: false,
-          mountedRow: false,
+        };
+      }
+      const key = rows[index].item.value;
+      const slotEl = slotByKeyRef.current.get(key);
+      const slotRect = slotEl?.getBoundingClientRect();
+      const measured = Boolean(slotEl && slotRect && slotRect.height > 0);
+      if (opts?.requireMeasured && !measured) {
+        return {
+          measured: false,
+          delta: 0,
+          scrollTop: scroller.scrollTop,
         };
       }
       const viewTop = scroller.getBoundingClientRect().top;
       const viewBottom = viewTop + scroller.clientHeight;
-      const bodyTop = body.getBoundingClientRect().top;
-      const key = rows[index].item.value;
-      const virtualOffset = offsetsRef.current[index] + gapBefore(index);
-      const virtualTop = bodyTop + virtualOffset;
-      const slotEl = slotByKeyRef.current.get(key);
-      const mountedRow = slotEl !== undefined;
-      let rowTop = virtualTop;
-      let rowBottom = bodyTop + offsetsRef.current[index + 1];
-      if (slotEl) {
-        const slotRect = slotEl.getBoundingClientRect();
-        if (slotRect.height > 0) {
-          // Use the mounted row's actual DOM rect when CSS transform layout is active,
-          // falling back to virtualTop + measured height in synthetic DOMs without transform layout.
-          const hasPositionedRect = Math.abs(slotRect.top - virtualTop) <= 2;
-          rowTop = hasPositionedRect ? slotRect.top : virtualTop;
-          rowBottom = hasPositionedRect ? slotRect.bottom : virtualTop + slotRect.height;
+      let rowTop: number;
+      let rowBottom: number;
+      if (measured && slotRect) {
+        rowTop = slotRect.top;
+        rowBottom = slotRect.bottom;
+      } else {
+        // Keyboard navigation may target an unmounted row before `updateRange` mounts it.
+        const bodyTop = body.getBoundingClientRect().top;
+        rowTop = bodyTop + offsetsRef.current[index] + gapBefore(index);
+        rowBottom = bodyTop + offsetsRef.current[index + 1];
+      }
+      const rowHeight = Math.max(0, rowBottom - rowTop);
+      // Feasible edge padding ensures even near-viewport-height rows settle cleanly in finite frames.
+      const pad =
+        edgePad > 0
+          ? Math.min(edgePad, Math.max(0, Math.floor((scroller.clientHeight - rowHeight) / 2)))
+          : 0;
+      let rawDelta = 0;
+      if (rowTop < viewTop + pad) {
+        rawDelta = rowTop - (viewTop + pad);
+      } else if (rowBottom > viewBottom - pad) {
+        rawDelta = rowBottom - (viewBottom - pad);
+        if (rowTop - rawDelta < viewTop + pad) {
+          rawDelta = rowTop - (viewTop + pad);
         }
       }
-      const pad = edgePad > 0 ? Math.min(edgePad, Math.floor(scroller.clientHeight / 4)) : 0;
-      let delta = 0;
-      if (rowTop < viewTop) {
-        delta = rowTop - viewTop - pad;
-      } else if (rowBottom > viewBottom) {
-        delta = rowBottom - viewBottom + pad;
-        if (rowTop - delta < viewTop) delta = rowTop - viewTop - pad;
-      }
       const beforeScroll = scroller.scrollTop;
-      if (delta !== 0) {
-        const rawNext = Math.max(0, Math.round(beforeScroll + delta));
-        const maxScroll = scroller.scrollHeight - scroller.clientHeight;
-        scroller.scrollTop = maxScroll > 0 ? Math.min(maxScroll, rawNext) : rawNext;
-      }
-      const applied = scroller.scrollTop - beforeScroll;
-      const settledTop = rowTop - applied;
-      const settledBottom = rowBottom - applied;
       const maxScroll = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
-      const clampedAtEdge =
-        (delta < 0 && scroller.scrollTop <= 0) ||
-        (delta > 0 && maxScroll > 0 && scroller.scrollTop >= maxScroll);
-      const tallerThanViewport =
-        settledBottom - settledTop >= scroller.clientHeight &&
-        Math.abs(settledTop - viewTop) <= pad + 2;
-      const inView =
-        clampedAtEdge ||
-        tallerThanViewport ||
-        (settledTop >= viewTop - 1 && settledBottom <= viewBottom + 1);
+      const clampedTarget = Math.max(0, Math.min(maxScroll, Math.round(beforeScroll + rawDelta)));
+      const delta = clampedTarget - beforeScroll;
+      if (Math.abs(delta) > 1) {
+        scroller.scrollTop = clampedTarget;
+      }
       updateRange();
-      return { adjusted: applied !== 0, scrollTop: scroller.scrollTop, inView, mountedRow };
+      return { measured, delta, scrollTop: scroller.scrollTop };
     },
     [rows, gapBefore, updateRange],
   );
@@ -313,19 +335,6 @@ export function QTree<N extends QTreeNode>({
   useLayoutEffect(() => {
     onRevealedRef.current = onRevealed;
   }, [onRevealed]);
-
-  // Tracks an in-flight auto-reveal until the mounted row's measured rect sits inside the
-  // scrollport across two consecutive frames with stable ResizeObserver heights, or cancels
-  // immediately on manual user input.
-  const pendingRevealRef = useRef<{
-    key: string;
-    controlled: boolean;
-    token: number | null;
-    expectedScrollTop: number | null;
-    rafId: number | null;
-    stableFrames: number;
-    lastHeightsVersion: number;
-  } | null>(null);
 
   const finalizePendingReveal = useCallback((notify: boolean) => {
     const pending = pendingRevealRef.current;
@@ -467,7 +476,11 @@ export function QTree<N extends QTreeNode>({
       pendingRevealRef.current = pending;
     }
 
-    const res = revealRow(index, REVEAL_EDGE_PAD_PX);
+    const res = revealRow(index, REVEAL_EDGE_PAD_PX, { requireMeasured: true });
+    if (!res.measured) {
+      // Wait passively for ResizeObserver / offsets without scheduling a rAF loop.
+      return;
+    }
     pending.expectedScrollTop = res.scrollTop;
     pending.stableFrames = 0;
     pending.lastHeightsVersion = heightsVersionRef.current;
@@ -490,10 +503,14 @@ export function QTree<N extends QTreeNode>({
       }
       const curIdx = indexOf.get(cur.key);
       if (curIdx === undefined) return;
-      const check = revealRow(curIdx, REVEAL_EDGE_PAD_PX);
+      const check = revealRow(curIdx, REVEAL_EDGE_PAD_PX, { requireMeasured: true });
+      if (!check.measured) {
+        // Wait passively for the target row to mount and measure rather than busy-looping rAF.
+        return;
+      }
       cur.expectedScrollTop = check.scrollTop;
       const heightsStable = heightsVersionRef.current === cur.lastHeightsVersion;
-      if (check.mountedRow && check.inView && !check.adjusted && heightsStable) {
+      if (Math.abs(check.delta) <= 1 && heightsStable) {
         cur.stableFrames += 1;
         if (cur.stableFrames >= 2) {
           finalizePendingReveal(true);
@@ -502,15 +519,11 @@ export function QTree<N extends QTreeNode>({
       } else {
         cur.stableFrames = 0;
         cur.lastHeightsVersion = heightsVersionRef.current;
-        if (!check.mountedRow) {
-          // Wait passively for the target row to mount rather than busy-looping rAF.
-          return;
-        }
       }
       cur.rafId = window.requestAnimationFrame(confirm);
     };
     pending.rafId = window.requestAnimationFrame(confirm);
-  }, [value, revealToken, layoutReady, hasViewport, indexOf, offsets, revealRow, finalizePendingReveal]);
+  }, [value, revealToken, layoutReady, hasViewport, measureTick, indexOf, offsets, revealRow, finalizePendingReveal]);
 
   /**
    * ArrowRight on an open branch and ArrowLeft to a scrolled-off parent: mount the destination row

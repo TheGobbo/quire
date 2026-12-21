@@ -787,12 +787,10 @@ export function createUiSlice(
     setSelectedImageAssetId: (assetId: string | null) => set({ selectedImageAssetId: assetId }),
     setActiveSpreadPage: (page: number) => {
       const s = get();
-      rt.readingDest = {
-        volId: s.activeVolumeId,
-        structureVersion: s.structure?.state_version,
-        source: 'spread',
-        page,
-        applied: { edit: false, spread: true, imposed: false },
+      rt.navAuthority = {
+        kind: 'spread',
+        volumeId: s.activeVolumeId,
+        synced: { edit: false, spread: true, imposed: false },
       };
       set({ activeSpreadPage: page });
     },
@@ -804,14 +802,10 @@ export function createUiSlice(
     },
     setPreviewSpreadPage: (page: number) => {
       const s = get();
-      const previewNode = s.chapterPreview?.node_id ?? s.selectedNodeId;
-      rt.readingDest = {
-        volId: s.activeVolumeId,
-        structureVersion: s.structure?.state_version,
-        source: 'spread',
-        nodeId: previewNode,
-        previewPage: page,
-        applied: { edit: false, spread: true, imposed: false },
+      rt.navAuthority = {
+        kind: 'preview',
+        volumeId: s.activeVolumeId,
+        synced: { edit: false, spread: true, imposed: false },
       };
       set({ previewSpreadPage: page });
     },

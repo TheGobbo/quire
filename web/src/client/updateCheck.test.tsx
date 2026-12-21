@@ -701,4 +701,130 @@ describe('updateCheck (Local Native quiet daily check)', () => {
     });
     expect(reload).toHaveBeenCalledTimes(1);
   });
+
+  it('keeps at most one PWA update toast visible on focus, honors explicit dismiss on warning toasts, and reports activation timeouts truthfully', async () => {
+    let replyMode: 'other_tabs' | 'silent' | 'activate' = 'other_tabs';
+    const waiting = Object.assign(new EventTarget(), {
+      state: 'installed',
+      postMessage: vi.fn((_msg: unknown, transfer?: Transferable[]) => {
+        const port = transfer?.[0] as MessagePort | undefined;
+        if (replyMode === 'other_tabs') {
+          port?.postMessage({ status: 'deferred', reason: 'other_tabs' });
+        } else if (replyMode === 'activate') {
+          port?.postMessage({ status: 'activating' });
+        }
+      }),
+    });
+    const controller = { postMessage: vi.fn() };
+    const registration = Object.assign(new EventTarget(), {
+      waiting: waiting as unknown as ServiceWorker,
+      installing: null,
+      update: vi.fn(),
+    });
+    const workers = Object.assign(new EventTarget(), {
+      controller: controller as unknown as ServiceWorker,
+      register: vi.fn(async () => registration),
+    });
+    const reload = vi.fn();
+
+    await registerStudioCache(workers as unknown as ServiceWorkerContainer, undefined, {
+      reload,
+      handshakeTimeoutMs: 25,
+    });
+
+    const client = createMockClient({
+      info: {
+        mode: 'browser_wasm',
+        version: '2026.12.20',
+        capabilities: {
+          bookshelf: false,
+          localAssets: false,
+          localMcp: false,
+          customThemeCss: false,
+          canShutdown: false,
+          draftRecovery: true,
+        },
+      },
+    });
+    const handle = createStudioStore({
+      createClient: async () => client,
+      localStorage: null,
+      sessionStorage: null,
+    });
+    const host = document.body.appendChild(document.createElement('div'));
+    const root = createRoot(host);
+    onTestFinished(() => {
+      act(() => root.unmount());
+      handle.dispose();
+      host.remove();
+    });
+
+    await act(async () => {
+      root.render(
+        <I18nProvider initialLocale="en">
+          <StudioStoreContext.Provider value={handle.store}>
+            <StudioLifecycle handle={handle} />
+            <LiveToastStack />
+          </StudioStoreContext.Provider>
+        </I18nProvider>,
+      );
+    });
+
+    await vi.waitFor(() => {
+      expect(handle.store.getState().ready).toBe(true);
+      expect(document.body.querySelector('[data-testid="toast-action-neutral"]')?.textContent).toBe('Reload');
+    });
+
+    // 1) Peer-tab deferral replaces the ready notice with one warning toast; focusing the window
+    // while that warning is visible must NOT spawn a second Reload toast.
+    await act(async () => {
+      document.body.querySelector<HTMLButtonElement>('[data-testid="toast-action-neutral"]')!.click();
+      await new Promise((r) => setTimeout(r, 10));
+    });
+    await vi.waitFor(() => {
+      expect(handle.store.getState().toasts).toHaveLength(1);
+      expect(handle.store.getState().toasts[0]?.message).toContain(
+        'Close other Quire tabs before reloading',
+      );
+    });
+    await act(async () => {
+      window.dispatchEvent(new Event('focus'));
+      await Promise.resolve();
+    });
+    expect(handle.store.getState().toasts).toHaveLength(1);
+    expect(document.body.querySelectorAll('[data-testid^="toast-action-"]')).toHaveLength(1);
+
+    // 2) Activation timeout shows a truthful activation-failure message (NOT the peer-tabs warning)
+    // with a retryable Reload button.
+    replyMode = 'silent';
+    await act(async () => {
+      document.body.querySelector<HTMLButtonElement>('[data-testid="toast-action-warn"]')!.click();
+      await new Promise((r) => setTimeout(r, 45));
+    });
+    await vi.waitFor(() => {
+      expect(handle.store.getState().toasts).toHaveLength(1);
+      const msg = handle.store.getState().toasts[0]?.message ?? '';
+      expect(msg).toContain('Could not activate the update yet');
+      expect(msg).not.toContain('Close other Quire tabs');
+      expect(document.body.querySelector('[data-testid="toast-action-warn"]')?.textContent).toBe('Reload');
+    });
+
+    // 3) Explicitly clicking the dismiss button on the warning toast silences it permanently:
+    // neither the expiry effect nor subsequent window focus may respawn a replacement toast.
+    const dismissBtn = document.body.querySelector<HTMLButtonElement>(
+      '[data-testid="toast-warn"] button[aria-label="Dismiss notification"]',
+    );
+    expect(dismissBtn).not.toBeNull();
+    await act(async () => {
+      dismissBtn!.click();
+      await Promise.resolve();
+    });
+    expect(handle.store.getState().toasts).toHaveLength(0);
+    await act(async () => {
+      window.dispatchEvent(new Event('focus'));
+      document.dispatchEvent(new Event('visibilitychange'));
+      await Promise.resolve();
+    });
+    expect(handle.store.getState().toasts).toHaveLength(0);
+  });
 });

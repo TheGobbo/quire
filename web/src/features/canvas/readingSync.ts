@@ -435,15 +435,25 @@ export function sheetIndexForTargetPage(
 }
 
 /**
- * Sorted unique 1-based source pages printed on the physical sheet side `(sheetNum 1-based, side)`,
+ * Sorted unique 1-based source pages printed on the physical sheet side at `activeSheetIndex`,
  * alongside all sorted unique 1-based source pages on both sides of that physical sheet.
  */
-export function sourcePagesOnPhysicalSheet(
+export function sourcePagesOnSheet(
   plan: SignaturePlan,
-  sheetNum: number,
-  side: 'front' | 'back',
+  activeSheetIndex: number,
+  duplexMode: DuplexMode = 'duplex',
+  reverseManualBacks = true,
 ): { sidePages: number[]; sheetPages: number[] } {
-  if (!plan.logical_pages || plan.total_sheets <= 0 || sheetNum < 1 || sheetNum > plan.total_sheets) {
+  if (!plan.logical_pages || plan.total_sheets <= 0) {
+    return { sidePages: [], sheetPages: [] };
+  }
+  const { sheetNum, side } = decodeOutputSide(
+    activeSheetIndex,
+    plan.total_sheets,
+    duplexMode,
+    reverseManualBacks,
+  );
+  if (sheetNum < 1 || sheetNum > plan.total_sheets) {
     return { sidePages: [], sheetPages: [] };
   }
   const range = signatureRange(plan, signatureOfSheet(plan, sheetNum));
@@ -466,26 +476,4 @@ export function sourcePagesOnPhysicalSheet(
     sidePages: [...sideSet].sort((a, b) => a - b),
     sheetPages: [...sheetSet].sort((a, b) => a - b),
   };
-}
-
-/**
- * Sorted unique 1-based source pages printed on the physical sheet side at `activeSheetIndex`,
- * alongside all sorted unique 1-based source pages on both sides of that physical sheet.
- */
-export function sourcePagesOnSheet(
-  plan: SignaturePlan,
-  activeSheetIndex: number,
-  duplexMode: DuplexMode = 'duplex',
-  reverseManualBacks = true,
-): { sidePages: number[]; sheetPages: number[] } {
-  if (!plan.logical_pages || plan.total_sheets <= 0) {
-    return { sidePages: [], sheetPages: [] };
-  }
-  const { sheetNum, side } = decodeOutputSide(
-    activeSheetIndex,
-    plan.total_sheets,
-    duplexMode,
-    reverseManualBacks,
-  );
-  return sourcePagesOnPhysicalSheet(plan, sheetNum, side);
 }

@@ -3,10 +3,9 @@ import {
   compileLandingPage,
   selectionPageInput,
   sheetIndexForTargetPage,
-  sourcePagesOnPhysicalSheet,
 } from '@/features/canvas/readingSync';
 import { decodeOutputSide, encodeOutputSide } from '@/features/canvas/spreadMath';
-import type { ReadingDestination, StudioState } from './types';
+import type { NavAuthority, StudioState } from './types';
 
 /** The controls can move on before the next PDF arrives. Keep its pass and guides with the ink. */
 export type RenderedSheets = ImposedOutput & Pick<VolumeSettingsView, 'imposition' | 'imposition_summary'>;
@@ -24,19 +23,7 @@ export function sheetIndex(index: number, output: ImposedOutput) {
 
 export interface ShowSheetsOptions {
   readingBlock?: number;
-  readingDest?: ReadingDestination | null;
-}
-
-function isFreshDest(state: StudioState, dest: ReadingDestination | null | undefined): dest is ReadingDestination {
-  if (!dest || dest.volId !== state.activeVolumeId) return false;
-  if (
-    dest.structureVersion !== undefined &&
-    state.structure?.state_version !== undefined &&
-    dest.structureVersion !== state.structure.state_version
-  ) {
-    return false;
-  }
-  return true;
+  navAuthority?: NavAuthority | null;
 }
 
 function freshSheetLanding(
@@ -49,30 +36,35 @@ function freshSheetLanding(
   }
   const totalPages = Math.max(1, state.diagnostics.total_pages);
   const clamp = (page: number) => Math.max(1, Math.min(totalPages, Math.round(page)));
-  const dest = isFreshDest(state, opts?.readingDest) ? opts.readingDest : null;
+  const auth = opts?.navAuthority?.volumeId === state.activeVolumeId ? opts.navAuthority : null;
   let landingPage: number;
-  if (dest && dest.source === 'imposed' && dest.page === undefined && dest.sheet) {
-    const pages = sourcePagesOnPhysicalSheet(output.plan, dest.sheet.sheetNum, dest.sheet.side);
-    const first = pages.sidePages[0] ?? pages.sheetPages[0];
-    if (first !== undefined) {
-      landingPage = clamp(first);
-    } else {
-      const idx = encodeOutputSide(
-        dest.sheet.sheetNum,
-        dest.sheet.side,
-        output.plan.total_sheets,
-        output.imposition.duplex_mode,
-        output.imposition.reverse_manual_backs,
-      );
-      return { sheetIndex: sheetIndex(idx, output), spreadPage: null };
-    }
-  } else if (dest && (dest.source === 'imposed' || dest.source === 'spread') && dest.page !== undefined) {
-    landingPage = clamp(dest.page);
-  } else if (dest && dest.source === 'edit') {
+  if (auth?.kind === 'spread' || auth?.kind === 'imposed') {
+    landingPage = clamp(state.activeSpreadPage);
+  } else if (auth?.kind === 'preview') {
     landingPage = compileLandingPage({
       ...selectionPageInput(state, {
-        nodeId: dest.nodeId !== undefined ? dest.nodeId : state.selectedNodeId,
-        readingBlock: dest.blockIndex ?? opts?.readingBlock ?? 0,
+        readingBlock: 0,
+        includePreviewOffset: true,
+      }),
+      volumeId: state.activeVolumeId,
+      activeSpreadPage: state.activeSpreadPage,
+      preservePage: false,
+    });
+  } else if (auth?.kind === 'chapter_pick') {
+    landingPage = compileLandingPage({
+      ...selectionPageInput(state, {
+        readingBlock: 0,
+        includePreviewOffset: false,
+      }),
+      volumeId: state.activeVolumeId,
+      activeSpreadPage: state.activeSpreadPage,
+      preservePage: false,
+    });
+  } else if (auth?.kind === 'text') {
+    landingPage = compileLandingPage({
+      ...selectionPageInput(state, {
+        readingBlock: opts?.readingBlock ?? 0,
+        includePreviewOffset: false,
       }),
       volumeId: state.activeVolumeId,
       activeSpreadPage: state.activeSpreadPage,
@@ -84,7 +76,7 @@ function freshSheetLanding(
     landingPage = compileLandingPage({
       ...selectionPageInput(state, {
         readingBlock: opts?.readingBlock ?? 0,
-        includePreviewOffset: true,
+        includePreviewOffset: false,
       }),
       volumeId: state.activeVolumeId,
       activeSpreadPage: state.activeSpreadPage,

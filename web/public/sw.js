@@ -1,4 +1,6 @@
+const CACHE_PREFIX = 'quire-pwa-';
 const CACHE_NAME = /* __QUIRE_CACHE_NAME__ */ 'quire-pwa-dev';
+const PREDECESSORS_KEY = '/__quire_predecessors__';
 const PRECACHE_URLS = [
   '/',
   '/studio',
@@ -125,7 +127,7 @@ async function warmStudioAssets({ full, locales, previous }) {
 }
 
 function isPreviousBuild(key) {
-  return key.startsWith('quire-pwa-') && key !== CACHE_NAME;
+  return key.startsWith(CACHE_PREFIX) && key !== CACHE_NAME;
 }
 
 // The first visit after a deploy can be a landing or download page. Neither requests a full
@@ -156,6 +158,12 @@ async function installBuild() {
       const failure = entries.find((item) => item.status === 'rejected');
       if (failure) throw failure.reason;
       await upgradeOfflineStudio(await caches.open(old));
+      await cache.put(
+        PREDECESSORS_KEY,
+        new self.Response(JSON.stringify(previousKeys), {
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      );
     } catch (error) {
       await caches.delete(CACHE_NAME);
       throw error;
@@ -186,6 +194,29 @@ async function retireBuild(key) {
   await caches.delete(key);
 }
 
+async function readPredecessors() {
+  const cache = await caches.open(CACHE_NAME);
+  const entry = await cache.match(PREDECESSORS_KEY);
+  if (!entry) return [];
+  try {
+    const list = await entry.clone().json();
+    if (!Array.isArray(list)) return [];
+    const existing = new Set(await caches.keys());
+    return list.filter(
+      (key) => typeof key === 'string' && isPreviousBuild(key) && existing.has(key),
+    );
+  } catch {
+    return [];
+  }
+}
+
+async function prunePredecessors() {
+  const predecessors = await readPredecessors();
+  await Promise.all(predecessors.map(retireBuild));
+  const cache = await caches.open(CACHE_NAME);
+  await cache.delete(PREDECESSORS_KEY).catch(() => {});
+}
+
 async function hasOtherWindowClients(event) {
   const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
   const sourceId = event.source && 'id' in event.source ? event.source.id : null;
@@ -197,19 +228,16 @@ async function hasOtherWindowClients(event) {
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     (async () => {
-      const [keys, windows] = await Promise.all([
-        caches.keys(),
-        self.clients.matchAll({ type: 'window', includeUncontrolled: true }),
-      ]);
-      const previous = keys.filter(isPreviousBuild);
+      const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
       // When activation happened while a window client is still open (e.g. QUIRE_SKIP_WAITING
-      // whose reload may still be in flight or vetoed), keep previous build caches alive so the
-      // open tab can still lazy-load its content-hashed chunks offline until a new-build tab
-      // confirms QUIRE_CLIENT_READY.
-      if (windows.length > 0) {
-        await Promise.all(previous.map(carryForwardLocales));
+      // whose reload may still be in flight or vetoed), keep snapshotted predecessor caches alive
+      // so the open tab can still lazy-load its content-hashed chunks offline until a sole
+      // new-build tab confirms QUIRE_CLIENT_READY.
+      if (windows.length === 0) {
+        await prunePredecessors();
       } else {
-        await Promise.all(previous.map(retireBuild));
+        const predecessors = await readPredecessors();
+        await Promise.all(predecessors.map(carryForwardLocales));
       }
       await self.clients.claim();
     })(),
@@ -230,9 +258,9 @@ async function handleSkipWaiting(event) {
 
 async function handleClientReady(event) {
   if (event.data?.cacheName !== CACHE_NAME) return;
-  if (await hasOtherWindowClients(event)) return;
-  const keys = await caches.keys();
-  await Promise.all(keys.filter(isPreviousBuild).map(retireBuild));
+  const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+  if (windows.length > 1) return;
+  await prunePredecessors();
 }
 
 self.addEventListener('message', (event) => {
@@ -266,12 +294,13 @@ self.addEventListener('fetch', (event) => {
   if (request.method !== 'GET') return;
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
-  // Never cache Local Native API / MCP endpoints or live update manifests.
+  // Never cache Local Native API / MCP endpoints, live update manifests, or internal metadata keys.
   if (
     url.pathname.startsWith('/api/') ||
     url.pathname === '/mcp' ||
     url.pathname === '/health' ||
-    url.pathname === '/release.json'
+    url.pathname === '/release.json' ||
+    url.pathname === PREDECESSORS_KEY
   ) {
     return;
   }

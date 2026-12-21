@@ -169,7 +169,7 @@ export function createProjectLifecycleSlice(
       rt.importSeq += 1;
     }
     rt.textNavSeq = 0;
-    rt.readingDest = null;
+    rt.navAuthority = null;
     rt.textReadingBlockByNode.clear();
     rt.textDraftBases.clear();
 
@@ -530,12 +530,10 @@ export function createProjectLifecycleSlice(
       opts?.removedNodeId != null ||
       Boolean(opts?.changedChapters && opts.changedChapters.length > 0);
     if (structuralMove) {
-      rt.readingDest = null;
+      rt.navAuthority = null;
       if (opts?.changedChapters) {
         for (const cid of opts.changedChapters) rt.textReadingBlockByNode.delete(cid);
       }
-    } else if (rt.readingDest?.volId === refreshed.pick.volumeId) {
-      rt.readingDest.structureVersion = report.state_version;
     }
     missingStructureGen = null;
     if (!opts?.recovery) {

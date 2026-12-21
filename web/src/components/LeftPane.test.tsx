@@ -309,6 +309,12 @@ it('auto-reveals an externally selected chapter inside multi-book folders, prese
         toJSON: () => ({}),
       }) as DOMRect;
     if (this === scroller) return makeRect(0, VIEW_H);
+    if (this.dataset.qTreeRow !== undefined && this.parentElement) {
+      const bodyRect = this.parentElement.getBoundingClientRect();
+      const match = /translateY\(([-\d.]+)px\)/.exec(this.style.transform);
+      const offsetY = match ? Number(match[1]) : 0;
+      return makeRect(bodyRect.top + offsetY, ROW_H);
+    }
     const treeRoot = this.getAttribute('role') === 'tree' ? this : this.parentElement;
     if (treeRoot?.getAttribute('role') === 'tree') {
       const tid = treeRoot.getAttribute('data-testid') ?? '';

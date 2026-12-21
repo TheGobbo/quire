@@ -1267,6 +1267,7 @@
   "toast.pwaUpdateBlockedByDrafts": "Aplica o descarta los borradores de texto abiertos antes de recargar",
   "toast.pwaUpdateBlockedBySave": "El almacenamiento del navegador no pudo guardar tu libro. Libera espacio o espera a que termine el guardado y recarga.",
   "toast.pwaUpdateCloseOtherTabs": "Cierra las demás pestañas de Quire antes de recargar para aplicar la actualización",
+  "toast.pwaUpdateActivateFailed": "No se pudo activar la actualización todavía. Intenta recargar de nuevo.",
   "toast.updatePrefSaveFailed": "No se pudo guardar tu preferencia de actualización en este navegador",
   "toast.uploadFailed": "No se cargó",
   "toast.shelfSavedShort": "Guardado",

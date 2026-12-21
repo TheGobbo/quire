@@ -143,7 +143,7 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
     compiledByVol: new Map(),
     importSeq: 0,
     textNavSeq: 0,
-    readingDest: null,
+    navAuthority: null,
     textScrollToken: 0,
     textReadingBlockByNode: new Map(),
     textDraftBases: new Map(),
@@ -185,7 +185,7 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
   const store = createStore<StudioStore>()((set, get) => {
     const sliceSet: SliceSet = set;
     const selection = createSelectionController(set, get, () => {
-      rt.readingDest = null;
+      rt.navAuthority = null;
     });
     // Cross-slice internal calls populated synchronously before any action can run.
     const internals = {} as StoreInternals;

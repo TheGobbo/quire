@@ -5,10 +5,9 @@ import {
   chapterOnPage,
   compileLandingPage,
   selectionPageInput,
-  sourcePagesOnPhysicalSheet,
 } from '@/features/canvas/readingSync';
 import { signatureRange } from '@/features/canvas/signatureRuns';
-import { decodeOutputSide, encodeOutputSide } from '@/features/canvas/spreadMath';
+import { encodeOutputSide } from '@/features/canvas/spreadMath';
 import { countedWarnings } from '@/features/panels/inspectorWarnings';
 import { preflightSources, printPreflight } from '@/features/panels/printPreflight';
 import { comparingPageBreaks } from '@/features/tutorial/steps';
@@ -240,16 +239,12 @@ export function createRenderSlice(
     nodeId = get().selectedNodeId,
   ) => {
     h.invalidateOutput();
-    if (rt.readingDest?.volId === volId) {
-      if (rt.readingDest.source === 'edit') {
-        delete rt.readingDest.page;
-        delete rt.readingDest.sheet;
-        rt.readingDest.applied.spread = false;
-        rt.readingDest.applied.imposed = false;
-      } else if (rt.readingDest.source === 'spread' && rt.readingDest.previewPage !== undefined) {
-        delete rt.readingDest.page;
-        delete rt.readingDest.sheet;
-        rt.readingDest.applied.imposed = false;
+    if (rt.navAuthority?.volumeId === volId) {
+      if (rt.navAuthority.kind === 'spread' || rt.navAuthority.kind === 'imposed') {
+        rt.navAuthority = null;
+      } else {
+        rt.navAuthority.synced.spread = rt.navAuthority.kind === 'preview';
+        rt.navAuthority.synced.imposed = false;
       }
     }
     set({
@@ -314,11 +309,14 @@ export function createRenderSlice(
       : await client.compileBook(volId, { fetchPdf: false });
     if (!stillCurrent()) return null;
     const s = get();
+    const auth = rt.navAuthority?.volumeId === volId ? rt.navAuthority : null;
+    const usePreview = auth?.kind === 'preview';
+    const useBlock = auth === null || auth.kind === 'text';
     const activeSpreadPage = compileLandingPage({
       ...selectionPageInput(s, {
         diagnostics: out.diagnostics,
-        readingBlock: readingBlockForState(),
-        includePreviewOffset: true,
+        readingBlock: useBlock ? readingBlockForState() : 0,
+        includePreviewOffset: usePreview,
       }),
       volumeId: volId,
       activeSpreadPage: s.activeSpreadPage,
@@ -342,6 +340,16 @@ export function createRenderSlice(
       imposedOutput: null,
       reimposeOwed: false,
     });
+    if (auth?.kind === 'preview') {
+      rt.navAuthority = {
+        kind: 'spread',
+        volumeId: volId,
+        synced: { edit: auth.synced.edit, spread: true, imposed: false },
+      };
+    } else if (auth && (auth.kind === 'text' || auth.kind === 'chapter_pick')) {
+      auth.synced.spread = true;
+      auth.synced.imposed = false;
+    }
     await refreshCompiledVolumeSettings(client, volId, stillCurrent);
     return stillCurrent() ? out : null;
   };
@@ -582,7 +590,7 @@ export function createRenderSlice(
         set((s) => ({
           // Drop the reading PDF from React/pdf.js while viewing imposed sheets to halve JS RAM.
           compiledPdfBytes: dropReading ? null : s.compiledPdfBytes,
-          ...showSheets(s, imposed, { readingBlock, readingDest: rt.readingDest }),
+          ...showSheets(s, imposed, { readingBlock, navAuthority: rt.navAuthority }),
           diagnostics:
             s.diagnostics && imposed.plan
               ? {
@@ -598,38 +606,14 @@ export function createRenderSlice(
               : s.diagnostics,
           compileState: 'ready',
         }));
-        const after = get();
         if (!hadPrior) {
-          if (rt.readingDest?.volId === volId) {
-            rt.readingDest.applied.imposed = true;
-            if (imposed.plan) {
-              rt.readingDest.sheet = decodeOutputSide(
-                after.activeSheetIndex,
-                imposed.plan.total_sheets,
-                imposed.imposition.duplex_mode,
-                imposed.imposition.reverse_manual_backs,
-              );
-            }
-            rt.readingDest.page = after.activeSpreadPage;
-            rt.readingDest.applied.spread = true;
+          const after = get();
+          if (rt.navAuthority?.volumeId === volId) {
+            rt.navAuthority.synced.imposed = true;
+            rt.navAuthority.synced.spread = true;
           }
           const cached = rt.compiledByVol.get(volId);
           if (cached) cached.activeSpreadPage = after.activeSpreadPage;
-        } else if (
-          rt.readingDest?.volId === volId &&
-          rt.readingDest.source === 'imposed' &&
-          imposed.plan
-        ) {
-          // Keep physical sheet coordinates locked to the displayed sheet across pass changes.
-          const sheet = decodeOutputSide(
-            after.activeSheetIndex,
-            imposed.plan.total_sheets,
-            imposed.imposition.duplex_mode,
-            imposed.imposition.reverse_manual_backs,
-          );
-          rt.readingDest.sheet = sheet;
-          const pages = sourcePagesOnPhysicalSheet(imposed.plan, sheet.sheetNum, sheet.side);
-          rt.readingDest.page = pages.sidePages[0] ?? pages.sheetPages[0];
         }
         return imposed;
       },
@@ -740,16 +724,13 @@ export function createRenderSlice(
       const volId = s.activeVolumeId;
       const previewPick = selection.beginPreview({ volumeId: volId, checkNodeSeq: false });
       const nodeId = s.chapterPreview?.node_id ?? s.selectedNodeId ?? undefined;
-      const pendingDest = !opts?.fromSync
-        ? (rt.readingDest = {
-            volId,
-            structureVersion: s.structure?.state_version,
-            source: 'spread',
-            nodeId: nodeId ?? null,
-            previewPage: opts?.targetSpreadPage ?? pageOffset + 1,
-            applied: { edit: false, spread: true, imposed: false },
-          })
-        : null;
+      if (!opts?.fromSync) {
+        rt.navAuthority = {
+          kind: 'preview',
+          volumeId: volId,
+          synced: { edit: false, spread: true, imposed: false },
+        };
+      }
       const previewPages = opts?.maxPages ?? MEMORY_PROFILE_VIEW[s.memoryProfile].previewPages;
       await h.withBusy(
         deps.i18n.t('busy.preview'),
@@ -766,14 +747,10 @@ export function createRenderSlice(
             const end = start + Math.max(1, prev.svgs?.length ?? prev.rendered_pages ?? 1) - 1;
             const target = opts?.targetSpreadPage ?? start;
             const clamped = Math.max(start, Math.min(target, end));
-            const applied = selection.showForPick(previewPick, {
+            selection.showForPick(previewPick, {
               preview: prev,
               extra: { previewSpreadPage: clamped },
             });
-            if (applied && pendingDest && rt.readingDest === pendingDest) {
-              pendingDest.nodeId = prev.node_id;
-              pendingDest.previewPage = clamped;
-            }
           });
         },
         'preview',
@@ -793,14 +770,6 @@ export function createRenderSlice(
           const out = await compileVolume(client, volId, current, true, { preservePage });
           if (!out || !current()) return null;
           set({ compileState: 'ready' });
-          const landedPage = get().activeSpreadPage;
-          if (rt.readingDest?.volId === volId) {
-            // Preserve unapplied view flags (e.g. a Quick Preview page turn not yet consumed by
-            // Manuscript) while recording the compiled Spread landing page.
-            rt.readingDest.page = landedPage;
-            rt.readingDest.applied.spread = true;
-            rt.readingDest.applied.imposed = false;
-          }
           h.pushToast(
             'ok',
             deps.i18n.tp('toast.compiled', out.diagnostics.signature_plan.total_sheets, {
@@ -833,27 +802,10 @@ export function createRenderSlice(
 
     setActiveSheetIndex: (idx) => {
       sheetNavigation += 1;
-      const s = get();
-      const sheets = selectCurrentSheets(s);
-      const sheet = sheets?.plan
-        ? decodeOutputSide(
-            idx,
-            sheets.plan.total_sheets,
-            sheets.imposition.duplex_mode,
-            sheets.imposition.reverse_manual_backs,
-          )
-        : undefined;
-      const sheetPages =
-        sheets?.plan && sheet
-          ? sourcePagesOnPhysicalSheet(sheets.plan, sheet.sheetNum, sheet.side)
-          : null;
-      rt.readingDest = {
-        volId: s.activeVolumeId,
-        structureVersion: s.structure?.state_version,
-        source: 'imposed',
-        sheet,
-        page: sheetPages ? (sheetPages.sidePages[0] ?? sheetPages.sheetPages[0]) : undefined,
-        applied: { edit: false, spread: false, imposed: true },
+      rt.navAuthority = {
+        kind: 'imposed',
+        volumeId: get().activeVolumeId,
+        synced: { edit: false, spread: false, imposed: true },
       };
       set({ activeSheetIndex: idx });
     },
@@ -883,14 +835,10 @@ export function createRenderSlice(
         spec.reverse_manual_backs,
       );
       const targetIdx = sheetIndex(side, sheets);
-      const sheetPages = sourcePagesOnPhysicalSheet(plan, first, shownSide);
-      rt.readingDest = {
-        volId: state.activeVolumeId,
-        structureVersion: state.structure?.state_version,
-        source: 'imposed',
-        sheet: { sheetNum: first, side: shownSide },
-        page: sheetPages.sidePages[0] ?? sheetPages.sheetPages[0],
-        applied: { edit: false, spread: false, imposed: true },
+      rt.navAuthority = {
+        kind: 'imposed',
+        volumeId: state.activeVolumeId,
+        synced: { edit: false, spread: false, imposed: true },
       };
       set({ activeSheetIndex: targetIdx });
     },

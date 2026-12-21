@@ -24,6 +24,7 @@ interface MockSwHarness {
 function loadServiceWorker(opts: {
   warmUrls?: string[];
   previousUrls?: string[];
+  extraCaches?: string[];
   waiting?: Map<string, Response>;
   waitingWorker?: Pick<ServiceWorker, 'postMessage'>;
   windowClients?: Array<{ id: string }>;
@@ -71,11 +72,17 @@ function loadServiceWorker(opts: {
       if (waitHit) return waitHit;
       return previous.match(req);
     }),
-    keys: vi.fn(async () =>
-      opts.previousUrls && !deletedCaches.has('quire-pwa-old')
-        ? ['quire-pwa-old', 'quire-pwa-test']
-        : ['quire-pwa-test'],
-    ),
+    keys: vi.fn(async () => {
+      const result: string[] = [];
+      if (opts.previousUrls && !deletedCaches.has('quire-pwa-old')) {
+        result.push('quire-pwa-old');
+      }
+      result.push('quire-pwa-test');
+      for (const extra of opts.extraCaches ?? []) {
+        if (!deletedCaches.has(extra)) result.push(extra);
+      }
+      return result;
+    }),
     delete: vi.fn(async (key: string) => {
       deletedCaches.add(key);
       return true;
@@ -737,14 +744,19 @@ describe('Service Worker offline PWA & Studio warming', () => {
     expect(harness.skipWaiting).toHaveBeenCalledTimes(1);
   });
 
-  it('retains the previous build cache offline across QUIRE_SKIP_WAITING activation until a new-build tab sends QUIRE_CLIENT_READY', async () => {
+  it('retains snapshotted predecessor caches offline across QUIRE_SKIP_WAITING activation and prunes only predecessors on QUIRE_CLIENT_READY without deleting a concurrently installed successor cache', async () => {
     const oldChunk = '/assets/ProofingDialog-old.js';
     const windowClients = [{ id: 'tab-1' }];
+    const extraCaches: string[] = [];
     const harness = loadServiceWorker({
       previousUrls: ['/assets/quire_wasm_bg-old.wasm', oldChunk],
+      extraCaches,
       windowClients,
     });
     await dispatchCacheEvent(harness, 'install');
+
+    // Internal predecessor metadata key must never be served via fetch.
+    expect(dispatchFetch(harness, 'https://quire.example/__quire_predecessors__').response).toBeNull();
 
     // Single tab requests QUIRE_SKIP_WAITING and the new SW activates while tab-1 is still open.
     await dispatchCacheEvent(
@@ -759,12 +771,15 @@ describe('Service Worker offline PWA & Studio warming', () => {
     // Because tab-1 is still open (and may veto window.location.reload()), quire-pwa-old stays intact.
     expect(harness.deleteCache).not.toHaveBeenCalledWith('quire-pwa-old');
 
+    // A successor worker installs concurrently and creates its own cache after this worker's install.
+    extraCaches.push('quire-pwa-successor');
+
     // Offline tab-1 lazy-loads an old hashed chunk from the retained previous cache cleanly.
     harness.fetchMock.mockRejectedValue(new TypeError('offline'));
     const lazy = dispatchFetch(harness, 'https://quire.example' + oldChunk);
     expect(await (await lazy.response)!.text()).toBe('cached-old:' + oldChunk);
 
-    // A QUIRE_CLIENT_READY carrying the old build stamp must NOT prune quire-pwa-old.
+    // A QUIRE_CLIENT_READY carrying the old build stamp must NOT prune quire-pwa-old or successor.
     await dispatchCacheEvent(
       harness,
       'message',
@@ -772,8 +787,10 @@ describe('Service Worker offline PWA & Studio warming', () => {
       { source: { id: 'tab-1' } },
     );
     expect(harness.deleteCache).not.toHaveBeenCalledWith('quire-pwa-old');
+    expect(harness.deleteCache).not.toHaveBeenCalledWith('quire-pwa-successor');
 
-    // Once the sole tab boots on the new build and announces QUIRE_CLIENT_READY, old caches prune.
+    // Once the sole tab boots on the new build and announces QUIRE_CLIENT_READY, only its
+    // snapshotted predecessor prunes while the concurrently installed successor cache stays intact.
     await dispatchCacheEvent(
       harness,
       'message',
@@ -781,6 +798,8 @@ describe('Service Worker offline PWA & Studio warming', () => {
       { source: { id: 'tab-1' } },
     );
     expect(harness.deleteCache).toHaveBeenCalledWith('quire-pwa-old');
+    expect(harness.deleteCache).not.toHaveBeenCalledWith('quire-pwa-successor');
+    expect(harness.cacheMap.has('/__quire_predecessors__')).toBe(false);
   });
 
   it('notifies update listeners once when a waiting worker installs over an active controller, handles multi-tab deferral, timeouts, and unrelated controllers, and revalidates before reload', async () => {

@@ -1042,23 +1042,16 @@ export interface CachedVolumeCompile {
 }
 
 /**
- * Canonical cross-view reading destination for one physical book, with per-view consumption flags
- * so passive view round trips never snap back to a stale chapter or drop an unconsumed page turn.
+ * Identifies which view owns the live reading position for one physical book, plus which views
+ * have already synced to it. Live coordinates stay on state (`selectedNodeId`, `activeChapter`,
+ * `textReadingBlockByNode`, `previewSpreadPage`, `activeSpreadPage`, `(imposedOutput, activeSheetIndex)`).
  */
-export interface ReadingDestination {
-  volId: number;
-  structureVersion?: number;
-  source: CanvasViewMode;
-  nodeId?: number | null;
-  leafId?: number | null;
-  blockIndex?: number;
-  page?: number;
-  previewPage?: number;
-  /** Stable 1-based physical sheet number and side (independent of duplex output filtering). */
-  sheet?: { sheetNum: number; side: 'front' | 'back' };
-  kind?: 'chapter' | 'divider' | 'figure';
-  explicitPick?: boolean;
-  applied: {
+export type NavAuthorityKind = 'chapter_pick' | 'text' | 'spread' | 'preview' | 'imposed';
+
+export interface NavAuthority {
+  kind: NavAuthorityKind;
+  volumeId: number;
+  synced: {
     edit: boolean;
     spread: boolean;
     imposed: boolean;
@@ -1109,7 +1102,7 @@ export interface StudioRuntime {
   compiledByVol: Map<number, CachedVolumeCompile>;
   importSeq: number;
   textNavSeq: number;
-  readingDest: ReadingDestination | null;
+  navAuthority: NavAuthority | null;
   textScrollToken: number;
   textReadingBlockByNode: Map<number, number>;
   /** Opening baseline text/markup captured when a text draft starts, for save conflict checks. */

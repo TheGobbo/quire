@@ -1362,7 +1362,7 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
         handle.store.setState({ compiledPdfBytes: pdf });
         await state().selectNode(2);
         expect(state()).toMatchObject({
-          canvasView: 'imposed', ribbonTab: 'print', selectedNodeId: 2, activeSpreadPage: STALE_PAGE,
+          canvasView: 'imposed', ribbonTab: 'print', selectedNodeId: 2, activeSpreadPage: 7,
         });
         expect(state().activeSheetIndex).not.toBe(0);
         expect(client.previewChapterSvg).not.toHaveBeenCalled();
@@ -2384,7 +2384,7 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
     }
   });
 
-  it('preserves Quick Preview turns across compile (H3a), defers edit ack until async chapter commit (H3b), invalidates on chapter split (N2), and keeps physical sheet coordinates across duplex changes (N3)', async () => {
+  it('keeps live navAuthority accurate across Quick Preview precedence, deferred async Text commit, state-versioned duplex changes, unchanged sheet exports, preceding-chapter exclusions, chapter splits, passive round trips, and Low Memory re-imposition', async () => {
     const sigPlan16 = {
       sheets_per_sig: [4],
       minimum_sheets: 4,
@@ -2407,6 +2407,7 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
 
     let structureVersion = 1;
     let splitDone = false;
+    const excludedNodes = new Set<number>();
     const currentReport = () => {
       const baseNodes = [
         {
@@ -2440,7 +2441,17 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
           can_merge_with_previous: true,
           children: [],
         },
+        {
+          id: 3,
+          title: 'Chapter 3',
+          kind: 'chapter' as const,
+          word_count: 900,
+          block_count: 20,
+          can_merge_with_previous: true,
+          children: [],
+        },
       ];
+      const includedIds = baseNodes.map((n) => n.id).filter((id) => !excludedNodes.has(id));
       return makeEpubReport({
         state_version: structureVersion,
         chapter_count: baseNodes.length,
@@ -2450,16 +2461,16 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
           {
             volume_id: 1,
             title: 'Book 1',
-            chapter_count: baseNodes.length,
-            node_count: baseNodes.length,
-            word_count: 1800,
+            chapter_count: includedIds.length,
+            node_count: includedIds.length,
+            word_count: includedIds.length * 900,
             estimated_pages: 16,
             estimated_spine_mm: 1.0,
             literary_containers: [],
             estimated_signature_plan: sigPlan16,
-            first_node: 1,
-            last_node: 2,
-            node_ids: baseNodes.map((n) => n.id),
+            first_node: includedIds[0] ?? 1,
+            last_node: includedIds[includedIds.length - 1] ?? 3,
+            node_ids: includedIds,
           },
         ],
       });
@@ -2474,8 +2485,20 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
       inspectStructure: vi.fn(async () => currentReport()),
       getVolumeSettings: vi.fn(async () => ({ ...volSettings, state_version: structureVersion })),
       setImposition: vi.fn(async (_volId: number, patch) => {
-        volSettings = { ...volSettings, imposition: { ...volSettings.imposition, ...patch } };
+        // Mirror core behavior: every imposition write advances state_version.
+        structureVersion += 1;
+        volSettings = {
+          ...volSettings,
+          state_version: structureVersion,
+          imposition: { ...volSettings.imposition, ...patch },
+        };
         return volSettings;
+      }),
+      setNodeExcluded: vi.fn(async (nodeId: number, exclude: boolean) => {
+        structureVersion += 1;
+        if (exclude) excludedNodes.add(nodeId);
+        else excludedNodes.delete(nodeId);
+        return exclude;
       }),
       previewChapterSvg: vi.fn(async (_volId: number, nodeId = 1) => ({
         ...makePreview(nodeId),
@@ -2500,30 +2523,41 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
           blocks: makeBlocks20(nodeId).slice(offset, offset + limit),
         };
       }),
-      compileBook: vi.fn(async (_volId: number, opts?: { fetchPdf?: boolean }) => ({
-        diagnostics: {
-          total_pages: 16,
-          blank_verso_pages: [2],
-          estimated_spine_mm: 1.0,
-          chapters: splitDone
+      compileBook: vi.fn(async (_volId: number, opts?: { fetchPdf?: boolean }) => {
+        const chapters = splitDone
+          ? [
+              { node_id: 1, title: 'Chapter 1', start_page: 3, end_page: 6, page_span: 4, trailing_lines: 10, trailing_fill_ratio: 0.5 },
+              { node_id: 100, title: 'Chapter 1B', start_page: 7, end_page: 10, page_span: 4, trailing_lines: 10, trailing_fill_ratio: 0.5 },
+              { node_id: 2, title: 'Chapter 2', start_page: 11, end_page: 13, page_span: 3, trailing_lines: 10, trailing_fill_ratio: 0.5 },
+              { node_id: 3, title: 'Chapter 3', start_page: 14, end_page: 16, page_span: 3, trailing_lines: 10, trailing_fill_ratio: 0.5 },
+            ]
+          : excludedNodes.has(1)
             ? [
-                { node_id: 1, title: 'Chapter 1', start_page: 3, end_page: 6, page_span: 4, trailing_lines: 10, trailing_fill_ratio: 0.5 },
-                { node_id: 100, title: 'Chapter 1B', start_page: 7, end_page: 10, page_span: 4, trailing_lines: 10, trailing_fill_ratio: 0.5 },
-                { node_id: 2, title: 'Chapter 2', start_page: 11, end_page: 16, page_span: 6, trailing_lines: 10, trailing_fill_ratio: 0.5 },
+                { node_id: 2, title: 'Chapter 2', start_page: 3, end_page: 8, page_span: 6, trailing_lines: 10, trailing_fill_ratio: 0.5 },
+                { node_id: 3, title: 'Chapter 3', start_page: 9, end_page: 16, page_span: 8, trailing_lines: 10, trailing_fill_ratio: 0.5 },
               ]
             : [
                 { node_id: 1, title: 'Chapter 1', start_page: 3, end_page: 8, page_span: 6, trailing_lines: 10, trailing_fill_ratio: 0.5 },
-                { node_id: 2, title: 'Chapter 2', start_page: 9, end_page: 16, page_span: 8, trailing_lines: 10, trailing_fill_ratio: 0.5 },
-              ],
-          short_trailing_pages: [],
-          widows_and_orphans: [],
-          image_warnings: [],
-          signature_plan: sigPlan16,
-          warnings: [],
-          structured_warnings: [],
-        },
-        pdfBytes: opts?.fetchPdf === false ? null : new Uint8Array([0x25, 0x50, 0x44, 0x46]),
-      })),
+                { node_id: 2, title: 'Chapter 2', start_page: 9, end_page: 12, page_span: 4, trailing_lines: 10, trailing_fill_ratio: 0.5 },
+                // Chapter 3 starts on page 13, sharing Sheet 2 Back [4, 13] with Chapter 1's page 4.
+                { node_id: 3, title: 'Chapter 3', start_page: 13, end_page: 16, page_span: 4, trailing_lines: 10, trailing_fill_ratio: 0.5 },
+              ];
+        return {
+          diagnostics: {
+            total_pages: 16,
+            blank_verso_pages: [2],
+            estimated_spine_mm: 1.0,
+            chapters,
+            short_trailing_pages: [],
+            widows_and_orphans: [],
+            image_warnings: [],
+            signature_plan: sigPlan16,
+            warnings: [],
+            structured_warnings: [],
+          },
+          pdfBytes: opts?.fetchPdf === false ? null : new Uint8Array([0x25, 0x50, 0x44, 0x46]),
+        };
+      }),
       imposePdf: vi.fn(async () => ({
         plan: sigPlan16,
         warnings: [],
@@ -2559,55 +2593,113 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
       await state().connectClient();
       await state().importManuscript(makeFile('invariants.epub', [0x50, 0x4b, 0x03, 0x04]));
 
-      // H3a: Quick Preview turn to page 3 of loaded Chapter 1 -> compileActiveVolume -> Manuscript
-      // must keep applied.edit === false across compile and scroll to page 5's mapped block (block 7).
-      state().setPreviewSpreadPage(3);
-      await state().compileActiveVolume();
-      expect(state().activeSpreadPage).toBe(5);
+      // 1) Older Manuscript scroll (block 10 -> page 6) followed by Quick Preview turn to page 2
+      //    must let Quick Preview win compile (page 4, not page 6) and sync Manuscript to page 4's block.
       state().setRibbonTab('manuscript');
-      expect(state().pendingTextScrollBlock).toMatchObject({ nodeId: 1, blockIndex: 7 });
-
-      // H3b: Switching to Manuscript while Chapter 2 read is delayed, leaving before reply lands,
-      // and returning to Manuscript MUST still apply Chapter 2's mapped block!
+      state().setTextReadingBlock(state().projectGen, 1, 10);
       state().setRibbonTab('design');
-      state().setActiveSpreadPage(13); // inside Chapter 2 (pages 9..16) -> block ceil((13-9)*20/8) = 10
+      state().setPreviewSpreadPage(2);
+      await state().compileActiveVolume();
+      expect(state().activeSpreadPage).toBe(4);
+      state().setRibbonTab('manuscript');
+      // Page 4 inside Chapter 1 (pages 3..8, 20 blocks) -> ceil((4-3)*20/6) = 4 (not block 10).
+      expect(state().pendingTextScrollBlock).toMatchObject({ nodeId: 1, blockIndex: 4 });
+
+      // 2) Interleaved async Manuscript read: leaving before readChapter(2) finishes keeps
+      //    edit sync unacknowledged until returning to Manuscript.
+      state().setRibbonTab('design');
+      state().setActiveSpreadPage(11); // inside Chapter 2 (pages 9..12, 20 blocks) -> ceil((11-9)*20/4) = 10
       const readEntered = new Promise<void>((resolve) => {
         onReadEntered = resolve;
       });
       holdReadNode = 2;
       state().setRibbonTab('manuscript');
       await readEntered;
-      // Leave Manuscript before readChapter(2) finishes.
       state().setRibbonTab('design');
-      expect(state().activeSpreadPage).toBe(13);
+      expect(state().activeSpreadPage).toBe(11);
       releaseRead();
       await vi.waitFor(() => expect(state().activeChapter?.node_id).toBe(2));
       expect(state().pendingTextScrollBlock).toBeNull();
-      // Returning to Manuscript now commits the deferred block scroll!
       state().setRibbonTab('manuscript');
       expect(state().pendingTextScrollBlock).toMatchObject({ nodeId: 2, blockIndex: 10 });
 
-      // N3: On a 4-sheet folio (16 pp), select Sheet 2 Front (duplex idx 2 -> pages 3 & 14),
-      // switch duplex_mode to fronts_only (Sheet 2 Front is now idx 1, while idx 2 is Sheet 3 Front!),
-      // then switch to Design and Manuscript -> MUST open Chapter 1 (page 3 from Sheet 2 Front), NOT Sheet 3 Front!
+      // 3) Real state_version increment on duplex -> fronts_only keeps Sheet 2 Front remapped
+      //    (idx 2 -> idx 1) and syncs passive Print -> Design -> Print -> Design and Print -> Manuscript.
       state().setRibbonTab('print');
       await state().imposeActiveVolume();
       state().setActiveSheetIndex(2); // duplex Sheet 2 Front (pages 3 & 14)
+      const versionBeforeDuplex = state().structure?.state_version ?? 0;
       await state().updateImposition({ duplex_mode: 'fronts_only' });
+      expect(state().structure?.state_version).toBeGreaterThan(versionBeforeDuplex);
       await state().imposeActiveVolume();
       expect(state().activeSheetIndex).toBe(1); // fronts_only Sheet 2 Front
+      state().setRibbonTab('design');
+      expect(state().activeSpreadPage).toBe(3);
+      state().setRibbonTab('print');
+      expect(state().activeSheetIndex).toBe(1);
       state().setRibbonTab('design');
       expect(state().activeSpreadPage).toBe(3);
       state().setRibbonTab('print');
       state().setRibbonTab('manuscript');
       await vi.waitFor(() => expect(state().activeChapter?.node_id).toBe(1));
 
-      // Reset to duplex for N2.
+      // Reset to duplex for shared-sheet export, Low Memory, exclusion, and split checks.
       await state().updateImposition({ duplex_mode: 'duplex' });
+      state().setRibbonTab('print');
+      await state().imposeActiveVolume();
 
-      // N2: Select Chapter 1 in Manuscript -> split Chapter 1 (selecting successor Chapter 1B, node 100) ->
-      // switch to Print and impose fresh sheets -> lands on Chapter 1B's sheet (page 7 -> Sheet 4 Front, idx 6),
-      // NOT stale Chapter 1's sheet (page 3 -> Sheet 2 Front, idx 2)!
+      // 4) Selecting Chapter 3 (page 13 on shared Sheet 2 Back [4, 13]) in Print, then re-imposing
+      //    unchanged sheets (as during export), must preserve page 13 when switching to Design.
+      await state().selectNode(3, false);
+      expect(
+        decodeOutputSide(state().activeSheetIndex, sigPlan16.total_sheets, 'duplex', true),
+      ).toEqual({ sheetNum: 2, side: 'back' });
+      expect(state().activeSpreadPage).toBe(13);
+      await state().imposeActiveVolume();
+      state().setRibbonTab('design');
+      expect(state().activeSpreadPage).toBe(13);
+      state().setRibbonTab('print');
+      state().setRibbonTab('design');
+      expect(state().activeSpreadPage).toBe(13);
+
+      // 5) Low Memory re-imposition: turn to Sheet 3 Front (page 5) in Print, drop imposedOutput
+      //    while on Design, then return to Print and re-impose -> lands back on Sheet 3 Front.
+      state().setMemoryProfile('low_memory');
+      state().setRibbonTab('print');
+      await state().imposeActiveVolume();
+      state().setActiveSheetIndex(4); // duplex Sheet 3 Front (pages 5 & 12)
+      state().setRibbonTab('design');
+      expect(state().activeSpreadPage).toBe(5);
+      handle.store.setState({ imposedOutput: null });
+      state().setRibbonTab('print');
+      const lowMemSheets = await state().imposeActiveVolume();
+      expect(lowMemSheets).not.toBeNull();
+      expect(
+        decodeOutputSide(state().activeSheetIndex, sigPlan16.total_sheets, 'duplex', true),
+      ).toEqual({ sheetNum: 3, side: 'front' });
+      state().setMemoryProfile('balanced');
+
+      // 6) Preceding-chapter exclusion: select Chapter 3 in compiled Design (turn to page 15),
+      //    exclude Chapter 1 -> invalidates stale compiled page authority -> fresh impose lands on
+      //    Chapter 3's NEW page 9 (Sheet 4 Back), not stale page 15 (Sheet 1 Back).
+      state().setRibbonTab('design');
+      await state().selectNode(3, false);
+      state().setActiveSpreadPage(15);
+      expect(await state().setNodeExcluded(1, true)).toBe(true);
+      state().setRibbonTab('print');
+      const afterExcludeSheets = await state().imposeActiveVolume();
+      expect(afterExcludeSheets).not.toBeNull();
+      expect(state().activeSpreadPage).toBe(9);
+      expect(
+        decodeOutputSide(state().activeSheetIndex, sigPlan16.total_sheets, 'duplex', true),
+      ).toEqual({ sheetNum: 4, side: 'back' });
+
+      // Re-include Chapter 1 for the chapter split check.
+      expect(await state().setNodeExcluded(1, false)).toBe(true);
+
+      // 7) Chapter split: select Chapter 1 in Manuscript, split at block 10 (selecting successor
+      //    Chapter 1B, node 100) -> switch to Print and impose fresh sheets -> lands on Chapter 1B's
+      //    page 7 (Sheet 4 Front), not stale Chapter 1.
       await state().selectNode(1, true);
       state().setTextReadingBlock(state().projectGen, 1, 10);
       expect(await state().splitChaptersAt([{ node_id: 1, block_index: 10 }])).toBe(true);

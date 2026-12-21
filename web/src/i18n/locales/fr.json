@@ -1267,6 +1267,7 @@
   "toast.pwaUpdateBlockedByDrafts": "Appliquez ou abandonnez les brouillons de texte ouverts avant de recharger",
   "toast.pwaUpdateBlockedBySave": "Le stockage du navigateur n'a pas pu enregistrer votre livre. Libérez de l'espace ou attendez la fin de l'enregistrement, puis rechargez.",
   "toast.pwaUpdateCloseOtherTabs": "Fermez les autres onglets Quire avant de recharger pour appliquer la mise à jour",
+  "toast.pwaUpdateActivateFailed": "Impossible d'activer la mise à jour pour le moment. Essayez de recharger à nouveau.",
   "toast.updatePrefSaveFailed": "Impossible d'enregistrer votre préférence de mise à jour dans ce navigateur",
   "toast.uploadFailed": "Échec de l’envoi",
   "toast.shelfSavedShort": "Enregistré",

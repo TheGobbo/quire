@@ -191,6 +191,11 @@ describe('QTree off-screen zero mounting and StrictMode keyboard focus', () => {
     vi.unstubAllGlobals();
   });
 
+function translateYOf(el: HTMLElement): number {
+  const match = /translateY\(([-\d.]+)px\)/.exec(el.style.transform);
+  return match ? Number(match[1]) : 0;
+}
+
   it('auto-reveals an externally selected off-screen row and preserves subsequent manual scroll', () => {
     const scroller = document.createElement('div');
     scroller.style.overflowY = 'auto';
@@ -207,6 +212,9 @@ describe('QTree off-screen zero mounting and StrictMode keyboard focus', () => {
       this: HTMLElement,
     ) {
       if (this === scroller) return domRect(0, 0, 260, 240);
+      if (this.dataset.qTreeRow !== undefined) {
+        return domRect(0, translateYOf(this) - scroller.scrollTop, 260, 28);
+      }
       if (
         this.getAttribute('role') === 'tree' ||
         this.parentElement?.getAttribute('role') === 'tree'
@@ -254,7 +262,7 @@ describe('QTree off-screen zero mounting and StrictMode keyboard focus', () => {
     act(() => root.unmount());
   });
 
-  it('waits for wrapped variable-height ResizeObserver measurements before acknowledging reveal and cancels immediately on user input', async () => {
+  it('waits for measured DOM bounds across delayed ResizeObserver growth, handles near-viewport rows in finite frames, waits passively while hidden, and cancels on wheel', async () => {
     const observers: Array<{ cb: ResizeObserverCallback; targets: Set<Element> }> = [];
     class MockResizeObserver {
       private entry: { cb: ResizeObserverCallback; targets: Set<Element> };
@@ -274,9 +282,13 @@ describe('QTree off-screen zero mounting and StrictMode keyboard focus', () => {
     }
     vi.stubGlobal('ResizeObserver', MockResizeObserver);
 
+    let viewportHeight = 0;
     const scroller = document.createElement('div');
     scroller.style.overflowY = 'auto';
-    Object.defineProperty(scroller, 'clientHeight', { configurable: true, value: 240 });
+    Object.defineProperty(scroller, 'clientHeight', {
+      configurable: true,
+      get: () => viewportHeight,
+    });
     Object.defineProperty(scroller, 'scrollHeight', { configurable: true, value: 4000 });
     scroller.scrollTop = 0;
     document.body.appendChild(scroller);
@@ -286,10 +298,11 @@ describe('QTree off-screen zero mounting and StrictMode keyboard focus', () => {
     const root = createRoot(mount);
 
     const wrappedHeights = new Map<string, number>();
+    let zeroRowHeights = false;
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
       this: HTMLElement,
     ) {
-      if (this === scroller) return domRect(0, 0, 260, 240);
+      if (this === scroller) return domRect(0, 0, 260, viewportHeight);
       if (
         this.getAttribute('role') === 'tree' ||
         this.parentElement?.getAttribute('role') === 'tree'
@@ -297,8 +310,9 @@ describe('QTree off-screen zero mounting and StrictMode keyboard focus', () => {
         return domRect(0, -scroller.scrollTop, 260, 4000);
       }
       const key = this.dataset.qTreeRow;
-      if (key) {
-        return domRect(0, 0, 260, wrappedHeights.get(key) ?? 28);
+      if (key !== undefined) {
+        const h = zeroRowHeights ? 0 : (wrappedHeights.get(key) ?? 28);
+        return domRect(0, translateYOf(this) - scroller.scrollTop, 260, h);
       }
       return domRect(0, 0, 260, 28);
     });
@@ -327,7 +341,9 @@ describe('QTree off-screen zero mounting and StrictMode keyboard focus', () => {
 
     const rafCallbacks = new Map<number, FrameRequestCallback>();
     let nextRafId = 1;
+    let totalRafsScheduled = 0;
     vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
+      totalRafsScheduled += 1;
       const id = nextRafId++;
       rafCallbacks.set(id, cb);
       return id;
@@ -342,22 +358,49 @@ describe('QTree off-screen zero mounting and StrictMode keyboard focus', () => {
         for (const [, cb] of batch) cb(performance.now());
       });
 
+    // 1) Zero-height / hidden scroller waits passively with 0 scheduled rAFs until sized.
     act(() => root.render(renderTree('ch-60', 1)));
-    // Initial scroll uses estimated 28px rows; onRevealed waits for two consecutive settled frames.
+    expect(totalRafsScheduled).toBe(0);
+    expect(scroller.scrollTop).toBe(0);
+    expect(onRevealed).not.toHaveBeenCalled();
+
+    // Unmeasured 0px row inside a sized viewport also waits passively with 0 scheduled rAFs.
+    viewportHeight = 240;
+    zeroRowHeights = true;
+    const layoutObserver = observers.find((o) => o.targets.has(scroller))!;
+    expect(layoutObserver).toBeDefined();
+    act(() => {
+      layoutObserver.cb([], {} as ResizeObserver);
+    });
+    expect(totalRafsScheduled).toBe(0);
+    expect(onRevealed).not.toHaveBeenCalled();
+
+    // Once the row measures at non-zero height, ResizeObserver wakes reveal cleanly.
+    zeroRowHeights = false;
+    const rowObserver = observers.find((o) =>
+      [...o.targets].some((t) => (t as HTMLElement).dataset?.qTreeRow !== undefined),
+    )!;
+    const ch60Slot = scroller.querySelector<HTMLElement>('[data-q-tree-row="ch-60"]')!;
+    act(() => {
+      rowObserver.cb(
+        [
+          {
+            target: ch60Slot,
+            borderBoxSize: [{ blockSize: 28, inlineSize: 260 }],
+          } as unknown as ResizeObserverEntry,
+        ],
+        {} as ResizeObserver,
+      );
+    });
     const initialScrollTop = scroller.scrollTop;
     expect(initialScrollTop).toBeGreaterThan(1000);
     expect(onRevealed).not.toHaveBeenCalled();
 
-    // After only 1 animation frame, reveal is NOT acknowledged yet (still awaiting settlement).
+    // 2) Delayed ResizeObserver wrapped-row height growth arriving after frame 1 re-adjusts scrollTop
+    // and withholds onRevealed until two consecutive stable frames pass.
     flushFrame();
     expect(onRevealed).not.toHaveBeenCalled();
 
-    // Delayed ResizeObserver wrapped-row height updates arrive AFTER the initial frame,
-    // expanding rows 48..60 from 28px to 60px and pushing ch-60 below the 240px viewport.
-    const rowObserver = observers.find((o) =>
-      [...o.targets].some((t) => (t as HTMLElement).dataset?.qTreeRow !== undefined),
-    )!;
-    expect(rowObserver).toBeDefined();
     const resizedEntries: ResizeObserverEntry[] = [];
     for (const el of rowObserver.targets) {
       const key = (el as HTMLElement).dataset.qTreeRow;
@@ -375,33 +418,55 @@ describe('QTree off-screen zero mounting and StrictMode keyboard focus', () => {
       rowObserver.cb(resizedEntries, {} as ResizeObserver);
     });
 
-    // QTree must re-adjust scrollTop downward so ch-60 stays inside the 240px viewport,
-    // and still withhold onRevealed until two consecutive stable frames pass!
     expect(scroller.scrollTop).toBeGreaterThan(initialScrollTop + 200);
     expect(onRevealed).not.toHaveBeenCalled();
-    const ch60Slot = scroller.querySelector<HTMLElement>('[data-q-tree-row="ch-60"]')!;
-    const transformY = Number(/translateY\(([-\d.]+)px\)/.exec(ch60Slot.style.transform)?.[1] ?? '0');
-    expect(transformY - scroller.scrollTop).toBeGreaterThanOrEqual(0);
-    expect(transformY + 60 - scroller.scrollTop).toBeLessThanOrEqual(240);
+    const settledRect = ch60Slot.getBoundingClientRect();
+    expect(settledRect.top).toBeGreaterThanOrEqual(0);
+    expect(settledRect.bottom).toBeLessThanOrEqual(240);
 
     flushFrame();
     expect(onRevealed).not.toHaveBeenCalled();
     flushFrame();
     expect(onRevealed).toHaveBeenCalledExactlyOnceWith(1);
+    expect(rafCallbacks.size).toBe(0);
 
-    // Mid-settlement manual wheel input cancels immediately without snapping back.
+    // 3) Near-viewport-height row (60px row in 64px viewport) settles in finite frames with zero
+    // infinite rAF loop (feasible padding = floor((64 - 60) / 2) = 2px).
     onRevealed.mockClear();
-    act(() => root.render(renderTree('ch-10', 2)));
+    viewportHeight = 64;
+    wrappedHeights.set('ch-40', 60);
+    act(() => {
+      layoutObserver.cb([], {} as ResizeObserver);
+    });
+    const rafBeforeTight = totalRafsScheduled;
+    act(() => root.render(renderTree('ch-40', 2)));
+    for (let step = 0; step < 5 && rafCallbacks.size > 0; step += 1) {
+      flushFrame();
+    }
+    expect(onRevealed).toHaveBeenCalledExactlyOnceWith(2);
+    expect(rafCallbacks.size).toBe(0);
+    expect(totalRafsScheduled - rafBeforeTight).toBeLessThanOrEqual(4);
+    const tightRect = scroller.querySelector<HTMLElement>('[data-q-tree-row="ch-40"]')!.getBoundingClientRect();
+    expect(tightRect.top).toBeGreaterThanOrEqual(0);
+    expect(tightRect.bottom).toBeLessThanOrEqual(64);
+
+    // 4) Mid-settlement manual wheel input cancels immediately without snapping back.
+    onRevealed.mockClear();
+    viewportHeight = 240;
+    act(() => {
+      layoutObserver.cb([], {} as ResizeObserver);
+    });
+    act(() => root.render(renderTree('ch-10', 3)));
     flushFrame();
     expect(onRevealed).not.toHaveBeenCalled();
     scroller.scrollTop = 900;
     act(() => {
       scroller.dispatchEvent(new Event('wheel'));
     });
-    flushFrame();
+    expect(rafCallbacks.size).toBe(0);
     flushFrame();
     expect(scroller.scrollTop).toBe(900);
-    expect(onRevealed).toHaveBeenCalledWith(2);
+    expect(onRevealed).toHaveBeenCalledExactlyOnceWith(3);
 
     act(() => root.unmount());
     vi.unstubAllGlobals();
