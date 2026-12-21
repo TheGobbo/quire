@@ -3326,13 +3326,12 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
       releaseImpose();
       await supPending;
       await readEntered;
+      expect(state().previewBusyLabel).not.toBeNull();
 
       // User manually scrolls Chapter 2 to block 17 before deferred readChapter(1) returns.
       state().setTextReadingBlock(state().projectGen, 2, 17);
       releaseRead();
-      await Promise.resolve();
-      await Promise.resolve();
-      await new Promise((r) => setTimeout(r, 10));
+      await vi.waitFor(() => expect(state().previewBusyLabel).toBeNull());
 
       expect(state().selectedNodeId).toBe(2);
       expect(state().activeChapter?.node_id).toBe(2);
@@ -3341,6 +3340,322 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
       // won rather than the superseded Chapter 1 (page 3).
       state().setRibbonTab('design');
       expect(state().activeSpreadPage).toBe(12);
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  it('retains lightweight sheet metadata across Low Memory release and routes deferred and explicit chapter-page opens through selection tracking', async () => {
+    const sigPlan16 = {
+      sheets_per_sig: [4],
+      minimum_sheets: 4,
+      total_sheets: 4,
+      logical_pages: 16,
+      padded_pages: 16,
+      pages_per_sheet: 4,
+      blank_pages: 0,
+      leading_blank_pages: 0,
+      trailing_blank_pages: 0,
+      front_flyleaf_pages: 0,
+      back_flyleaf_pages: 0,
+    };
+    const makeBlocks = (nodeId: number, count: number) =>
+      Array.from({ length: count }, (_, i) => ({
+        index: i,
+        kind: 'paragraph' as const,
+        text: `Chapter ${nodeId} block ${i}`,
+      }));
+
+    const blockCounts: Record<number, number> = { 1: 500, 2: 20, 3: 20 };
+    let structureVersion = 1;
+    const baseNodes = [
+      {
+        id: 1,
+        title: 'Chapter 1',
+        kind: 'chapter' as const,
+        word_count: 6000,
+        block_count: blockCounts[1],
+        can_merge_with_previous: false,
+        children: [],
+      },
+      {
+        id: 2,
+        title: 'Chapter 2',
+        kind: 'chapter' as const,
+        word_count: 900,
+        block_count: blockCounts[2],
+        can_merge_with_previous: true,
+        children: [],
+      },
+      {
+        id: 3,
+        title: 'Chapter 3',
+        kind: 'chapter' as const,
+        word_count: 900,
+        block_count: blockCounts[3],
+        can_merge_with_previous: true,
+        children: [],
+      },
+    ];
+    const currentReport = () =>
+      makeEpubReport({
+        state_version: structureVersion,
+        chapter_count: baseNodes.length,
+        total_nodes: baseNodes.length,
+        tree: baseNodes,
+        volumes: [
+          {
+            volume_id: 1,
+            title: 'Book 1',
+            chapter_count: baseNodes.length,
+            node_count: baseNodes.length,
+            word_count: 7800,
+            estimated_pages: 16,
+            estimated_spine_mm: 1.0,
+            literary_containers: [],
+            estimated_signature_plan: sigPlan16,
+            first_node: 1,
+            last_node: 3,
+            node_ids: [1, 2, 3],
+          },
+        ],
+      });
+
+    let volSettings = makeTestVolumeSettings();
+    let imposeCalls = 0;
+    let onImposeCompleted: (() => void) | null = null;
+    const heldReads = new Map<
+      number,
+      { onEntered: () => void; release?: () => void }
+    >();
+
+    const mockClient = createMockClient({
+      importManuscript: vi.fn(async () => currentReport()),
+      inspectStructure: vi.fn(async () => currentReport()),
+      getVolumeSettings: vi.fn(async () => ({ ...volSettings, state_version: structureVersion })),
+      setImposition: vi.fn(async (_volId: number, patch) => {
+        structureVersion += 1;
+        volSettings = {
+          ...volSettings,
+          state_version: structureVersion,
+          imposition: { ...volSettings.imposition, ...patch },
+        };
+        return volSettings;
+      }),
+      previewChapterSvg: vi.fn(async (_volId: number, nodeId = 1) => ({
+        ...makePreview(nodeId),
+        rendered_pages: 4,
+        total_chapter_pages: 4,
+        svgs: Array.from({ length: 4 }, () => '<svg></svg>'),
+      })),
+      readChapter: vi.fn(async (nodeId: number, offset = 0, limit = 80) => {
+        const held = heldReads.get(nodeId);
+        if (held) {
+          heldReads.delete(nodeId);
+          held.onEntered();
+          await new Promise<void>((resolve) => {
+            held.release = resolve;
+          });
+        }
+        const total = blockCounts[nodeId] ?? 20;
+        return {
+          node_id: nodeId,
+          title: `Chapter ${nodeId}`,
+          kind: 'chapter' as const,
+          word_count: total * 30,
+          total_blocks: total,
+          blocks: makeBlocks(nodeId, total).slice(offset, offset + limit),
+        };
+      }),
+      compileBook: vi.fn(async (_volId: number, opts?: { fetchPdf?: boolean }) => ({
+        diagnostics: {
+          total_pages: 16,
+          blank_verso_pages: [2],
+          estimated_spine_mm: 1.0,
+          chapters: [
+            { node_id: 1, title: 'Chapter 1', start_page: 3, end_page: 8, page_span: 6, trailing_lines: 10, trailing_fill_ratio: 0.5 },
+            { node_id: 2, title: 'Chapter 2', start_page: 9, end_page: 12, page_span: 4, trailing_lines: 10, trailing_fill_ratio: 0.5 },
+            { node_id: 3, title: 'Chapter 3', start_page: 13, end_page: 16, page_span: 4, trailing_lines: 10, trailing_fill_ratio: 0.5 },
+          ],
+          short_trailing_pages: [],
+          widows_and_orphans: [],
+          image_warnings: [],
+          signature_plan: sigPlan16,
+          warnings: [],
+          structured_warnings: [],
+        },
+        pdfBytes: opts?.fetchPdf === false ? null : new Uint8Array([0x25, 0x50, 0x44, 0x46]),
+      })),
+      imposePdf: vi.fn(async () => {
+        imposeCalls += 1;
+        const result = {
+          plan: sigPlan16,
+          warnings: [],
+          pdfBytes: new Uint8Array([0x25, 0x50, 0x44, 0x46]),
+          outputPdfPages: volSettings.imposition.duplex_mode.endsWith('_only')
+            ? sigPlan16.total_sheets
+            : sigPlan16.total_sheets * 2,
+        };
+        queueMicrotask(() => onImposeCompleted?.());
+        return result;
+      }),
+    });
+
+    const handle = createStudioStore({
+      createClient: async () => mockClient,
+      localStorage: null,
+      sessionStorage: null,
+      triggerDownload: vi.fn(),
+    });
+    const state = handle.store.getState;
+    try {
+      await state().connectClient();
+      await state().importManuscript(makeFile('lowmem-and-selection.epub', [0x50, 0x4b, 0x03, 0x04]));
+      await state().compileActiveVolume();
+
+      // 1) Low Memory release during the 160ms auto-impose debounce BEFORE imposePdf starts:
+      //    retains lightweight sheet metadata so debounced re-imposition still remaps Sheet 2 Front
+      //    and moves Design from stale page 11 to page 3.
+      state().setMemoryProfile('low_memory');
+      state().setRibbonTab('design');
+      state().setActiveSpreadPage(11); // stale page in Chapter 2
+      state().setRibbonTab('print');
+      await state().imposeActiveVolume();
+      state().setActiveSheetIndex(2); // duplex Sheet 2 Front [3, 14] -> Chapter 1
+
+      const callsBeforeDebounce = imposeCalls;
+      const debouncedDone = new Promise<void>((resolve) => {
+        onImposeCompleted = resolve;
+      });
+      await state().updateImposition({ duplex_mode: 'fronts_only' });
+      expect(state().reimposeOwed).toBe(true);
+      expect(imposeCalls).toBe(callsBeforeDebounce);
+
+      // Leave Print during the debounce window and simulate Low Memory freeing imposedOutput
+      // BEFORE scheduleAutoImpose invokes imposePdf.
+      state().setRibbonTab('design');
+      expect(state().activeSpreadPage).toBe(11);
+      handle.store.setState({ imposedOutput: null });
+      expect(state().imposedOutput).toBeNull();
+      expect(imposeCalls).toBe(callsBeforeDebounce);
+
+      await debouncedDone;
+      onImposeCompleted = null;
+      await vi.waitFor(() => expect(state().reimposeOwed).toBe(false));
+      expect(
+        decodeOutputSide(state().activeSheetIndex, sigPlan16.total_sheets, 'fronts_only', true),
+      ).toEqual({ sheetNum: 2, side: 'front' });
+      expect(state().activeSpreadPage).toBe(3);
+
+      // 2) Settled Low Memory Print -> Design (releases imposedOutput) -> Manuscript:
+      //    must still resolve Chapter 1 for Sheet 2 Front [3, 14] AND Chapter 3 for Sheet 1 Front
+      //    [1, 16] (where Design stays on front matter page 1) via lightweight sheet metadata.
+      await state().updateImposition({ duplex_mode: 'duplex' });
+      await state().imposeActiveVolume();
+      await state().selectNode(2, true);
+      expect(state().activeChapter?.node_id).toBe(2);
+      state().setRibbonTab('print');
+      state().setActiveSheetIndex(2); // Sheet 2 Front [3, 14]
+      state().setRibbonTab('design');
+      expect(state().activeSpreadPage).toBe(3);
+      handle.store.setState({ imposedOutput: null });
+      expect(state().impositionPending).toBe(false);
+      expect(state().reimposeOwed).toBe(false);
+      state().setRibbonTab('manuscript');
+      await vi.waitFor(() => expect(state().activeChapter?.node_id).toBe(1));
+      expect(state().selectedNodeId).toBe(1);
+
+      state().setRibbonTab('print');
+      await state().imposeActiveVolume();
+      state().setActiveSheetIndex(0); // Sheet 1 Front [1, 16] (p. 1 front matter, p. 16 Ch 3)
+      state().setRibbonTab('design');
+      expect(state().activeSpreadPage).toBe(1);
+      handle.store.setState({ imposedOutput: null });
+      state().setRibbonTab('manuscript');
+      await vi.waitFor(() => expect(state().activeChapter?.node_id).toBe(3));
+      expect(state().selectedNodeId).toBe(3);
+      state().setMemoryProfile('balanced');
+
+      // 3a) Earlier delayed selectNode(2) superseded by deferred Design -> Manuscript landing on
+      //     cached Chapter 1: delayed selectNode(2) reply is rejected and cannot clobber Chapter 1.
+      await state().selectNode(1, true);
+      expect(state().activeChapter?.node_id).toBe(1);
+      state().setRibbonTab('design');
+      const cachedSelectHold = { onEntered: () => {}, release: undefined as (() => void) | undefined };
+      const cachedSelectEntered = new Promise<void>((resolve) => {
+        cachedSelectHold.onEntered = resolve;
+      });
+      heldReads.set(2, cachedSelectHold);
+      const pendingSelectCached = state().selectNode(2, false);
+      await cachedSelectEntered;
+
+      state().setActiveSpreadPage(3); // Chapter 1 opening page (block 0, inside cached window)
+      state().setRibbonTab('manuscript');
+      expect(state().selectedNodeId).toBe(1);
+      expect(state().activeChapter?.node_id).toBe(1);
+      cachedSelectHold.release?.();
+      await pendingSelectCached;
+      expect(state().selectedNodeId).toBe(1);
+      expect(state().activeChapter?.node_id).toBe(1);
+
+      // 3b) Earlier delayed selectNode(2) superseded by deferred Design -> Manuscript landing on
+      //     freshly fetched Chapter 1: delayed selectNode(2) reply is rejected after fetch commits.
+      await state().selectNode(3, true);
+      expect(state().activeChapter?.node_id).toBe(3);
+      state().setRibbonTab('design');
+      const fetchedSelectHold = { onEntered: () => {}, release: undefined as (() => void) | undefined };
+      const fetchedSelectEntered = new Promise<void>((resolve) => {
+        fetchedSelectHold.onEntered = resolve;
+      });
+      heldReads.set(2, fetchedSelectHold);
+      const pendingSelectFetched = state().selectNode(2, false);
+      await fetchedSelectEntered;
+
+      state().setActiveSpreadPage(4); // Chapter 1 (must be fetched since activeChapter is Ch 3)
+      state().setRibbonTab('manuscript');
+      await vi.waitFor(() => expect(state().activeChapter?.node_id).toBe(1));
+      expect(state().selectedNodeId).toBe(1);
+      fetchedSelectHold.release?.();
+      await pendingSelectFetched;
+      expect(state().selectedNodeId).toBe(1);
+      expect(state().activeChapter?.node_id).toBe(1);
+
+      // 4) Deferred window replacement inside a long chapter prunes hidden textSelection cleanly.
+      await state().selectNode(1, true);
+      expect(state().activeChapter?.blocks[0]?.index).toBe(0);
+      state().setTextSelection({ nodeId: 1, indices: [0, 1] });
+      expect(state().textSelection).toEqual({ nodeId: 1, indices: [0, 1] });
+      state().setRibbonTab('design');
+      state().setActiveSpreadPage(8); // end of Chapter 1 (pages 3..8, 500 blocks -> distant window)
+      state().setRibbonTab('manuscript');
+      await vi.waitFor(() =>
+        expect(state().activeChapter?.blocks[0]?.index ?? 0).toBeGreaterThan(1),
+      );
+      expect(state().textSelection).toBeNull();
+
+      // 5) Explicit jumpToPageChapter from Chapter 2 to Chapter 1 with delayed readChapter and a
+      //    stale manual scroll on outgoing Chapter 2 never leaves selectedNodeId=1 paired with
+      //    activeChapter=2.
+      await state().selectNode(2, true);
+      expect(state().activeChapter?.node_id).toBe(2);
+      state().setRibbonTab('design');
+      const jumpHold = { onEntered: () => {}, release: undefined as (() => void) | undefined };
+      const jumpEntered = new Promise<void>((resolve) => {
+        jumpHold.onEntered = resolve;
+      });
+      heldReads.set(1, jumpHold);
+      const jumpPending = state().jumpToPageChapter(4); // Chapter 1
+      await jumpEntered;
+      expect(state().selectedNodeId).toBe(1);
+      expect(state().activeChapter).toBeNull();
+
+      // Outgoing Chapter 2 scroll event arrives while Chapter 1 read is still in flight.
+      state().setTextReadingBlock(state().projectGen, 2, 5);
+      jumpHold.release?.();
+      await jumpPending;
+      expect(state().selectedNodeId).toBe(1);
+      expect(state().activeChapter?.node_id).toBe(1);
+      expect(state().pendingTextScrollBlock).toMatchObject({ nodeId: 1 });
     } finally {
       handle.dispose();
     }

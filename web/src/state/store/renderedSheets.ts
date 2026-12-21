@@ -10,6 +10,16 @@ import type { NavAuthority, StudioState } from './types';
 /** The controls can move on before the next PDF arrives. Keep its pass and guides with the ink. */
 export type RenderedSheets = ImposedOutput & Pick<VolumeSettingsView, 'imposition' | 'imposition_summary'>;
 
+/** Lightweight sheet metadata retained across Low Memory `pdfBytes` release (zero PDF bytes). */
+export interface ImposedSheetsMeta {
+  volumeId: number;
+  plan: NonNullable<RenderedSheets['plan']>;
+  imposition: RenderedSheets['imposition'];
+  outputPdfPages?: RenderedSheets['outputPdfPages'];
+}
+
+export type PriorSheets = Pick<RenderedSheets, 'plan' | 'imposition' | 'outputPdfPages'>;
+
 export function renderedSheets(
   { imposition, imposition_summary }: VolumeSettingsView,
   output: ImposedOutput,
@@ -26,10 +36,10 @@ export interface ShowSheetsOptions {
   navAuthority?: NavAuthority | null;
   bookOpeningUntouched?: boolean;
   /**
-   * Fallback prior sheets captured when an imposition started, used when Low Memory mode
-   * released `state.imposedOutput` mid-flight while Print still owns navigation.
+   * Fallback prior sheet metadata used when Low Memory mode released `state.imposedOutput`
+   * (either before an auto-impose started or mid-flight) while Print still owns navigation.
    */
-  priorSheets?: RenderedSheets | null;
+  priorSheets?: PriorSheets | null;
   /** Reports whether `showSheets` remapped prior sheets or landed on a resolved sheet. */
   onResolved?: (outcome: { remapped: boolean; sheetResolved: boolean }) => void;
 }

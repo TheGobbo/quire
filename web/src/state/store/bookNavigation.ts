@@ -53,6 +53,14 @@ export function createBookNavigation(
         }),
         compileState: 'ready',
       }));
+      if (imposed?.plan) {
+        rt.lastImposedMeta = {
+          volumeId: pick.volumeId,
+          plan: imposed.plan,
+          imposition: imposed.imposition,
+          outputPdfPages: imposed.outputPdfPages,
+        };
+      }
       if (rt.navAuthority?.volumeId === pick.volumeId && sheetResolved) {
         rt.navAuthority.synced.imposed = true;
         rt.navAuthority.synced.spread = true;
@@ -179,6 +187,9 @@ export function createBookNavigation(
         rt.imposeSeq += 1;
         if (targetNode === undefined || !sameBook) {
           rt.navAuthority = null;
+        }
+        if (!sameBook) {
+          rt.lastImposedMeta = null;
         }
         rt.bookOpeningUntouched = targetNode === undefined;
         // Publish the destination and its book together. A direct chapter pick

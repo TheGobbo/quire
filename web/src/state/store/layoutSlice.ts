@@ -369,6 +369,9 @@ export function createLayoutSlice(
               if (state.imposedOutput && !state.reimposeOwed) {
                 set({ imposedOutput: refreshBindingWarnings(state.imposedOutput, updated) });
               }
+              if (rt.lastImposedMeta?.volumeId === volId) {
+                rt.lastImposedMeta = { ...rt.lastImposedMeta, imposition: updated.imposition };
+              }
               return true;
             }
 
@@ -649,6 +652,7 @@ export function createLayoutSlice(
                   get().memoryProfile,
                   get().isPdfProject,
                 );
+                if (rt.lastImposedMeta?.volumeId === volId) rt.lastImposedMeta = null;
                 set({
                   diagnostics: out.diagnostics,
                   compiledPdfBytes: out.pdfBytes,
@@ -851,6 +855,7 @@ export function createLayoutSlice(
                 get().memoryProfile,
                 get().isPdfProject,
               );
+              if (rt.lastImposedMeta?.volumeId === volId) rt.lastImposedMeta = null;
               set({
                 diagnostics: compiled.diagnostics,
                 compiledPdfBytes: compiled.pdfBytes,

@@ -60,7 +60,7 @@ import type {
 import type { ReleaseManifest } from '@/client/version';
 import type { I18nContextValue } from '@/i18n';
 import type { ToastNotice } from '@/ui';
-import type { RenderedSheets } from './renderedSheets';
+import type { ImposedSheetsMeta, RenderedSheets } from './renderedSheets';
 
 /** File holds book-level commands; each other tab works on one canvas view (`ribbonTabs.ts`). */
 export type RibbonTabId = 'file' | 'manuscript' | 'design' | 'print';
@@ -1103,6 +1103,8 @@ export interface StudioRuntime {
   importSeq: number;
   textNavSeq: number;
   navAuthority: NavAuthority | null;
+  /** Lightweight sheet pass metadata retained across Low Memory `imposedOutput` release (zero PDF bytes). */
+  lastImposedMeta: ImposedSheetsMeta | null;
   /** True only while the active book remains at its untouched opening before explicit user navigation. */
   bookOpeningUntouched: boolean;
   textScrollToken: number;

@@ -764,10 +764,14 @@ export function createEditorSlice(
     const callSeq = ++openChapterForPageSeq;
     const startTextNavSeq = rt.textNavSeq;
     const startAuth = rt.navAuthority;
+    const deferredSync = opts?.switchView === false;
+    const existing = get().activeChapter;
+    const sameLoadedChapter = existing !== null && existing.node_id === nodeId;
     const isSuperseded = () =>
       callSeq !== openChapterForPageSeq ||
-      rt.textNavSeq !== startTextNavSeq ||
-      rt.navAuthority !== startAuth;
+      rt.navAuthority !== startAuth ||
+      ((deferredSync || get().activeChapter?.node_id === nodeId) &&
+        rt.textNavSeq !== startTextNavSeq);
     const source = linkedSource;
     linkedSource = undefined;
     const exact = source && source.page === page && source.nodeId === nodeId &&
@@ -793,23 +797,27 @@ export function createEditorSlice(
         focusedBlock: exact === blockIndex ? { ...target, scrolled: true } : null,
       };
     };
-    const deferredSync = opts?.switchView === false;
     const pick = deferredSync
       ? selection.snapshot()
-      : selection.pick({ nodeId, extra: { pendingTextScrollBlock: null } });
+      : selection.pick({
+          nodeId,
+          ...(!sameLoadedChapter && { chapter: null }),
+          extra: { pendingTextScrollBlock: null },
+        });
     if (!deferredSync) {
       get().switchCanvasView('edit', { syncPosition: false });
     }
-    const existing = get().activeChapter;
     if (existing && existing.node_id === nodeId) {
       const targetBlock = targetFor(existing.total_blocks);
       if (containsBlock(existing, targetBlock)) {
         if (get().canvasView === 'edit' && !isSuperseded()) {
-          if (deferredSync && get().selectedNodeId !== nodeId) {
-            selection.pick({ nodeId, bumpNode: false, extra: position(targetBlock) });
-          } else {
-            set(position(targetBlock));
-          }
+          const targetPick = deferredSync ? selection.pick({ nodeId, bumpNode: true }) : pick;
+          selection.showForPick(targetPick, {
+            extra: (state) =>
+              state.canvasView === 'edit' && !isSuperseded()
+                ? position(targetBlock)
+                : { pendingTextScrollBlock: null },
+          });
         }
         return;
       }
@@ -829,32 +837,14 @@ export function createEditorSlice(
             if (!selection.isPickCurrent(pick) || isSuperseded()) return;
           }
           if (isSuperseded()) return;
-          if (deferredSync) {
-            const curCh = get().activeChapter;
-            const isOlder =
-              ch.state_version !== undefined &&
-              curCh?.state_version !== undefined &&
-              ch.node_id === curCh.node_id &&
-              ch.state_version < curCh.state_version;
-            if (isOlder) return;
-            selection.pick({
-              nodeId,
-              bumpNode: false,
-              chapter: ch,
-              extra: (state) =>
-                state.canvasView === 'edit' && !isSuperseded()
-                  ? position(targetBlock)
-                  : { pendingTextScrollBlock: null },
-            });
-          } else {
-            selection.showForPick(pick, {
-              chapter: (current) => (isSuperseded() ? current : ch),
-              extra: (state) =>
-                state.canvasView === 'edit' && !isSuperseded()
-                  ? position(targetBlock)
-                  : { pendingTextScrollBlock: null },
-            });
-          }
+          const targetPick = deferredSync ? selection.pick({ nodeId, bumpNode: true }) : pick;
+          selection.showForPick(targetPick, {
+            chapter: (current) => (isSuperseded() ? current : ch),
+            extra: (state) =>
+              state.canvasView === 'edit' && !isSuperseded()
+                ? position(targetBlock)
+                : { pendingTextScrollBlock: null },
+          });
         });
       },
       'preview',
@@ -874,8 +864,14 @@ export function createEditorSlice(
       activeLeafId !== null ? (rt.textReadingBlockByNode.get(activeLeafId) ?? 0) : 0;
     const clampPage = (page: number) =>
       Math.max(1, Math.min(Math.max(1, s.diagnostics?.total_pages ?? 1), Math.round(page)));
-    const syncEditFromImposedSheet = (imposedAuth: NavAuthority) => {
+    const currentImposedSource = () => {
       const sheets = selectCurrentSheets(s);
+      if (sheets) return sheets;
+      if (s.impositionPending || s.reimposeOwed) return null;
+      return rt.lastImposedMeta?.volumeId === s.activeVolumeId ? rt.lastImposedMeta : null;
+    };
+    const syncEditFromImposedSheet = (imposedAuth: NavAuthority) => {
+      const sheets = currentImposedSource();
       const target = resolveImposedSheetTarget(s.diagnostics, sheets, s.activeSheetIndex, null);
       if (!target?.chapterHit) return;
       void openChapterForPage(
@@ -950,7 +946,7 @@ export function createEditorSlice(
         if (s.diagnostics && !selectedExcluded) {
           if (auth.synced.spread) return;
           if (auth.kind === 'imposed') {
-            const sheets = selectCurrentSheets(s);
+            const sheets = currentImposedSource();
             const target = resolveImposedSheetTarget(s.diagnostics, sheets, s.activeSheetIndex, null);
             if (target) {
               if (target.page !== s.activeSpreadPage) set({ activeSpreadPage: target.page });
@@ -1176,7 +1172,7 @@ export function createEditorSlice(
         if (auth) {
           if (auth.synced.spread) return;
           if (auth.kind === 'imposed') {
-            const sheets = selectCurrentSheets(s);
+            const sheets = currentImposedSource();
             const target = resolveImposedSheetTarget(s.diagnostics, sheets, s.activeSheetIndex, null);
             if (target) {
               if (target.page !== s.activeSpreadPage) set({ activeSpreadPage: target.page });
@@ -1385,7 +1381,10 @@ export function createEditorSlice(
       blockIndex: number,
       fromUser = true,
     ) => {
-      if (get().projectGen !== projectGen) return;
+      const cur = get();
+      if (cur.projectGen !== projectGen) return;
+      // Ignore stale scroll events from an outgoing chapter whose load has been replaced.
+      if (fromUser && cur.activeChapter?.node_id !== nodeId) return;
       const clamped = Math.max(0, blockIndex);
       rt.textReadingBlockByNode.set(nodeId, clamped);
       if (fromUser) {
@@ -1393,7 +1392,7 @@ export function createEditorSlice(
         rt.bookOpeningUntouched = false;
         rt.navAuthority = {
           kind: 'text',
-          volumeId: get().activeVolumeId,
+          volumeId: cur.activeVolumeId,
           synced: { edit: true, spread: false, imposed: false },
         };
       }

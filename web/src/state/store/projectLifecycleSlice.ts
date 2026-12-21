@@ -463,6 +463,16 @@ export function createProjectLifecycleSlice(
         ...showSheets(s, imposed),
         compileState: 'ready',
       }));
+      if (imposed?.plan) {
+        rt.lastImposedMeta = {
+          volumeId: volId,
+          plan: imposed.plan,
+          imposition: imposed.imposition,
+          outputPdfPages: imposed.outputPdfPages,
+        };
+      } else if (rt.lastImposedMeta?.volumeId === volId) {
+        rt.lastImposedMeta = null;
+      }
       return true;
     } catch (error) {
       if (!current()) return false;

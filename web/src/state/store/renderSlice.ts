@@ -336,6 +336,7 @@ export function createRenderSlice(
       s.memoryProfile,
       s.isPdfProject,
     );
+    if (rt.lastImposedMeta?.volumeId === volId) rt.lastImposedMeta = null;
     set({
       diagnostics: out.diagnostics,
       activeSpreadPage,
@@ -585,16 +586,19 @@ export function createRenderSlice(
         if (!(await compileIfStale(client, volId, current, fetchPdf))) return null;
         const settings = get().volumeSettings;
         if (!settings) return null;
-        // Capture prior sheets before the async imposition call so a mid-flight Low Memory
-        // reading-PDF fetch that clears `imposedOutput` does not discard the Print sheet being remapped.
+        // Capture prior sheets before the async imposition call and fall back to lightweight
+        // `rt.lastImposedMeta` so Low Memory `imposedOutput` release (whether during an auto-impose
+        // debounce before `imposePrepared` starts or mid-flight) never drops the Print sheet remap.
         const startSheets = get().imposedOutput;
         const imposed = renderedSheets(settings, await client.imposePdf(volId));
         if (!current()) return null;
         const dropReading = get().memoryProfile === 'low_memory';
         const authBeforeSet = rt.navAuthority?.volumeId === volId ? rt.navAuthority : null;
         const currentPrior = get().imposedOutput;
+        const fallbackPrior =
+          startSheets ?? (rt.lastImposedMeta?.volumeId === volId ? rt.lastImposedMeta : null);
         const effectivePrior =
-          currentPrior ?? (authBeforeSet?.kind === 'imposed' ? startSheets : null);
+          currentPrior ?? (authBeforeSet?.kind === 'imposed' ? fallbackPrior : null);
         const priorPhysical = effectivePrior?.plan
           ? decodeOutputSide(
               get().activeSheetIndex,
@@ -620,7 +624,7 @@ export function createRenderSlice(
             readingBlock,
             navAuthority: rt.navAuthority,
             bookOpeningUntouched: rt.bookOpeningUntouched,
-            priorSheets: authBeforeSet?.kind === 'imposed' ? startSheets : null,
+            priorSheets: authBeforeSet?.kind === 'imposed' ? fallbackPrior : null,
             onResolved: (res) => {
               outcome = res;
             },
@@ -640,6 +644,14 @@ export function createRenderSlice(
               : s.diagnostics,
           compileState: 'ready',
         }));
+        if (imposed.plan) {
+          rt.lastImposedMeta = {
+            volumeId: volId,
+            plan: imposed.plan,
+            imposition: imposed.imposition,
+            outputPdfPages: imposed.outputPdfPages,
+          };
+        }
         const after = get();
         const auth = rt.navAuthority?.volumeId === volId ? rt.navAuthority : null;
         if (!outcome.remapped) {

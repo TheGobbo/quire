@@ -684,8 +684,13 @@ export function createRuntimeHelpers(
       invalidation += 1;
       retireInspectorPages();
     }
-    if (volId === undefined) rt.compiledByVol.clear();
-    else rt.compiledByVol.delete(volId);
+    if (volId === undefined) {
+      rt.compiledByVol.clear();
+      rt.lastImposedMeta = null;
+    } else {
+      rt.compiledByVol.delete(volId);
+      if (rt.lastImposedMeta?.volumeId === volId) rt.lastImposedMeta = null;
+    }
   };
 
   const isStillActive = (gen: number, volId: number) =>
