@@ -189,16 +189,11 @@ async function carryForwardLocales(key) {
   }
 }
 
-async function retireBuild(key) {
-  await carryForwardLocales(key);
-  await caches.delete(key);
-}
-
 async function readPredecessors() {
-  const cache = await caches.open(CACHE_NAME);
-  const entry = await cache.match(PREDECESSORS_KEY);
-  if (!entry) return [];
   try {
+    const cache = await caches.open(CACHE_NAME);
+    const entry = await cache.match(PREDECESSORS_KEY);
+    if (!entry) return [];
     const list = await entry.clone().json();
     if (!Array.isArray(list)) return [];
     const existing = new Set(await caches.keys());
@@ -206,20 +201,35 @@ async function readPredecessors() {
       (key) => typeof key === 'string' && isPreviousBuild(key) && existing.has(key),
     );
   } catch {
-    return [];
+    // Distinguish transient storage/read failure from an empty list so metadata stays retryable.
+    return null;
   }
 }
 
 async function prunePredecessors() {
   const predecessors = await readPredecessors();
-  await Promise.all(predecessors.map(retireBuild));
+  if (predecessors === null) return;
+  const results = await Promise.allSettled(
+    predecessors.map(async (key) => {
+      await carryForwardLocales(key);
+      const deleted = await caches.delete(key);
+      if (!deleted) throw new Error('Predecessor cache delete returned false');
+    }),
+  );
+  if (results.some((item) => item.status === 'rejected')) return;
   const cache = await caches.open(CACHE_NAME);
   await cache.delete(PREDECESSORS_KEY).catch(() => {});
 }
 
+function eventSenderId(event) {
+  return event.source && 'id' in event.source && typeof event.source.id === 'string'
+    ? event.source.id
+    : null;
+}
+
 async function hasOtherWindowClients(event) {
   const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
-  const sourceId = event.source && 'id' in event.source ? event.source.id : null;
+  const sourceId = eventSenderId(event);
   return sourceId
     ? windows.some((client) => client.id !== sourceId)
     : windows.length > 1;
@@ -237,7 +247,9 @@ self.addEventListener('activate', (event) => {
         await prunePredecessors();
       } else {
         const predecessors = await readPredecessors();
-        await Promise.all(predecessors.map(carryForwardLocales));
+        if (predecessors) {
+          await Promise.allSettled(predecessors.map(carryForwardLocales));
+        }
       }
       await self.clients.claim();
     })(),
@@ -258,8 +270,13 @@ async function handleSkipWaiting(event) {
 
 async function handleClientReady(event) {
   if (event.data?.cacheName !== CACHE_NAME) return;
+  const senderId = eventSenderId(event);
   const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
-  if (windows.length > 1) return;
+  // Prune only when no other window exists: either all windows closed, or the sole remaining
+  // window is the confirming sender itself (a departing sender cannot prune an older tab's cache).
+  const safeToPrune =
+    windows.length === 0 || (windows.length === 1 && senderId !== null && windows[0].id === senderId);
+  if (!safeToPrune) return;
   await prunePredecessors();
 }
 

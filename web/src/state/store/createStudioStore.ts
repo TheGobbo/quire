@@ -144,6 +144,7 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
     importSeq: 0,
     textNavSeq: 0,
     navAuthority: null,
+    bookOpeningUntouched: true,
     textScrollToken: 0,
     textReadingBlockByNode: new Map(),
     textDraftBases: new Map(),

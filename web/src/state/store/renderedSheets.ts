@@ -24,6 +24,7 @@ export function sheetIndex(index: number, output: ImposedOutput) {
 export interface ShowSheetsOptions {
   readingBlock?: number;
   navAuthority?: NavAuthority | null;
+  bookOpeningUntouched?: boolean;
 }
 
 function freshSheetLanding(
@@ -49,6 +50,7 @@ function freshSheetLanding(
       volumeId: state.activeVolumeId,
       activeSpreadPage: state.activeSpreadPage,
       preservePage: false,
+      openingUntouched: opts?.bookOpeningUntouched,
     });
   } else if (auth?.kind === 'chapter_pick') {
     landingPage = compileLandingPage({
@@ -59,6 +61,7 @@ function freshSheetLanding(
       volumeId: state.activeVolumeId,
       activeSpreadPage: state.activeSpreadPage,
       preservePage: false,
+      openingUntouched: opts?.bookOpeningUntouched,
     });
   } else if (auth?.kind === 'text') {
     landingPage = compileLandingPage({
@@ -69,6 +72,7 @@ function freshSheetLanding(
       volumeId: state.activeVolumeId,
       activeSpreadPage: state.activeSpreadPage,
       preservePage: false,
+      openingUntouched: opts?.bookOpeningUntouched,
     });
   } else if (state.canvasView === 'spread') {
     landingPage = clamp(state.activeSpreadPage);
@@ -81,6 +85,7 @@ function freshSheetLanding(
       volumeId: state.activeVolumeId,
       activeSpreadPage: state.activeSpreadPage,
       preservePage: false,
+      openingUntouched: opts?.bookOpeningUntouched,
     });
   }
   const resolved = sheetIndexForTargetPage(

@@ -8,6 +8,7 @@ import {
   isAtBookOpening,
   parseDraftKey,
   pickFirstDraftTarget,
+  resolveImposedSheetTarget,
   selectionPageInput,
   sheetIndexForTargetPage,
   sourcePagesOnSheet,
@@ -399,5 +400,75 @@ describe('readingSync', () => {
     expect(decodeOutputSide(duplexTarget.sheetIndex, plan.total_sheets, 'duplex', true)).toEqual(
       duplexTarget.location,
     );
+  });
+
+  it('resolves shared imposed sheets deterministically and respects openingUntouched on first-chapter picks', () => {
+    const diag = makeDiagnostics();
+    const plan16: SignaturePlan = {
+      ...diag.signature_plan,
+      logical_pages: 16,
+      padded_pages: 16,
+      total_sheets: 4,
+      sheets_per_sig: [4],
+      blank_pages: 0,
+    };
+    const diag16: BookDiagnostics = {
+      ...diag,
+      total_pages: 16,
+      signature_plan: plan16,
+      chapters: [
+        { ...diag.chapters[0], node_id: 1, start_page: 3, end_page: 8, page_span: 6 },
+        { ...diag.chapters[1], node_id: 2, start_page: 9, end_page: 12, page_span: 4 },
+        { ...diag.chapters[1], node_id: 3, title: 'Chapter 3', start_page: 13, end_page: 16, page_span: 4 },
+      ],
+    };
+    const sheets = {
+      plan: plan16,
+      imposition: { duplex_mode: 'duplex' as const, reverse_manual_backs: true },
+    };
+
+    // Sheet 2 Back (idx 3) holds pages [4, 13] (Chapter 1 and Chapter 3).
+    // With preferredNodeId = null (manual sheet turn), always resolves page 4 / Chapter 1.
+    expect(resolveImposedSheetTarget(diag16, sheets, 3, null)).toEqual({
+      page: 4,
+      chapterHit: { page: 4, chapter: diag16.chapters[0] },
+    });
+    // Sheet 1 Front (idx 0) holds pages [1, 16]: Spread preserves Page 1 (Title Page), while
+    // Manuscript opens the printed chapter on that sheet (page 16 / Chapter 3).
+    expect(resolveImposedSheetTarget(diag16, sheets, 0, null)).toEqual({
+      page: 1,
+      chapterHit: { page: 16, chapter: diag16.chapters[2] },
+    });
+    // With explicit preferredNodeId = 3, resolves page 13 / Chapter 3.
+    expect(resolveImposedSheetTarget(diag16, sheets, 3, 3)).toEqual({
+      page: 13,
+      chapterHit: { page: 13, chapter: diag16.chapters[2] },
+    });
+
+    // When openingUntouched is false, first chapter lands on its chapter start page (3), not Page 1.
+    expect(
+      isAtBookOpening({
+        structure: null,
+        volumeId: 1,
+        diagnostics: diag16,
+        nodeId: 1,
+        readingBlock: 0,
+        previewSpreadPage: 1,
+        openingUntouched: false,
+      }),
+    ).toBe(false);
+    expect(
+      compileLandingPage({
+        diagnostics: diag16,
+        structure: null,
+        nodeId: 1,
+        readingBlock: 0,
+        previewSpreadPage: 1,
+        volumeId: 1,
+        activeSpreadPage: 1,
+        preservePage: false,
+        openingUntouched: false,
+      }),
+    ).toBe(3);
   });
 });

@@ -154,6 +154,52 @@ export function chapterForSheetPages(
   return probe(sidePages) ?? probe(sheetPages);
 }
 
+export interface ImposedSheetSource {
+  plan?: SignaturePlan | null;
+  imposition: {
+    duplex_mode: DuplexMode;
+    reverse_manual_backs: boolean;
+  };
+}
+
+export interface ImposedSheetTarget {
+  /** 1-based compiled book page for Design/Spread view (preserves front matter such as Page 1). */
+  page: number;
+  /** Exact printed chapter and page for Manuscript/Text view, or null on front/back matter-only sheets. */
+  chapterHit: SpreadChapterHit | null;
+}
+
+/**
+ * Resolves the canonical printed page and chapter for `activeSheetIndex` on `sheets`, shared by
+ * Design and Manuscript so both views agree on the destination of an imposed sheet. Pass
+ * `preferredNodeId = null` when a manual sheet turn in Print owns navigation.
+ */
+export function resolveImposedSheetTarget(
+  diagnostics: BookDiagnostics | null | undefined,
+  sheets: ImposedSheetSource | null | undefined,
+  activeSheetIndex: number,
+  preferredNodeId?: number | null,
+): ImposedSheetTarget | null {
+  if (!diagnostics || diagnostics.total_pages <= 0 || !sheets?.plan) return null;
+  const { sidePages, sheetPages } = sourcePagesOnSheet(
+    sheets.plan,
+    activeSheetIndex,
+    sheets.imposition.duplex_mode,
+    sheets.imposition.reverse_manual_backs,
+  );
+  if (sidePages.length === 0 && sheetPages.length === 0) return null;
+  const clamp = (page: number) => Math.max(1, Math.min(diagnostics.total_pages, Math.round(page)));
+  const chapterHit = chapterForSheetPages(diagnostics, sidePages, sheetPages, preferredNodeId);
+  if (preferredNodeId != null && chapterHit) {
+    return { page: clamp(chapterHit.page), chapterHit };
+  }
+  const firstPage = sidePages[0] ?? sheetPages[0];
+  if (firstPage !== undefined) {
+    return { page: clamp(firstPage), chapterHit };
+  }
+  return chapterHit ? { page: clamp(chapterHit.page), chapterHit } : null;
+}
+
 /**
  * Maps a 1-based page inside `[startPage, endPage]` to the approximate 0-based block index at the
  * top of that page. Uses `ceil` so whenever `totalBlocks >= pageSpan`, mapping back via
@@ -300,8 +346,9 @@ export function targetPageForSelection(input: SelectionPageInput): SelectionPage
 }
 
 /**
- * True when the reader is still at the opening of the active book (first chapter, block 0,
- * page 1 of Quick Preview), so a default compile lands on Page 1 (Title Page).
+ * True when the reader is still at the untouched opening of the active book (no explicit
+ * navigation yet, first chapter, block 0, page 1 of Quick Preview), so a default compile lands
+ * on Page 1 (Title Page).
  */
 export function isAtBookOpening(input: {
   structure: StructureReport | null | undefined;
@@ -310,7 +357,9 @@ export function isAtBookOpening(input: {
   nodeId: number | null;
   readingBlock: number;
   previewSpreadPage: number;
+  openingUntouched?: boolean;
 }): boolean {
+  if (input.openingUntouched === false) return false;
   if (input.readingBlock > 0 || input.previewSpreadPage > 1) {
     return false;
   }
@@ -332,6 +381,7 @@ export function compileLandingPage(
     volumeId: number;
     activeSpreadPage: number;
     preservePage: boolean;
+    openingUntouched?: boolean;
   },
 ): number {
   const total = Math.max(1, input.diagnostics?.total_pages ?? 1);
@@ -348,6 +398,7 @@ export function compileLandingPage(
       nodeId: input.nodeId,
       readingBlock,
       previewSpreadPage,
+      openingUntouched: input.openingUntouched,
     })
   ) {
     return 1;

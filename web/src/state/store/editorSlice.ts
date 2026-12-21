@@ -23,14 +23,13 @@ import {
 } from '@/features/editReview/editReviewModel';
 import {
   blockIndexToSpreadPage,
-  chapterForSheetPages,
   chapterForSpreadPage,
   isAtBookOpening,
   parseDraftKey,
   pickFirstDraftTarget,
+  resolveImposedSheetTarget,
   selectionPageInput,
   sheetIndexForTargetPage,
-  sourcePagesOnSheet,
   spreadPageToBlockIndex,
   targetPageForSelection,
 } from '@/features/canvas/readingSync';
@@ -772,6 +771,7 @@ export function createEditorSlice(
       if (opts?.authToAck && rt.navAuthority === opts.authToAck) {
         opts.authToAck.synced.edit = true;
       } else if (opts?.switchView !== false) {
+        rt.bookOpeningUntouched = false;
         rt.navAuthority = {
           kind: 'text',
           volumeId: get().activeVolumeId,
@@ -839,10 +839,7 @@ export function createEditorSlice(
         if (auth?.synced.edit) return;
         const page = clampPage(s.activeSpreadPage);
         const hit = chapterForSpreadPage(s.diagnostics, page, s.selectedNodeId);
-        if (!hit) {
-          if (auth) auth.synced.edit = true;
-          return;
-        }
+        if (!hit) return;
         const pendingForEdit = auth !== null && !auth.synced.edit;
         const chapterChanged = s.activeChapter?.node_id !== hit.chapter.node_id;
         if (!chapterChanged && !pendingForEdit) {
@@ -894,20 +891,11 @@ export function createEditorSlice(
           if (auth.synced.spread) return;
           if (auth.kind === 'imposed') {
             const sheets = selectCurrentSheets(s);
-            if (sheets?.plan) {
-              const { sidePages, sheetPages } = sourcePagesOnSheet(
-                sheets.plan,
-                s.activeSheetIndex,
-                sheets.imposition.duplex_mode,
-                sheets.imposition.reverse_manual_backs,
-              );
-              const first = sidePages[0] ?? sheetPages[0];
-              if (first !== undefined) {
-                const target = clampPage(first);
-                if (target !== s.activeSpreadPage) set({ activeSpreadPage: target });
-              }
+            const target = resolveImposedSheetTarget(s.diagnostics, sheets, s.activeSheetIndex, null);
+            if (target) {
+              if (target.page !== s.activeSpreadPage) set({ activeSpreadPage: target.page });
+              auth.synced.spread = true;
             }
-            auth.synced.spread = true;
             return;
           }
         } else if (
@@ -954,6 +942,7 @@ export function createEditorSlice(
             nodeId: s.selectedNodeId,
             readingBlock,
             previewSpreadPage: 1,
+            openingUntouched: rt.bookOpeningUntouched,
           });
         if (!keepOpening && (pendingForSpread || !pageMatchesTarget)) {
           set({ activeSpreadPage: compiledTarget.page });
@@ -1006,7 +995,6 @@ export function createEditorSlice(
       if (!client) return;
       const volId = s.activeVolumeId;
       const previewPick = selection.beginPreview({ volumeId: volId, checkNodeSeq: false });
-      if (auth) auth.synced.spread = true;
       const previewPages = MEMORY_PROFILE_VIEW[s.memoryProfile].previewPages;
       void client
         .previewChapterSvg(volId, nodeId, previewPages, 0, true)
@@ -1021,6 +1009,7 @@ export function createEditorSlice(
             preview: prev,
             extra: { previewSpreadPage: inWindow ? targetPage : winStart },
           });
+          if (applied && auth && rt.navAuthority === auth) auth.synced.spread = true;
           if (applied && !inWindow) {
             void get().loadPreviewWindow(Math.max(0, targetPage - 1), {
               targetSpreadPage: targetPage,
@@ -1096,6 +1085,7 @@ export function createEditorSlice(
             nodeId: s.selectedNodeId,
             readingBlock,
             previewSpreadPage: 1,
+            openingUntouched: rt.bookOpeningUntouched,
           });
         targetPage = keepOpening ? 1 : target.page;
       }
@@ -1125,20 +1115,11 @@ export function createEditorSlice(
           if (auth.synced.spread) return;
           if (auth.kind === 'imposed') {
             const sheets = selectCurrentSheets(s);
-            if (sheets?.plan) {
-              const { sidePages, sheetPages } = sourcePagesOnSheet(
-                sheets.plan,
-                s.activeSheetIndex,
-                sheets.imposition.duplex_mode,
-                sheets.imposition.reverse_manual_backs,
-              );
-              const first = sidePages[0] ?? sheetPages[0];
-              if (first !== undefined) {
-                const nextPage = clampPage(first);
-                if (nextPage !== s.activeSpreadPage) set({ activeSpreadPage: nextPage });
-              }
+            const target = resolveImposedSheetTarget(s.diagnostics, sheets, s.activeSheetIndex, null);
+            if (target) {
+              if (target.page !== s.activeSpreadPage) set({ activeSpreadPage: target.page });
+              auth.synced.spread = true;
             }
-            auth.synced.spread = true;
             return;
           }
           if (auth.kind === 'text' || auth.kind === 'chapter_pick') {
@@ -1152,11 +1133,10 @@ export function createEditorSlice(
             if (target) {
               const nextPage = clampPage(target.page);
               if (nextPage !== s.activeSpreadPage) set({ activeSpreadPage: nextPage });
+              auth.synced.spread = true;
             }
-            auth.synced.spread = true;
             return;
           }
-          auth.synced.spread = true;
           return;
         }
 
@@ -1175,6 +1155,7 @@ export function createEditorSlice(
               nodeId: s.selectedNodeId,
               readingBlock: activeReadingBlock,
               previewSpreadPage: 1,
+              openingUntouched: rt.bookOpeningUntouched,
             });
           const currentHit = chapterForSpreadPage(s.diagnostics, s.activeSpreadPage, s.selectedNodeId);
           const matchesSelection =
@@ -1206,10 +1187,7 @@ export function createEditorSlice(
           clampPage(s.activeSpreadPage),
           s.selectedNodeId,
         );
-        if (!hit) {
-          auth.synced.edit = true;
-          return;
-        }
+        if (!hit) return;
         void openChapterForPage(
           hit.chapter.node_id,
           hit.page,
@@ -1221,30 +1199,15 @@ export function createEditorSlice(
       }
       if (auth.kind === 'imposed') {
         const sheets = selectCurrentSheets(s);
-        if (!sheets?.plan) return;
-        const { sidePages, sheetPages } = sourcePagesOnSheet(
-          sheets.plan,
-          s.activeSheetIndex,
-          sheets.imposition.duplex_mode,
-          sheets.imposition.reverse_manual_backs,
-        );
-        // Resolve exact printed chapters on the visible side first, then on the reverse side of
-        // the same physical sheet, never inventing a facing page excluded from the imposed range.
-        const hit = chapterForSheetPages(
-          s.diagnostics,
-          sidePages,
-          sheetPages,
-          s.selectedNodeId,
-        );
-        if (!hit) {
-          auth.synced.edit = true;
-          return;
-        }
+        // Share the exact same deterministic sheet-to-page/chapter resolver as Design view so
+        // manual sheet turns never diverge by tab click order.
+        const target = resolveImposedSheetTarget(s.diagnostics, sheets, s.activeSheetIndex, null);
+        if (!target?.chapterHit) return;
         void openChapterForPage(
-          hit.chapter.node_id,
-          hit.page,
-          hit.chapter.start_page,
-          hit.chapter.end_page,
+          target.chapterHit.chapter.node_id,
+          target.chapterHit.page,
+          target.chapterHit.chapter.start_page,
+          target.chapterHit.chapter.end_page,
           { switchView: false, authToAck: auth },
         );
       }
@@ -1258,6 +1221,7 @@ export function createEditorSlice(
     const clampedBlock = Math.max(0, blockIndex);
     rt.textReadingBlockByNode.set(nodeId, clampedBlock);
     rt.textNavSeq += 1;
+    rt.bookOpeningUntouched = false;
     rt.navAuthority = {
       kind: 'text',
       volumeId: get().activeVolumeId,
@@ -1293,6 +1257,7 @@ export function createEditorSlice(
         if (parsed) {
           rt.textReadingBlockByNode.set(parsed.nodeId, parsed.blockIndex);
           rt.textNavSeq += 1;
+          rt.bookOpeningUntouched = false;
           rt.navAuthority = {
             kind: 'text',
             volumeId: get().activeVolumeId,
@@ -1374,6 +1339,7 @@ export function createEditorSlice(
       rt.textReadingBlockByNode.set(nodeId, clamped);
       if (fromUser) {
         rt.textNavSeq += 1;
+        rt.bookOpeningUntouched = false;
         rt.navAuthority = {
           kind: 'text',
           volumeId: get().activeVolumeId,
@@ -1450,6 +1416,7 @@ export function createEditorSlice(
       const pick = switching ? await switching : selection.pick({ nodeId, extra: { pendingTextScrollBlock: null } });
       if (!pick || !selection.isPickCurrent(pick)) return;
       if (opts?.stayOnCanvas && !switchToEdit) return;
+      rt.bookOpeningUntouched = false;
       if (switchToEdit) get().switchCanvasView('edit', { syncPosition: false });
       const s = get();
       let targetView: CanvasViewMode = switchToEdit ? 'edit' : s.canvasView;
@@ -2245,6 +2212,7 @@ export function createEditorSlice(
         nodeId: resolvedNodeId,
         extra: { pendingTextScrollBlock: null },
       });
+      rt.bookOpeningUntouched = false;
       rt.navAuthority = {
         kind: 'text',
         volumeId: get().activeVolumeId,

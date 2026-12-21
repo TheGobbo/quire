@@ -787,6 +787,7 @@ export function createUiSlice(
     setSelectedImageAssetId: (assetId: string | null) => set({ selectedImageAssetId: assetId }),
     setActiveSpreadPage: (page: number) => {
       const s = get();
+      rt.bookOpeningUntouched = false;
       rt.navAuthority = {
         kind: 'spread',
         volumeId: s.activeVolumeId,

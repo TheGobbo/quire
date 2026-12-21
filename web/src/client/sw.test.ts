@@ -17,6 +17,7 @@ interface MockSwHarness {
   cacheMap: Map<string, Response>;
   putMock: ReturnType<typeof vi.fn>;
   fetchMock: ReturnType<typeof vi.fn<typeof fetch>>;
+  openCache: ReturnType<typeof vi.fn>;
   deleteCache: ReturnType<typeof vi.fn>;
   skipWaiting: ReturnType<typeof vi.fn>;
 }
@@ -131,7 +132,15 @@ function loadServiceWorker(opts: {
     Math,
   });
   vm.runInContext(src, context);
-  return { listeners, cacheMap, putMock, fetchMock, deleteCache: cachesMock.delete, skipWaiting: selfMock.skipWaiting };
+  return {
+    listeners,
+    cacheMap,
+    putMock,
+    fetchMock,
+    openCache: cachesMock.open,
+    deleteCache: cachesMock.delete,
+    skipWaiting: selfMock.skipWaiting,
+  };
 }
 
 function dispatchFetch(
@@ -799,6 +808,80 @@ describe('Service Worker offline PWA & Studio warming', () => {
     );
     expect(harness.deleteCache).toHaveBeenCalledWith('quire-pwa-old');
     expect(harness.deleteCache).not.toHaveBeenCalledWith('quire-pwa-successor');
+    expect(harness.cacheMap.has('/__quire_predecessors__')).toBe(false);
+  });
+
+  it('refuses to prune another open tab cache when a departing QUIRE_CLIENT_READY sender closes before matchAll resolves', async () => {
+    const windowClients = [{ id: 'tab-a' }];
+    const harness = loadServiceWorker({
+      previousUrls: ['/assets/quire_wasm_bg-old.wasm', '/assets/OldChunk-1.js'],
+      windowClients,
+    });
+    await dispatchCacheEvent(harness, 'install');
+    await dispatchCacheEvent(harness, 'activate');
+    expect(harness.deleteCache).not.toHaveBeenCalledWith('quire-pwa-old');
+
+    // New-build tab-b sends QUIRE_CLIENT_READY and closes before matchAll resolves, leaving only old tab-a.
+    await dispatchCacheEvent(
+      harness,
+      'message',
+      { type: 'QUIRE_CLIENT_READY', cacheName: 'quire-pwa-test' },
+      { source: { id: 'tab-b' } },
+    );
+    expect(harness.deleteCache).not.toHaveBeenCalledWith('quire-pwa-old');
+    expect(harness.cacheMap.has('/__quire_predecessors__')).toBe(true);
+
+    // Once the sole remaining open window is literally the confirming sender tab-b, pruning proceeds.
+    windowClients.splice(0, windowClients.length, { id: 'tab-b' });
+    await dispatchCacheEvent(
+      harness,
+      'message',
+      { type: 'QUIRE_CLIENT_READY', cacheName: 'quire-pwa-test' },
+      { source: { id: 'tab-b' } },
+    );
+    expect(harness.deleteCache).toHaveBeenCalledWith('quire-pwa-old');
+    expect(harness.cacheMap.has('/__quire_predecessors__')).toBe(false);
+  });
+
+  it('preserves predecessor metadata for retry across transient storage read and delete failures', async () => {
+    const windowClients = [{ id: 'tab-1' }];
+    const harness = loadServiceWorker({
+      previousUrls: ['/assets/quire_wasm_bg-old.wasm'],
+      windowClients,
+    });
+    await dispatchCacheEvent(harness, 'install');
+    await dispatchCacheEvent(harness, 'activate');
+    expect(harness.cacheMap.has('/__quire_predecessors__')).toBe(true);
+
+    // 1) Transient storage read error during QUIRE_CLIENT_READY keeps metadata intact.
+    harness.openCache.mockRejectedValueOnce(new Error('transient IDB read failure'));
+    await dispatchCacheEvent(
+      harness,
+      'message',
+      { type: 'QUIRE_CLIENT_READY', cacheName: 'quire-pwa-test' },
+      { source: { id: 'tab-1' } },
+    );
+    expect(harness.deleteCache).not.toHaveBeenCalledWith('quire-pwa-old');
+    expect(harness.cacheMap.has('/__quire_predecessors__')).toBe(true);
+
+    // 2) Transient caches.delete rejection also preserves metadata intact.
+    harness.deleteCache.mockRejectedValueOnce(new Error('transient cache delete failure'));
+    await dispatchCacheEvent(
+      harness,
+      'message',
+      { type: 'QUIRE_CLIENT_READY', cacheName: 'quire-pwa-test' },
+      { source: { id: 'tab-1' } },
+    );
+    expect(harness.cacheMap.has('/__quire_predecessors__')).toBe(true);
+
+    // 3) Next QUIRE_CLIENT_READY retry succeeds and cleans up both predecessor cache and metadata.
+    await dispatchCacheEvent(
+      harness,
+      'message',
+      { type: 'QUIRE_CLIENT_READY', cacheName: 'quire-pwa-test' },
+      { source: { id: 'tab-1' } },
+    );
+    expect(harness.deleteCache).toHaveBeenCalledWith('quire-pwa-old');
     expect(harness.cacheMap.has('/__quire_predecessors__')).toBe(false);
   });
 

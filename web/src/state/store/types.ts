@@ -1103,6 +1103,8 @@ export interface StudioRuntime {
   importSeq: number;
   textNavSeq: number;
   navAuthority: NavAuthority | null;
+  /** True only while the active book remains at its untouched opening before explicit user navigation. */
+  bookOpeningUntouched: boolean;
   textScrollToken: number;
   textReadingBlockByNode: Map<number, number>;
   /** Opening baseline text/markup captured when a text draft starts, for save conflict checks. */
@@ -1204,6 +1206,7 @@ export interface StoreInternals {
     page: number,
     startPage: number,
     endPage: number,
+    opts?: { switchView?: boolean; authToAck?: NavAuthority | null },
   ) => Promise<void>;
 }
 

@@ -170,6 +170,7 @@ export function createProjectLifecycleSlice(
     }
     rt.textNavSeq = 0;
     rt.navAuthority = null;
+    rt.bookOpeningUntouched = true;
     rt.textReadingBlockByNode.clear();
     rt.textDraftBases.clear();
 

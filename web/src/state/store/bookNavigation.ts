@@ -42,7 +42,11 @@ export function createBookNavigation(
       const readingBlock = leafId !== null ? (rt.textReadingBlockByNode.get(leafId) ?? 0) : 0;
       set((s) => ({
         compiledPdfBytes: s.memoryProfile === 'low_memory' ? null : s.compiledPdfBytes,
-        ...showSheets(s, imposed, { readingBlock, navAuthority: rt.navAuthority }),
+        ...showSheets(s, imposed, {
+          readingBlock,
+          navAuthority: rt.navAuthority,
+          bookOpeningUntouched: rt.bookOpeningUntouched,
+        }),
         compileState: 'ready',
       }));
       if (rt.navAuthority?.volumeId === pick.volumeId) {
@@ -104,12 +108,14 @@ export function createBookNavigation(
     // A repeated click keeps the switch that owns the settings, cache check and first sheets.
     if (sameBook && loadingVolume && selection.isPickCurrent(loadingVolume)) {
       rt.navAuthority = null;
+      rt.bookOpeningUntouched = true;
       set({ activeSpreadPage: 1, previewSpreadPage: 1, activeSheetIndex: 0 });
       return null;
     }
     // Returning to the start of a loaded book only supersedes the chapter pick.
     if (sameBook && cur.volumeSettings && (cur.compiledPdfBytes || cur.imposedOutput)) {
       rt.navAuthority = null;
+      rt.bookOpeningUntouched = true;
       const pick = selection.pick({
         volumeId,
         ...(firstNode !== null ? { nodeId: firstNode } : {}),
@@ -170,6 +176,7 @@ export function createBookNavigation(
         if (targetNode === undefined || !sameBook) {
           rt.navAuthority = null;
         }
+        rt.bookOpeningUntouched = targetNode === undefined;
         // Publish the destination and its book together. A direct chapter pick
         // owns its own text and preview reads once the book is ready.
         const pick = selection.pick({
@@ -259,6 +266,7 @@ export function createBookNavigation(
               volumeId,
               activeSpreadPage: s.activeSpreadPage,
               preservePage: false,
+              openingUntouched: rt.bookOpeningUntouched,
             });
             cacheCompiledVolume(
               rt.compiledByVol,

@@ -4,10 +4,11 @@ import type { ImposedOutput, QuireClient } from '@/client/types';
 import {
   chapterOnPage,
   compileLandingPage,
+  resolveImposedSheetTarget,
   selectionPageInput,
 } from '@/features/canvas/readingSync';
 import { signatureRange } from '@/features/canvas/signatureRuns';
-import { encodeOutputSide } from '@/features/canvas/spreadMath';
+import { decodeOutputSide, encodeOutputSide } from '@/features/canvas/spreadMath';
 import { countedWarnings } from '@/features/panels/inspectorWarnings';
 import { preflightSources, printPreflight } from '@/features/panels/printPreflight';
 import { comparingPageBreaks } from '@/features/tutorial/steps';
@@ -321,6 +322,7 @@ export function createRenderSlice(
       volumeId: volId,
       activeSpreadPage: s.activeSpreadPage,
       preservePage: opts?.preservePage ?? false,
+      openingUntouched: rt.bookOpeningUntouched,
     });
     cacheCompiledVolume(
       rt.compiledByVol,
@@ -585,12 +587,24 @@ export function createRenderSlice(
         const imposed = renderedSheets(settings, await client.imposePdf(volId));
         if (!current()) return null;
         const dropReading = get().memoryProfile === 'low_memory';
-        const hadPrior = get().imposedOutput !== null;
+        const priorSheets = get().imposedOutput;
+        const priorPhysical = priorSheets?.plan
+          ? decodeOutputSide(
+              get().activeSheetIndex,
+              priorSheets.plan.total_sheets,
+              priorSheets.imposition.duplex_mode,
+              priorSheets.imposition.reverse_manual_backs,
+            )
+          : null;
         const readingBlock = readingBlockForState();
         set((s) => ({
           // Drop the reading PDF from React/pdf.js while viewing imposed sheets to halve JS RAM.
           compiledPdfBytes: dropReading ? null : s.compiledPdfBytes,
-          ...showSheets(s, imposed, { readingBlock, navAuthority: rt.navAuthority }),
+          ...showSheets(s, imposed, {
+            readingBlock,
+            navAuthority: rt.navAuthority,
+            bookOpeningUntouched: rt.bookOpeningUntouched,
+          }),
           diagnostics:
             s.diagnostics && imposed.plan
               ? {
@@ -606,14 +620,66 @@ export function createRenderSlice(
               : s.diagnostics,
           compileState: 'ready',
         }));
-        if (!hadPrior) {
-          const after = get();
-          if (rt.navAuthority?.volumeId === volId) {
-            rt.navAuthority.synced.imposed = true;
-            rt.navAuthority.synced.spread = true;
+        const after = get();
+        const auth = rt.navAuthority?.volumeId === volId ? rt.navAuthority : null;
+        if (!priorSheets) {
+          if (auth && imposed.plan && after.diagnostics) {
+            auth.synced.imposed = true;
+            auth.synced.spread = true;
           }
           const cached = rt.compiledByVol.get(volId);
           if (cached) cached.activeSpreadPage = after.activeSpreadPage;
+        } else if (auth?.kind === 'imposed' && imposed.plan) {
+          // If the new print pass moved to a different physical sheet or side (e.g. duplex back ->
+          // fronts_only front), invalidate prior Spread/Text sync so those views follow the new side.
+          const nextPhysical = decodeOutputSide(
+            after.activeSheetIndex,
+            imposed.plan.total_sheets,
+            imposed.imposition.duplex_mode,
+            imposed.imposition.reverse_manual_backs,
+          );
+          if (
+            priorPhysical !== null &&
+            (priorPhysical.sheetNum !== nextPhysical.sheetNum ||
+              priorPhysical.side !== nextPhysical.side)
+          ) {
+            auth.synced.spread = false;
+            auth.synced.edit = false;
+          }
+          // If the user already switched to Design or Manuscript while re-imposition was pending,
+          // resolve and commit the displayed sheet's page/chapter now that sheets have settled.
+          if (!after.isPdfProject && after.diagnostics) {
+            if (after.canvasView === 'spread' && !auth.synced.spread) {
+              const target = resolveImposedSheetTarget(
+                after.diagnostics,
+                imposed,
+                after.activeSheetIndex,
+                null,
+              );
+              if (target) {
+                if (target.page !== after.activeSpreadPage) set({ activeSpreadPage: target.page });
+                auth.synced.spread = true;
+                const cached = rt.compiledByVol.get(volId);
+                if (cached) cached.activeSpreadPage = target.page;
+              }
+            } else if (after.canvasView === 'edit' && !auth.synced.edit) {
+              const target = resolveImposedSheetTarget(
+                after.diagnostics,
+                imposed,
+                after.activeSheetIndex,
+                null,
+              );
+              if (target?.chapterHit) {
+                void internals.openChapterForPage(
+                  target.chapterHit.chapter.node_id,
+                  target.chapterHit.page,
+                  target.chapterHit.chapter.start_page,
+                  target.chapterHit.chapter.end_page,
+                  { switchView: false, authToAck: auth },
+                );
+              }
+            }
+          }
         }
         return imposed;
       },
@@ -802,6 +868,7 @@ export function createRenderSlice(
 
     setActiveSheetIndex: (idx) => {
       sheetNavigation += 1;
+      rt.bookOpeningUntouched = false;
       rt.navAuthority = {
         kind: 'imposed',
         volumeId: get().activeVolumeId,
@@ -835,6 +902,7 @@ export function createRenderSlice(
         spec.reverse_manual_backs,
       );
       const targetIdx = sheetIndex(side, sheets);
+      rt.bookOpeningUntouched = false;
       rt.navAuthority = {
         kind: 'imposed',
         volumeId: state.activeVolumeId,
