@@ -11,7 +11,8 @@ import { createStudioStore } from '@/state/store/createStudioStore';
 import { createMockClient, makeFile, makePreview } from '@/state/store/testHarness';
 import { StudioStoreContext } from '@/state/studioStore';
 import { initSync, WasmQuireSession } from '@/wasm-pkg/quire_wasm.js';
-import { TextDiffReviewBody } from './TextDiffReviewBody';
+import { RibbonFind } from '@/features/ribbon/RibbonFind';
+import { ProofingDialog } from './ProofingDialog';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -29,7 +30,7 @@ function gate() {
 // of a reply, so the new version can be reviewed while Apply is still refreshing Spread.
 async function mount(
   mode: 'smart' | 'find',
-  hold?: 'initial' | 'sample' | 'chapter' | 'refusal' | 'unchanged' | 'silent' | 'totals',
+  hold?: 'initial' | 'sample' | 'chapter' | 'refusal' | 'unchanged' | 'silent' | 'totals' | 'secondChapter',
   source = '# Chapter\n\nFirst...\n\nSecond... near -- jetty.',
 ) {
   const engine = new WasmQuireSession();
@@ -66,6 +67,7 @@ async function mount(
     readChapter: async (node_id, offset = 0, limit = 80) => {
       const chapter = run({ read_chapter: { node_id, offset, limit, include_inlines: true } });
       if (applied && hold === 'chapter') await reply.wait;
+      if (node_id === 2 && hold === 'secondChapter') await reply.wait;
       return chapter;
     },
     previewChapterSvg: async (_, id) => {
@@ -106,21 +108,22 @@ async function mount(
     vi.useRealTimers();
   });
   const click = (id: string) => act(async () => {
-    host.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`)!.click();
+    document.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`)!.click();
   });
   const scan = () => act(async () => { await vi.runOnlyPendingTimersAsync(); });
-  const proof = () => Array.from(host.querySelectorAll('mark[data-ed-mark-key]'),
+  const proof = () => Array.from(document.querySelectorAll('mark[data-ed-mark-key]'),
     (m) => [m.getAttribute('data-ed-mark-key'), m.textContent]);
   await state().connectClient();
   await state().importManuscript(makeFile('proof.md', source));
   await state().selectNode(1, true);
-  state().setRightToolPanel(mode);
+  state().setProofingTool(mode);
   state().patchEditTool({ findQuery: '...', replaceText: '!', enabledRules: ['ellipsis'] });
   vi.useFakeTimers();
   const render = (open: boolean) => act(async () => root.render(
     <I18nProvider initialLocale="en">
       <StudioStoreContext.Provider value={store}>
-        {open && <TextDiffReviewBody tool={mode} onClose={onClose} />}
+        {open && <ProofingDialog onClose={onClose} />}
+        {!open && <RibbonFind />}
         <TextEditView />
       </StudioStoreContext.Provider>
     </I18nProvider>,
@@ -129,8 +132,8 @@ async function mount(
   await scan();
   // The inline proof is the After view; a review opens on Now.
   await act(async () => {
-    Array.from(host.querySelectorAll<HTMLElement>('[data-testid="text-result-view"] [role="radio"]'))
-      .find((radio) => radio.textContent === 'After')!.click();
+    Array.from(document.querySelectorAll<HTMLElement>('[data-testid="text-result-view"] [role="radio"]'))
+      .find((radio) => radio.textContent === 'After')?.click();
   });
   return { click, state, scan, proof, preview, reply, reads, onClose, render, totals, store };
 }
@@ -219,7 +222,7 @@ it('keeps a new skip made after reopening a review during a partial manuscript A
   await render(false);
   await render(true);
   await scan();
-  expect(proof()).toEqual([['1:1:0', '!']]);
+  expect(proof()).toEqual([['1:1:0', '...']]);
   await click('edit-occ-check-1-1-0');
   await preview.release();
   expect(state().editTool.skippedKeys).toEqual(['1:1:0']);
@@ -231,7 +234,8 @@ it('a late sample cannot restore cleared search results', async () => {
   await act(async () => state().patchEditTool({ findQuery: '' }));
   await scan();
   await reply.release();
-  expect(state().editTool.findTotalCount).toBeNull();
+  expect(document.querySelector('[data-testid="edit-review-tree"]')).toBeNull();
+  expect(document.querySelector('[data-testid="find-rule-preview"]')?.textContent).toBe('Find in book…');
   expect(proof()).toEqual([]);
 });
 
@@ -244,9 +248,9 @@ it('a remounted review waits for the rewritten chapter even after losing local A
   expect(state().activeChapter!.state_version).toBeLessThan(state().structure!.state_version);
   expect(proof()).toEqual([]);
   await reply.release();
-  expect(proof()).toEqual([['1:1:0', '!']]);
+  expect(proof()).toEqual([['1:1:0', '...']]);
   await preview.release();
-  expect(proof()).toEqual([['1:1:0', '!']]);
+  expect(proof()).toEqual([['1:1:0', '...']]);
 });
 
 it.each(['refusal', 'unchanged'] as const)('rescans once after %s without a new revision', async (kind) => {
@@ -260,14 +264,16 @@ it.each(['refusal', 'unchanged'] as const)('rescans once after %s without a new 
   expect(proof()).toHaveLength(2);
 });
 
-it('rescans a new revision when undo restores the same text after a queued Apply', async () => {
+it('rescans a new revision when undo restores the same text after Apply', async () => {
   const { click, state, scan, proof, preview, reply, reads } = await mount('find', 'initial');
   const original = state().structure!.state_version;
   expect(proof()).toEqual([]);
-  await click('edit-occ-apply-1-0-0');
-  expect(state().textRewrite).toBe('all');
-  expect(state().structure!.state_version).toBe(original);
   await reply.release();
+  await act(async () => {
+    Array.from(document.querySelectorAll<HTMLElement>('[data-testid="text-result-view"] [role="radio"]'))
+      .find((radio) => radio.textContent === 'After')!.click();
+  });
+  await click('edit-occ-apply-1-0-0');
   await preview.release();
   await scan();
   const written = state().structure!.state_version;
@@ -313,11 +319,15 @@ for (const mode of ['smart', 'find'] as const) {
     await reply.release();
     stop();
     expect(changes).toEqual([current]);
+    await act(async () => {
+      Array.from(document.querySelectorAll<HTMLElement>('[data-testid="text-result-view"] [role="radio"]'))
+        .find((radio) => radio.textContent === 'After')!.click();
+    });
     expect(proof()).toEqual([['1:1:0', mode === 'smart' ? '—' : 'dock']]);
   });
 }
 
-it.each(['totals', 'silent'] as const)('an unmounted review cannot overwrite Quick Find with %s', async (hold) => {
+it.each(['totals', 'silent'] as const)('an unmounted review cannot overwrite ribbon search with %s', async (hold) => {
   const { state, scan, render, reply, totals } = await mount('smart', hold);
   if (hold === 'silent') {
     await act(async () => state().triggerEditToolRescan(1));
@@ -327,7 +337,7 @@ it.each(['totals', 'silent'] as const)('an unmounted review cannot overwrite Qui
   const prior = state().dryRunSummary;
   await render(false);
   await act(async () => {
-    state().openQuickFind();
+    state().setProofingTool(null);
     state().patchEditTool({ findQuery: 'jetty', replaceText: 'dock' });
   });
   expect(state().dryRunSummary).toBe(prior);
@@ -338,15 +348,29 @@ it.each(['totals', 'silent'] as const)('an unmounted review cannot overwrite Qui
   expect(state().dryRunSummary).toBe(accepted);
 });
 
-it('Quick Find keeps manuscript totals when later pages narrow to the active chapter', async () => {
+it('ribbon search keeps manuscript totals when later pages narrow to the active chapter', async () => {
   const source = '# One\n\n' + 'Signal...\n\n'.repeat(201) + '# Two\n\nSignal...';
   const { state, scan, render } = await mount('find', undefined, source);
   await render(false);
   await act(async () => {
-    state().openQuickFind();
+    state().setProofingTool(null);
     state().patchEditTool({ findQuery: 'Signal' });
   });
   await scan();
-  expect(state().editTool.findTotalCount).toBe(202);
+  expect(document.querySelector('[data-testid="ribbon-find-count"]')?.textContent).toBe('1 of 202');
   expect(state().dryRunSummary).toContain('202 replacement(s) across 2 chapter(s)');
+});
+
+it('a slow preview cannot replace a later hit or move the Text canvas', async () => {
+  const source = '# One\n\nFirst...\n\n# Two\n\nSecond...\n\n# Three\n\nThird...';
+  const { click, state, reply } = await mount('find', 'secondChapter', source);
+  const paper = () => document.querySelector('[data-testid="proofing-paper"]')?.textContent;
+  expect(paper()).toContain('First');
+  await click('proof-next');
+  expect(paper()).toBeUndefined();
+  await act(async () => state().patchEditTool({ currentOccurrenceKey: '3:0:0' }));
+  expect(paper()).toContain('Third');
+  await reply.release();
+  expect(paper()).toContain('Third');
+  expect(state().activeChapter?.node_id).toBe(1);
 });

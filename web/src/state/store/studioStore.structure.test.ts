@@ -436,7 +436,7 @@ describe('createStudioStore (chapter boundaries)', () => {
 
   it('prunes skipped review keys on affected chapters and triggers a rescan on merge and split', async () => {
     const { handle, store } = await openStore();
-    store.getState().setRightToolPanel('find');
+    store.getState().setProofingTool('find');
     store.getState().patchEditTool({
       skippedKeys: ['1:0:0', '2:1:0', '7:0:0'],
       skipsResetChapter: null,

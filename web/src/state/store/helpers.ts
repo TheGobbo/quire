@@ -64,20 +64,11 @@ export function initialEditToolState(): EditToolState {
     skippedKeys: [],
     skipsResetChapter: null,
     currentOccurrenceKey: null,
+    findStep: 0,
     nodeMatchCounts: {},
     activeChapterMarks: {},
-    smartByRule: {},
-    smartRuleExamples: {},
-    findTotalCount: null,
-    findScannedQuery: '',
-    findScannedReplacement: '',
-    scanPending: false,
     rescanToken: 0,
     rescanNodeId: null,
-    leftPaneAutoOpened: false,
-    peeking: false,
-    listScrollTop: 0,
-    peekItems: [],
   };
 }
 
@@ -185,6 +176,10 @@ export function activeModalOf<K extends StudioModalKind>(
 ): Extract<StudioModal, { kind: K }> | null {
   const modal = s.activeModal;
   return modal?.kind === kind ? (modal as Extract<StudioModal, { kind: K }>) : null;
+}
+
+export function proofingToolOf(state: Pick<StudioState, 'activeModal'>) {
+  return activeModalOf(state, 'proofing')?.tool ?? null;
 }
 
 /** Typeset dialogs: the preview behind them refreshes once they close. */

@@ -773,12 +773,12 @@ describe('a pick made while earlier work is pending keeps what the screen shows'
   });
 
   it.each(['current', 'new search', 'manual scroll', 'chapter pick'])(
-    'a delayed Quick Find window respects the latest navigation (%s)',
+    'a delayed ribbon search window respects the latest navigation (%s)',
     async (intent) => {
       const { handle, store, queue } = await openFixtureBook();
       const state = store.getState;
       try {
-        state().openQuickFind();
+        state().setRibbonTab('manuscript');
         await queue.drain();
         const chapter = state().activeChapter!;
         const target = chapter.total_blocks - 1;

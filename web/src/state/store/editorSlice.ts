@@ -426,7 +426,7 @@ export function createEditorSlice(
     await internals.invalidateCompiled(true, get().activeVolumeId, get().selectedNodeId);
     if (gen !== get().projectGen) return;
     const cur = get();
-    if (cur.rightToolPanel !== null || cur.editFindBarOpen) {
+    if (cur.activeModal?.kind === 'proofing' || cur.editTool.findQuery) {
       if (cur.editTool.skippedKeys.length > 0 && indices.length > 0) {
         const { nextSkipped, prunedCount } = pruneSkippedKeysFromBlockIndex(
           cur.editTool.skippedKeys,
@@ -630,7 +630,7 @@ export function createEditorSlice(
         }
         if (scope.affects_text) {
           const cur = get();
-          if (cur.rightToolPanel !== null || cur.editFindBarOpen) {
+          if (cur.activeModal?.kind === 'proofing' || cur.editTool.findQuery) {
             const singleNode =
               affectedNodeIds && affectedNodeIds.length === 1 ? affectedNodeIds[0] : null;
             cur.triggerEditToolRescan(singleNode);
@@ -708,7 +708,7 @@ export function createEditorSlice(
         if (gen !== get().projectGen) return;
         if (textChanged) {
           const cur = get();
-          if (cur.rightToolPanel !== null || cur.editFindBarOpen) cur.triggerEditToolRescan(null);
+          if (cur.activeModal?.kind === 'proofing' || cur.editTool.findQuery) cur.triggerEditToolRescan(null);
         }
         if (!get().isPdfProject) await internals.invalidateCompiled(true);
         h.pushToast('neutral', deps.i18n.tp('toast.undidSince', undone, { count: undone }));
@@ -1512,7 +1512,7 @@ export function createEditorSlice(
         void internals.invalidateCompiled(true, get().activeVolumeId, get().selectedNodeId);
         if (opts.newText !== undefined) {
           const cur = get();
-          if (cur.rightToolPanel !== null || cur.editFindBarOpen) {
+          if (cur.activeModal?.kind === 'proofing' || cur.editTool.findQuery) {
             if (cur.editTool.skippedKeys.length > 0) {
               const { nextSkipped, prunedCount } = pruneSkippedKeysForBlock(
                 cur.editTool.skippedKeys,

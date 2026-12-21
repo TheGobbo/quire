@@ -11,7 +11,6 @@ import { DetachedTextDrafts } from '@/features/canvas/DraftRecovery';
 import { OversizeGuidance } from '@/features/canvas/OversizeGuidance';
 import { setPhoneKeyBarHostEl } from '@/features/canvas/phoneKeyBarHost';
 import { SpreadView } from '@/features/canvas/SpreadView';
-import { proofingTool } from '@/features/editReview/proofingTools';
 import { CraftInspectorDock } from '@/features/inspector/CraftInspectorDock';
 import { StudioLanding } from '@/features/landing/StudioLanding';
 import { QuarantinedFontBanner } from '@/features/panels/FontQuarantine';
@@ -54,8 +53,8 @@ import { ChevronDown, ChevronLeft, ChevronUp, TriangleAlert, X } from '@/ui/icon
 const DownloadView = lazy(() =>
   import('@/features/panels/DownloadView').then((m) => ({ default: m.DownloadView })),
 );
-const EditReviewPanel = lazy(() =>
-  import('@/features/editReview/EditReviewPanel').then((m) => ({ default: m.EditReviewPanel })),
+const ProofingDialog = lazy(() =>
+  import('@/features/editReview/ProofingDialog').then((m) => ({ default: m.ProofingDialog })),
 );
 const TextEditView = lazy(() =>
   import('@/features/canvas/TextEditView').then((m) => ({ default: m.TextEditView })),
@@ -226,38 +225,19 @@ function MissingGlyphNotice({ samples }: { samples: string | null }) {
   );
 }
 
-/** Center canvas column: oversize guidance, missing-glyph banner, the active view, side-by-side edit proofing, and busy card. */
+/** Center canvas column: oversize guidance, missing-glyph banner, the active view, and busy card. */
 function CanvasArea() {
   const { practice, state: guide } = useTutorial();
-  const { t } = useI18n();
   const { store, notifyLoadError, handleTutorialChunkError } = useChunkLoadRecovery();
   const isPhone = usePhoneLayout();
-  const { canvasView, canEditText, rightToolPanel, tutorialActive, rulesInDrawer } = useStudioShallow((s) => ({
+  const { canvasView, canEditText, tutorialActive } = useStudioShallow((s) => ({
     canvasView: s.canvasView,
     canEditText: s.capabilities.can_edit_text,
-    rightToolPanel: s.rightToolPanel,
     tutorialActive: s.tutorialStep !== null,
-    rulesInDrawer: s.leftPaneBeforeNarrowing !== null,
   }));
   const [dismissedCjkHintKey, setDismissedCjkHintKey] = useState<string | null>(null);
-  // Stacking needs space for both panels below the ribbon. In short landscape they fit side by side.
-  const shortWindow = useMediaQuery('(max-height: 599px)');
-  const narrowWindow = useMediaQuery('(max-width: 479px)');
-  const stackReview = rulesInDrawer && (!shortWindow || narrowWindow);
-  // Pixel minimums can consume the whole workspace after rotating a short phone.
-  const compactSplit = rulesInDrawer && shortWindow;
-  const reviewMin = stackReview ? (compactSplit ? 44 : '200px') : '260px';
-  const textMin = compactSplit ? 40 : stackReview ? '180px' : '260px';
-  const showEditReview = canEditText && canvasView === 'edit' && rightToolPanel !== null;
-  const showSplitEditReview = showEditReview && !isPhone;
-
   const handleCanvasViewError = useCallback(() => {
     store.getState().switchCanvasView('spread', { syncPosition: false });
-    notifyLoadError();
-  }, [store, notifyLoadError]);
-
-  const handleEditReviewError = useCallback(() => {
-    store.getState().closeEditReview('close');
     notifyLoadError();
   }, [store, notifyLoadError]);
 
@@ -285,77 +265,32 @@ function CanvasArea() {
     </div>
   );
 
-  // Keep the canvas mounted when a dock moves to a phone sheet. It owns the
-  // current zoom, editor position and open proof dialog.
   return (
     <div className={styles.canvasHost}>
-      <QSplitPane
-        orientation={stackReview ? 'vertical' : 'horizontal'}
-        autoSaveId={showSplitEditReview && !stackReview ? 'quire-edit-review-split-v1' : undefined}
-        ariaLabel={t('edit.resizeReview')}
-        className={styles.mainSplit}
-      >
-        {showSplitEditReview && (
-          <QSplitPanel
-            key="edit-review-pane"
-            id="edit-review-pane"
-            defaultSize={stackReview ? 54 : compactSplit ? 50 : 42}
-            minSize={reviewMin}
-            maxSize={stackReview ? 75 : 64}
-          >
-            <LazySlot resetKey={rightToolPanel} onError={handleEditReviewError}>
-              <EditReviewPanel />
-            </LazySlot>
-          </QSplitPanel>
-        )}
-        {showSplitEditReview && (
-          <QSplitHandle
-            key="edit-review-handle"
-            orientation={stackReview ? 'vertical' : 'horizontal'}
-            ariaLabel={t('edit.resizeReview')}
+      <div className={styles.canvasRow}>
+        {canvasColumn}
+        {!isPhone && (
+          <CraftInspectorDock
+            topSlot={
+              tutorialActive ? (
+                <LazySlot resetKey={tutorialActive} onError={handleTutorialChunkError}>
+                  <TutorialPin />
+                </LazySlot>
+              ) : undefined
+            }
           />
         )}
-        <QSplitPanel
-          key="edit-text-pane"
-          id="edit-text-pane"
-          minSize={showSplitEditReview ? textMin : undefined}
-        >
-          <div className={styles.canvasRow}>
-            {canvasColumn}
-            {!isPhone && !showSplitEditReview && (
-              <CraftInspectorDock
-                topSlot={
-                  tutorialActive ? (
-                    <LazySlot resetKey={tutorialActive} onError={handleTutorialChunkError}>
-                      <TutorialPin />
-                    </LazySlot>
-                  ) : undefined
-                }
-              />
-            )}
-          </div>
-        </QSplitPanel>
-      </QSplitPane>
-      {isPhone && showEditReview && (
-        <LazySlot resetKey={rightToolPanel} onError={handleEditReviewError}>
-          <EditReviewPanel />
-        </LazySlot>
-      )}
+      </div>
       {isPhone && <CraftInspectorDock />}
     </div>
   );
 }
 
-/** Phone 36px Return bar shown when Review or Craft Inspector steps aside to peek at the book. */
+/** Phone 36px Return bar shown when Craft Inspector steps aside to peek at the book. */
 function PhoneReturnBar() {
   const { t, formatNumber } = useI18n();
   const {
-    rightToolPanel,
-    editTool,
-    activeCandidateKey,
     inspectorPeek,
-    patchEditTool,
-    setSplitActiveCandidate,
     setInspectorPeek,
     returnToInspectorFromPeek,
     selectNode,
@@ -363,12 +298,7 @@ function PhoneReturnBar() {
     jumpToSpreadPage,
     showBreakLines,
   } = useStudioShallow((s) => ({
-    rightToolPanel: s.rightToolPanel,
-    editTool: s.editTool,
-    activeCandidateKey: s.splitTool.activeCandidateKey,
     inspectorPeek: s.inspectorPeek,
-    patchEditTool: s.patchEditTool,
-    setSplitActiveCandidate: s.setSplitActiveCandidate,
     setInspectorPeek: s.setInspectorPeek,
     returnToInspectorFromPeek: s.returnToInspectorFromPeek,
     selectNode: s.selectNode,
@@ -385,29 +315,7 @@ function PhoneReturnBar() {
     onStep: (delta: number) => void;
   } | null = null;
 
-  if (rightToolPanel !== null && editTool.peeking) {
-    const items = editTool.peekItems;
-    const total = items.length;
-    // Split Chapters steps through its candidates; the text reviews through their changes.
-    const currentKey = rightToolPanel === 'chapters' ? activeCandidateKey : editTool.currentOccurrenceKey;
-    const curIdx = currentKey ? items.findIndex((it) => it.key === currentKey) : -1;
-    const pos = curIdx >= 0 ? curIdx : 0;
-    config = {
-      label: t(proofingTool(rightToolPanel).titleKey),
-      total,
-      pos,
-      onBack: () => patchEditTool({ peeking: false }),
-      onStep: (delta: number) => {
-        if (total === 0) return;
-        const next = (pos + delta + total) % total;
-        const item = items[next];
-        if (!item) return;
-        if (rightToolPanel === 'chapters') setSplitActiveCandidate(item.key);
-        else patchEditTool({ currentOccurrenceKey: item.key });
-        void jumpToBlock(item.nodeId, item.blockIndex ?? 0);
-      },
-    };
-  } else if (inspectorPeek) {
+  if (inspectorPeek) {
     const items = inspectorPeek.items;
     const total = items.length;
     const pos = total > 0 ? Math.max(0, Math.min(inspectorPeek.index, total - 1)) : 0;
@@ -708,6 +616,16 @@ function StudioOverlays() {
 
   return (
     <>
+      {activeModal === 'proofing' && (
+        <LazyDialogSlot
+          resetKey={activeModal}
+          title={t('ribbon.group.proofing')}
+          onClose={() => store.getState().setProofingTool(null)}
+          onError={notifyLoadError}
+        >
+          <ProofingDialog onClose={() => store.getState().setProofingTool(null)} />
+        </LazyDialogSlot>
+      )}
       {activeModal === 'images' && (
         <LazyDialogSlot
           resetKey={activeModal}
@@ -939,9 +857,6 @@ function StudioShell({ onStudioOpen }: { onStudioOpen?: () => void }) {
     busyLabel,
     tutorialStep,
     phoneKeyBarActive,
-    phoneFindKeyboardOpen,
-    rightToolPanel,
-    editPeeking,
     inspectorPeekActive,
     importDroppedFiles,
     retryConnect,
@@ -971,9 +886,6 @@ function StudioShell({ onStudioOpen }: { onStudioOpen?: () => void }) {
     busyLabel: s.busyLabel,
     tutorialStep: s.tutorialStep,
     phoneKeyBarActive: s.phoneKeyBarActive,
-    phoneFindKeyboardOpen: s.phoneFindKeyboardOpen,
-    rightToolPanel: s.rightToolPanel,
-    editPeeking: s.editTool.peeking,
     inspectorPeekActive: s.inspectorPeek !== null,
     importDroppedFiles: s.importDroppedFiles,
     retryConnect: s.retryConnect,
@@ -1206,9 +1118,9 @@ function StudioShell({ onStudioOpen }: { onStudioOpen?: () => void }) {
                   data-q-sheet-inert-target=""
                 />
               </div>
-            ) : isPhone && ((rightToolPanel !== null && editPeeking) || inspectorPeekActive) ? (
+            ) : isPhone && inspectorPeekActive ? (
               <PhoneReturnBar />
-            ) : isPhone && phoneFindKeyboardOpen ? null : (
+            ) : (
               <StatusBar />
             )}
           </>

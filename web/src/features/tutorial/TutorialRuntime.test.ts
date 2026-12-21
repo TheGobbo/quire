@@ -6,12 +6,10 @@ import { STEPS } from './steps';
 
 const DESKTOP: PlacementInput = {
   phone: false,
-  roomy: true,
   beside: true,
   modal: false,
   inspectorOpen: false,
   shortInspector: false,
-  editReviewOpen: false,
   folded: false,
   bottomBusy: false,
   bottomSheet: false,
@@ -43,29 +41,25 @@ describe('placeGuide', () => {
     });
   });
 
-  it('pins above a tall inspector and keeps the rail beside Edit Review where it fits', () => {
+  it('pins above a tall inspector', () => {
     expect(placeGuide({ ...DESKTOP, inspectorOpen: true }).surface).toBe('pin');
     expect(placeGuide({ ...DESKTOP, inspectorOpen: true, modal: true }).surface).toBe('pin');
-    expect(placeGuide({ ...DESKTOP, roomy: false, beside: false, inspectorOpen: true }).surface).toBe('pin');
+    expect(placeGuide({ ...DESKTOP, beside: false, inspectorOpen: true }).surface).toBe('pin');
     const short = { ...DESKTOP, inspectorOpen: true, shortInspector: true };
     expect(placeGuide(short).surface).toBe('strip');
     expect(placeGuide({ ...short, modal: true })).toMatchObject({ surface: 'strip', stripLayer: true });
-    expect(placeGuide({ ...DESKTOP, editReviewOpen: true }).surface).toBe('rail');
-    expect(placeGuide({ ...DESKTOP, roomy: false, beside: false, editReviewOpen: true }).surface).toBe('strip');
   });
 
   it('never folds the desktop guide to the strip by itself while a window wide enough for the rail has no dialog', () => {
     for (const inspectorOpen of [false, true]) {
-      for (const editReviewOpen of [false, true]) {
-        const surface = placeGuide({ ...DESKTOP, inspectorOpen, editReviewOpen }).surface;
-        expect(surface, `inspector ${inspectorOpen}, review ${editReviewOpen}`).not.toBe('strip');
-        expect(surface).not.toBe('none');
-      }
+      const surface = placeGuide({ ...DESKTOP, inspectorOpen }).surface;
+      expect(surface).not.toBe('strip');
+      expect(surface).not.toBe('none');
     }
   });
 
   it('uses the phone dock, the strip under a sheet, and yields the bottom slot', () => {
-    const phone = { ...DESKTOP, phone: true, roomy: false, beside: false };
+    const phone = { ...DESKTOP, phone: true, beside: false };
     expect(placeGuide(phone).surface).toBe('phoneDock');
     expect(placeGuide({ ...phone, folded: true }).surface).toBe('strip');
     expect(placeGuide({ ...phone, modal: true })).toMatchObject({ surface: 'strip', stripLayer: true });

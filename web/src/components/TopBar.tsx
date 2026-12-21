@@ -45,7 +45,6 @@ export function TopBarStart({ bare = false }: { bare?: boolean }) {
     undoDepth,
     redoDepth,
     leftPaneOpen,
-    reviewing,
     setLeftPaneOpen,
     undo,
     redo,
@@ -61,7 +60,6 @@ export function TopBarStart({ bare = false }: { bare?: boolean }) {
     undoDepth: s.structure?.undo_depth ?? 0,
     redoDepth: s.structure?.redo_depth ?? 0,
     leftPaneOpen: s.leftPaneOpen,
-    reviewing: s.rightToolPanel !== null,
     setLeftPaneOpen: s.setLeftPaneOpen,
     undo: s.undo,
     redo: s.redo,
@@ -152,8 +150,8 @@ export function TopBarStart({ bare = false }: { bare?: boolean }) {
           variant="ghost"
           size="xs"
           icon={<PanelLeft size={15} />}
-          ariaLabel={reviewing ? t('edit.toggleRulesPane') : t('pane.collapse')}
-          title={reviewing ? t('edit.toggleRulesPane') : t('tip.leftPane')}
+          ariaLabel={t('pane.collapse')}
+          title={t('tip.leftPane')}
           testId="toggle-left-pane"
           active={hasStructure && leftPaneOpen}
           pressed={hasStructure && leftPaneOpen}

@@ -6,18 +6,19 @@ import { I18nProvider } from '@/i18n';
 import { createStudioStore } from '@/state/store/createStudioStore';
 import { createMockClient, makeChapter, makeFile } from '@/state/store/testHarness';
 import { StudioStoreContext } from '@/state/studioStore';
+import { RibbonFind } from './RibbonFind';
 import { TextEditView } from '@/features/canvas/TextEditView';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-describe('QuickFindBar external occurrence sync', () => {
+describe('RibbonFind external occurrence sync', () => {
   afterEach(() => {
     document.body.innerHTML = '';
     vi.restoreAllMocks();
     vi.useRealTimers();
   });
 
-  it.each(['one', 'all'])('uses the selected occurrence and scanned version for Replace %s', async (mode) => {
+  it('synchronizes selected marks and invalidates stale results before the debounce', async () => {
     vi.useFakeTimers();
     const replaceText = vi.fn(async () => ({
       dry_run: true,
@@ -69,7 +70,7 @@ describe('QuickFindBar external occurrence sync', () => {
     await store.getState().connectClient();
     await store.getState().importManuscript(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
     await store.getState().selectNode(1, true);
-    store.getState().openQuickFind();
+    store.getState().setRibbonTab('manuscript');
     store.getState().patchEditTool({ findQuery: 'cat', replaceText: 'dog' });
 
     const host = document.createElement('div');
@@ -85,6 +86,7 @@ describe('QuickFindBar external occurrence sync', () => {
       root.render(
         <I18nProvider initialLocale="en">
           <StudioStoreContext.Provider value={store}>
+            <RibbonFind />
             <TextEditView />
           </StudioStoreContext.Provider>
         </I18nProvider>,
@@ -96,27 +98,19 @@ describe('QuickFindBar external occurrence sync', () => {
       act(() => { vi.advanceTimersToNextFrame(); });
     };
     await scan();
-    expect(host.querySelector('[data-testid="quick-find-count"]')?.textContent).toBe('1 of 3');
+    expect(host.querySelector('[data-testid="ribbon-find-count"]')?.textContent).toBe('1 of 3');
     expect(host.querySelectorAll('mark')).toHaveLength(3);
 
-    const button = host.querySelector<HTMLButtonElement>(`[data-testid="btn-quick-find-replace-${mode}"]`)!;
+    const button = host.querySelector<HTMLButtonElement>('[data-testid="ribbon-find-next"]')!;
     const disabled = () => button.matches(':disabled, [aria-disabled="true"]');
-    if (mode === 'one') expect(disabled()).toBe(true);
     covered = false;
     act(() => host.querySelectorAll<HTMLElement>('mark')[2].click());
 
     act(() => { vi.advanceTimersToNextFrame(); });
-    expect(host.querySelector('[data-testid="quick-find-count"]')?.textContent).toBe('3 of 3');
+    expect(host.querySelector('[data-testid="ribbon-find-count"]')?.textContent).toBe('3 of 3');
     expect(disabled()).toBe(false);
     await act(async () => button.click());
-    expect(replaceText).toHaveBeenLastCalledWith(expect.objectContaining({
-      dryRun: false,
-      expectedStateVersion: 1,
-      ...(mode === 'one' ? { only: [{ node_id: 1, block_index: 0, ordinal: 2 }] } : {}),
-    }));
-
-    await scan();
-    expect(disabled()).toBe(false);
+    expect(host.querySelector('[data-testid="ribbon-find-count"]')?.textContent).toBe('1 of 3');
     // A new edit invalidates the previous scan immediately, including the debounce interval.
     act(() => store.getState().triggerEditToolRescan());
     expect(disabled()).toBe(true);
@@ -124,8 +118,7 @@ describe('QuickFindBar external occurrence sync', () => {
     covered = true;
     act(() => host.querySelectorAll<HTMLElement>('mark')[1].click());
     act(() => { vi.advanceTimersToNextFrame(); });
-    if (mode === 'one') expect(disabled()).toBe(true);
-    act(() => store.getState().closeQuickFind());
+    act(() => store.getState().setRibbonTab('design'));
     hitTest.mockClear();
     act(() => {
       window.dispatchEvent(new Event('resize'));

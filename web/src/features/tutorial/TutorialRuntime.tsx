@@ -54,14 +54,11 @@ export interface GuidePlacement {
 
 export interface PlacementInput {
   phone: boolean;
-  /** 1121px wide and up: the rail fits beside Edit Review and the text it splits with. */
-  roomy: boolean;
   /** 1121px wide and 701px tall and up: dialogs stay centred, so they fit beside the rail. */
   beside: boolean;
   modal: boolean;
   inspectorOpen: boolean;
   shortInspector: boolean;
-  editReviewOpen: boolean;
   folded: boolean;
   /** Phone: the block-editor key bar or the peek Return bar owns the bottom slot. */
   bottomBusy: boolean;
@@ -82,7 +79,7 @@ export function placeGuide(p: PlacementInput): GuidePlacement {
   }
   // A stacked inspector needs its full height for the scrollable controls.
   if (p.inspectorOpen && !p.shortInspector) return { surface: 'pin', ...NO_EXTRAS };
-  const base = p.inspectorOpen || p.folded || (p.editReviewOpen && !p.roomy) ? 'strip' : 'rail';
+  const base = p.inspectorOpen || p.folded ? 'strip' : 'rail';
   if (!p.modal) return { surface: base, ...NO_EXTRAS, lane: base === 'rail' && p.beside };
   if (base === 'rail' && p.beside) return { surface: 'rail', ...NO_EXTRAS, lit: true, lane: true };
   return {
@@ -266,10 +263,8 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
     hasBook,
     isPdfProject,
     inspectorOpen,
-    editReviewOpen,
     phoneKeyBarActive,
     peekActive,
-    findKeyboardOpen,
     ribbonSheetOpen,
     setTutorialStep,
     finishTutorial,
@@ -281,11 +276,8 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
     hasBook: s.structure !== null,
     isPdfProject: s.isPdfProject,
     inspectorOpen: s.inspectorOpen,
-    editReviewOpen:
-      s.capabilities.can_edit_text && s.canvasView === 'edit' && s.rightToolPanel !== null,
     phoneKeyBarActive: s.phoneKeyBarActive,
-    peekActive: (s.rightToolPanel !== null && s.editTool.peeking) || s.inspectorPeek !== null,
-    findKeyboardOpen: s.phoneFindKeyboardOpen,
+    peekActive: s.inspectorPeek !== null,
     ribbonSheetOpen: s.ribbonSheetOpen,
     setTutorialStep: s.setTutorialStep,
     finishTutorial: s.finishTutorial,
@@ -298,7 +290,6 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
   const phone = usePhoneLayout();
   const coarse = useCoarsePointer();
   const mac = useMemo(() => detectVisitorPlatform()?.startsWith('macos') ?? false, []);
-  const roomy = useMediaQuery('(min-width: 1121px)');
   const beside = useMediaQuery('(min-width: 1121px) and (min-height: 701px)');
   const finish = active && index === STEPS.length;
   // Keep the intro and its Cancel button mounted behind their own confirmation.
@@ -314,14 +305,12 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
   const placement = active
     ? placeGuide({
         phone,
-        roomy,
         beside,
         modal,
         inspectorOpen,
         shortInspector,
-        editReviewOpen,
         folded,
-        bottomBusy: phone && (phoneKeyBarActive || peekActive || findKeyboardOpen),
+        bottomBusy: phone && (phoneKeyBarActive || peekActive),
         bottomSheet: phone && ribbonSheetOpen,
       })
     : HIDDEN;
@@ -552,7 +541,7 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
   }, [restored, isolated, store, index, tutorialRunId]);
   const { chapter, reviewing, options } = useStudioShallow((s) => ({
     chapter: step?.id === 'edit' || step?.id === 'quotes' ? s.activeChapter : null,
-    reviewing: step?.id === 'quotes' && s.canvasView === 'edit' && s.rightToolPanel === 'smart',
+    reviewing: step?.id === 'quotes' && s.canvasView === 'edit' && s.activeModal?.kind === 'proofing' && s.activeModal.tool === 'smart',
     options: active ? s.activeModal?.kind : undefined,
   }));
   const quotes = step?.id === 'quotes' && chapter && current
@@ -692,14 +681,14 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
     setFolded(true);
   }, []);
 
-  // Escape: a modal, the nav drawer or Quick Find, the block editor and the inspector each take
+  // Escape: a modal, the nav drawer, the block editor and the inspector each take
   // it first; then the step list closes, then the raised sheet, then the dock folds to the strip.
   // Escape never ends the tutorial.
   useEffect(() => {
     if (!active) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' || e.defaultPrevented || modalDialogOpen(e)) return;
-      if (document.querySelector('[data-testid="left-pane-drawer"], [data-testid="quick-find-bar"]')) {
+      if (document.querySelector('[data-testid="left-pane-drawer"]')) {
         return;
       }
       const target = e.target instanceof Element ? e.target : document.activeElement;
@@ -825,7 +814,7 @@ export function TutorialProvider({ children }: { children: ReactNode }) {
       inspecting, spacingChapters, layout, canRedoStep, redoStep],
   );
 
-  const unfoldable = folded && !modal && (phone || (!inspectorOpen && (!editReviewOpen || roomy)));
+  const unfoldable = folded && !modal && (phone || !inspectorOpen);
   const value: TutorialRuntime = {
     active,
     index,

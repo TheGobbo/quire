@@ -1,19 +1,20 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import reviewStyles from '@/features/editReview/EditReview.module.css';
 import { visibleWhitespace } from '@/features/editReview/editReviewModel';
 import { useEditScopeIds } from '@/features/editReview/EditScope';
 import {
+  type ProofingReviewBodyProps,
   ProofingDraftsNote,
   ProofingReviewFrame,
   ProofingReviewList,
 } from '@/features/editReview/ProofingReviewFrame';
-import { useOpenGroups, usePhonePeek, useRescanRequests } from '@/features/editReview/proofingReviewHooks';
-import type { ProofingReviewBodyProps } from '@/features/editReview/proofingTools';
+import { useReviewList, useRevealHit } from '@/features/editReview/proofingReviewHooks';
+import { ProofingPreview } from '@/features/editReview/ProofingPreview';
 import { ToolIntro } from '@/features/panels/ToolIntro';
 import { useI18n } from '@/i18n';
-import { chapterBreakRuleKind, checkedSplitPoints, ruleAwaitsText } from '@/state/store/helpers';
+import { chapterBreakRuleKind, checkedSplitPoints, ruleAwaitsText, splitCandidateKey } from '@/state/store/helpers';
 import { findNodeDisplayTitle } from '@/state/structureTree';
-import { useStudioShallow } from '@/state/studioStore';
+import { useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
 import { QBadge, QButton, QCheckbox, QPendingSpinner } from '@/ui';
 import { ChevronDown, ChevronRight } from '@/ui/icons';
 import {
@@ -44,14 +45,7 @@ const rowHeight = (row: SplitReviewRow) =>
 export function SplitChaptersReviewBody({
   tool,
   onClose,
-  phoneMode = false,
-  rulesView = false,
-  onOpenRules,
-  rescanRequest = 0,
-  onScanPendingChange,
-  initialOpenNodes = null,
-  onOpenNodesChange,
-  onJumpPeek,
+  slots,
 }: ProofingReviewBodyProps<'chapters'>) {
   const { t, tp, formatNumber } = useI18n();
   const {
@@ -64,7 +58,6 @@ export function SplitChaptersReviewBody({
     checkSplitCandidates,
     setSplitActiveCandidate,
     splitChaptersAt,
-    jumpToBlock,
   } = useStudioShallow((s) => ({
     structure: s.structure,
     activeNodeId: s.activeChapter?.node_id ?? s.selectedNodeId,
@@ -75,7 +68,6 @@ export function SplitChaptersReviewBody({
     checkSplitCandidates: s.checkSplitCandidates,
     setSplitActiveCandidate: s.setSplitActiveCandidate,
     splitChaptersAt: s.splitChaptersAt,
-    jumpToBlock: s.jumpToBlock,
   }));
   const { rule, scanReport: report, excludedKeys, dryRunReport, dryRunPending, dryRunError } = splitTool;
 
@@ -86,20 +78,22 @@ export function SplitChaptersReviewBody({
   useEffect(() => {
     void scanChapterBreaks();
   }, [scanChapterBreaks, scopeKey, stateVersion]);
-  const [manualRescan, requestRescan] = useRescanRequests(rescanRequest);
+  const list = useReviewList(activeNodeId);
+  const { openNodes, toggleGroup, listRef, revealGroup, preview, setPreview } = list;
+  const candidates = report?.candidates;
+  const selectedIndex = candidates?.findIndex((c) => splitCandidateKey(c) === splitTool.activeCandidateKey) ?? -1;
+  const hitIndex = selectedIndex < 0
+    ? Math.max(0, candidates?.findIndex((c) => c.node_id === activeNodeId) ?? -1)
+    : selectedIndex;
+  const candidate = candidates?.[hitIndex];
+  const hit = candidate && { key: splitCandidateKey(candidate), nodeId: candidate.node_id, blockIndex: candidate.block_index };
   useEffect(() => {
-    if (manualRescan > 0) void scanChapterBreaks({ force: true });
-  }, [manualRescan, scanChapterBreaks]);
-
-  const { openNodes, toggleGroup } = useOpenGroups(initialOpenNodes, activeNodeId, onOpenNodesChange);
-  // A scope with one chapter opens it: the reader came to see its breaks.
-  const onlyChapter = report?.by_node.length === 1 ? report.by_node[0].node_id : null;
-  const autoOpenedRef = useRef<number | null>(null);
-  useEffect(() => {
-    if (onlyChapter === null || autoOpenedRef.current === onlyChapter) return;
-    autoOpenedRef.current = onlyChapter;
-    if (!openNodes.has(onlyChapter)) toggleGroup(onlyChapter);
-  }, [onlyChapter, openNodes, toggleGroup]);
+    if (candidate) revealGroup(candidate.node_id);
+  }, [candidate, revealGroup]);
+  const pick = (key: string) => {
+    setSplitActiveCandidate(key);
+    setPreview(true);
+  };
 
   const byChapter = useMemo(() => candidatesByChapter(report), [report]);
   const plan = useMemo(
@@ -112,22 +106,7 @@ export function SplitChaptersReviewBody({
     [byChapter, excludedSet, plan, openNodes],
   );
 
-  const peekItems = useMemo(
-    () =>
-      rows.flatMap((row) =>
-        row.kind === 'candidate'
-          ? [{ key: row.key, nodeId: row.candidate.node_id, blockIndex: row.candidate.block_index }]
-          : [],
-      ),
-    [rows],
-  );
-  const { listRef, peek } = usePhonePeek({
-    phoneMode,
-    rulesView,
-    rowCount: rows.length,
-    peekItems,
-    onJumpPeek,
-  });
+  useRevealHit(list, rows.findIndex((row) => row.key === hit?.key));
 
   const untitled = t('chapterSplit.untitled');
   const chapterTitle = useCallback(
@@ -138,6 +117,7 @@ export function SplitChaptersReviewBody({
   );
   const words = (count: number) => tp('chapterSplit.words', count, { count: formatNumber(count, 0) });
 
+  const store = useStudioStoreApi();
   const [splitting, setSplitting] = useState(false);
   const points = useMemo(
     () => (report ? checkedSplitPoints(report, excludedKeys) : []),
@@ -146,9 +126,12 @@ export function SplitChaptersReviewBody({
   const busy = splitting || structuralBusy;
   const runSplit = async () => {
     if (!report || busy) return;
+    const { activeModal, projectGen } = store.getState();
     setSplitting(true);
     try {
-      await splitChaptersAt(points, report.state_version);
+      if (!await splitChaptersAt(points, report.state_version)) return;
+      const now = store.getState();
+      if (now.activeModal === activeModal && now.projectGen === projectGen) onClose();
     } finally {
       setSplitting(false);
     }
@@ -232,7 +215,7 @@ export function SplitChaptersReviewBody({
 
   const renderCandidateRow = (row: Extract<SplitReviewRow, { kind: 'candidate' }>) => {
     const c = row.candidate;
-    const active = splitTool.activeCandidateKey === row.key;
+    const active = hit?.key === row.key;
     const reason = c.unavailable ? t(UNAVAILABLE_REASONS[c.unavailable]) : null;
     const title = c.title.trim();
     const blockNumber = c.block_index + 1;
@@ -260,12 +243,7 @@ export function SplitChaptersReviewBody({
           type="button"
           className={styles.candidateMain}
           data-q-tip={t('edit.clickToJump')}
-          onClick={() =>
-            peek(() => {
-              setSplitActiveCandidate(row.key);
-              void jumpToBlock(c.node_id, c.block_index);
-            })
-          }
+          onClick={() => pick(row.key)}
         >
           <span className={styles.candidateLine}>
             <span
@@ -305,14 +283,31 @@ export function SplitChaptersReviewBody({
 
   return (
     <ProofingReviewFrame
+      slots={slots}
       tool={tool}
       onClose={onClose}
-      phoneMode={phoneMode}
-      rulesView={rulesView}
-      onOpenRules={onOpenRules}
-      onScanPendingChange={onScanPendingChange}
-      refreshing={splitTool.scanPending && rows.length > 0}
-      onRescan={requestRescan}
+      showingPreview={preview}
+      setPreview={setPreview}
+      refreshing={splitTool.scanPending}
+      onRescan={() => void scanChapterBreaks({ force: true })}
+      preview={
+        <ProofingPreview
+          visible={!slots.compact || preview}
+          hit={hit}
+          version={report?.state_version}
+          position={hitIndex + 1}
+          total={candidates?.length ?? 0}
+          pending={splitTool.scanPending}
+          busy={busy || splitTool.scanPending}
+          excluded={excludedSet}
+          candidates={hit && byChapter.get(hit.nodeId)}
+          onPick={pick}
+          onToggle={(key, on) => checkSplitCandidates([key], on)}
+          onStep={(delta) => {
+            if (candidates?.length) pick(splitCandidateKey(candidates[(hitIndex + delta + candidates.length) % candidates.length]));
+          }}
+        />
+      }
       intro={<ToolIntro tool="chapters">{t('chapterSplit.intro')}</ToolIntro>}
       rules={<SplitRulesPane />}
       rulesSummary={ruleSummary}
@@ -344,12 +339,15 @@ export function SplitChaptersReviewBody({
         {dryRunError && (
           <span className={styles.errorText} role="alert" data-testid="split-plan-error">{dryRunError}</span>
         )}
-        <ProofingDraftsNote peek={peek} />
-        {!phoneMode && (
-          <span className={`${reviewStyles.reviewRuleLine} ${reviewStyles.reviewRuleSummary}`} title={ruleSummary}>
-            {ruleSummary}
-          </span>
+        {excludedKeys.length > 0 && (
+          <>
+            <QBadge>{tp('edit.skippedCount', excludedKeys.length)}</QBadge>
+            <QButton variant="ghost" size="xs" disabled={busy} onClick={() => checkSplitCandidates(excludedKeys, true)}>
+              {t('edit.selectAll')}
+            </QButton>
+          </>
         )}
+        <ProofingDraftsNote />
       </div>
 
       <ProofingReviewList

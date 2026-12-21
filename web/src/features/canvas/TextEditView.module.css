@@ -12,17 +12,6 @@
   overflow-anchor: none;
 }
 
-.edTextHead {
-  display: flex;
-  align-items: center;
-  min-height: var(--q-pane-header-h);
-  justify-content: center;
-  padding: var(--q-space-1) var(--q-space-4);
-  background: var(--q-bg-chrome);
-  border-block-end: var(--q-border-w) solid var(--q-border-subtle);
-  flex-shrink: 0;
-}
-
 .editorContainer {
   width: min(760px, 100%);
   min-width: 0;
@@ -37,43 +26,13 @@
   position: relative;
 }
 
-.editorHeader {
-  display: flex;
-  align-items: center;
-  gap: var(--q-space-2);
-  min-width: 0;
-}
-
-/* The chapter's title and size live on its title slip, so the actions sit at the end of the
-   row; a title shown here while the slip is unloaded keeps at least 64px beside them. */
-.editorHeaderActions {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  gap: 6px;
-  flex: 0 1 auto;
-  min-width: 0;
-  max-width: 100%;
-  margin-inline-start: auto;
-}
-
-.editorHeader > h2 + .editorHeaderActions {
-  max-width: calc(100% - 64px);
-}
-
-@container canvas-stage (max-width: 400px) {
-  .editorHeaderActions:has([data-q-slot='segmented-control']) .editorMarkupLabel {
-    display: none;
-  }
-}
-
 /* Text Edit: flat bench (no paper pool halo) under one continuous manuscript card. */
 .manuscriptStage {
   flex: 1 1 0;
   min-height: 0;
   padding-block-start: var(--q-space-4);
-  scroll-padding-top: 24px;
+  scroll-padding-block: 24px 80px;
+  padding-block-end: 80px;
   background-color: var(--q-bg-workbench);
   background-image: none;
   container-type: inline-size;
@@ -81,26 +40,21 @@
 }
 
 @container canvas-area (max-width: 860px) {
-  .edTextHead {
-    padding-inline: 12px;
-  }
-
   .manuscriptStage {
     padding-inline: 12px;
   }
 }
 
 @container canvas-area (max-width: 480px) {
-  .edTextHead {
-    padding: 4px 8px;
-  }
-
   .manuscriptStage {
     padding-inline: 8px;
   }
 }
 
 .manuscriptSheet {
+  /* Equal side margins keep a centered paragraph on the sheet's center line. The width fits the
+     four-button tool rail; the selection gutter and accent rule sit against the text edge. */
+  --ms-side: 136px;
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -117,17 +71,7 @@
   background-image: linear-gradient(to bottom, var(--q-accent-subtle), transparent var(--q-space-16));
 }
 
-/* Keep search and chapter actions together so a rotation cannot scroll one row
-   out of a nested header. The outer view can scroll on exceptionally short screens. */
 @container text-view (max-height: 220px) {
-  .edTextHead:has([data-q-slot='quick-find']) {
-    padding-block: 0;
-  }
-
-  .editorContainer:has([data-q-slot='quick-find']) {
-    gap: var(--q-space-1);
-  }
-
   .manuscriptStage {
     min-height: min(100%, var(--q-action-h-lg));
     padding-block-start: var(--q-space-1);
@@ -139,9 +83,6 @@
 }
 
 .msBlock {
-  /* Equal side margins keep a centered paragraph on the sheet's center line. The width fits the
-     three-button tool rail; the selection gutter and accent rule sit against the text edge. */
-  --ms-side: 104px;
   position: relative;
   padding-block: 3px;
   padding-inline: var(--ms-side);
@@ -154,53 +95,7 @@
   background: var(--q-bg-surface);
 }
 
-/* Split Chapters preview: a rule above a block where a chapter would start. It spans the block's
-   own width, so it lines up with the block highlight below it, starts its cue where the prose
-   starts, and never covers the block. */
-.msChapterBreak {
-  --ms-side: 104px;
-  display: flex;
-  align-items: center;
-  gap: var(--q-space-1);
-  margin-block: var(--q-space-2) var(--q-space-1);
-  padding: var(--q-space-05) calc(var(--ms-side) + var(--q-space-1));
-  border-block-start: var(--q-border-w-strong) dashed var(--q-border-strong);
-  font-size: var(--q-text-xs);
-  color: var(--q-ink-muted);
-  min-width: 0;
-}
 
-.msChapterBreakOn {
-  border-block-start-style: solid;
-  border-block-start-color: var(--q-accent-fill);
-  color: var(--q-accent);
-}
-
-.msChapterBreakActive {
-  background: var(--q-accent-subtle);
-}
-
-.msChapterBreakCue {
-  flex-shrink: 0;
-  font-weight: var(--q-weight-medium);
-}
-
-.msChapterBreakSep {
-  flex-shrink: 0;
-}
-
-.msChapterBreakTitle {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--q-ink-primary);
-}
-
-.msChapterBreakUntitled {
-  font-style: italic;
-  color: var(--q-ink-muted);
-}
 
 /* Accent rule in the left margin marks the block being edited. */
 .msBlock::before {
@@ -242,11 +137,6 @@
 /* A linked paragraph is a reading destination, not keyboard focus. */
 .msBlockFocused:not(.msBlockDirty)::before {
   background: var(--q-accent);
-}
-
-.msBlockKeepWithNext .msTools {
-  opacity: 1;
-  pointer-events: auto;
 }
 
 .msBlockMarker {
@@ -309,25 +199,11 @@
   pointer-events: auto;
 }
 
-/* Split Chapters adds a Scissors to the rail, so the side margins grow to hold four tools: the
-   rail reaches 128px in from the block edge and keeps the 8px clearance the three-tool rail has.
-   The dividers keep the same margins, so their cues still start where the prose starts. */
-@container manuscript (width > 600px) {
-  .splitRail .msBlock,
-  .splitRail .msChapterBreak {
-    --ms-side: 136px;
-  }
-}
-
 /* Compact panes keep symmetric prose margins and stand the block tools upright in the right
    margin. On short paragraphs the tools continue down the margin above later blocks. */
 @container manuscript (max-width: 600px) {
   .manuscriptSheet {
     padding: 16px 8px 22px 8px;
-  }
-
-  .msBlock,
-  .msChapterBreak {
     --ms-side: 36px;
   }
 
@@ -375,10 +251,6 @@
 @container manuscript (max-width: 400px) {
   .manuscriptSheet {
     padding: 14px 4px 20px 4px;
-  }
-
-  .msBlock,
-  .msChapterBreak {
     --ms-side: 30px;
   }
 
@@ -605,7 +477,7 @@
 /* With a review open, marks take the rules' colours on every accent: red for the text a change
    takes out, green for the text it puts in. A deletion drawn in After is text taken out, so it
    stays red; the picked change is ringed in ink. */
-.edReview .edHit {
+.proofingPaper .edHit {
   /* Back the translucent ink with the same surface as the rule chips so a selected or dirty
      paragraph cannot change the mark's contrast. */
   --mark-tint: var(--q-danger-subtle);
@@ -614,18 +486,18 @@
   box-shadow: inset 0 -1.5px 0 var(--q-danger);
 }
 
-.edReview .edHitResult {
+.proofingPaper .edHitResult {
   --mark-tint: var(--q-ok-subtle);
   color: var(--q-ok);
   box-shadow: inset 0 -1.5px 0 var(--q-ok);
 }
 
-.edReview .edHitCurrent {
+.proofingPaper .edHitCurrent {
   box-shadow: 0 0 0 1.5px var(--q-ink-primary);
 }
 
 .edHitSkipped,
-.edReview .edHitSkipped {
+.proofingPaper .edHitSkipped {
   background: transparent;
   box-shadow: inset 0 -1.5px 0 var(--q-border-strong);
   color: var(--q-ink-secondary);
@@ -897,8 +769,7 @@
 
   /* The touch controls and the field's outer focus line both need room in the margin. */
   @container manuscript (max-width: 600px) {
-    .msBlock,
-    .msChapterBreak {
+    .manuscriptSheet {
       --ms-side: calc(var(--q-control-h-sm) + var(--q-focus-w) + var(--q-focus-offset));
     }
 

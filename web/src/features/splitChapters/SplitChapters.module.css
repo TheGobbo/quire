@@ -162,3 +162,59 @@
 .errorText {
   color: var(--q-danger);
 }
+
+.msChapterBreak {
+  width: 100%;
+  background: transparent;
+  border: 0;
+  font: inherit;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: var(--q-space-1);
+  margin-block: var(--q-space-2) var(--q-space-1);
+  padding: var(--q-space-05) var(--q-space-1);
+  border-block-start: var(--q-border-w-strong) dashed var(--q-border-strong);
+  font-size: var(--q-text-xs);
+  color: var(--q-ink-muted);
+  min-width: 0;
+}
+
+.msChapterBreakOn {
+  border-block-start-color: var(--q-accent-fill);
+  color: var(--q-accent);
+}
+
+.msChapterBreakActive {
+  background: var(--q-accent-subtle);
+}
+
+.msChapterBreakCue {
+  flex-shrink: 0;
+  font-weight: var(--q-weight-medium);
+}
+
+.msChapterBreakSep {
+  flex-shrink: 0;
+}
+
+.msChapterBreakTitle {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--q-ink-primary);
+}
+
+.msChapterBreakUntitled {
+  font-style: italic;
+  color: var(--q-ink-muted);
+}
+
+.msChapterBreak:disabled {
+  cursor: default;
+}
+
+.msChapterBreak:enabled:hover {
+  background: var(--q-bg-hover);
+}

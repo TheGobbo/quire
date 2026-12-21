@@ -178,6 +178,7 @@ export interface QDialogProps {
    * return early while one is open (`data-q-confirm`), so a dropped book never acts behind it.
    */
   confirm?: boolean;
+  headerActions?: React.ReactNode;
   /** Hold all dismissals while a confirmed action cannot be cancelled. */
   dismissDisabled?: boolean;
   /** A render function gets `requestClose` so footer Close/Cancel buttons share every exit's rules. */
@@ -336,6 +337,7 @@ export function QDialog({
   dismissTutorialTarget,
   confirm = false,
   dismissDisabled = false,
+  headerActions,
   footer,
   dirtyGuard,
   children,
@@ -516,6 +518,7 @@ export function QDialog({
               <DialogDescription className={styles.dialogDesc}>{description}</DialogDescription>
             )}
           </div>
+          {!deferContent && headerActions}
           {!deferContent && (
             <Button
               type="button"
@@ -713,7 +716,7 @@ export function QSheet({
   }, [open, useModalDialog]);
 
   // For non-modal shell `auto` sheets: measure top-bar bottom and bind capture-phase Escape
-  // so shell sheets intercept Escape before bubble listeners such as QuickFindBar.
+  // so shell sheets intercept Escape before other bubble listeners.
   React.useEffect(() => {
     if (!open || useModalDialog) return;
 

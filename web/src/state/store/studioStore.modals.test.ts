@@ -6,6 +6,7 @@ import type { StudioModalKind, StudioStore } from './types';
 
 /** One opener and one closer per workspace dialog; typed so a new kind must be listed here. */
 const OPEN: Record<StudioModalKind, (s: StudioStore) => void> = {
+  proofing: (s) => s.setProofingTool('find'),
   exportManuscript: (s) => s.setExportManuscriptOpen(true),
   preset: (s) => s.setPresetDialogOpen(true),
   replaceSource: (s) => s.setReplaceSourceOpen(true),
@@ -25,6 +26,7 @@ const OPEN: Record<StudioModalKind, (s: StudioStore) => void> = {
 };
 
 const CLOSE: Record<StudioModalKind, (s: StudioStore) => void> = {
+  proofing: (s) => s.setProofingTool(null),
   exportManuscript: (s) => s.setExportManuscriptOpen(false),
   preset: (s) => s.setPresetDialogOpen(false),
   replaceSource: (s) => s.setReplaceSourceOpen(false),

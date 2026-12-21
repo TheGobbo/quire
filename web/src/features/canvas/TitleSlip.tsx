@@ -24,12 +24,10 @@ const NODE_KIND_KEYS: Record<NodeKind, MessageKey> = {
 const SLIP_KINDS: readonly NodeKind[] = ['chapter', 'front_matter', 'back_matter'];
 
 export interface ChapterTitleMarks {
-  /** Find and review marks on the title, drawn by `InlineRuns`. */
+  /** Find marks on the title, drawn by `InlineRuns`. */
   marks: readonly EditTextMark[] | undefined;
   /** The current Find match is in the title. */
   findHit: boolean;
-  /** Draw each mark's result instead of the current text. */
-  showAfter: boolean;
   footnoteLabel: string;
   onClickMark: (key: string) => void;
 }
@@ -42,7 +40,6 @@ export function ChapterTitleHeading({
   chapter,
   marks,
   findHit,
-  showAfter,
   footnoteLabel,
   onClickMark,
   variant,
@@ -60,7 +57,6 @@ export function ChapterTitleHeading({
       fallbackText={marks ? chapter.title : nodeDisplayTitle(chapter)}
       footnoteLabel={footnoteLabel}
       marks={marks}
-      showAfter={showAfter}
       onClickMark={onClickMark}
     />
   );

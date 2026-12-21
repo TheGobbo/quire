@@ -720,7 +720,7 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
     handle.dispose();
   });
 
-  it('a nav pane Edit Review opened still closes with it after the window narrows and widens', async () => {
+  it('proofing tools preserve the navigator preference across width changes', async () => {
     const mockClient = createMockClient();
     const handle = createStudioStore({
       createClient: async () => mockClient,
@@ -733,28 +733,24 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
     await store.getState().importManuscript(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
 
     store.getState().setLeftPaneOpen(false);
-    store.getState().setRightToolPanel('find');
-    expect(store.getState().leftPaneOpen).toBe(true);
-    expect(store.getState().editTool.leftPaneAutoOpened).toBe(true);
-
-    store.getState().fitLeftPaneToWidth(false);
-    store.getState().fitLeftPaneToWidth(true);
-    expect(store.getState().editTool.leftPaneAutoOpened).toBe(true);
-    store.getState().closeEditReview('close');
+    store.getState().setProofingTool('find');
     expect(store.getState().leftPaneOpen).toBe(false);
+    store.getState().setProofingTool('smart');
+    expect(store.getState().leftPaneOpen).toBe(false);
+    store.getState().setProofingTool(null);
 
-    // Closing review while narrow must also release the automatic pane before widening.
-    store.getState().setRightToolPanel('find');
+    // Closing proofing while narrow preserves the desktop preference.
+    store.getState().setProofingTool('find');
     store.getState().fitLeftPaneToWidth(false);
-    store.getState().closeEditReview('close');
+    store.getState().setProofingTool(null);
     store.getState().fitLeftPaneToWidth(true);
     expect(store.getState().leftPaneOpen).toBe(false);
 
-    // A manual toggle hands the pane to the person: closing review leaves it open.
-    store.getState().setRightToolPanel('find');
+    // A manual toggle still controls the navigator.
+    store.getState().setProofingTool('find');
     store.getState().setLeftPaneOpen(false);
     store.getState().setLeftPaneOpen(true);
-    store.getState().closeEditReview('close');
+    store.getState().setProofingTool(null);
     expect(store.getState().leftPaneOpen).toBe(true);
 
     handle.dispose();
@@ -1543,7 +1539,7 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
     await store.getState().importManuscript(makeFile('skips.epub', [0x50, 0x4b, 0x03, 0x04]));
 
     // Open Smart Typography review with skips across blocks and chapters.
-    store.getState().setRightToolPanel('smart');
+    store.getState().setProofingTool('smart');
     store.getState().patchEditTool({
       skippedKeys: ['1:0:0', '1:2:0', '2:0:0'],
       skipsResetChapter: null,
@@ -1577,20 +1573,16 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
     expect(store.getState().editTool.skipsResetChapter).toBe('Chapter 1');
 
     // Switching from Smart review to Find review clears skips.
-    store.getState().setRightToolPanel('find');
+    store.getState().setProofingTool('find');
     expect(store.getState().editTool.skippedKeys).toEqual([]);
 
     // Closing review via every close path clears skips consistently.
     for (const closeAction of [
-      () => store.getState().closeEditReview('close'),
-      () => store.getState().closeEditReview('return_to_quick'),
-      () => store.getState().setRightToolPanel(null),
-      () => store.getState().openQuickFind(),
-      () => store.getState().closeQuickFind(),
+      () => store.getState().setProofingTool(null),
       () => store.getState().setCanvasView('spread'),
       () => store.getState().setRibbonTab('design'),
     ]) {
-      store.getState().setRightToolPanel('find');
+      store.getState().setProofingTool('find');
       store.getState().patchEditTool({ skippedKeys: ['2:0:0'], skipsResetChapter: 'Chapter 2' });
       closeAction();
       expect(store.getState().editTool.skippedKeys).toEqual([]);

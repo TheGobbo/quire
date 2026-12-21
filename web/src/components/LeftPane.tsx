@@ -4,13 +4,12 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import type { BookDiagnostics, NodeSummary, SignaturePlan, StructureReport, VolumeEstimate } from '@/client/types';
 import { buildSignatureRuns } from '@/features/canvas/signatureRuns';
 import { revealCurrentSignature, useActiveSignature } from '@/features/canvas/useActiveSignature';
-import { type ProofingTool, proofingTool } from '@/features/editReview/proofingTools';
 import { SplitChaptersHint } from '@/features/splitChapters/SplitChaptersHint';
 import { SectionMenu } from '@/features/structure/SectionMenu';
 import { pageRefFormatter, useI18n } from '@/i18n';
 import { bulkBoilerplateIds, findAncestorIds, nodeDisplayTitle } from '@/state/structureTree';
-import { type LeftPaneTab, useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
-import { LazySlot, QBadge, QButton, QPendingSpinner, QSegmentedControl, QTree, QTreeItem } from '@/ui';
+import { type LeftPaneTab, useStudioShallow } from '@/state/studioStore';
+import { QBadge, QButton, QPendingSpinner, QSegmentedControl, QTree, QTreeItem } from '@/ui';
 import styles from './LeftPane.module.css';
 
 // Selection navigation runs through `onActivate` so clicking the already-selected chapter still navigates.
@@ -320,15 +319,8 @@ function useBookFolders(structure: StructureReport | null) {
   return { shelves, selectedVolId, expandedIds, setExpandedIds, isBookOpen, toggleBook, excludedOpen, setExcludedOpen };
 }
 
-/** The open proofing tool's rules pane, loaded on demand. */
-function ToolRulesPane({ tool }: { tool: ProofingTool }) {
-  const { RulesPane } = proofingTool(tool);
-  return <RulesPane tool={tool} />;
-}
-
 export function LeftPane({ onRequestClose }: { onRequestClose?: () => void } = {}) {
   const { t, tp, formatNumber } = useI18n();
-  const store = useStudioStoreApi();
   const {
     structure,
     isPdfProject,
@@ -339,7 +331,6 @@ export function LeftPane({ onRequestClose }: { onRequestClose?: () => void } = {
     activeVolumeId,
     pendingVolumeId,
     projectGen,
-    rightToolPanel,
     setLeftPaneTab,
     selectVolume,
   } = useStudioShallow((s) => ({
@@ -352,7 +343,6 @@ export function LeftPane({ onRequestClose }: { onRequestClose?: () => void } = {
     activeVolumeId: s.activeVolumeId,
     pendingVolumeId: s.pendingVolumeId,
     projectGen: s.projectGen,
-    rightToolPanel: s.rightToolPanel,
     setLeftPaneTab: s.setLeftPaneTab,
     selectVolume: s.selectVolume,
   }));
@@ -469,21 +459,6 @@ export function LeftPane({ onRequestClose }: { onRequestClose?: () => void } = {
           )}
         </div>
       </div>
-
-      {structure && rightToolPanel !== null && (
-        <LazySlot
-          resetKey={rightToolPanel}
-          onError={() => {
-            store.getState().setRightToolPanel(null);
-            store.getState().pushToast('danger', t('errorBoundary.title'), {
-              label: t('errorBoundary.reload'),
-              onClick: () => window.location.reload(),
-            });
-          }}
-        >
-          <ToolRulesPane tool={rightToolPanel} />
-        </LazySlot>
-      )}
 
       <div className={styles.leftPaneScroll} data-testid="left-pane-scroll">
         {!structure ? (
@@ -708,10 +683,7 @@ function ChaptersView({
     activeVolumeId,
     pendingVolumeId,
     selectedNodeId,
-    editFindBarOpen,
-    rightToolPanel,
-    reviewMatchCounts,
-    splitByNode,
+    nodeMatchCounts,
     selectNode,
     selectVolume,
     setNodeExcluded,
@@ -722,10 +694,7 @@ function ChaptersView({
     activeVolumeId: s.activeVolumeId,
     pendingVolumeId: s.pendingVolumeId,
     selectedNodeId: s.selectedNodeId,
-    editFindBarOpen: s.editFindBarOpen,
-    rightToolPanel: s.rightToolPanel,
-    reviewMatchCounts: s.editTool.nodeMatchCounts,
-    splitByNode: s.rightToolPanel === 'chapters' ? s.splitTool.scanReport?.by_node : undefined,
+    nodeMatchCounts: s.editTool.nodeMatchCounts,
     selectNode: s.selectNode,
     selectVolume: s.selectVolume,
     setNodeExcluded: s.setNodeExcluded,
@@ -738,15 +707,7 @@ function ChaptersView({
     () => (spreadDiagnostics ? compiledStartPages(spreadDiagnostics) : null),
     [spreadDiagnostics],
   );
-  // Split Chapters counts the chapter breaks each chapter holds; the text reviews count changes.
-  const nodeMatchCounts = useMemo(
-    () => splitByNode
-      ? Object.fromEntries(splitByNode.map((entry) => [entry.node_id, entry.candidates]))
-      : reviewMatchCounts,
-    [splitByNode, reviewMatchCounts],
-  );
-  const showMatchBadges = editFindBarOpen || rightToolPanel !== null;
-  const hasAnyMatchCounts = showMatchBadges && Object.keys(nodeMatchCounts).length > 0;
+  const showMatchBadges = Object.keys(nodeMatchCounts).length > 0;
   const { shelves, selectedVolId, expandedIds, setExpandedIds, isBookOpen, toggleBook, excludedOpen, setExcludedOpen } =
     folders;
 
@@ -826,7 +787,7 @@ function ChaptersView({
         sourceTitlePage={sourceTitlePageIds.has(node.id)}
         pending={pendingExclude.has(node.id)}
         matchCount={showMatchBadges ? (nodeMatchCounts[node.id] ?? 0) : null}
-        muteZeroMatch={hasAnyMatchCounts && (nodeMatchCounts[node.id] ?? 0) === 0}
+        muteZeroMatch={showMatchBadges && (nodeMatchCounts[node.id] ?? 0) === 0}
         toggleRef={toggleRef}
         onToggleExclude={toggleExcluded}
       />
@@ -839,7 +800,6 @@ function ChaptersView({
       pendingExclude,
       showMatchBadges,
       nodeMatchCounts,
-      hasAnyMatchCounts,
       toggleRef,
       toggleExcluded,
     ],

@@ -214,8 +214,8 @@ export function studioProbes(): TutorialSlice[] {
     imposition: { sewing_marks: { mode: 'none' } },
   }) as unknown as VolumeSettingsView;
   const out: TutorialSlice[] = [];
-  for (const view of [{ canvasView: 'spread' }, { canvasView: 'edit' }, { canvasView: 'edit', rightToolPanel: 'smart' }] as const) {
-    for (const activeModal of [null, { kind: 'bookOptions' }, { kind: 'imposeOptions' }] as const) {
+  for (const view of [{ canvasView: 'spread' }, { canvasView: 'edit' }] as const) {
+    for (const activeModal of [null, { kind: 'proofing', tool: 'smart' }, { kind: 'bookOptions' }, { kind: 'imposeOptions' }] as const) {
       for (const ribbonTab of ['manuscript', 'design', 'print'] as const) {
         for (const inspector of [
           { inspectorOpen: false, inspectorOpenSections: [] },

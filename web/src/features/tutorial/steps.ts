@@ -43,7 +43,6 @@ export type TutorialSlice = Pick<
   | 'textDrafts'
   | 'savingText'
   | 'smartTypographyCount'
-  | 'rightToolPanel'
   | 'ribbonTab'
   | 'ribbonSheetOpen'
   | 'activeModal'
@@ -80,7 +79,6 @@ export function tutorialSlice(s: StudioStore): TutorialSlice {
     textDrafts: s.textDrafts,
     savingText: s.savingText,
     smartTypographyCount: s.smartTypographyCount,
-    rightToolPanel: s.rightToolPanel,
     ribbonTab: s.ribbonTab,
     ribbonSheetOpen: s.ribbonSheetOpen,
     activeModal: s.activeModal,
@@ -665,7 +663,7 @@ export const STEPS: readonly TutorialStep[] = [
           (s.smartTypographyCount > starter.smartTypographyCount && undoDepth(s) > undoDepth(starter)),
         recheck: (s, previous) => undoDepth(s) < undoDepth(previous),
         cues: (s, env) =>
-          s.rightToolPanel === 'smart' && s.canvasView === 'edit'
+          s.activeModal?.kind === 'proofing' && s.activeModal.tool === 'smart' && s.canvasView === 'edit'
             ? [{
                 ...cue('btn-smart-apply', 'tutorial.row.compare', {
                   now: 'edit.resultViewNow', after: 'edit.resultViewAfter', command: 'edit.applySmart',

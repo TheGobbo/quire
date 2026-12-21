@@ -1,6 +1,3 @@
-/* Edit Proofing Workspace: Rules pane, Quick Find bar, and 3-column Review center */
-
-/* 1. LeftPane Rules Section */
 .rulesPane {
   display: flex;
   flex-direction: column;
@@ -139,11 +136,6 @@
   gap: var(--q-space-2);
 }
 
-.reviewBody > .scopeRow {
-  padding: var(--q-space-2) var(--q-space-3);
-  border-block-end: var(--q-border-w) solid var(--q-border-subtle);
-}
-
 .excludedNote {
   grid-column: 1 / -1;
   font-size: var(--q-text-xs);
@@ -156,7 +148,7 @@
   }
 }
 
-/* Find & Replace Rule Card inside LeftPane */
+/* Find & Replace Rule Card */
 .findRuleCard {
   display: flex;
   flex-direction: column;
@@ -224,214 +216,134 @@
   padding-inline: 0;
 }
 
-/* 2. Quick Find Bar inside TextEditView fixed head */
-.quickFindWrap {
-  container-type: inline-size;
-  container-name: quick-find;
-  width: 100%;
-}
-
-.quickFindBar {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto auto auto;
-  gap: 6px var(--q-space-2);
-  align-items: center;
-  padding: var(--q-space-2) var(--q-space-3);
-  border-radius: var(--q-radius-md);
-  background: var(--q-bg-surface);
-  border: 1px solid var(--q-border-strong);
-  box-shadow: var(--q-shadow-sm);
-}
-
-/* Give the query and replacement the same column, even as result counts change. */
-.quickFindRow1,
-.quickFindRow2 {
+.actionSlot {
   display: contents;
 }
 
-.quickFindInputWrap {
-  grid-column: 1;
-  min-width: 0;
-}
-
-.quickFindInputWrap > [data-q-slot='input-field'] {
-  width: 100%;
-}
-
-.quickFindBar > [data-q-slot='segmented-control'] {
-  grid-row: 2;
-  grid-column: 2 / 4;
-  justify-self: center;
-}
-
-.quickFindBar > .reviewDraftsBtn {
-  grid-column: 1 / -1;
-  justify-self: start;
-}
-
-.quickFindInputNoMatch input {
-  border-color: var(--q-danger) !important;
-}
-
-.quickFindReadout {
-  font-size: var(--q-text-sm);
-  font-variant-numeric: tabular-nums;
-  color: var(--q-ink-secondary);
-  white-space: nowrap;
-  min-width: 56px;
-  text-align: center;
-}
-
-.quickFindReadoutZero {
-  color: var(--q-danger);
-  font-weight: 600;
-}
-
-.quickFindOptionsSlot,
-.quickFindReviewWrap {
-  display: inline-flex;
-  align-items: center;
-  flex-shrink: 0;
-}
-
-.quickFindActions {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  flex-shrink: 0;
-  margin-inline-start: auto;
-}
-
-@container text-view (max-height: 220px) {
-  .quickFindBar {
-    padding: var(--q-space-1) 0;
-    row-gap: var(--q-space-1);
-    background: transparent;
-    border: none;
-    box-shadow: none;
-  }
-}
-
-@container quick-find (max-width: 520px) {
-  .quickFindBar {
-    /* Changing the match count must not move either field while typing. */
-    grid-template-columns: minmax(0, 1fr) minmax(0, max(224px, 58%));
-  }
-
-  .quickFindBar > [data-q-slot='segmented-control'] {
-    grid-row: 1;
-    grid-column: 1 / -1;
-    justify-self: start;
-  }
-
-  .quickFindRow2 .quickFindActions {
-    grid-column: 2;
-    max-width: 100%;
-    align-items: stretch;
-  }
-
-  .quickFindRow2 .quickFindActions button {
-    white-space: normal;
-  }
-
-  .quickFindOptionsSlot {
-    justify-self: end;
-  }
-
-  .quickFindReadout {
-    grid-column: 1;
-    text-align: start;
-  }
-}
-
-@container quick-find (max-width: 350px) {
-  .quickFindBar {
-    grid-template-columns: minmax(0, 1fr) auto;
-  }
-
-  .quickFindInputWrap,
-  .quickFindRow1 .quickFindActions,
-  .quickFindRow2 .quickFindActions {
-    grid-column: 1 / -1;
-  }
-
-  .quickFindReadout {
-    grid-column: 2;
-  }
-
-  .quickFindOptionsSlot {
-    justify-self: start;
-  }
-}
-
-/* Phone Quick Find keyboard-open collapse (0px text shift via fixed bottom margin spacer) */
-.quickFindWrap[data-kb-collapse] .reviewDraftsBtn,
-.quickFindWrap[data-kb-collapse] .quickFindOptionsSlot,
-.quickFindWrap[data-kb-collapse] .quickFindReviewWrap {
-  display: none;
-}
-
-.quickFindWrap[data-kb-collapse] .quickFindRow1,
-.quickFindWrap[data-kb-collapse] .quickFindRow2 {
+.studio,
+.reviewBody,
+.preview {
   display: flex;
-  grid-column: 1 / -1;
-  align-items: center;
-  gap: var(--q-space-1);
-}
-
-.quickFindWrap[data-kb-collapse] .quickFindInputWrap {
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
   flex: 1;
 }
 
-.quickFindWrap[data-kb-collapse='query'] .quickFindRow2 {
-  display: none;
+.studio {
+  gap: var(--q-space-3);
 }
 
-.quickFindWrap[data-kb-collapse='query'] {
-  margin-block-end: 92px;
-}
-
-.quickFindWrap[data-kb-collapse='replace'] {
-  margin-block-end: 46px;
-}
-
-/* 3. Center Review Column (3-column Proofing Center) */
-.reviewPanel {
+.toolbar,
+.previewBar,
+.stepper {
   display: flex;
-  flex-direction: column;
-  height: 100%;
-  min-width: 0;
+  align-items: center;
+  gap: var(--q-space-2);
+  flex-wrap: wrap;
+  font-size: var(--q-text-xs);
+}
+
+.columns {
+  display: grid;
+  grid-template-columns: minmax(340px, min(38%, 390px)) minmax(0, 1fr);
+  gap: var(--q-space-3);
+  flex: 1;
   min-height: 0;
-  background: var(--q-bg-chrome);
-  border-inline-end: 1px solid var(--q-border-subtle);
-  container: edit-review / size;
+}
+
+.reviewBody,
+.preview {
+  border-radius: var(--q-radius-md);
+  border: var(--q-border-w) solid var(--q-border-subtle);
+  overflow: hidden;
 }
 
 .reviewBody {
-  overflow-y: auto;
-  display: flex;
-  flex-direction: column;
-  height: 100%;
-  min-width: 0;
+  container: edit-review / size;
+}
+
+.preview[hidden],
+.reviewBody[hidden] {
+  display: none;
+}
+
+.settings {
+  flex: 0 1 auto;
+  overflow: auto;
   min-height: 0;
+  max-height: 68%;
 }
 
-.reviewBodyPhone {
-  container-type: inline-size;
-  container-name: edit-review;
-  background: var(--q-bg-chrome);
+.settings .scopeRow {
+  padding: var(--q-space-2);
 }
 
-.reviewRulesHost {
-  flex: 1 1 0;
+.previewBar {
+  padding: var(--q-space-2);
+  border-block-end: var(--q-border-w) solid var(--q-border-subtle);
+}
+
+.previewTitle {
+  flex: 1 1 100px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.stepper {
+  flex-wrap: nowrap;
+  font-variant-numeric: tabular-nums;
+  gap: var(--q-space-1);
+}
+
+.emptyPreview {
+  margin: auto;
+  color: var(--q-ink-muted);
+  font-size: var(--q-text-sm);
+}
+
+.previewStage {
+  flex: 1;
   min-height: 0;
-  overflow-y: auto;
+  overflow: auto;
+  background: var(--q-bg-workbench);
+  padding: clamp(8px, 2vw, 24px);
+  overflow-anchor: none;
 }
 
-/* The phone Rules sub-view keeps the sheet's side gutter, like the intro and scope rows. */
-.reviewRulesHost .rulesPane {
-  padding-inline: var(--q-space-3);
-  border-block-end: 0;
+.previewStage > article {
+  background: var(--q-bg-card);
+  border: var(--q-border-w) solid var(--q-border-subtle);
+  border-radius: var(--q-radius-md);
+  max-width: 68ch;
+  min-height: 100%;
+  margin: auto;
+  padding: clamp(12px, 3vw, 40px);
+  overflow-wrap: anywhere;
+}
+
+.previewStage h2 {
+  font-family: var(--q-font-serif);
+  margin-block: 0 var(--q-space-4);
+}
+
+.previewStage article [data-proof-block] > div {
+  cursor: auto;
+}
+
+@media (max-width: 760px) {
+  .columns {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .toolbar {
+    justify-content: space-between;
+  }
+
+  .previewTitle {
+    flex-basis: 100%;
+  }
 }
 
 .reviewRuleLineBtn {
@@ -440,7 +352,7 @@
   justify-content: space-between;
   gap: 8px;
   width: 100%;
-  min-height: 44px;
+  min-height: var(--q-action-h);
   padding: 6px 12px;
   border: 0;
   border-block-end: 1px solid var(--q-border-subtle);
@@ -464,58 +376,9 @@
   box-shadow: var(--q-focus-shadow-inset);
 }
 
-.reviewFooterPhone {
-  min-height: calc(56px + env(safe-area-inset-bottom, 0px));
-  padding: 8px 12px calc(8px + env(safe-area-inset-bottom, 0px));
-}
-
-.reviewFooterPhone > button:last-child {
-  min-width: min(216px, 62%);
-}
-
-.reviewHeader {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  min-height: var(--q-pane-header-h);
-  padding-inline: var(--q-space-3);
-  border-block-end: var(--q-border-w) solid var(--q-border-subtle);
-  flex-shrink: 0;
-}
-
-.reviewHeaderTitle {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--q-space-2);
-  min-width: 0;
-}
-
-.reviewTitle {
-  margin: 0;
-  font-size: var(--q-text-md);
-  line-height: var(--q-leading-md);
-  font-weight: var(--q-weight-strong);
-  color: var(--q-ink-primary);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.reviewHeaderActions {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  flex-shrink: 0;
-}
-
-.reviewRuleLine {
-  flex: 1 1 6rem;
-  text-align: end;
-  color: var(--q-ink-muted);
-}
-
 .reviewRuleSummary {
+  margin-inline-start: auto;
+  color: var(--q-ink-secondary);
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -554,7 +417,7 @@
   --group-h: 38px;
   position: relative;
   flex: 1 1 0;
-  min-height: 76px;
+  min-height: min(76px, 25cqh);
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -831,64 +694,9 @@
   box-sizing: border-box;
 }
 
-.reviewFooter {
-  display: flex;
-  align-items: stretch;
-  justify-content: space-between;
-  gap: 8px;
-  padding: var(--q-pane-footer-pad) var(--q-space-3);
-  border-block-start: var(--q-border-w) solid var(--q-border-subtle);
-  background: var(--q-bg-chrome);
-  flex-shrink: 0;
-}
-
-/* The apply label grows with the locale and the change count: it wraps inside its button rather
-   than running past the panel edge. */
-.reviewFooter > button {
-  white-space: normal;
-  text-align: center;
-}
-
 @media (pointer: coarse) {
   .changeRowAction {
     opacity: 1;
-  }
-}
-
-/* A short dock has room for a row or two. Do not pin a second copy of the group over them. */
-@container edit-review (max-height: 280px) {
-  .reviewStickyHead,
-  .reviewRuleLine {
-    display: none;
-  }
-
-  .reviewTotalsRow {
-    padding: var(--q-space-05) var(--q-space-2);
-  }
-
-  .reviewStickyHead + .reviewTree > div {
-    margin-block-start: 0;
-  }
-
-  .reviewListHost {
-    min-height: 40px;
-  }
-
-  .reviewHeader {
-    min-height: var(--q-action-h);
-  }
-
-  .reviewBody > .scopeRow,
-  .reviewFooter {
-    padding: var(--q-space-05) var(--q-space-2);
-    row-gap: 0;
-  }
-}
-
-/* Apply and the chapter rows already show the selected counts. Keep warnings and drafts. */
-@container edit-review (max-height: 225px) {
-  .reviewTotalsRow:not(:has(.reviewStatusNote, .reviewDraftsBtn)) {
-    display: none;
   }
 }
 

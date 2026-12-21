@@ -438,7 +438,7 @@ export async function fetchAllSamplePages<T>(
 }
 
 /**
- * Quick Find's report with every match of the open chapter. The first read keeps the query's
+ * The ribbon search report with every match of the open chapter. The first read keeps the query's
  * scope for counts. Keep the scope for shared captions on later pages too.
  * Stepping back into a chapter needs its last
  * match, so a failed page cannot turn the first page into the whole chapter.
@@ -479,27 +479,12 @@ export async function readChapterMatches(
 export function sameReviewSelection(before: StudioState, after: StudioState): boolean {
   const a = before.editTool;
   const b = after.editTool;
-  return before.projectGen === after.projectGen && before.rightToolPanel === after.rightToolPanel &&
+  return before.projectGen === after.projectGen && before.activeModal === after.activeModal &&
     before.selectedNodeId === after.selectedNodeId && before.activeVolumeId === after.activeVolumeId &&
     a.rescanToken === b.rescanToken && a.scope === b.scope && a.enabledRules === b.enabledRules &&
     a.findQuery === b.findQuery && a.replaceText === b.replaceText &&
     a.caseSensitive === b.caseSensitive && a.wholeWord === b.wholeWord &&
     a.includeTitles === b.includeTitles;
-}
-
-/**
- * What Text view does with its marks while the open chapter's samples load. Marks are keyed by
- * block index, so another chapter's marks would land on this chapter's blocks: they go at once.
- * The same chapter keeps its marks through a rescan, so they do not flicker.
- */
-export function chapterMarksAction(
-  loaded: { key: string; nodeId: number } | null,
-  wantedKey: string | null,
-  activeNodeId: number | null,
-): 'build' | 'keep' | 'clear' {
-  if (wantedKey === null) return 'clear';
-  if (loaded?.key === wantedKey) return 'build';
-  return loaded !== null && loaded.nodeId === activeNodeId ? 'keep' : 'clear';
 }
 
 /** Returns the distinct node IDs referenced by `skippedKeys`. */

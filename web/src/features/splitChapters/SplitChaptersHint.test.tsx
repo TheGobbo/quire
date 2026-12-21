@@ -1,3 +1,4 @@
+import { proofingToolOf } from '@/state/store/helpers';
 // @vitest-environment happy-dom
 import { act, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -98,9 +99,9 @@ it('the Chapters tab offers Split Chapters under a lone long chapter while the t
     'This book reads as one long chapter. Find where its chapters begin.',
   );
   await click('pane-split-chapters-hint-open');
-  expect(state().rightToolPanel).toBe('chapters');
+  expect(proofingToolOf(state())).toBe('chapters');
   expect(find('pane-split-chapters-hint')).toBeNull();
-  await act(async () => state().closeEditReview('close'));
+  await act(async () => state().setProofingTool(null));
   expect(find('pane-split-chapters-hint')).not.toBeNull();
 
   becomes(makeEpubReport());
@@ -111,7 +112,7 @@ it('the Chapters tab offers Split Chapters under a lone long chapter while the t
   expect(find('pane-split-chapters-hint')).toBeNull();
 });
 
-it('the ribbon dot points to Split Chapters only while the tool is closed', async () => {
+it('the ribbon dot points to Split Chapters and opens its dialog', async () => {
   const { state, find, click } = await mount(
     oneLongChapter(),
     <ManuscriptTab />,
@@ -122,11 +123,9 @@ it('the ribbon dot points to Split Chapters only while the tool is closed', asyn
     'This book reads as one long chapter. Find where its chapters begin.',
   );
   await click('ribbon-split-chapters');
-  expect(state().rightToolPanel).toBe('chapters');
-  expect(button().getAttribute('aria-pressed')).toBe('true');
-  expect(find('split-chapters-hint')).toBeNull();
-  await click('ribbon-split-chapters');
-  expect(state().rightToolPanel).toBeNull();
+  expect(proofingToolOf(state())).toBe('chapters');
+  await act(async () => state().setProofingTool(null));
+  expect(proofingToolOf(state())).toBeNull();
   expect(find('split-chapters-hint')).not.toBeNull();
 });
 
@@ -139,7 +138,7 @@ it.each([
   await act(async () => state().openInspector({ addSections: ['warnings'] }));
   expect(find('inspector-joined-spine-files')?.textContent ?? null).toBe(line);
   await click('inspector-split-chapters-hint-open');
-  expect(state().rightToolPanel).toBe('chapters');
+  expect(proofingToolOf(state())).toBe('chapters');
 });
 
 it.each([
@@ -167,10 +166,10 @@ it('Split into Books leads a one-chapter book to Split Chapters through its unsa
   await act(async () => setInputValue(find('split-subtitle-pattern') as HTMLInputElement, 'Part {n}'));
   await click('split-books-split-chapters-hint-open');
   expect(find('dialog-dirty-discard')).not.toBeNull();
-  expect(state().rightToolPanel).toBeNull();
+  expect(proofingToolOf(state())).toBeNull();
   await click('dialog-dirty-discard');
   expect(find('split-books-dialog')).toBeNull();
-  expect(state().rightToolPanel).toBe('chapters');
+  expect(proofingToolOf(state())).toBe('chapters');
 });
 
 it('Split into Books says nothing about Split Chapters on a book that has its chapters', async () => {

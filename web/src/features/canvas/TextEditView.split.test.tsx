@@ -51,8 +51,7 @@ function splitChapter(): ChapterView {
   };
 }
 
-/** Mounts the Text view on `chapter`, with Split Chapters open unless `splitTool` is false. */
-async function mount(chapter: ChapterView = splitChapter(), { splitTool = true } = {}) {
+async function mount(chapter: ChapterView = splitChapter()) {
   const report = makeEpubReport({
     bounds: {
       ...TEST_CONTRACT_BOUNDS,
@@ -73,7 +72,6 @@ async function mount(chapter: ChapterView = splitChapter(), { splitTool = true }
   await state().connectClient();
   await state().importManuscript(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
   await state().selectNode(1, true);
-  if (splitTool) state().setRightToolPanel('chapters');
   const host = document.body.appendChild(document.createElement('div'));
   const root = createRoot(host);
   onTestFinished(() => {
@@ -160,17 +158,10 @@ it('a paragraph offers the title or untitled choice only where the core says it 
   }
 });
 
-it('outside Split Chapters no block draws a Scissors, and opening the tool draws them', async () => {
-  const { find, state } = await mount(splitChapter(), { splitTool: false });
-  const indices = splitChapter().blocks.map((block) => block.index);
-  const withScissors = () => indices.filter((index) => find(`split-chapter-1-${index}`) !== null);
-  for (const index of indices) expect(find(`delete-block-1-${index}`), `block ${index}`).not.toBeNull();
-  expect(withScissors()).toEqual([]);
-  await act(async () => state().setRightToolPanel('chapters'));
-  expect(withScissors()).toEqual(indices);
-  for (const panel of ['find', 'smart'] as const) {
-    await act(async () => state().setRightToolPanel(panel));
-    expect(withScissors(), panel).toEqual([]);
+it('offers spot splitting independently of the proofing dialog', async () => {
+  const { find } = await mount();
+  for (const { index } of splitChapter().blocks) {
+    expect(find(`split-chapter-1-${index}`)).not.toBeNull();
   }
 });
 

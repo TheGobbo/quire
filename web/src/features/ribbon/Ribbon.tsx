@@ -7,6 +7,7 @@ import {
   useRef,
   useState,
 } from 'react';
+import { flushSync } from 'react-dom';
 import { DEFAULT_FONT_FAMILY } from '@/client/fontSummary';
 import { CanvasViewSwitch, TopBarEnd, TopBarStart } from '@/components/TopBar';
 import styles from '@/components/studio.module.css';
@@ -29,6 +30,7 @@ import {
   QToolbarVariantProvider,
   useMediaQuery,
   usePhoneLayout,
+  modalDialogOpen,
 } from '@/ui';
 import { DesignTab } from './DesignTab';
 import { FileTab } from './FileTab';
@@ -104,7 +106,7 @@ export function Ribbon() {
     capabilities: s.capabilities,
     ribbonTab: s.ribbonTab,
     ribbonCollapsed: s.ribbonCollapsed,
-    sidePanel: s.inspectorOpen || (s.canvasView === 'edit' && (s.editFindBarOpen || s.rightToolPanel !== null)),
+    sidePanel: s.inspectorOpen,
     ribbonSheetOpen: s.ribbonSheetOpen,
     diagnostics: s.diagnostics,
     imposedOutput: selectCurrentSheets(s),
@@ -132,14 +134,33 @@ export function Ribbon() {
   const phoneJustSwitched = useRef(false);
   const compactTabs = useMediaQuery('(max-width: 560px)');
   const isPhone = usePhoneLayout();
-  // Leave room for both search rows and the manuscript, or for the Craft Inspector beside the
-  // guide, in short landscape windows. A tab click can reveal the ribbon without saving this
-  // temporary fold as a preference.
+  // Leave room for the Craft Inspector beside the guide in short landscape windows.
+  // A tab click or Find can reveal the ribbon without saving the fold as a preference.
   const shortWindow = useMediaQuery('(max-height: 409px)') && sidePanel;
   const [revealed, setRevealed] = useState(false);
   if (revealed && !shortWindow) setRevealed(false);
   const ribbonCollapsed = foldedByUser || (shortWindow && !revealed);
 
+  useEffect(() => {
+    const find = (event: KeyboardEvent) => {
+      if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== 'f' || event.isComposing ||
+        event.defaultPrevented || modalDialogOpen(event)) return;
+      const s = store.getState();
+      if (s.canvasView !== 'edit' || !s.capabilities.can_edit_text || s.activeModal) return;
+      event.preventDefault();
+      if (isPhone) {
+        s.setProofingTool('find');
+        return;
+      }
+      flushSync(() => {
+        s.setRibbonTab('manuscript');
+        setRevealed(true);
+      });
+      document.querySelector<HTMLInputElement>('#ribbon-search')?.select();
+    };
+    window.addEventListener('keydown', find);
+    return () => window.removeEventListener('keydown', find);
+  }, [store, isPhone]);
   // Shell-mounted file inputs and Manuscript dialogs so closing a phone tab sheet never drops a pick or dialog.
   const bookInputRef = useRef<HTMLInputElement | null>(null);
   const openFile = () => bookInputRef.current?.click();
@@ -216,7 +237,7 @@ export function Ribbon() {
       case 'file':
         return <FileTab onOpen={openFile} />;
       case 'manuscript':
-        return <ManuscriptTab />;
+        return <ManuscriptTab inSheet />;
       case 'design':
         return <DesignTab fontFamilies={fontFamilies} />;
       case 'print':

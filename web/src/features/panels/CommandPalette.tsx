@@ -55,7 +55,7 @@ export function binderyMarkFor(terms: readonly string[], names: Record<BinderyMa
 }
 
 /**
- * Ctrl+K / Cmd+K Quick Find palette: searches every setting, dialog, and bindery workflow
+ * Ctrl+K / Cmd+K command palette: searches every setting, dialog, and bindery workflow
  * by plain-language synonyms and jumps directly there with the shared spotlight beacon.
  */
 export function CommandPalette() {
@@ -82,8 +82,7 @@ export function CommandPalette() {
     setRibbonTab,
     setBookOptionsOpen,
     setSignaturesDialogOpen,
-    setRightToolPanel,
-    openQuickFind,
+    setProofingTool,
     openSplitChapters,
     setImagesModalOpen,
     setPageDesignTarget,
@@ -120,8 +119,7 @@ export function CommandPalette() {
     setRibbonTab: s.setRibbonTab,
     setBookOptionsOpen: s.setBookOptionsOpen,
     setSignaturesDialogOpen: s.setSignaturesDialogOpen,
-    setRightToolPanel: s.setRightToolPanel,
-    openQuickFind: s.openQuickFind,
+    setProofingTool: s.setProofingTool,
     openSplitChapters: s.openSplitChapters,
     setImagesModalOpen: s.setImagesModalOpen,
     setPageDesignTarget: s.setPageDesignTarget,
@@ -704,7 +702,7 @@ export function CommandPalette() {
         requiresCapability: 'can_edit_text',
         run: () => {
           setRibbonTab('manuscript');
-          setRightToolPanel('smart');
+          setProofingTool('smart');
         },
       },
       {
@@ -717,7 +715,7 @@ export function CommandPalette() {
         requiresCapability: 'can_edit_text',
         run: () => {
           setRibbonTab('manuscript');
-          openQuickFind();
+          setProofingTool('find');
         },
       },
       {
@@ -954,8 +952,7 @@ export function CommandPalette() {
     setRibbonTab,
     setBookOptionsOpen,
     setSignaturesDialogOpen,
-    setRightToolPanel,
-    openQuickFind,
+    setProofingTool,
     openSplitChapters,
     setImagesModalOpen,
     setPageDesignTarget,

@@ -1,5 +1,5 @@
 import { useMemo } from 'react';
-import type { SmartRule } from '@/client/types';
+import type { ReplaceReport, SmartRule, TypographyCleanReport } from '@/client/types';
 import { useI18n } from '@/i18n';
 import { useStudioShallow } from '@/state/studioStore';
 import { QCheckbox, QInput } from '@/ui';
@@ -7,11 +7,11 @@ import { formatRulePair, SMART_RULES, visibleWhitespace } from './editReviewMode
 import { FindOptionsBar } from './FindOptionsBar';
 import styles from './EditReview.module.css';
 
-/**
- * Rules & Find controls mounted inside `LeftPane` (desktop 3-column proofing)
- * or inline inside `TextDiffReviewBody` (compact phone sheets).
- */
-export function EditRulesPane({ tool }: { tool: 'smart' | 'find' }) {
+export function EditRulesPane({ tool, report, pending }: {
+  tool: 'smart' | 'find';
+  report?: TypographyCleanReport | ReplaceReport;
+  pending: boolean;
+}) {
   const { t, formatNumber } = useI18n();
   const { editTool, patchEditTool } = useStudioShallow((s) => ({
     editTool: s.editTool,
@@ -26,6 +26,7 @@ export function EditRulesPane({ tool }: { tool: 'smart' | 'find' }) {
     (enabledSet.size === SMART_RULES.length && hasSkipped);
 
   if (tool === 'smart') {
+    const smart = report && 'substitutions' in report ? report : undefined;
     const selectRules = (enabledRules: SmartRule[]) =>
       patchEditTool({
         enabledRules,
@@ -33,10 +34,7 @@ export function EditRulesPane({ tool }: { tool: 'smart' | 'find' }) {
         skippedKeys: [],
         skipsResetChapter: null,
       });
-    const totalSmart = SMART_RULES.reduce(
-      (sum, r) => sum + (enabledSet.has(r) ? (editTool.smartByRule[r] ?? 0) : 0),
-      0,
-    );
+    const totalSmart = smart?.substitutions ?? 0;
     const activeIncluded = Math.max(0, totalSmart - editTool.skippedKeys.length);
 
     return (
@@ -62,12 +60,12 @@ export function EditRulesPane({ tool }: { tool: 'smart' | 'find' }) {
           </div>
 
           {SMART_RULES.map((rule) => {
-            const count = editTool.smartByRule[rule] ?? 0;
+            const count = smart?.by_rule?.[rule] ?? 0;
             const enabled = enabledSet.has(rule);
             const active = enabled && enabledSet.size === 1;
             const label = t(`edit.rule.${rule}`);
             const only = t('edit.onlyRule', { rule: label });
-            const pair = formatRulePair(rule, editTool.smartRuleExamples);
+            const pair = formatRulePair(rule, smart?.first_sample_by_rule);
             return (
               <div
                 key={rule}
@@ -116,16 +114,16 @@ export function EditRulesPane({ tool }: { tool: 'smart' | 'find' }) {
       <div className={styles.findRuleCard}>
         <div
           className={styles.findPreviewRow}
-          aria-busy={editTool.scanPending ? true : undefined}
+          aria-busy={pending ? true : undefined}
           data-testid="find-rule-preview"
         >
-          {editTool.findScannedQuery ? (
+          {editTool.findQuery ? (
             <span className={styles.findPreviewPair}>
               <span
                 className={`${styles.findPreviewChip} ${styles.findPreviewChipDel}`}
                 data-q-user-text=""
               >
-                {visibleWhitespace(editTool.findScannedQuery)}
+                {visibleWhitespace(editTool.findQuery)}
               </span>
               <span className={styles.changeArrow} aria-hidden="true">
                 →
@@ -134,19 +132,20 @@ export function EditRulesPane({ tool }: { tool: 'smart' | 'find' }) {
                 className={`${styles.findPreviewChip} ${styles.findPreviewChipIns}`}
                 data-q-user-text=""
               >
-                {visibleWhitespace(editTool.findScannedReplacement)}
+                {visibleWhitespace(editTool.replaceText)}
               </span>
             </span>
           ) : (
             <span className={styles.findPreviewEmpty}>{t('edit.findPlaceholder')}</span>
           )}
-          {editTool.findTotalCount !== null && editTool.findScannedQuery && (
-            <span className={styles.ruleCount}>{formatNumber(editTool.findTotalCount, 0)}</span>
+          {report && 'replacements' in report && (
+            <span className={styles.ruleCount}>{formatNumber(report.replacements, 0)}</span>
           )}
         </div>
 
         <div className={styles.findInputsStack}>
           <QInput
+            id="proofing-search"
             label={t('edit.findLabel')}
             value={editTool.findQuery}
             placeholder={t('edit.findPlaceholder')}
@@ -154,6 +153,7 @@ export function EditRulesPane({ tool }: { tool: 'smart' | 'find' }) {
             onChange={(val) =>
               patchEditTool({
                 findQuery: val,
+                currentOccurrenceKey: null,
                 skippedKeys: [],
                 skipsResetChapter: null,
               })

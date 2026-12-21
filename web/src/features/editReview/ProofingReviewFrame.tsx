@@ -1,218 +1,159 @@
-import { type ComponentType, type ReactNode, type Ref, useEffect, useMemo, useState } from 'react';
-import { useI18n, type MessageKey } from '@/i18n';
+import { createPortal } from 'react-dom';
+import { type ReactNode, type Ref, useEffect, useMemo, useRef, useState } from 'react';
+import { useI18n } from '@/i18n';
 import { ruleAwaitsText } from '@/state/store/helpers';
-import { type StudioStore, useStudioSelector, useStudioShallow } from '@/state/studioStore';
-import { QButton, QPendingSpinner, QWindowedList, type QWindowedListHandle } from '@/ui';
-import { ChevronRight, type IconProps, Quote, RefreshCw, Replace, Scissors, X } from '@/ui/icons';
+import { type ProofingTool, useStudioShallow } from '@/state/studioStore';
+import {
+  QButton, QPendingSpinner, QSegmentedControl, QWindowedList, type QWindowedListHandle,
+} from '@/ui';
+import { ChevronDown, ChevronRight, RefreshCw } from '@/ui/icons';
 import { EditScope } from './EditScope';
-import { proofingTool, type ProofingTool } from './proofingTools';
 import styles from './EditReview.module.css';
 
-interface ProofingChrome {
-  icon: ComponentType<IconProps>;
-  /** Test id of the panel root (desktop column) or sheet (phone). */
-  dialogTestId: string;
-  rescanTestId: string;
-  /** Ribbon button that opens the tool; focus returns there on close. */
-  ribbonTestId: string;
-  /** Phone sheet title while the Rules sub-view is open; the tool title when absent. */
-  rulesTitleKey?: MessageKey;
-  /** Rescan stays disabled until the tool has something to scan. */
-  canRescan?: (s: StudioStore) => boolean;
-  /** Escape hands the query back to Quick Find, which takes focus itself. */
-  escapeReturnsToQuickFind?: boolean;
+export const proofingTools = {
+  find: { title: 'edit.findReplace', id: 'find-replace-dialog', rescan: 'btn-replace-dry-run' },
+  smart: { title: 'edit.smartTypography', id: 'smart-typography-dialog', rescan: 'btn-smart-dry-run' },
+  chapters: { title: 'chapterSplit.title', id: 'split-chapters-panel', rescan: 'btn-split-chapters-rescan' },
+} as const;
+
+export interface ProofingReviewBodyProps<T extends ProofingTool> {
+  tool: T;
+  slots: {
+    compact: boolean;
+    header: HTMLElement | null;
+    footer: HTMLElement | null;
+    mobileSwitcher: ReactNode;
+  };
+  onClose: () => void;
 }
 
-/** Per-tool header and focus details, loaded with the Review panel rather than the Studio. */
-export const PROOFING_CHROME: Record<ProofingTool, ProofingChrome> = {
-  smart: {
-    icon: Quote,
-    dialogTestId: 'smart-typography-dialog',
-    rescanTestId: 'btn-smart-dry-run',
-    ribbonTestId: 'ribbon-smart-typography',
-    rulesTitleKey: 'edit.rulesHeading',
-  },
-  find: {
-    icon: Replace,
-    dialogTestId: 'find-replace-dialog',
-    rescanTestId: 'btn-replace-dry-run',
-    ribbonTestId: 'ribbon-find-replace',
-    canRescan: (s) => Boolean(s.editTool.findQuery),
-    escapeReturnsToQuickFind: true,
-  },
-  chapters: {
-    icon: Scissors,
-    dialogTestId: 'split-chapters-panel',
-    rescanTestId: 'btn-split-chapters-rescan',
-    ribbonTestId: 'ribbon-split-chapters',
-    rulesTitleKey: 'edit.rulesHeading',
-    canRescan: (s) => !ruleAwaitsText(s.splitTool.rule),
-  },
-};
-
-const ALWAYS = () => true;
-
-/** Header Rescan button shared by the desktop column header and the phone sheet header. */
-export function ProofingRescanButton({
-  tool,
-  pending,
-  iconSize,
-  onRescan,
-}: {
-  tool: ProofingTool;
-  pending: boolean;
-  iconSize: number;
+interface FrameProps extends ProofingReviewBodyProps<ProofingTool> {
+  refreshing: boolean;
   onRescan: () => void;
-}) {
+  intro?: ReactNode;
+  scopeNote?: ReactNode;
+  rules: ReactNode;
+  rulesSummary: string;
+  primaryAction: ReactNode;
+  preview: ReactNode;
+  showingPreview: boolean;
+  setPreview: (preview: boolean) => void;
+  children: ReactNode;
+}
+
+function ProofingRescanButton({ tool, refreshing, onRescan }: Pick<FrameProps, 'tool' | 'refreshing' | 'onRescan'>) {
   const { t } = useI18n();
-  const canRescan = useStudioSelector(PROOFING_CHROME[tool].canRescan ?? ALWAYS);
+  const disabled = useStudioShallow((s) => tool === 'chapters'
+    ? ruleAwaitsText(s.splitTool.rule)
+    : tool === 'find' && !s.editTool.findQuery);
   return (
     <QButton
       variant="ghost"
       size="xs"
-      disabled={!canRescan}
-      icon={
-        <QPendingSpinner
-          pending={pending}
-          variant="compact"
-          label={t('common.loading')}
-          fallback={<RefreshCw size={iconSize} />}
-        />
-      }
+      disabled={disabled}
+      icon={<QPendingSpinner pending={refreshing} variant="compact" label={t('common.loading')} fallback={<RefreshCw size={14} />} />}
       ariaLabel={t('edit.dryRun')}
       title={t('edit.dryRun')}
-      testId={PROOFING_CHROME[tool].rescanTestId}
+      testId={proofingTools[tool].rescan}
       onClick={onRescan}
     />
   );
 }
 
-interface ProofingReviewFrameProps {
-  tool: ProofingTool;
-  onClose: () => void;
-  phoneMode: boolean;
-  rulesView: boolean;
-  onOpenRules?: () => void;
-  onScanPendingChange?: (pending: boolean) => void;
-  /** A rescan of results already on screen: the header Rescan button spins. */
-  refreshing: boolean;
-  onRescan: () => void;
-  /** First-use line under the header. */
-  intro?: ReactNode;
-  /** Status beside the scope control. */
-  scopeNote?: ReactNode;
-  /** The tool's rules pane, shown in place of the list in the phone Rules sub-view. */
-  rules: ReactNode;
-  /** Phone Rule Line text that drills into the Rules sub-view. */
-  rulesSummary: string;
-  /** Footer action beside Close. */
-  primaryAction: ReactNode;
-  /** Totals and list, hidden while the phone Rules sub-view is open. */
-  children: ReactNode;
-}
-
-/**
- * Shared proofing review frame (`DA-10`): desktop header with Rescan and Close, scope control,
- * phone Rule Line drill-in, and the pinned Close footer. Tool bodies fill the list area and the
- * primary action. The phone sheet header and peek plumbing live in `EditReviewPanel`.
- */
 export function ProofingReviewFrame({
-  tool,
-  onClose,
-  phoneMode,
-  rulesView,
-  onOpenRules,
-  onScanPendingChange,
-  refreshing,
-  onRescan,
-  intro,
-  scopeNote,
-  rules,
-  rulesSummary,
-  primaryAction,
-  children,
-}: ProofingReviewFrameProps) {
+  tool, onClose, slots, refreshing, onRescan, intro, scopeNote, rules, rulesSummary,
+  primaryAction, children, preview, showingPreview, setPreview,
+}: FrameProps) {
   const { t } = useI18n();
-  const chrome = PROOFING_CHROME[tool];
-  const Icon = chrome.icon;
-  const title = t(proofingTool(tool).titleKey);
-
+  const setProofingTool = useStudioShallow((s) => s.setProofingTool);
+  const { compact, header, footer, mobileSwitcher } = slots;
+  const [rulesOpen, setRulesOpen] = useState(!compact || tool === 'find');
+  const body = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    onScanPendingChange?.(refreshing);
-  }, [refreshing, onScanPendingChange]);
+    const dialog = body.current?.closest<HTMLElement>('[role="dialog"]');
+    if (!dialog) return;
+    const find = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== 'f' || e.isComposing) return;
+      if (!(e.target instanceof Element) || e.target.closest('[role="dialog"],[role="alertdialog"]') !== dialog) return;
+      e.preventDefault();
+      setPreview(false);
+      setRulesOpen(true);
+      setProofingTool('find');
+      requestAnimationFrame(() => document.querySelector<HTMLInputElement>('#proofing-search')?.select());
+    };
+    dialog.addEventListener('keydown', find);
+    return () => dialog.removeEventListener('keydown', find);
+  }, [setProofingTool, setPreview]);
 
   return (
-    <div
-      className={`${styles.reviewBody} ${phoneMode ? styles.reviewBodyPhone : ''}`}
-      data-testid={phoneMode ? undefined : chrome.dialogTestId}
-    >
-      {!phoneMode && (
-        <div className={styles.reviewHeader} data-q-slot="pane-header">
-          <div className={styles.reviewHeaderTitle}>
-            <Icon size={16} aria-hidden="true" />
-            <h2 className={styles.reviewTitle}>{title}</h2>
-          </div>
-          <div className={styles.reviewHeaderActions}>
-            <ProofingRescanButton tool={tool} pending={refreshing} iconSize={12} onRescan={onRescan} />
-            <QButton
-              variant="ghost"
-              size="xs"
-              icon={<X size={14} />}
-              ariaLabel={t('common.colonPair', { a: t('common.close'), b: title })}
-              title={t('common.close')}
-              testId="btn-edit-review-close"
-              onClick={onClose}
+    <>
+      {header && createPortal(
+        <ProofingRescanButton tool={tool} refreshing={refreshing} onRescan={onRescan} />,
+        header,
+      )}
+      {footer && createPortal(
+        <>
+          <QButton variant="secondary" size="sm" dialogDismiss testId="btn-edit-review-close" onClick={onClose}>
+            {t('common.cancel')}
+          </QButton>
+          {primaryAction}
+        </>,
+        footer,
+      )}
+      <div ref={body} className={styles.studio}>
+        {compact && (
+          <div className={styles.toolbar}>
+            {mobileSwitcher}
+            <QSegmentedControl
+              value={showingPreview ? 'preview' : 'hits'}
+              onChange={(tab) => setPreview(tab === 'preview')}
+              ariaLabel={t('edit.preview')}
+              options={[
+                { value: 'hits', label: t('edit.hits'), testId: 'proofing-hits' },
+                { value: 'preview', label: t('edit.preview'), testId: 'proofing-preview' },
+              ]}
             />
           </div>
+        )}
+        <div className={styles.columns}>
+          <div className={styles.reviewBody} hidden={compact && showingPreview}>
+            <div className={styles.settings}>
+              {intro}
+              <div className={styles.scopeRow}>
+                <EditScope />
+                {scopeNote}
+              </div>
+              <button
+                type="button"
+                className={styles.reviewRuleLineBtn}
+                data-testid="btn-edit-open-rules"
+                aria-expanded={rulesOpen}
+                onClick={() => setRulesOpen(!rulesOpen)}
+              >
+                {rulesOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                {t('edit.rulesHeading')}
+                <span className={styles.reviewRuleSummary} title={rulesSummary}>{rulesSummary}</span>
+              </button>
+              {rulesOpen && rules}
+            </div>
+            {children}
+          </div>
+          <div className={styles.preview} hidden={compact && !showingPreview} data-agent-watch="">
+            {preview}
+          </div>
         </div>
-      )}
-
-      {intro}
-      <div className={styles.scopeRow}>
-        <EditScope />
-        {scopeNote}
       </div>
-      {phoneMode && rulesView ? (
-        <div className={styles.reviewRulesHost}>{rules}</div>
-      ) : (
-        <>
-          {phoneMode && (
-            <button
-              type="button"
-              className={styles.reviewRuleLineBtn}
-              data-testid="btn-edit-open-rules"
-              onClick={onOpenRules}
-            >
-              <span className={styles.reviewRuleSummary} title={rulesSummary}>
-                {rulesSummary}
-              </span>
-              <ChevronRight size={15} aria-hidden="true" />
-            </button>
-          )}
-          {children}
-        </>
-      )}
-
-      <div
-        className={`${styles.reviewFooter} ${phoneMode ? styles.reviewFooterPhone : ''}`}
-        data-q-dialog-footer={phoneMode ? '' : undefined}
-        data-q-toast-float={phoneMode ? undefined : ''}
-      >
-        <QButton variant="secondary" size="sm" dialogDismiss onClick={onClose}>
-          {t('common.close')}
-        </QButton>
-        {primaryAction}
-      </div>
-    </div>
+    </>
   );
 }
 
-/** Totals-row button that jumps to the first unsaved text draft (phone: then peeks). */
-export function ProofingDraftsNote({ peek }: { peek: (jump: () => void) => void }) {
+export function ProofingDraftsNote() {
   const { tp } = useI18n();
-  const { textDraftCount, jumpToTextDraft } = useStudioShallow((s) => ({
+  const { textDraftCount, jumpToTextDraft, setProofingTool, patchEditTool } = useStudioShallow((s) => ({
     textDraftCount: Object.keys(s.textDrafts).length,
     jumpToTextDraft: s.jumpToTextDraft,
+    patchEditTool: s.patchEditTool,
+    setProofingTool: s.setProofingTool,
   }));
   if (textDraftCount === 0) return null;
   return (
@@ -221,7 +162,11 @@ export function ProofingDraftsNote({ peek }: { peek: (jump: () => void) => void 
       size="xs"
       className={styles.reviewDraftsBtn}
       testId="edit-panel-drafts-note"
-      onClick={() => peek(jumpToTextDraft)}
+      onClick={() => {
+        patchEditTool({ findQuery: '' });
+        setProofingTool(null);
+        jumpToTextDraft();
+      }}
     >
       {tp('edit.unsavedDraftsShort', textDraftCount)}
     </QButton>

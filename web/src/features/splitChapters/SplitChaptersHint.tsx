@@ -1,3 +1,4 @@
+import { proofingToolOf } from '@/state/store/helpers';
 import { useI18n } from '@/i18n';
 import { useStudioShallow } from '@/state/studioStore';
 import { QButton } from '@/ui';
@@ -21,7 +22,7 @@ export function SplitChaptersHint({
 }) {
   const { t } = useI18n();
   const { hint, openSplitChapters } = useStudioShallow((s) => ({
-    hint: s.structure?.single_chapter_split_hint === true && s.rightToolPanel !== 'chapters',
+    hint: s.structure?.single_chapter_split_hint === true && proofingToolOf(s) !== 'chapters',
     openSplitChapters: s.openSplitChapters,
   }));
   if (!hint) return null;

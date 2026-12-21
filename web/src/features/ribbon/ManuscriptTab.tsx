@@ -13,6 +13,7 @@ import { useI18n } from '@/i18n';
 import { bulkBoilerplateIds } from '@/state/structureTree';
 import { useStudioShallow } from '@/state/studioStore';
 import { QBadgedIcon, QButton, QToolbar, QToolbarGroup, QToolbarSeparator } from '@/ui';
+import { RibbonFind } from './RibbonFind';
 import { ribbonCmdProps } from './ribbonLabels';
 import { useInFlight } from './useInFlight';
 
@@ -23,7 +24,7 @@ import { useInFlight } from './useInFlight';
  * Section Menu and on the paper's seams. Group Chapters opens a workspace dialog that `Ribbon`
  * mounts, so a phone tab sheet can close without dropping it.
  */
-export function ManuscriptTab() {
+export function ManuscriptTab({ inSheet = false }: { inSheet?: boolean } = {}) {
   const { locale, t, tp } = useI18n();
   const cmdLabel = (label: string, explicitAriaLabel?: string) =>
     ribbonCmdProps(label, locale, explicitAriaLabel);
@@ -36,12 +37,7 @@ export function ManuscriptTab() {
     setGroupNodesOpen,
     excludeBoilerplate,
     canTypeset,
-    editFindBarOpen,
-    rightToolPanel,
-    setRightToolPanel,
-    openQuickFind,
-    closeQuickFind,
-    closeEditReview,
+    setProofingTool,
     openSplitChapters,
     splitHint,
     setImagesModalOpen,
@@ -54,12 +50,7 @@ export function ManuscriptTab() {
     setGroupNodesOpen: s.setGroupNodesOpen,
     excludeBoilerplate: s.excludeBoilerplate,
     canTypeset: s.capabilities.can_typeset,
-    editFindBarOpen: s.editFindBarOpen,
-    rightToolPanel: s.rightToolPanel,
-    setRightToolPanel: s.setRightToolPanel,
-    openQuickFind: s.openQuickFind,
-    closeQuickFind: s.closeQuickFind,
-    closeEditReview: s.closeEditReview,
+    setProofingTool: s.setProofingTool,
     openSplitChapters: s.openSplitChapters,
     splitHint: Boolean(s.structure?.single_chapter_split_hint),
     setImagesModalOpen: s.setImagesModalOpen,
@@ -84,10 +75,6 @@ export function ManuscriptTab() {
     [images, activeNodeIds],
   );
   const lowDpiText = lowDpiCount > 0 ? tp('images.warningCount', lowDpiCount) : '';
-  const findActive = editFindBarOpen || rightToolPanel === 'find';
-  const splitActive = rightToolPanel === 'chapters';
-  // The dot points to a closed tool; once it is open, the pressed button says enough.
-  const splitHintShown = splitHint && !splitActive;
 
   return (
     <QToolbar
@@ -143,16 +130,11 @@ export function ManuscriptTab() {
       <QToolbarGroup label={t('ribbon.group.chapters')} disabled={!hasProject}>
         <QButton
           variant="ribbon"
-          icon={<QBadgedIcon icon={<Scissors />} count={0} dot={splitHintShown} testId="split-chapters-hint" />}
-          title={splitHintShown ? t('tip.splitChaptersHint') : t('tip.splitChapters')}
-          active={splitActive}
-          pressed={splitActive}
+          icon={<QBadgedIcon icon={<Scissors />} count={0} dot={splitHint} testId="split-chapters-hint" />}
+          title={splitHint ? t('tip.splitChaptersHint') : t('tip.splitChapters')}
           disabled={!canTypeset || structuralBusy}
           testId="ribbon-split-chapters"
-          onClick={() => {
-            if (splitActive) closeEditReview('close');
-            else openSplitChapters();
-          }}
+          onClick={openSplitChapters}
           {...cmdLabel(t('chapterSplit.title'))}
         />
         <QButton
@@ -169,39 +151,24 @@ export function ManuscriptTab() {
       <QToolbarSeparator />
 
       <QToolbarGroup label={t('ribbon.group.proofing')} disabled={!hasProject}>
-        <QButton
-          variant="ribbon"
-          icon={<FindReplace />}
-          title={t('tip.findReplace')}
-          active={findActive}
-          pressed={findActive}
-          disabled={!hasProject}
-          testId="ribbon-find-replace"
-          onClick={() => {
-            if (findActive) {
-              closeQuickFind();
-              closeEditReview('close');
-            } else {
-              openQuickFind();
-            }
-          }}
-          {...cmdLabel(t('edit.findReplace'))}
-        />
+        {inSheet ? (
+          <QButton
+            variant="ribbon"
+            icon={<FindReplace />}
+            title={t('tip.findReplace')}
+            disabled={!hasProject}
+            testId="ribbon-find-replace"
+            onClick={() => setProofingTool('find')}
+            {...cmdLabel(t('edit.findReplace'))}
+          />
+        ) : <RibbonFind />}
         <QButton
           variant="ribbon"
           icon={<SmartTypography />}
           title={t('tip.smartTypography')}
-          active={rightToolPanel === 'smart'}
-          pressed={rightToolPanel === 'smart'}
           disabled={!hasProject}
           testId="ribbon-smart-typography"
-          onClick={() => {
-            if (rightToolPanel === 'smart') {
-              closeEditReview('close');
-            } else {
-              setRightToolPanel('smart');
-            }
-          }}
+          onClick={() => setProofingTool('smart')}
           {...cmdLabel(t('edit.smartTypography'))}
         />
         <QButton

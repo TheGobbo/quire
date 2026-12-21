@@ -577,8 +577,7 @@ function useToastPlacement(
 
       // Reads only until the skip check, so an update that changes nothing forces no layout.
       const body = dialog.querySelector<HTMLElement>('[data-q-dialog-body]');
-      // The dialog's own action row: its footer, or a footer its body pins (the phone Edit Review
-      // sheet), whichever sits lowest. A footer the layout hides (phone keyboard open) reads as zero.
+      // A body can pin its own action row. Only the lowest visible footer reserves space.
       let footer: HTMLElement | null = null;
       let footerTop: number | null = null;
       for (const node of dialog.querySelectorAll<HTMLElement>('[data-q-dialog-footer]')) {

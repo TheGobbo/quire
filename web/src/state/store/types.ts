@@ -43,7 +43,6 @@ import type {
   ReplaceManuscriptStageReport,
   ReplaceReport,
   ReplaceTextOptions,
-  RuleSamplePair,
   RuntimeInfo,
   SettingResetFields,
   SmartRule,
@@ -67,8 +66,8 @@ export type RibbonTabId = 'file' | 'manuscript' | 'design' | 'print';
 export type CanvasViewMode = 'spread' | 'edit' | 'imposed';
 export type InspectorTabId = 'trailing' | 'widows' | 'images' | 'overrides' | 'warnings';
 export type LeftPaneTab = 'literary' | 'physical';
-/** The proofing tool beside the Text view: Smart Typography, Find & Replace or Split Chapters. */
-export type RightToolPanel = 'smart' | 'find' | 'chapters' | null;
+/** The active pass in the proofing dialog: Smart Typography, Find & Replace or Split Chapters. */
+export type ProofingTool = 'smart' | 'find' | 'chapters';
 export type AppRoute = 'studio' | 'download';
 export type BusyKind = 'structural' | 'preview';
 export type ManuscriptDownload = ManuscriptExportReport & { filename: string };
@@ -140,6 +139,7 @@ export type PageDesignTarget = (
  * stay separate because a toast action or a window drop can open them over one of these.
  */
 export type StudioModal =
+  | { kind: 'proofing'; tool: ProofingTool }
   | { kind: 'exportManuscript' }
   | { kind: 'preset' }
   | { kind: 'replaceSource' }
@@ -191,7 +191,7 @@ export interface EditTextMark {
    */
   expect?: string;
   /**
-   * The core's replacement for the whole change, so Text view can show the result of a review.
+   * The core's replacement for the whole change, for the After preview.
    * `''` is a deletion.
    */
   after?: string;
@@ -214,35 +214,19 @@ export interface EditToolState {
   skippedKeys: string[];
   /** Chapter title announced when a rescan had to drop stale skips after an edit/apply. */
   skipsResetChapter: string | null;
-  /** Currently highlighted occurrence key synced between list, find bar, and Text view marks. */
+  /** Current occurrence in the proofing dialog or ribbon search. */
   currentOccurrenceKey: string | null;
+  /** A step can revisit the same hit after the reader has scrolled away. */
+  findStep: number;
   /** Match counts per node ID (including container subtree sums) shown as badges in LeftPane. */
   nodeMatchCounts: Record<number, number>;
   /** Review marks for the active chapter, keyed by block index or title. */
   activeChapterMarks: Record<number, EditTextMark[]> & { title?: EditTextMark[] };
-  /** `by_rule` counts from the latest Smart Typography dry run. */
-  smartByRule: Partial<Record<SmartRule, number>>;
-  /** First example pair per rule from the latest Smart Typography dry run. */
-  smartRuleExamples: Partial<Record<SmartRule, RuleSamplePair>>;
-  /** Total matched changes for the latest Find & Replace scan (for rule card preview). */
-  findTotalCount: number | null;
-  /** Last scanned Find query/replacement (so the rule row never disagrees with its count). */
-  findScannedQuery: string;
-  findScannedReplacement: string;
-  /** Whether a scan is currently in flight (keeps rule row `aria-busy`). */
-  scanPending: boolean;
   /** Monotonic token bumped by manual Rescan or after block edits/undo/redo. */
   rescanToken: number;
   /** Node ID for targeted per-node automatic rescan, or `null` for full-scope rescan. */
   rescanNodeId: number | null;
-  /** Whether opening a review auto-opened a previously closed LeftPane. */
-  leftPaneAutoOpened: boolean;
-  /** Phone review sheet peek state: sheet steps aside into the 36px bottom return bar. */
-  peeking: boolean;
-  /** Stored review list scroll offset restored on return from peek. */
-  listScrollTop: number;
-  /** Ordered visible occurrences for Prev/Next stepping from the phone return bar. */
-  peekItems: Array<{ key: string; nodeId: number; blockIndex: number | null }>;
+
 }
 
 /** Which kind of rule finds chapter breaks: the tag of a `ChapterBreakRule`. */
@@ -448,8 +432,6 @@ export interface StudioState {
   inspectorScrollTop: number;
   /** True while a phone block editor holds the 36px bottom slot with its key bar. */
   phoneKeyBarActive: boolean;
-  /** True while the phone Quick Find bar has a focused input with the virtual keyboard open. */
-  phoneFindKeyboardOpen: boolean;
   /** Collapsible sections currently expanded in the Craft Inspector dock / phone sheet. */
   inspectorOpenSections: InspectorTabId[];
   /** True once the inspector has been opened in this project (preserves user's open set). */
@@ -478,8 +460,6 @@ export interface StudioState {
   themeWrite: 'upload' | 'reset' | null;
   /** May stack over `activeModal` when the draft-storage-full toast's "Manage" opens it. */
   bookshelfOpen: boolean;
-  rightToolPanel: RightToolPanel;
-  editFindBarOpen: boolean;
   editTool: EditToolState;
   splitTool: SplitToolState;
   spotlight: SpotlightTarget | null;
@@ -644,7 +624,6 @@ export interface StudioActions {
   setRibbonCollapsed: (collapsed: boolean) => void;
   setRibbonSheetOpen: (open: boolean) => void;
   setPhoneKeyBarActive: (active: boolean) => void;
-  setPhoneFindKeyboardOpen: (open: boolean) => void;
   setInspectorPeek: (peek: InspectorPeekState | null) => void;
   setInspectorScrollTop: (top: number) => void;
   returnToInspectorFromPeek: () => void;
@@ -657,7 +636,7 @@ export interface StudioActions {
   switchCanvasView: (view: CanvasViewMode, opts?: { syncPosition?: boolean }) => void;
   setLeftPaneTab: (tab: LeftPaneTab) => void;
   setLeftPaneOpen: (open: boolean) => void;
-  /** Changes pane mode and visibility together, preserving Edit Review's automatic close. */
+  /** Restore the pinned navigator preference after leaving drawer mode. */
   fitLeftPaneToWidth: (wide: boolean) => void;
   setInspectorOpen: (open: boolean) => void;
   setInspectorTab: (tab: InspectorTabId) => void;
@@ -712,10 +691,7 @@ export interface StudioActions {
    * active dialog, so a write that finishes after it closed never reopens it over another dialog.
    */
   retargetPageDesign: (target: PageDesignTarget) => void;
-  setRightToolPanel: (panel: RightToolPanel) => void;
-  openQuickFind: () => void;
-  closeQuickFind: () => void;
-  closeEditReview: (mode?: 'close' | 'return_to_quick') => void;
+  setProofingTool: (tool: ProofingTool | null) => void;
   patchEditTool: (patch: Partial<EditToolState>) => void;
   triggerEditToolRescan: (nodeId?: number | null) => void;
   /** Opens the Split Chapters review beside the Text view (manuscripts only). */

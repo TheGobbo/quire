@@ -5,7 +5,6 @@ import {
   buildNodeMatchCounts,
   buildOccurrenceList,
   buildReviewGroups,
-  chapterMarksAction,
   collectOccurrenceKeys,
   editScopeIds,
   extractSampleOccurrences,
@@ -297,21 +296,5 @@ describe('readChapterMatches', () => {
     );
     expect(calls.length).toBe(2);
     expect(report?.samples).toHaveLength(200);
-  });
-});
-
-describe('chapterMarksAction', () => {
-  it('builds marks from samples read for this chapter and scan', () => {
-    expect(chapterMarksAction({ key: '3:s1', nodeId: 3 }, '3:s1', 3)).toBe('build');
-  });
-
-  it('keeps the shown marks while the same chapter rescans', () => {
-    expect(chapterMarksAction({ key: '3:s1', nodeId: 3 }, '3:s2', 3)).toBe('keep');
-  });
-
-  it('clears marks at once when another chapter opens, so none land on its blocks', () => {
-    expect(chapterMarksAction({ key: '3:s1', nodeId: 3 }, '4:s1', 4)).toBe('clear');
-    expect(chapterMarksAction(null, '4:s1', 4)).toBe('clear');
-    expect(chapterMarksAction({ key: '3:s1', nodeId: 3 }, null, null)).toBe('clear');
   });
 });

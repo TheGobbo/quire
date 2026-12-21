@@ -109,11 +109,7 @@ function RuleTextField({
   );
 }
 
-/**
- * Split Chapters rules: which blocks open a chapter, and how much of a block the text rules
- * read. Mounted in `LeftPane` on desktop and in the phone Rules sub-view; every change rescans
- * through the store.
- */
+/** The proofing dialog keeps each rule's input when the reader switches rules or folds them. */
 export function SplitRulesPane() {
   const { t } = useI18n();
   const {

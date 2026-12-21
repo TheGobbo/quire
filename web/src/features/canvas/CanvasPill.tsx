@@ -7,9 +7,8 @@ import styles from '@/components/studio.module.css';
 import type { FitZoomState } from './canvasHooks';
 
 /**
- * Floating control pill at the bottom centre of a canvas: the only page / zoom controls of the
- * Spread and Sheets views and of the Illustrations figure. `attrs` carries the telemetry
- * `data-quire-*` attributes.
+ * Floating controls at the bottom centre of Text, Spread, Sheets and the Illustrations figure.
+ * `attrs` carries the telemetry `data-quire-*` attributes.
  *
  * `side` stacks the controls at the start edge, for a figure too short to spare a bottom row.
  *

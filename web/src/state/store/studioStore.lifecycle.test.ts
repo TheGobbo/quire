@@ -1,3 +1,4 @@
+import { proofingToolOf } from '@/state/store/helpers';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   type BrowserDraftStore,
@@ -530,18 +531,14 @@ describe('createStudioStore (lifecycle & capabilities)', () => {
     expect(store.getState().exportPreflight).toBeNull();
     expect(store.getState().lastError).toBe('network offline');
 
-    // Shared right-hand workspace slot: opening Craft Inspector closes EditToolPanel and vice versa.
-    store.getState().setRightToolPanel('find');
-    expect(store.getState().rightToolPanel).toBe('find');
-    expect(store.getState().inspectorOpen).toBe(false);
-
+    // Proofing belongs to the dialog layer and leaves the inspector dock intact.
     store.getState().openInspector();
+    store.getState().setProofingTool('find');
+    expect(proofingToolOf(store.getState())).toBe('find');
+    store.getState().setProofingTool('smart');
+    expect(proofingToolOf(store.getState())).toBe('smart');
+    store.getState().setProofingTool(null);
     expect(store.getState().inspectorOpen).toBe(true);
-    expect(store.getState().rightToolPanel).toBeNull();
-
-    store.getState().setRightToolPanel('smart');
-    expect(store.getState().rightToolPanel).toBe('smart');
-    expect(store.getState().inspectorOpen).toBe(false);
 
     handle.dispose();
   });

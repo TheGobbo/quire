@@ -20,6 +20,7 @@ import {
   findNodeSummary,
   nodeDisplayTitle,
 } from '@/state/structureTree';
+import { proofingToolOf } from './helpers';
 import type { RuntimeHelpers } from './runtimeHelpers';
 import type { SelectionController } from './selection';
 import type {
@@ -170,7 +171,7 @@ export function createStructureSlice(
           }
           // So are the Text view's selected blocks.
           if (cur.textSelection && moved.has(cur.textSelection.nodeId)) set({ textSelection: null });
-          if (cur.rightToolPanel !== null || cur.editFindBarOpen) {
+          if (cur.activeModal?.kind === 'proofing' || cur.editTool.findQuery) {
             cur.triggerEditToolRescan(null);
           }
           h.pushToast('ok', outcome.toast);
@@ -474,7 +475,7 @@ export function createStructureSlice(
         },
       );
       // A refused split can mean the book moved on since the scan: read the candidates again.
-      if (!ok && get().rightToolPanel === 'chapters') void get().scanChapterBreaks({ force: true });
+      if (!ok && proofingToolOf(get()) === 'chapters') void get().scanChapterBreaks({ force: true });
       return ok;
     },
   };

@@ -1,0 +1,23 @@
+.find {
+  width: clamp(210px, 22vw, 262px);
+  display: grid;
+  gap: var(--q-space-1);
+  align-content: center;
+}
+
+.actions {
+  display: flex;
+  align-items: center;
+  gap: var(--q-space-05);
+}
+
+.count {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--q-text-xs);
+  font-variant-numeric: tabular-nums;
+  color: var(--q-ink-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

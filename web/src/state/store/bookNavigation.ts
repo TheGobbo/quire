@@ -103,17 +103,13 @@ export function createBookNavigation(
         ...(firstNode !== null ? { nodeId: firstNode } : {}),
         bumpVolume: false,
         bumpNode: firstNode !== null,
-        extra: (s) => ({
+        extra: () => ({
           pendingVolumeId: null,
           activeSpreadPage: 1,
           previewSpreadPage: 1,
           activeSheetIndex: 0,
           inspectorPeek: null,
           inspectorScrollTop: 0,
-          editTool:
-            s.editTool.peeking || s.editTool.peekItems.length > 0
-              ? { ...s.editTool, peeking: false, peekItems: [] }
-              : s.editTool,
         }),
       });
       if (firstNode !== null) {
@@ -167,16 +163,12 @@ export function createBookNavigation(
           ...(!sameBook && { chapter: null, preview: null }),
           bumpVolume: true,
           bumpNode: targetNode !== undefined || firstNode !== null,
-          extra: (s) => ({
+          extra: () => ({
             pendingVolumeId: null,
             pendingTextScrollBlock: null,
             ...(!sameBook && { volumeSettings: null, images: [], inspectorOverrideDrafts: {} }),
             inspectorPeek: null,
             inspectorScrollTop: 0,
-            editTool:
-              s.editTool.peeking || s.editTool.peekItems.length > 0
-                ? { ...s.editTool, peeking: false, peekItems: [] }
-                : s.editTool,
             diagnostics: cachedTarget?.diagnostics ?? null,
             compiledPdfBytes: cachedTarget?.compiledPdfBytes ?? null,
             imposedOutput: null,

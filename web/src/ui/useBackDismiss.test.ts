@@ -128,13 +128,13 @@ describe('useBackDismiss', () => {
     );
 
     const dismissed: string[] = [];
-    // Simulate Ribbon sheet -> Dialog -> Quick Find -> Review -> Peek -> Pill More -> Book Pages.
+    // Simulate Ribbon sheet -> Dialog -> Proofing -> Inspector -> Peek -> Pill More -> Book Pages.
     let cleanup = registerBackLayer(() => dismissed.push('ribbon'));
     expect(history.index).toBe(1);
     expect(isBackLayerState(history.state)).toBe(true);
     const firstId = isBackLayerState(history.state) ? history.state.__quireBackLayer : -1;
 
-    for (const nextName of ['dialog', 'quick-find', 'review', 'peek', 'pill-more', 'book-pages']) {
+    for (const nextName of ['dialog', 'proofing', 'inspector', 'peek', 'pill-more', 'book-pages']) {
       cleanup();
       cleanup = registerBackLayer(() => dismissed.push(nextName));
     }

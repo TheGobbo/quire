@@ -15,8 +15,7 @@ import {
   setInputValue,
 } from '@/state/store/testHarness';
 import { StudioStoreContext } from '@/state/studioStore';
-import { SplitChaptersReviewBody } from './SplitChaptersReviewBody';
-import { SplitRulesPane } from './SplitRulesPane';
+import { ProofingDialog } from '@/features/editReview/ProofingDialog';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -47,25 +46,26 @@ async function mount(candidates: ChapterBreakCandidate[] = BREAKS) {
     vi.useRealTimers();
   });
   await act(async () => state().openSplitChapters());
-  const render = (rules: boolean) =>
+  const render = () =>
     root.render(
       <I18nProvider initialLocale="en">
         <StudioStoreContext.Provider value={store}>
-          {rules && <SplitRulesPane />}
-          <SplitChaptersReviewBody tool="chapters" onClose={vi.fn()} />
+          <ProofingDialog onClose={vi.fn()} />
           <TextEditView />
         </StudioStoreContext.Provider>
       </I18nProvider>,
     );
-  await act(async () => render(true));
-  /** Mounts or leaves the rules pane, as the phone Rules sub-view and its Back do. */
-  const showRules = (on: boolean) => act(async () => render(on));
+  await act(async () => render());
+  const showRules = (on: boolean) => act(async () => {
+    const button = find('btn-edit-open-rules')!;
+    if (button.getAttribute('aria-expanded') !== String(on)) button.click();
+  });
   const find = <T extends HTMLElement = HTMLElement>(id: string) =>
-    host.querySelector<T>(`[data-testid="${id}"]`);
+    document.querySelector<T>(`[data-testid="${id}"]`);
   const click = (id: string) => act(async () => find(id)!.click());
   const footer = () => find<HTMLButtonElement>('btn-split-chapters-apply')!;
   const isDisabled = (el: HTMLElement) => el.hasAttribute('disabled') || el.getAttribute('aria-disabled') === 'true';
-  return { client, store, state, host, find, click, footer, isDisabled, showRules };
+  return { client, store, state, host: document.body, find, click, footer, isDisabled, showRules };
 }
 
 it('switching the rule rescans the book and lists what the new rule finds', async () => {
@@ -131,7 +131,7 @@ it('draws a non-destructive break above each candidate block of the open chapter
   await click('split-check-1-1');
   expect(divider()!.getAttribute('data-checked')).toBe('false');
   expect(find('block-card-1-1')).not.toBeNull();
-  await act(async () => state().closeEditReview('close'));
+  await act(async () => state().setProofingTool(null));
   expect(divider()).toBeNull();
 });
 

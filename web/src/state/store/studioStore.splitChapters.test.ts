@@ -1,3 +1,4 @@
+import { proofingToolOf } from '@/state/store/helpers';
 import { describe, expect, it, vi } from 'vitest';
 import {
   QuireError,
@@ -58,7 +59,7 @@ describe('Split Chapters review', () => {
     try {
       state().openSplitChapters();
       await tick();
-      expect(state().rightToolPanel).toBe('chapters');
+      expect(proofingToolOf(state())).toBe('chapters');
       expect(state().canvasView).toBe('edit');
       const args = vi.mocked(client.findChapterBreaks).mock.calls[0][0];
       expect(args).toEqual({ rule: 'chapter_label', max_chars: 120, include_headings: true });
@@ -79,9 +80,9 @@ describe('Split Chapters review', () => {
     const { client, handle, state } = await openStore(undefined, 'scan.pdf');
     try {
       state().openSplitChapters();
-      state().setRightToolPanel('chapters');
+      state().setProofingTool('chapters');
       await tick();
-      expect(state().rightToolPanel).toBeNull();
+      expect(proofingToolOf(state())).toBeNull();
       expect(client.findChapterBreaks).not.toHaveBeenCalled();
     } finally {
       handle.dispose();
@@ -159,7 +160,7 @@ describe('Split Chapters review', () => {
       reply.resolve(report(THREE));
       await tick();
       expect(state().splitTool.scanReport).toBeNull();
-      expect(state().rightToolPanel).toBeNull();
+      expect(proofingToolOf(state())).toBeNull();
     } finally {
       handle.dispose();
     }
@@ -213,7 +214,7 @@ describe('Split Chapters review', () => {
       expect(state().splitTool.excludedKeys).toEqual(['1:9']);
       const shown = state().toasts.slice(toastsBefore);
       expect(shown.map((t) => t.tone)).toEqual(['danger']);
-      expect(state().rightToolPanel).toBe('chapters');
+      expect(proofingToolOf(state())).toBe('chapters');
     } finally {
       handle.dispose();
     }
@@ -343,7 +344,7 @@ describe('Split Chapters review', () => {
       state().openSplitChapters();
       await tick();
       state().checkSplitCandidates(['1:4'], false);
-      state().closeEditReview('close');
+      state().setProofingTool(null);
       expect(state().splitTool.scanReport).toBeNull();
       expect(state().splitTool.excludedKeys).toEqual([]);
       state().openSplitChapters();
@@ -371,7 +372,7 @@ describe('Split Chapters import offer', () => {
         expect(toast.action?.label).toBe(hint ? 'Split Chapters' : undefined);
         toast.action?.onClick();
         await tick();
-        expect(state().rightToolPanel).toBe(hint ? 'chapters' : null);
+        expect(proofingToolOf(state())).toBe(hint ? 'chapters' : null);
       } finally {
         handle.dispose();
       }

@@ -4,16 +4,7 @@ import { QButton } from '@/ui';
 import { useStudioShallow } from '@/state/studioStore';
 import styles from './EditReview.module.css';
 
-export interface FindOptionsBarProps {
-  /** Optional callback fired whenever an option toggle changes (e.g. reset Quick Find match index). */
-  onOptionChange?: () => void;
-}
-
-/**
- * Shared Find & Replace option toggles (`Aa`, `ab`, `T`) mounted in both
- * `QuickFindBar` and `EditRulesPane` so option toggles and skip-reset rules never diverge.
- */
-export function FindOptionsBar({ onOptionChange }: FindOptionsBarProps) {
+export function FindOptionsBar() {
   const { t } = useI18n();
   const {
     caseSensitive,
@@ -36,10 +27,10 @@ export function FindOptionsBar({ onOptionChange }: FindOptionsBarProps) {
   ) => {
     patchEditTool({
       ...patch,
+      currentOccurrenceKey: null,
       skippedKeys: [],
       skipsResetChapter: null,
     });
-    onOptionChange?.();
   };
 
   return (

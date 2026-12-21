@@ -4,6 +4,7 @@ import { editChapterId, editScopeIds } from '@/features/editReview/editReviewMod
 import {
   chapterBreakRuleKind,
   checkedSplitPoints,
+  proofingToolOf,
   ruleAwaitsText,
   splitCandidateKey,
 } from './helpers';
@@ -39,7 +40,7 @@ export function createSplitToolSlice(
     set((s) => ({ splitTool: { ...s.splitTool, ...next } }));
   const message = (err: unknown) => humanizeError(err, deps.i18n.t).message;
   const reviewing = (gen: number) =>
-    get().projectGen === gen && get().rightToolPanel === 'chapters';
+    get().projectGen === gen && proofingToolOf(get()) === 'chapters';
 
   const planSplit = async () => {
     const seq = ++dryRunSeq;
@@ -76,8 +77,8 @@ export function createSplitToolSlice(
     openSplitChapters: () => {
       const s = get();
       if (!s.structure || !s.capabilities.can_typeset) return;
-      s.setRightToolPanel('chapters');
-      if (get().rightToolPanel !== 'chapters') return;
+      s.setProofingTool('chapters');
+      if (proofingToolOf(get()) !== 'chapters') return;
       if (get().splitTool.maxChars === null) {
         patch({ maxChars: s.structure.bounds.chapter_split.max_chars.default });
       }
@@ -97,7 +98,7 @@ export function createSplitToolSlice(
     scanChapterBreaks: async (opts) => {
       const s = get();
       const { client, structure, splitTool, projectGen } = s;
-      if (!client || !structure || s.rightToolPanel !== 'chapters') return;
+      if (!client || !structure || proofingToolOf(s) !== 'chapters') return;
       const book = structure.volumes.find((v) => v.volume_id === s.activeVolumeId)?.node_ids;
       const scope = editScopeIds(s.editTool.scope, book, editChapterId(s));
       if (scope === null || ruleAwaitsText(splitTool.rule)) {

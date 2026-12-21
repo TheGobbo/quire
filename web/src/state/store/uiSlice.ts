@@ -3,6 +3,7 @@ import type { ChapterOverridePatch, MemoryProfile } from '@/client/types';
 import { activeImageWarnings, collectCountedEngineWarnings } from '@/features/panels/inspectorWarnings';
 import {
   activeModalOf,
+  proofingToolOf,
   clearedSplitReview,
   closeModalPatch,
   isDownloadPathname,
@@ -23,7 +24,6 @@ import type {
   PageDesignTarget,
   PrintCheckReturn,
   RibbonTabId,
-  RightToolPanel,
   SliceSet,
   SliceStatePatch,
   StoreGet,
@@ -47,7 +47,6 @@ export type UiSliceActions = Pick<
   | 'setRibbonCollapsed'
   | 'setRibbonSheetOpen'
   | 'setPhoneKeyBarActive'
-  | 'setPhoneFindKeyboardOpen'
   | 'setInspectorPeek'
   | 'setInspectorScrollTop'
   | 'returnToInspectorFromPeek'
@@ -82,10 +81,7 @@ export type UiSliceActions = Pick<
   | 'setGroupNodesOpen'
   | 'setPageDesignTarget'
   | 'retargetPageDesign'
-  | 'setRightToolPanel'
-  | 'openQuickFind'
-  | 'closeQuickFind'
-  | 'closeEditReview'
+  | 'setProofingTool'
   | 'patchEditTool'
   | 'triggerEditToolRescan'
   | 'setCommandPaletteOpen'
@@ -184,42 +180,18 @@ export function createUiSlice(
     else void get().requestExportPdf('imposed');
   };
 
-  /** Shared reducer patch for every path that closes Edit Review or Quick Find cleanly. */
-  const closeEditToolPatch = (
-    state: StudioState,
-    opts: { closeQuickFind?: boolean; returnToQuick?: boolean } = {},
-  ) => {
-    const returnToQuick = Boolean(opts.returnToQuick && state.rightToolPanel === 'find');
-    const restoreLeftPane = state.rightToolPanel !== null && state.editTool.leftPaneAutoOpened;
-    return {
-      rightToolPanel: null as RightToolPanel,
-      editFindBarOpen: returnToQuick
-        ? true
-        : opts.closeQuickFind
-          ? false
-          : state.editFindBarOpen,
-      ...(restoreLeftPane && {
-        leftPaneOpen: false,
-        leftPaneBeforeNarrowing: state.leftPaneBeforeNarrowing === null ? null : false,
-      }),
-      ...(state.rightToolPanel === 'chapters' && { splitTool: clearedSplitReview(state.splitTool) }),
-      editTool: {
-        ...state.editTool,
-        leftPaneAutoOpened: false,
-        peeking: false,
-        skippedKeys: [] as string[],
-        skipsResetChapter: null,
-        ...(!returnToQuick
-          ? {
-              nodeMatchCounts: {},
-              activeChapterMarks: {},
-              currentOccurrenceKey: null,
-              peekItems: [],
-            }
-          : {}),
-      },
-    };
-  };
+  const closeProofing = (s: StudioState) => ({
+    ...closeModalPatch(s, 'proofing'),
+    ...(proofingToolOf(s) === 'chapters' && { splitTool: clearedSplitReview(s.splitTool) }),
+    editTool: {
+      ...s.editTool,
+      skippedKeys: [],
+      skipsResetChapter: null,
+      currentOccurrenceKey: null,
+      nodeMatchCounts: {},
+      activeChapterMarks: {},
+    },
+  });
 
   // Both controls change the same engine session. Send rapid choices in order, including a
   // return to the original value while the first request is still pending.
@@ -310,12 +282,12 @@ export function createUiSlice(
     const nextCanvasView = tab === 'file' ? prevCanvasView : TAB_VIEW[tab];
 
     if (unfold) writeRibbonCollapsed(deps.localStorage, false);
-    // Find & Replace and Smart Typography open from Manuscript, so leaving it closes them.
+    // Leave the proofing dialog and clear ribbon highlights when leaving Manuscript.
     const leavingEdit = tab !== 'manuscript';
     set({
       ribbonTab: tab,
       ...(unfold && { ribbonCollapsed: false }),
-      ...(leavingEdit ? closeEditToolPatch(state, { closeQuickFind: true }) : {}),
+      ...(leavingEdit ? closeProofing(state) : {}),
       canvasView: nextCanvasView,
     });
     if (opts?.syncPosition !== false && prevCanvasView !== nextCanvasView) {
@@ -361,7 +333,6 @@ export function createUiSlice(
 
     setRibbonSheetOpen: (open: boolean) => set({ ribbonSheetOpen: open }),
     setPhoneKeyBarActive: (active: boolean) => set({ phoneKeyBarActive: active }),
-    setPhoneFindKeyboardOpen: (open: boolean) => set({ phoneFindKeyboardOpen: open }),
     setInspectorPeek: (peek) =>
       set((s) => ({
         inspectorPeek: peek,
@@ -391,7 +362,7 @@ export function createUiSlice(
       const leavingEdit = view !== 'edit';
       set({
         canvasView: view,
-        ...(leavingEdit ? closeEditToolPatch(state, { closeQuickFind: true }) : {}),
+        ...(leavingEdit ? closeProofing(state) : {}),
       });
       if (opts?.syncPosition !== false && prev !== view) {
         internals.syncReadingPosition(prev, view);
@@ -410,13 +381,9 @@ export function createUiSlice(
 
     setLeftPaneTab: (tab: LeftPaneTab) => set({ leftPaneTab: tab }),
     setLeftPaneOpen: (open: boolean) =>
-      set((s) => ({
+      set(() => ({
         leftPaneOpen: open,
         ...(open ? { ribbonSheetOpen: false } : {}),
-        // Manual pane toggle overrides auto-restore on review close (Edit spec 2.3).
-        editTool: s.editTool.leftPaneAutoOpened
-          ? { ...s.editTool, leftPaneAutoOpened: false }
-          : s.editTool,
       })),
     fitLeftPaneToWidth: (wide: boolean) => {
       const { leftPaneOpen, leftPaneBeforeNarrowing } = get();
@@ -489,7 +456,6 @@ export function createUiSlice(
           inspectorOpen: true,
           inspectorPeek: null,
           ribbonSheetOpen: false,
-          ...(s.rightToolPanel !== null ? closeEditToolPatch(s, { returnToQuick: true }) : {}),
           inspectorHasOpened: true,
           inspectorOpenSections: nextSections,
           inspectorReveal: nextReveal,
@@ -739,77 +705,25 @@ export function createUiSlice(
       set({ activeModal: { kind: 'pageDesign', target } });
     },
 
-    setRightToolPanel: (panel: RightToolPanel) => {
+    setProofingTool: (tool) => {
       const state = get();
-      if (panel !== null) {
-        if (!state.structure || !state.capabilities.can_edit_text) return;
-        if (panel === 'chapters' && !state.capabilities.can_typeset) return;
-        const prevCanvasView = state.canvasView;
-        const needLeftPane = !state.leftPaneOpen && state.leftPaneBeforeNarrowing === null;
-        const switchingMode = state.rightToolPanel !== panel;
-        writeRibbonCollapsed(deps.localStorage, false);
-        set((s) => ({
-          ribbonTab: 'manuscript',
-          ribbonCollapsed: false,
-          ribbonSheetOpen: false,
-          canvasView: 'edit',
-          rightToolPanel: panel,
-          editFindBarOpen: false,
-          inspectorOpen: false,
-          inspectorPeek: null,
-          leftPaneOpen: needLeftPane ? true : s.leftPaneOpen,
-          ...(switchingMode && s.rightToolPanel === 'chapters' && {
-            splitTool: clearedSplitReview(s.splitTool),
-          }),
-          editTool: {
-            ...s.editTool,
-            leftPaneAutoOpened: needLeftPane ? true : s.editTool.leftPaneAutoOpened,
-            peeking: false,
-            skipsResetChapter: null,
-            ...(switchingMode
-              ? {
-                  skippedKeys: [],
-                  currentOccurrenceKey: null,
-                  listScrollTop: 0,
-                  peekItems: [],
-                  // Split Chapters draws no text marks; a previous review's marks would linger.
-                  ...(panel === 'chapters' && { nodeMatchCounts: {}, activeChapterMarks: {} }),
-                }
-              : {}),
-          },
-        }));
-        if (prevCanvasView !== 'edit') {
-          internals.syncReadingPosition(prevCanvasView, 'edit');
-        }
+      if (tool === proofingToolOf(state)) return;
+      if (!tool) {
+        set(closeProofing(state));
         return;
       }
-      set((s) => closeEditToolPatch(s));
-    },
-
-    openQuickFind: () => {
-      const state = get();
       if (!state.structure || !state.capabilities.can_edit_text) return;
-      const prevCanvasView = state.canvasView;
-      writeRibbonCollapsed(deps.localStorage, false);
-      set((s) => ({
+      if (tool === 'chapters' && !state.capabilities.can_typeset) return;
+      set({
+        ...closeProofing(state),
+        activeModal: { kind: 'proofing', tool },
         ribbonTab: 'manuscript',
-        ribbonCollapsed: false,
         ribbonSheetOpen: false,
         canvasView: 'edit',
-        ...closeEditToolPatch(s, { returnToQuick: false }),
-        editFindBarOpen: true,
-      }));
-      if (prevCanvasView !== 'edit') {
-        internals.syncReadingPosition(prevCanvasView, 'edit');
-      }
-    },
-
-    closeQuickFind: () => {
-      set((s) => closeEditToolPatch(s, { closeQuickFind: true }));
-    },
-
-    closeEditReview: (mode: 'close' | 'return_to_quick' = 'close') => {
-      set((s) => closeEditToolPatch(s, { returnToQuick: mode === 'return_to_quick' }));
+        inspectorPeek: null,
+        ...(state.leftPaneBeforeNarrowing !== null && { leftPaneOpen: false }),
+      });
+      if (state.canvasView !== 'edit') internals.syncReadingPosition(state.canvasView, 'edit');
     },
 
     patchEditTool: (patch) =>
@@ -820,7 +734,7 @@ export function createUiSlice(
     triggerEditToolRescan: (nodeId = null) => {
       // Split Chapters rescans its whole scope: an edit can move any candidate's block index.
       // The review's own rescan at the new book version then finds this scan already asked for.
-      if (get().rightToolPanel === 'chapters') {
+      if (proofingToolOf(get()) === 'chapters') {
         void get().scanChapterBreaks({ force: true });
         return;
       }
