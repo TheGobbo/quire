@@ -17,10 +17,11 @@ import { ribbonCmdProps } from './ribbonLabels';
 import { useInFlight } from './useInFlight';
 
 /**
- * Manuscript ribbon, the Text view's tab: book-wide commands only, grouped by what they act on
- * (books, chapters, proofing, art). Actions on one chapter or container live on that object, in
- * its Section Menu and on the paper's seams. Group Chapters opens a workspace dialog that
- * `Ribbon` mounts, so a phone tab sheet can close without dropping it.
+ * Manuscript ribbon, the Text view's tab: book-wide commands only, in Books, Chapters, and
+ * Proofing, which checks the whole text and its art. Each group holds at least two commands, as
+ * the ribbon grammar asks. Actions on one chapter or container live on that object, in its
+ * Section Menu and on the paper's seams. Group Chapters opens a workspace dialog that `Ribbon`
+ * mounts, so a phone tab sheet can close without dropping it.
  */
 export function ManuscriptTab() {
   const { locale, t, tp } = useI18n();
@@ -203,11 +204,6 @@ export function ManuscriptTab() {
           }}
           {...cmdLabel(t('edit.smartTypography'))}
         />
-      </QToolbarGroup>
-
-      <QToolbarSeparator />
-
-      <QToolbarGroup label={t('ribbon.group.art')} disabled={!hasProject}>
         <QButton
           variant="ribbon"
           icon={

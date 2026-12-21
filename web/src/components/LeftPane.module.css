@@ -350,12 +350,28 @@ button.volumeCard:disabled {
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  min-width: 0;
+}
+
+/* A row's tag gives way before its controls: once the title has no room left, the tag ends in
+   an ellipsis so the Section Menu and the print checkbox stay inside the row. */
+.treeTag {
+  min-width: 0;
+}
+
+.treeTagText {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* The Section Menu trigger keeps its slot so rows never reflow; it shows on the row a pointer or
-   focus is on, on the selected row, while open, and always for touch. */
+   focus is on, on the selected row, while open, and always for touch. It centres on the row
+   without adding to its height: the virtual tree places rows by the row height token, so a
+   trigger taller than the row would move every row as it is measured. */
 .rowMenu {
   display: inline-flex;
+  align-items: center;
+  height: 0;
   opacity: 0;
   transition: opacity var(--q-dur-out);
 }
@@ -371,6 +387,7 @@ button.volumeCard:disabled {
 .treeExcludedTag {
   display: inline-flex;
   align-items: center;
+  min-width: 0;
 }
 
 /* A narrow pane keeps chapter titles readable: the word count goes first, then the

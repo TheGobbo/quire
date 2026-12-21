@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { Translate } from '@/i18n';
 import { useI18n } from '@/i18n';
 import {
@@ -127,8 +127,10 @@ export function runSectionAction(s: StudioStore, nodeId: number, action: Section
 
 /**
  * The `⋯` menu of one chapter or container (`DA-10`): the same body on a navigator row and on
- * the paper's title slip, on desktop and phone. Its items are built only when it opens, so a
- * long chapter list mounts a plain trigger per row and subscribes to nothing.
+ * the paper's title slip, on desktop and phone. Its items are built when it opens and follow the
+ * store only while it stays open, so a long chapter list mounts a plain trigger per row and
+ * subscribes to nothing, and a menu opened during a structural write enables its items when the
+ * write ends.
  */
 export function SectionMenu({
   nodeId,
@@ -146,6 +148,18 @@ export function SectionMenu({
   const { t } = useI18n();
   const store = useStudioStoreApi();
   const [items, setItems] = useState<QMenuItem<SectionAction>[]>([]);
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    if (!open) return;
+    let shown = JSON.stringify(sectionMenuItems(store.getState(), nodeId, surface, t));
+    return store.subscribe((state) => {
+      const next = sectionMenuItems(state, nodeId, surface, t);
+      const key = JSON.stringify(next);
+      if (key === shown) return;
+      shown = key;
+      setItems(next);
+    });
+  }, [open, store, nodeId, surface, t]);
   const label = t('section.menuAria', { title });
   return (
     <QMenu<SectionAction>
@@ -156,8 +170,9 @@ export function SectionMenu({
       title={label}
       triggerClassName={className}
       testId={testId ?? `section-menu-${nodeId}`}
-      onOpenChange={(open) => {
-        if (open) setItems(sectionMenuItems(store.getState(), nodeId, surface, t));
+      onOpenChange={(next) => {
+        if (next) setItems(sectionMenuItems(store.getState(), nodeId, surface, t));
+        setOpen(next);
       }}
       onAction={(action) => runSectionAction(store.getState(), nodeId, action)}
     />

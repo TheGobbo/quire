@@ -1162,18 +1162,21 @@ const ChapterRow = memo(function ChapterRow({
               <span className="q-sr-only"> · </span>
               <QBadge
                 tone="neutral"
+                className={styles.treeTag}
                 testId={`excluded-badge-${node.id}`}
                 title={sourceTitlePage ? t('pane.excludedTitlePageTip') : undefined}
                 focusable={sourceTitlePage}
               >
-                {t('pane.excludedTag')}
+                <span className={styles.treeTagText}>{t('pane.excludedTag')}</span>
               </QBadge>
             </span>
           )}
           {boilerplate && !excluded && (
             <>
               <span className="q-sr-only"> · </span>
-              <QBadge tone="warn">{t('pane.boilerplateTag')}</QBadge>
+              <QBadge tone="warn" className={styles.treeTag}>
+                <span className={styles.treeTagText}>{t('pane.boilerplateTag')}</span>
+              </QBadge>
             </>
           )}
           <span className="q-sr-only"> · </span>
