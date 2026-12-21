@@ -362,6 +362,8 @@ interface BlockCardProps {
   onToggleSelect: (nodeId: number, blockIndex: number, checked: boolean) => void;
   onToggleKeepWithNext: (nodeId: number, blockIndex: number) => Promise<void>;
   maxTitleChars: number;
+  /** Split Chapters is open and this block can start a chapter: draw its Scissors. */
+  offersSplit: boolean;
   onSplitChapter: (point: SplitPoint) => Promise<void>;
   onDeleteBlock: (nodeId: number, blockIndex: number) => void;
   onOpenImages: (open: boolean, focusAssetId?: string | null, focusOccurrenceKey?: string) => void;
@@ -418,6 +420,7 @@ const BlockCard = memo(function BlockCard({
   onToggleSelect,
   onToggleKeepWithNext,
   maxTitleChars,
+  offersSplit,
   onSplitChapter,
   onDeleteBlock,
   onOpenImages,
@@ -473,7 +476,7 @@ const BlockCard = memo(function BlockCard({
         ? t('edit.keepWithNextHiddenTip')
         : null;
   const keptWithNext = isKeptWithNext && keepWithNextBlockedTip === null;
-  const spotSplit = spotSplitOf(block);
+  const spotSplit = offersSplit ? spotSplitOf(block) : null;
   const canSplitHere = block.can_split_chapter === true;
   const splitHeld = !canTypeset || hasAnyDraft || structuralBusy;
   const unavailableTip = (reason: SplitChapterUnavailableReason) =>
@@ -1369,6 +1372,8 @@ export function TextEditView({
   // as the changes leave it (After) or as it is (Now). Each opening of a review starts on Now,
   // where the marks show what will change before the learner reads the result.
   const textReview = reviewPanel === 'smart' || reviewPanel === 'find';
+  // Each block's Scissors belongs to Split Chapters: elsewhere the rail keeps its three tools.
+  const splitToolOpen = reviewPanel === 'chapters';
   const [resultView, setResultView] = useState<'now' | 'after'>('now');
   const [resultViewPanel, setResultViewPanel] = useState(reviewPanel);
   if (resultViewPanel !== reviewPanel) {
@@ -1967,7 +1972,7 @@ export function TextEditView({
 
       <div
         ref={stageRef}
-        className={`${studioStyles.canvasStage} ${styles.manuscriptStage}`}
+        className={`${studioStyles.canvasStage} ${styles.manuscriptStage} ${splitToolOpen ? styles.splitRail : ''}`}
         data-testid="text-edit-scroll"
         onScroll={handleStageScroll}
       >
@@ -1988,7 +1993,7 @@ export function TextEditView({
               const draftKey = `${activeChapter.node_id}:${block.index}`;
               const assetId = block.kind === 'image' ? block.asset_id?.trim() || null : null;
               // Only blocks with a Scissors re-render when drafts or structural work come and go.
-              const splits = spotSplitOf(block) !== null;
+              const splits = splitToolOpen && spotSplitOf(block) !== null;
               const chapterBreak = chapterBreaks?.get(block.index);
               return (
                 <Fragment key={block.index}>
@@ -2033,6 +2038,7 @@ export function TextEditView({
                     hasAnyDraft={splits ? hasAnyDraft : false}
                     structuralBusy={splits ? structuralBusy : false}
                     maxTitleChars={maxTitleChars}
+                    offersSplit={splits}
                     deleting={deleting}
                     markupTools={markupTools}
                     stageRef={stageRef}

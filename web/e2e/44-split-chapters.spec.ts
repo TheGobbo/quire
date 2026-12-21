@@ -178,6 +178,31 @@ async function openSplitChaptersFromRibbon(page: Page) {
   await expect(id(page, 'split-rules-pane')).toBeVisible();
 }
 
+interface RailBox {
+  testId: string | null;
+  /** Width the tool rail and the prose share, in px; zero or less when they sit apart. */
+  overlap: number;
+  scissors: boolean;
+  direction: string;
+}
+
+/** Each block's tool rail against its prose box (the full text measure, not the whole block). */
+function railsBesideProse(page: Page): Promise<RailBox[]> {
+  return page.locator('[data-testid^="block-card-"]').evaluateAll((blocks) =>
+    blocks.map((block) => {
+      const tools = block.querySelector('[data-testid^="delete-block-"]')!.parentElement!;
+      const rail = tools.getBoundingClientRect();
+      const prose = block.querySelector('[data-block-prose]')!.getBoundingClientRect();
+      return {
+        testId: block.getAttribute('data-testid'),
+        overlap: Math.min(rail.right, prose.right) - Math.max(rail.left, prose.left),
+        scissors: tools.querySelector('[data-testid^="split-chapter-"]') !== null,
+        direction: getComputedStyle(tools).flexDirection,
+      };
+    }),
+  );
+}
+
 /** Picks a rule kind in the rules pane. */
 async function pickRule(page: Page, kind: string) {
   await id(page, 'split-rule-kind').click();
@@ -322,12 +347,15 @@ test.describe('Split Chapters', () => {
   }) => {
     // Local Native answers the refused selection with HTTP 400, which Chrome logs.
     runtimeErrors.allow(/status of 400 \(Bad Request\) \(\S+\/api\/split-at\)$/);
-    await openStudio(page, { width: 1366, height: 768 });
+    // Wide enough that the manuscript beside the review keeps its tools in a row, so the split
+    // menu hangs below the block instead of over the rail's other tools.
+    await openStudio(page, { width: 1920, height: 1080 });
     await importEpubFromWelcome(page, 'lone.epub', LONE_EPUB, LONE_TITLE);
     const node = await loneChapterId(page);
     await treeRows(page).first().click();
     await id(page, 'view-mode-edit').click();
     await expect(id(page, 'text-edit-view')).toBeVisible();
+    await openSplitChaptersFromRibbon(page);
     const blockWith = async (text: string) => {
       const card = page.locator(`[data-testid^="block-card-${node}-"]`).filter({ hasText: text }).first();
       return Number((await card.getAttribute('data-testid'))!.split('-').pop());
@@ -452,6 +480,42 @@ test.describe('Split Chapters', () => {
     await id(page, 'toggle-left-pane').click();
     await expect(treeRows(page)).toHaveCount(3);
   });
+
+  // At 1920px the manuscript stays wide beside the review, so its rail stays one row of four.
+  for (const { rowRail, ...viewport } of [
+    { width: 1366, height: 768, rowRail: false },
+    { width: 1920, height: 1080, rowRail: true },
+  ]) {
+    test(`at ${viewport.width}x${viewport.height} a block's Scissors shows only in Split Chapters, and no tool rail covers the prose`, async ({
+      page,
+    }) => {
+      await openStudio(page, viewport);
+      await importEpubFromWelcome(page, 'lone.epub', LONE_EPUB, LONE_TITLE);
+      const node = await loneChapterId(page);
+      await treeRows(page).first().click();
+      await id(page, 'view-mode-edit').click();
+      await expect(id(page, 'text-edit-view')).toBeVisible();
+      // A long paragraph that fills the measure, and so runs under any rail too wide for its margin.
+      const longBlock = page.locator(`[data-testid^="block-card-${node}-"]`).filter({ hasText: PROSE }).first();
+      const longIndex = Number((await longBlock.getAttribute('data-testid'))!.split('-').pop());
+
+      // The Text view's rail holds Edit, Keep with next and Delete.
+      await longBlock.hover();
+      await expect(id(page, `delete-block-${node}-${longIndex}`)).toBeVisible();
+      await expect(page.locator('[data-testid^="split-chapter-"]')).toHaveCount(0);
+      const plain = await railsBesideProse(page);
+      expect(plain.filter((rail) => rail.overlap > 0)).toEqual([]);
+
+      // Split Chapters adds the Scissors and widens the margin to hold it.
+      await openSplitChaptersFromRibbon(page);
+      await longBlock.hover();
+      await expect(id(page, `split-chapter-${node}-${longIndex}`)).toBeVisible();
+      const split = await railsBesideProse(page);
+      expect(split.filter((rail) => rail.scissors).length).toBeGreaterThan(1);
+      expect(split.filter((rail) => rail.overlap > 0)).toEqual([]);
+      if (rowRail) expect(new Set(split.map((rail) => rail.direction))).toEqual(new Set(['row']));
+    });
+  }
 
   for (const viewport of [
     { width: 1366, height: 768 },

@@ -973,8 +973,8 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
         await expect.poll(async () => (await openColumns()).map((c) => c.id)).toEqual([id]);
         expect(intersecting(await openColumns())).toEqual([]);
         const tools = card.locator('[data-testid^="delete-block-"]').locator('..').getByRole('button');
-        // Edit, Keep with next, Split chapter here and Delete.
-        await expect(tools).toHaveCount(4);
+        // Edit, Keep with next and Delete: the Scissors belongs to Split Chapters.
+        await expect(tools).toHaveCount(3);
         for (const tool of await tools.all()) {
           await prose(card).hover();
           await tool.click({ trial: true, timeout: 3_000 });

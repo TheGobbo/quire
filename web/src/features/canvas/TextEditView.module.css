@@ -335,6 +335,16 @@
   pointer-events: auto;
 }
 
+/* Split Chapters adds a Scissors to the rail, so the side margins grow to hold four tools: the
+   rail reaches 128px in from the block edge and keeps the 8px clearance the three-tool rail has.
+   The dividers keep the same margins, so their cues still start where the prose starts. */
+@container manuscript (width > 600px) {
+  .splitRail .msBlock,
+  .splitRail .msChapterBreak {
+    --ms-side: 136px;
+  }
+}
+
 /* Compact panes keep symmetric prose margins and stand the block tools upright in the right
    margin. On short paragraphs the tools continue down the margin above later blocks. */
 @container manuscript (max-width: 600px) {
