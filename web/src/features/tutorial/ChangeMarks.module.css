@@ -150,7 +150,7 @@
   font-weight: 700;
 }
 
-/* The Text view's layer over the manuscript column: sits above block toolbars (.msTools up to z-index 3). */
+/* The Text view's layer over the manuscript column: sits above block tools. */
 .textLayer {
   position: absolute;
   inset: 0;

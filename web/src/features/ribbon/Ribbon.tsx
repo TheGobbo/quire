@@ -36,7 +36,11 @@ import { DesignTab } from './DesignTab';
 import { FileTab } from './FileTab';
 import { ManuscriptTab } from './ManuscriptTab';
 import { PrintTab } from './PrintTab';
-import { type GroupKind, StructureDialogs } from './StructureDialogs';
+import type { GroupKind } from './StructureDialogs';
+
+const StructureDialogs = lazy(() =>
+  import('./StructureDialogs').then((m) => ({ default: m.StructureDialogs })),
+);
 
 const BookOptionsDialog = lazy(() =>
   import('@/features/bookOptions/BookOptionsDialog').then((m) => ({
@@ -126,6 +130,11 @@ export function Ribbon() {
     setRibbonSheetOpen: s.setRibbonSheetOpen,
   }));
 
+  const closeStructureDialog = () => {
+    const s = store.getState();
+    if (structureDialog?.kind === 'renameNode') s.setRenameNodeTarget(null);
+    else s.setGroupNodesOpen(false);
+  };
   const hasStructure = structure !== null;
   // True when the first click of the current gesture expanded the ribbon, so the double-click
   // that completes the same gesture must not fold it again.
@@ -250,16 +259,19 @@ export function Ribbon() {
       <BookFileInput ref={bookInputRef} />
       <BookFileInput append testId="ribbon-input-append" />
       {structureDialog && (
-        <StructureDialogs
-          dialog={structureDialog}
-          onClose={() => {
-            const s = store.getState();
-            if (structureDialog.kind === 'renameNode') s.setRenameNodeTarget(null);
-            else s.setGroupNodesOpen(false);
-          }}
-          lastGroupKind={lastGroupKind}
-          onCommitGroupKind={setLastGroupKind}
-        />
+        <LazyDialogSlot
+          resetKey={structureDialog.kind}
+          title={t(structureDialog.kind === 'renameNode' ? 'structure.renameTitle' : 'structure.groupSelected')}
+          onClose={closeStructureDialog}
+          onError={notifyLoadError}
+        >
+          <StructureDialogs
+            dialog={structureDialog}
+            onClose={closeStructureDialog}
+            lastGroupKind={lastGroupKind}
+            onCommitGroupKind={setLastGroupKind}
+          />
+        </LazyDialogSlot>
       )}
       {bookOptionsMounted && (
         <LazyDialogSlot

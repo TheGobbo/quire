@@ -196,7 +196,7 @@ test.describe('Close Book, ribbon/canvas coupling, Sheets impose card & Physical
     await expect(page.getByTestId('imposed-sheet-stage')).toBeVisible({ timeout: 40_000 });
     await expect(card).toHaveCount(0);
 
-    // Ribbon commands name the action plainly: no label ends in an ellipsis.
+    // Only the two Manuscript commands that open a follow-up editor carry the approved ellipsis.
     for (const tab of ['file', ...RIBBON_BOOK_TABS] as const) {
       await page.getByTestId(`ribbon-tab-${tab}`).click();
       const panel = page.getByTestId(`ribbon-panel-${tab}`);
@@ -210,7 +210,7 @@ test.describe('Close Book, ribbon/canvas coupling, Sheets impose card & Physical
       expect(
         labels.filter((text) => text.endsWith('…') || text.endsWith('...')),
         `ribbon-panel-${tab}`,
-      ).toEqual([]);
+      ).toEqual(tab === 'manuscript' ? ['Organize…', 'Replace…'] : []);
     }
   });
 
@@ -652,7 +652,7 @@ test.describe('Close Book, ribbon/canvas coupling, Sheets impose card & Physical
     await expect(id('tree-vol-divider-2')).toHaveAttribute('aria-current', 'true');
 
     // From Book 2, group chapters 2 and 3 without clicking the new divider afterward.
-    await id('ribbon-group-nodes').click();
+    await chooseSectionAction(page, 3, 'group');
     await id('group-member-2').click();
     await id('group-kind-select').click();
     await page.getByRole('option', { name: 'Part', exact: true }).click();
@@ -708,7 +708,7 @@ test.describe('Close Book, ribbon/canvas coupling, Sheets impose card & Physical
     await openTab(page, 'manuscript');
 
     // Group Chapters 1-3 into "Part One" (Chapter 1 is selected after import).
-    await page.getByTestId('ribbon-group-nodes').click();
+    await chooseSectionAction(page, 1, 'group');
     const members = page.locator('[data-testid^="group-member-"]');
     await expect(members).toHaveCount(4);
     const chapterIds = await members.evaluateAll((els) =>

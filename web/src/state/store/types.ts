@@ -160,13 +160,14 @@ export type StudioModal =
   /** `view: 'map'` opens on the map of every signature, for a way in that promises it. */
   | { kind: 'signatures'; view?: 'map' }
   | { kind: 'pageDesign'; target: PageDesignTarget }
+  | { kind: 'organize' }
   /** Split into Books, with an optional suggested pages-per-book target. */
   | { kind: 'splitBooks'; targetPages?: number }
   | { kind: 'commandPalette' }
   /** Edit Section for one chapter or container, which need not be the selected one. */
   | { kind: 'renameNode'; nodeId: number }
   /** Group Chapters, with `anchorNodeId` checked in its sibling list when given. */
-  | { kind: 'groupNodes'; anchorNodeId: number | null }
+  | { kind: 'groupNodes'; anchorNodeId: number | null; memberIds?: number[] }
   | { kind: 'tutorialConfirm' }
   | { kind: 'tutorialRemove' };
 
@@ -681,7 +682,7 @@ export interface StudioActions {
   /** Opens Edit Section for `nodeId`, or closes it with `null`. */
   setRenameNodeTarget: (nodeId: number | null) => void;
   /** Opens Group Chapters around `anchorNodeId` (the selected chapter by default), or closes it. */
-  setGroupNodesOpen: (open: boolean, anchorNodeId?: number | null) => void;
+  setGroupNodesOpen: (open: boolean, anchorNodeId?: number | null, memberIds?: number[]) => void;
   setPageDesignTarget: (
     target: PageDesignTarget | null,
     opts?: { skipReturnToBookOptions?: boolean },
@@ -723,7 +724,8 @@ export interface StudioActions {
   setActiveSheetIndex: (idx: number) => void;
   jumpToSignature: (signature: number) => Promise<void>;
   setPreviewSpreadPage: (page: number) => void;
-  openSplitEditor: (targetPages?: number) => void;
+  setOrganizeOpen: (open: boolean) => void;
+  openSplitEditor: (targetPages?: number) => Promise<void>;
   closeSplitEditor: () => void;
   requestTutorial: () => void;
   setTutorialConfirmOpen: (open: boolean) => void;
@@ -822,7 +824,7 @@ export interface StudioActions {
   ) => Promise<void>;
   jumpToBlock: (nodeId: number, blockIndex: number, forCurrentMatch?: () => boolean) => Promise<void>;
   excludeBoilerplate: () => Promise<void>;
-  setNodeExcluded: (nodeId: number, excluded: boolean) => Promise<boolean>;
+  setNodeExcluded: (target: number | readonly number[], excluded: boolean) => Promise<boolean>;
   toggleKeepWithNext: (nodeId: number, blockIndex: number) => Promise<void>;
   loadPreviewWindow: (
     pageOffset: number,
@@ -888,7 +890,7 @@ export interface StudioActions {
     title: string,
     memberIds: number[],
   ) => Promise<boolean>;
-  ungroupLiterary: (containerId: number) => Promise<void>;
+  ungroupLiterary: (containerId: number) => Promise<boolean>;
   updateNode: (
     nodeId: number,
     title?: string,

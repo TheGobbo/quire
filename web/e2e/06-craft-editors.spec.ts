@@ -43,7 +43,7 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     await importEpubFromWelcome(page, 'many.epub', MANY_CHAPTERS_EPUB, 'Two Hundred Thirty Chapters');
     await page.getByTestId('tree-node-2').click();
     await openTab(page, 'manuscript');
-    await page.getByTestId('ribbon-group-nodes').click();
+    await chooseSectionAction(page, 2, 'group');
     await page.getByTestId('group-member-7').click();
     await page.getByTestId('btn-fill-group-range').click();
     await page.getByTestId('confirm-group-nodes').click();
@@ -194,7 +194,7 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
 
     // 3. Group Nodes Visual Picker: enforces contiguity + one-click Fill range
     await openTab(page, 'manuscript');
-    await page.getByTestId('ribbon-group-nodes').click();
+    await chooseSectionAction(page, 1, 'group');
     await expect(page.getByTestId('group-nodes-dialog')).toBeVisible();
 
     const memberCheckboxes = page.locator('[data-testid^="group-member-"]');
@@ -819,9 +819,9 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     await expect(deletion).toHaveAttribute('aria-current', 'true');
   });
 
-  // A narrow Text view stands each block's tools in an upright column in the right margin, taller
-  // than a one-line block. Only the block pointed at or worked in opens its column, on top, so
-  // neighbouring short blocks never cover each other's tools.
+  // Consecutive one-line paragraphs leave the least vertical space for block actions.
+  // The keep pins remain visible when the pointer leaves. Only the hovered paragraph
+  // should show the Edit button and the block menu.
   for (const { label, viewport } of [
     { label: 'a compact desktop', viewport: { width: 1024, height: 768 } },
     { label: 'a phone', viewport: { width: 390, height: 844 } },
@@ -843,9 +843,9 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
       }
       for (const card of cards) {
         await prose(card).hover();
-        const keep = card.locator('[data-testid^="keep-with-next-"]');
-        await keep.click();
-        await expect(keep).toHaveAttribute('aria-pressed', 'true');
+        await card.locator('[data-testid^="block-actions-"]').click();
+        await page.locator('[data-testid^="keep-with-next-"]').click();
+        await expect(card.locator('[data-testid^="keep-pin-"]')).toBeVisible();
       }
       await dismissVisibleNotices(page);
 
@@ -855,11 +855,11 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
         for (const card of cards) await expect(card.locator('mark').first()).toBeVisible();
       }
 
-      // The tool columns that are open (visible and taking the pointer), with their boxes.
-      const openColumns = () =>
+      // Measure the controls that are visible and taking pointer events.
+      const visibleTools = () =>
         page.locator('[data-testid^="block-card-1-"]').evaluateAll((blocks) =>
           blocks.flatMap((block) => {
-            const tools = block.querySelector('[data-testid^="delete-block-"]')?.parentElement;
+            const tools = block.querySelector('[data-testid^="block-actions-"]')?.parentElement;
             if (!tools) return [];
             const style = getComputedStyle(tools);
             if (Number(style.opacity) < 0.5 || style.pointerEvents === 'none') return [];
@@ -867,7 +867,7 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
             return [{ id: block.getAttribute('data-testid'), top: r.top, bottom: r.bottom, left: r.left, right: r.right }];
           }),
         );
-      type Box = Awaited<ReturnType<typeof openColumns>>[number];
+      type Box = Awaited<ReturnType<typeof visibleTools>>[number];
       const intersecting = (columns: Box[]) =>
         columns.flatMap((a, i) =>
           columns
@@ -880,17 +880,17 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
             .map((b) => `${a.id} ${b.id}`),
         );
 
-      // At rest no kept block holds its column open; its rule in the left margin shows the keep.
+      // At rest only the pins should remain visible.
       await page.mouse.move(1, 1);
-      await expect.poll(async () => (await openColumns()).length).toBe(0);
+      await expect.poll(async () => (await visibleTools()).length).toBe(0);
 
       for (const card of cards) {
         const id = await card.getAttribute('data-testid');
         await prose(card).hover();
-        await expect.poll(async () => (await openColumns()).map((c) => c.id)).toEqual([id]);
-        expect(intersecting(await openColumns())).toEqual([]);
-        const tools = card.locator('[data-testid^="delete-block-"]').locator('..').getByRole('button');
-        await expect(tools).toHaveCount(4);
+        await expect.poll(async () => (await visibleTools()).map((c) => c.id)).toEqual([id]);
+        expect(intersecting(await visibleTools())).toEqual([]);
+        const tools = card.locator('[data-testid^="block-actions-"]').locator('..').getByRole('button');
+        await expect(tools).toHaveCount(2);
         for (const tool of await tools.all()) {
           await prose(card).hover();
           await tool.click({ trial: true, timeout: 3_000 });

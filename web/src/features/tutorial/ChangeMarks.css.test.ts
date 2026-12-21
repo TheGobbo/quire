@@ -83,8 +83,7 @@ describe('change mark styles', () => {
   it('stacks the Text view change layer above the highest block toolbar z-index', () => {
     const toolZ = rules(textEditCss)
       .filter((rule) => rule.selectors.some((selector) => selector.includes('.msTools')))
-      .map((rule) => zIndexOf(rule.body))
-      .filter((z): z is number => z !== null);
+      .map((rule) => zIndexOf(rule.body) ?? 0);
     expect(toolZ.length).toBeGreaterThan(0);
     const layerZ = zIndexOf(rules().find((rule) => rule.selectors.includes('.textLayer'))?.body ?? '');
     expect(layerZ).not.toBeNull();

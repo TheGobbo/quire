@@ -52,9 +52,8 @@
 }
 
 .manuscriptSheet {
-  /* Equal side margins keep a centered paragraph on the sheet's center line. The width fits the
-     four-button tool rail; the selection gutter and accent rule sit against the text edge. */
-  --ms-side: 136px;
+  --ms-tools: calc(2 * var(--q-action-h-compact) + 14px);
+  --ms-side: max(80px, var(--ms-tools));
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -94,8 +93,6 @@
 .msBlock:hover {
   background: var(--q-bg-surface);
 }
-
-
 
 /* Accent rule in the left margin marks the block being edited. */
 .msBlock::before {
@@ -166,96 +163,53 @@
 
 .msGutter {
   position: absolute;
-  inset-block-start: 10px;
-  inset-inline-start: calc(var(--ms-side) - 34px);
-  opacity: 0;
-  transition: opacity 120ms ease;
+  inset-block-start: 3px;
+  inset-inline-start: max(0px, calc(var(--ms-side) - var(--q-action-h-compact) - 18px));
+  display: grid;
+  place-items: center;
+  width: var(--q-action-h-compact);
+  height: var(--q-action-h-compact);
 }
 
 .msTools {
   position: absolute;
-  inset-block-start: 6px;
-  inset-inline-end: 8px;
+  inset-block-start: 4px;
+  inset-inline-end: 4px;
   display: flex;
-  flex-direction: row;
   align-items: center;
-  gap: 4px;
+  gap: var(--q-space-1);
   opacity: 0;
   pointer-events: none;
   transition: opacity 120ms ease;
 }
 
-.msBlock:hover .msGutter,
-.msBlock:focus-within .msGutter,
-.msBlockEditing .msGutter,
-.msBlockSelected .msGutter,
 .msBlock:hover .msTools,
-.msBlock:focus-within .msTools,
-.msBlockEditing .msTools,
-.msBlockDirty .msTools,
-/* An open menu keeps its tools up: the pointer leaves the block to reach its items. */
+.msBlock:has(:focus-visible) .msTools,
 .msTools:has([aria-expanded='true']) {
   opacity: 1;
   pointer-events: auto;
 }
 
-/* Compact panes keep symmetric prose margins and stand the block tools upright in the right
-   margin. On short paragraphs the tools continue down the margin above later blocks. */
-@container manuscript (max-width: 600px) {
-  .manuscriptSheet {
-    padding: 16px 8px 22px 8px;
-    --ms-side: 36px;
-  }
-
-  .msBlock::before {
-    inset-inline-start: 26px;
-  }
-
-  .msGutter {
-    inset-inline-start: 4px;
-  }
-
-  .msTools {
-    z-index: 1;
-    flex-direction: column;
-    gap: 2px;
-    inset-block-start: 2px;
-    /* Centred in the side margin: 26px buttons plus 1px padding each side. */
-    inset-inline-end: max(0px, calc((var(--ms-side) - 28px) / 2));
-    padding: 1px;
-    border-radius: var(--q-radius-sm);
-    background: var(--q-bg-surface);
-    box-shadow: var(--q-shadow-sm);
-  }
-
-  /* A column taller than its block runs past later blocks, so only the block you point at or
-     work in (editing, or keyboard focus in it) opens one: a kept or unsaved block no longer holds
-     its column open, and its rule in the left margin still shows it. The column you point at
-     sits on top. Mouse focus left on a tool after a click does not hold a column open; an open
-     menu does, since the pointer leaves the block to reach its items. */
-  .msBlock:not(:hover, .msBlockEditing, :has(:focus-visible), :has([aria-expanded='true'])) .msTools {
-    opacity: 0;
-    pointer-events: none;
-  }
-
-  .msBlock:is(.msBlockEditing, :has(:focus-visible)) .msTools {
-    z-index: 2;
-  }
-
-  .msBlock:hover .msTools {
-    z-index: 3;
+/* Touch opens an editable paragraph directly. Read-only blocks need a visible menu. */
+@media (hover: none) {
+  .msTools:not(:has(button + button)) {
+    opacity: 1;
+    pointer-events: auto;
   }
 }
 
-/* Narrow phone widths tighten symmetric gutters so the textarea keeps >= 280px usable width. */
-@container manuscript (max-width: 400px) {
+@container manuscript (max-width: 600px) {
   .manuscriptSheet {
-    padding: 14px 4px 20px 4px;
-    --ms-side: 30px;
+    padding: 14px 4px 20px;
+    --ms-side: calc(var(--q-action-h-compact) + 6px);
+  }
+
+  .msBlock:has(.msTools) {
+    padding-inline-end: var(--ms-tools);
   }
 
   .msBlock::before {
-    inset-inline-start: 25px;
+    inset-inline-start: calc(var(--ms-side) - 5px);
   }
 }
 
@@ -763,24 +717,8 @@
     font-size: max(16px, 1.05rem);
   }
 
-  .msTools {
-    gap: 8px;
-  }
-
-  /* The touch controls and the field's outer focus line both need room in the margin. */
-  @container manuscript (max-width: 600px) {
-    .manuscriptSheet {
-      --ms-side: calc(var(--q-control-h-sm) + var(--q-focus-w) + var(--q-focus-offset));
-    }
-
-    .msTools {
-      inset-inline-end: 0;
-      padding: 0;
-    }
-
-    .msTools button {
-      padding-inline: 0;
-    }
+  .msBlock {
+    min-height: calc(var(--q-action-h-compact) + 6px);
   }
 }
 

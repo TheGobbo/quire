@@ -198,3 +198,16 @@ export function findAncestorIds(
   }
   return [];
 }
+
+/** Check the unfiltered siblings, so hiding a gap never makes it safe to group. */
+export function siblingSelection(siblings: readonly NodeSummary[], selected: ReadonlySet<number>) {
+  const minPos = siblings.findIndex((node) => selected.has(node.id));
+  const orderedIds = siblings.filter((node) => selected.has(node.id)).map((node) => node.id);
+  const lastId = orderedIds.at(-1);
+  const maxPos = siblings.findIndex((node) => node.id === lastId);
+  const rangeIds = minPos < 0 ? [] : siblings.slice(minPos, maxPos + 1).map((node) => node.id);
+  return {
+    minPos, orderedIds, rangeIds,
+    isContiguous: selected.size > 0 && orderedIds.length === selected.size && rangeIds.length === selected.size,
+  };
+}

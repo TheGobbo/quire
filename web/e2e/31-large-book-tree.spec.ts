@@ -127,16 +127,41 @@ test.describe('Large book chapter tree', () => {
     await expectWindowed(page, 'one book scrolled to the end');
     await scrollPane(page, 0);
 
-    // Split into Books opens without mounting the book in the Studio's tree, and without
+    // Organize and Split into Books open without mounting the book in the Studio's tree, and without
     // loading it: a full load would not show in the mounted rows, so count the loaded ones.
     await openTab(page, 'manuscript');
+    await page.getByTestId('ribbon-organize').click();
+    const list = page.getByTestId('organize-list');
+    await expect(list).toBeVisible({ timeout: 120_000 });
+    const mounted = list.locator('[data-testid^="organize-row-"]');
+    expect(await mounted.count()).toBeLessThan(MAX_ROWS);
+    await list.evaluate((el) => { el.scrollTop = el.scrollHeight; });
+    await expect(page.getByTestId('organize-row-3000')).toBeInViewport();
+    expect(await mounted.count()).toBeLessThan(MAX_ROWS);
+    await page.getByTestId('organize-close').click();
+    await expect(firstRow).toHaveAttribute('aria-setsize', String(loaded));
+
+    // A write refreshes the navigator's first window. It keeps the dialog at the edited row.
+    await page.getByTestId('ribbon-organize').click();
+    await list.evaluate((el) => { el.scrollTop = el.scrollHeight; });
+    await page.getByTestId('organize-check-3000').click();
+    await page.getByTestId('organize-title-3000').click();
+    const lastTitle = 'Last folio';
+    await page.getByTestId('organize-input-3000').fill(lastTitle);
+    await page.getByTestId('organize-input-3000').press('Enter');
+    await expect(page.getByTestId('organize-title-3000')).toHaveText(lastTitle);
+    await expect(page.getByTestId('organize-check-3000')).toBeChecked();
+    await expect(page.getByTestId('organize-row-3000')).toBeInViewport();
+    await page.getByTestId('organize-close').click();
+    const refreshed = Number(await firstRow.getAttribute('aria-setsize'));
+    expect(refreshed).toBeLessThan(CHAPTERS);
     await page.getByTestId('ribbon-split-books').click();
     const dialog = page.getByTestId('split-books-dialog');
     await expect(dialog.locator('[data-testid^="split-here-"]').first()).toBeVisible({ timeout: 120_000 });
     await expectWindowed(page, 'Split into Books open');
     await expect(firstRow, 'chapters loaded while Split into Books is open').toHaveAttribute(
       'aria-setsize',
-      String(loaded),
+      String(refreshed),
     );
 
     // Books of a few hundred chapters each: the folders load every chapter and still mount what
@@ -206,7 +231,7 @@ test.describe('Large book chapter tree', () => {
     // Group Book 1's first 300 chapters into a Part: a branch taller than the pane.
     const book1 = page.getByTestId('book-tree-1');
     await book1.locator('[role="treeitem"]').first().locator('[class*="treeRow"]').click();
-    await page.getByTestId('ribbon-group-nodes').click();
+    await chooseSectionAction(page, 1, 'group');
     const picker = page.getByTestId('group-node-picker');
     const member300 = picker.getByRole('checkbox', { name: /^Chapter 300:/ });
     // The picker lists Book 1's chapters in order, in rows of one height: scroll to the 300th.
@@ -262,7 +287,8 @@ test.describe('Large book chapter tree', () => {
     await lastFirst.locator('[class*="treeRow"]').click();
     await expect(lastFirst).toBeFocused();
     await page.keyboard.press('End');
-    await expect(focused).toContainText(`Chapter ${CHAPTERS}:`);
+    await expect(focused).toHaveAttribute('data-testid', `tree-node-${CHAPTERS}`);
+    await expect(focused).toContainText(lastTitle);
     await expect(focused).toHaveAttribute('aria-posinset', String(lastSize));
     await page.keyboard.press('ArrowUp');
     await expect(focused).toContainText(`Chapter ${CHAPTERS - 1}:`);
@@ -327,7 +353,7 @@ test.describe('Large book chapter tree', () => {
     await expectWindowed(page, 'after excluding');
 
     // The last chapter is reachable by scrolling, as a person would.
-    const lastRow = await revealTreeRow(lastBook, `Chapter ${CHAPTERS}:`);
+    const lastRow = await revealTreeRow(lastBook, lastTitle);
     await expect(lastRow).toBeVisible();
     await expect(lastRow).toHaveAttribute('aria-posinset', (await lastRow.getAttribute('aria-setsize'))!);
     await expectWindowed(page, 'folders scrolled to the end');
@@ -442,8 +468,7 @@ test('Group chapters reaches the last sibling without expanding the sidebar wind
   const before = await more.innerText();
   await page.getByTestId('tree-node-2').click();
   await openTab(page, 'manuscript');
-  const group = page.getByTestId('ribbon-group-nodes');
-  await group.click();
+  await chooseSectionAction(page, 2, 'group');
   const picker = page.getByTestId('group-node-picker');
   await expect(picker.getByRole('checkbox').first()).toBeVisible();
   await picker.evaluate((el) => { el.scrollTop = el.scrollHeight; });
@@ -453,7 +478,7 @@ test('Group chapters reaches the last sibling without expanding the sidebar wind
   await expect(picker).toBeHidden();
   await expect(more).toHaveText(before);
 
-  await group.click();
+  await chooseSectionAction(page, 2, 'group');
   await expect(picker.getByRole('checkbox').first()).toBeVisible();
   await picker.evaluate((el) => { el.scrollTop = el.scrollHeight; });
   await last.click();
@@ -477,7 +502,9 @@ test.describe('Group Nodes on touch screens', () => {
     const book = buildSampleEpub({ title, chapters: 40, paragraphsPerChapter: 1 });
     await importEpubFromWelcome(page, 'forty.epub', book, title);
     await page.getByTestId('ribbon-tab-manuscript').tap();
-    await page.getByTestId('ribbon-group-nodes').tap();
+    await page.getByTestId('ribbon-organize').tap();
+    await page.getByTestId('organize-check-1').tap();
+    await page.getByTestId('organize-group').tap();
     const picker = page.getByTestId('group-node-picker');
     const rows = picker.getByRole('checkbox');
     await expect(rows.nth(1)).toBeVisible();

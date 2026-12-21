@@ -21,8 +21,7 @@ import { useInFlight } from './useInFlight';
  * Manuscript ribbon, the Text view's tab: book-wide commands only, in Books, Chapters, and
  * Proofing, which checks the whole text and its art. Each group holds at least two commands, as
  * the ribbon grammar asks. Actions on one chapter or container live on that object, in its
- * Section Menu and on the paper's seams. Group Chapters opens a workspace dialog that `Ribbon`
- * mounts, so a phone tab sheet can close without dropping it.
+ * Section Menu and on the paper's seams.
  */
 export function ManuscriptTab({ inSheet = false }: { inSheet?: boolean } = {}) {
   const { locale, t, tp } = useI18n();
@@ -34,7 +33,7 @@ export function ManuscriptTab({ inSheet = false }: { inSheet?: boolean } = {}) {
     images,
     structuralBusy,
     openSplitEditor,
-    setGroupNodesOpen,
+    setOrganizeOpen,
     excludeBoilerplate,
     canTypeset,
     setProofingTool,
@@ -47,7 +46,7 @@ export function ManuscriptTab({ inSheet = false }: { inSheet?: boolean } = {}) {
     images: s.images,
     structuralBusy: s.structuralBusy,
     openSplitEditor: s.openSplitEditor,
-    setGroupNodesOpen: s.setGroupNodesOpen,
+    setOrganizeOpen: s.setOrganizeOpen,
     excludeBoilerplate: s.excludeBoilerplate,
     canTypeset: s.capabilities.can_typeset,
     setProofingTool: s.setProofingTool,
@@ -140,11 +139,11 @@ export function ManuscriptTab({ inSheet = false }: { inSheet?: boolean } = {}) {
         <QButton
           variant="ribbon"
           icon={<FolderPlus />}
-          title={t('tip.groupNodes')}
-          disabled={!hasProject || structuralBusy}
-          testId="ribbon-group-nodes"
-          onClick={() => setGroupNodesOpen(true)}
-          {...cmdLabel(t('structure.groupSelected'))}
+          title={t('organize.tip')}
+          disabled={!canTypeset || structuralBusy}
+          testId="ribbon-organize"
+          onClick={() => setOrganizeOpen(true)}
+          {...cmdLabel(t('organize.command'))}
         />
       </QToolbarGroup>
 

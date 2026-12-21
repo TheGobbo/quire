@@ -4,6 +4,7 @@ import { expect, type Page, test } from './test';
 import { buildSampleEpub } from './fixtures';
 import {
   closeTutorialGuide,
+  chooseSectionAction,
   importEpubFromWelcome,
   openOptionsSection,
   openStudio,
@@ -880,11 +881,11 @@ test.describe('French chapter grouping', () => {
     });
     await id('tree-node-1').click();
     await id('ribbon-tab-manuscript').click();
-    await id('ribbon-group-nodes').click();
+    await chooseSectionAction(page, 1, 'group');
     await id('confirm-group-nodes').click();
     const dialog = id('group-nodes-dialog');
     await expect(dialog).toBeHidden();
-    await id('ribbon-group-nodes').click();
+    await chooseSectionAction(page, 2, 'group');
     for (const label of ['1 élément', '1 mot', '0 mot', '2 mots']) {
       await expect(id('group-node-picker').getByText(label, { exact: true })).toBeVisible();
     }

@@ -78,6 +78,7 @@ export type UiSliceActions = Pick<
   | 'setImposeOptionsOpen'
   | 'setSignaturesDialogOpen'
   | 'setRenameNodeTarget'
+  | 'setOrganizeOpen'
   | 'setGroupNodesOpen'
   | 'setPageDesignTarget'
   | 'retargetPageDesign'
@@ -546,12 +547,18 @@ export function createUiSlice(
         if (!s.structure || !s.capabilities.can_edit_structure) return s;
         return { activeModal: { kind: 'renameNode', nodeId }, ribbonSheetOpen: false };
       }),
-    setGroupNodesOpen: (open, anchorNodeId) =>
+    setOrganizeOpen: (open) =>
+      set((s) => {
+        if (!open) return closeModalPatch(s, 'organize');
+        if (!s.structure || !s.capabilities.can_edit_structure || !s.capabilities.can_typeset || s.structuralBusy) return s;
+        return { activeModal: { kind: 'organize' }, ribbonSheetOpen: false };
+      }),
+    setGroupNodesOpen: (open, anchorNodeId, memberIds) =>
       set((s) => {
         if (!open) return closeModalPatch(s, 'groupNodes');
         if (!s.structure || !s.capabilities.can_edit_structure) return s;
         return {
-          activeModal: { kind: 'groupNodes', anchorNodeId: anchorNodeId ?? s.selectedNodeId },
+          activeModal: { kind: 'groupNodes', anchorNodeId: anchorNodeId ?? s.selectedNodeId, memberIds },
           ribbonSheetOpen: false,
         };
       }),

@@ -795,6 +795,16 @@ export function CommandPalette() {
         },
       },
       {
+        id: 'organize',
+        label: t('organize.command'),
+        group: gManuscript,
+        hint: t('organize.tip'),
+        keywords: 'organize chapters sections rename include exclude boilerplate merge',
+        requiresBook: true,
+        requiresCapability: 'can_edit_structure',
+        run: () => storeApi.getState().setOrganizeOpen(true),
+      },
+      {
         id: 'group-nodes',
         label: t('palette.cmd.groupNodes.label'),
         group: gManuscript,

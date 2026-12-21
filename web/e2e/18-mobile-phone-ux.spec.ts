@@ -54,6 +54,7 @@ test('Inspector text navigation follows the chosen finding until an edit invalid
   await id('phone-return-next').click();
   await expect(id('phone-return-pos')).toHaveText(`1 of ${total}`);
   await id('block-prose-1-0').click();
+  await id('phone-key-bar').getByTestId('block-actions-1-0').click();
   await id('delete-block-1-0').click();
   await expect(id('block-prose-1-0')).toHaveText(paragraphs[1]!);
   await expect(id('phone-return-next')).toHaveCount(0);
@@ -2023,15 +2024,15 @@ test.describe('French on a narrow touch screen', () => {
     });
     expect(markerLines).toBe(1);
 
-    const { right, secondLineBottom } = await field.evaluate((el) => {
+    const { bottom, secondLineBottom } = await field.evaluate((el) => {
       const rect = el.getBoundingClientRect();
       const style = getComputedStyle(el);
       const top = rect.top + el.clientTop + parseFloat(style.paddingTop);
-      return { right: rect.right, secondLineBottom: top + 2 * parseFloat(style.lineHeight) };
+      return { bottom: rect.bottom, secondLineBottom: top + 2 * parseFloat(style.lineHeight) };
     });
-    const remove = (await card.locator('[data-testid^="delete-block-"]').boundingBox())!;
+    const menu = (await page.locator('[data-testid^="block-actions-"]').first().boundingBox())!;
     const dock = (await page.getByTestId('tutorial-dock').boundingBox())!;
-    expect(remove.x - right).toBeGreaterThanOrEqual(4);
+    expect(menu.y).toBeGreaterThanOrEqual(bottom);
     expect(secondLineBottom).toBeLessThanOrEqual(dock.y);
 
     // The keyboard toolbar takes the guide's place. Recovery stays beside the paragraph.

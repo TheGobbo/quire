@@ -305,31 +305,40 @@ export function createStructureSlice(
       ));
     },
 
-    setNodeExcluded: async (nodeId: number, exclude: boolean): Promise<boolean> => {
-      const state = get();
-      const cur = state.structure;
-      if (!cur || !state.capabilities.can_split_volumes) return false;
-      if (rt.togglingExclude.has(nodeId)) return false;
-      rt.togglingExclude.add(nodeId);
-      const found = findNodeSummary(cur.tree, nodeId);
-      const nodeTitle =
-        (found && nodeDisplayTitle(found)) ||
-        deps.i18n.t('structure.sectionFallback', { id: nodeId });
+    setNodeExcluded: async (target, exclude): Promise<boolean> => {
+      const { structure, capabilities, projectGen } = get();
+      if (!structure || !capabilities.can_split_volumes) return false;
+      const ids = typeof target === 'number' ? [target] : [...new Set(target)];
+      if (!ids.length || ids.some((id) => rt.togglingExclude.has(id))) return false;
+      for (const id of ids) rt.togglingExclude.add(id);
       try {
         const ok = await h.whileBooksChange(() => h.runAction(
           async (client) => {
-            const gen = get().projectGen;
-            const excluded = await h.writeBook(client, () => client.setNodeExcluded(nodeId, exclude));
-            if (gen !== get().projectGen) return false;
-            const refreshed = await internals.refreshStructureAndSettings();
-            if (!refreshed) return false;
-            await internals.invalidateCompiled(true);
-            h.pushToast(
-              excluded ? 'neutral' : 'ok',
-              deps.i18n.t(excluded ? 'toast.excludedNode' : 'toast.includedNode', {
-                title: nodeTitle,
-              }),
-            );
+            // Only the core's per-node command records intentional omissions and the original
+            // book of an excluded opener. Refresh once, including after a partial refusal.
+            let applied = 0;
+            let refreshed = false;
+            try {
+              for (const id of ids) {
+                if (rt.disposed || get().projectGen !== projectGen) return false;
+                const excluded = await h.writeBook(client, () => client.setNodeExcluded(id, exclude));
+                if (excluded !== exclude) break;
+                applied++;
+              }
+            } finally {
+              if (applied && !rt.disposed && get().projectGen === projectGen) {
+                refreshed = Boolean(await internals.refreshStructureAndSettings());
+                if (refreshed && get().projectGen === projectGen) await internals.invalidateCompiled(true);
+              }
+            }
+            if (!refreshed || applied !== ids.length || get().projectGen !== projectGen) return false;
+            if (typeof target === 'number') {
+              const found = findNodeSummary(structure.tree, target);
+              const title = (found && nodeDisplayTitle(found)) ||
+                deps.i18n.t('structure.sectionFallback', { id: target });
+              h.pushToast(exclude ? 'neutral' : 'ok',
+                deps.i18n.t(exclude ? 'toast.excludedNode' : 'toast.includedNode', { title }));
+            }
             return true;
           },
           deps.i18n.t('busy.splits'),
@@ -337,7 +346,7 @@ export function createStructureSlice(
         ));
         return ok === true;
       } finally {
-        rt.togglingExclude.delete(nodeId);
+        for (const id of ids) rt.togglingExclude.delete(id);
       }
     },
 
@@ -367,7 +376,7 @@ export function createStructureSlice(
     },
 
     ungroupLiterary: async (containerId: number) => {
-      await h.whileBooksChange(() => h.withStructuralLock(() =>
+      const ok = await h.whileBooksChange(() => h.withStructuralLock(() =>
         h.runAction(async (client) => {
           const gen = get().projectGen;
           // Resolve where the selection lands before the container disappears from the tree.
@@ -376,16 +385,18 @@ export function createStructureSlice(
             collectLeafIds([child]).includes(leafId),
           )?.id;
           await h.writeBook(client, () => client.ungroupLiterary(containerId));
-          if (gen !== get().projectGen) return;
+          if (gen !== get().projectGen) return false;
           const refreshed = await internals.refreshStructureAndSettings(undefined, undefined, {
             fallbackNodeId: fallbackId,
             removedNodeId: containerId,
           });
-          if (!refreshed) return;
+          if (!refreshed) return false;
           await internals.invalidateCompiled(true);
           h.pushToast('ok', deps.i18n.t('toast.ungrouped'));
+          return true;
         }),
       ));
+      return ok === true;
     },
 
     updateNode: async (

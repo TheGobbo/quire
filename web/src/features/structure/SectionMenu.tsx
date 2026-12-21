@@ -22,6 +22,7 @@ export type SectionAction =
   | 'merge'
   | 'startBook'
   | 'group'
+  | 'selectBlocks'
   | 'include'
   | 'exclude'
   | 'divider'
@@ -51,6 +52,7 @@ export function sectionMenuItems(
         disabled: !s.capabilities.can_typeset,
         testId: testId('divider'),
       },
+      { value: 'group', label: t('section.groupItem'), disabled: busy, testId: testId('group') },
       { value: 'ungroup', label: t('structure.ungroupSelected'), disabled: busy, testId: testId('ungroup') },
     ];
   }
@@ -84,6 +86,9 @@ export function sectionMenuItems(
     });
   }
   items.push({ value: 'group', label: t('section.groupItem'), disabled: busy, testId: testId('group') });
+  if (surface === 'slip' && s.capabilities.can_typeset && s.textSelection?.nodeId !== nodeId) {
+    items.push({ value: 'selectBlocks', label: t('edit.selectBlocks'), disabled: busy, testId: testId('selectBlocks') });
+  }
   if (surface === 'row') {
     const printed = new Set(structure.volumes.flatMap((v) => v.node_ids ?? []));
     const included = printed.size === 0 || printed.has(nodeId);
@@ -107,6 +112,9 @@ export function runSectionAction(s: StudioStore, nodeId: number, action: Section
       return;
     case 'startBook':
       void s.splitVolumeAtNode(nodeId);
+      return;
+    case 'selectBlocks':
+      s.setTextSelection({ nodeId, indices: [] });
       return;
     case 'group':
       s.setGroupNodesOpen(true, nodeId);

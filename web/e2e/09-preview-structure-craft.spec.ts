@@ -117,12 +117,12 @@ test.describe('Sliding Preview, Exclusion, Keep-with-Next, Auto-Split & Red Path
     // 2. Per-block Keep-with-Next toggle in Text View + Undo/Redo round-trip
     await page.getByTestId('view-mode-edit').click();
     await expect(page.getByTestId('text-edit-view')).toBeVisible();
-    const kwnBtn = page.locator('[data-testid^="keep-with-next-"]').first();
-    await kwnBtn.click({ force: true });
+    const first = page.locator('[data-testid^="block-card-"]').first();
+    await first.hover();
+    await first.locator('[data-testid^="block-actions-"]').click();
+    await page.locator('[data-testid^="keep-with-next-"]').click();
     await expect(studio).toHaveAttribute('data-quire-last-toast', /stay attached/i);
-
-    // Toggle off again via second click
-    await kwnBtn.click({ force: true });
+    await first.locator('[data-testid^="keep-pin-"]').click();
     await expect(studio).toHaveAttribute('data-quire-last-toast', /removed keep with next/i);
   });
 

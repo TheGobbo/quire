@@ -59,6 +59,44 @@ describe('structural writes', () => {
     }
   });
 
+  it('does not replay or continue a bulk exclusion after a lost reply', async () => {
+    const { client, handle, store } = await openStore();
+    try {
+      const before = store.getState().structure!;
+      vi.mocked(client.inspectStructure).mockResolvedValue({
+        ...before, state_version: before.state_version + 1, undo_depth: 1,
+      });
+      const change = vi.mocked(client.setNodeExcluded)
+        .mockResolvedValueOnce(true)
+        .mockRejectedValueOnce(new QuireError('lost reply', 'network_error'));
+      expect(await store.getState().setNodeExcluded([1, 2, 3], true)).toBe(false);
+      expect(change.mock.calls).toEqual([[1, true], [2, true]]);
+      expect(store.getState().structure?.undo_depth).toBe(1);
+      expect(store.getState().lastError).toBe('lost reply');
+      expect(client.setPhysicalSplits).not.toHaveBeenCalled();
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  it('holds the selected chapters during a bulk write and stops if another project opens', async () => {
+    const { client, handle, store } = await openStore();
+    try {
+      let finish!: () => void;
+      const change = vi.mocked(client.setNodeExcluded).mockImplementationOnce(() =>
+        new Promise((resolve) => { finish = () => resolve(true); }),
+      );
+      const pending = store.getState().setNodeExcluded([1, 2], true);
+      expect(await store.getState().setNodeExcluded(2, true)).toBe(false);
+      store.setState((s) => ({ projectGen: s.projectGen + 1 }));
+      finish();
+      expect(await pending).toBe(false);
+      expect(change).toHaveBeenCalledExactlyOnceWith(1, true);
+    } finally {
+      handle.dispose();
+    }
+  });
+
   it.each(['split here', 'exclude boilerplate'] as const)(
     'guards %s with the version that supplied its chapter list',
     async (path) => {

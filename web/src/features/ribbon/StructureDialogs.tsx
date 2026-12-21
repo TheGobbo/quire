@@ -2,10 +2,12 @@ import { memo, useCallback, useMemo, useState } from 'react';
 import type { NodeKind, NodeSummary, StructureReport } from '@/client/types';
 import {
   collectSiblingGroups,
+  siblingSelection,
   findNodeSummary,
   findParentId,
   nodeDisplayTitle,
 } from '@/state/structureTree';
+import type { StudioModal } from '@/state/store/types';
 import { FullTreeDialog } from '@/features/FullTreeDialog';
 import { useDirtyForm, useDirtyGuard } from '@/features/useDirtyGuard';
 import { useI18n } from '@/i18n';
@@ -32,13 +34,18 @@ interface GroupForm {
   selectedIds: number[];
 }
 
+function sameMembers(current: number[], initial: number[]) {
+  const ids = new Set(current);
+  return initial.every((id) => ids.has(id));
+}
+
 function groupFormDiffers(values: GroupForm, initial: GroupForm): boolean {
   return (
     values.title.trim() !== initial.title.trim() ||
     values.kind !== initial.kind ||
     values.parentId !== initial.parentId ||
     values.selectedIds.length !== initial.selectedIds.length ||
-    initial.selectedIds.some((id) => !values.selectedIds.includes(id))
+    !sameMembers(values.selectedIds, initial.selectedIds)
   );
 }
 
@@ -72,7 +79,7 @@ const STACKED_GROUP_ROW_HEIGHT = 50;
 
 export interface StructureDialogsProps {
   /** The open structure dialog and the node it acts on. */
-  dialog: { kind: 'renameNode'; nodeId: number } | { kind: 'groupNodes'; anchorNodeId: number | null };
+  dialog: Extract<StudioModal, { kind: 'renameNode' | 'groupNodes' }>;
   onClose: () => void;
   lastGroupKind: GroupKind;
   onCommitGroupKind: (kind: GroupKind) => void;
@@ -98,6 +105,7 @@ export function StructureDialogs({ dialog, onClose, lastGroupKind, onCommitGroup
           key={dialog.anchorNodeId ?? 'none'}
           structure={structure}
           anchorNodeId={dialog.anchorNodeId}
+          memberIds={dialog.memberIds}
           initialKind={lastGroupKind}
           onCommitKind={onCommitGroupKind}
           onOpenChange={onOpenChange}
@@ -110,12 +118,14 @@ export function StructureDialogs({ dialog, onClose, lastGroupKind, onCommitGroup
 function GroupNodesDialog({
   structure,
   anchorNodeId,
+  memberIds,
   initialKind,
   onCommitKind,
   onOpenChange,
 }: {
   structure: StructureReport;
   anchorNodeId: number | null;
+  memberIds?: number[];
   initialKind: GroupKind;
   onCommitKind: (kind: GroupKind) => void;
   onOpenChange: (open: boolean) => void;
@@ -130,7 +140,7 @@ function GroupNodesDialog({
     kind: initialKind,
     title: t('structure.groupTitleDefault'),
     parentId: findParentId(structure.tree, anchorNodeId),
-    selectedIds: anchorNodeId !== null ? [anchorNodeId] : [],
+    selectedIds: memberIds ?? (anchorNodeId !== null ? [anchorNodeId] : []),
   }));
   const group = useDirtyForm(initialForm, groupFormDiffers);
   const {
@@ -150,25 +160,11 @@ function GroupNodesDialog({
     () => siblingGroups.find((g) => g.parentId === groupParentId) ?? siblingGroups[0] ?? null,
     [siblingGroups, groupParentId],
   );
-  const groupSelectionInfo = useMemo(() => {
-    const children = activeSiblingGroup?.children ?? [];
-    const selSet = new Set(groupSelectedIds);
-    const positions: number[] = [];
-    children.forEach((child, idx) => {
-      if (selSet.has(child.id)) positions.push(idx);
-    });
-    const minPos = positions.length > 0 ? positions[0] : -1;
-    const maxPos = positions.length > 0 ? positions[positions.length - 1] : -1;
-    const isContiguous = positions.length > 0 && maxPos - minPos + 1 === positions.length;
-    const orderedIds = positions.map((p) => children[p].id);
-    const rangeIds =
-      minPos >= 0 && maxPos >= minPos
-        ? children.slice(minPos, maxPos + 1).map((c) => c.id)
-        : [];
-    return { positions, minPos, maxPos, isContiguous, orderedIds, rangeIds };
-  }, [activeSiblingGroup, groupSelectedIds]);
-
   const groupSelectedSet = useMemo(() => new Set(groupSelectedIds), [groupSelectedIds]);
+  const groupSelectionInfo = useMemo(
+    () => siblingSelection(activeSiblingGroup?.children ?? [], groupSelectedSet),
+    [activeSiblingGroup, groupSelectedSet],
+  );
   // Opening the dialog keeps the kind last used, so a discard restores the kind it opened on.
   const groupGuard = useDirtyGuard(group.dirty, () => group.reset(group.initial), group.isDirty);
   const groupFirstSelectedIndex = Math.max(0, groupSelectionInfo.minPos);
@@ -272,7 +268,7 @@ function GroupNodesDialog({
           </QBadge>
         </div>
 
-        {groupSelectionInfo.positions.length > 1 && !groupSelectionInfo.isContiguous && (
+        {groupSelectionInfo.orderedIds.length > 1 && !groupSelectionInfo.isContiguous && (
           <div className={styles.nodePickerAlert} role="alert" data-testid="group-gap-warning">
             <span>{t('structure.groupContiguous')}</span>
             <QButton

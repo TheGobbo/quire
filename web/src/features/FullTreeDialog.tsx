@@ -14,16 +14,19 @@ interface FullTreeDialogProps {
   testId: string;
   size?: QDialogProps['size'];
   onClose: () => void;
-  children: (structure: StructureReport) => ReactNode;
+  /** Keep the list and its scroll position while re-reading a windowed tree after an edit. */
+  retainDuringRefresh?: boolean;
+  children: (structure: StructureReport, refreshing: boolean) => ReactNode;
 }
 
 /** Read the whole tree for this dialog only. Cancel keeps the sidebar's loaded window intact. */
-export function FullTreeDialog({ source, title, testId, size, onClose, children }: FullTreeDialogProps) {
+export function FullTreeDialog({ source, title, testId, size, onClose, retainDuringRefresh, children }: FullTreeDialogProps) {
   const { t } = useI18n();
-  const { structure, report, error } = useFullTree(source);
+  const { structure, report, previous, error } = useFullTree(source);
   const visible = useDelayedPending(Boolean(structure && !report && !error), BUSY_CARD_DELAY_MS);
   if (!structure) return null;
-  if (report) return children(report);
+  if (report) return children(report, false);
+  if (retainDuringRefresh && previous && !error) return children(previous, true);
   return (
     <QDialog
       bodyLayout="fill"

@@ -98,21 +98,21 @@ async function mount(chapter: ChapterView = splitChapter()) {
 
 it('a paragraph past the opening asks how it opens the chapter, and each choice sends its keep_block', async () => {
   const { find, click, splits, isDisabled } = await mount();
-  expect(find('split-chapter-1-1')!.getAttribute('aria-haspopup')).toBe('menu');
+  expect(find('block-actions-1-1')!.getAttribute('aria-haspopup')).toBe('menu');
   expect(find('split-chapter-title-1-1')).toBeNull();
-  await click('split-chapter-1-1');
+  await click('block-actions-1-1');
   expect(isDisabled(find('split-chapter-title-1-1')!)).toBe(false);
-  // Escape closes the menu with nothing split and gives focus back to the Scissors.
+  // Escape closes the menu with nothing split and gives focus back to the trigger.
   await act(async () => {
     (document.activeElement ?? document.body).dispatchEvent(
       new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
     );
   });
   expect(find('split-chapter-title-1-1')).toBeNull();
-  expect(document.activeElement).toBe(find('split-chapter-1-1'));
-  await click('split-chapter-1-1');
+  expect(document.activeElement).toBe(find('block-actions-1-1'));
+  await click('block-actions-1-1');
   await click('split-chapter-title-1-1');
-  await click('split-chapter-1-1');
+  await click('block-actions-1-1');
   await click('split-chapter-untitled-1-1');
   expect(splits()).toEqual([
     { points: [{ node_id: 1, block_index: 1, keep_block: false }], version: undefined },
@@ -120,120 +120,77 @@ it('a paragraph past the opening asks how it opens the chapter, and each choice 
   ]);
 });
 
-it('a paragraph that cannot be a title still starts an untitled chapter, and the menu says why with the core limit', async () => {
+it('offers untitled text without inventing a reason when the core omits the title action', async () => {
   const { find, click, splits, isDisabled } = await mount();
-  await click('split-chapter-1-2');
-  const title = find('split-chapter-title-1-2')!;
-  expect(isDisabled(title)).toBe(true);
-  expect(title.textContent).toContain('Too long for a chapter title: the limit is 1,200 characters');
-  await click('split-chapter-title-1-2');
+  await click('block-actions-1-2');
+  expect(find('split-chapter-title-1-2')).toBeNull();
   await click('split-chapter-untitled-1-2');
   expect(splits()).toEqual([
     { points: [{ node_id: 1, block_index: 2, keep_block: true }], version: undefined },
   ]);
 
   // At the end of the chapter a title would leave the new chapter empty; the line can still open it.
-  await click('split-chapter-1-6');
+  await click('block-actions-1-6');
   expect(find('split-chapter-title-1-6')!.textContent).toContain('Would leave an empty chapter');
   expect(isDisabled(find('split-chapter-untitled-1-6')!)).toBe(false);
 });
 
 it('a paragraph offers the title or untitled choice only where the core says it can stay as untitled text', async () => {
-  // A chapter with sections inside cannot be split at any block: the core reports no split facts,
-  // so no block draws a Scissors, past the opening or not.
   const chapter = splitChapter();
-  chapter.blocks = chapter.blocks.map(
-    ({
-      can_split_chapter: _split,
-      split_chapter_unavailable_reason: _reason,
-      split_retitles_chapter: _retitles,
-      split_can_keep_block: _keeps,
-      ...block
-    }) => block,
-  );
-  const { find } = await mount(chapter);
-  for (const block of chapter.blocks) {
-    expect(find(`block-card-1-${block.index}`), `block ${block.index}`).not.toBeNull();
-    expect(find(`split-chapter-1-${block.index}`), `block ${block.index}`).toBeNull();
-  }
+  chapter.blocks = [{ index: 0, kind: 'paragraph', text: 'No split facts' }];
+  const { find, click } = await mount(chapter);
+  await click('block-actions-1-0');
+  expect(find('split-chapter-title-1-0')).toBeNull();
+  expect(find('split-chapter-untitled-1-0')).toBeNull();
+  expect(find('delete-block-1-0')).not.toBeNull();
 });
 
-it('offers spot splitting independently of the proofing dialog', async () => {
-  const { find } = await mount();
-  for (const { index } of splitChapter().blocks) {
-    expect(find(`split-chapter-1-${index}`)).not.toBeNull();
-  }
-});
-
-it('the opening block renames its chapter in place instead of adding one', async () => {
-  const { find, click, splits } = await mount();
-  const rename = find('split-chapter-1-0')!;
-  expect(rename.getAttribute('aria-haspopup')).toBeNull();
-  expect(rename.getAttribute('aria-label')).toBe('Rename the chapter from block 1');
-  expect(rename.getAttribute('data-q-tip')).toBe('Rename this chapter to this line. No chapter is added.');
-  await click('split-chapter-1-0');
-  expect(splits()).toEqual([
-    { points: [{ node_id: 1, block_index: 0, keep_block: false }], version: undefined },
-  ]);
-});
-
-it('headings and scene breaks split at once; a heading the core refuses shows its reason and limit', async () => {
+it('offers only the matching action for a rename, heading or scene break', async () => {
   const { find, click, splits, isDisabled } = await mount();
-  expect(find('split-chapter-1-4')!.getAttribute('data-q-tip')).toBe(
-    'Start an untitled chapter here and remove the scene break',
-  );
-  await click('split-chapter-1-3');
-  await click('split-chapter-1-4');
-  expect(splits().map(({ points }) => points)).toEqual([
-    [{ node_id: 1, block_index: 3, keep_block: false }],
-    [{ node_id: 1, block_index: 4, keep_block: false }],
-  ]);
-  const tooLong = find('split-chapter-1-5')!;
+  for (const [index, label] of [
+    [0, 'Rename chapter from this line'],
+    [3, 'Start a new chapter at this heading'],
+    [4, 'Start an untitled chapter here and remove the scene break'],
+  ] as const) {
+    await click(`block-actions-1-${index}`);
+    expect(find(`split-chapter-title-1-${index}`)!.textContent).toBe(label);
+    expect(find(`split-chapter-untitled-1-${index}`)).toBeNull();
+    await click(`split-chapter-title-1-${index}`);
+  }
+  expect(splits().map(({ points }) => points)).toEqual([0, 3, 4].map((block_index) =>
+    [{ node_id: 1, block_index, keep_block: false }]));
+  await click('block-actions-1-5');
+  const tooLong = find('split-chapter-title-1-5')!;
   expect(isDisabled(tooLong)).toBe(true);
-  expect(tooLong.getAttribute('data-q-tip')).toBe('Too long for a chapter title: the limit is 1,200 characters');
+  expect(tooLong.textContent).toContain('Too long for a chapter title: the limit is 1,200 characters');
 });
 
-it('every spot split waits while a text draft is open', async () => {
-  const { find, state } = await mount();
+it.each([0, 1, 3, 4])('holds every split on block %i while a text draft is open', async (index) => {
+  const { find, state, click, isDisabled } = await mount();
   await act(async () => state().setTextDraft('1:6', 'The end, rewritten.'));
-  for (const index of [0, 1, 3, 4]) {
-    const scissors = find(`split-chapter-1-${index}`)!;
-    expect(scissors.getAttribute('aria-disabled')).toBe('true');
-    expect(scissors.getAttribute('data-q-tip')).toBe(
-      'Apply or discard text drafts before changing chapter boundaries',
-    );
+  await click(`block-actions-1-${index}`);
+  for (const choice of index === 1 ? ['title', 'untitled'] : ['title']) {
+    const action = find(`split-chapter-${choice}-1-${index}`)!;
+    expect(isDisabled(action)).toBe(true);
+    expect(action.textContent).toContain('Apply or discard text drafts before changing chapter boundaries');
   }
 });
 
-it('splits every selected title point in one call at the version the rows were read at, skipping the rest', async () => {
-  const { find, click, splits, state } = await mount();
+it('starts selection on the requested block and reserves the pill for deletion', async () => {
+  const { find, click, state } = await mount();
+  await click('block-actions-1-1');
+  await click('select-blocks-1-1');
+  expect(state().textSelection).toEqual({ nodeId: 1, indices: [1] });
+  expect(find('btn-delete-selected-blocks')!.textContent).toBe('Delete 1');
   expect(find('btn-split-selected-blocks')).toBeNull();
-  await act(async () => state().setTextSelection({ nodeId: 1, indices: [2, 6] }));
-  // Nothing selected can open a chapter with its line as title.
-  expect(find('btn-split-selected-blocks')).toBeNull();
-  await act(async () => state().setTextSelection({ nodeId: 1, indices: [4, 1, 2] }));
-  const action = find('btn-split-selected-blocks')!;
-  expect(action.textContent).toBe('Split Chapters Here (2)');
-  expect(action.getAttribute('data-q-tip')).toBe('Skips 1 selected block that cannot start a chapter');
-  await click('btn-split-selected-blocks');
-  expect(splits()).toEqual([
-    {
-      points: [
-        { node_id: 1, block_index: 1, keep_block: false },
-        { node_id: 1, block_index: 4, keep_block: false },
-      ],
-      version: 7,
-    },
-  ]);
-  // The split moved the blocks the selection pointed at.
+  await click('btn-clear-selected-blocks');
   expect(state().textSelection).toBeNull();
-  expect(find('btn-split-selected-blocks')).toBeNull();
 });
 
 it('Escape in the split menu closes only the menu, never the block being edited', async () => {
   const { find, click } = await mount();
   await click('edit-block-1-1');
-  await click('split-chapter-1-1');
+  await click('block-actions-1-1');
   expect(find('split-chapter-untitled-1-1')).not.toBeNull();
   await act(async () => {
     document.activeElement!.dispatchEvent(

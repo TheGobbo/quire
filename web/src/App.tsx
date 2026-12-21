@@ -72,6 +72,9 @@ const IllustrationsDialog = lazy(() =>
 const BookPagesDialog = lazy(() =>
   import('@/features/bookPages/BookPagesDialog').then((m) => ({ default: m.BookPagesDialog })),
 );
+const OrganizeDialog = lazy(() =>
+  import('@/features/organize/OrganizeDialog').then((m) => ({ default: m.OrganizeDialog })),
+);
 const SplitBooksDialog = lazy(() =>
   import('@/features/splits/SplitBooksDialog').then((m) => ({ default: m.SplitBooksDialog })),
 );
@@ -697,6 +700,16 @@ function StudioOverlays() {
         </LazyDialogSlot>
       )}
       {settingsOpen && <SettingsDialog />}
+      {activeModal === 'organize' && (
+        <LazyDialogSlot
+          resetKey={activeModal}
+          title={t('organize.title')}
+          onClose={() => store.getState().setOrganizeOpen(false)}
+          onError={notifyLoadError}
+        >
+          <OrganizeDialog />
+        </LazyDialogSlot>
+      )}
       {activeModal === 'splitBooks' && (
         <LazyDialogSlot
           resetKey={activeModal}

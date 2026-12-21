@@ -178,31 +178,6 @@ async function openSplitChaptersFromRibbon(page: Page) {
   await expect(id(page, 'split-rules-pane')).toBeVisible();
 }
 
-interface RailBox {
-  testId: string | null;
-  /** Width the tool rail and the prose share, in px; zero or less when they sit apart. */
-  overlap: number;
-  scissors: boolean;
-  direction: string;
-}
-
-/** Each block's tool rail against its prose box (the full text measure, not the whole block). */
-function railsBesideProse(page: Page): Promise<RailBox[]> {
-  return page.locator('[data-testid^="block-card-"]').evaluateAll((blocks) =>
-    blocks.map((block) => {
-      const tools = block.querySelector('[data-testid^="delete-block-"]')!.parentElement!;
-      const rail = tools.getBoundingClientRect();
-      const prose = block.querySelector('[data-block-prose]')!.getBoundingClientRect();
-      return {
-        testId: block.getAttribute('data-testid'),
-        overlap: Math.min(rail.right, prose.right) - Math.max(rail.left, prose.left),
-        scissors: tools.querySelector('[data-testid^="split-chapter-"]') !== null,
-        direction: getComputedStyle(tools).flexDirection,
-      };
-    }),
-  );
-}
-
 /** Picks a rule kind in the rules pane. */
 async function pickRule(page: Page, kind: string) {
   await id(page, 'split-rule-kind').click();
@@ -346,14 +321,7 @@ test.describe('Split Chapters', () => {
     await expectCleanAudit(page, 'invalid-pattern');
   });
 
-  test('the Text view splits a paragraph as a title or as untitled text, renames from the first block, and splits a selection in one Undo step', async ({
-    page,
-    runtimeErrors,
-  }) => {
-    // Local Native answers the refused selection with HTTP 400, which Chrome logs.
-    runtimeErrors.allow(/status of 400 \(Bad Request\) \(\S+\/api\/split-at\)$/);
-    // Wide enough that the manuscript on the canvas keeps its tools in a row, so the split
-    // menu hangs below the block instead of over the rail's other tools.
+  test('the block menu offers a title, untitled text or a rename on the opening line', async ({ page }) => {
     await openStudio(page, { width: 1920, height: 1080 });
     await importEpubFromWelcome(page, 'lone.epub', LONE_EPUB, LONE_TITLE);
     const node = await loneChapterId(page);
@@ -365,12 +333,12 @@ test.describe('Split Chapters', () => {
       return Number((await card.getAttribute('data-testid'))!.split('-').pop());
     };
     const chapter2 = await blockWith('Chapter 2');
-    const chapter3 = await blockWith('Chapter 3');
     const favorite = await blockWith('favorite');
 
     // The opening block renames its chapter in place.
     await id(page, `block-card-${node}-0`).hover();
-    await id(page, `split-chapter-${node}-0`).click();
+    await id(page, `block-actions-${node}-0`).click();
+    await id(page, `split-chapter-title-${node}-0`).click();
     await expect(treeRows(page)).toHaveCount(1);
     await expect(treeRows(page).first()).toContainText('Chapter 1');
     await id(page, 'btn-undo').click();
@@ -380,7 +348,7 @@ test.describe('Split Chapters', () => {
     // and the pointer leaves the block to reach it.
     await dismissVisibleNotices(page);
     await id(page, `block-card-${node}-${chapter2}`).hover();
-    await id(page, `split-chapter-${node}-${chapter2}`).click();
+    await id(page, `block-actions-${node}-${chapter2}`).click();
     await expect(id(page, `split-chapter-title-${node}-${chapter2}`)).toBeVisible();
     await expect(id(page, `split-chapter-untitled-${node}-${chapter2}`)).toBeVisible();
     await expectCleanAudit(page, 'spot-split-menu');
@@ -393,7 +361,7 @@ test.describe('Split Chapters', () => {
     // ...or as the first text of an untitled chapter, which the tree numbers.
     await id(page, 'view-mode-edit').click();
     await id(page, `block-card-${node}-${favorite}`).hover();
-    await id(page, `split-chapter-${node}-${favorite}`).click();
+    await id(page, `block-actions-${node}-${favorite}`).click();
     await id(page, `split-chapter-untitled-${node}-${favorite}`).click();
     await expect(treeRows(page)).toHaveCount(2);
     await expect(treeRows(page).nth(1)).toContainText('Chapter 2');
@@ -404,34 +372,6 @@ test.describe('Split Chapters', () => {
     await id(page, 'btn-undo').click();
     await expect(treeRows(page)).toHaveCount(1);
 
-    // Selected blocks split together, and one Undo joins them again. Two blocks next to each other
-    // would leave the first new chapter empty: the core refuses them, in the reader's words.
-    await id(page, 'view-mode-edit').click();
-    const toggleSelect = async (index: number) => {
-      const card = id(page, `block-card-${node}-${index}`);
-      await card.hover();
-      await card.getByRole('checkbox', { name: `Select block ${index + 1}`, exact: true }).click();
-    };
-    await toggleSelect(chapter2);
-    await toggleSelect(chapter2 + 1);
-    await expect(id(page, 'btn-split-selected-blocks')).toContainText('(2)');
-    await id(page, 'btn-split-selected-blocks').click();
-    const refusal = id(page, 'toast-danger');
-    await expect(refusal).toContainText(
-      'Each new chapter needs at least one block. Choose blocks that are not next to each other.',
-    );
-    await expect(refusal).not.toContainText(/split point|node \d|block \d/);
-    await expect(treeRows(page)).toHaveCount(1);
-    await dismissVisibleNotices(page);
-    await toggleSelect(chapter2 + 1);
-    await toggleSelect(chapter3);
-    await expect(id(page, 'btn-split-selected-blocks')).toContainText('(2)');
-    await id(page, 'btn-split-selected-blocks').click();
-    await expect(treeRows(page)).toHaveCount(3);
-    await expect(treeRows(page).nth(1)).toContainText('Chapter 2');
-    await expect(treeRows(page).nth(2)).toContainText('Chapter 3');
-    await id(page, 'btn-undo').click();
-    await expect(treeRows(page)).toHaveCount(1);
   });
 
   test('on a phone the dialog expands rules, previews a break and splits, and the split survives a reload', async ({
@@ -490,30 +430,34 @@ test.describe('Split Chapters', () => {
     await expect(treeRows(page)).toHaveCount(3);
   });
 
-  // At 1920px the manuscript stays wide on the canvas, so its rail stays one row of four.
-  for (const { rowRail, ...viewport } of [
-    { width: 1366, height: 768, rowRail: false },
-    { width: 1920, height: 1080, rowRail: true },
+  for (const viewport of [
+    { width: 1024, height: 768 },
+    { width: 1366, height: 768 },
+    { width: 1920, height: 1080 },
   ]) {
-    test(`at ${viewport.width}x${viewport.height} spot splitting is reachable without covering prose`, async ({
-      page,
-    }) => {
+    test(`at ${viewport.width}x${viewport.height} spot splitting is reachable without covering prose`, async ({ page }) => {
       await openStudio(page, viewport);
       await importEpubFromWelcome(page, 'lone.epub', LONE_EPUB, LONE_TITLE);
       const node = await loneChapterId(page);
       await treeRows(page).first().click();
       await id(page, 'view-mode-edit').click();
-      await expect(id(page, 'text-edit-view')).toBeVisible();
-      // A long paragraph that fills the measure, and so runs under any rail too wide for its margin.
+      await dismissVisibleNotices(page);
       const longBlock = page.locator(`[data-testid^="block-card-${node}-"]`).filter({ hasText: PROSE }).first();
-      const longIndex = Number((await longBlock.getAttribute('data-testid'))!.split('-').pop());
-
       await longBlock.hover();
-      await expect(id(page, `split-chapter-${node}-${longIndex}`)).toBeVisible();
-      const split = await railsBesideProse(page);
-      expect(split.filter((rail) => rail.scissors).length).toBeGreaterThan(1);
-      expect(split.filter((rail) => rail.overlap > 0)).toEqual([]);
-      if (rowRail) expect(new Set(split.map((rail) => rail.direction))).toEqual(new Set(['row']));
+      const tools = longBlock.locator('[data-testid^="block-actions-"]');
+      await expect(tools).toBeVisible();
+      expect(await longBlock.evaluate((block) => {
+        const rail = block.querySelector('[data-testid^="block-actions-"]')!.parentElement!;
+        const prose = block.querySelector('[data-block-prose]')!.getBoundingClientRect();
+        return { buttons: rail.querySelectorAll('button').length, direction: getComputedStyle(rail).flexDirection,
+          overlaps: rail.getBoundingClientRect().left < prose.right };
+      })).toEqual({ buttons: 2, direction: 'row', overlaps: false });
+      await tools.click();
+      await expectCleanAudit(page, 'spot-split-menu');
+      await page.locator('[data-testid^="split-chapter-untitled-"]').click();
+      await expect(treeRows(page)).toHaveCount(2);
+      await dismissVisibleNotices(page);
+      await expectCleanAudit(page, 'spot-split-result');
     });
   }
 

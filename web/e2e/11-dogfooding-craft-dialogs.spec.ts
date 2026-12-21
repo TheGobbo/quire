@@ -7,6 +7,7 @@ import {
   chooseExport,
   closeTutorialGuide,
   dismissVisibleNotices,
+  chooseSectionAction,
   importEpubFromWelcome,
   importPdfFromWelcome,
   markPrinterChecked,
@@ -14,6 +15,7 @@ import {
   openSignatures,
   openStudio,
   openTab,
+  rowNodeId,
   showSignaturesView,
   startTutorialFromWelcome,
 } from './helpers';
@@ -212,13 +214,12 @@ test.describe('Craft Dialogs, Previews, Custom Pages & Perf Coalescing', () => {
     await expect(page.getByTestId('book-folder-2')).toBeVisible();
 
     // Group Chapters 1–2 into a narrative "Book 1" container through the Group dialog
-    await page
-      .getByTestId('book-tree-1')
+    const firstChapter = page.getByTestId('book-tree-1')
       .locator('[data-testid^="tree-node-"]')
       .filter({ hasText: /Chapter 1:/ })
-      .first()
-      .click();
-    await page.getByTestId('ribbon-group-nodes').click();
+      .first();
+    await firstChapter.click();
+    await chooseSectionAction(page, await rowNodeId(firstChapter), 'group');
     const groupDialog = page.getByTestId('group-nodes-dialog');
     await expect(groupDialog).toBeVisible();
     const ch2TestId = await page
@@ -440,10 +441,11 @@ test.describe('Craft Dialogs, Previews, Custom Pages & Perf Coalescing', () => {
     await expect(sceneBreakCard).toBeVisible({ timeout: 15_000 });
     await sceneBreakCard.scrollIntoViewIfNeeded();
     await sceneBreakCard.hover();
-    const kwnBtn = sceneBreakCard.locator('[data-testid^="keep-with-next-"]');
+    await sceneBreakCard.locator('[data-testid^="block-actions-"]').click();
+    const kwnBtn = page.locator('[data-testid^="keep-with-next-"]');
     await expect(kwnBtn).toBeVisible();
     await kwnBtn.click();
-    await expect(kwnBtn).toHaveAttribute('data-q-tip', /Keep with next is ON/i);
+    await expect(sceneBreakCard.locator('[data-testid^="keep-pin-"]')).toHaveAttribute('data-q-tip', /Keep with next is ON/i);
 
     // Settings dialog: in Local Native mode, MCP defaults to Codex and Custom Theme CSS controls are visible
     await page.getByTestId('btn-settings').click();

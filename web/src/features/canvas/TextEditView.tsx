@@ -6,7 +6,6 @@ import {
   Image as ImageIcon,
   Link2,
   Pencil,
-  Scissors,
   Trash2,
   TriangleAlert,
   Undo2,
@@ -34,11 +33,9 @@ import type {
   ImageDiagnostic,
   PlainSpanKind,
   ReadableBlock,
-  SplitChapterUnavailableReason,
   SplitPoint,
   TextFormat,
 } from '@/client/types';
-import { UNAVAILABLE_REASONS } from '@/features/splitChapters/splitChaptersModel';
 import { detectVisitorPlatform } from '@/features/panels/visitorPlatform';
 import type { ParagraphPractice } from '@/features/tutorial/useParagraphPractice';
 import { TextChangeMarks } from '@/features/tutorial/TextChangeMarks';
@@ -59,7 +56,7 @@ import {
   useCoarsePointer,
   usePhoneLayout,
 } from '@/ui';
-import { QMenu } from '@/ui/QMenu';
+import { BlockActions } from './BlockActions';
 import studioStyles from '@/components/studio.module.css';
 import { CanvasPill, PillDivider } from './CanvasPill';
 import { useFindTarget } from './useFindTarget';
@@ -87,25 +84,6 @@ import styles from './TextEditView.module.css';
 export { setPhoneKeyBarHostEl };
 
 const EDITABLE_KINDS = new Set(['paragraph', 'heading', 'preformatted']);
-// Headings are left out: the engine already keeps every subheading with the text below it.
-const KEEP_WITH_NEXT_KINDS = new Set(['paragraph', 'preformatted', 'scene_break', 'image']);
-
-/**
- * What a block's Scissors does, read from the core's split facts: rename the chapter from its
- * opening block, split at a heading or scene break, or ask a paragraph how it opens the chapter.
- * `null` draws no Scissors: nothing can start a chapter there, or nothing explains why not.
- */
-type SpotSplit = 'rename' | 'heading' | 'sceneBreak' | 'paragraph';
-
-function spotSplitOf(block: ReadableBlock): SpotSplit | null {
-  if (block.split_retitles_chapter) return 'rename';
-  const explained = block.can_split_chapter === true || Boolean(block.split_chapter_unavailable_reason);
-  if (block.kind === 'heading') return explained ? 'heading' : null;
-  if (block.kind === 'scene_break') return explained ? 'sceneBreak' : null;
-  // A paragraph the core lets stay as the first text of an untitled chapter offers both ways.
-  if (block.kind === 'paragraph' && block.split_can_keep_block === true) return 'paragraph';
-  return null;
-}
 
 type MarkupToolId = 'b' | 'i' | 'sup' | 'sub' | 'br' | 'fn' | 'ruby';
 
@@ -306,7 +284,8 @@ interface BlockCardProps {
   onToggleSelect: (nodeId: number, blockIndex: number, checked: boolean) => void;
   onToggleKeepWithNext: (nodeId: number, blockIndex: number) => Promise<void>;
   maxTitleChars: number;
-  spotSplit: SpotSplit | null;
+  canTypeset: boolean;
+  selecting: boolean;
   onSplitChapter: (point: SplitPoint) => Promise<void>;
   onDeleteBlock: (nodeId: number, blockIndex: number) => void;
   onOpenImages: (open: boolean, focusAssetId?: string | null, focusOccurrenceKey?: string) => void;
@@ -361,7 +340,8 @@ const BlockCard = memo(function BlockCard({
   onToggleSelect,
   onToggleKeepWithNext,
   maxTitleChars,
-  spotSplit,
+  canTypeset,
+  selecting,
   onSplitChapter,
   onDeleteBlock,
   onOpenImages,
@@ -417,20 +397,27 @@ const BlockCard = memo(function BlockCard({
         ? t('edit.keepWithNextHiddenTip')
         : null;
   const keptWithNext = isKeptWithNext && keepWithNextBlockedTip === null;
-  const canSplitHere = block.can_split_chapter === true;
-  const splitHeld = hasAnyDraft || structuralBusy;
-  const unavailableTip = (reason: SplitChapterUnavailableReason) =>
-    reason === 'title_too_long'
-      ? t('edit.splitChapterTitleTooLongTip', { max: numberFormat(locale, 0).format(maxTitleChars) })
-      : t(UNAVAILABLE_REASONS[reason]);
-  const splitTip = (ready: string) =>
-    hasAnyDraft
-      ? t('structure.saveDraftsFirst')
-      : canSplitHere || spotSplit === 'paragraph' || !block.split_chapter_unavailable_reason
-        ? ready
-        : unavailableTip(block.split_chapter_unavailable_reason);
-  const splitAt = (keepBlock: boolean) =>
-    void onSplitChapter({ node_id: nodeId, block_index: block.index, keep_block: keepBlock });
+  const actions = (
+    <BlockActions
+      nodeId={nodeId}
+      block={block}
+      canTypeset={canTypeset}
+      maxTitleChars={maxTitleChars}
+      hasDrafts={hasAnyDraft}
+      dirty={isDirty}
+      busy={structuralBusy || deleting || Boolean(saving)}
+      kept={keptWithNext}
+      keepBlocked={keepWithNextBlockedTip}
+      onSplit={(keep) => void onSplitChapter({ node_id: nodeId, block_index: block.index, keep_block: keep })}
+      onFrame={() => onOpenImages(true, assetId, imageOcc?.occurrence_key)}
+      onKeep={() => void onToggleKeepWithNext(nodeId, block.index)}
+      onSelect={() => {
+        onSetActiveBlockKey(null);
+        onToggleSelect(nodeId, block.index, true);
+      }}
+      onDelete={() => onDeleteBlock(nodeId, block.index)}
+    />
+  );
 
   const restoreEditFocus = (previous: Element) => {
     const blockIdx = block.index;
@@ -711,102 +698,45 @@ const BlockCard = memo(function BlockCard({
         }
       }}
     >
-      <div className={styles.msGutter}>
-        <QCheckbox
-          label={t('edit.selectBlockAria', { index: blockNumber })}
-          hideLabel
-          checked={isSelected}
-          onChange={(c) => onToggleSelect(nodeId, block.index, c)}
-        />
-      </div>
-      <div className={styles.msTools}>
-        {isEditable && !isActive && (
+      {selecting ? (
+        <div className={styles.msGutter}>
+          <QCheckbox
+            label={t('edit.selectBlockAria', { index: blockNumber })}
+            hideLabel
+            checked={isSelected}
+            onChange={(checked) => onToggleSelect(nodeId, block.index, checked)}
+          />
+        </div>
+      ) : keptWithNext && (
+        <div className={styles.msGutter}>
           <QButton
             variant="ghost"
             size="xs"
-            icon={<Pencil size={13} />}
-            ariaLabel={t('edit.editBlockAria', { index: blockNumber })}
-            title={t('edit.editBlockTip')}
-            testId={`edit-block-${nodeId}-${block.index}`}
-            onClick={() => onOpenEditor(nodeId, block.index)}
-          />
-        )}
-        {KEEP_WITH_NEXT_KINDS.has(block.kind) && (
-          <QButton
-            variant={keptWithNext ? 'secondary' : 'ghost'}
-            size="xs"
-            pressed={keptWithNext}
             icon={<Link2 size={13} />}
             ariaLabel={t('edit.keepWithNextAria', { index: blockNumber })}
-            title={
-              keepWithNextBlockedTip ??
-              (keptWithNext ? t('edit.keepWithNextOnTip') : t('edit.keepWithNextOffTip'))
-            }
-            disabled={keepWithNextBlockedTip !== null}
-            testId={`keep-with-next-${nodeId}-${block.index}`}
+            title={t('edit.keepWithNextOnTip')}
+            disabled={structuralBusy || deleting}
+            testId={`keep-pin-${nodeId}-${block.index}`}
             onClick={() => void onToggleKeepWithNext(nodeId, block.index)}
           />
-        )}
-        {spotSplit === 'paragraph' ? (
-          <QMenu<'title' | 'untitled'>
-            size="xs"
-            icon={<Scissors size={13} />}
-            ariaLabel={t('edit.splitChapterAria', { index: blockNumber })}
-            title={splitTip(t('edit.splitChapterParagraphTip'))}
-            disabled={splitHeld}
-            testId={`split-chapter-${nodeId}-${block.index}`}
-            items={[
-              {
-                value: 'title',
-                label: t('edit.splitUseAsTitle'),
-                disabled: !canSplitHere,
-                // The core gives a paragraph too long to be a title no reason: it is prose.
-                detail: canSplitHere
-                  ? undefined
-                  : unavailableTip(block.split_chapter_unavailable_reason ?? 'title_too_long'),
-                testId: `split-chapter-title-${nodeId}-${block.index}`,
-              },
-              {
-                value: 'untitled',
-                label: t('edit.splitUntitled'),
-                testId: `split-chapter-untitled-${nodeId}-${block.index}`,
-              },
-            ]}
-            onAction={(choice) => splitAt(choice === 'untitled')}
-          />
-        ) : spotSplit && (
-          <QButton
-            variant="ghost"
-            size="xs"
-            icon={<Scissors size={13} />}
-            ariaLabel={
-              spotSplit === 'rename'
-                ? t('edit.renameChapterFromBlockAria', { index: blockNumber })
-                : t('edit.splitChapterAria', { index: blockNumber })
-            }
-            title={splitTip(
-              spotSplit === 'rename'
-                ? t('edit.renameChapterFromBlockTip')
-                : spotSplit === 'sceneBreak'
-                  ? t('edit.splitChapterSceneBreakTip')
-                  : t('edit.splitChapterTip'),
-            )}
-            disabled={splitHeld || !canSplitHere}
-            testId={`split-chapter-${nodeId}-${block.index}`}
-            onClick={() => splitAt(false)}
-          />
-        )}
-        <QButton
-          variant="ghost"
-          size="xs"
-          icon={<Trash2 size={13} />}
-          ariaLabel={t('edit.deleteBlockAria', { index: blockNumber })}
-          title={draft ? t('toast.deleteBlockedByDrafts') : t('common.delete')}
-          held={deleting || Boolean(draft)}
-          testId={`delete-block-${nodeId}-${block.index}`}
-          onClick={() => onDeleteBlock(nodeId, block.index)}
-        />
-      </div>
+        </div>
+      )}
+      {!isActive && !selecting && (
+        <div className={styles.msTools}>
+          {isEditable && (
+            <QButton
+              variant="ghost"
+              size="xs"
+              icon={<Pencil size={13} />}
+              ariaLabel={t('edit.editBlockAria', { index: blockNumber })}
+              title={t('edit.editBlockTip')}
+              testId={`edit-block-${nodeId}-${block.index}`}
+              onClick={() => onOpenEditor(nodeId, block.index)}
+            />
+          )}
+          {actions}
+        </div>
+      )}
       {showHint && <ParagraphHint practice={practice} />}
       {parsedImage ? (
         <div
@@ -818,14 +748,6 @@ const BlockCard = memo(function BlockCard({
               <ImageIcon size={15} aria-hidden="true" />
               <span>{parsedImage.assetId ?? t('edit.figureBlock')}</span>
             </div>
-            <QButton
-              variant="secondary"
-              size="xs"
-              testId={`open-image-block-${nodeId}-${block.index}`}
-              onClick={() => onOpenImages(true, parsedImage.assetId, imageOcc?.occurrence_key)}
-            >
-              {t('images.openGallery')}
-            </QButton>
           </div>
           {parsedImage.caption && (
             <div className={styles.msImageCaption} dir={bookDir}>
@@ -1039,6 +961,7 @@ const BlockCard = memo(function BlockCard({
                 </div>
               )}
 
+              {isPhone && !phoneKeyBarHost && actions}
               {touchedKinds.length > 0 && (
                 <span
                   className={styles.msTouchedWarn}
@@ -1054,6 +977,7 @@ const BlockCard = memo(function BlockCard({
 
               {!isPhone && (
                 <div className={styles.msEditBarActions}>
+                  {actions}
                   <QButton
                     variant="primary"
                     size="xs"
@@ -1132,6 +1056,7 @@ const BlockCard = memo(function BlockCard({
                   </div>
                   <span className={styles.phoneKeyBarDiv} aria-hidden="true" />
                   <div className={styles.phoneKeyBarActions}>
+                    {actions}
                     <QButton
                       variant="primary"
                       size="xs"
@@ -1172,7 +1097,8 @@ const BlockCard = memo(function BlockCard({
             onClick={() => {
               const sel = window.getSelection();
               if (sel && !sel.isCollapsed && sel.toString().trim().length > 0) return;
-              onOpenEditor(nodeId, block.index);
+              if (selecting) onToggleSelect(nodeId, block.index, !isSelected);
+              else onOpenEditor(nodeId, block.index);
             }}
           >
             <InlineRuns
@@ -1349,28 +1275,33 @@ export function TextEditView({
   const splittingRef = useRef(false);
   const hasAnyDraft = Object.keys(textDrafts).length > 0;
   // One split at a time: the block indices of a second press were read before the first moved them.
-  const runSplit = useCallback(
-    async (points: SplitPoint[], stateVersion?: number) => {
+  const runSpotSplit = useCallback(
+    async (point: SplitPoint) => {
       if (splittingRef.current) return;
       splittingRef.current = true;
       try {
-        const ok = await splitChaptersAt(points, stateVersion);
-        if (ok) setActiveBlockKey(null);
+        if (await splitChaptersAt([point]) && storeApi.getState().projectGen === projectGen) {
+          setActiveBlockKey(null);
+        }
       } finally {
         splittingRef.current = false;
       }
     },
-    [splitChaptersAt],
+    [splitChaptersAt, storeApi, projectGen],
   );
-  const runSpotSplit = useCallback((point: SplitPoint) => runSplit([point]), [runSplit]);
-  // The selected blocks that can open a chapter with their own line as its title (or, for a scene
-  // break, untitled); the others stay where they are.
-  const selectedSplitPoints = useMemo(() => {
-    if (!activeChapter || selectedIndices.size === 0) return [];
-    return activeChapter.blocks
-      .filter((block) => selectedIndices.has(block.index) && block.can_split_chapter === true)
-      .map((block): SplitPoint => ({ node_id: activeChapter.node_id, block_index: block.index, keep_block: false }));
-  }, [activeChapter, selectedIndices]);
+
+  const selecting = textSelection?.nodeId === chapterNodeId;
+  useEffect(() => {
+    if (!selecting) return;
+    const cancel = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || modalDialogOpen(event)) return;
+      if (document.querySelector('[data-q-active-block-editor], [role="menu"], [role="listbox"]')) return;
+      event.preventDefault();
+      setTextSelection(null);
+    };
+    window.addEventListener('keydown', cancel);
+    return () => window.removeEventListener('keydown', cancel);
+  }, [selecting, setTextSelection]);
 
   const runDelete = useCallback(
     async (nodeId: number, indices: number[], batch: boolean) => {
@@ -1781,8 +1712,6 @@ export function TextEditView({
             {activeChapter.blocks.map((block) => {
               const draftKey = `${activeChapter.node_id}:${block.index}`;
               const assetId = block.kind === 'image' ? block.asset_id?.trim() || null : null;
-              // Only blocks with a Scissors re-render when drafts or structural work come and go.
-              const spotSplit = canTypeset ? spotSplitOf(block) : null;
               return (
                 <BlockCard
                   key={block.index}
@@ -1813,10 +1742,11 @@ export function TextEditView({
                   footnoteLabel={footnoteLabel}
                   isPhone={isPhone}
                   practice={practice?.key === draftKey ? practice : undefined}
-                  hasAnyDraft={spotSplit !== null && hasAnyDraft}
-                  structuralBusy={spotSplit !== null && structuralBusy}
+                  hasAnyDraft={hasAnyDraft}
+                  structuralBusy={structuralBusy}
                   maxTitleChars={maxTitleChars}
-                  spotSplit={spotSplit}
+                  canTypeset={canTypeset}
+                  selecting={selecting}
                   deleting={deleting}
                   markupTools={markupTools}
                   stageRef={stageRef}
@@ -1853,34 +1783,16 @@ export function TextEditView({
         </div>
       </div>
       <CanvasPill testId="text-pill" ariaLabel={t('ribbon.tab.manuscript')}>
-        {selectedIndices.size > 0 ? (
+        {selecting ? (
           <>
-            {canTypeset && selectedSplitPoints.length > 0 && (
-              <QButton
-                variant="secondary"
-                size="xs"
-                icon={<Scissors size={13} />}
-                disabled={hasAnyDraft || structuralBusy}
-                title={
-                  hasAnyDraft
-                    ? t('structure.saveDraftsFirst')
-                    : selectedSplitPoints.length < selectedIndices.size
-                      ? tp('edit.splitSelectedSkipsTip', selectedIndices.size - selectedSplitPoints.length, {
-                          count: formatNumber(selectedIndices.size - selectedSplitPoints.length, 0),
-                        })
-                      : t('edit.splitSelectedTip')
-                }
-                testId="btn-split-selected-blocks"
-                onClick={() => void runSplit(selectedSplitPoints, activeChapter.state_version)}
-              >
-                {t('edit.splitSelectedBlocks')} ({formatNumber(selectedSplitPoints.length, 0)})
-              </QButton>
-            )}
+            <span role="status">{tp('structure.groupSelectedCount', selectedIndices.size)}</span>
+            <PillDivider />
             <QButton
               variant="danger"
               size="xs"
               icon={<Trash2 size={13} />}
-              held={deleting || selectedDraft}
+              disabled={selectedIndices.size === 0}
+              held={deleting || structuralBusy || selectedDraft}
               title={selectedDraft ? t('toast.deleteBlockedByDrafts') : undefined}
               testId="btn-delete-selected-blocks"
               onClick={() => {
@@ -1888,7 +1800,7 @@ export function TextEditView({
                 void runDelete(activeChapter.node_id, indices, true);
               }}
             >
-              {t('edit.deleteSelectedBlocks')} ({formatNumber(selectedIndices.size, 0)})
+              {t('common.delete')} {formatNumber(selectedIndices.size, 0)}
             </QButton>
             <PillDivider />
             <QButton

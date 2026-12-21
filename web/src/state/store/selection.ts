@@ -352,7 +352,10 @@ export function createSelectionController(
           : {}),
       };
       if (opts.volumeId !== undefined) next.activeVolumeId = opts.volumeId;
-      if (opts.nodeId !== undefined) next.selectedNodeId = opts.nodeId;
+      if (opts.nodeId !== undefined) {
+        next.selectedNodeId = opts.nodeId;
+        if (opts.nodeId !== s.selectedNodeId) next.textSelection = null;
+      }
       if (opts.chapter !== undefined) next.activeChapter = opts.chapter;
       if (opts.preview !== undefined) next.chapterPreview = opts.preview;
       return next;
@@ -395,8 +398,8 @@ export function createSelectionController(
         next.activeChapter = nextChapter;
         // A jump can replace the visible blocks within one chapter. Hidden selections
         // must never be acted on by Delete or a formatting command.
-        if (nextChapter && s.textSelection?.nodeId === nextChapter.node_id &&
-            s.textSelection.indices.some((index) => !containsBlock(nextChapter, index))) {
+        if (nextChapter && s.textSelection && (s.textSelection.nodeId !== nextChapter.node_id ||
+            s.textSelection.indices.some((index) => !containsBlock(nextChapter, index)))) {
           next.textSelection = null;
         }
       }
@@ -486,7 +489,7 @@ export function createSelectionController(
 
       set((s) => ({
         ...resolveExtra(opts.extra, s),
-        ...(needsChapter && { activeChapter: null, pendingTextScrollBlock: null }),
+        ...(needsChapter && { activeChapter: null, pendingTextScrollBlock: null, textSelection: null }),
         ...(replacePreview && { chapterPreview: null, previewSpreadPage: 1 }),
         ...(nextVolId !== s.activeVolumeId && {
           volumeSettings: null,

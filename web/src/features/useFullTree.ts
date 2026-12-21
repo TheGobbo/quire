@@ -46,5 +46,5 @@ export function useFullTree(source?: StructureReport) {
 
   const full = loaded?.gen === projectGen && loaded.version === version ? loaded : null;
   const report = total === null ? structure : full?.report;
-  return { structure, report, error: full?.error };
+  return { structure, report, previous: loaded?.gen === projectGen ? loaded.report : undefined, error: full?.error };
 }

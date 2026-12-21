@@ -737,7 +737,7 @@ for (const locale of ALL_LOCALES) {
 /** The Manuscript ribbon's groups by their commands: book-wide commands only, two or more a group. */
 const MANUSCRIPT_GROUPS = [
   ['ribbon-split-books', 'ribbon-exclude-boilerplate'],
-  ['ribbon-split-chapters', 'ribbon-group-nodes'],
+  ['ribbon-split-chapters', 'ribbon-organize'],
   ['ribbon-find-replace', 'ribbon-smart-typography', 'ribbon-open-images'],
 ];
 

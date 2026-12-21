@@ -51,7 +51,7 @@ import {
   PanelLeft,
   Printer,
   RotateCcw,
-  Scissors,
+  More,
   SheetFold,
   Type,
 } from '@/ui/icons';
@@ -639,9 +639,9 @@ export function PatternsAndBehaviorSection({ onRaiseToast, replay }: PatternsAnd
             />
             <QMenu<'title' | 'untitled'>
               size="xs"
-              icon={<Scissors size={13} />}
-              ariaLabel={t('edit.splitChapterParagraphTip')}
-              title={t('edit.splitChapterParagraphTip')}
+              icon={<More size={13} />}
+              ariaLabel={t('edit.blockActions', { index: 1 })}
+              title={t('edit.blockActions', { index: 1 })}
               testId="ks-menu"
               items={[
                 {

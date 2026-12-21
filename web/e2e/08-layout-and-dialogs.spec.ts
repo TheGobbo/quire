@@ -52,27 +52,27 @@ test.describe('Layout Invariants, Dialog Geometry & Unsaved-Work Guards', () => 
     await expect(page.getByTestId('text-edit-view')).toContainText(/Chapter 1:/);
 
     // 1. Hover path invariant across BOTH a normal block and a short 1-line block:
-    // moving laterally toward Delete NEVER drops :hover, and .msTools stays vertically inside .msBlock.
+    // moving laterally toward the menu NEVER drops :hover, and .msTools stays vertically inside .msBlock.
     const blocks = page.locator('[data-testid^="block-card-"]');
     const sampleIndices = [0, 1, 2];
     for (const idx of sampleIndices) {
       const block = blocks.nth(idx);
-      const delBtn = block.locator('[data-testid^="delete-block-"]');
+      const menuBtn = block.locator('[data-testid^="block-actions-"]');
       const blockBox = await block.boundingBox();
-      const delBox = await delBtn.boundingBox();
-      expect(blockBox && delBox).toBeTruthy();
+      const menuBox = await menuBtn.boundingBox();
+      expect(blockBox && menuBox).toBeTruthy();
 
       // Tool buttons must sit strictly inside the block bounds vertically & horizontally
-      expect(delBox!.y).toBeGreaterThanOrEqual(blockBox!.y - 1);
-      expect(delBox!.y + delBox!.height).toBeLessThanOrEqual(blockBox!.y + blockBox!.height + 1);
-      expect(delBox!.x + delBox!.width).toBeLessThanOrEqual(blockBox!.x + blockBox!.width + 1);
+      expect(menuBox!.y).toBeGreaterThanOrEqual(blockBox!.y - 1);
+      expect(menuBox!.y + menuBox!.height).toBeLessThanOrEqual(blockBox!.y + blockBox!.height + 1);
+      expect(menuBox!.x + menuBox!.width).toBeLessThanOrEqual(blockBox!.x + blockBox!.width + 1);
 
       const startX = blockBox!.x + blockBox!.width * 0.4;
-      const endX = delBox!.x + delBox!.width / 2;
-      const midY = delBox!.y + delBox!.height / 2;
+      const endX = menuBox!.x + menuBox!.width / 2;
+      const midY = menuBox!.y + menuBox!.height / 2;
       for (let step = 0; step <= 8; step++) {
         await page.mouse.move(startX + ((endX - startX) * step) / 8, midY);
-        const pointerEvents = await delBtn.evaluate(
+        const pointerEvents = await menuBtn.evaluate(
           (el) => window.getComputedStyle(el.parentElement!).pointerEvents,
         );
         expect(pointerEvents).toBe('auto');
@@ -1240,7 +1240,7 @@ test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, C
     await expect(page.getByTestId('left-pane')).not.toContainText('Draft Rename');
 
     // Group Nodes: Cancel asks.
-    await page.getByTestId('ribbon-group-nodes').click();
+    await chooseSectionAction(page, 1, 'group');
     const group = page.getByTestId('group-nodes-dialog');
     await expect(group).toBeVisible();
     await page.getByTestId('group-title-input').fill('Draft Part');
@@ -1441,7 +1441,7 @@ test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, C
     await expect(tree).not.toContainText(originalTitle);
 
     // Group Nodes: Enter on an empty title keeps the dialog open; with a title it applies.
-    await page.getByTestId('ribbon-group-nodes').click();
+    await chooseSectionAction(page, 1, 'group');
     const group = page.getByTestId('group-nodes-dialog');
     await expect(group).toBeVisible();
     await page.locator('[data-testid^="group-member-"]').nth(2).click();
@@ -1610,7 +1610,7 @@ test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, C
     await splits.getByRole('button', { name: 'Cancel' }).click();
     await expect(splits).toBeHidden();
 
-    await page.getByTestId('ribbon-group-nodes').click();
+    await chooseSectionAction(page, 1, 'group');
     const group = page.getByTestId('group-nodes-dialog');
     await expect(group).toBeVisible();
     await expectZeroContrast('group nodes dialog');

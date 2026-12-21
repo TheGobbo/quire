@@ -116,7 +116,8 @@ test.describe('Chapter Boundaries, Untitled Labels & Structure Decision', () => 
       hasText: /Second Movement/,
     }).first();
     await headingCard.hover();
-    const splitBtn = headingCard.locator('[data-testid^="split-chapter-"]');
+    await headingCard.locator('[data-testid^="block-actions-"]').click();
+    const splitBtn = page.locator('[data-testid^="split-chapter-title-"]');
     await expect(splitBtn).toBeVisible();
     await expect(splitBtn).toBeEnabled();
     await expectCleanAudit(page, 'text-view-split-button');
@@ -180,7 +181,7 @@ test.describe('Chapter Boundaries, Untitled Labels & Structure Decision', () => 
       });
       await expect(page.getByTestId('busy-overlay')).toBeHidden({ timeout: 30_000 });
       await openTab(page, 'manuscript');
-      await expect(page.getByTestId('ribbon-group-nodes')).toBeVisible();
+      await expect(page.getByTestId('ribbon-organize')).toBeVisible();
 
       for (const vp of [
         { width: 1366, height: 768 },

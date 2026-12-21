@@ -2,7 +2,8 @@ import { type RefObject, useEffect, useMemo, useRef, useState } from 'react';
 import type { ChapterView, NodeKind, NodeSummary } from '@/client/types';
 import { useInFlight } from '@/features/ribbon/useInFlight';
 import { SectionMenu } from '@/features/structure/SectionMenu';
-import { type MessageKey, useI18n } from '@/i18n';
+import { NODE_KIND_KEYS, nodeKindOptions } from '@/features/structure/nodeKinds';
+import { useI18n } from '@/i18n';
 import type { EditTextMark } from '@/state/store/types';
 import { nodeDisplayTitle } from '@/state/structureTree';
 import { useStudioShallow } from '@/state/studioStore';
@@ -10,18 +11,6 @@ import { QButton, QInput, QSelect, QSwitch, scrollElementIntoContainer } from '@
 import { BookPages } from '@/ui/icons';
 import { InlineRuns } from './InlineRuns';
 import styles from './TitleSlip.module.css';
-
-const NODE_KIND_KEYS: Record<NodeKind, MessageKey> = {
-  front_matter: 'structure.kind.front_matter',
-  part: 'structure.kind.part',
-  volume: 'structure.kind.volume',
-  book: 'structure.kind.book',
-  chapter: 'structure.kind.chapter',
-  back_matter: 'structure.kind.back_matter',
-};
-
-/** The kinds a chapter takes in place; a chapter of another kind keeps its own as an option. */
-const SLIP_KINDS: readonly NodeKind[] = ['chapter', 'front_matter', 'back_matter'];
 
 export interface ChapterTitleMarks {
   /** Find marks on the title, drawn by `InlineRuns`. */
@@ -160,17 +149,13 @@ export function TitleSlip({ chapter, ...titleMarks }: ChapterTitleMarks & { chap
     });
   };
 
-  const kindOptions = (SLIP_KINDS.includes(chapter.kind) ? SLIP_KINDS : [...SLIP_KINDS, chapter.kind]).map(
-    (kind) => ({ value: kind, label: t(NODE_KIND_KEYS[kind]) }),
-  );
-
   return (
     <div className={styles.slip} data-testid="title-slip">
       <div className={styles.bar}>
         <QSelect<NodeKind>
           compact
           value={chapter.kind}
-          options={kindOptions}
+          options={nodeKindOptions(chapter.kind, false, t)}
           ariaLabel={t('structure.nodeKind')}
           disabled={!canEdit || kindPending}
           testId="slip-kind"

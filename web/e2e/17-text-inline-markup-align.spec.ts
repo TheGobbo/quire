@@ -135,16 +135,17 @@ test.describe('Text View Inline Formatting, Canonical Markup & Block Alignment',
       await card.hover();
       await card.getByRole('checkbox', { name: `Select block ${index + 1}`, exact: true }).click();
     };
-    await toggle(0);
-    await toggle(1);
     await id('block-prose-1-1').click();
     const next = 'Keep this version of the second paragraph.';
     await id('block-editor-1-1').fill(next);
     await expect(id('block-editor-1-1')).toHaveAccessibleName('Block 2 (paragraph)');
-    for (const button of [id('delete-block-1-1'), id('btn-delete-selected-blocks')]) {
-      await expect(button).toBeDisabled();
-      await expect(button).toHaveAttribute('data-q-tip', /Apply or discard/);
-    }
+    await id('block-actions-1-1').click();
+    await expect(id('delete-block-1-1')).toHaveAttribute('aria-disabled', 'true');
+    await expect(id('delete-block-1-1')).toContainText(/Apply or discard/);
+    await id('select-blocks-1-1').click();
+    await toggle(0);
+    await expect(id('btn-delete-selected-blocks')).toBeDisabled();
+    await expect(id('btn-delete-selected-blocks')).toHaveAttribute('data-q-tip', /Apply or discard/);
     await toggle(1);
     await toggle(2);
     await id('btn-delete-selected-blocks').click();
