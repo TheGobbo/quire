@@ -1265,7 +1265,7 @@
   "toast.updateAvailable": "Quire {version} ist verfügbar",
   "toast.pwaUpdateReady": "Neue Version bereit",
   "toast.pwaUpdateBlockedByDrafts": "Übernimm oder verwirf offene Textentwürfe vor dem Neuladen",
-  "toast.pwaUpdateBlockedBySave": "Speichere oder exportiere dein Buch vor dem Neuladen",
+  "toast.pwaUpdateBlockedBySave": "Der Browserspeicher konnte dein Buch nicht speichern. Gib Speicherplatz frei oder warte, bis das Speichern abgeschlossen ist, und lade dann neu.",
   "toast.pwaUpdateCloseOtherTabs": "Schließe andere Quire-Tabs vor dem Neuladen, um das Update anzuwenden",
   "toast.updatePrefSaveFailed": "Deine Update-Einstellung konnte in diesem Browser nicht gespeichert werden",
   "toast.uploadFailed": "Nicht geladen",

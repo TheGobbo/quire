@@ -2,6 +2,7 @@ export type StudioUpdateApplyResult =
   | 'reloading'
   | 'deferred_other_tabs'
   | 'aborted'
+  | 'timeout'
   | 'unavailable';
 
 export type StudioUpdateHandler = (opts?: {
@@ -9,6 +10,9 @@ export type StudioUpdateHandler = (opts?: {
 }) => Promise<StudioUpdateApplyResult>;
 
 type StudioUpdateListener = (applyUpdate: StudioUpdateHandler) => void;
+
+/** Bounded wait for `QUIRE_SKIP_WAITING` handshake and activation so Reload never wedges. */
+export const STUDIO_UPDATE_HANDSHAKE_TIMEOUT_MS = 5_000;
 
 let pendingUpdate: { worker: ServiceWorker; apply: StudioUpdateHandler } | null = null;
 const updateListeners = new Set<StudioUpdateListener>();
@@ -38,7 +42,7 @@ export function resetStudioUpdateForTests(): void {
 export async function registerStudioCache(
   workers: ServiceWorkerContainer,
   studioOpened?: Promise<void>,
-  opts?: { reload?: () => void },
+  opts?: { reload?: () => void; handshakeTimeoutMs?: number },
 ) {
   let registration: ServiceWorkerRegistration;
   try {
@@ -49,7 +53,15 @@ export async function registerStudioCache(
     return;
   }
 
+  // Inform the controlling service worker which stamped build this tab booted on so it can
+  // safely retire retained caches from an earlier build once no old-build clients remain.
+  const currentBuild = document.documentElement?.dataset?.quireBuild;
+  if (currentBuild && workers.controller) {
+    workers.controller.postMessage({ type: 'QUIRE_CLIENT_READY', cacheName: currentBuild });
+  }
+
   const reload = opts?.reload ?? (() => window.location.reload());
+  const handshakeTimeoutMs = opts?.handshakeTimeoutMs ?? STUDIO_UPDATE_HANDSHAKE_TIMEOUT_MS;
   const announceWaiting = () => {
     const waiting = registration.waiting;
     if (!waiting || !workers.controller) return;
@@ -66,7 +78,7 @@ export async function registerStudioCache(
       if (!canReload()) {
         return Promise.resolve('aborted');
       }
-      if (activated || waiting.state === 'activated' || workers.controller === waiting) {
+      if (activated || (waiting.state === 'activated' && workers.controller === waiting)) {
         activated = true;
         if (pendingUpdate?.worker === waiting) pendingUpdate = null;
         reload();
@@ -76,12 +88,18 @@ export async function registerStudioCache(
       return new Promise<StudioUpdateApplyResult>((resolve) => {
         let settled = false;
         let channel: MessageChannel | null = null;
+        let timer: ReturnType<typeof setTimeout> | null = null;
         const cleanup = () => {
           applying = false;
+          if (timer !== null) {
+            globalThis.clearTimeout(timer);
+            timer = null;
+          }
           workers.removeEventListener('controllerchange', onControllerChange);
           waiting.removeEventListener('statechange', onStateChange);
           if (channel) {
             channel.port1.onmessage = null;
+            channel.port1.onmessageerror = null;
             channel.port1.close();
             channel = null;
           }
@@ -93,6 +111,7 @@ export async function registerStudioCache(
           resolve(result);
         };
         const tryReload = () => {
+          if (workers.controller !== waiting) return;
           activated = true;
           if (!canReload()) {
             finish('aborted');
@@ -103,16 +122,21 @@ export async function registerStudioCache(
           reload();
         };
         const onControllerChange = () => {
+          // Ignore controller changes caused by an unrelated service worker.
+          if (workers.controller !== waiting) return;
           tryReload();
         };
         const onStateChange = () => {
-          if (waiting.state === 'activated') {
+          if (waiting.state === 'activated' && workers.controller === waiting) {
             tryReload();
           } else if (waiting.state === 'redundant' && !activated) {
             if (pendingUpdate?.worker === waiting) pendingUpdate = null;
             finish('unavailable');
           }
         };
+        timer = globalThis.setTimeout(() => {
+          finish('timeout');
+        }, handshakeTimeoutMs);
         workers.addEventListener('controllerchange', onControllerChange);
         waiting.addEventListener('statechange', onStateChange);
         if (typeof MessageChannel !== 'undefined') {
@@ -123,11 +147,16 @@ export async function registerStudioCache(
               finish('deferred_other_tabs');
             }
           };
+          channel.port1.onmessageerror = () => {
+            finish('timeout');
+          };
           waiting.postMessage({ type: 'QUIRE_SKIP_WAITING' }, [channel.port2]);
         } else {
+          // Without MessageChannel, sw.js still defers skipWaiting when peer tabs are open;
+          // the bounded timeout resets `applying` cleanly if activation does not occur.
           waiting.postMessage({ type: 'QUIRE_SKIP_WAITING' });
         }
-        if (waiting.state === 'activated') {
+        if (waiting.state === 'activated' && workers.controller === waiting) {
           tryReload();
         } else if (waiting.state === 'redundant') {
           if (pendingUpdate?.worker === waiting) pendingUpdate = null;

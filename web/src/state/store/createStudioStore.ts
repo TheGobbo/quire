@@ -184,7 +184,9 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
 
   const store = createStore<StudioStore>()((set, get) => {
     const sliceSet: SliceSet = set;
-    const selection = createSelectionController(set, get);
+    const selection = createSelectionController(set, get, () => {
+      rt.readingDest = null;
+    });
     // Cross-slice internal calls populated synchronously before any action can run.
     const internals = {} as StoreInternals;
     const h = createRuntimeHelpers(sliceSet, get, rt, deps, selection, internals);

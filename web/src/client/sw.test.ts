@@ -48,19 +48,38 @@ function loadServiceWorker(opts: {
     put: putMock,
     delete: vi.fn(async (req: RequestInfo | URL) => cacheMap.delete(keyOf(req))),
   };
+  const deletedCaches = new Set<string>();
   const previous = {
     keys: async () => opts.previousUrls?.map((url) => new Request('https://quire.example' + url)) ?? [],
-    match: async (url: string) => opts.previousUrls?.includes(url)
-      ? new Response('cached', { headers: { 'Content-Type': url.endsWith('.js') ? 'text/javascript' : 'application/wasm' } })
-      : undefined,
+    match: async (req: RequestInfo | URL) => {
+      if (deletedCaches.has('quire-pwa-old')) return undefined;
+      const url = keyOf(req);
+      return opts.previousUrls?.includes(url)
+        ? new Response('cached-old:' + url, {
+            headers: { 'Content-Type': url.endsWith('.js') ? 'text/javascript' : 'application/wasm' },
+          })
+        : undefined;
+    },
   };
   const cachesMock = {
     open: vi.fn(async (key: string) => key === 'quire-pwa-old' ? previous : cacheObj),
-    match: vi.fn(async (req: RequestInfo | URL, scope?: MultiCacheQueryOptions) =>
-      cacheMap.get(keyOf(req)) ?? (scope?.cacheName ? undefined : opts.waiting?.get(keyOf(req))),
+    match: vi.fn(async (req: RequestInfo | URL, scope?: MultiCacheQueryOptions) => {
+      const hit = cacheMap.get(keyOf(req));
+      if (hit) return hit;
+      if (scope?.cacheName) return undefined;
+      const waitHit = opts.waiting?.get(keyOf(req));
+      if (waitHit) return waitHit;
+      return previous.match(req);
+    }),
+    keys: vi.fn(async () =>
+      opts.previousUrls && !deletedCaches.has('quire-pwa-old')
+        ? ['quire-pwa-old', 'quire-pwa-test']
+        : ['quire-pwa-test'],
     ),
-    keys: vi.fn(async () => opts.previousUrls ? ['quire-pwa-old', 'quire-pwa-test'] : ['quire-pwa-test']),
-    delete: vi.fn(async () => true),
+    delete: vi.fn(async (key: string) => {
+      deletedCaches.add(key);
+      return true;
+    }),
   };
   const fetchMock = vi.fn(
     opts.fetchImpl ??
@@ -718,7 +737,53 @@ describe('Service Worker offline PWA & Studio warming', () => {
     expect(harness.skipWaiting).toHaveBeenCalledTimes(1);
   });
 
-  it('notifies update listeners once when a waiting worker installs over an active controller, handles multi-tab deferral, and revalidates before reload', async () => {
+  it('retains the previous build cache offline across QUIRE_SKIP_WAITING activation until a new-build tab sends QUIRE_CLIENT_READY', async () => {
+    const oldChunk = '/assets/ProofingDialog-old.js';
+    const windowClients = [{ id: 'tab-1' }];
+    const harness = loadServiceWorker({
+      previousUrls: ['/assets/quire_wasm_bg-old.wasm', oldChunk],
+      windowClients,
+    });
+    await dispatchCacheEvent(harness, 'install');
+
+    // Single tab requests QUIRE_SKIP_WAITING and the new SW activates while tab-1 is still open.
+    await dispatchCacheEvent(
+      harness,
+      'message',
+      { type: 'QUIRE_SKIP_WAITING' },
+      { source: { id: 'tab-1' } },
+    );
+    expect(harness.skipWaiting).toHaveBeenCalledTimes(1);
+    await dispatchCacheEvent(harness, 'activate');
+
+    // Because tab-1 is still open (and may veto window.location.reload()), quire-pwa-old stays intact.
+    expect(harness.deleteCache).not.toHaveBeenCalledWith('quire-pwa-old');
+
+    // Offline tab-1 lazy-loads an old hashed chunk from the retained previous cache cleanly.
+    harness.fetchMock.mockRejectedValue(new TypeError('offline'));
+    const lazy = dispatchFetch(harness, 'https://quire.example' + oldChunk);
+    expect(await (await lazy.response)!.text()).toBe('cached-old:' + oldChunk);
+
+    // A QUIRE_CLIENT_READY carrying the old build stamp must NOT prune quire-pwa-old.
+    await dispatchCacheEvent(
+      harness,
+      'message',
+      { type: 'QUIRE_CLIENT_READY', cacheName: 'quire-pwa-old' },
+      { source: { id: 'tab-1' } },
+    );
+    expect(harness.deleteCache).not.toHaveBeenCalledWith('quire-pwa-old');
+
+    // Once the sole tab boots on the new build and announces QUIRE_CLIENT_READY, old caches prune.
+    await dispatchCacheEvent(
+      harness,
+      'message',
+      { type: 'QUIRE_CLIENT_READY', cacheName: 'quire-pwa-test' },
+      { source: { id: 'tab-1' } },
+    );
+    expect(harness.deleteCache).toHaveBeenCalledWith('quire-pwa-old');
+  });
+
+  it('notifies update listeners once when a waiting worker installs over an active controller, handles multi-tab deferral, timeouts, and unrelated controllers, and revalidates before reload', async () => {
     resetStudioUpdateForTests();
     const idle: Array<() => void> = [];
     const browser = Object.assign(new EventTarget(), { requestIdleCallback: (fn: () => void) => idle.push(fn) });
@@ -734,13 +799,16 @@ describe('Service Worker offline PWA & Studio warming', () => {
     });
     workers.register.mockResolvedValue(registration);
     vi.stubGlobal('window', browser);
-    vi.stubGlobal('document', { documentElement: { lang: 'en' } });
+    vi.stubGlobal('document', { documentElement: { lang: 'en', dataset: { quireBuild: 'quire-pwa-v1' } } });
     const reload = vi.fn();
     const onReady = vi.fn();
     const unsub = subscribeStudioUpdate(onReady);
     try {
       // First install (no active controller) must never prompt to reload.
-      await registerStudioCache(workers as unknown as ServiceWorkerContainer, undefined, { reload });
+      await registerStudioCache(workers as unknown as ServiceWorkerContainer, undefined, {
+        reload,
+        handshakeTimeoutMs: 30,
+      });
       registration.installing = installing as unknown as ServiceWorker;
       registration.dispatchEvent(new Event('updatefound'));
       registration.waiting = installing as unknown as ServiceWorker;
@@ -748,21 +816,32 @@ describe('Service Worker offline PWA & Studio warming', () => {
       installing.dispatchEvent(new Event('statechange'));
       expect(onReady).not.toHaveBeenCalled();
 
+      // Booting with an active controller notifies QUIRE_CLIENT_READY with the stamped build.
+      registration.waiting = null;
+      const bootController = { postMessage: vi.fn() };
+      workers.controller = bootController as unknown as ServiceWorker;
+      await registerStudioCache(workers as unknown as ServiceWorkerContainer, undefined, {
+        reload,
+        handshakeTimeoutMs: 30,
+      });
+      expect(bootController.postMessage).toHaveBeenCalledWith({
+        type: 'QUIRE_CLIENT_READY',
+        cacheName: 'quire-pwa-v1',
+      });
+
       // Subsequent update over an active controller notifies exactly once.
-      workers.controller = { postMessage: vi.fn() } as unknown as ServiceWorker;
-      let deferOtherTabs = true;
+      let replyMode: 'defer' | 'silent' | 'activate' = 'defer';
       const next = Object.assign(new EventTarget(), {
-        state: 'installed',
+        state: 'installing',
         postMessage: vi.fn((_msg: unknown, transfer?: Transferable[]) => {
           const port = transfer?.[0] as MessagePort | undefined;
-          if (deferOtherTabs) {
+          if (replyMode === 'defer') {
             port?.postMessage({ status: 'deferred', reason: 'other_tabs' });
-          } else {
+          } else if (replyMode === 'activate') {
             port?.postMessage({ status: 'activating' });
           }
         }),
       });
-      next.state = 'installing';
       registration.installing = next as unknown as ServiceWorker;
       registration.dispatchEvent(new Event('updatefound'));
       registration.waiting = next as unknown as ServiceWorker;
@@ -784,12 +863,32 @@ describe('Service Worker offline PWA & Studio warming', () => {
       expect(next.postMessage.mock.calls[0]?.[0]).toEqual({ type: 'QUIRE_SKIP_WAITING' });
       expect(reload).not.toHaveBeenCalled();
 
-      // Peer tab closed, but mid-activation edit causes canReload() to turn false before controllerchange.
-      deferOtherTabs = false;
+      // Bounded timeout resets applying cleanly when a worker never answers (with or without MessageChannel).
+      replyMode = 'silent';
+      await expect(applyUpdate()).resolves.toBe('timeout');
+      expect(reload).not.toHaveBeenCalled();
+
+      const SavedMessageChannel = globalThis.MessageChannel;
+      vi.stubGlobal('MessageChannel', undefined);
+      try {
+        await expect(applyUpdate()).resolves.toBe('timeout');
+        expect(reload).not.toHaveBeenCalled();
+      } finally {
+        vi.stubGlobal('MessageChannel', SavedMessageChannel);
+      }
+
+      // Unrelated controllerchange is ignored; mid-activation veto aborts reload when `next` takes control.
+      replyMode = 'activate';
       let allowed = true;
       const pending = applyUpdate({ canReload: () => allowed });
-      expect(next.postMessage).toHaveBeenCalledTimes(2);
+      const unrelated = { postMessage: vi.fn() } as unknown as ServiceWorker;
+      workers.controller = unrelated;
+      workers.dispatchEvent(new Event('controllerchange'));
+      expect(reload).not.toHaveBeenCalled();
+
       allowed = false;
+      workers.controller = next as unknown as ServiceWorker;
+      next.state = 'activated';
       workers.dispatchEvent(new Event('controllerchange'));
       await expect(pending).resolves.toBe('aborted');
       expect(reload).not.toHaveBeenCalled();

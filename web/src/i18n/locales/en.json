@@ -1265,7 +1265,7 @@
   "toast.updateAvailable": "Quire {version} is available",
   "toast.pwaUpdateReady": "New version ready",
   "toast.pwaUpdateBlockedByDrafts": "Apply or discard open text drafts before reloading",
-  "toast.pwaUpdateBlockedBySave": "Save or export your book before reloading",
+  "toast.pwaUpdateBlockedBySave": "Browser storage could not save your book. Free space or wait for saving to finish, then reload.",
   "toast.pwaUpdateCloseOtherTabs": "Close other Quire tabs before reloading to apply the update",
   "toast.updatePrefSaveFailed": "Could not save your update preference in this browser",
   "toast.uploadFailed": "Upload failed",

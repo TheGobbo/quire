@@ -145,7 +145,8 @@ function downloadAssets() {
 }
 
 async function installBuild() {
-  const old = (await caches.keys()).find(isPreviousBuild);
+  const previousKeys = (await caches.keys()).filter(isPreviousBuild);
+  const old = previousKeys[previousKeys.length - 1];
   const cache = await caches.open(CACHE_NAME);
   // Let all writes settle before deleting an incomplete replacement. The active worker
   // keeps serving its own cache until the replacement is ready, even on quota failure.
@@ -170,7 +171,7 @@ self.addEventListener('install', (event) => {
 
 // A tab running this build can load another language while the previous worker still
 // controls its requests. Keep only this build's exact catalog hashes before retiring it.
-async function retireBuild(key) {
+async function carryForwardLocales(key) {
   const previous = await caches.open(key);
   for (const url of Object.values(STUDIO_LOCALES)) {
     const catalog = await previous.match(url);
@@ -178,14 +179,40 @@ async function retireBuild(key) {
       await putInCache(url, catalog);
     }
   }
+}
+
+async function retireBuild(key) {
+  await carryForwardLocales(key);
   await caches.delete(key);
+}
+
+async function hasOtherWindowClients(event) {
+  const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+  const sourceId = event.source && 'id' in event.source ? event.source.id : null;
+  return sourceId
+    ? windows.some((client) => client.id !== sourceId)
+    : windows.length > 1;
 }
 
 self.addEventListener('activate', (event) => {
   event.waitUntil(
-    caches.keys().then((keys) =>
-      Promise.all(keys.filter(isPreviousBuild).map(retireBuild)),
-    ).then(() => self.clients.claim()),
+    (async () => {
+      const [keys, windows] = await Promise.all([
+        caches.keys(),
+        self.clients.matchAll({ type: 'window', includeUncontrolled: true }),
+      ]);
+      const previous = keys.filter(isPreviousBuild);
+      // When activation happened while a window client is still open (e.g. QUIRE_SKIP_WAITING
+      // whose reload may still be in flight or vetoed), keep previous build caches alive so the
+      // open tab can still lazy-load its content-hashed chunks offline until a new-build tab
+      // confirms QUIRE_CLIENT_READY.
+      if (windows.length > 0) {
+        await Promise.all(previous.map(carryForwardLocales));
+      } else {
+        await Promise.all(previous.map(retireBuild));
+      }
+      await self.clients.claim();
+    })(),
   );
 });
 
@@ -193,12 +220,7 @@ async function handleSkipWaiting(event) {
   const port = event.ports && event.ports[0];
   // Never retire the previous build's cache while another Quire tab is still open on it:
   // an offline tab can lazy-load an older content-hashed chunk at any point in its lifetime.
-  const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
-  const sourceId = event.source && 'id' in event.source ? event.source.id : null;
-  const hasOtherTabs = sourceId
-    ? windows.some((client) => client.id !== sourceId)
-    : windows.length > 1;
-  if (hasOtherTabs) {
+  if (await hasOtherWindowClients(event)) {
     port?.postMessage({ status: 'deferred', reason: 'other_tabs' });
     return;
   }
@@ -206,9 +228,20 @@ async function handleSkipWaiting(event) {
   await self.skipWaiting();
 }
 
+async function handleClientReady(event) {
+  if (event.data?.cacheName !== CACHE_NAME) return;
+  if (await hasOtherWindowClients(event)) return;
+  const keys = await caches.keys();
+  await Promise.all(keys.filter(isPreviousBuild).map(retireBuild));
+}
+
 self.addEventListener('message', (event) => {
   if (event.data?.type === 'QUIRE_SKIP_WAITING') {
     event.waitUntil(handleSkipWaiting(event));
+    return;
+  }
+  if (event.data?.type === 'QUIRE_CLIENT_READY') {
+    event.waitUntil(handleClientReady(event));
     return;
   }
   const downloadOnly = event.data?.type === 'QUIRE_WARM_DOWNLOAD';
@@ -298,9 +331,11 @@ self.addEventListener('fetch', (event) => {
       .catch(async () => {
         const isAppRoute = isStudioRoute(url.pathname);
         if (isAppRoute) {
-          // CacheStorage looks in creation order: prefer this build if it is complete,
-          // otherwise a fully warmed waiting build can serve this new navigation.
-          const ready = await caches.match(OFFLINE_STUDIO);
+          // Prefer this active build's ready shell first (in case an older build cache is still
+          // retained for a reloading tab), falling back to a fully warmed waiting build.
+          const ready =
+            (await caches.match(OFFLINE_STUDIO, { cacheName: CACHE_NAME })) ??
+            (await caches.match(OFFLINE_STUDIO));
           if (ready) return ready;
         }
         const cache = await caches.open(CACHE_NAME);

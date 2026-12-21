@@ -523,6 +523,20 @@ export function createProjectLifecycleSlice(
       // An unconfirmed write or a move another writer joined reads as a new change.
       extra: structureSlicePatch(report, !!opts?.fromHistory && !opts.historyEvicted),
     });
+    const structuralMove =
+      Boolean(refreshed.changed) ||
+      Boolean(opts?.fromHistory) ||
+      Boolean(opts?.selectResult) ||
+      opts?.removedNodeId != null ||
+      Boolean(opts?.changedChapters && opts.changedChapters.length > 0);
+    if (structuralMove) {
+      rt.readingDest = null;
+      if (opts?.changedChapters) {
+        for (const cid of opts.changedChapters) rt.textReadingBlockByNode.delete(cid);
+      }
+    } else if (rt.readingDest?.volId === refreshed.pick.volumeId) {
+      rt.readingDest.structureVersion = report.state_version;
+    }
     missingStructureGen = null;
     if (!opts?.recovery) {
       if (opts?.fromHistory) {

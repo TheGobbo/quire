@@ -1047,13 +1047,15 @@ export interface CachedVolumeCompile {
  */
 export interface ReadingDestination {
   volId: number;
+  structureVersion?: number;
   source: CanvasViewMode;
   nodeId?: number | null;
   leafId?: number | null;
   blockIndex?: number;
   page?: number;
   previewPage?: number;
-  sheetIndex?: number;
+  /** Stable 1-based physical sheet number and side (independent of duplex output filtering). */
+  sheet?: { sheetNum: number; side: 'front' | 'back' };
   kind?: 'chapter' | 'divider' | 'figure';
   explicitPick?: boolean;
   applied: {

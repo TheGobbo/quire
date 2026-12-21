@@ -325,18 +325,35 @@ describe('QTree off-screen zero mounting and StrictMode keyboard focus', () => {
       />
     );
 
+    const rafCallbacks = new Map<number, FrameRequestCallback>();
+    let nextRafId = 1;
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
+      const id = nextRafId++;
+      rafCallbacks.set(id, cb);
+      return id;
+    });
+    vi.spyOn(window, 'cancelAnimationFrame').mockImplementation((id) => {
+      rafCallbacks.delete(id);
+    });
     const flushFrame = () =>
-      act(async () => {
-        await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
+      act(() => {
+        const batch = [...rafCallbacks.entries()];
+        rafCallbacks.clear();
+        for (const [, cb] of batch) cb(performance.now());
       });
 
     act(() => root.render(renderTree('ch-60', 1)));
-    // Initial scroll uses estimated 28px rows; onRevealed waits for confirmation frame.
+    // Initial scroll uses estimated 28px rows; onRevealed waits for two consecutive settled frames.
     const initialScrollTop = scroller.scrollTop;
     expect(initialScrollTop).toBeGreaterThan(1000);
     expect(onRevealed).not.toHaveBeenCalled();
 
-    // Simulate narrow-pane wrapped chapter titles above and at ch-60 expanding from 28px to 60px.
+    // After only 1 animation frame, reveal is NOT acknowledged yet (still awaiting settlement).
+    flushFrame();
+    expect(onRevealed).not.toHaveBeenCalled();
+
+    // Delayed ResizeObserver wrapped-row height updates arrive AFTER the initial frame,
+    // expanding rows 48..60 from 28px to 60px and pushing ch-60 below the 240px viewport.
     const rowObserver = observers.find((o) =>
       [...o.targets].some((t) => (t as HTMLElement).dataset?.qTreeRow !== undefined),
     )!;
@@ -358,25 +375,31 @@ describe('QTree off-screen zero mounting and StrictMode keyboard focus', () => {
       rowObserver.cb(resizedEntries, {} as ResizeObserver);
     });
 
-    // QTree must re-adjust scrollTop downward so ch-60 stays inside the 240px viewport!
+    // QTree must re-adjust scrollTop downward so ch-60 stays inside the 240px viewport,
+    // and still withhold onRevealed until two consecutive stable frames pass!
     expect(scroller.scrollTop).toBeGreaterThan(initialScrollTop + 200);
+    expect(onRevealed).not.toHaveBeenCalled();
     const ch60Slot = scroller.querySelector<HTMLElement>('[data-q-tree-row="ch-60"]')!;
     const transformY = Number(/translateY\(([-\d.]+)px\)/.exec(ch60Slot.style.transform)?.[1] ?? '0');
     expect(transformY - scroller.scrollTop).toBeGreaterThanOrEqual(0);
     expect(transformY + 60 - scroller.scrollTop).toBeLessThanOrEqual(240);
 
-    // Confirmation frame now acknowledges reveal once measured bounds sit in view.
-    await flushFrame();
+    flushFrame();
+    expect(onRevealed).not.toHaveBeenCalled();
+    flushFrame();
     expect(onRevealed).toHaveBeenCalledExactlyOnceWith(1);
 
-    // Starting a new reveal and immediately receiving manual wheel input cancels without snapping back.
+    // Mid-settlement manual wheel input cancels immediately without snapping back.
     onRevealed.mockClear();
     act(() => root.render(renderTree('ch-10', 2)));
+    flushFrame();
+    expect(onRevealed).not.toHaveBeenCalled();
     scroller.scrollTop = 900;
     act(() => {
       scroller.dispatchEvent(new Event('wheel'));
     });
-    await flushFrame();
+    flushFrame();
+    flushFrame();
     expect(scroller.scrollTop).toBe(900);
     expect(onRevealed).toHaveBeenCalledWith(2);
 

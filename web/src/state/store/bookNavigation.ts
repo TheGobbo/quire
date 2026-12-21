@@ -1,5 +1,6 @@
 import type { QuireClient } from '@/client/types';
 import { compileLandingPage, selectionPageInput } from '@/features/canvas/readingSync';
+import { decodeOutputSide } from '@/features/canvas/spreadMath';
 import { chapterLocation } from '@/state/structureTree';
 import { cacheCompiledVolume, MEMORY_PROFILE_VIEW, STUDIO_READ_CHAPTER_OPTS } from './helpers';
 import { renderedSheets, showSheets } from './renderedSheets';
@@ -46,9 +47,17 @@ export function createBookNavigation(
         compileState: 'ready',
       }));
       if (rt.readingDest?.volId === pick.volumeId) {
+        const after = get();
         rt.readingDest.applied.imposed = true;
-        rt.readingDest.sheetIndex = get().activeSheetIndex;
-        rt.readingDest.page = get().activeSpreadPage;
+        if (imposed?.plan) {
+          rt.readingDest.sheet = decodeOutputSide(
+            after.activeSheetIndex,
+            imposed.plan.total_sheets,
+            imposed.imposition.duplex_mode,
+            imposed.imposition.reverse_manual_backs,
+          );
+        }
+        rt.readingDest.page = after.activeSpreadPage;
         rt.readingDest.applied.spread = true;
       }
       return true;

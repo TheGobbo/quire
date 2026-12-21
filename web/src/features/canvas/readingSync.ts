@@ -17,6 +17,7 @@ import {
   encodeOutputSide,
   sheetIndexForPage,
   sheetLocationForPage,
+  sheetSlotInSignature,
   spreadStart,
 } from './spreadMath';
 
@@ -434,6 +435,40 @@ export function sheetIndexForTargetPage(
 }
 
 /**
+ * Sorted unique 1-based source pages printed on the physical sheet side `(sheetNum 1-based, side)`,
+ * alongside all sorted unique 1-based source pages on both sides of that physical sheet.
+ */
+export function sourcePagesOnPhysicalSheet(
+  plan: SignaturePlan,
+  sheetNum: number,
+  side: 'front' | 'back',
+): { sidePages: number[]; sheetPages: number[] } {
+  if (!plan.logical_pages || plan.total_sheets <= 0 || sheetNum < 1 || sheetNum > plan.total_sheets) {
+    return { sidePages: [], sheetPages: [] };
+  }
+  const range = signatureRange(plan, signatureOfSheet(plan, sheetNum));
+  if (!range) return { sidePages: [], sheetPages: [] };
+
+  const pps = plan.pages_per_sheet ?? 4;
+  const contentStart = (plan.front_flyleaf_pages ?? 0) + (plan.leading_blank_pages ?? 0);
+  const targetOffset = sheetNum - 1 - range.firstSheet;
+  const sideSet = new Set<number>();
+  const sheetSet = new Set<number>();
+  for (let logical = range.firstLogical; logical < range.endLogical; logical += 1) {
+    const rel = contentStart + logical - range.pageOffset;
+    const slot = sheetSlotInSignature(range.sheets, pps, rel);
+    if (slot.sheetOffset !== targetOffset) continue;
+    const srcPage = (plan.source_page_indices?.[logical] ?? logical) + 1;
+    sheetSet.add(srcPage);
+    if (slot.side === side) sideSet.add(srcPage);
+  }
+  return {
+    sidePages: [...sideSet].sort((a, b) => a - b),
+    sheetPages: [...sheetSet].sort((a, b) => a - b),
+  };
+}
+
+/**
  * Sorted unique 1-based source pages printed on the physical sheet side at `activeSheetIndex`,
  * alongside all sorted unique 1-based source pages on both sides of that physical sheet.
  */
@@ -452,20 +487,5 @@ export function sourcePagesOnSheet(
     duplexMode,
     reverseManualBacks,
   );
-  const range = signatureRange(plan, signatureOfSheet(plan, sheetNum));
-  if (!range) return { sidePages: [], sheetPages: [] };
-
-  const sideSet = new Set<number>();
-  const sheetSet = new Set<number>();
-  for (let logical = range.firstLogical; logical < range.endLogical; logical += 1) {
-    const loc = sheetLocationForPage(plan, logical + 1);
-    if (!loc || loc.sheetNum !== sheetNum) continue;
-    const srcPage = (plan.source_page_indices?.[logical] ?? logical) + 1;
-    sheetSet.add(srcPage);
-    if (loc.side === side) sideSet.add(srcPage);
-  }
-  return {
-    sidePages: [...sideSet].sort((a, b) => a - b),
-    sheetPages: [...sheetSet].sort((a, b) => a - b),
-  };
+  return sourcePagesOnPhysicalSheet(plan, sheetNum, side);
 }

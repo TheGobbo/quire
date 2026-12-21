@@ -1265,7 +1265,7 @@
   "toast.updateAvailable": "Quire {version} está disponível",
   "toast.pwaUpdateReady": "Nova versão pronta",
   "toast.pwaUpdateBlockedByDrafts": "Aplique ou descarte os rascunhos de texto abertos antes de recarregar",
-  "toast.pwaUpdateBlockedBySave": "Salve ou exporte seu livro antes de recarregar",
+  "toast.pwaUpdateBlockedBySave": "O armazenamento do navegador não conseguiu salvar seu livro. Libere espaço ou aguarde o salvamento terminar e recarregue.",
   "toast.pwaUpdateCloseOtherTabs": "Feche as outras abas do Quire antes de recarregar para aplicar a atualização",
   "toast.updatePrefSaveFailed": "Não foi possível salvar sua preferência de atualização neste navegador",
   "toast.uploadFailed": "Falha no envio",

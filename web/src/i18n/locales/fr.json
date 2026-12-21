@@ -1265,7 +1265,7 @@
   "toast.updateAvailable": "Quire {version} est disponible",
   "toast.pwaUpdateReady": "Nouvelle version prête",
   "toast.pwaUpdateBlockedByDrafts": "Appliquez ou abandonnez les brouillons de texte ouverts avant de recharger",
-  "toast.pwaUpdateBlockedBySave": "Enregistrez ou exportez votre livre avant de recharger",
+  "toast.pwaUpdateBlockedBySave": "Le stockage du navigateur n'a pas pu enregistrer votre livre. Libérez de l'espace ou attendez la fin de l'enregistrement, puis rechargez.",
   "toast.pwaUpdateCloseOtherTabs": "Fermez les autres onglets Quire avant de recharger pour appliquer la mise à jour",
   "toast.updatePrefSaveFailed": "Impossible d'enregistrer votre préférence de mise à jour dans ce navigateur",
   "toast.uploadFailed": "Échec de l’envoi",

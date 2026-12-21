@@ -3,6 +3,7 @@ import {
   compileLandingPage,
   selectionPageInput,
   sheetIndexForTargetPage,
+  sourcePagesOnPhysicalSheet,
 } from '@/features/canvas/readingSync';
 import { decodeOutputSide, encodeOutputSide } from '@/features/canvas/spreadMath';
 import type { ReadingDestination, StudioState } from './types';
@@ -26,6 +27,18 @@ export interface ShowSheetsOptions {
   readingDest?: ReadingDestination | null;
 }
 
+function isFreshDest(state: StudioState, dest: ReadingDestination | null | undefined): dest is ReadingDestination {
+  if (!dest || dest.volId !== state.activeVolumeId) return false;
+  if (
+    dest.structureVersion !== undefined &&
+    state.structure?.state_version !== undefined &&
+    dest.structureVersion !== state.structure.state_version
+  ) {
+    return false;
+  }
+  return true;
+}
+
 function freshSheetLanding(
   state: StudioState,
   output: RenderedSheets,
@@ -36,9 +49,24 @@ function freshSheetLanding(
   }
   const totalPages = Math.max(1, state.diagnostics.total_pages);
   const clamp = (page: number) => Math.max(1, Math.min(totalPages, Math.round(page)));
-  const dest = opts?.readingDest?.volId === state.activeVolumeId ? opts.readingDest : null;
+  const dest = isFreshDest(state, opts?.readingDest) ? opts.readingDest : null;
   let landingPage: number;
-  if (dest && (dest.source === 'imposed' || dest.source === 'spread') && dest.page !== undefined) {
+  if (dest && dest.source === 'imposed' && dest.page === undefined && dest.sheet) {
+    const pages = sourcePagesOnPhysicalSheet(output.plan, dest.sheet.sheetNum, dest.sheet.side);
+    const first = pages.sidePages[0] ?? pages.sheetPages[0];
+    if (first !== undefined) {
+      landingPage = clamp(first);
+    } else {
+      const idx = encodeOutputSide(
+        dest.sheet.sheetNum,
+        dest.sheet.side,
+        output.plan.total_sheets,
+        output.imposition.duplex_mode,
+        output.imposition.reverse_manual_backs,
+      );
+      return { sheetIndex: sheetIndex(idx, output), spreadPage: null };
+    }
+  } else if (dest && (dest.source === 'imposed' || dest.source === 'spread') && dest.page !== undefined) {
     landingPage = clamp(dest.page);
   } else if (dest && dest.source === 'edit') {
     landingPage = compileLandingPage({

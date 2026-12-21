@@ -91,6 +91,7 @@ export function QTree<N extends QTreeNode>({
   const [rowPx, setRowPx] = useState(FALLBACK_ROW_PX);
   const rowPxRef = useRef(rowPx);
   const [heights, setHeights] = useState<ReadonlyMap<string, number>>(() => new Map());
+  const heightsVersionRef = useRef(0);
   const rowElsRef = useRef<Set<HTMLDivElement>>(new Set());
   const slotByKeyRef = useRef<Map<string, HTMLDivElement>>(new Map());
   const rowObserverRef = useRef<ResizeObserver | null>(null);
@@ -110,6 +111,7 @@ export function QTree<N extends QTreeNode>({
           if (plain) next.delete(key);
           else next.set(key, h);
         }
+        if (next) heightsVersionRef.current += 1;
         return next ?? prev;
       }),
     );
@@ -237,21 +239,40 @@ export function QTree<N extends QTreeNode>({
 
   /** Scrolls row `index` into view (`block: 'nearest'`) and mounts the rows around it. */
   const revealRow = useCallback(
-    (index: number, edgePad = 0): { adjusted: boolean; scrollTop: number; inView: boolean } => {
+    (
+      index: number,
+      edgePad = 0,
+    ): { adjusted: boolean; scrollTop: number; inView: boolean; mountedRow: boolean } => {
       const body = bodyRef.current;
       const scroller = scrollerRef.current;
       if (!body || !scroller || scroller.clientHeight <= 0 || index < 0 || index >= rows.length) {
-        return { adjusted: false, scrollTop: scroller?.scrollTop ?? 0, inView: false };
+        return {
+          adjusted: false,
+          scrollTop: scroller?.scrollTop ?? 0,
+          inView: false,
+          mountedRow: false,
+        };
       }
       const viewTop = scroller.getBoundingClientRect().top;
       const viewBottom = viewTop + scroller.clientHeight;
       const bodyTop = body.getBoundingClientRect().top;
       const key = rows[index].item.value;
-      const rowTop = bodyTop + offsetsRef.current[index] + gapBefore(index);
+      const virtualOffset = offsetsRef.current[index] + gapBefore(index);
+      const virtualTop = bodyTop + virtualOffset;
       const slotEl = slotByKeyRef.current.get(key);
-      const measuredHeight = slotEl ? slotEl.getBoundingClientRect().height : 0;
-      const rowBottom =
-        measuredHeight > 0 ? rowTop + measuredHeight : bodyTop + offsetsRef.current[index + 1];
+      const mountedRow = slotEl !== undefined;
+      let rowTop = virtualTop;
+      let rowBottom = bodyTop + offsetsRef.current[index + 1];
+      if (slotEl) {
+        const slotRect = slotEl.getBoundingClientRect();
+        if (slotRect.height > 0) {
+          // Use the mounted row's actual DOM rect when CSS transform layout is active,
+          // falling back to virtualTop + measured height in synthetic DOMs without transform layout.
+          const hasPositionedRect = Math.abs(slotRect.top - virtualTop) <= 2;
+          rowTop = hasPositionedRect ? slotRect.top : virtualTop;
+          rowBottom = hasPositionedRect ? slotRect.bottom : virtualTop + slotRect.height;
+        }
+      }
       const pad = edgePad > 0 ? Math.min(edgePad, Math.floor(scroller.clientHeight / 4)) : 0;
       let delta = 0;
       if (rowTop < viewTop) {
@@ -273,10 +294,15 @@ export function QTree<N extends QTreeNode>({
       const clampedAtEdge =
         (delta < 0 && scroller.scrollTop <= 0) ||
         (delta > 0 && maxScroll > 0 && scroller.scrollTop >= maxScroll);
+      const tallerThanViewport =
+        settledBottom - settledTop >= scroller.clientHeight &&
+        Math.abs(settledTop - viewTop) <= pad + 2;
       const inView =
-        clampedAtEdge || (settledTop >= viewTop - 1 && settledBottom <= viewBottom + 1);
+        clampedAtEdge ||
+        tallerThanViewport ||
+        (settledTop >= viewTop - 1 && settledBottom <= viewBottom + 1);
       updateRange();
-      return { adjusted: applied !== 0, scrollTop: scroller.scrollTop, inView };
+      return { adjusted: applied !== 0, scrollTop: scroller.scrollTop, inView, mountedRow };
     },
     [rows, gapBefore, updateRange],
   );
@@ -288,15 +314,17 @@ export function QTree<N extends QTreeNode>({
     onRevealedRef.current = onRevealed;
   }, [onRevealed]);
 
-  // Tracks an in-flight auto-reveal until the selected row's measured rect sits inside the
-  // scrollport across ResizeObserver height updates, or cancels immediately on manual input.
+  // Tracks an in-flight auto-reveal until the mounted row's measured rect sits inside the
+  // scrollport across two consecutive frames with stable ResizeObserver heights, or cancels
+  // immediately on manual user input.
   const pendingRevealRef = useRef<{
     key: string;
     controlled: boolean;
     token: number | null;
     expectedScrollTop: number | null;
     rafId: number | null;
-    attempts: number;
+    stableFrames: number;
+    lastHeightsVersion: number;
   } | null>(null);
 
   const finalizePendingReveal = useCallback((notify: boolean) => {
@@ -367,9 +395,9 @@ export function QTree<N extends QTreeNode>({
     [],
   );
 
-  // Auto-reveal controlled selection once mounted, measured, and present in `rows`, re-adjusting
-  // if variable-height wrapped rows update `offsets` before the next animation frame, and
-  // immediately yielding to manual scroll without snapping back.
+  // Auto-reveal controlled selection once mounted, measured, and present in `rows`. Re-aligns
+  // across ResizeObserver height updates and acknowledges only after two consecutive frames confirm
+  // the mounted row's measured rect sits inside the visible scrollport with stable heights.
   useLayoutEffect(() => {
     const controlled = revealToken !== undefined;
     if (value === null) {
@@ -380,7 +408,13 @@ export function QTree<N extends QTreeNode>({
       if (!controlled) lastRevealedValueRef.current = null;
       return;
     }
-    if (!layoutReady || !hasViewport) return;
+    if (!layoutReady || !hasViewport) {
+      if (pendingRevealRef.current?.rafId != null) {
+        window.cancelAnimationFrame(pendingRevealRef.current.rafId);
+        pendingRevealRef.current.rafId = null;
+      }
+      return;
+    }
 
     const alreadyDone = controlled
       ? revealToken === null || revealToken === lastRevealedTokenRef.current
@@ -388,10 +422,14 @@ export function QTree<N extends QTreeNode>({
     if (alreadyDone) return;
 
     const index = indexOf.get(value);
-    if (index === undefined) return;
-
     const scroller = scrollerRef.current;
-    if (!scroller) return;
+    if (index === undefined || !scroller || scroller.clientHeight <= 0) {
+      if (pendingRevealRef.current?.rafId != null) {
+        window.cancelAnimationFrame(pendingRevealRef.current.rafId);
+        pendingRevealRef.current.rafId = null;
+      }
+      return;
+    }
 
     let pending = pendingRevealRef.current;
     const sameTarget =
@@ -401,7 +439,7 @@ export function QTree<N extends QTreeNode>({
       pending.token === (controlled ? revealToken : null);
 
     if (sameTarget && pending !== null) {
-      // Preserve programmatic or manual scroll changes that happened before confirmation.
+      // Preserve programmatic or manual scroll changes that happened before settlement.
       if (
         pending.expectedScrollTop !== null &&
         Math.abs(scroller.scrollTop - pending.expectedScrollTop) > 2
@@ -423,21 +461,24 @@ export function QTree<N extends QTreeNode>({
         token: controlled ? revealToken : null,
         expectedScrollTop: null,
         rafId: null,
-        attempts: 0,
+        stableFrames: 0,
+        lastHeightsVersion: heightsVersionRef.current,
       };
       pendingRevealRef.current = pending;
     }
 
     const res = revealRow(index, REVEAL_EDGE_PAD_PX);
     pending.expectedScrollTop = res.scrollTop;
+    pending.stableFrames = 0;
+    pending.lastHeightsVersion = heightsVersionRef.current;
 
     const confirm = () => {
       const cur = pendingRevealRef.current;
       if (cur !== pending) return;
       cur.rafId = null;
       const activeScroller = scrollerRef.current;
-      if (!activeScroller) {
-        finalizePendingReveal(true);
+      if (!activeScroller || activeScroller.clientHeight <= 0) {
+        // Wait passively for ResizeObserver / layout readiness instead of falsely acknowledging.
         return;
       }
       if (
@@ -448,18 +489,25 @@ export function QTree<N extends QTreeNode>({
         return;
       }
       const curIdx = indexOf.get(cur.key);
-      if (curIdx === undefined) {
-        finalizePendingReveal(true);
-        return;
-      }
+      if (curIdx === undefined) return;
       const check = revealRow(curIdx, REVEAL_EDGE_PAD_PX);
       cur.expectedScrollTop = check.scrollTop;
-      if ((check.adjusted || !check.inView) && cur.attempts < 6) {
-        cur.attempts += 1;
-        cur.rafId = window.requestAnimationFrame(confirm);
-        return;
+      const heightsStable = heightsVersionRef.current === cur.lastHeightsVersion;
+      if (check.mountedRow && check.inView && !check.adjusted && heightsStable) {
+        cur.stableFrames += 1;
+        if (cur.stableFrames >= 2) {
+          finalizePendingReveal(true);
+          return;
+        }
+      } else {
+        cur.stableFrames = 0;
+        cur.lastHeightsVersion = heightsVersionRef.current;
+        if (!check.mountedRow) {
+          // Wait passively for the target row to mount rather than busy-looping rAF.
+          return;
+        }
       }
-      finalizePendingReveal(true);
+      cur.rafId = window.requestAnimationFrame(confirm);
     };
     pending.rafId = window.requestAnimationFrame(confirm);
   }, [value, revealToken, layoutReady, hasViewport, indexOf, offsets, revealRow, finalizePendingReveal]);

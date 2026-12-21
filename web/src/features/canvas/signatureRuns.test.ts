@@ -66,4 +66,39 @@ describe('signatureOfSheet', () => {
       signatureOfSheet(plan, sheetIndexForTargetPage(plan, 4, 'fronts_only', true)!.location.sheetNum),
     ).toBe(1);
   });
+
+  it.each([4, 8, 16, 32] as const)(
+    'matches sheetIndexForTargetPage in O(N) across %i pp/sheet folding with flyleaves and leading blanks',
+    (pagesPerSheet) => {
+      const sheetsPerSig = [3, 2];
+      const totalSheets = 5;
+      const paddedPages = totalSheets * pagesPerSheet;
+      const frontFlyleaf = 2;
+      const leadingBlanks = 2;
+      const logicalPages = paddedPages - frontFlyleaf - leadingBlanks - 3;
+      const plan: SignaturePlan = {
+        sheets_per_sig: sheetsPerSig,
+        minimum_sheets: totalSheets,
+        total_sheets: totalSheets,
+        logical_pages: logicalPages,
+        padded_pages: paddedPages,
+        pages_per_sheet: pagesPerSheet,
+        blank_pages: leadingBlanks + 3,
+        leading_blank_pages: leadingBlanks,
+        trailing_blank_pages: 3,
+        front_flyleaf_pages: frontFlyleaf,
+        back_flyleaf_pages: 0,
+      };
+      for (const mode of ['duplex', 'fronts_only', 'backs_only'] as const) {
+        const byPage = signatureBySourcePage(plan, mode, true);
+        for (let page = 1; page <= logicalPages; page += 1) {
+          const jump = sheetIndexForTargetPage(plan, page, mode, true);
+          expect(jump, `pps=${pagesPerSheet} mode=${mode} page=${page}`).not.toBeNull();
+          expect(byPage.get(page), `pps=${pagesPerSheet} mode=${mode} page=${page}`).toBe(
+            signatureOfSheet(plan, jump!.location.sheetNum),
+          );
+        }
+      }
+    },
+  );
 });

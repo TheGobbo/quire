@@ -84,6 +84,34 @@ export function spreadIndex(page: number, numPages: number): number {
 }
 
 /**
+ * O(1) mapping from a 0-based page offset `rel` within a signature (`0 <= rel < sheets * pps`)
+ * to its 0-based sheet offset within the signature and physical side (`'front' | 'back'`) under
+ * Folio (4), Quarto (8), Octavo (16), or Sextodecimo (32) folding.
+ */
+// mirrors crates/quire-core/src/impose/fold/cells.rs (FoldCellTemplate::sig_page and fold tables)
+export function sheetSlotInSignature(
+  sheets: number,
+  pagesPerSheet: number,
+  rel: number,
+): { sheetOffset: number; side: 'front' | 'back' } {
+  const halfSheet = pagesPerSheet / 2;
+  const sigPages = sheets * pagesPerSheet;
+  const sigHalf = sheets * halfSheet;
+  const inFirstHalf = rel < sigHalf;
+  const sheetOffset = inFirstHalf
+    ? Math.floor(rel / halfSheet)
+    : Math.floor((sigPages - 1 - rel) / halfSheet);
+  const offsetInSheet = inFirstHalf
+    ? rel - halfSheet * sheetOffset
+    : halfSheet + (rel - (sigPages - halfSheet - halfSheet * sheetOffset));
+  const mod4 = offsetInSheet % 4;
+  return {
+    sheetOffset,
+    side: mod4 === 1 || mod4 === 2 ? 'back' : 'front',
+  };
+}
+
+/**
  * Returns the 1-based physical sheet number and side (`'front' | 'back'`) containing 1-based
  * logical `pageNumber` under Folio (4 pp/sheet), Quarto (8 pp/sheet), Octavo (16 pp/sheet),
  * or Sextodecimo (32 pp/sheet), independent of duplex output filtering, or null if out of range.
@@ -95,7 +123,6 @@ export function sheetLocationForPage(
 ): { sheetNum: number; side: 'front' | 'back' } | null {
   if (pageNumber < 1 || pageNumber > plan.logical_pages) return null;
   const pps = plan.pages_per_sheet ?? 4;
-  const halfSheet = pps / 2;
   const contentOffset = (plan.front_flyleaf_pages ?? 0) + (plan.leading_blank_pages ?? 0);
   const physicalPage = contentOffset + pageNumber;
   if (physicalPage < 1 || physicalPage > plan.padded_pages) return null;
@@ -105,23 +132,8 @@ export function sheetLocationForPage(
   for (const sheets of plan.sheets_per_sig) {
     const sigPages = sheets * pps;
     if (physicalPage < pageBase + sigPages) {
-      const rel = physicalPage - pageBase;
-      for (let s = 0; s < sheets; s++) {
-        const a = halfSheet * s;
-        const b = sigPages - halfSheet - halfSheet * s;
-        let offsetInSheet = -1;
-        if (rel >= a && rel < a + halfSheet) {
-          offsetInSheet = rel - a;
-        } else if (rel >= b && rel < b + halfSheet) {
-          offsetInSheet = halfSheet + (rel - b);
-        }
-        if (offsetInSheet >= 0) {
-          const mod4 = offsetInSheet % 4;
-          const isBack = mod4 === 1 || mod4 === 2;
-          return { sheetNum: sheetBase + s + 1, side: isBack ? 'back' : 'front' };
-        }
-      }
-      return { sheetNum: sheetBase + 1, side: 'front' };
+      const { sheetOffset, side } = sheetSlotInSignature(sheets, pps, physicalPage - pageBase);
+      return { sheetNum: sheetBase + sheetOffset + 1, side };
     }
     pageBase += sigPages;
     sheetBase += sheets;

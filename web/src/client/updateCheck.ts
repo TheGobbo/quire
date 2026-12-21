@@ -51,15 +51,17 @@ export function writeAutoCheckUpdates(storage: UpdateStorage | null, enabled: bo
   }
 }
 
-export function readLastUpdateCheckAt(storage: UpdateStorage | null): number | null {
-  if (!storage) return null;
+function readStoredTimestamp(
+  storage: UpdateStorage | null,
+): { ok: true; value: number | null } | { ok: false } {
+  if (!storage) return { ok: false };
   try {
     const raw = storage.getItem(LAST_UPDATE_CHECK_KEY);
-    if (!raw) return null;
+    if (!raw) return { ok: true, value: null };
     const parsed = Number(raw);
-    return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+    return { ok: true, value: Number.isFinite(parsed) && parsed > 0 ? parsed : null };
   } catch {
-    return null;
+    return { ok: false };
   }
 }
 
@@ -103,18 +105,11 @@ export function isUpdateCheckDue(
   nowMs = Date.now(),
   intervalMs = UPDATE_CHECK_INTERVAL_MS,
 ): boolean {
-  if (!storage) return false;
-  let raw: string | null;
-  try {
-    raw = storage.getItem(LAST_UPDATE_CHECK_KEY);
-  } catch {
-    return false;
-  }
-  if (!raw) return true;
-  const lastAt = Number(raw);
-  if (!Number.isFinite(lastAt) || lastAt <= 0) return true;
-  if (nowMs < lastAt) return true;
-  return nowMs - lastAt >= intervalMs;
+  const stored = readStoredTimestamp(storage);
+  if (!stored.ok) return false;
+  if (stored.value === null) return true;
+  if (nowMs < stored.value) return true;
+  return nowMs - stored.value >= intervalMs;
 }
 
 export function isUpdateDismissed(storage: UpdateStorage | null, version: string): boolean {

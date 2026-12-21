@@ -580,9 +580,10 @@ describe('updateCheck (Local Native quiet daily check)', () => {
     await vi.waitFor(() => {
       const warns = [...document.body.querySelectorAll<HTMLElement>('[data-testid="toast-warn"]')];
       const saveWarn = warns.find((el) =>
-        el.textContent?.includes('Save or export your book before reloading'),
+        el.textContent?.includes('Browser storage could not save your book'),
       );
       expect(saveWarn).toBeDefined();
+      expect(saveWarn?.textContent).not.toMatch(/export/i);
       expect(saveWarn?.querySelector('[data-testid="toast-action-warn"]')?.textContent).toBe('Reload');
     });
     expect(waiting.postMessage).not.toHaveBeenCalled();
@@ -623,7 +624,8 @@ describe('updateCheck (Local Native quiet daily check)', () => {
       expect(document.body.querySelector('[data-testid="toast-action-neutral"]')?.textContent).toBe('Reload');
     });
 
-    // 3) Peer tab open -> SW defers activation, warns to close other tabs, and keeps Reload retryable.
+    // 3) Peer tab open -> SW defers activation, warns to close other tabs; even if that warning
+    // toast expires via timeout before the user returns, Reload is re-offered cleanly!
     otherTabsOpen = true;
     await act(async () => {
       document.body.querySelector<HTMLButtonElement>('[data-testid="toast-action-neutral"]')!.click();
@@ -639,26 +641,40 @@ describe('updateCheck (Local Native quiet daily check)', () => {
     });
     expect(reload).not.toHaveBeenCalled();
 
+    // Simulate the warning toast expiring automatically (timer expiry removes it without onDismiss).
+    await act(async () => {
+      handle.store.setState({ toasts: [] });
+    });
+    await vi.waitFor(() => {
+      expect(document.body.querySelector('[data-testid="toast-action-neutral"]')?.textContent).toBe('Reload');
+    });
+    // Even if that re-offered toast also expires, focusing the tab after closing peer tabs re-offers Reload.
+    await act(async () => {
+      handle.store.setState({ toasts: [] });
+      window.dispatchEvent(new Event('focus'));
+    });
+    await vi.waitFor(() => {
+      expect(document.body.querySelector('[data-testid="toast-action-neutral"]')?.textContent).toBe('Reload');
+    });
+
     // 4) Peer tab closed -> click Reload -> mid-activation edit arrives BEFORE controllerchange ->
     // reload() is aborted! Clearing the draft re-offers Reload, which then reloads cleanly.
     otherTabsOpen = false;
     await act(async () => {
-      const retryBtn = [
-        ...document.body.querySelectorAll<HTMLButtonElement>('[data-testid="toast-action-warn"]'),
-      ].find((btn) => btn.textContent === 'Reload');
-      expect(retryBtn).toBeDefined();
-      retryBtn!.click();
+      document.body.querySelector<HTMLButtonElement>('[data-testid="toast-action-neutral"]')!.click();
       await Promise.resolve();
       await Promise.resolve();
     });
     expect(waiting.postMessage).toHaveBeenCalledTimes(2);
     expect(reload).not.toHaveBeenCalled();
 
-    // Mid-activation draft appears before controllerchange fires.
+    // Mid-activation draft appears before controllerchange fires for `waiting`.
     await act(async () => {
       handle.store.setState({
         textDrafts: { '1:0': { value: 'Mid-activation edit', format: 'plain' } },
       });
+      workers.controller = waiting as unknown as ServiceWorker;
+      waiting.state = 'activated';
       workers.dispatchEvent(new Event('controllerchange'));
       await Promise.resolve();
     });

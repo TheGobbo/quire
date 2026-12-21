@@ -1,5 +1,10 @@
 import type { DuplexMode, SignaturePlan } from '@/client/types';
-import { formatPageRuns, sheetIndexForPage, type PageRefFormatter } from './spreadMath';
+import {
+  formatPageRuns,
+  sheetIndexForPage,
+  sheetSlotInSignature,
+  type PageRefFormatter,
+} from './spreadMath';
 
 export interface SignatureRange {
   /** 1-based signature index. */
@@ -123,22 +128,33 @@ export function resolveLogicalPageForSource(
 
 /**
  * Maps each 1-based printed source page in `plan` to the 1-based signature that navigation lands
- * on under `(duplexMode, reverseManualBacks)`: prefers an emitted occurrence in the active pass
- * and falls back to the first physical signature carrying the page.
+ * on under `(duplexMode, reverseManualBacks)` in a single linear `O(logical_pages)` pass: prefers
+ * an emitted occurrence in the active pass and falls back to the first physical signature carrying
+ * the page.
  */
 export function signatureBySourcePage(
   plan: SignaturePlan,
   duplexMode: DuplexMode = 'duplex',
-  reverseManualBacks = true,
+  _reverseManualBacks = true,
 ): Map<number, number> {
   const map = new Map<number, number>();
   if (!plan.logical_pages) return map;
+  const pps = plan.pages_per_sheet ?? 4;
+  const contentStart = (plan.front_flyleaf_pages ?? 0) + (plan.leading_blank_pages ?? 0);
   const emitted = new Set<number>();
-  forEachSignatureRange(plan, ({ sig, firstLogical, endLogical }) => {
-    for (let logical = firstLogical; logical < endLogical; logical++) {
+  forEachSignatureRange(plan, ({ sig, sheets, pageOffset, firstLogical, endLogical }) => {
+    for (let logical = firstLogical; logical < endLogical; logical += 1) {
       const page = sourcePage(plan, logical);
       if (emitted.has(page)) continue;
-      if (sheetIndexForPage(plan, logical + 1, duplexMode, reverseManualBacks) !== null) {
+      const rel = contentStart + logical - pageOffset;
+      const { side } = sheetSlotInSignature(sheets, pps, rel);
+      const isEmitted =
+        duplexMode === 'fronts_only'
+          ? side === 'front'
+          : duplexMode === 'backs_only'
+            ? side === 'back'
+            : true;
+      if (isEmitted) {
         map.set(page, sig);
         emitted.add(page);
       } else if (!map.has(page)) {

@@ -789,6 +789,7 @@ export function createUiSlice(
       const s = get();
       rt.readingDest = {
         volId: s.activeVolumeId,
+        structureVersion: s.structure?.state_version,
         source: 'spread',
         page,
         applied: { edit: false, spread: true, imposed: false },
@@ -806,6 +807,7 @@ export function createUiSlice(
       const previewNode = s.chapterPreview?.node_id ?? s.selectedNodeId;
       rt.readingDest = {
         volId: s.activeVolumeId,
+        structureVersion: s.structure?.state_version,
         source: 'spread',
         nodeId: previewNode,
         previewPage: page,

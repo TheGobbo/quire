@@ -96,8 +96,18 @@ export function StudioLifecycle({ handle }: { handle: StudioStoreHandle }) {
   const activeVolumeId = useStore(store, (s) => s.activeVolumeId);
   const tutorialQueryHandledRef = useRef(false);
   const pwaReloadApplyRef = useRef<StudioUpdateHandler | null>(null);
-  const pwaReloadDeferredRef = useRef(false);
+  const pwaReloadPendingReasonRef = useRef<'blockers' | 'other_tabs' | 'timeout' | 'retry_on_focus' | null>(null);
+  const pwaReloadExplicitDismissRef = useRef(false);
+  const pwaReloadInFlightRef = useRef(false);
   const tRef = useRef(t);
+  const hasPwaReloadToast = useStore(store, (s) =>
+    s.toasts.some((toast) =>
+      toast.message === t('toast.pwaUpdateReady') ||
+      toast.message === t('toast.pwaUpdateCloseOtherTabs') ||
+      toast.message === t('toast.pwaUpdateBlockedBySave') ||
+      toast.message === t('toast.pwaUpdateBlockedByDrafts'),
+    ),
+  );
   useEffect(() => {
     tRef.current = t;
   }, [t]);
@@ -261,7 +271,7 @@ export function StudioLifecycle({ handle }: { handle: StudioStoreHandle }) {
       applyUpdate: StudioUpdateHandler,
     ) => {
       const after = store.getState();
-      pwaReloadDeferredRef.current = true;
+      pwaReloadPendingReasonRef.current = 'blockers';
       if (auth.reason === 'drafts') {
         after.pushToast(
           'warn',
@@ -282,32 +292,47 @@ export function StudioLifecycle({ handle }: { handle: StudioStoreHandle }) {
     };
 
     const requestReload = async (applyUpdate: StudioUpdateHandler) => {
-      const auth = await handle.prepareForReload();
-      if (!auth.ok) {
-        showBlockedToast(auth, applyUpdate);
-        return;
-      }
-      const result = await applyUpdate({
-        canReload: () => handle.authorizeReload(auth.snapshot).ok,
-      });
-      if (result === 'reloading' || result === 'unavailable') {
-        pwaReloadDeferredRef.current = false;
-        pwaReloadApplyRef.current = null;
-        return;
-      }
-      if (result === 'deferred_other_tabs') {
-        store.getState().pushToast('warn', tRef.current('toast.pwaUpdateCloseOtherTabs'), {
-          label: tRef.current('common.reload'),
-          onClick: () => void requestReload(applyUpdate),
+      pwaReloadExplicitDismissRef.current = false;
+      pwaReloadInFlightRef.current = true;
+      try {
+        const auth = await handle.prepareForReload();
+        if (!auth.ok) {
+          showBlockedToast(auth, applyUpdate);
+          return;
+        }
+        const result = await applyUpdate({
+          canReload: () => handle.authorizeReload(auth.snapshot).ok,
         });
-        return;
-      }
-      // Mid-activation edit, draft, or project switch raced controllerchange: keep retry alive.
-      const recheck = handle.authorizeReload(auth.snapshot);
-      if (!recheck.ok) {
-        showBlockedToast(recheck, applyUpdate);
-      } else {
-        offerToast(applyUpdate);
+        if (result === 'reloading' || result === 'unavailable') {
+          pwaReloadPendingReasonRef.current = null;
+          pwaReloadApplyRef.current = null;
+          return;
+        }
+        if (result === 'deferred_other_tabs') {
+          pwaReloadPendingReasonRef.current = 'other_tabs';
+          store.getState().pushToast('warn', tRef.current('toast.pwaUpdateCloseOtherTabs'), {
+            label: tRef.current('common.reload'),
+            onClick: () => void requestReload(applyUpdate),
+          });
+          return;
+        }
+        if (result === 'timeout') {
+          pwaReloadPendingReasonRef.current = 'timeout';
+          store.getState().pushToast('warn', tRef.current('toast.pwaUpdateCloseOtherTabs'), {
+            label: tRef.current('common.reload'),
+            onClick: () => void requestReload(applyUpdate),
+          });
+          return;
+        }
+        // Mid-activation edit, draft, or project switch raced controllerchange: keep retry alive.
+        const recheck = handle.authorizeReload(auth.snapshot);
+        if (!recheck.ok) {
+          showBlockedToast(recheck, applyUpdate);
+        } else {
+          offerToast(applyUpdate);
+        }
+      } finally {
+        pwaReloadInFlightRef.current = false;
       }
     };
 
@@ -315,28 +340,71 @@ export function StudioLifecycle({ handle }: { handle: StudioStoreHandle }) {
       const readyMessage = tRef.current('toast.pwaUpdateReady');
       const state = store.getState();
       if (state.toasts.some((toast) => toast.message === readyMessage)) return;
-      state.pushToast('neutral', readyMessage, {
-        label: tRef.current('common.reload'),
-        onClick: () => void requestReload(applyUpdate),
-      });
+      state.pushToast(
+        'neutral',
+        readyMessage,
+        {
+          label: tRef.current('common.reload'),
+          onClick: () => void requestReload(applyUpdate),
+        },
+        {
+          onDismiss: () => {
+            pwaReloadExplicitDismissRef.current = true;
+            pwaReloadPendingReasonRef.current = null;
+          },
+        },
+      );
     };
 
     offerPwaUpdateToastRef.current = offerToast;
     if (!ready || runtimeMode !== 'browser_wasm') return;
     return subscribeStudioUpdate((applyUpdate) => {
       pwaReloadApplyRef.current = applyUpdate;
-      pwaReloadDeferredRef.current = false;
+      pwaReloadPendingReasonRef.current = null;
+      pwaReloadExplicitDismissRef.current = false;
       offerToast(applyUpdate);
     });
   }, [ready, runtimeMode, handle, store]);
 
-  // Once blocking drafts or save states clear after a blocked Reload attempt, re-offer Reload.
+  // Re-offer Reload once blocking drafts/save states clear, or when a peer-tab deferral warning
+  // auto-expires without reloading, or when returning focus to this tab after closing peer tabs.
   useEffect(() => {
     if (!ready || runtimeMode !== 'browser_wasm') return;
-    if (!pwaReloadDeferredRef.current || hasReloadBlocker || !pwaReloadApplyRef.current) return;
-    pwaReloadDeferredRef.current = false;
-    offerPwaUpdateToastRef.current(pwaReloadApplyRef.current);
-  }, [ready, runtimeMode, hasReloadBlocker]);
+    if (pwaReloadInFlightRef.current || pwaReloadExplicitDismissRef.current) return;
+    const apply = pwaReloadApplyRef.current;
+    const reason = pwaReloadPendingReasonRef.current;
+    if (!apply || !reason) return;
+    if (reason === 'blockers' && !hasReloadBlocker) {
+      pwaReloadPendingReasonRef.current = null;
+      offerPwaUpdateToastRef.current(apply);
+      return;
+    }
+    if ((reason === 'other_tabs' || reason === 'timeout') && !hasPwaReloadToast) {
+      // Re-offer once after timer expiry, then wait for tab focus/visibility return so we never spam.
+      pwaReloadPendingReasonRef.current = 'retry_on_focus';
+      offerPwaUpdateToastRef.current(apply);
+    }
+  }, [ready, runtimeMode, hasReloadBlocker, hasPwaReloadToast]);
+
+  useEffect(() => {
+    if (!ready || runtimeMode !== 'browser_wasm') return;
+    const reofferOnReturn = () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      if (pwaReloadInFlightRef.current || pwaReloadExplicitDismissRef.current) return;
+      const apply = pwaReloadApplyRef.current;
+      const reason = pwaReloadPendingReasonRef.current;
+      if (!apply || !reason) return;
+      if (reason === 'other_tabs' || reason === 'timeout' || reason === 'retry_on_focus') {
+        offerPwaUpdateToastRef.current(apply);
+      }
+    };
+    window.addEventListener('focus', reofferOnReturn);
+    document.addEventListener('visibilitychange', reofferOnReturn);
+    return () => {
+      window.removeEventListener('focus', reofferOnReturn);
+      document.removeEventListener('visibilitychange', reofferOnReturn);
+    };
+  }, [ready, runtimeMode]);
 
   return null;
 }
