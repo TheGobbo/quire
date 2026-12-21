@@ -355,7 +355,7 @@ export function createStructureSlice(
       ));
     },
 
-    setNodeExcluded: async (target, exclude): Promise<boolean> => {
+    setNodeExcluded: async (target, exclude, sourceVersion): Promise<boolean> => {
       const { structure, capabilities, projectGen } = get();
       if (!structure || !capabilities.can_split_volumes) return false;
       const ids = typeof target === 'number' ? [target] : [...new Set(target)];
@@ -367,7 +367,7 @@ export function createStructureSlice(
             if (rt.disposed || get().projectGen !== projectGen) return false;
             const updated = typeof target === 'number'
               ? Number(await h.writeBook(client, () => client.setNodeExcluded(target, exclude)) === exclude)
-              : await h.writeBook(client, () => client.setNodesExcluded(ids, exclude));
+              : await h.writeBook(client, () => client.setNodesExcluded(ids, exclude, sourceVersion ?? structure.state_version));
             if (rt.disposed || get().projectGen !== projectGen || !updated) return false;
             if (!await internals.refreshStructureAndSettings() || get().projectGen !== projectGen) return false;
             await internals.invalidateCompiled(true);

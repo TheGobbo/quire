@@ -5,6 +5,7 @@ import {
   canStartBookAt,
   findNodeSummary,
   findPrecedingSibling,
+  hasOwnContent,
   nodeDisplayTitle,
   printedNodeIds,
 } from '@/state/structureTree';
@@ -43,56 +44,57 @@ export function sectionMenuItems(
   if (!structure) return [];
   const chapter = surface === 'slip' && s.activeChapter?.node_id === nodeId ? s.activeChapter : null;
   const node = chapter ? null : findNodeSummary(structure.tree, nodeId);
-  if (!chapter && !node) return [];
+  const section = chapter ?? node;
+  if (!section) return [];
   const busy = s.structuralBusy;
   const testId = (action: SectionAction) => `section-menu-${action}-${nodeId}`;
-  if (chapter?.is_container || node?.children.length) {
-    return [
-      { value: 'edit', label: t('section.editItem'), disabled: busy, testId: testId('edit') },
-      {
-        value: 'divider',
-        label: t('section.dividerPageItem'),
-        disabled: !s.capabilities.can_typeset,
-        testId: testId('divider'),
-      },
-      { value: 'group', label: t('section.groupItem'), disabled: busy, testId: testId('group') },
-      { value: 'ungroup', label: t('structure.ungroupSelected'), disabled: busy, testId: testId('ungroup') },
-    ];
-  }
-
   const items: QMenuItem<SectionAction>[] = [];
-  if (surface === 'row') {
+  const container = chapter?.is_container || node?.children.length;
+  if (surface === 'row' || container) {
     items.push({ value: 'edit', label: t('section.editItem'), disabled: busy, testId: testId('edit') });
   }
-  const canMerge = s.capabilities.can_typeset &&
-    (chapter ? chapter.prev_neighbor?.can_merge_up : node?.can_merge_with_previous);
-  const drafts = Object.keys(s.textDrafts).length > 0;
-  const previous = canMerge ? chapter?.prev_neighbor ?? findPrecedingSibling(structure.tree, nodeId) : null;
-  items.push({
-    value: 'merge',
-    label: previous
-      ? t('section.mergeUpInto', { title: nodeDisplayTitle(previous) })
-      : t('structure.mergePrevious'),
-    detail: !canMerge
-      ? t('tip.mergePreviousUnavailable')
-      : drafts
-        ? t('structure.saveDraftsFirst')
-        : undefined,
-    disabled: !canMerge || drafts || busy,
-    testId: testId('merge'),
-  });
-  const canSplit = chapter
-    ? structure.volumes.some((v) => (v.node_ids?.indexOf(nodeId) ?? -1) > 0)
-    : canStartBookAt(structure, nodeId);
-  if (s.capabilities.can_split_volumes && canSplit) {
+  if (container) {
     items.push({
-      value: 'startBook',
-      label: t('section.startBookHere'),
-      disabled: busy,
-      testId: testId('startBook'),
+      value: 'divider',
+      label: t('section.dividerPageItem'),
+      disabled: !s.capabilities.can_typeset,
+      testId: testId('divider'),
     });
+  } else {
+    const canMerge = s.capabilities.can_typeset &&
+      (chapter ? chapter.prev_neighbor?.can_merge_up : node?.can_merge_with_previous);
+    const drafts = Object.keys(s.textDrafts).length > 0;
+    const previous = canMerge ? chapter?.prev_neighbor ?? findPrecedingSibling(structure.tree, nodeId) : null;
+    items.push({
+      value: 'merge',
+      label: previous
+        ? t('section.mergeUpInto', { title: nodeDisplayTitle(previous) })
+        : t('structure.mergePrevious'),
+      detail: !canMerge
+        ? t('tip.mergePreviousUnavailable')
+        : drafts
+          ? t('structure.saveDraftsFirst')
+          : undefined,
+      disabled: !canMerge || drafts || busy,
+      testId: testId('merge'),
+    });
+    const canSplit = chapter
+      ? structure.volumes.some((v) => (v.node_ids?.indexOf(nodeId) ?? -1) > 0)
+      : canStartBookAt(structure, nodeId);
+    if (s.capabilities.can_split_volumes && canSplit) {
+      items.push({
+        value: 'startBook',
+        label: t('section.startBookHere'),
+        disabled: busy,
+        testId: testId('startBook'),
+      });
+    }
   }
   items.push({ value: 'group', label: t('section.groupItem'), disabled: busy, testId: testId('group') });
+  if (container) {
+    items.push({ value: 'ungroup', label: t('structure.ungroupSelected'), disabled: busy, testId: testId('ungroup') });
+  }
+  if (!hasOwnContent(section)) return items;
   if (surface === 'slip' && s.capabilities.can_typeset && s.textSelection?.nodeId !== nodeId) {
     items.push({ value: 'selectBlocks', label: t('edit.selectBlocks'), disabled: busy, testId: testId('selectBlocks') });
   }

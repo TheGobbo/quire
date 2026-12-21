@@ -19,6 +19,7 @@ test('spacing warnings open the precise paragraph in another chapter', async ({ 
   await id('ribbon-compile-book').click();
   await expect(studio).toHaveAttribute('data-quire-compile-state', 'ready');
   await id('status-warnings').click();
+  await expect(page.getByText('Text Checks', { exact: true })).toBeVisible();
   for (const [index, title, sample] of [
     [29, 'Unusually long word', glued], [44, 'Possible missing space', 'end.Next'],
   ] as const) {
@@ -76,10 +77,11 @@ test('paragraph repairs respect plain Unicode carets, drafts and separate undo s
   await split.click();
   await expect(id('block-prose-1-1')).toHaveText('A 🛶 canoe');
   await expect(id('block-prose-1-2')).toHaveText('drifts downstream.');
-  await id('block-card-1-2').hover();
-  await id('block-actions-1-2').click();
+  await expect(id('block-actions-1-2')).toBeFocused();
+  await page.keyboard.press('Enter');
   await id('join-paragraph-1-2').click();
   await expect(id('block-prose-1-1')).toHaveText(original);
+  await expect(menu).toBeFocused();
   await id('toast-ok').filter({ hasText: 'Paragraphs joined' }).getByTestId('toast-action-ok').click();
   await expect(id('block-prose-1-2')).toHaveText('drifts downstream.');
   await id('btn-undo').click();
@@ -109,24 +111,56 @@ test('splitting at the end of a loaded window after a layout edit reveals the ne
   await expect(id('block-prose-1-80')).toBeInViewport();
 });
 
-test('figure arrows and menu move the same image, update boundaries and undo', async ({ page }) => {
+test('figure arrows follow the image, change direction at boundaries and undo', async ({ page }) => {
   const id = (name: string) => page.getByTestId(name);
   await openStudio(page);
   await importEpubFromWelcome(page, 'art.epub', buildSampleEpub({ paragraphsPerChapter: 1 }), 'The Bindery Chronicles');
   await id('view-mode-edit').click();
   await dismissVisibleNotices(page);
-  await id('figure-up-1-1').click();
+  await id('figure-up-1-1').press('Enter');
   await expect(id('figure-up-1-0')).toBeDisabled();
   await expect(id('block-prose-1-1')).toContainText('opening line');
-  await id('block-card-1-0').hover();
-  await id('block-actions-1-0').click();
-  await expect(id('move-image-up-1-0')).toBeDisabled();
-  await id('move-image-down-1-0').click();
+  await expect(id('figure-down-1-0')).toBeFocused();
+  await page.keyboard.press('Enter');
   await expect(id('image-block-card-1-1')).toContainText('Bindery Crest');
-  await id('figure-down-1-1').click();
+  await expect(id('figure-down-1-1')).toBeFocused();
+  await page.keyboard.press('Enter');
   await expect(id('figure-down-1-2')).toBeDisabled();
+  await expect(id('figure-up-1-2')).toBeFocused();
+  await id('block-card-1-2').hover();
+  await id('block-actions-1-2').click();
+  await expect(page.getByRole('menu')).toBeVisible();
+  await expect(page.getByRole('menuitem', { name: /Move image/ })).toHaveCount(0);
+  await page.keyboard.press('Escape');
   await id('btn-undo').click();
   await expect(id('figure-down-1-1')).toBeEnabled();
   await id('btn-undo').click();
   await expect(id('figure-up-1-0')).toBeDisabled();
+});
+
+test.describe('touch manuscript', () => {
+  test.use({ hasTouch: true });
+  test('keyboard access to the block menu leaves phone prose in place', async ({ page }) => {
+    await openStudio(page, { width: 390, height: 844 });
+    await importEpubFromWelcome(page, 'art.epub', buildSampleEpub({ paragraphsPerChapter: 1 }), 'The Bindery Chronicles');
+    await page.getByTestId('view-mode-edit').click();
+    await dismissVisibleNotices(page);
+    const prose = page.getByTestId('block-prose-1-0');
+    const before = await prose.boundingBox();
+    const edit = page.getByTestId('edit-block-1-0');
+    const menu = page.getByTestId('block-actions-1-0');
+    await edit.focus();
+    await page.keyboard.press('Tab');
+    await expect(menu).toBeFocused();
+    await expect(edit).toHaveCSS('opacity', '0');
+    await expect(menu).toHaveCSS('opacity', '1');
+    expect(await prose.boundingBox()).toEqual(before);
+    await page.keyboard.press('Enter');
+    await expect(page.getByRole('menu')).toBeVisible();
+    await expect(menu).toHaveCSS('opacity', '1');
+    expect(await prose.boundingBox()).toEqual(before);
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('figure-up-1-1')).toBeVisible();
+    await expect(page.getByTestId('figure-down-1-1')).toBeVisible();
+  });
 });

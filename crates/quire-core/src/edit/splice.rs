@@ -1,7 +1,5 @@
 use crate::diagnostics::StructuredWarning;
-use crate::model::Inline;
-
-use crate::model::normalize_inlines;
+use crate::model::{Inline, is_unspaced_cjk, normalize_inlines};
 
 pub(super) fn plain_text_of_inlines(inlines: &[Inline]) -> String {
     let mut s = String::new();
@@ -55,19 +53,8 @@ fn tokenize_chars(chars: &[char]) -> Vec<(usize, usize)> {
 }
 
 fn is_word_token_char(ch: char) -> bool {
-    if !ch.is_alphanumeric() {
-        return false;
-    }
-    let cp = ch as u32;
-    // Split CJK ideographs/kana individually so Japanese/Chinese edits split cleanly around ruby.
-    !matches!(
-        cp,
-        0x3040..=0x30FF
-            | 0x3400..=0x4DBF
-            | 0x4E00..=0x9FFF
-            | 0xF900..=0xFAFF
-            | 0x20000..=0x2FA1F
-    )
+    // Keep ideographs and kana separate so edits split cleanly around ruby.
+    ch.is_alphanumeric() && !is_unspaced_cjk(ch)
 }
 
 #[derive(Clone, Copy)]

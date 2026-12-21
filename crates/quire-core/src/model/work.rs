@@ -1852,19 +1852,28 @@ pub fn has_visible_text(s: &str) -> bool {
 /// Returns the source caption of the image block at `blocks[idx]`: its own non-blank `caption`,
 /// else a following paragraph that `is_short_figure_caption` accepts. `None` for any other block.
 pub fn image_source_caption(blocks: &[Block], idx: usize) -> Option<Caption<'_>> {
-    let Some(Block::Image { caption, .. }) = blocks.get(idx) else {
-        return None;
-    };
-    if let Some(c) = caption.as_deref().filter(|c| !c.trim().is_empty()) {
-        return Some(Caption::Text(c));
-    }
-    match blocks.get(idx + 1) {
-        Some(
-            next @ Block::Paragraph {
-                content: inlines, ..
-            },
-        ) if is_short_figure_caption(&next.plain_text()) => Some(Caption::Paired(inlines)),
-        _ => None,
+    blocks.get(idx)?.source_caption_with(blocks.get(idx + 1))
+}
+
+impl Block {
+    pub(crate) fn source_caption_with<'a>(
+        &'a self,
+        next: Option<&'a Block>,
+    ) -> Option<Caption<'a>> {
+        let Block::Image { caption, .. } = self else {
+            return None;
+        };
+        if let Some(c) = caption.as_deref().filter(|c| !c.trim().is_empty()) {
+            return Some(Caption::Text(c));
+        }
+        match next {
+            Some(
+                next @ Block::Paragraph {
+                    content: inlines, ..
+                },
+            ) if is_short_figure_caption(&next.plain_text()) => Some(Caption::Paired(inlines)),
+            _ => None,
+        }
     }
 }
 

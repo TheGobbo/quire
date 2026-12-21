@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest';
 import { makeTestImageDiagnostic } from '@/state/store/testFixtures';
 import { makeEpubReport } from '@/state/store/testHarness';
+import { chapterLocation } from '@/state/structureTree';
 import { filterRows, organizeRows, selectedSections } from './organizeModel';
 
 function groupedBook() {
@@ -52,4 +53,18 @@ it('uses unfiltered sibling order for grouping, only leaves for print, and core 
   expect(pick(1).merge).toBeNull();
   expect(pick(2).merge?.id).toBe(2);
   expect(pick(2, 3).merge).toBeNull();
+});
+
+it('keeps a section’s own print membership and text separate from its children', () => {
+  const report = groupedBook();
+  const parent = report.tree[0];
+  parent.block_count = 1;
+  const { rows, counts } = organizeRows(report, []);
+  expect(counts.excluded).toBe(2);
+  expect(rows[0]).toMatchObject({ excluded: true, book: undefined });
+  expect(selectedSections(rows, new Set([5])).leaves).toEqual([rows[0]]);
+  expect(chapterLocation(report, 5)).toMatchObject({ volumeId: null, leafId: 5 });
+  report.volumes[1].node_ids = [5, 4];
+  expect(organizeRows(report, []).rows[0]).toMatchObject({ excluded: false, book: report.volumes[1] });
+  expect(chapterLocation(report, 5)).toMatchObject({ volumeId: 2, leafId: 5 });
 });

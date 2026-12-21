@@ -1662,7 +1662,7 @@ mod exclusion_restoration {
         let depth = session.undo_depth();
         let ids = vec![NodeId(5), NodeId(4), NodeId(2), NodeId(4)];
         let err = session
-            .set_nodes_excluded(vec![NodeId(1), NodeId(4), NodeId(5), NodeId(6)], true)
+            .set_nodes_excluded(vec![NodeId(1), NodeId(4), NodeId(5), NodeId(6)], true, None)
             .unwrap_err();
         assert_eq!(
             err.to_structured().reason,
@@ -1670,17 +1670,30 @@ mod exclusion_restoration {
         );
         assert_eq!(session.project().unwrap().volumes, original);
         assert_eq!(session.undo_depth(), depth);
-        assert_eq!(session.set_nodes_excluded(ids.clone(), true).unwrap(), 3);
+        let version = session.state_version();
+        assert_eq!(
+            session
+                .set_nodes_excluded(ids.clone(), true, Some(version))
+                .unwrap(),
+            3
+        );
+        assert!(matches!(
+            session.set_nodes_excluded(ids.clone(), false, Some(version)),
+            Err(quire_core::error::SessionError::StalePreview { .. })
+        ));
         let partial = session.project().unwrap().volumes.clone();
         assert_eq!(partial[0].node_ids, [NodeId(1), NodeId(3)]);
         assert_eq!(partial[1].node_ids, [NodeId(6)]);
-        assert_eq!(session.set_nodes_excluded(ids.clone(), true).unwrap(), 0);
+        assert_eq!(
+            session.set_nodes_excluded(ids.clone(), true, None).unwrap(),
+            0
+        );
         assert_eq!(session.undo_depth(), depth + 1);
         session.undo().unwrap();
         assert_eq!(session.project().unwrap().volumes, original);
         session.redo().unwrap();
         assert_eq!(session.project().unwrap().volumes, partial);
-        assert_eq!(session.set_nodes_excluded(ids, false).unwrap(), 3);
+        assert_eq!(session.set_nodes_excluded(ids, false, None).unwrap(), 3);
         assert_eq!(session.project().unwrap().volumes, original);
         session.undo().unwrap();
         assert_eq!(session.project().unwrap().volumes, partial);

@@ -5,6 +5,7 @@ import {
   siblingSelection,
   findNodeSummary,
   findParentId,
+  hasOwnContent,
   nodeDisplayTitle,
   printedNodeIds,
 } from '@/state/structureTree';
@@ -54,8 +55,8 @@ function groupFormDiffers(values: GroupForm, initial: GroupForm): boolean {
 interface RenameForm {
   title: string;
   kind: NodeKind;
-  included: boolean;
-  /** A container has no print inclusion of its own, so `included` does not count for it. */
+  /** Only a divider without content has no print inclusion of its own. */
+  included: boolean | null;
   container: boolean;
 }
 
@@ -63,7 +64,7 @@ function renameFormDiffers(values: RenameForm, initial: RenameForm): boolean {
   return (
     values.title.trim() !== initial.title.trim() ||
     values.kind !== initial.kind ||
-    (!values.container && values.included !== initial.included)
+    values.included !== initial.included
   );
 }
 
@@ -324,7 +325,7 @@ function RenameNodeDialog({
         onOpenChange={onOpenChange}
         initial={{
           title: node.title, kind: node.kind,
-          included: assigned.size === 0 || assigned.has(nodeId),
+          included: hasOwnContent(node) ? assigned.size === 0 || assigned.has(nodeId) : null,
           container: 'children' in node ? node.children.length > 0 : Boolean(node.is_container),
         }}
         placeholder={node.display_title ?? undefined}
@@ -357,10 +358,7 @@ function RenameFormDialog({ nodeId, initial, placeholder, onOpenChange }: {
   const renameGuard = useDirtyGuard(rename.dirty, undefined, rename.isDirty);
 
   const renameTitleInvalid = rename.initial.title.trim() !== '' && !renameTitle.trim();
-  const renameHasChanges =
-    renameTitle.trim() !== rename.initial.title.trim() ||
-    renameKind !== rename.initial.kind ||
-    (!rename.initial.container && renameIncluded !== rename.initial.included);
+  const renameHasChanges = renameFormDiffers(rename.values, rename.initial);
 
   const submitRename = () =>
     runRename(async () => {
@@ -371,7 +369,7 @@ function RenameFormDialog({ nodeId, initial, placeholder, onOpenChange }: {
       }
       const titleChanged = title !== was.title.trim();
       const kindChanged = renameKind !== was.kind;
-      const exclusionChanged = !was.container && renameIncluded !== was.included;
+      const exclusionChanged = renameIncluded !== was.included;
       // One call per submit, so the edit is one undo step and applies whole or not at all.
       const ok =
         titleChanged || kindChanged
@@ -427,7 +425,7 @@ function RenameFormDialog({ nodeId, initial, placeholder, onOpenChange }: {
         onChange={(kind) => rename.update((prev) => ({ ...prev, kind }))}
         options={nodeKindOptions(rename.initial.kind, rename.initial.container, t)}
       />
-      {!rename.initial.container && (
+      {renameIncluded !== null && (
         <QCheckbox
           label={t('structure.includeInPrint')}
           checked={renameIncluded}

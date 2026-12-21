@@ -567,6 +567,17 @@ export function blocksPrint(warning: InspectorWarning, delivery?: ExportPrefligh
   return includesSignature(detail.hidden_signatures, delivery);
 }
 
+/** Keep original row numbers for source jumps and the phone's return to the list. */
+export function groupInspectorWarnings(warnings: InspectorWarning[]) {
+  const layout: number[] = [];
+  const text: number[] = [];
+  warnings.forEach(({ detail }, index) => {
+    if (detail?.kind === 'long_word' || detail?.kind === 'missing_space') text.push(index);
+    else layout.push(index);
+  });
+  return { layout, text };
+}
+
 /** The warnings that count toward any warning total: `warnings` without informational notices. */
 export function countedWarnings(warnings: InspectorWarning[]): InspectorWarning[] {
   // Keep missing content at the top of the Inspector, preserving the engine order within

@@ -1,8 +1,11 @@
 use crate::command::MoveDirection;
 use crate::error::{ErrorReason, SessionError};
-use crate::model::{Block, Inline, NodeId, Work, is_cjk_char, normalize_inlines};
+use crate::model::{
+    Block, Caption, Inline, NodeId, Work, image_source_caption, is_unspaced_cjk, normalize_inlines,
+};
 use crate::structure::relocation::BlockRelocation;
 
+use super::markup::{check_markup_size, markup_bytes};
 use super::plain_text_of_inlines;
 
 pub(crate) enum BlockRepair {
@@ -11,26 +14,86 @@ pub(crate) enum BlockRepair {
     Move(MoveDirection),
 }
 
+fn paired_caption(blocks: &[Block], index: usize) -> bool {
+    index > 0
+        && matches!(
+            image_source_caption(blocks, index - 1),
+            Some(Caption::Paired(_))
+        )
+}
+
 pub(super) fn can_join(blocks: &[Block], index: usize) -> bool {
     index > 0
         && matches!(
             blocks.get(index - 1..=index),
             Some([Block::Paragraph { .. }, Block::Paragraph { .. }])
         )
+        && !paired_caption(blocks, index - 1)
+        && !paired_caption(blocks, index)
 }
 
-pub(super) fn figure_target(
+/// Two adjacent units [start, middle) and [middle, end), each including its source
+/// caption even when an override masks it in print.
+pub(super) struct FigureMove {
+    start: usize,
+    middle: usize,
+    end: usize,
+}
+
+pub(super) fn figure_move(
     blocks: &[Block],
     index: usize,
     direction: MoveDirection,
-) -> Option<usize> {
+) -> Option<FigureMove> {
     if !matches!(blocks.get(index), Some(Block::Image { .. })) {
         return None;
     }
-    match direction {
-        MoveDirection::Up => index.checked_sub(1),
-        MoveDirection::Down => (index + 1 < blocks.len()).then_some(index + 1),
+    let unit_end = |i: usize| i + 1 + usize::from(paired_caption(blocks, i + 1));
+    let (start, middle, end) = match direction {
+        MoveDirection::Up => {
+            let prev = index.checked_sub(1)?;
+            (
+                prev - usize::from(paired_caption(blocks, prev)),
+                index,
+                unit_end(index),
+            )
+        }
+        MoveDirection::Down => {
+            let next = unit_end(index);
+            blocks.get(next)?;
+            (index, next, unit_end(next))
+        }
+    };
+    // No original pair can be split. Also prevent any new seam from turning an
+    // independent "Fig. N" paragraph into an uncaptioned image's printed caption.
+    let would_pair = |image: usize, next: usize| {
+        matches!(
+            blocks[image].source_caption_with(blocks.get(next)),
+            Some(Caption::Paired(_))
+        )
+    };
+    if (start > 0 && would_pair(start - 1, middle))
+        || would_pair(end - 1, start)
+        || would_pair(middle - 1, end)
+    {
+        return None;
     }
+    Some(FigureMove { start, middle, end })
+}
+
+fn join_needs_space(left: &[Inline], right: &[Inline]) -> bool {
+    let needs_space = |ch: char| !ch.is_whitespace() && !is_unspaced_cjk(ch);
+    let text = plain_text_of_inlines(left);
+    let mut tail = text.chars().rev();
+    let Some(last) = tail.next() else {
+        return false;
+    };
+    needs_space(last)
+        && !(last == '-' && tail.next().is_some_and(char::is_alphabetic))
+        && plain_text_of_inlines(right)
+            .chars()
+            .next()
+            .is_some_and(needs_space)
 }
 
 impl BlockRepair {
@@ -71,7 +134,10 @@ impl BlockRepair {
         index: usize,
     ) -> Result<(usize, BlockRelocation), SessionError> {
         let invalid = || self.invalid();
-        let blocks = &mut work.find_node_mut(id).ok_or_else(invalid)?.blocks;
+        let blocks = &mut work
+            .find_node_mut(id)
+            .ok_or(SessionError::NodeNotFound(id.0))?
+            .blocks;
         let mut relocation = BlockRelocation::default();
         relocation.push_run(id, 0, Some((id, 0)));
         let target = match *self {
@@ -86,44 +152,49 @@ impl BlockRepair {
                     align: *align,
                 };
                 blocks.insert(index + 1, next);
-                relocation.push_run(id, index + 1, Some((id, index + 2)));
+                // Keep the paragraph’s trailing edge attached to its original successor.
+                relocation.push_run(id, index, Some((id, index + 1)));
                 index + 1
             }
             Self::Join => {
                 if !can_join(blocks, index) {
                     return Err(invalid());
                 }
-                let Block::Paragraph { content: right, .. } = blocks.remove(index) else {
+                let [
+                    Block::Paragraph {
+                        content: left,
+                        align,
+                    },
+                    Block::Paragraph { content: right, .. },
+                ] = &blocks[index - 1..=index]
+                else {
                     unreachable!()
                 };
-                let Block::Paragraph { content: left, .. } = &mut blocks[index - 1] else {
-                    unreachable!()
-                };
-                let needs_space = |ch: char| !ch.is_whitespace() && !is_cjk_char(ch);
-                if plain_text_of_inlines(left)
-                    .chars()
-                    .next_back()
-                    .is_some_and(needs_space)
-                    && plain_text_of_inlines(&right)
-                        .chars()
-                        .next()
-                        .is_some_and(needs_space)
-                {
-                    left.push(Inline::Text(" ".into()));
+                let mut joined = left.clone();
+                if join_needs_space(left, right) {
+                    joined.push(Inline::Text(" ".into()));
                 }
-                left.extend(right);
-                *left = normalize_inlines(std::mem::take(left));
-                relocation = BlockRelocation::delete(id, &[index]);
+                joined.extend_from_slice(right);
+                let content = normalize_inlines(joined);
+                check_markup_size(markup_bytes(&content))?;
+                blocks[index - 1] = Block::Paragraph {
+                    content,
+                    align: *align,
+                };
+                blocks.remove(index);
+                // The left keep linked the two halves. Only the right keep survives.
+                relocation = BlockRelocation::delete(id, &[index - 1]);
                 index - 1
             }
             Self::Move(direction) => {
-                let dest = figure_target(blocks, index, direction).ok_or_else(invalid)?;
-                blocks.swap(index, dest);
-                let first = index.min(dest);
-                relocation.push_run(id, first, Some((id, first + 1)));
-                relocation.push_run(id, first + 1, Some((id, first)));
-                relocation.push_run(id, first + 2, Some((id, first + 2)));
-                dest
+                let FigureMove { start, middle, end } =
+                    figure_move(blocks, index, direction).ok_or_else(invalid)?;
+                blocks[start..end].rotate_left(middle - start);
+                let left_dest = start + (end - middle);
+                relocation.push_run(id, start, Some((id, left_dest)));
+                relocation.push_run(id, middle, Some((id, start)));
+                relocation.push_run(id, end, Some((id, end)));
+                if index == start { left_dest } else { start }
             }
         };
         Ok((target, relocation))

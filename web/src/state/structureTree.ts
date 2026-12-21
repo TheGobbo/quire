@@ -1,4 +1,4 @@
-import type { BoilerplateCandidate, NodeSummary, StructureReport } from '@/client/types';
+import type { BoilerplateCandidate, ChapterView, NodeSummary, StructureReport } from '@/client/types';
 
 /** Printed membership spans every book, including chapters outside the loaded tree. */
 export function printedNodeIds(volumes: StructureReport['volumes'] = []): Set<number> {
@@ -62,10 +62,17 @@ export function findPrecedingSibling(nodes: NodeSummary[], id: number): NodeSumm
   return null;
 }
 
+/** A section with children can also have its own printable blocks. */
+export function hasOwnContent(node: NodeSummary | ChapterView): boolean {
+  return 'children' in node
+    ? node.block_count > 0 || node.children.length === 0
+    : node.total_blocks > 0 || !node.is_container;
+}
+
 /** Ids of content-bearing (leaf) nodes in reading order. */
 export function collectLeafIds(nodes: NodeSummary[], out: number[] = []): number[] {
   for (const n of nodes) {
-    if (n.block_count > 0 || n.children.length === 0) out.push(n.id);
+    if (hasOwnContent(n)) out.push(n.id);
     collectLeafIds(n.children, out);
   }
   return out;
@@ -76,7 +83,7 @@ export function collectLeafIds(nodes: NodeSummary[], out: number[] = []): number
  * belongs to the first book containing one of its printed descendants. */
 export function chapterLocation(structure: StructureReport | null, nodeId: number) {
   const summary = structure && findNodeSummary(structure.tree, nodeId);
-  const container = Boolean(summary?.children.length);
+  const container = Boolean(summary && !hasOwnContent(summary));
   const leaves = summary && container ? collectLeafIds(summary.children) : [nodeId];
   const candidates = new Set(leaves);
   for (const volume of structure?.volumes ?? []) {
@@ -134,7 +141,7 @@ export function collectLeafNodes(
   out: LeafNodeEntry[] = [],
 ): LeafNodeEntry[] {
   for (const n of nodes) {
-    if (n.block_count > 0 || n.children.length === 0) {
+    if (hasOwnContent(n)) {
       out.push({ node: n, ancestors });
     }
     if (n.children.length > 0) {

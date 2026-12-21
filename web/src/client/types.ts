@@ -766,7 +766,7 @@ export interface QuireClient {
   ): Promise<SplitPreviewReport>;
   /** Sets print exclusion idempotently and returns the resulting state. */
   setNodeExcluded(nodeId: number, excluded: boolean): Promise<boolean>;
-  setNodesExcluded(nodeIds: number[], excluded: boolean): Promise<number>;
+  setNodesExcluded(nodeIds: number[], excluded: boolean, expectedStateVersion?: number): Promise<number>;
   autoSplitVolumes(opts: {
     nodeIds?: number[];
     targetPages: number;

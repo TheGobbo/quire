@@ -610,12 +610,13 @@ pub struct DiscardReplaceManuscriptArgs {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS), ts(optional_fields))]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SetNodesExcludedArgs {
     pub node_ids: Vec<NodeId>,
     pub excluded: bool,
+    pub expected_state_version: Option<u64>,
 }
 
 /// Complete typed Layer 2 command enum executed by `QuireSession::execute`.
@@ -951,7 +952,11 @@ impl QuireSession {
                 }
             },
             CoreCommand::SetNodesExcluded(args) => Ok(CoreOutput::NodesExcluded {
-                updated: self.set_nodes_excluded(args.node_ids, args.excluded)?,
+                updated: self.set_nodes_excluded(
+                    args.node_ids,
+                    args.excluded,
+                    args.expected_state_version,
+                )?,
             }),
             CoreCommand::ReadChapter(args) => Ok(CoreOutput::Chapter(self.read_chapter_with(
                 args.node_id,

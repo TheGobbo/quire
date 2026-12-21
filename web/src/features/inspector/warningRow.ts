@@ -162,7 +162,7 @@ function warningBrief(warn: InspectorWarning, i18n: WarningI18n): Pick<WarningRo
 }
 
 /**
- * The words of one Layout & Binding row. `actions` are the settings this project can change: the
+ * The words of one Inspector warning row. `actions` are the settings this project can change: the
  * first names the row, unless the warning has a subject of its own.
  */
 export function warningRowText(

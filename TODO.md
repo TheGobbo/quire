@@ -15,6 +15,9 @@ record of finished work here. New features go in [docs/IDEAS.md](docs/IDEAS.md).
 
 ## After release
 
+- **Manuscript tools for MCP.** Defer `set_nodes_excluded`, `split_paragraph`, `join_paragraph` and
+  `move_figure` until both transports have room in the `tools/list` byte budget.
+
 - **Tutorial targets.** Open the tutorial on a phone and follow a step into the chapter drawer.
   Replace the remaining `data-testid` lookups in tutorial targeting with explicit tutorial targets.
 - **Search-only dry run.** Find a full chapter title in the ribbon. Give the core a search-only

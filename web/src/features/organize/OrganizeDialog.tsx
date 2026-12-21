@@ -6,7 +6,7 @@ import { useInFlight } from '@/features/ribbon/useInFlight';
 import { nodeKindOptions } from '@/features/structure/nodeKinds';
 import { useDirtyGuard, useDirtyState, useLiveState } from '@/features/useDirtyGuard';
 import { useI18n } from '@/i18n';
-import { nodeDisplayTitle } from '@/state/structureTree';
+import { hasOwnContent, nodeDisplayTitle } from '@/state/structureTree';
 import { useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
 import {
   QBadge, QButton, QCheckbox, QDialog, QInput, QSegmentedControl, QSelect, QSwitch,
@@ -111,7 +111,7 @@ function Organizer({ structure, refreshing, close }: {
         testId={exclude ? 'organize-exclude' : 'organize-include'}
         disabled={!canSplit || !ids.length}
         held={held}
-        onClick={() => write(() => store.getState().setNodeExcluded(ids, exclude), clear)}
+        onClick={() => write(() => store.getState().setNodeExcluded(ids, exclude, structure.state_version), clear)}
       >
         {t(exclude ? 'organize.exclude' : 'organize.include')}
       </QButton>
@@ -119,7 +119,10 @@ function Organizer({ structure, refreshing, close }: {
   };
 
   const rowHeight = compact ? 120 : 52;
-  const rowStyle = { '--organize-row-h': rowHeight + 'px' } as CSSProperties;
+  const getRowHeight = useCallback((item: OrganizeItem) => {
+    if ('header' in item) return 40;
+    return item.node.children.length && hasOwnContent(item.node) ? rowHeight + 44 : rowHeight;
+  }, [rowHeight]);
   const render = (item: OrganizeItem) => {
     if ('header' in item) {
       const book = item.header;
@@ -140,7 +143,7 @@ function Organizer({ structure, refreshing, close }: {
     return (
       <div
         className={styles.row}
-        style={rowStyle}
+        style={{ '--organize-row-h': getRowHeight(item) + 'px' } as CSSProperties}
         data-testid={`organize-row-${id}`}
         data-selected={checked || undefined}
         data-container={container || undefined}
@@ -202,9 +205,9 @@ function Organizer({ structure, refreshing, close }: {
             }}
           />
         </div>
-        <div className={styles.actions}>
-          {container ? (
-            <>
+        <div className={styles.controls}>
+          {container && (
+            <div className={styles.actions}>
               <QButton
                 size="xs" variant="ghost" held={held} testId={`organize-divider-${id}`}
                 onClick={() => store.getState().setPageDesignTarget({ kind: 'divider_page', nodeId: id, title })}
@@ -213,9 +216,10 @@ function Organizer({ structure, refreshing, close }: {
                 size="xs" held={held} testId={`organize-ungroup-${id}`}
                 onClick={() => write(() => store.getState().ungroupLiterary(id), clear)}
               >{t('structure.ungroupSelected')}</QButton>
-            </>
-          ) : (
-            <>
+            </div>
+          )}
+          {hasOwnContent(node) && (
+            <div className={styles.actions}>
               <QSwitch
                 label={t('slip.inPrint')} checked={!excluded} disabled={held || !canSplit}
                 testId={`organize-print-${id}`}
@@ -228,14 +232,13 @@ function Organizer({ structure, refreshing, close }: {
                   await openTextCanvas(store, id);
                 })}
               >{t('common.open')} <ChevronRight size={13} /></QButton>
-            </>
+            </div>
           )}
         </div>
       </div>
     );
   };
 
-  const getRowHeight = useCallback((item: OrganizeItem) => 'header' in item ? 40 : rowHeight, [rowHeight]);
   const filterProps = {
     options, value: filter, onChange: setFilter, disabled: held,
     ariaLabel: t('organize.filter'), testId: 'organize-filter',
@@ -286,7 +289,7 @@ function Organizer({ structure, refreshing, close }: {
         <QWindowedList
           listRef={list} items={items} className={styles.list} rowHeight={rowHeight} testId="organize-list"
           keepMounted={rename ? items.findIndex((item) => 'node' in item && item.node.id === rename.node.id) : undefined}
-          getRowHeight={structure.volumes.length > 1 ? getRowHeight : undefined}
+          getRowHeight={getRowHeight}
           itemKey={(item, index) => 'header' in item ? `book-${item.header.volume_id}-${index}` : item.node.id}
           renderItem={render}
         />

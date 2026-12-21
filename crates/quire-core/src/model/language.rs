@@ -215,15 +215,17 @@ impl BookLanguage {
     }
 }
 
-pub(crate) fn is_cjk_char(ch: char) -> bool {
+/// Ideographs, kana and associated punctuation. Korean words use spaces, including
+/// when written with compatibility or halfwidth Hangul jamo.
+pub(crate) fn is_unspaced_cjk(ch: char) -> bool {
     matches!(ch as u32,
-        0x1100..=0x11FF | 0x2E80..=0x9FFF | 0xA960..=0xA97F | 0xAC00..=0xD7FF
-        | 0xF900..=0xFAFF | 0xFE30..=0xFE4F | 0xFF00..=0xFFEF | 0x1AFF0..=0x1B16F
+        0x2E80..=0x312F | 0x3190..=0x9FFF
+        | 0xF900..=0xFAFF | 0xFE30..=0xFE4F | 0xFF00..=0xFF9F | 0xFFE0..=0xFFEF | 0x1AFF0..=0x1B16F
         | 0x20000..=0x2FA1F | 0x30000..=0x3347F)
 }
 
 pub(crate) fn is_unspaced_char(ch: char) -> bool {
-    is_cjk_char(ch)
+    is_unspaced_cjk(ch)
         || matches!(ch as u32,
         0x0E00..=0x0EFF | 0x1000..=0x109F | 0x1780..=0x17FF | 0xA9E0..=0xA9FF
         | 0xAA60..=0xAA7F | 0x116D0..=0x116FF)

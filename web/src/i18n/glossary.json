@@ -1556,7 +1556,7 @@
           "bloque del libro"
         ],
         "fr": [
-          "corps d'ouvrage",
+          "corps d’ouvrage",
           "bloc-livre"
         ],
         "de": [
@@ -2828,7 +2828,7 @@
           "Apretar espaciado"
         ],
         "fr": [
-          "Resserrer l'espacement"
+          "Resserrer l’espacement"
         ],
         "de": [
           "Abstände verdichten"
@@ -3277,6 +3277,30 @@
       }
     },
     {
+      "id": "text-checks",
+      "term": "Text Checks",
+      "domain": "studio",
+      "partOfSpeech": "noun",
+      "description": "Craft Inspector hints about long words and possible missing spaces in the manuscript.",
+      "preferred": {
+        "en": [
+          "Text Checks"
+        ],
+        "pt-BR": [
+          "Verificação do texto"
+        ],
+        "es": [
+          "Revisión del texto"
+        ],
+        "fr": [
+          "Vérification du texte"
+        ],
+        "de": [
+          "Textprüfung"
+        ]
+      }
+    },
+    {
       "id": "exclude-from-print",
       "term": "exclude from print",
       "domain": "studio",
@@ -3297,7 +3321,7 @@
         ],
         "fr": [
           "Exclure",
-          "Exclure de l'impression"
+          "Exclure de l’impression"
         ],
         "de": [
           "Ausschließen",

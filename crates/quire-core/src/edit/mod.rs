@@ -361,10 +361,10 @@ pub fn read_chapter_with(
             block.split_retitles_chapter = split.retitles;
             block.can_join_previous_paragraph = repair::can_join(&node.blocks, index);
             block.can_move_figure_up =
-                repair::figure_target(&node.blocks, index, crate::command::MoveDirection::Up)
+                repair::figure_move(&node.blocks, index, crate::command::MoveDirection::Up)
                     .is_some();
             block.can_move_figure_down =
-                repair::figure_target(&node.blocks, index, crate::command::MoveDirection::Down)
+                repair::figure_move(&node.blocks, index, crate::command::MoveDirection::Down)
                     .is_some();
             block.split_can_keep_block = split.keeps;
             block

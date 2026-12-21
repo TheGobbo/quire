@@ -817,10 +817,12 @@ impl QuireSession {
         &mut self,
         node_ids: Vec<NodeId>,
         excluded: bool,
+        expected_state_version: Option<u64>,
     ) -> Result<usize, SessionError> {
         let sw = Stopwatch::start();
         let res = (|| {
             self.require_editable_work("set_nodes_excluded")?;
+            self.check_expected_state_version(expected_state_version)?;
             let pending = self.begin_edit(self.capture_meta_snapshot("set_node_excluded"))?;
             let result =
                 self.set_exclusions_in_place(&node_ids, excluded)

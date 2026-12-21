@@ -1,7 +1,7 @@
 use unicode_normalization::char::canonical_combining_class;
 
 use crate::importer::postprocess::is_collapsible_ws;
-use crate::model::Inline;
+use crate::model::{Inline, is_unspaced_char};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum WsState {
@@ -943,24 +943,6 @@ fn emit_inlines_with_state(out: &mut String, inlines: &[Inline], state: &mut Inl
     }
 }
 
-/// Returns `true` for scripts with native UAX#14 or dictionary line-breaking in Typst
-/// (CJK ideographs/kana, Thai, Lao, Khmer, Myanmar) where injecting `\u{200B}` would
-/// disrupt kinsoku rules or split words mid-syllable.
-fn is_script_self_breaking(ch: char) -> bool {
-    matches!(
-        ch as u32,
-        0x0E00..=0x0E7F // Thai
-            | 0x0E80..=0x0EFF // Lao
-            | 0x1000..=0x109F // Myanmar
-            | 0x1780..=0x17FF // Khmer
-            | 0x2E80..=0x9FFF // CJK Radicals, Symbols, Hiragana, Katakana, Ideographs
-            | 0xF900..=0xFAFF // CJK Compatibility Ideographs
-            | 0xFE30..=0xFE4F // CJK Compatibility Forms
-            | 0xFF00..=0xFFEF // Fullwidth & Halfwidth Forms
-            | 0x20000..=0x2FA1F // CJK Extensions
-    )
-}
-
 /// Emits `s` as Typst string literals (`#"..."`) in content mode while collapsing ASCII/line-break
 /// whitespace runs (matching Typst's markup-mode whitespace behavior without invoking markup-mode
 /// syntax parsing for numbered lists, headings, or smart quotes), adding the break opportunities
@@ -1012,7 +994,8 @@ fn emit_typst_string_literal(out: &mut String, s: &str, state: &mut InlineEmitSt
 /// Counts `ch` into the current prose run and reports whether a `\u{200B}` goes after it: after
 /// break punctuation 24 characters into a run, or anywhere 36 characters into a non-word run.
 fn prose_breaks_after(ch: char, next: Option<char>, state: &mut InlineEmitState) -> bool {
-    if ch.is_whitespace() || is_script_self_breaking(ch) {
+    // Leave native and dictionary line breaks to Typst in unspaced scripts.
+    if ch.is_whitespace() || is_unspaced_char(ch) {
         state.reset_run();
         return false;
     }

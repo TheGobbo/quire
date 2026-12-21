@@ -23,6 +23,7 @@ import {
   collectEngineWarnings,
   dpiSeverityLabel,
   exportPreflightEngineWarnings,
+  groupInspectorWarnings,
   imageRoleLabel,
   imageWarningHint,
   overrideWarningNode,
@@ -45,10 +46,19 @@ const fr = frI18n.t;
 const de = deI18n.t;
 
 describe('inspectorWarnings', () => {
+  it('groups text checks by structured detail without renumbering warning links', () => {
+    const block = { node_id: 1, block_index: 2, sample: 'word' };
+    expect(groupInspectorWarnings([
+      { code: 'general', message: '', detail: { kind: 'long_word', ...block } },
+      { code: 'general', message: 'Other warning' },
+      { code: 'general', message: '', detail: { kind: 'missing_space', ...block } },
+    ])).toEqual({ layout: [1], text: [0, 2] });
+  });
+
   it('warns about a deliberate exclusion only while that chapter is open', () => {
     const structure = makeEpubReport();
     const [excluded, printed] = structure.tree;
-    const divider = { ...printed, id: 3, title: 'Part', children: [excluded, printed] };
+    const divider = { ...printed, id: 3, title: 'Part', block_count: 0, children: [excluded, printed] };
     structure.tree = [divider];
     structure.volumes[0].node_ids = [printed.id];
     for (const kind of ['reading', 'imposed'] as const) {

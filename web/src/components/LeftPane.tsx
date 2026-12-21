@@ -7,7 +7,7 @@ import { revealCurrentSignature, useActiveSignature } from '@/features/canvas/us
 import { SplitChaptersHint } from '@/features/splitChapters/SplitChaptersHint';
 import { SectionMenu } from '@/features/structure/SectionMenu';
 import { pageRefFormatter, useI18n } from '@/i18n';
-import { bulkBoilerplateIds, findAncestorIds, nodeDisplayTitle, printedNodeIds } from '@/state/structureTree';
+import { bulkBoilerplateIds, findAncestorIds, hasOwnContent, nodeDisplayTitle, printedNodeIds } from '@/state/structureTree';
 import { type LeftPaneTab, useStudioShallow } from '@/state/studioStore';
 import { QBadge, QButton, QPendingSpinner, QSegmentedControl, QTree, QTreeItem } from '@/ui';
 import styles from './LeftPane.module.css';
@@ -83,7 +83,7 @@ function buildShelves(tree: NodeSummary[], volumes: VolumeEstimate[]): Shelves {
     let leafWordSum = 0;
     for (const n of nodes) {
       byId.set(n.id, { node: n, parent });
-      if (n.block_count > 0 || n.children.length === 0) {
+      if (hasOwnContent(n)) {
         allLeafIds.push(n.id);
       }
       if (n.children.length === 0) {
@@ -814,7 +814,7 @@ function ChaptersView({
       renderRow(item.node, {
         key: item.value,
         excluded:
-          item.node.children.length === 0 &&
+          hasOwnContent(item.node) &&
           assignedNodeIds.size > 0 &&
           !assignedNodeIds.has(item.node.id),
         badge: true,
@@ -825,12 +825,12 @@ function ChaptersView({
     (item: ChapterItem) =>
       renderRow(item.node, {
         key: item.value,
-        excluded: false,
+        excluded: hasOwnContent(item.node) && !assignedNodeIds.has(item.node.id),
         badge: false,
         cont: item.cont,
         words: item.words,
       }),
-    [renderRow],
+    [renderRow, assignedNodeIds],
   );
   const renderExcludedItem = useCallback(
     (item: ChapterItem) =>
@@ -1160,7 +1160,7 @@ const ChapterRow = memo(function ChapterRow({
               <SectionMenu nodeId={node.id} title={nodeDisplayTitle(node)} surface="row" />
             </span>
           )}
-          {!isContainer && (
+          {!cont && hasOwnContent(node) && (
             <button
               ref={toggleRef}
               type="button"

@@ -1611,6 +1611,8 @@
   "inspector.tab.images": "Bild-DPI",
   "inspector.tab.overrides": "Kapitel-Abweichungen",
   "inspector.tab.warnings": "Satz & Bindung",
+  "inspector.tab.textChecks": "Textprüfung",
+  "inspector.tab.printChecks": "Druckprüfung",
   "inspector.overridesEmpty": "Kapitel wählen, um es anzupassen.",
   "inspector.overrideLeading": "Zeilenabstand",
   "inspector.overrideLeadingTip": "Abstand der Zeilen in diesem Kapitel, zusätzlich zum Zeilenabstand des Buchs. Negativ verengt, positiv weitet, 0 folgt dem Buch ({min} bis {max} {unit}).",

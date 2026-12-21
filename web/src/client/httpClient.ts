@@ -950,9 +950,9 @@ export class LocalHttpQuireClient implements QuireClient {
     return res.excluded ?? excluded;
   }
 
-  async setNodesExcluded(nodeIds: number[], excluded: boolean): Promise<number> {
+  async setNodesExcluded(nodeIds: number[], excluded: boolean, expectedStateVersion?: number): Promise<number> {
     const { updated } = await this.postSessionCommand<{ updated: number }>(
-      'set-nodes-excluded', { node_ids: nodeIds, excluded }, 'Print selection failed',
+      'set-nodes-excluded', { node_ids: nodeIds, excluded, expected_state_version: expectedStateVersion }, 'Print selection failed',
     );
     this.invalidateCompiledUrls();
     return updated;

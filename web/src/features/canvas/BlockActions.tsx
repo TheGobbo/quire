@@ -4,8 +4,9 @@ import { useI18n } from '@/i18n';
 import { More } from '@/ui/icons';
 import { QMenu, type QMenuItem } from '@/ui/QMenu';
 
-export type RepairAction = 'split' | 'join' | MoveDirection;
-type Action = RepairAction | 'title' | 'untitled' | 'frame' | 'keep' | 'select' | 'delete';
+type ParagraphRepair = 'split' | 'join';
+export type RepairAction = ParagraphRepair | MoveDirection;
+type Action = ParagraphRepair | 'title' | 'untitled' | 'frame' | 'keep' | 'select' | 'delete';
 
 interface BlockActionsProps {
   nodeId: number;
@@ -19,7 +20,7 @@ interface BlockActionsProps {
   keepBlocked: string | null;
   onOpen: () => void;
   splitTip?: string | null;
-  onRepair: (action: RepairAction) => void;
+  onRepair: (action: ParagraphRepair) => void;
   onSplit: (keepBlock: boolean) => void;
   onFrame: () => void;
   onKeep: () => void;
@@ -71,15 +72,6 @@ export function BlockActions({
   }
   if (block.kind === 'image') {
     items.push({ value: 'frame', label: t('edit.frameFigure'), disabled: busy, testId: `open-image-block-${id}` });
-    if (canTypeset) {
-      const detail = hasDrafts ? t('structure.saveDraftsFirst') : undefined;
-      items.push(
-        { value: 'up', label: t('edit.moveImageUp'), disabled: busy || hasDrafts || !block.can_move_figure_up,
-          detail, testId: `move-image-up-${id}` },
-        { value: 'down', label: t('edit.moveImageDown'), disabled: busy || hasDrafts || !block.can_move_figure_down,
-          detail, testId: `move-image-down-${id}` },
-      );
-    }
   }
   if (KEEP_KINDS.has(block.kind)) items.push({
     value: 'keep', label: t(kept ? 'edit.releaseNext' : 'edit.keepNext'),
@@ -94,7 +86,6 @@ export function BlockActions({
   );
   const actions = {
     split: () => onRepair('split'), join: () => onRepair('join'),
-    up: () => onRepair('up'), down: () => onRepair('down'),
     title: () => onSplit(false), untitled: () => onSplit(true),
     frame: onFrame, keep: onKeep, select: onSelect, delete: onDelete,
   };

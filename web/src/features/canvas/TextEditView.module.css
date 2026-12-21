@@ -216,8 +216,20 @@
     }
   }
 
-  .msBlock:has(.msTools :is(:focus-visible, [aria-expanded='true'])) {
-    padding-inline-end: var(--ms-tools);
+  /* Keyboard users on touch screens share the single-button margin with the open menu. */
+  @media (hover: none) {
+    .msTools {
+      display: grid;
+    }
+
+    .msTools > button {
+      grid-area: 1 / 1;
+    }
+
+    .msTools:has(button + button) > button:not(:focus-visible, [aria-expanded='true']) {
+      opacity: 0;
+      pointer-events: none;
+    }
   }
 
   .msBlock::before {

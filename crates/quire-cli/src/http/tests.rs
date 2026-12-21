@@ -1621,6 +1621,7 @@ fn post_json(
 #[test]
 fn chapter_routes_edit_the_session_and_refuse_pdf_projects() {
     use quire_core::model::{Block, Inline};
+    use serde_json::json;
 
     let (tmp_root, host) = temp_host("chapter-routes");
     let state = Arc::new(
@@ -1633,13 +1634,25 @@ fn chapter_routes_edit_the_session_and_refuse_pdf_projects() {
         .unwrap(),
     );
     let para = |s: &str| Block::paragraph(vec![Inline::Text(s.into())]);
+    let mut assets = AssetStore::default();
+    let asset_id = assets.insert(
+        "plate",
+        "image/svg+xml",
+        br#"<svg xmlns="http://www.w3.org/2000/svg"/>"#.to_vec(),
+    );
     let archive = export_project_archive(&Project::from_work(Work {
+        assets,
         tree: vec![LiteraryNode {
             id: NodeId(1),
             kind: NodeKind::Chapter,
             title: "Serial".into(),
             blocks: vec![
                 para("Opening words."),
+                Block::Image {
+                    asset_id,
+                    alt: "Plate".into(),
+                    caption: None,
+                },
                 para("Chapter 2"),
                 para("Middle words."),
                 para("Chapter 3"),
@@ -1656,6 +1669,36 @@ fn chapter_routes_edit_the_session_and_refuse_pdf_projects() {
         .session
         .load_project_archive(&archive)
         .unwrap();
+
+    for (path, mut args, target) in [
+        (
+            "/api/split-paragraph",
+            json!({"node_id":1,"block_index":0,"char_offset":7}),
+            1,
+        ),
+        (
+            "/api/join-paragraph",
+            json!({"node_id":1,"block_index":1}),
+            0,
+        ),
+        (
+            "/api/move-figure",
+            json!({"node_id":1,"block_index":1,"direction":"up"}),
+            0,
+        ),
+    ] {
+        args["expected_state_version"] = json!(srv.lock().unwrap().session.state_version());
+        let body = args.to_string();
+        let (resp, repaired) = post_json(&state, path, &sid, &body);
+        assert!(resp.starts_with("HTTP/1.1 200 OK"), "{path}: {resp}");
+        assert_eq!(repaired["block_index"], target);
+        let (resp, error) = post_json(&state, path, &sid, &body);
+        assert!(
+            resp.starts_with("HTTP/1.1 400 Bad Request"),
+            "{path}: {resp}"
+        );
+        assert_eq!(error["code"], "stale_preview");
+    }
 
     let (resp, report) = post_json(
         &state,

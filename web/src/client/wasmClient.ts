@@ -965,9 +965,9 @@ export class WasmWorkerQuireClient implements QuireClient {
     });
   }
 
-  async setNodesExcluded(nodeIds: number[], excluded: boolean): Promise<number> {
+  async setNodesExcluded(nodeIds: number[], excluded: boolean, expectedStateVersion?: number): Promise<number> {
     const { updated } = await this.command<{ updated: number }>({
-      set_nodes_excluded: { node_ids: nodeIds, excluded },
+      set_nodes_excluded: { node_ids: nodeIds, excluded, expected_state_version: expectedStateVersion },
     });
     return updated;
   }

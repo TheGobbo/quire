@@ -29,7 +29,7 @@ const TREE: NodeSummary[] = [
     kind: 'part',
     title: 'Part Two',
     word_count: 1200,
-    block_count: 4,
+    block_count: 0,
     can_merge_with_previous: false,
     children: [leaf(2, 'Middle', false), leaf(3, 'Close', true)],
   },

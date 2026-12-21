@@ -35,6 +35,20 @@ async function mount() {
   return { store, client, click, get };
 }
 
+it.each([0, 2])('a part with %i blocks keeps its divider and offers print only for its own text', async (count) => {
+  const { store, get, click } = await mount();
+  const report = store.getState().structure!;
+  const [first, second] = report.tree;
+  const part = { ...first, kind: 'part' as const, block_count: count, children: [second] };
+  await act(async () => store.setState({ structure: { ...report, tree: [part] } }));
+  expect(get('organize-divider-1')).not.toBeNull();
+  expect(get('organize-ungroup-1')).not.toBeNull();
+  expect(Boolean(get('organize-print-1'))).toBe(count > 0);
+  expect(Boolean(get('organize-open-1'))).toBe(count > 0);
+  await click('organize-check-1');
+  expect(get('organize-exclude')!.matches(':disabled, [aria-disabled=true]')).toBe(count === 0);
+});
+
 it.each(['accepted', 'refused', 'project changed'])('a delayed bulk reply clears only the accepted selection (%s)', async (result) => {
   const { store, click, get } = await mount();
   let finish!: (ok: boolean) => void;
@@ -42,7 +56,7 @@ it.each(['accepted', 'refused', 'project changed'])('a delayed bulk reply clears
   store.setState({ setNodeExcluded: write });
   await click('organize-check-1');
   await click('organize-exclude');
-  expect(write).toHaveBeenCalledExactlyOnceWith([1], true);
+  expect(write).toHaveBeenCalledExactlyOnceWith([1], true, store.getState().structure!.state_version);
   expect(get('organize-close')!.matches(':disabled, [aria-disabled=true]')).toBe(true);
   if (result === 'project changed') await act(async () => store.setState((s) => ({ projectGen: s.projectGen + 1 })));
   await act(async () => finish(result !== 'refused'));

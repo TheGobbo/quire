@@ -1611,6 +1611,8 @@
   "inspector.tab.images": "Image DPI",
   "inspector.tab.overrides": "Chapter Overrides",
   "inspector.tab.warnings": "Layout & Binding",
+  "inspector.tab.textChecks": "Text Checks",
+  "inspector.tab.printChecks": "Print Checks",
   "inspector.overridesEmpty": "Select a chapter to tune it.",
   "inspector.overrideLeading": "Line spacing",
   "inspector.overrideLeadingTip": "Line spacing in this chapter (leading), added to the book’s line spacing. Negative tightens, positive loosens, 0 follows the book ({min} to {max} {unit}).",

@@ -125,6 +125,11 @@
   gap: var(--q-space-1);
 }
 
+.controls {
+  display: grid;
+  gap: var(--q-space-2);
+}
+
 .actions {
   justify-content: space-between;
 }
@@ -184,7 +189,7 @@
     grid-row: 2;
   }
 
-  .row[data-container] .actions {
+  .row[data-container] .controls {
     grid-column: 1 / -1;
   }
 

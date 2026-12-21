@@ -87,6 +87,7 @@ impl Hints {
             {
                 continue;
             }
+            let raw = token;
             let token = token.trim_matches(|c: char| !c.is_alphanumeric());
             if token
                 .rsplit_once('.')
@@ -98,7 +99,7 @@ impl Hints {
                 self.long = long_word(token);
             }
             if self.missing.is_none() {
-                self.missing = missing_space(token);
+                self.missing = missing_space(raw);
             }
         }
     }
@@ -142,7 +143,12 @@ fn missing_space(token: &str) -> Option<String> {
         }
         let prefix = before.rsplit(|c: char| !c.is_alphabetic()).next()?;
         let suffix = after.split(|c: char| !c.is_alphabetic()).next()?;
-        if punctuation == "." && (abbreviation(before, prefix) || extension(suffix)) {
+        if punctuation == "."
+            && (suffix.chars().nth(1).is_none()
+                || after[suffix.len()..].starts_with('.')
+                || abbreviation(before, prefix)
+                || extension(suffix))
+        {
             continue;
         }
         let start = prefix.char_indices().rev().nth(15).map_or(0, |(i, _)| i);
@@ -199,6 +205,7 @@ mod tests {
         }
         for word in [
             "é".repeat(32),
+            "z.B. z.T. u.U. i.A. v.Chr. n.Chr. e.V. a.D. Ph.D. Ed.D.".into(),
             "Donaudampfschifffahrtskapitän".into(),
             "長あカ한".repeat(16),
             "ภาษาไทย".repeat(16),

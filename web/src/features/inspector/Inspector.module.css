@@ -361,6 +361,13 @@
   color: var(--q-ink-muted);
 }
 
+.warningHeading {
+  margin: 0;
+  font-size: var(--q-text-sm);
+  font-weight: var(--q-weight-strong);
+  color: var(--q-ink-secondary);
+}
+
 .cappedList {
   display: contents;
 }

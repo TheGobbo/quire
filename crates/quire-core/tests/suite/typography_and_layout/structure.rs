@@ -1604,7 +1604,9 @@ fn text_health_warnings_follow_the_physical_books_print_selection() {
             .collect::<Vec<_>>()
     };
     assert_eq!(targets(&mut session), [(1, 0), (2, 0)]);
-    session.set_nodes_excluded(vec![NodeId(1)], true).unwrap();
+    session
+        .set_nodes_excluded(vec![NodeId(1)], true, None)
+        .unwrap();
     assert_eq!(targets(&mut session), [(2, 0)]);
     session.undo().unwrap();
     assert_eq!(targets(&mut session), [(1, 0), (2, 0)]);

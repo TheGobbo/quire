@@ -2459,7 +2459,7 @@ format?: TextFormat,
  */
 include_inlines?: boolean, include_neighbors?: boolean, };
 
-export type SetNodesExcludedArgs = { node_ids: Array<NodeId>, excluded: boolean, };
+export type SetNodesExcludedArgs = { node_ids: Array<NodeId>, excluded: boolean, expected_state_version?: number, };
 
 export type ReplaceOptions = { case_sensitive: boolean, include_titles: boolean, 
 /**

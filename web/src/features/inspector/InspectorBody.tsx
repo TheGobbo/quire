@@ -12,6 +12,7 @@ import {
   collectEngineWarnings,
   overrideWarningNode,
   countedWarnings,
+  groupInspectorWarnings,
   type GuidedWarningAction,
   type InspectorWarning,
   selectedExclusionWarning,
@@ -27,7 +28,7 @@ import {
 } from '@/features/ribbon/useRibbonSpotlight';
 import { useTutorialSpacing } from '@/features/tutorial/TutorialRuntime';
 import { useI18n } from '@/i18n';
-import { nodeDisplayTitle } from '@/state/structureTree';
+import { hasOwnContent, nodeDisplayTitle } from '@/state/structureTree';
 import { type InspectorPeekItem, type InspectorTabId, useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
 import {
   QBadge,
@@ -68,12 +69,11 @@ function collectChapterMaps(nodes: readonly NodeSummary[]): {
   const openingLetters = new Map<number, string>();
   const walk = (list: readonly NodeSummary[]) => {
     for (const node of list) {
-      if (node.children.length === 0) {
+      if (hasOwnContent(node)) {
         titles.set(node.id, nodeDisplayTitle(node));
         if (node.opening_letter) openingLetters.set(node.id, node.opening_letter);
-      } else {
-        walk(node.children);
       }
+      if (node.children.length) walk(node.children);
     }
   };
   walk(nodes);
@@ -360,6 +360,10 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
     [allWarnings, structureDecision],
   );
   const warnCount = activeWarnings.length;
+  const groups = useMemo(() => groupInspectorWarnings(activeWarnings), [activeWarnings]);
+  const mixed = groups.text.length > 0 && groups.layout.length > 0;
+  const warningTitle = mixed ? t('inspector.tab.printChecks')
+    : groups.text.length ? t('inspector.tab.textChecks') : t('inspector.tab.warnings');
 
   const overrides = volumeSettings?.layout.chapter_overrides;
   const scope = useMemo(
@@ -687,6 +691,27 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
     );
   };
 
+  const warningList = (indices: number[], title: string, testId: string) => {
+    if (!indices.length) return null;
+    const reveal = inspectorReveal?.section === 'warnings' ? inspectorReveal.item?.row : undefined;
+    const activeIndex = reveal !== undefined ? indices.indexOf(reveal)
+      : spreadPageForCurrent === null ? -1
+      : indices.reduce((last, idx, pos) =>
+          warningPage(activeWarnings[idx]) === spreadPageForCurrent ? pos : last, -1);
+    return (
+      <>
+        {mixed && <h3 className={styles.warningHeading}>{title}</h3>}
+        <CappedSectionList
+          items={indices}
+          activeIndex={activeIndex}
+          resetKey={resetKey}
+          showMoreTestId={testId}
+          renderRow={(idx) => renderWarning(activeWarnings[idx], idx)}
+        />
+      </>
+    );
+  };
+
   const renderCountBadge = (
     count: number,
     tone: 'neutral' | 'warn' | 'danger',
@@ -985,12 +1010,12 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
           </QCollapsibleSection>
         )}
 
-        {/* 5. Layout & Binding (EPUB & PDF) */}
+        {/* 5. Print checks (EPUB & PDF) */}
         <QCollapsibleSection
           id="warnings"
-          title={t('inspector.tab.warnings')}
+          title={warningTitle}
           ariaLabel={headAria(
-            t('inspector.tab.warnings'),
+            warningTitle,
             warnCount > 0 || isCompiled || isPdfProject ? warnCount : null,
           )}
           open={openSet.has('warnings')}
@@ -1003,19 +1028,8 @@ export function InspectorBody({ phoneMode = false }: { phoneMode?: boolean } = {
           bodyTestId="inspector-section-warnings"
         >
           {warnCount === 0 && <p className={styles.emptyHint}>{t('inspector.noWarnings')}</p>}
-          {activeWarnings.length > 0 && (
-            <CappedSectionList
-              items={activeWarnings}
-              activeIndex={inspectorReveal?.section === 'warnings' && inspectorReveal.item?.row !== undefined
-                ? inspectorReveal.item.row : spreadPageForCurrent === null
-                ? -1
-                : activeWarnings.reduce((index, warning, i) =>
-                  warningPage(warning) === spreadPageForCurrent ? i : index, -1)}
-              resetKey={resetKey}
-              showMoreTestId="inspector-warnings-show-more"
-              renderRow={renderWarning}
-            />
-          )}
+          {warningList(groups.layout, t('inspector.tab.warnings'), 'inspector-warnings-show-more')}
+          {warningList(groups.text, t('inspector.tab.textChecks'), 'inspector-text-show-more')}
           {(infoNotes.length > 0 || structureDecision || hasImportWarnings || splitHint) && (
             <div className={styles.importFoot}>
               <div className={styles.rowDetail}>

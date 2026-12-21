@@ -1,5 +1,5 @@
 import type { ImageDiagnostic, NodeSummary, StructureReport, VolumeEstimate } from '@/client/types';
-import { bulkBoilerplateIds, nodeDisplayTitle, siblingSelection } from '@/state/structureTree';
+import { bulkBoilerplateIds, hasOwnContent, nodeDisplayTitle, siblingSelection } from '@/state/structureTree';
 
 export type Filter = 'all' | 'boilerplate' | 'excluded' | 'lowDpi';
 
@@ -45,7 +45,7 @@ export function organizeRows(structure: StructureReport, images: ImageDiagnostic
       const book = printed.get(node.id);
       const row: SectionRow = {
         node, siblings, depth, book,
-        excluded: !node.children.length && printed.size > 0 && !book,
+        excluded: hasOwnContent(node) && printed.size > 0 && !book,
         boilerplate: boilerplate.has(node.id),
         lowDpi: lowDpi.has(node.id),
       };
@@ -53,8 +53,9 @@ export function organizeRows(structure: StructureReport, images: ImageDiagnostic
       if (row.excluded) counts.excluded++;
       if (row.boilerplate) counts.boilerplate++;
       if (row.lowDpi) counts.lowDpi++;
-      if (node.children.length) row.book = walk(node.children, depth + 1);
-      firstBook ??= row.book;
+      const childBook = node.children.length ? walk(node.children, depth + 1) : undefined;
+      if (!hasOwnContent(node)) row.book = childBook;
+      firstBook ??= book ?? childBook;
     }
     return firstBook;
   };
@@ -81,7 +82,7 @@ export function filterRows(rows: SectionRow[], filter: Filter, query: string, sh
 export function selectedSections(rows: SectionRow[], selection: ReadonlySet<number>) {
   const selected = rows.filter((row) => selection.has(row.node.id));
   const group = siblingSelection(selected[0]?.siblings ?? [], selection);
-  const leaves = selected.filter((row) => !row.node.children.length);
+  const leaves = selected.filter((row) => hasOwnContent(row.node));
   const merge = selected.length === 1 && leaves[0]?.node.can_merge_with_previous ? leaves[0].node : null;
   return { selected, group, leaves, merge };
 }

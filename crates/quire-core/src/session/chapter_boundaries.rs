@@ -868,7 +868,7 @@ mod repairs {
             refused(&mut s, join(index), ErrorReason::InvalidParagraphJoin);
         }
         apply(&mut s, split(0, 6), 1);
-        positions(&s, &[0, 2], 2);
+        positions(&s, &[1, 2], 2);
         let view = s.read_chapter(ID, 0, 4).unwrap();
         assert_eq!(view.total_blocks, 4);
         assert_eq!(view.blocks[0].text, "月光𐐀bc");
@@ -879,12 +879,6 @@ mod repairs {
                 .iter()
                 .all(|b| b.align == Some(TextAlign::Center))
         );
-        s.project_mut().unwrap().volumes[0]
-            .layout
-            .keep_with_next_blocks
-            .get_mut(&ID)
-            .unwrap()
-            .insert(1);
         apply(&mut s, join(1), 0);
         positions(&s, &[0, 1], 1);
         let blocks = &s.project().unwrap().work().unwrap().tree[0].blocks;
@@ -919,6 +913,159 @@ mod repairs {
     }
 
     #[test]
+    fn join_inherits_only_the_right_keep() {
+        for kept in [0, 1] {
+            let mut s = fixture();
+            apply(&mut s, split(0, 6), 1);
+            s.project_mut().unwrap().volumes[0]
+                .layout
+                .keep_with_next_blocks
+                .insert(ID, BTreeSet::from([kept, 2]));
+            apply(&mut s, join(1), 0);
+            positions(&s, if kept == 1 { &[0, 1] } else { &[1] }, 1);
+        }
+    }
+
+    #[test]
+    fn join_checks_the_normalized_markup_size_before_committing() {
+        use crate::edit::MAX_MARKUP_BYTES;
+        let mut work = serial_chapter(1, 1);
+        work.tree[0].blocks = vec![
+            Block::paragraph(vec![Inline::Strong(text("a".repeat(MAX_MARKUP_BYTES / 2)))]),
+            Block::paragraph(text("b".repeat(MAX_MARKUP_BYTES / 2 - 1))),
+        ];
+        let mut s = session_for(Project::from_work(work));
+        refused(&mut s, join(1), ErrorReason::InvalidInlineMarkup);
+    }
+
+    #[test]
+    fn repairs_distinguish_missing_nodes_from_invalid_blocks() {
+        let mut s = fixture();
+        let before = state(&s);
+        for mut cmd in [split(0, 6), join(1), slide(1, Up)] {
+            *match &mut cmd {
+                CoreCommand::SplitParagraph(a) => &mut a.node_id,
+                CoreCommand::JoinParagraph(a) => &mut a.node_id,
+                CoreCommand::MoveFigure(a) => &mut a.node_id,
+                _ => unreachable!(),
+            } = NodeId(99);
+            assert!(matches!(
+                s.execute(cmd),
+                Err(SessionError::NodeNotFound(99))
+            ));
+            assert_eq!(state(&s), before);
+        }
+    }
+
+    fn captions(s: &QuireSession) -> BTreeMap<String, (Option<String>, Option<String>, bool)> {
+        let project = s.project().unwrap();
+        let blocks = &project.work().unwrap().tree[0].blocks;
+        blocks
+            .iter()
+            .enumerate()
+            .filter_map(|(index, b)| {
+                let Block::Image { asset_id, alt, .. } = b else {
+                    return None;
+                };
+                let source = crate::model::image_source_caption(blocks, index);
+                let (printed, consumed) =
+                    project.image_overrides[asset_id].printed_caption_at(ID, &[], blocks, index);
+                Some((
+                    alt.clone(),
+                    (
+                        source.map(|c| c.plain_text()),
+                        printed.map(|c| c.plain_text()),
+                        consumed,
+                    ),
+                ))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn moving_a_figure_preserves_every_source_and_printed_caption_and_positional_key() {
+        // A/B share an asset, a/b are their paired captions, P/Q are ordinary prose.
+        // Moving any one of them must preserve the identity of every tagged block.
+        for (order, from, dir, to, expected) in [
+            ("AaP", 0, Down, 1, "PAa"),
+            ("PAa", 1, Up, 0, "AaP"),
+            ("AaBb", 0, Down, 2, "BbAa"),
+            ("AaBb", 2, Up, 0, "BbAa"),
+            ("ABb", 0, Down, 2, "BbA"),
+            ("AaB", 2, Up, 0, "BAa"),
+            ("PAaBbQ", 3, Up, 1, "PBbAaQ"),
+        ] {
+            for masked in [false, true] {
+                let mut work = serial_chapter(1, 1);
+                let asset_id = work.assets.insert(PLATE, "image/png", vec![1, 2, 3]);
+                let block = |c: char| match c {
+                    'A' | 'B' => Block::Image {
+                        asset_id: asset_id.clone(),
+                        alt: c.into(),
+                        caption: None,
+                    },
+                    'a' | 'b' => Block::paragraph(text(format!(
+                        "Fig. {}. Plate",
+                        if c == 'a' { 1 } else { 2 }
+                    ))),
+                    _ => Block::paragraph(text(c.into())),
+                };
+                work.tree[0].blocks = order.chars().map(block).collect();
+                let mut p = Project::from_work(work);
+                let spec = p.image_overrides.entry(asset_id.clone()).or_default();
+                if masked {
+                    for (i, c) in order.match_indices(['A', 'B']) {
+                        spec.occurrence_caption_overrides
+                            .insert(ImageSpec::occurrence_key(ID, i), format!("Override {c}"));
+                    }
+                }
+                for (kept, c) in order.char_indices() {
+                    p.volumes[0]
+                        .layout
+                        .keep_with_next_blocks
+                        .insert(ID, BTreeSet::from([kept]));
+                    let mut s = session_for(p.clone());
+                    let before = captions(&s);
+                    let view = s.read_chapter(ID, 0, order.len()).unwrap();
+                    for (i, _) in order.match_indices(['a', 'b']) {
+                        assert!(before[&order[i - 1..i]].2);
+                        assert!(!view.blocks[i].can_join_previous_paragraph);
+                        assert_eq!(view.blocks[i - 1].can_move_figure_up, i > 1);
+                        assert_eq!(view.blocks[i - 1].can_move_figure_down, i + 1 < order.len());
+                        if order[i + 1..].starts_with('P') {
+                            assert!(!view.blocks[i + 1].can_join_previous_paragraph);
+                            refused(&mut s, join(i + 1), ErrorReason::InvalidParagraphJoin);
+                        }
+                        if i + 1 == order.len() {
+                            refused(&mut s, slide(i - 1, Down), ErrorReason::InvalidFigureMove);
+                        }
+                    }
+                    apply(&mut s, slide(from, dir), to);
+                    let after = s.project().unwrap();
+                    assert_eq!(
+                        after.work().unwrap().tree[0].blocks,
+                        expected.chars().map(block).collect::<Vec<_>>()
+                    );
+                    assert_eq!(
+                        after.volumes[0].layout.keep_with_next_blocks[&ID],
+                        BTreeSet::from([expected.find(c).unwrap()])
+                    );
+                    assert_eq!(captions(&s), before);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_move_cannot_create_a_pair_from_an_independent_paragraph() {
+        let mut s = fixture();
+        let blocks = &mut s.project_mut().unwrap().work_mut().unwrap().tree[0].blocks;
+        blocks.push(Block::paragraph(text("Fig. 3. Standalone".into())));
+        assert!(!s.read_chapter(ID, 1, 1).unwrap().blocks[0].can_move_figure_down);
+        refused(&mut s, slide(1, Down), ErrorReason::InvalidFigureMove);
+    }
+
+    #[test]
     fn joins_respect_existing_spaces_and_cjk() {
         for (a, b, result) in [
             ("One", "Two", "One Two"),
@@ -926,7 +1073,11 @@ mod repairs {
             ("One", " Two", "One Two"),
             ("一", "二", "一二"),
             ("One", "二", "One二"),
-            ("한", "Two", "한Two"),
+            ("한", "Two", "한 Two"),
+            ("했다.", "그는", "했다. 그는"),
+            ("exam-", "ple", "exam-ple"),
+            ("Á-", "gua", "Á-gua"),
+            ("3-", "day", "3- day"),
         ] {
             let mut work = serial_chapter(1, 1);
             work.tree[0].blocks = vec![

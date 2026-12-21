@@ -430,6 +430,27 @@ const BlockCard = memo(function BlockCard({
       Object.entries(overrides).filter(([key]) => !key.startsWith(prefix)),
     ));
     onSetPlainEnterErrorKey(clearMovedKey);
+
+    const target = storeApi.getState().focusedBlock;
+    if (target?.nodeId !== nodeId || target.token === state.focusedBlock?.token) return;
+    requestAnimationFrame(() => {
+      const now = storeApi.getState();
+      if (document.activeElement !== document.body || modalDialogOpen() || now.activeModal ||
+          now.projectGen !== state.projectGen || now.focusedBlock?.token !== target.token ||
+          now.activeChapter?.node_id !== nodeId || now.canvasView !== 'edit') return;
+      const stage = document.querySelector<HTMLElement>('[data-text-canvas]');
+      const card = stage?.querySelector<HTMLElement>(`[data-block-index="${target.blockIndex}"]`);
+      if (action === 'up' || action === 'down') {
+        const arrows = card?.querySelectorAll<HTMLButtonElement>(
+          `.${styles.msImageCardHead} button:not(:disabled, [aria-disabled="true"])`,
+        );
+        if (arrows?.length) {
+          arrows[action === 'up' ? 0 : arrows.length - 1].focus({ preventScroll: true });
+          return;
+        }
+      }
+      (card?.querySelector<HTMLElement>('[aria-haspopup="menu"]') ?? stage)?.focus({ preventScroll: true });
+    });
   };
   const actions = (
     <BlockActions
@@ -447,7 +468,11 @@ const BlockCard = memo(function BlockCard({
           ? Array.from(field.value.slice(0, field.selectionStart)).length : null);
       }}
       splitTip={splitTip}
-      onRepair={(action) => void repair(action)}
+      onRepair={(action) => {
+        // Move focus out of the menu before the rewrite makes its trigger inert.
+        stageRef.current?.focus({ preventScroll: true });
+        void repair(action);
+      }}
       kept={keptWithNext}
       keepBlocked={keepWithNextBlockedTip}
       onSplit={(keep) => void onSplitChapter({ node_id: nodeId, block_index: block.index, keep_block: keep })}
@@ -1291,8 +1316,8 @@ export function TextEditView({
   const selectedContainer = useMemo(() => {
     if (!structure || selectedNodeId === null) return null;
     const node = findNodeSummary(structure.tree, selectedNodeId);
-    return node && node.children.length > 0 ? node : null;
-  }, [structure, selectedNodeId]);
+    return node && node.children.length > 0 && node.id !== activeChapter?.node_id ? node : null;
+  }, [structure, selectedNodeId, activeChapter?.node_id]);
 
   const chapterNodeId = activeChapter?.node_id ?? null;
   const chapterStart = activeChapter ? firstBlock(activeChapter) : 0;
