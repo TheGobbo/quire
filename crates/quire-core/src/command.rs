@@ -200,6 +200,9 @@ pub struct ReadChapterArgs {
     )]
     #[cfg_attr(feature = "ts-rs", ts(as = "Option<_>", optional))]
     pub include_inlines: bool,
+    #[serde(default)]
+    #[cfg_attr(feature = "ts-rs", ts(as = "Option<_>", optional))]
+    pub include_neighbors: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -556,6 +559,15 @@ pub struct DiscardReplaceManuscriptArgs {
     pub stage_id: Option<String>,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct SetNodesExcludedArgs {
+    pub node_ids: Vec<NodeId>,
+    pub excluded: bool,
+}
+
 /// Complete typed Layer 2 command enum executed by `QuireSession::execute`.
 ///
 /// The JSON wire form is externally tagged: `{"<snake_case variant>": {...}}`, or the bare
@@ -571,6 +583,7 @@ pub enum CoreCommand {
     OrganizeLiterary(OrganizeLiteraryCommand),
     FindChapterBreaks(FindChapterBreaksArgs),
     SetPhysicalSplits(PhysicalSplitsCommand),
+    SetNodesExcluded(SetNodesExcludedArgs),
     ReadChapter(ReadChapterArgs),
     EditText(EditTextCommand),
     Undo,
@@ -653,6 +666,9 @@ pub enum CoreOutput {
     ChapterBreaks(Box<ChapterBreakReport>),
     PhysicalSplits(Vec<VolumeEstimate>),
     PhysicalSplitsPreview(Box<SplitPreviewReport>),
+    NodesExcluded {
+        updated: usize,
+    },
     Chapter(ChapterView),
     BlockEdited(EditBlockResult),
     BlocksDeleted {
@@ -880,6 +896,9 @@ impl QuireSession {
                     }
                 }
             },
+            CoreCommand::SetNodesExcluded(args) => Ok(CoreOutput::NodesExcluded {
+                updated: self.set_nodes_excluded(args.node_ids, args.excluded)?,
+            }),
             CoreCommand::ReadChapter(args) => Ok(CoreOutput::Chapter(self.read_chapter_with(
                 args.node_id,
                 args.offset,
@@ -887,6 +906,7 @@ impl QuireSession {
                 ReadChapterOptions {
                     format: args.format,
                     include_inlines: args.include_inlines,
+                    include_neighbors: args.include_neighbors,
                 },
             )?)),
             CoreCommand::EditText(sub) => match sub {

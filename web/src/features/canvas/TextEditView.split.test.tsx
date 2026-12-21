@@ -181,7 +181,7 @@ it('starts selection on the requested block and reserves the pill for deletion',
   await click('block-actions-1-1');
   await click('select-blocks-1-1');
   expect(state().textSelection).toEqual({ nodeId: 1, indices: [1] });
-  expect(find('btn-delete-selected-blocks')!.textContent).toBe('Delete 1');
+  expect(find('btn-delete-selected-blocks')!.textContent).toBe('Delete (1)');
   expect(find('btn-split-selected-blocks')).toBeNull();
   await click('btn-clear-selected-blocks');
   expect(state().textSelection).toBeNull();

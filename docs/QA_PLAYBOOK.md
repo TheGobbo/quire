@@ -228,9 +228,9 @@ await page.evaluate(() => window.__quireAgent.clearRuntimeErrors());
 | `agentControls` | `total` and `visible` agent components, and `unlabelledInteractive`: visible ones with actions but no accessible name. `snapshot()` lists at most 100 components, so on a long page `visible` counts only those. |
 | `clippedControls` | Buttons, tabs, labels, and unfocused numeric inputs with a `reason`: `content` is wider than its box, `wrap` is a ribbon label on more than two lines, `viewport` is cut by the window edge. |
 | `horizontalOverflows` | Toolbars, tab lists, plain prose paragraphs directly inside a dialog body, or the document (`testId: "document"`) that scroll or overflow sideways. A ribbon track scrolls by design and is never listed; `e2e/13-ribbon-layout.spec.ts` guards that no tab scrolls at 1366 and that a track that scrolls shows working arrows. The document never should. |
-| `openDialogs` | Each open modal (`kind: "modal"`) and docked Find & Replace or Smart Typography panel (`kind: "panel"`): `testId`, whether the body or an inner `overflow-y: auto` container scrolls, the bottom padding of the first one that scrolls, and whether its footer is fully on screen (`null` when it has none). |
-| `belowFoldControls` | Enabled controls in the top modal, or in the docked panels when no modal is open, that sit past the visible bottom of their clipping container. Each has `container` (`null` when the window edge clips it), `hiddenPx`, and `containerScrollable`. Footer and dismiss buttons are skipped. |
-| `contrastIssues` | Text below WCAG AA (4.5, or 3 for large text), with both colors. With a modal open, only that modal is checked; otherwise the top bar, ribbon, status bar, left pane, docked side panels, and Craft Inspector. Findings with the same `testId`, colors, and threshold merge into one entry with a `count`. Disabled and hidden text is skipped. |
+| `openDialogs` | Each open modal (`kind: "modal"`) including Proofing, and the docked Craft Inspector (`kind: "panel"`): `testId`, whether the body or an inner `overflow-y: auto` container scrolls, the bottom padding of the first one that scrolls, and whether its footer is fully on screen (`null` when it has none). |
+| `belowFoldControls` | Enabled controls in the top modal, or in the docked Craft Inspector when no modal is open, that sit past the visible bottom of their clipping container. Each has `container` (`null` when the window edge clips it), `hiddenPx`, and `containerScrollable`. Footer and dismiss buttons are skipped. |
+| `contrastIssues` | Text below WCAG AA (4.5, or 3 for large text), with both colors. With a modal open, only that modal is checked; otherwise the top bar, ribbon, status bar, left pane and Craft Inspector. Findings with the same `testId`, colors, and threshold merge into one entry with a `count`. Disabled and hidden text is skipped. |
 | `disabledParityIssues` | Disabled controls that look enabled: full opacity and no `not-allowed` cursor. |
 | `overlappingControls` | Pairs of controls in the top bar (`area: "top-bar"`) or the ribbon (`area: "ribbon"`) whose visible boxes intersect, with `overlapPx`. Disabled controls count. |
 | `overlayOverlaps` | The tutorial strip (`tutorial-strip`), hover tip, or toast over an open modal's footer controls, its dismiss button, or a live preview marked `data-agent-watch` (`target`: `footer`, `dismiss`, or `watch`). `overlay` is the nearest `data-testid` at or above the overlay. |
@@ -270,6 +270,10 @@ example top bar tabs over the title at narrow widths. Look at the screenshot for
 
 ### Dialog and panel map
 
+Proofing is one modal. Its test ID changes with the active tool. Use `btn-edit-open-rules`
+to reveal collapsed rules. Skip a match or uncheck a chapter break, then try Escape, Cancel
+and the backdrop. Keep editing must preserve the selection. During Apply, dismissal is disabled.
+
 | Dialog or panel (`data-testid`) | Ribbon tab | Opener (`data-testid`) |
 |---|---|---|
 | `settings-dialog` | top bar | `btn-settings` |
@@ -289,10 +293,12 @@ example top bar tabs over the title at narrow widths. Look at the screenshot for
 | `export-manuscript-dialog` (Export) | File | `ribbon-export` |
 | `export-preflight-dialog` | File, Print | `ribbon-impose-download` (always), `export-format-reading_pdf` then `export-manuscript-submit` (when warnings exist) |
 | `split-books-dialog` (Split into Books) | Manuscript | `ribbon-split-books` |
-| `group-nodes-dialog` | Manuscript | `ribbon-group-nodes` |
-| `rename-node-dialog` | Manuscript | `ribbon-rename-node` |
-| `find-replace-dialog` (docked `<aside>`) | Manuscript | `ribbon-find-replace` opens `quick-find-bar`; its `btn-quick-find-review` opens the panel |
-| `smart-typography-dialog` (docked `<aside>`) | Manuscript | `ribbon-smart-typography` |
+| `organize-dialog` | Manuscript | `ribbon-organize` |
+| `group-nodes-dialog` | Manuscript | `organize-group` in Organize Chapters or `section-menu-group-{id}` |
+| `rename-node-dialog` | Manuscript | `section-menu-edit-{id}` or `palette-item-rename-node` |
+| `find-replace-dialog` (Proofing) | Manuscript | `ribbon-find-replace` or `proofing-tool-find` |
+| `smart-typography-dialog` (Proofing) | Manuscript | `ribbon-smart-typography` or `proofing-tool-smart` |
+| `split-chapters-panel` (Proofing) | Manuscript | `ribbon-split-chapters` or `proofing-tool-chapters` |
 | `images-dialog` | Manuscript | `ribbon-open-images` (opens `image-inspect-lightbox` via `image-inspect-original`) |
 | `images-replace-all-dialog` | Manuscript | inside `images-dialog` |
 | `typeset-craft-dialog` (Book Options) | Design | `btn-more-typeset-options` |

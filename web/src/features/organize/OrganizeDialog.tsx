@@ -1,11 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { type CSSProperties, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { NodeSummary, StructureReport } from '@/client/types';
+import { openTextCanvas } from '@/features/canvas/openTextCanvas';
 import { FullTreeDialog } from '@/features/FullTreeDialog';
 import { useInFlight } from '@/features/ribbon/useInFlight';
 import { nodeKindOptions } from '@/features/structure/nodeKinds';
 import { useDirtyGuard, useDirtyState, useLiveState } from '@/features/useDirtyGuard';
 import { useI18n } from '@/i18n';
-import { findNodeSummary, nodeDisplayTitle } from '@/state/structureTree';
+import { nodeDisplayTitle } from '@/state/structureTree';
 import { useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
 import {
   QBadge, QButton, QCheckbox, QDialog, QInput, QSegmentedControl, QSelect, QSwitch,
@@ -43,7 +44,7 @@ function Organizer({ structure, refreshing, close }: {
   const [filter, setFilter] = useState<Filter>('all');
   const [query, setQuery] = useState('');
   const [selection, setSelection] = useState<Set<number>>(new Set());
-  const [rename, setRename, readRename] = useLiveState<{ node: NodeSummary; text: string } | null>(null);
+  const [rename, setRename, readRename] = useLiveState<{ node: NodeSummary; text: string; invalid?: boolean } | null>(null);
   const [dirty, setDirty, isDirty] = useDirtyState();
   const input = useRef<HTMLInputElement>(null);
   const list = useRef<QWindowedListHandle>(null);
@@ -60,9 +61,9 @@ function Organizer({ structure, refreshing, close }: {
     : !merge ? t('tip.mergePreviousUnavailable') : undefined;
   const filters = [
     { value: 'all', label: t('organize.all') },
-    { value: 'boilerplate', label: t('pane.boilerplateTag') },
-    { value: 'excluded', label: t('pane.excludedTag') },
-    { value: 'lowDpi', label: t('images.dpiCritical') },
+    { value: 'boilerplate', label: t('organize.boilerplate') },
+    { value: 'excluded', label: t('organize.excluded') },
+    { value: 'lowDpi', label: t('organize.lowDpi') },
   ] as const;
   const options = filters.map(({ value, label }) => ({
     value, label: value === 'all' ? label : `${label} (${formatNumber(counts[value], 0)})`,
@@ -84,14 +85,16 @@ function Organizer({ structure, refreshing, close }: {
     run(async () => {
       const state = store.getState();
       if (state.structuralBusy || state.projectGen !== projectGen) return;
-      if (await command() && store.getState().projectGen === projectGen) onSuccess?.();
+      if (!await command()) return;
+      const now = store.getState();
+      if (now.projectGen === projectGen && now.activeModal === state.activeModal) onSuccess?.();
     });
-  const commit = () => {
+  const commit = (enter: boolean) => {
     const draft = readRename();
     if (!draft || busy) return;
     const title = draft.text.trim();
     if (title === draft.node.title.trim()) return cancel();
-    if (!title) return input.current?.focus();
+    if (!title) return enter ? setRename({ ...draft, invalid: true }) : cancel();
     void write(() => store.getState().updateNode(draft.node.id, title), cancel);
   };
   const toggle = (id: number, checked: boolean) => setSelection((current) => {
@@ -102,16 +105,11 @@ function Organizer({ structure, refreshing, close }: {
   });
   const bulk = (exclude: boolean) => {
     const ids = leaves.filter((row) => row.excluded !== exclude).map((row) => row.node.id);
-    // Remove later chapters first so each excluded opener can anchor to a surviving neighbour.
-    if (exclude) ids.reverse();
-    const emptiesBook = exclude && structure.volumes.some(({ node_ids }) =>
-      node_ids?.length && node_ids.every((id) => selection.has(id)));
     return (
       <QButton
         size="xs"
         testId={exclude ? 'organize-exclude' : 'organize-include'}
-        disabled={!canSplit || !ids.length || emptiesBook}
-        title={emptiesBook ? t('errors.wouldEmptyBook', { dialog: t('structure.explicitTitle') }) : undefined}
+        disabled={!canSplit || !ids.length}
         held={held}
         onClick={() => write(() => store.getState().setNodeExcluded(ids, exclude), clear)}
       >
@@ -120,6 +118,8 @@ function Organizer({ structure, refreshing, close }: {
     );
   };
 
+  const rowHeight = compact ? 120 : 52;
+  const rowStyle = { '--organize-row-h': rowHeight + 'px' } as CSSProperties;
   const render = (item: OrganizeItem) => {
     if ('header' in item) {
       const book = item.header;
@@ -140,6 +140,7 @@ function Organizer({ structure, refreshing, close }: {
     return (
       <div
         className={styles.row}
+        style={rowStyle}
         data-testid={`organize-row-${id}`}
         data-selected={checked || undefined}
         data-container={container || undefined}
@@ -151,7 +152,14 @@ function Organizer({ structure, refreshing, close }: {
           label={t('organize.select', { title })} hideLabel checked={checked} disabled={held}
           testId={`organize-check-${id}`} onChange={(next) => toggle(id, next)}
         />
-        <div className={styles.name} style={{ paddingInlineStart: Math.min(depth, 4) * 12 }}>
+        <div className={styles.name} style={{ paddingInlineStart: Math.min(depth, 4) * 12 }}
+          onBlur={(event) => {
+            if (rename?.node.id !== id) return;
+            if (event.relatedTarget instanceof Element &&
+              event.relatedTarget.closest('[data-q-dialog-dismiss], [data-q-dialog-footer]')) return;
+            commit(false);
+          }}
+        >
           {rename?.node.id === id ? (
             <QInput
               inputRef={input}
@@ -159,13 +167,12 @@ function Organizer({ structure, refreshing, close }: {
               readOnly={busy}
               testId={`organize-input-${id}`}
               ariaLabel={t('structure.nodeTitle')}
-              invalid={Boolean(node.title.trim() && !rename.text.trim())}
+              invalid={rename.invalid}
               onChange={(text) => {
                 setRename({ node, text });
                 setDirty(text.trim() !== node.title.trim());
               }}
-              onEnter={commit}
-              onBlur={commit}
+              onEnter={() => commit(true)}
               onKeyDown={(event) => {
                 if (event.key !== 'Escape') return;
                 event.preventDefault();
@@ -217,13 +224,8 @@ function Organizer({ structure, refreshing, close }: {
               <QButton
                 size="xs" variant="ghost" held={held} testId={`organize-open-${id}`}
                 onClick={() => run(async () => {
-                  const state = store.getState();
-                  if (state.structure?.tree_truncated && !findNodeSummary(state.structure.tree, id)) {
-                    // The title slip and Section Menu need this chapter in the navigator's tree.
-                    if (!await state.loadAllTreeNodes() || store.getState().projectGen !== projectGen) return;
-                  }
                   close();
-                  await store.getState().selectNode(id, true);
+                  await openTextCanvas(store, id);
                 })}
               >{t('common.open')} <ChevronRight size={13} /></QButton>
             </>
@@ -233,7 +235,6 @@ function Organizer({ structure, refreshing, close }: {
     );
   };
 
-  const rowHeight = compact ? 120 : 52;
   const getRowHeight = useCallback((item: OrganizeItem) => 'header' in item ? 40 : rowHeight, [rowHeight]);
   const filterProps = {
     options, value: filter, onChange: setFilter, disabled: held,
@@ -286,7 +287,7 @@ function Organizer({ structure, refreshing, close }: {
           listRef={list} items={items} className={styles.list} rowHeight={rowHeight} testId="organize-list"
           keepMounted={rename ? items.findIndex((item) => 'node' in item && item.node.id === rename.node.id) : undefined}
           getRowHeight={structure.volumes.length > 1 ? getRowHeight : undefined}
-          itemKey={(item) => 'header' in item ? `book-${item.header.volume_id}` : item.node.id}
+          itemKey={(item, index) => 'header' in item ? `book-${item.header.volume_id}-${index}` : item.node.id}
           renderItem={render}
         />
       ) : <p role="status">{t('organize.empty')}</p>}

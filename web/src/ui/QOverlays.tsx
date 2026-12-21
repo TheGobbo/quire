@@ -178,7 +178,7 @@ export interface QDialogProps {
    * return early while one is open (`data-q-confirm`), so a dropped book never acts behind it.
    */
   confirm?: boolean;
-  headerActions?: React.ReactNode;
+  headerActions?: React.ReactNode | ((actions: QDialogActions) => React.ReactNode);
   /** Hold all dismissals while a confirmed action cannot be cancelled. */
   dismissDisabled?: boolean;
   /** A render function gets `requestClose` so footer Close/Cancel buttons share every exit's rules. */
@@ -518,7 +518,7 @@ export function QDialog({
               <DialogDescription className={styles.dialogDesc}>{description}</DialogDescription>
             )}
           </div>
-          {!deferContent && headerActions}
+          {!deferContent && (typeof headerActions === 'function' ? headerActions(dialogActions) : headerActions)}
           {!deferContent && (
             <Button
               type="button"

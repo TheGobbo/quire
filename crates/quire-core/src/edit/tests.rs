@@ -1423,6 +1423,7 @@ fn qa_regressions_markup_normalization_splicer_smarten_and_read_chapter_markup()
         20,
         ReadChapterOptions {
             format: TextFormat::Markup,
+            include_neighbors: false,
             include_inlines: false,
         },
     )
@@ -2210,6 +2211,7 @@ fn preformatted_markup_round_trips_spaces_and_line_breaks_through_read_and_edit(
             1,
             ReadChapterOptions {
                 format: TextFormat::Markup,
+                include_neighbors: false,
                 include_inlines: true,
             },
         )
@@ -2357,6 +2359,7 @@ fn preformatted_edits_and_replacements_keep_the_stored_shape() {
             usize::MAX,
             ReadChapterOptions {
                 format: TextFormat::Markup,
+                include_neighbors: false,
                 include_inlines: true,
             },
         )

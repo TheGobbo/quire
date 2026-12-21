@@ -106,7 +106,7 @@ test.describe('Proof Book Studio Walk', () => {
     await treeNodes.filter({ hasText: '2. Every Inline' }).first().click();
     const markupToggle = page.getByTestId('btn-toggle-markup-mode');
     await markupToggle.click();
-    await expect(markupToggle).toHaveAttribute('aria-checked', 'true');
+    await expect(markupToggle).toHaveAttribute('aria-pressed', 'true');
     const emBlock = page.locator('[data-testid^="block-prose-"]').filter({ hasText: 'QP-031' }).first();
     await expect(emBlock).toBeVisible();
     await emBlock.click();

@@ -9,7 +9,7 @@ use quire_core::command::{
     GetVolumeSettingsArgs, ImposePdfArgs, InspectImagesArgs, InspectStructureArgs,
     NudgeTrailingPagesArgs, OrganizeLiteraryCommand, PhysicalSplitsCommand, PreviewChapterArgs,
     PreviewImpositionArgs, ReadChapterArgs, SessionLimitsReport, SetImpositionArgs,
-    SetSessionLimitsArgs, SetTypographyArgs, SplitAtArgs,
+    SetNodesExcludedArgs, SetSessionLimitsArgs, SetTypographyArgs, SplitAtArgs,
 };
 use quire_core::diagnostics::{
     BookDiagnostics, BreakIssueKind, ChapterMetrics, ClipSide, FolioMark, ImportSplitRule,
@@ -380,6 +380,7 @@ fn render_core_ts() -> String {
     export_decl::<FindChapterBreaksArgs>(&cfg, &mut out);
     export_decl::<PhysicalSplitsCommand>(&cfg, &mut out);
     export_decl::<ReadChapterArgs>(&cfg, &mut out);
+    export_decl::<SetNodesExcludedArgs>(&cfg, &mut out);
     export_decl::<ReplaceOptions>(&cfg, &mut out);
     export_decl::<SmartTypographyOptions>(&cfg, &mut out);
     export_decl::<EditTextCommand>(&cfg, &mut out);

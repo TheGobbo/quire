@@ -25,8 +25,8 @@ export async function displayedVersion(
   indices: number[],
 ): Promise<number | null> {
   const live = indices.length === 1
-    ? await client.readChapter(chapter.node_id, indices[0], 1, STUDIO_READ_CHAPTER_OPTS)
-    : await rereadChapter(client, chapter.node_id, chapter);
+    ? await client.readChapter(chapter.node_id, indices[0], 1, { ...STUDIO_READ_CHAPTER_OPTS, includeNeighbors: false })
+    : await rereadChapter(client, chapter.node_id, chapter, false);
   if (live.total_blocks !== chapter.total_blocks || live.state_version === undefined) return null;
   const targets = new Map(live.blocks.map((block) => [block.index, block]));
   for (const index of indices) {

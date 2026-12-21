@@ -49,12 +49,6 @@
   justify-content: center;
 }
 
-/* Let the rules scroll as one unit. The chapter list always retains a reachable row. */
-.leftPane > [data-q-slot='edit-rules'] {
-  max-height: min(66%, calc(100% - var(--q-pane-header-h) - var(--q-tree-row-h) - var(--q-space-2)));
-  overflow-y: auto;
-}
-
 .leftPaneScroll {
   flex: 1;
   overflow-y: auto;
@@ -364,24 +358,29 @@ button.volumeCard:disabled {
   text-overflow: ellipsis;
 }
 
-/* The Section Menu trigger keeps its slot so rows never reflow; it shows on the row a pointer or
-   focus is on, on the selected row, while open, and always for touch. It centres on the row
-   without adding to its height: the virtual tree places rows by the row height token, so a
-   trigger taller than the row would move every row as it is measured. */
+/* Align the trigger's end with the count, so its hit target stays put as it appears.
+   A selected or hovered row trades its word count for the menu. */
 .rowMenu {
   display: inline-flex;
+  justify-content: flex-end;
   align-items: center;
   height: 0;
+  width: 0;
   opacity: 0;
-  transition: opacity var(--q-dur-out);
 }
 
-[data-q-slot='tree-item']:hover .rowMenu,
-[data-q-slot='tree-item']:focus-within .rowMenu,
+[data-q-slot='tree-item']:is(:hover, :focus-within) .rowMenu,
 .rowMenuActive,
 .rowMenu:has([aria-expanded='true']) {
+  width: auto;
   opacity: 1;
-  transition-duration: var(--q-dur-in);
+}
+
+@media (hover: hover) {
+  [data-q-slot='tree-item']:is(:hover, :focus-within) .treeWords:has(+ .rowMenu),
+  .treeWords:has(+ .rowMenuActive, + .rowMenu [aria-expanded='true']) {
+    display: none;
+  }
 }
 
 .treeExcludedTag {
@@ -491,6 +490,7 @@ button.volumeCard:disabled {
 
 @media (pointer: coarse) {
   .rowMenu {
+    width: auto;
     opacity: 1;
   }
 

@@ -90,8 +90,15 @@
   transition: background-color 120ms ease;
 }
 
-.msBlock:hover {
-  background: var(--q-bg-surface);
+@media (hover: hover) {
+  .msBlock:hover {
+    background: var(--q-bg-surface);
+  }
+
+  .msBlock:hover .msTools {
+    opacity: 1;
+    pointer-events: auto;
+  }
 }
 
 /* Accent rule in the left margin marks the block being edited. */
@@ -183,8 +190,7 @@
   transition: opacity 120ms ease;
 }
 
-.msBlock:hover .msTools,
-.msBlock:has(:focus-visible) .msTools,
+.msTools:has(:focus-visible),
 .msTools:has([aria-expanded='true']) {
   opacity: 1;
   pointer-events: auto;
@@ -204,7 +210,13 @@
     --ms-side: calc(var(--q-action-h-compact) + 6px);
   }
 
-  .msBlock:has(.msTools) {
+  @media (hover: hover) {
+    .msBlock:has(.msTools) {
+      padding-inline-end: var(--ms-tools);
+    }
+  }
+
+  .msBlock:has(.msTools :is(:focus-visible, [aria-expanded='true'])) {
     padding-inline-end: var(--ms-tools);
   }
 

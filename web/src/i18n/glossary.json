@@ -3253,6 +3253,59 @@
       }
     },
     {
+      "id": "proofing",
+      "term": "Proofing",
+      "domain": "studio",
+      "partOfSpeech": "noun",
+      "description": "Review manuscript changes and chapter breaks before applying them.",
+      "preferred": {
+        "en": [
+          "Proofing"
+        ],
+        "pt-BR": [
+          "Revisão"
+        ],
+        "es": [
+          "Corrección"
+        ],
+        "fr": [
+          "Correction"
+        ],
+        "de": [
+          "Korrektur"
+        ]
+      }
+    },
+    {
+      "id": "exclude-from-print",
+      "term": "exclude from print",
+      "domain": "studio",
+      "partOfSpeech": "verb",
+      "description": "Leave chapters out of the printed book and keep them in the manuscript. In Brazilian Portuguese, use Não imprimir to distinguish this action from Excluir.",
+      "preferred": {
+        "en": [
+          "Exclude",
+          "Exclude from print"
+        ],
+        "pt-BR": [
+          "Não imprimir",
+          "Excluir da impressão"
+        ],
+        "es": [
+          "Excluir",
+          "Excluir de la impresión"
+        ],
+        "fr": [
+          "Exclure",
+          "Exclure de l'impression"
+        ],
+        "de": [
+          "Ausschließen",
+          "Vom Druck ausschließen"
+        ]
+      }
+    },
+    {
       "id": "boilerplate",
       "term": "boilerplate",
       "domain": "studio",

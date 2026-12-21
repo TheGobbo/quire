@@ -17,6 +17,7 @@
 }
 
 .ruleRow {
+  scroll-snap-align: start;
   display: grid;
   grid-column: 1 / -1;
   grid-template-columns: subgrid;
@@ -272,7 +273,8 @@
   flex: 0 1 auto;
   overflow: auto;
   min-height: 0;
-  max-height: 68%;
+  max-height: 40%;
+  scroll-snap-type: y proximity;
 }
 
 .settings .scopeRow {

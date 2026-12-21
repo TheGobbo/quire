@@ -264,11 +264,11 @@ test.describe('Text View Inline Formatting, Canonical Markup & Block Alignment',
       'Sized with wheat paste.',
     );
 
-    // 3. Opt-in Markup mode: canonical syntax, radio state, inline error keeps draft, valid save + Undo/Redo.
+    // 3. Opt-in Markup mode: canonical syntax, pressed state, inline error keeps draft, valid save + Undo/Redo.
     const markupToggle = page.getByTestId('btn-toggle-markup-mode');
-    await expect(markupToggle).toHaveAttribute('aria-checked', 'false');
+    await expect(markupToggle).toHaveAttribute('aria-pressed', 'false');
     await markupToggle.click();
-    await expect(markupToggle).toHaveAttribute('aria-checked', 'true');
+    await expect(markupToggle).toHaveAttribute('aria-pressed', 'true');
     await firstProse.click();
     await expect(firstEditor).toBeVisible();
     await expect(page.locator('[data-testid^="block-format-markup-"]').first()).toHaveAttribute(
@@ -325,7 +325,7 @@ test.describe('Text View Inline Formatting, Canonical Markup & Block Alignment',
     // 4. Alignment controls (Center -> Right -> Auto -> Undo -> Right), draft-safe align Undo,
     //    Escape focus restoration, edit-panel unsaved-draft note, and layout audit in Light & Dark.
     await page.getByTestId('btn-plain-mode').click();
-    await expect(markupToggle).toHaveAttribute('aria-checked', 'false');
+    await expect(markupToggle).toHaveAttribute('aria-pressed', 'false');
     // After saving ruby + footnote markup in step 3, Plain mode cues both inline kinds on block 0.
     await firstProse.click();
     const richPlainCue = page.locator('[data-testid^="block-plain-inline-cue-"]').first();

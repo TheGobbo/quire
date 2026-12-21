@@ -1175,14 +1175,13 @@ export type ChapterView = { node_id: NodeId, kind: NodeKind, title: string,
  */
 display_title?: string | null, word_count: number, total_blocks: number, blocks: Array<ReadableBlock>, state_version?: number, 
 /**
- * The chapter before this one in manuscript order, left-out chapters included. Set only
- * when this node is a leaf chapter read through a session.
+ * The chapter before this one in manuscript order, when neighbors are requested.
  */
 prev_neighbor?: ChapterNeighbor | null, 
 /**
  * The chapter after this one in manuscript order, under the same rules as `prev_neighbor`.
  */
-next_neighbor?: ChapterNeighbor | null, };
+next_neighbor?: ChapterNeighbor | null, is_container?: boolean, chapter_position?: number | null, total_chapters?: number | null, };
 
 export type EditBlockResult = { changed: boolean, state_version?: number, warnings?: Array<StructuredWarning>, };
 
@@ -1289,7 +1288,7 @@ samples_total: number, samples: Array<TypographyDiffSample>,
 /**
  * Monotonic session state version at the time this report was produced.
  */
-state_version: number, };
+state_version: number, preceding_match_nodes?: number, };
 
 export type RuleSamplePair = { before: string, after: string, };
 
@@ -2458,7 +2457,9 @@ format?: TextFormat,
 /**
  * Include structured `inlines` (and nested blockquote/list/table inline data) for visual rendering (default: `false`).
  */
-include_inlines?: boolean, };
+include_inlines?: boolean, include_neighbors?: boolean, };
+
+export type SetNodesExcludedArgs = { node_ids: Array<NodeId>, excluded: boolean, };
 
 export type ReplaceOptions = { case_sensitive: boolean, include_titles: boolean, 
 /**
@@ -2583,5 +2584,5 @@ export type GetTracesArgs = {
  */
 clear: boolean, };
 
-export type CoreCommand = { "inspect_structure": InspectStructureArgs } | { "get_volume_settings": GetVolumeSettingsArgs } | { "organize_literary": OrganizeLiteraryCommand } | { "find_chapter_breaks": FindChapterBreaksArgs } | { "set_physical_splits": PhysicalSplitsCommand } | { "read_chapter": ReadChapterArgs } | { "edit_text": EditTextCommand } | "undo" | "redo" | { "undo_at": number } | { "redo_at": number } | { "inspect_images": InspectImagesArgs } | { "configure_image": ConfigureImageArgs } | { "set_image_dpi_caps": SetImageDpiCapsArgs } | { "apply_book_asset_batch": ApplyBookAssetBatchCommand } | { "discard_book_asset_batch": DiscardBookAssetBatchCommand } | { "export_preset": ExportPresetArgs } | { "inspect_preset": InspectPresetArgs } | { "apply_preset": ApplyPresetArgs } | { "apply_replace_manuscript": ApplyReplaceManuscriptArgs } | { "discard_replace_manuscript": DiscardReplaceManuscriptArgs } | { "set_typography": SetTypographyArgs } | { "set_imposition": SetImpositionArgs } | { "reset_settings": ResetSettingsArgs } | { "preview_imposition": PreviewImpositionArgs } | { "nudge_trailing_pages": NudgeTrailingPagesArgs } | { "preview_chapter": PreviewChapterArgs } | { "compile_book": CompileBookArgs } | { "impose_pdf": ImposePdfArgs } | { "set_session_limits": SetSessionLimitsArgs } | { "get_traces": GetTracesArgs } | "close_project";
+export type CoreCommand = { "inspect_structure": InspectStructureArgs } | { "get_volume_settings": GetVolumeSettingsArgs } | { "organize_literary": OrganizeLiteraryCommand } | { "find_chapter_breaks": FindChapterBreaksArgs } | { "set_physical_splits": PhysicalSplitsCommand } | { "set_nodes_excluded": SetNodesExcludedArgs } | { "read_chapter": ReadChapterArgs } | { "edit_text": EditTextCommand } | "undo" | "redo" | { "undo_at": number } | { "redo_at": number } | { "inspect_images": InspectImagesArgs } | { "configure_image": ConfigureImageArgs } | { "set_image_dpi_caps": SetImageDpiCapsArgs } | { "apply_book_asset_batch": ApplyBookAssetBatchCommand } | { "discard_book_asset_batch": DiscardBookAssetBatchCommand } | { "export_preset": ExportPresetArgs } | { "inspect_preset": InspectPresetArgs } | { "apply_preset": ApplyPresetArgs } | { "apply_replace_manuscript": ApplyReplaceManuscriptArgs } | { "discard_replace_manuscript": DiscardReplaceManuscriptArgs } | { "set_typography": SetTypographyArgs } | { "set_imposition": SetImpositionArgs } | { "reset_settings": ResetSettingsArgs } | { "preview_imposition": PreviewImpositionArgs } | { "nudge_trailing_pages": NudgeTrailingPagesArgs } | { "preview_chapter": PreviewChapterArgs } | { "compile_book": CompileBookArgs } | { "impose_pdf": ImposePdfArgs } | { "set_session_limits": SetSessionLimitsArgs } | { "get_traces": GetTracesArgs } | "close_project";
 

@@ -15,6 +15,11 @@ record of finished work here. New features go in [docs/IDEAS.md](docs/IDEAS.md).
 
 ## After release
 
+- **Tutorial targets.** Open the tutorial on a phone and follow a step into the chapter drawer.
+  Replace the remaining `data-testid` lookups in tutorial targeting with explicit tutorial targets.
+- **Search-only dry run.** Find a full chapter title in the ribbon. Give the core a search-only
+  mode so the ribbon can count matches without supplying a placeholder replacement.
+
 - **Fold order for a stack folded together.** The sheets PDF is right for "fold each sheet, then nest", but a
   stack folded together scrambles Quarto and up with more than one sheet per signature. The owner chose to do
   nothing this release. Lean: fold steps in the print check and next to the Signatures dialog's Map view, a printed sheet

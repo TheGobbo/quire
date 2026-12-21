@@ -948,6 +948,14 @@ export class LocalHttpQuireClient implements QuireClient {
     return res.excluded ?? excluded;
   }
 
+  async setNodesExcluded(nodeIds: number[], excluded: boolean): Promise<number> {
+    const { updated } = await this.postSessionCommand<{ updated: number }>(
+      'set-nodes-excluded', { node_ids: nodeIds, excluded }, 'Print selection failed',
+    );
+    this.invalidateCompiledUrls();
+    return updated;
+  }
+
   async mergeLiteraryWithPrevious(nodeId: NodeId): Promise<LiteraryMergeResult> {
     return this.callTool<LiteraryMergeResult>('merge_with_previous', {
       node_id: nodeId,
@@ -1072,6 +1080,7 @@ export class LocalHttpQuireClient implements QuireClient {
     const args: Record<string, unknown> = { node_id: nodeId, offset, limit };
     if (options?.format) args.format = options.format;
     if (options?.includeInlines !== undefined) args.include_inlines = options.includeInlines;
+    args.include_neighbors = options?.includeNeighbors ?? true;
     return this.callTool<ChapterView>('read_chapter', args);
   }
 

@@ -175,7 +175,7 @@ async function compiledPages(page: Page): Promise<number> {
 async function openSplitChaptersFromRibbon(page: Page) {
   await openTab(page, 'manuscript');
   await id(page, 'ribbon-split-chapters').click();
-  await expect(id(page, 'split-rules-pane')).toBeVisible();
+  await expect(id(page, 'split-chapters-panel')).toBeVisible();
 }
 
 /** Picks a rule kind in the rules pane. */
@@ -205,6 +205,9 @@ test.describe('Split Chapters', () => {
 
     await id(page, 'inspector-split-chapters-hint-open').click();
     await expect(id(page, 'split-chapters-panel')).toBeVisible();
+    await expect(candidates(page)).toHaveCount(3);
+    await expect(id(page, 'btn-edit-open-rules')).toHaveAttribute('aria-expanded', 'false');
+    await id(page, 'btn-edit-open-rules').click();
     await expect(id(page, 'split-rule-kind')).toHaveText(/Chapter labels/);
 
     // The labels, not the prose line that starts like one. The first renames the chapter it opens.
@@ -223,6 +226,9 @@ test.describe('Split Chapters', () => {
     const secondBlock = Number(second!.split('-').pop());
     await id(page, `split-check-${node}-${secondBlock}`).click();
     await expect(apply).toHaveText('Split into 2 chapters');
+    await page.keyboard.press('Escape');
+    await expect(id(page, 'dialog-dirty-guard')).toBeVisible();
+    await id(page, 'dialog-dirty-keep').click();
     await expect(id(page, `chapter-break-${node}-${secondBlock}`)).toHaveAttribute('data-checked', 'false');
     const divider = id(page, `chapter-break-${node}-${secondBlock}`);
     await divider.click();
@@ -287,6 +293,10 @@ test.describe('Split Chapters', () => {
       for (const [i, title] of expected.entries()) await expect(candidates(page).nth(i)).toContainText(title);
     };
 
+    await expect(id(page, 'split-totals')).toHaveAttribute('aria-busy', 'false');
+    if (await id(page, 'btn-edit-open-rules').getAttribute('aria-expanded') === 'false') {
+      await id(page, 'btn-edit-open-rules').click();
+    }
     await pickRule(page, 'format');
     await titles(['The Lantern']);
     await id(page, 'split-rule-signal-bold').click();

@@ -50,7 +50,6 @@ import {
   modalDialogOpen,
   QButton,
   QCheckbox,
-  QSegmentedControl,
   QTextarea,
   scrollElementIntoContainer,
   useCoarsePointer,
@@ -1800,7 +1799,7 @@ export function TextEditView({
                 void runDelete(activeChapter.node_id, indices, true);
               }}
             >
-              {t('common.delete')} {formatNumber(selectedIndices.size, 0)}
+              {t('edit.deleteCount', { count: formatNumber(selectedIndices.size, 0) })}
             </QButton>
             <PillDivider />
             <QButton
@@ -1817,15 +1816,21 @@ export function TextEditView({
           <>
             <ChapterStepper chapter={activeChapter} />
             <PillDivider />
-            <QSegmentedControl
-              value={textEditFormat}
-              ariaLabel={t('edit.markupModeTip')}
-              options={[
-                { value: 'plain', label: t('edit.formatPlain'), testId: 'btn-plain-mode' },
-                { value: 'markup', label: t('edit.formatMarkup'), testId: 'btn-toggle-markup-mode' },
-              ]}
-              onChange={chooseFormat}
-            />
+            {(['plain', 'markup'] as const).map((format) => (
+              <QButton
+                key={format}
+                variant="ghost"
+                size="xs"
+                active={textEditFormat === format}
+                pressed={textEditFormat === format}
+                testId={format === 'plain' ? 'btn-plain-mode' : 'btn-toggle-markup-mode'}
+                ariaLabel={format === 'markup' ? t('edit.markupMode') : undefined}
+                title={format === 'markup' ? t('edit.markupModeTip') : undefined}
+                onClick={() => chooseFormat(format)}
+              >
+                {t(format === 'plain' ? 'edit.formatPlain' : 'edit.formatMarkup')}
+              </QButton>
+            ))}
           </>
         )}
       </CanvasPill>

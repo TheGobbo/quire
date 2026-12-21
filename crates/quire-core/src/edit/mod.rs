@@ -126,6 +126,7 @@ impl BlockAlignPatch {
 pub struct ReadChapterOptions {
     pub format: TextFormat,
     pub include_inlines: bool,
+    pub include_neighbors: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -227,8 +228,7 @@ pub struct ChapterView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-rs", ts(optional))]
     pub state_version: Option<u64>,
-    /// The chapter before this one in manuscript order, left-out chapters included. Set only
-    /// when this node is a leaf chapter read through a session.
+    /// The chapter before this one in manuscript order, when neighbors are requested.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub prev_neighbor: Option<ChapterNeighbor>,
@@ -236,6 +236,16 @@ pub struct ChapterView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub next_neighbor: Option<ChapterNeighbor>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "ts-rs", ts(as = "Option<_>", optional))]
+    pub is_container: bool,
+    // One-based position among content nodes, including chapters left out of print.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub chapter_position: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub total_chapters: Option<usize>,
 }
 
 /// What separates two chapters that follow each other in manuscript order.
@@ -363,6 +373,9 @@ pub fn read_chapter_with(
         word_count: node.own_word_count(),
         total_blocks: node.blocks.len(),
         blocks,
+        is_container: !node.children.is_empty(),
+        chapter_position: None,
+        total_chapters: None,
         prev_neighbor: None,
         next_neighbor: None,
     })

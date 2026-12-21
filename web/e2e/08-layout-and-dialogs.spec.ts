@@ -98,6 +98,7 @@ test.describe('Layout Invariants, Dialog Geometry & Unsaved-Work Guards', () => 
     await jumpCard.locator('button[data-q-tip]').first().click();
     await page.getByTestId('proof-open-text').click();
     await expect(smartPanel).toBeHidden();
+    await expect(page.getByTestId('text-edit-scroll')).toBeFocused();
     // The jump is over once Text view shows the target paragraph.
     await expect(studio).toHaveAttribute('data-quire-canvas-view', 'edit');
     if (jumpBlock !== 'title') {
@@ -298,6 +299,8 @@ test.describe('Layout Invariants, Dialog Geometry & Unsaved-Work Guards', () => 
       await importEpubFromWelcome(page, 'dialog-exit-rules.epub', SAMPLE_EPUB, 'Dialog Exit Rules');
       await openTab(page, 'manuscript');
       await page.getByTestId('ribbon-smart-typography').click();
+      await expect(page.getByTestId('edit-review-tree')).toBeVisible();
+      await page.getByTestId('btn-edit-open-rules').click();
       const rules = page.getByTestId('edit-rules-pane');
       await expect(rules).toBeVisible();
       for (const width of [1366, 1024]) {

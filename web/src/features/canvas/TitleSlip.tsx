@@ -5,7 +5,7 @@ import { SectionMenu } from '@/features/structure/SectionMenu';
 import { NODE_KIND_KEYS, nodeKindOptions } from '@/features/structure/nodeKinds';
 import { useI18n } from '@/i18n';
 import type { EditTextMark } from '@/state/store/types';
-import { nodeDisplayTitle } from '@/state/structureTree';
+import { nodeDisplayTitle, printedNodeIds } from '@/state/structureTree';
 import { useStudioShallow } from '@/state/studioStore';
 import { QButton, QInput, QSelect, QSwitch, scrollElementIntoContainer } from '@/ui';
 import { BookPages } from '@/ui/icons';
@@ -99,7 +99,7 @@ export function TitleSlip({ chapter, ...titleMarks }: ChapterTitleMarks & { chap
 
   // A chapter no book lists is left out of print, unless no book lists any chapter yet.
   const inPrint = useMemo(() => {
-    const printed = new Set(structure?.volumes.flatMap((v) => v.node_ids ?? []));
+    const printed = printedNodeIds(structure?.volumes);
     return printed.size === 0 || printed.has(nodeId);
   }, [structure, nodeId]);
   const [kindPending, runKind] = useInFlight();
@@ -155,7 +155,7 @@ export function TitleSlip({ chapter, ...titleMarks }: ChapterTitleMarks & { chap
         <QSelect<NodeKind>
           compact
           value={chapter.kind}
-          options={nodeKindOptions(chapter.kind, false, t)}
+          options={nodeKindOptions(chapter.kind, Boolean(chapter.is_container), t)}
           ariaLabel={t('structure.nodeKind')}
           disabled={!canEdit || kindPending}
           testId="slip-kind"

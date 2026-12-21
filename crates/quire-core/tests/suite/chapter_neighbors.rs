@@ -124,6 +124,39 @@ fn seam_after(session: &QuireSession, id: u32) -> ChapterSeamKind {
 }
 
 #[test]
+fn introductions_are_read_before_children_but_cannot_merge() {
+    let mut intro = part(8, "Part", vec![chapter(3, "First", vec![para("Body")])]);
+    intro.blocks.push(para("Introduction"));
+    let session = common::make_session(
+        Work {
+            tree: vec![chapter(1, "Before", vec![para("Before")]), intro],
+            next_node_id: Some(9),
+            ..Default::default()
+        },
+        false,
+    )
+    .unwrap();
+    for (i, id) in [1, 8, 3].into_iter().enumerate() {
+        let view = session.read_chapter(NodeId(id), 0, 1).unwrap();
+        assert_eq!(view.chapter_position, Some(i + 1));
+        assert_eq!(view.total_chapters, Some(3));
+        assert_eq!(view.is_container, id == 8);
+        assert!(!view.prev_neighbor.is_some_and(|n| n.can_merge_up));
+        let preview = session
+            .read_chapter_with(NodeId(id), 0, 1, Default::default())
+            .unwrap();
+        assert!(preview.chapter_position.is_none() && preview.total_chapters.is_none());
+        assert!(preview.prev_neighbor.is_none() && preview.next_neighbor.is_none());
+    }
+    assert_eq!(neighbors(&session, 1).1.unwrap().node_id, NodeId(8));
+    assert_eq!(neighbors(&session, 8).1.unwrap().node_id, NodeId(3));
+    assert_eq!(
+        neighbors(&session, 3).0.unwrap().excerpt.as_deref(),
+        Some("Introduction")
+    );
+}
+
+#[test]
 fn neighbors_follow_leaf_reading_order_and_stop_at_the_ends() {
     let session = two_book_saga();
     for (i, &id) in LEAVES.iter().enumerate() {

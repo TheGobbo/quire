@@ -97,8 +97,7 @@ const TOAST_QUERY = '[data-testid="toast-stack"] > *';
 const OVERLAY_QUERY = `${PERSISTENT_OVERLAY_QUERY}, [data-testid="hover-tooltip"], ${TOAST_QUERY}`;
 const OCCLUSION_QUERY = 'button, [role="button"], [role="tab"]';
 const FOOTER_CONTROL_QUERY = 'button, a, input, select, [role="button"]';
-const PANEL_QUERY =
-  '[data-testid="find-replace-dialog"], [data-testid="smart-typography-dialog"], [data-testid="craft-inspector"]';
+const PANEL_QUERY = '[data-testid="craft-inspector"]';
 const BAR_CONTROL_QUERY = 'button, [role="button"], [role="tab"], input, select';
 const BAR_AREAS = [
   ['top-bar', '[data-testid="top-bar"]'],

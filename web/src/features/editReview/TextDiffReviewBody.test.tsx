@@ -64,10 +64,15 @@ async function mount(
     undo: async (version) => run(version === undefined ? 'undo' : { undo_at: version }),
     inspectStructure: async (tree_offset = 0, tree_limit = 200) =>
       run({ inspect_structure: { tree_offset, tree_limit } }),
-    readChapter: async (node_id, offset = 0, limit = 80) => {
-      const chapter = run({ read_chapter: { node_id, offset, limit, include_inlines: true } });
+    readChapter: async (node_id, offset = 0, limit = 80, options) => {
+      const chapter = run({ read_chapter: {
+        node_id, offset, limit, include_inlines: true, include_neighbors: options?.includeNeighbors ?? true,
+      } });
       if (applied && hold === 'chapter') await reply.wait;
-      if (node_id === 2 && hold === 'secondChapter') await reply.wait;
+      if (node_id === 2 && hold === 'secondChapter') {
+        expect(options?.includeNeighbors).toBe(false);
+        await reply.wait;
+      }
       return chapter;
     },
     previewChapterSvg: async (_, id) => {
@@ -135,7 +140,7 @@ async function mount(
     Array.from(document.querySelectorAll<HTMLElement>('[data-testid="text-result-view"] [role="radio"]'))
       .find((radio) => radio.textContent === 'After')?.click();
   });
-  return { click, state, scan, proof, preview, reply, reads, onClose, render, totals, store };
+  return { click, state, scan, proof, preview, reply, reads, onClose, render, totals, store, client };
 }
 
 for (const mode of ['smart', 'find'] as const) {
@@ -373,4 +378,57 @@ it('a slow preview cannot replace a later hit or move the Text canvas', async ()
   await reply.release();
   expect(paper()).toContain('Third');
   expect(state().activeChapter?.node_id).toBe(1);
+});
+
+it('Escape and Cancel protect skipped hits and Apply holds all dismiss controls', async () => {
+  const { click, state, onClose, preview } = await mount('find');
+  await click('edit-occ-check-1-1-0');
+  const dialog = document.querySelector<HTMLElement>('[data-testid="find-replace-dialog"]')!;
+  const escape = () => act(async () => {
+    dialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+  });
+  for (const leave of [escape, () => click('btn-edit-review-close')]) {
+    await leave();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(dialog.querySelector('[data-testid="dialog-dirty-guard"]')).not.toBeNull();
+    await click('dialog-dirty-keep');
+    expect(state().editTool.skippedKeys).toEqual(['1:1:0']);
+  }
+  await click('btn-replace-apply');
+  await escape();
+  expect(dialog.querySelector<HTMLButtonElement>('[data-q-dialog-dismiss]')!.disabled).toBe(true);
+  expect(onClose).not.toHaveBeenCalled();
+  await preview.release();
+});
+
+it('ignores a preview delivered after another project opens at the same hit', async () => {
+  const { click, store, client, reply, scan } = await mount('find', 'secondChapter', '# One\n\nHere...\n\n# Two\n\nOld...');
+  await click('proof-next');
+  await act(async () => store.setState((s) => ({ projectGen: s.projectGen + 1 })));
+  await click('btn-replace-dry-run');
+  await scan();
+  vi.spyOn(client, 'readChapter').mockResolvedValueOnce({
+    ...store.getState().activeChapter!, node_id: 2, title: 'New project', total_blocks: 0, blocks: [],
+  });
+  await click('proof-next');
+  expect(document.querySelector('[data-testid="proofing-paper"]')?.textContent).toContain('New project');
+  await reply.release();
+  expect(document.querySelector('[data-testid="proofing-paper"]')?.textContent).toContain('New project');
+});
+
+it.each(['next', 'prev'])('ribbon %s starts beside a chapter without matches and ignores Proofing filters', async (step) => {
+  const source = '# One\n\nPin...\n\n# Two\n\nspinning\n\n# Three\n\nOther\n\n# Four\n\nPINE\n\n# Five\n\npin';
+  const { state, render, scan, click } = await mount('find', undefined, source);
+  await render(false);
+  await act(async () => {
+    state().setProofingTool(null);
+    await state().selectNode(3, true);
+    state().patchEditTool({ findQuery: 'pin', caseSensitive: true, wholeWord: true, scope: 'chapter' });
+  });
+  await scan();
+  expect(document.querySelector('[data-testid="ribbon-find-count"]')?.textContent).toBe('0 of 4');
+  await click('ribbon-find-' + step);
+  await scan();
+  expect(state().activeChapter?.node_id).toBe(step === 'next' ? 4 : 2);
+  expect(state().editTool).toMatchObject({ caseSensitive: true, wholeWord: true, scope: 'chapter' });
 });

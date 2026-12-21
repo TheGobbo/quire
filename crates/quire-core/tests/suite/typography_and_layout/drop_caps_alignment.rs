@@ -414,6 +414,7 @@ fn block_alignment_typst_rendering_drop_cap_skip_and_archive_roundtrip() {
             20,
             ReadChapterOptions {
                 format: TextFormat::Markup,
+                include_neighbors: false,
                 include_inlines: true,
             },
         )

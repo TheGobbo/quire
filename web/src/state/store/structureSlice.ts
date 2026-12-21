@@ -314,30 +314,23 @@ export function createStructureSlice(
       try {
         const ok = await h.whileBooksChange(() => h.runAction(
           async (client) => {
-            // Only the core's per-node command records intentional omissions and the original
-            // book of an excluded opener. Refresh once, including after a partial refusal.
-            let applied = 0;
-            let refreshed = false;
-            try {
-              for (const id of ids) {
-                if (rt.disposed || get().projectGen !== projectGen) return false;
-                const excluded = await h.writeBook(client, () => client.setNodeExcluded(id, exclude));
-                if (excluded !== exclude) break;
-                applied++;
-              }
-            } finally {
-              if (applied && !rt.disposed && get().projectGen === projectGen) {
-                refreshed = Boolean(await internals.refreshStructureAndSettings());
-                if (refreshed && get().projectGen === projectGen) await internals.invalidateCompiled(true);
-              }
-            }
-            if (!refreshed || applied !== ids.length || get().projectGen !== projectGen) return false;
+            if (rt.disposed || get().projectGen !== projectGen) return false;
+            const updated = typeof target === 'number'
+              ? Number(await h.writeBook(client, () => client.setNodeExcluded(target, exclude)) === exclude)
+              : await h.writeBook(client, () => client.setNodesExcluded(ids, exclude));
+            if (rt.disposed || get().projectGen !== projectGen || !updated) return false;
+            if (!await internals.refreshStructureAndSettings() || get().projectGen !== projectGen) return false;
+            await internals.invalidateCompiled(true);
+            if (rt.disposed || get().projectGen !== projectGen) return false;
             if (typeof target === 'number') {
               const found = findNodeSummary(structure.tree, target);
               const title = (found && nodeDisplayTitle(found)) ||
                 deps.i18n.t('structure.sectionFallback', { id: target });
               h.pushToast(exclude ? 'neutral' : 'ok',
                 deps.i18n.t(exclude ? 'toast.excludedNode' : 'toast.includedNode', { title }));
+            } else {
+              h.pushToast(exclude ? 'neutral' : 'ok',
+                deps.i18n.tp(exclude ? 'toast.excludedNodes' : 'toast.includedNodes', updated));
             }
             return true;
           },

@@ -196,7 +196,7 @@ test.describe('Close Book, ribbon/canvas coupling, Sheets impose card & Physical
     await expect(page.getByTestId('imposed-sheet-stage')).toBeVisible({ timeout: 40_000 });
     await expect(card).toHaveCount(0);
 
-    // Only the two Manuscript commands that open a follow-up editor carry the approved ellipsis.
+    // Only the compact Replace action carries an ellipsis.
     for (const tab of ['file', ...RIBBON_BOOK_TABS] as const) {
       await page.getByTestId(`ribbon-tab-${tab}`).click();
       const panel = page.getByTestId(`ribbon-panel-${tab}`);
@@ -210,7 +210,7 @@ test.describe('Close Book, ribbon/canvas coupling, Sheets impose card & Physical
       expect(
         labels.filter((text) => text.endsWith('…') || text.endsWith('...')),
         `ribbon-panel-${tab}`,
-      ).toEqual(tab === 'manuscript' ? ['Organize…', 'Replace…'] : []);
+      ).toEqual(tab === 'manuscript' ? ['Replace…'] : []);
     }
   });
 

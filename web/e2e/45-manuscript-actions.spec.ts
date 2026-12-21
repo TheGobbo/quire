@@ -33,9 +33,15 @@ for (const width of [1366, 390]) {
       await expect(card).toBeVisible();
       await dismissVisibleNotices(page);
       await expect(checks).toHaveCount(0);
-      if (phone) await id('block-prose-1-0').tap();
-      else {
-        await card.hover();
+      await card.hover();
+      if (phone) {
+        expect(await card.evaluate((el) => {
+          const style = getComputedStyle(el);
+          return style.paddingInlineStart === style.paddingInlineEnd;
+        })).toBe(true);
+        await expect(id('edit-block-1-0')).toHaveCSS('pointer-events', 'none');
+        await id('block-prose-1-0').tap();
+      } else {
         await expect(card.getByRole('button')).toHaveCount(2);
         await id('edit-block-1-0').click();
       }
@@ -52,7 +58,7 @@ for (const width of [1366, 390]) {
       await expect(checks.first()).toBeChecked();
       await checks.nth(1).click();
       await expect(id('text-pill')).toContainText('2 selected');
-      await expect(id('btn-delete-selected-blocks')).toHaveText('Delete 2');
+      await expect(id('btn-delete-selected-blocks')).toHaveText('Delete (2)');
       await expect(id('text-pill').getByRole('button')).toHaveCount(2);
       await audit(page);
       await page.keyboard.press('Escape');
@@ -144,6 +150,7 @@ for (const width of [1366, 390]) {
       await id('organize-open-3').click();
       await expect(id('organize-dialog')).toBeHidden();
       await expect(id('slip-title')).toHaveText('Estuary');
+      await expect(id('text-edit-scroll')).toBeFocused();
       await open();
       await id('organize-split-books').click();
       await expect(id('organize-dialog')).toBeHidden();
@@ -152,9 +159,10 @@ for (const width of [1366, 390]) {
   });
 }
 
-test('bulk print changes apply to the chosen leaves together, and merge needs one eligible chapter', async ({ page }) => {
+test('bulk print changes apply to the chosen leaves together, and merge needs one eligible chapter', async ({ page, runtimeErrors }) => {
+  runtimeErrors.allow(/status of 400 \(Bad Request\) \(\S+\/api\/set-nodes-excluded\)$/);
   const id = (s: string) => page.getByTestId(s);
-  await openStudio(page);
+  const studio = await openStudio(page);
   await importEpubFromWelcome(page, 'north.epub', buildSampleEpub({ chapters: 5, title: 'North' }), 'North');
   await chooseSectionAction(page, 2, 'startBook');
   await openTab(page, 'manuscript');
@@ -164,7 +172,17 @@ test('bulk print changes apply to the chosen leaves together, and merge needs on
   await expect(id('organize-merge')).toBeDisabled();
   await id('organize-check-3').click();
   await expect(id('organize-merge')).toBeDisabled();
+  // Chapter 1 is the whole of Book 1. A refusal must leave both books and the selection intact.
+  await id('organize-check-1').click();
   await id('organize-exclude').click();
+  await expect(studio).toHaveAttribute('data-quire-last-toast', /Each book needs a chapter/);
+  for (const n of [1, 2, 3]) {
+    await expect(id(`organize-print-${n}`)).toBeChecked();
+    await expect(id(`organize-check-${n}`)).toBeChecked();
+  }
+  await id('organize-check-1').click();
+  await id('organize-exclude').click();
+  await expect(studio).toHaveAttribute('data-quire-last-toast', 'Excluded 2 chapters from print');
   for (const n of [2, 3]) {
     await expect(id(`organize-print-${n}`)).not.toBeChecked();
     await id(`organize-check-${n}`).click();
@@ -258,4 +276,10 @@ test('opening a chapter beyond the navigator window makes its Section Menu avail
   await id('slip-section-menu').click();
   await expect(id('section-menu-selectBlocks-500')).toBeVisible();
   await expect(id('section-menu-group-500')).toBeVisible();
+  await expect(id('section-menu-merge-500')).toContainText('Folio 499');
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Control+k');
+  await id('command-palette-input').fill('rename');
+  await id('palette-item-rename-node').click();
+  await expect(id('rename-node-title')).toHaveValue('Chapter 500: Folio 500');
 });

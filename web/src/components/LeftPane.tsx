@@ -7,7 +7,7 @@ import { revealCurrentSignature, useActiveSignature } from '@/features/canvas/us
 import { SplitChaptersHint } from '@/features/splitChapters/SplitChaptersHint';
 import { SectionMenu } from '@/features/structure/SectionMenu';
 import { pageRefFormatter, useI18n } from '@/i18n';
-import { bulkBoilerplateIds, findAncestorIds, nodeDisplayTitle } from '@/state/structureTree';
+import { bulkBoilerplateIds, findAncestorIds, nodeDisplayTitle, printedNodeIds } from '@/state/structureTree';
 import { type LeftPaneTab, useStudioShallow } from '@/state/studioStore';
 import { QBadge, QButton, QPendingSpinner, QSegmentedControl, QTree, QTreeItem } from '@/ui';
 import styles from './LeftPane.module.css';
@@ -738,13 +738,7 @@ function ChaptersView({
     () => new Set(structure.boilerplate_candidates.filter((c) => c.skip_in_bulk_exclusion).map((c) => c.node_id)),
     [structure.boilerplate_candidates],
   );
-  const assignedNodeIds = useMemo(() => {
-    const set = new Set<number>();
-    for (const v of structure.volumes) {
-      for (const nid of v.node_ids ?? []) set.add(nid);
-    }
-    return set;
-  }, [structure.volumes]);
+  const assignedNodeIds = useMemo(() => printedNodeIds(structure.volumes), [structure.volumes]);
 
   // One toggle per chapter at a time: a double click must not exclude and re-include.
   const toggleExcluded = useCallback(

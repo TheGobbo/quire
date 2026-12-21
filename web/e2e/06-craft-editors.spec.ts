@@ -595,6 +595,10 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
       if (await group.getAttribute('aria-expanded') !== 'true') await group.click();
       await page.getByTestId('edit-occ-check-1-title-0').click();
       await expect(page.getByTestId('edit-skipped-badge')).toBeVisible();
+      await page.keyboard.press('Escape');
+      await expect(page.getByTestId('dialog-dirty-keep')).toBeFocused();
+      await page.getByTestId('dialog-dirty-keep').click();
+      await expect(page.getByTestId('edit-occ-check-1-title-0')).not.toBeChecked();
       await page.getByTestId(`btn-${mode}-apply`).click();
       await expect(chapter).toContainText('Alpha…');
       await expect(firstPart).toContainText('Part One...');
@@ -618,6 +622,8 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     await expect(smart).toBeVisible();
     await expect(smart.getByTestId('edit-totals')).toContainText(/changes/, { timeout: 30_000 });
 
+    await expect(page.getByTestId('btn-edit-open-rules')).toHaveAttribute('aria-expanded', 'false');
+    await page.getByTestId('btn-edit-open-rules').click();
     // One checkbox per rule in the dialog's Rules section, each with its count.
     const rulesPane = page.getByTestId('edit-rules-pane');
     for (const rule of ['ellipsis', 'dashes', 'double_quotes'] as const) {
@@ -1663,7 +1669,7 @@ test('Ribbon Find and Open in Text reveal sparse windows without losing a draft'
   await expect.poll(() => page.evaluate(() => window.__quireAgent.getCraftTelemetry().textDraftCount)).toBe(1);
 });
 
-test('Ribbon Find walks the displayed count in both directions and respects chapter scope', async ({
+test('Ribbon Find walks the book in both directions and Proofing can narrow to one chapter', async ({
   page,
 }) => {
   await openStudio(page);
@@ -1738,6 +1744,15 @@ test('a part title cannot silently expand Current chapter to its children', asyn
   await page.getByTestId('find-include-titles').click();
   await scope.click();
   await expect(page.getByTestId('proof-position')).toHaveText('1 / 2');
+  await page.getByTestId('find-whole-word').click();
+  await page.keyboard.press('Escape');
+  await page.getByTestId('tree-node-1').click();
+  // Proofing's chapter scope has no target on a Part. Ribbon Find still sees other Parts.
+  await find.fill('cLO');
+  await expect(count).toHaveText('0 of 1');
+  await find.press('Enter');
+  await expect(count).toHaveText('1 of 1');
+  await expect(page.getByTestId('slip-title')).toHaveText('Delta');
 });
 
 test.describe('Bulk text scope', () => {

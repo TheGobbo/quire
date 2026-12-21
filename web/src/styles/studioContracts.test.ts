@@ -245,7 +245,6 @@ describe('L7 dialog dirty-guard and window/document keydown modal-guard contract
     'features/canvas/DraftRecovery.tsx': 'Read-only drafts survive dismissal. Discard requires a separate confirmation.',
     'features/canvas/TestPrintDialog.tsx': 'Instant-apply calibration/test-print generator dialog',
     'features/FullTreeDialog.tsx': 'Read-only chapter loading and error states. The editor mounts its own guarded dialog after loading.',
-    'features/editReview/ProofingDialog.tsx': 'Search and rule settings live in the store. Only Apply changes the manuscript.',
     'features/panels/CommandPalette.tsx': 'Ephemeral keyboard command search dialog',
     'features/panels/ExportPreflightDialog.tsx': 'Export preflight confirmation dialog',
     'features/panels/SettingsDialog.tsx': 'Instant-apply preferences and MCP snippet dialog',

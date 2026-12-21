@@ -2,12 +2,13 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use super::{ChapterNeighbor, ChapterSeamKind};
+use super::{ChapterNeighbor, ChapterSeamKind, ChapterView};
 use crate::model::{
     AssetId, Block, Caption, ImageSpec, LiteraryNode, NodeId, PhysicalBook, Work,
     image_source_caption,
 };
 use crate::structure::can_merge_with_previous;
+use unicode_normalization::char::is_combining_mark;
 
 /// Two or three lines of fringe text at reading width: enough to carry the sentence that
 /// crosses the seam, short enough that a chapter read never ships a neighbor's whole paragraph.
@@ -17,68 +18,62 @@ const NEIGHBOR_EXCERPT_CHARS: usize = 220;
 /// so a long run without spaces (CJK) is not shrunk to the one word beside it.
 const MIN_WORD_CUT_CHARS: usize = NEIGHBOR_EXCERPT_CHARS / 2;
 
-struct Leaf<'a> {
+struct Entry<'a> {
     node: &'a LiteraryNode,
     parent: Option<NodeId>,
 }
 
 #[derive(Default)]
 struct Walk<'a> {
-    prev: Option<Leaf<'a>>,
-    current: Option<Leaf<'a>>,
+    total: usize,
+    position: usize,
+    prev: Option<Entry<'a>>,
+    current: Option<Entry<'a>>,
     prev_sibling: Option<&'a LiteraryNode>,
-    next: Option<Leaf<'a>>,
+    next: Option<Entry<'a>>,
 }
 
-/// Leaves are visited in `Work::reading_order_nodes` order. Returns `true` once the walk can
-/// stop: the next leaf after the target was found, or the target turned out to be a container.
+/// Count in Work::reading_order_nodes order. A group can have its own introduction.
 fn visit<'a>(
     nodes: &'a [LiteraryNode],
     parent: Option<NodeId>,
     target: NodeId,
     walk: &mut Walk<'a>,
-) -> bool {
+) {
     for (idx, node) in nodes.iter().enumerate() {
-        if !node.children.is_empty() {
-            if node.id == target || visit(&node.children, Some(node.id), target, walk) {
-                return true;
+        if !node.blocks.is_empty() || node.children.is_empty() {
+            walk.total += 1;
+            let entry = Entry { node, parent };
+            if node.id == target {
+                walk.current = Some(entry);
+                walk.position = walk.total;
+                walk.prev_sibling = idx.checked_sub(1).map(|i| &nodes[i]);
+            } else if walk.current.is_none() {
+                walk.prev = Some(entry);
+            } else if walk.next.is_none() {
+                walk.next = Some(entry);
             }
-            continue;
         }
-        let leaf = Leaf { node, parent };
-        if walk.current.is_some() {
-            walk.next = Some(leaf);
-            return true;
-        }
-        if node.id == target {
-            walk.current = Some(leaf);
-            walk.prev_sibling = idx.checked_sub(1).map(|i| &nodes[i]);
-        } else {
-            walk.prev = Some(leaf);
-        }
+        visit(&node.children, Some(node.id), target, walk);
     }
-    false
 }
 
-/// The leaf chapters before and after leaf `node_id` in manuscript order, left-out chapters
-/// included. Both are `None` when `node_id` is a container or missing. `display_title` is left
-/// `None` for the caller, which resolves every title it shows in one pass.
 pub(crate) fn chapter_neighbors(
     work: &Work,
     volumes: &[PhysicalBook],
     image_overrides: &BTreeMap<AssetId, ImageSpec>,
-    node_id: NodeId,
-) -> (Option<ChapterNeighbor>, Option<ChapterNeighbor>) {
+    view: &mut ChapterView,
+) {
     let mut walk = Walk::default();
-    visit(&work.tree, None, node_id, &mut walk);
-    let Some(current) = walk.current else {
-        return (None, None);
-    };
-    if walk.prev.is_none() && walk.next.is_none() {
-        return (None, None);
+    visit(&work.tree, None, view.node_id, &mut walk);
+    let Some(current) = walk.current else { return };
+    view.chapter_position = Some(walk.position);
+    view.total_chapters = Some(walk.total);
+    if walk.total == 1 {
+        return;
     }
     let owners = work.owner_volume_indices(volumes);
-    let prev = walk.prev.map(|prev| ChapterNeighbor {
+    view.prev_neighbor = walk.prev.map(|prev| ChapterNeighbor {
         node_id: prev.node.id,
         title: prev.node.title.clone(),
         display_title: None,
@@ -86,7 +81,7 @@ pub(crate) fn chapter_neighbors(
         seam_kind: seam_kind(&prev, &current, &owners),
         can_merge_up: can_merge_with_previous(current.node, walk.prev_sibling, &owners),
     });
-    let next = walk.next.map(|next| ChapterNeighbor {
+    view.next_neighbor = walk.next.map(|next| ChapterNeighbor {
         node_id: next.node.id,
         title: next.node.title.clone(),
         display_title: None,
@@ -94,10 +89,9 @@ pub(crate) fn chapter_neighbors(
         seam_kind: seam_kind(&current, &next, &owners),
         can_merge_up: false,
     });
-    (prev, next)
 }
 
-fn seam_kind(before: &Leaf, after: &Leaf, owners: &HashMap<NodeId, usize>) -> ChapterSeamKind {
+fn seam_kind(before: &Entry, after: &Entry, owners: &HashMap<NodeId, usize>) -> ChapterSeamKind {
     match (owners.get(&before.node.id), owners.get(&after.node.id)) {
         (Some(a), Some(b)) if a != b => ChapterSeamKind::Book,
         _ if before.parent != after.parent => ChapterSeamKind::Part,
@@ -164,7 +158,12 @@ fn head_excerpt(text: &str) -> String {
     let Some((cut, _)) = text.char_indices().nth(NEIGHBOR_EXCERPT_CHARS) else {
         return text.to_string();
     };
-    let head = &text[..cut];
+    // Drop the incomplete base and its marks when the cut falls inside a cluster.
+    let mut head = &text[..cut];
+    if text[cut..].starts_with(is_combining_mark) {
+        head = head.trim_end_matches(is_combining_mark);
+        head = &head[..head.char_indices().next_back().map_or(0, |(i, _)| i)];
+    }
     let head = if text[cut..].starts_with(' ') {
         head
     } else {
@@ -187,7 +186,7 @@ fn tail_excerpt(text: &str) -> String {
         .char_indices()
         .nth(count - NEIGHBOR_EXCERPT_CHARS)
         .expect("text is longer than the limit");
-    let tail = &text[start..];
+    let tail = text[start..].trim_start_matches(is_combining_mark);
     let tail = if text[..start].ends_with(' ') {
         tail
     } else {
@@ -206,6 +205,15 @@ mod tests {
     use super::*;
 
     const LIMIT: usize = NEIGHBOR_EXCERPT_CHARS;
+
+    #[test]
+    fn cuts_keep_combining_marks_with_their_base() {
+        let cluster = "a\u{301}\u{327}";
+        let run = cluster.repeat(LIMIT);
+        let whole = cluster.repeat(LIMIT / 3);
+        assert_eq!(head_excerpt(&run), format!("{whole}…"));
+        assert_eq!(tail_excerpt(&run), format!("…{whole}"));
+    }
 
     fn long_prose() -> String {
         (1..=80)

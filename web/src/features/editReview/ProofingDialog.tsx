@@ -1,12 +1,17 @@
-import { useState } from 'react';
+import { useLayoutEffect, useState } from 'react';
+import { useDirtyGuard, useDirtyState } from '@/features/useDirtyGuard';
 import { SplitChaptersReviewBody } from '@/features/splitChapters/SplitChaptersReviewBody';
 import { useI18n } from '@/i18n';
 import { proofingToolOf } from '@/state/store/helpers';
-import { type ProofingTool, useStudioShallow } from '@/state/studioStore';
-import { QDialog, QSegmentedControl, QSelect, useMediaQuery } from '@/ui';
+import { type ProofingTool, type StudioState, useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
+import { QDialog, type QDialogActions, QSegmentedControl, QSelect, useMediaQuery } from '@/ui';
 import { proofingTools } from './ProofingReviewFrame';
 import { TextDiffReviewBody } from './TextDiffReviewBody';
 import styles from './EditReview.module.css';
+
+function hasSkips(s: StudioState) {
+  return s.editTool.skippedKeys.length > 0 || s.splitTool.excludedKeys.length > 0;
+}
 
 /** Keep the dialog and its original focus target alive while a pass changes its actions. */
 export function ProofingDialog({ onClose }: { onClose: () => void }) {
@@ -19,6 +24,16 @@ export function ProofingDialog({ onClose }: { onClose: () => void }) {
     openSplitChapters: s.openSplitChapters,
     canSplit: s.capabilities.can_typeset,
   }));
+  const store = useStudioStoreApi();
+  const [dirty, setDirty, isDirty] = useDirtyState(hasSkips(store.getState()));
+  useLayoutEffect(() => {
+    setDirty(hasSkips(store.getState()));
+    return store.subscribe((next, prev) => {
+      if (hasSkips(next) !== hasSkips(prev)) setDirty(hasSkips(next));
+    });
+  }, [store, setDirty]);
+  const guard = useDirtyGuard(dirty, undefined, isDirty);
+  const [applying, setApplying] = useState(false);
   const compact = useMediaQuery('(max-width: 760px)');
   if (!tool) return null;
   const choose = (next: ProofingTool) => {
@@ -26,18 +41,17 @@ export function ProofingDialog({ onClose }: { onClose: () => void }) {
     if (next === 'chapters') openSplitChapters();
     else setProofingTool(next);
   };
-  const switcher = {
+  const switcher = ({ requestGuard }: QDialogActions) => ({
     ariaLabel: t('ribbon.group.proofing'),
     value: tool,
-    onChange: choose,
+    disabled: applying,
+    onChange: (next: ProofingTool) => { if (next !== tool) requestGuard(() => choose(next)); },
     testId: 'proofing-tool',
     options: (Object.keys(proofingTools) as ProofingTool[]).map((value) => ({
       value, label: t(proofingTools[value].title), testId: 'proofing-tool-' + value,
       disabled: value === 'chapters' && !canSplit,
     })),
-  };
-
-  const slots = { compact, header, footer, mobileSwitcher: compact && <QSelect {...switcher} /> };
+  });
   return (
     <QDialog
       open
@@ -46,17 +60,25 @@ export function ProofingDialog({ onClose }: { onClose: () => void }) {
       title={t('ribbon.group.proofing')}
       testId={proofingTools[tool].id}
       onOpenChange={(open) => { if (!open) onClose(); }}
-      headerActions={
+      dismissDisabled={applying}
+      dirtyGuard={guard}
+      headerActions={(dialog) => (
         <>
-          {!compact && <QSegmentedControl {...switcher} />}
+          {!compact && <QSegmentedControl {...switcher(dialog)} />}
           <div ref={setHeader} className={styles.actionSlot} />
         </>
-      }
+      )}
       footer={<div ref={setFooter} className={styles.actionSlot} />}
     >
-      {tool === 'chapters'
-        ? <SplitChaptersReviewBody tool={tool} slots={slots} onClose={onClose} />
-        : <TextDiffReviewBody key={tool} tool={tool} slots={slots} onClose={onClose} />}
+      {(dialog) => {
+        const slots = {
+          compact, header, footer, dialog, applying, setApplying,
+          mobileSwitcher: compact && <QSelect {...switcher(dialog)} />,
+        };
+        return tool === 'chapters'
+          ? <SplitChaptersReviewBody tool={tool} slots={slots} onClose={onClose} />
+          : <TextDiffReviewBody key={tool} tool={tool} slots={slots} onClose={onClose} />;
+      }}
     </QDialog>
   );
 }

@@ -1,5 +1,10 @@
 import type { BoilerplateCandidate, NodeSummary, StructureReport } from '@/client/types';
 
+/** Printed membership spans every book, including chapters outside the loaded tree. */
+export function printedNodeIds(volumes: StructureReport['volumes'] = []): Set<number> {
+  return new Set(volumes.flatMap((book) => book.node_ids ?? []));
+}
+
 export interface LeafNodeEntry {
   node: NodeSummary;
   /** Titles of enclosing literary containers (e.g. ["Part I", "Book 1"]). */

@@ -33,6 +33,7 @@ test('narrowing the sidebar preserves readable rule names, checkboxes and separa
   await expect.poll(async () => (await page.getByTestId('left-pane').boundingBox())!.width).toBeLessThan(170);
   await openReview(page);
   await expect(page.getByTestId('left-pane').getByTestId('edit-rules-pane')).toHaveCount(0);
+  await page.getByTestId('btn-edit-open-rules').click();
   const names = page.locator('[data-testid^="smart-rule-filter-"]');
   const rows = await names.evaluateAll((labels) => labels.map((label) => {
     const name = label.getBoundingClientRect();
@@ -59,6 +60,7 @@ test('review columns stay aligned and a pinned chapter leaves every focused chan
   const tree = page.getByTestId('edit-review-tree');
   const checks = tree.locator('[data-testid^="edit-occ-check-"]');
   await expect(checks.nth(6)).toBeVisible();
+  await page.getByTestId('btn-edit-open-rules').click();
   for (const region of [page.getByTestId('edit-rules-pane'), tree]) {
     const columns = await region.getByText('→', { exact: true }).evaluateAll((arrows) =>
       arrows.map((arrow) => arrow.getBoundingClientRect().left),

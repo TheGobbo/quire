@@ -1534,6 +1534,11 @@ fn session_wrapper_drops_panicked_and_poisoned_sessions_on_every_route() {
         ("POST", "/api/chapter-breaks", r#"{"rule":"chapter_label"}"#),
         (
             "POST",
+            "/api/set-nodes-excluded",
+            r#"{"node_ids":[1],"excluded":true}"#,
+        ),
+        (
+            "POST",
             "/api/split-at",
             r#"{"points":[{"node_id":1,"block_index":1}]}"#,
         ),
@@ -1599,7 +1604,7 @@ fn post_json(
 }
 
 #[test]
-fn chapter_break_and_split_routes_edit_the_session_and_refuse_pdf_projects() {
+fn chapter_routes_edit_the_session_and_refuse_pdf_projects() {
     use quire_core::model::{Block, Inline};
 
     let (tmp_root, host) = temp_host("chapter-routes");
@@ -1693,6 +1698,27 @@ fn chapter_break_and_split_routes_edit_the_session_and_refuse_pdf_projects() {
         assert_eq!(report["total_candidates"], total);
     }
 
+    let exclude = serde_json::json!({
+        "node_ids": [split["chapters"][1]["node_id"], split["chapters"][2]["node_id"]],
+        "excluded": true,
+    });
+    let (resp, changed) = post_json(
+        &state,
+        "/api/set-nodes-excluded",
+        &sid,
+        &exclude.to_string(),
+    );
+    assert!(resp.starts_with("HTTP/1.1 200 OK"), "{resp}");
+    assert_eq!(changed["updated"], 2);
+    let (resp, error) = post_json(
+        &state,
+        "/api/set-nodes-excluded",
+        &sid,
+        r#"{"node_ids":[1],"excluded":true}"#,
+    );
+    assert!(resp.starts_with("HTTP/1.1 400"), "{resp}");
+    assert_eq!(error["reason"], "would_empty_book");
+
     for (path, body, code) in [
         ("/api/split-at", split_body.as_str(), "stale_preview"),
         (
@@ -1727,6 +1753,10 @@ fn chapter_break_and_split_routes_edit_the_session_and_refuse_pdf_projects() {
         .unwrap();
     for (path, body) in [
         ("/api/chapter-breaks", r#"{"rule":"chapter_label"}"#),
+        (
+            "/api/set-nodes-excluded",
+            r#"{"node_ids":[1],"excluded":true}"#,
+        ),
         (
             "/api/split-at",
             r#"{"points":[{"node_id":1,"block_index":1}]}"#,

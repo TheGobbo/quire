@@ -8,7 +8,7 @@ import {
   buildChapterMarks, buildNodeMatchCounts, buildReviewGroups, extractSampleOccurrences,
   readChapterMatches, sharedCaptionNodes, type SampleOccurrenceItem,
 } from '@/features/editReview/editReviewModel';
-import { useEditScopeIds, useReviewSummary } from '@/features/editReview/EditScope';
+import { useReviewSummary } from '@/features/editReview/EditScope';
 import styles from './RibbonFind.module.css';
 
 /** The core's sample window cap. */
@@ -89,39 +89,32 @@ export function RibbonFind() {
     },
   });
 
-  const scopeNodeIds = useEditScopeIds();
   const findQuery = editTool.findQuery;
-  const caseSensitive = editTool.caseSensitive;
-  const wholeWord = editTool.wholeWord;
   const rescanToken = editTool.rescanToken;
   // A chapter jump already reads its matches. Reuse that scan until the query or book changes.
-  const scan = useMemo<RibbonFindScan | null>(
-    () => scopeNodeIds === null ? null : ({
+  const scan = useMemo<RibbonFindScan>(
+    () => ({
       query: {
-        scopeNodeIds,
         captionPlacements: true,
         find: findQuery,
         // A search has no replacement. An empty one would reject a full-title match.
         replace: '…',
-        caseSensitive,
-        wholeWord,
+        caseSensitive: false,
+        wholeWord: false,
         includeTitles: true,
       },
       version: structure?.state_version,
       rescanToken,
     }),
-    [
-      scopeNodeIds, findQuery, caseSensitive, wholeWord,
-      structure?.state_version, rescanToken,
-    ],
+    [findQuery, structure?.state_version, rescanToken],
   );
-  const scanCurrent = scan !== null && dryRun.data?.scan === scan && dryRun.data.chapterId === activeNodeId;
+  const scanCurrent = dryRun.data?.scan === scan && dryRun.data.chapterId === activeNodeId;
   useReviewSummary(isShown && findQuery && scanCurrent ? dryRun.data?.report : undefined);
   const { reset, run, cancel } = dryRun;
 
   useEffect(() => {
     if (!isShown || !structure) return;
-    if (!findQuery || !scan) {
+    if (!findQuery) {
       reset();
       patchEditTool({
         nodeMatchCounts: {},
@@ -156,7 +149,7 @@ export function RibbonFind() {
 
   // Sync counts and active-chapter inline marks into store for LeftPane + TextEditView.
   useEffect(() => {
-    if (!isShown || !findQuery || !scan) return;
+    if (!isShown || !findQuery) return;
     // A Text view click can land between the scan render and this effect. Keep the newer selection.
     if (storeApi.getState().editTool.currentOccurrenceKey !== editTool.currentOccurrenceKey) return;
     const data = dryRun.data;
@@ -194,9 +187,10 @@ export function RibbonFind() {
     if (!canStep || !dryRun.data || !groups.length) return;
     const next = matchIndex < 0 && delta < 0 ? chapterOccurrences.length - 1 : matchIndex + delta;
     if (!chapterOccurrences[next] && (groups.length > 1 || groupIndex < 0)) {
-      // Without a local match, start at the first or last match in scope.
-      const start = groupIndex < 0 && delta === -1 ? 0 : groupIndex;
-      const target = groups[(start + delta + groups.length) % groups.length];
+      // The sampled chapter can sit between matches, including outside the loaded tree.
+      const before = report?.preceding_match_nodes ?? 0;
+      const index = groupIndex >= 0 ? groupIndex + delta : delta === 1 ? before : before - 1;
+      const target = groups[(index + groups.length) % groups.length];
       run({ scan, chapterId: target.nodeId, step: delta });
       return;
     }

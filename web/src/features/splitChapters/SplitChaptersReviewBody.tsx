@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo } from 'react';
 import reviewStyles from '@/features/editReview/EditReview.module.css';
 import { visibleWhitespace } from '@/features/editReview/editReviewModel';
 import { useEditScopeIds } from '@/features/editReview/EditScope';
@@ -118,7 +118,7 @@ export function SplitChaptersReviewBody({
   const words = (count: number) => tp('chapterSplit.words', count, { count: formatNumber(count, 0) });
 
   const store = useStudioStoreApi();
-  const [splitting, setSplitting] = useState(false);
+  const { applying: splitting, setApplying: setSplitting } = slots;
   const points = useMemo(
     () => (report ? checkedSplitPoints(report, excludedKeys) : []),
     [report, excludedKeys],
@@ -285,13 +285,14 @@ export function SplitChaptersReviewBody({
     <ProofingReviewFrame
       slots={slots}
       tool={tool}
-      onClose={onClose}
+      hasFindings={Boolean(candidates?.length)}
       showingPreview={preview}
       setPreview={setPreview}
       refreshing={splitTool.scanPending}
       onRescan={() => void scanChapterBreaks({ force: true })}
       preview={
         <ProofingPreview
+          dialog={slots.dialog}
           visible={!slots.compact || preview}
           hit={hit}
           version={report?.state_version}
@@ -347,7 +348,7 @@ export function SplitChaptersReviewBody({
             </QButton>
           </>
         )}
-        <ProofingDraftsNote />
+        <ProofingDraftsNote dialog={slots.dialog} />
       </div>
 
       <ProofingReviewList

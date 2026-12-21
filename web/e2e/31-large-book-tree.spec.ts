@@ -100,6 +100,26 @@ test.describe('Large book chapter tree', () => {
   test.setTimeout(600_000);
 
   test('a 3,000-chapter tree mounts only the rows in view and keeps every behaviour', async ({ page }) => {
+    // Inspect both transports. A dialog-only tree read would leave the navigator window unchanged.
+    const fullReads: number[] = [];
+    await page.exposeFunction('recordTreeRead', (limit: number) => {
+      if (limit >= CHAPTERS) fullReads.push(limit);
+    });
+    await page.addInitScript(() => {
+      Worker.prototype.postMessage = new Proxy(Worker.prototype.postMessage, {
+        apply(post, worker, args) {
+          const limit = args[0]?.args?.[0]?.inspect_structure?.tree_limit;
+          if (limit) void (window as Window & { recordTreeRead: (n: number) => void }).recordTreeRead(limit);
+          return Reflect.apply(post, worker, args);
+        },
+      });
+    });
+    page.on('request', (request) => {
+      if (!request.url().endsWith('/mcp')) return;
+      const params = request.postDataJSON()?.params;
+      const limit = params?.arguments?.tree_limit;
+      if (params?.name === 'inspect_structure' && limit >= CHAPTERS) fullReads.push(limit);
+    });
     await openStudio(page, { width: 1366, height: 768 });
     await importEpubFromWelcome(
       page,
@@ -127,12 +147,20 @@ test.describe('Large book chapter tree', () => {
     await expectWindowed(page, 'one book scrolled to the end');
     await scrollPane(page, 0);
 
-    // Organize and Split into Books open without mounting the book in the Studio's tree, and without
-    // loading it: a full load would not show in the mounted rows, so count the loaded ones.
+    // The stepper needs only chapter reads. Organize makes a full request for its own list,
+    // which also proves the request counter is observing this runtime.
     await openTab(page, 'manuscript');
+    const position = page.getByTestId('text-chapter-position');
+    await expect(position).toHaveText('Ch. 1 / 3,000');
+    await page.getByTestId('text-next-chapter').click();
+    await expect(position).toHaveText('Ch. 2 / 3,000');
+    await page.getByTestId('text-prev-chapter').click();
+    await expect(position).toHaveText('Ch. 1 / 3,000');
+    expect(fullReads).toEqual([]);
     await page.getByTestId('ribbon-organize').click();
     const list = page.getByTestId('organize-list');
     await expect(list).toBeVisible({ timeout: 120_000 });
+    expect(fullReads.length).toBeGreaterThan(0);
     const mounted = list.locator('[data-testid^="organize-row-"]');
     expect(await mounted.count()).toBeLessThan(MAX_ROWS);
     await list.evaluate((el) => { el.scrollTop = el.scrollHeight; });

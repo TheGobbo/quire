@@ -117,7 +117,7 @@ export function TextDiffReviewBody({
   const activeNodeId = activeChapter?.node_id ?? selectedNodeId;
   const scopeNodeIds = useEditScopeIds();
 
-  const [applying, setApplying] = useState(false);
+  const { applying, setApplying } = slots;
   const applyingRef = useRef(false);
   const [manualRescan, setManualRescan] = useState(0);
   const requestRescan = useCallback(() => setManualRescan((n) => n + 1), []);
@@ -617,7 +617,7 @@ export function TextDiffReviewBody({
         setApplying(false);
       }
     },
-    [storeApi, requestRescan],
+    [storeApi, requestRescan, setApplying],
   );
 
   const applyScope = useCallback(
@@ -787,11 +787,12 @@ export function TextDiffReviewBody({
     <ProofingReviewFrame
       slots={slots}
       tool={mode}
-      onClose={onClose}
+      hasFindings={treeRows.length > 0}
       showingPreview={preview}
       setPreview={setPreview}
       preview={
         <ProofingPreview
+          dialog={slots.dialog}
           visible={!slots.compact || preview}
           hit={hit}
           version={scan?.state_version}
@@ -856,7 +857,7 @@ export function TextDiffReviewBody({
             {t('edit.selectAll')}
           </QButton>
         )}
-        <ProofingDraftsNote />
+        <ProofingDraftsNote dialog={slots.dialog} />
       </div>
 
       <ProofingReviewList

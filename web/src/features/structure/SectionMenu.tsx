@@ -6,6 +6,7 @@ import {
   findNodeSummary,
   findPrecedingSibling,
   nodeDisplayTitle,
+  printedNodeIds,
 } from '@/state/structureTree';
 import { type StudioStore, useStudioStoreApi } from '@/state/studioStore';
 import { More } from '@/ui/icons';
@@ -39,11 +40,13 @@ export function sectionMenuItems(
   t: Translate,
 ): QMenuItem<SectionAction>[] {
   const structure = s.structure;
-  const node = structure ? findNodeSummary(structure.tree, nodeId) : null;
-  if (!structure || !node) return [];
+  if (!structure) return [];
+  const chapter = surface === 'slip' && s.activeChapter?.node_id === nodeId ? s.activeChapter : null;
+  const node = chapter ? null : findNodeSummary(structure.tree, nodeId);
+  if (!chapter && !node) return [];
   const busy = s.structuralBusy;
   const testId = (action: SectionAction) => `section-menu-${action}-${nodeId}`;
-  if (node.children.length > 0) {
+  if (chapter?.is_container || node?.children.length) {
     return [
       { value: 'edit', label: t('section.editItem'), disabled: busy, testId: testId('edit') },
       {
@@ -61,9 +64,10 @@ export function sectionMenuItems(
   if (surface === 'row') {
     items.push({ value: 'edit', label: t('section.editItem'), disabled: busy, testId: testId('edit') });
   }
-  const canMerge = s.capabilities.can_typeset && node.can_merge_with_previous;
+  const canMerge = s.capabilities.can_typeset &&
+    (chapter ? chapter.prev_neighbor?.can_merge_up : node?.can_merge_with_previous);
   const drafts = Object.keys(s.textDrafts).length > 0;
-  const previous = canMerge ? findPrecedingSibling(structure.tree, nodeId) : null;
+  const previous = canMerge ? chapter?.prev_neighbor ?? findPrecedingSibling(structure.tree, nodeId) : null;
   items.push({
     value: 'merge',
     label: previous
@@ -77,7 +81,10 @@ export function sectionMenuItems(
     disabled: !canMerge || drafts || busy,
     testId: testId('merge'),
   });
-  if (s.capabilities.can_split_volumes && canStartBookAt(structure, nodeId)) {
+  const canSplit = chapter
+    ? structure.volumes.some((v) => (v.node_ids?.indexOf(nodeId) ?? -1) > 0)
+    : canStartBookAt(structure, nodeId);
+  if (s.capabilities.can_split_volumes && canSplit) {
     items.push({
       value: 'startBook',
       label: t('section.startBookHere'),
@@ -90,7 +97,7 @@ export function sectionMenuItems(
     items.push({ value: 'selectBlocks', label: t('edit.selectBlocks'), disabled: busy, testId: testId('selectBlocks') });
   }
   if (surface === 'row') {
-    const printed = new Set(structure.volumes.flatMap((v) => v.node_ids ?? []));
+    const printed = printedNodeIds(structure.volumes);
     const included = printed.size === 0 || printed.has(nodeId);
     items.push(
       included
@@ -124,7 +131,8 @@ export function runSectionAction(s: StudioStore, nodeId: number, action: Section
       void s.setNodeExcluded(nodeId, action === 'exclude');
       return;
     case 'divider': {
-      const node = s.structure && findNodeSummary(s.structure.tree, nodeId);
+      const node = s.activeChapter?.node_id === nodeId
+        ? s.activeChapter : s.structure && findNodeSummary(s.structure.tree, nodeId);
       if (node) s.setPageDesignTarget({ kind: 'divider_page', nodeId, title: nodeDisplayTitle(node) });
       return;
     }

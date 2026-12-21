@@ -6,8 +6,10 @@ import {
   findNodeSummary,
   findParentId,
   nodeDisplayTitle,
+  printedNodeIds,
 } from '@/state/structureTree';
 import type { StudioModal } from '@/state/store/types';
+import { nodeKindOptions } from '@/features/structure/nodeKinds';
 import { FullTreeDialog } from '@/features/FullTreeDialog';
 import { useDirtyForm, useDirtyGuard } from '@/features/useDirtyGuard';
 import { useI18n } from '@/i18n';
@@ -56,13 +58,6 @@ interface RenameForm {
   /** A container has no print inclusion of its own, so `included` does not count for it. */
   container: boolean;
 }
-
-const EMPTY_RENAME_FORM: RenameForm = {
-  title: '',
-  kind: 'chapter',
-  included: true,
-  container: false,
-};
 
 function renameFormDiffers(values: RenameForm, initial: RenameForm): boolean {
   return (
@@ -314,38 +309,49 @@ function RenameNodeDialog({
   onOpenChange: (open: boolean) => void;
 }) {
   const { t } = useI18n();
-  const { structure, updateNode, setNodeExcluded } = useStudioShallow((s) => ({
+  const { structure, active } = useStudioShallow((s) => ({
     structure: s.structure,
-    updateNode: s.updateNode,
-    setNodeExcluded: s.setNodeExcluded,
+    active: s.activeChapter?.node_id === nodeId ? s.activeChapter : null,
   }));
-
-  const selectedNode = useMemo(
-    () => (structure ? findNodeSummary(structure.tree, nodeId) : null),
-    [structure, nodeId],
+  if (!structure) return null;
+  const renderForm = (report: StructureReport) => {
+    const node = findNodeSummary(report.tree, nodeId) ?? active;
+    if (!node) return null;
+    const assigned = printedNodeIds(report.volumes);
+    return (
+      <RenameFormDialog
+        nodeId={nodeId}
+        onOpenChange={onOpenChange}
+        initial={{
+          title: node.title, kind: node.kind,
+          included: assigned.size === 0 || assigned.has(nodeId),
+          container: 'children' in node ? node.children.length > 0 : Boolean(node.is_container),
+        }}
+        placeholder={node.display_title ?? undefined}
+      />
+    );
+  };
+  const form = renderForm(structure);
+  if (form || !structure.tree_truncated) return form;
+  return (
+    <FullTreeDialog retainDuringRefresh title={t('structure.renameTitle')} testId="rename-node"
+      onClose={() => onOpenChange(false)}>
+      {renderForm}
+    </FullTreeDialog>
   );
-  const isSelectedContainer = Boolean(selectedNode && selectedNode.children.length > 0);
+}
 
-  const [initialState] = useState<{ form: RenameForm; placeholder: string | undefined }>(() => {
-    if (!selectedNode) {
-      return { form: EMPTY_RENAME_FORM, placeholder: undefined };
-    }
-    const assigned = new Set<number>();
-    for (const v of structure?.volumes ?? []) {
-      for (const nid of v.node_ids ?? []) assigned.add(nid);
-    }
-    return {
-      form: {
-        title: selectedNode.title,
-        kind: selectedNode.kind,
-        included: assigned.size === 0 || assigned.has(selectedNode.id),
-        container: selectedNode.children.length > 0,
-      },
-      placeholder: selectedNode.display_title ?? undefined,
-    };
-  });
+function RenameFormDialog({ nodeId, initial, placeholder, onOpenChange }: {
+  nodeId: number;
+  initial: RenameForm;
+  placeholder?: string;
+  onOpenChange: (open: boolean) => void;
+}) {
+  const { t } = useI18n();
+  const updateNode = useStudioSelector((s) => s.updateNode);
+  const setNodeExcluded = useStudioSelector((s) => s.setNodeExcluded);
 
-  const rename = useDirtyForm(initialState.form, renameFormDiffers);
+  const rename = useDirtyForm(initial, renameFormDiffers);
   const { title: renameTitle, kind: renameKind, included: renameIncluded } = rename.values;
   const [renamePending, runRename] = useInFlight();
   const renameGuard = useDirtyGuard(rename.dirty, undefined, rename.isDirty);
@@ -360,7 +366,7 @@ function RenameNodeDialog({
     runRename(async () => {
       const title = renameTitle.trim();
       const was = rename.initial;
-      if (!selectedNode || !renameHasChanges || (was.title.trim() !== '' && !title)) {
+      if (!renameHasChanges || (was.title.trim() !== '' && !title)) {
         return;
       }
       const titleChanged = title !== was.title.trim();
@@ -408,7 +414,7 @@ function RenameNodeDialog({
         label={t('structure.nodeTitle')}
         value={renameTitle}
         readOnly={renamePending}
-        placeholder={initialState.placeholder}
+        placeholder={placeholder}
         testId="rename-node-title"
         onChange={(title) => rename.update((prev) => ({ ...prev, title }))}
         onEnter={() => void submitRename()}
@@ -419,16 +425,9 @@ function RenameNodeDialog({
         disabled={renamePending}
         testId="rename-node-kind"
         onChange={(kind) => rename.update((prev) => ({ ...prev, kind }))}
-        options={[
-          { value: 'front_matter', label: t('structure.kind.front_matter') },
-          { value: 'part', label: t('structure.kind.part') },
-          { value: 'volume', label: t('structure.kind.volume') },
-          { value: 'book', label: t('structure.kind.book') },
-          { value: 'chapter', label: t('structure.kind.chapter') },
-          { value: 'back_matter', label: t('structure.kind.back_matter') },
-        ]}
+        options={nodeKindOptions(rename.initial.kind, rename.initial.container, t)}
       />
-      {!isSelectedContainer && (
+      {!rename.initial.container && (
         <QCheckbox
           label={t('structure.includeInPrint')}
           checked={renameIncluded}

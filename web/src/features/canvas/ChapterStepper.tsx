@@ -1,19 +1,14 @@
-import { useMemo } from 'react';
 import type { ChapterView } from '@/client/types';
-import { useFullTree } from '@/features/useFullTree';
 import { useI18n } from '@/i18n';
-import { collectLeafIds, nodeDisplayTitle } from '@/state/structureTree';
-import { useStudioShallow } from '@/state/studioStore';
+import { nodeDisplayTitle } from '@/state/structureTree';
+import { useStudioSelector } from '@/state/studioStore';
 import { QButton } from '@/ui';
 import { ChevronLeft, ChevronRight } from '@/ui/icons';
 
 export function ChapterStepper({ chapter }: { chapter: ChapterView }) {
   const { t, formatNumber } = useI18n();
-  const { report } = useFullTree();
-  const tree = report?.tree;
-  const selectNode = useStudioShallow((s) => s.selectNode);
-  const leaves = useMemo(() => collectLeafIds(tree ?? []), [tree]);
-  const position = leaves.indexOf(chapter.node_id) + 1;
+  const selectNode = useStudioSelector((s) => s.selectNode);
+  const { chapter_position: position, total_chapters: total } = chapter;
   const button = (previous: boolean) => {
     const neighbor = previous ? chapter.prev_neighbor : chapter.next_neighbor;
     const label = t(previous ? 'edit.previousChapter' : 'edit.nextChapter');
@@ -34,8 +29,8 @@ export function ChapterStepper({ chapter }: { chapter: ChapterView }) {
     <>
       {button(true)}
       <span data-testid="text-chapter-position">
-        {position > 0
-          ? t('edit.chapterPosition', { current: formatNumber(position, 0), total: formatNumber(leaves.length, 0) })
+        {position && total
+          ? t('edit.chapterPosition', { current: formatNumber(position, 0), total: formatNumber(total, 0) })
           : t('structure.kind.chapter')}
       </span>
       {button(false)}

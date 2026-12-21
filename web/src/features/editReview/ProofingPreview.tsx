@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { QuireError, type ChapterBreakCandidate, type ChapterView } from '@/client/types';
 import { humanizeError } from '@/client/humanizeError';
+import { openTextCanvas } from '@/features/canvas/openTextCanvas';
 import { InlineRuns } from '@/features/canvas/InlineRuns';
 import { alignAttr, headingClass, ReadOnlyBlockContent } from '@/features/canvas/ReadOnlyBlockContent';
 import paper from '@/features/canvas/TextEditView.module.css';
@@ -10,8 +11,8 @@ import { readChapterBlocks } from '@/state/store/chapterWindow';
 import { splitCandidateKey } from '@/state/store/helpers';
 import type { EditToolState } from '@/state/store/types';
 import { nodeDisplayTitle } from '@/state/structureTree';
-import { useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
-import { QButton, QPendingSpinner, QSegmentedControl, scrollElementIntoContainer } from '@/ui';
+import { useStudioSelector, useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
+import { QButton, type QDialogActions, QPendingSpinner, QSegmentedControl, scrollElementIntoContainer } from '@/ui';
 import { ChevronLeft, ChevronRight } from '@/ui/icons';
 import styles from './EditReview.module.css';
 
@@ -22,6 +23,7 @@ interface Hit {
 }
 
 interface PreviewProps {
+  dialog: QDialogActions;
   hit?: Hit;
   version?: number;
   position: number;
@@ -49,7 +51,7 @@ function usePreviewChapter(hit: Hit | undefined, version: number | undefined) {
     if (!client || nodeId === undefined) return;
     let cancelled = false;
     const current = () => !cancelled && store.getState().projectGen === projectGen;
-    void readChapterBlocks(client, nodeId, 80, offset).then((chapter) => {
+    void readChapterBlocks(client, nodeId, 80, offset, false).then((chapter) => {
       if (!current() || chapter.node_id !== nodeId) return;
       if (chapter.state_version != null && version != null && chapter.state_version !== version) {
         setResult({ request, error: new QuireError('Chapter changed', 'stale_preview') });
@@ -66,15 +68,11 @@ function usePreviewChapter(hit: Hit | undefined, version: number | undefined) {
 }
 
 export function ProofingPreview({
-  hit, version, position, total, visible, pending, busy, excluded, marks, candidates, onPick, onToggle, onStep,
+  dialog, hit, version, position, total, visible, pending, busy, excluded, marks, candidates, onPick, onToggle, onStep,
 }: PreviewProps) {
   const { t, formatNumber } = useI18n();
-  const { layout, jumpToBlock, patchEditTool, setProofingTool } = useStudioShallow((s) => ({
-    layout: s.volumeSettings?.layout,
-    jumpToBlock: s.jumpToBlock,
-    patchEditTool: s.patchEditTool,
-    setProofingTool: s.setProofingTool,
-  }));
+  const store = useStudioStoreApi();
+  const layout = useStudioSelector((s) => s.volumeSettings?.layout);
   const [view, setView] = useState<'now' | 'after'>('now');
   const stage = useRef<HTMLDivElement>(null);
   const result = usePreviewChapter(visible ? hit : undefined, version);
@@ -135,12 +133,8 @@ export function ProofingPreview({
           onClick={() => onToggle(hit.key, skipped)}>
           {t(skipped ? 'edit.restore' : 'edit.skip')}
         </QButton>
-        <QButton variant="secondary" size="xs" testId="proof-open-text" disabled={busy} onClick={() => {
-          // The explicit destination takes precedence over the ribbon's first match.
-          patchEditTool({ findQuery: '' });
-          setProofingTool(null);
-          void jumpToBlock(hit.nodeId, hit.blockIndex ?? 0);
-        }}>
+        <QButton variant="secondary" size="xs" testId="proof-open-text" disabled={busy}
+          onClick={() => dialog.requestCloseAnd(() => void openTextCanvas(store, hit.nodeId, hit.blockIndex ?? 0))}>
           {t('edit.openText')}
         </QButton>
       </div>
@@ -165,7 +159,9 @@ export function ProofingPreview({
                     }}
                   />
                 )}
-                <div className={b.kind === 'heading' ? paper.msProse + ' ' + headingClass(b.heading_level) : paper.msProse} data-align={alignAttr(b.align)}>
+                <div className={[paper.msProse,
+                  b.kind === 'heading' ? headingClass(b.heading_level) : b.kind === 'preformatted' ? paper.msPre : '',
+                ].join(' ')} data-align={alignAttr(b.align)}>
                   <ReadOnlyBlockContent
                     {...review}
                     block={b}

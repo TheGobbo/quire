@@ -10,7 +10,7 @@ import {
 } from '@/ui/icons';
 import { isIllustrationWarning } from '@/features/panels/inspectorWarnings';
 import { useI18n } from '@/i18n';
-import { bulkBoilerplateIds } from '@/state/structureTree';
+import { bulkBoilerplateIds, printedNodeIds } from '@/state/structureTree';
 import { useStudioShallow } from '@/state/studioStore';
 import { QBadgedIcon, QButton, QToolbar, QToolbarGroup, QToolbarSeparator } from '@/ui';
 import { RibbonFind } from './RibbonFind';
@@ -60,7 +60,7 @@ export function ManuscriptTab({ inSheet = false }: { inSheet?: boolean } = {}) {
   const hasProject = Boolean(structure);
   const boilerplateCount = useMemo(() => {
     const candidates = [...bulkBoilerplateIds(structure?.boilerplate_candidates ?? [])];
-    const printed = new Set(structure?.volumes.flatMap((v) => v.node_ids ?? []));
+    const printed = printedNodeIds(structure?.volumes);
     if (printed.size === 0) return candidates.length;
     return candidates.filter((id) => printed.has(id)).length;
   }, [structure]);
@@ -143,7 +143,7 @@ export function ManuscriptTab({ inSheet = false }: { inSheet?: boolean } = {}) {
           disabled={!canTypeset || structuralBusy}
           testId="ribbon-organize"
           onClick={() => setOrganizeOpen(true)}
-          {...cmdLabel(t('organize.command'))}
+          {...cmdLabel(t('organize.title'))}
         />
       </QToolbarGroup>
 

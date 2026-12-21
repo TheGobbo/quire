@@ -34,9 +34,12 @@ export async function readChapterBlocks(
   nodeId: number,
   count: number,
   start = 0,
+  includeNeighbors = true,
 ): Promise<ChapterView> {
-  const read = (offset: number, limit: number) =>
-    client.readChapter(nodeId, offset, Math.min(READ_SIZE, limit), STUDIO_READ_CHAPTER_OPTS);
+  const read = (offset: number, limit: number, neighbors = includeNeighbors) =>
+    client.readChapter(nodeId, offset, Math.min(READ_SIZE, limit), {
+      ...STUDIO_READ_CHAPTER_OPTS, includeNeighbors: neighbors,
+    });
   for (let attempt = 0; attempt < 2; attempt++) {
     let window = await read(start, count);
     // Undo or deletion may have removed the entire tail of a chapter.
@@ -47,7 +50,7 @@ export async function readChapterBlocks(
     const blocks = [...window.blocks];
     const needed = Math.min(count, window.total_blocks - start);
     while (blocks.length < needed) {
-      const next = await read(start + blocks.length, needed - blocks.length);
+      const next = await read(start + blocks.length, needed - blocks.length, false);
       if (!sameRevision(window, next) || !next.blocks.length) break;
       blocks.push(...next.blocks);
     }
@@ -64,9 +67,9 @@ export function readChapterAt(client: QuireClient, nodeId: number, index: number
     : readChapterBlocks(client, nodeId, PAGE, index - PAGE / 2);
 }
 
-export function rereadChapter(client: QuireClient, nodeId: number, current?: ChapterView | null) {
-  if (!current || current.node_id !== nodeId) return readChapterBlocks(client, nodeId, PAGE);
-  return readChapterBlocks(client, nodeId, Math.max(PAGE, current.blocks.length), firstBlock(current));
+export function rereadChapter(client: QuireClient, nodeId: number, current?: ChapterView | null, includeNeighbors = true) {
+  if (!current || current.node_id !== nodeId) return readChapterBlocks(client, nodeId, PAGE, 0, includeNeighbors);
+  return readChapterBlocks(client, nodeId, Math.max(PAGE, current.blocks.length), firstBlock(current), includeNeighbors);
 }
 
 /** Older image reports name the chapter alone. Scan it without retaining every prior block. */
@@ -77,10 +80,10 @@ export async function findImageWindow(
   let chapter = first;
   while (isCurrent()) {
     const match = chapter.blocks.find((b) => b.kind === 'image' && b.asset_id?.trim() === assetId);
-    if (match) return { chapter, index: match.index };
+    if (match) return { chapter: { ...first, blocks: chapter.blocks }, index: match.index };
     const start = blockEnd(chapter);
     if (!chapter.blocks.length || start >= first.total_blocks) return { chapter: first };
-    chapter = await readChapterBlocks(client, nodeId, READ_SIZE, start);
+    chapter = await readChapterBlocks(client, nodeId, READ_SIZE, start, false);
     if (!sameRevision(first, chapter) || firstBlock(chapter) !== start) {
       throw new QuireError('Chapter changed while reading', 'stale_preview');
     }
@@ -96,12 +99,12 @@ export async function extendChapter(client: QuireClient, current: ChapterView, e
   if (newStart === start && newEnd === end) return current;
   const offset = earlier ? newStart : end;
   const count = earlier ? start - newStart : newEnd - end;
-  const chunk = await client.readChapter(current.node_id, offset, count, STUDIO_READ_CHAPTER_OPTS);
+  const chunk = await client.readChapter(current.node_id, offset, count, { ...STUDIO_READ_CHAPTER_OPTS, includeNeighbors: false });
   if (!sameRevision(current, chunk) || chunk.blocks.length !== count) {
     return readChapterBlocks(client, current.node_id, newEnd - newStart, newStart);
   }
   return {
-    ...chunk,
+    ...current,
     blocks: earlier ? [...chunk.blocks, ...current.blocks] : [...current.blocks, ...chunk.blocks],
   };
 }

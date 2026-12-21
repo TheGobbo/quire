@@ -518,6 +518,14 @@ fn handle_single_request(
             reply,
             CoreCommand::FindChapterBreaks,
         ),
+        ("POST", "/api/set-nodes-excluded") => handle_session_command(
+            stream,
+            &body,
+            req_session_id,
+            state,
+            reply,
+            CoreCommand::SetNodesExcluded,
+        ),
         ("POST", "/api/split-at") => handle_session_command(
             stream,
             &body,
@@ -1417,7 +1425,7 @@ fn handle_impose_preview(
 }
 
 /// Runs one session command whose arguments are the whole JSON body, answering with its
-/// output. Chapter breaks and multi-point splits travel this way: neither is an agent tool.
+/// output. Studio-only commands use this route without adding agent tools.
 fn handle_session_command<A>(
     stream: &mut TcpStream,
     body: &[u8],

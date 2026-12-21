@@ -15,7 +15,7 @@ import type {
   StructureReport,
 } from '@/client/types';
 import type { EditTextMark, EditToolState, StudioState } from '@/state/store/types';
-import { collectLeafIds, findNodeSummary, nodeDisplayTitle } from '@/state/structureTree';
+import { collectLeafIds, findNodeSummary, nodeDisplayTitle, printedNodeIds } from '@/state/structureTree';
 
 /** A part heading has no chapter of its own. Scoping to it would search its children. */
 export function editChapterId({
@@ -44,7 +44,7 @@ export function editScopeIds(
 export function excludedReviewNodes(groups: ReviewGroupRow[], structure: StructureReport | null) {
   const excluded = new Set<number>();
   if (!structure || !groups.length) return excluded;
-  const printed = new Set(structure.volumes.flatMap((v) => v.node_ids ?? []));
+  const printed = printedNodeIds(structure.volumes);
   if (!printed.size) return excluded;
   const leaves = new Set(collectLeafIds(structure.tree));
   for (const { nodeId, isContainer } of groups) {

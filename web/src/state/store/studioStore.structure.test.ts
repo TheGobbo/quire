@@ -66,11 +66,10 @@ describe('structural writes', () => {
       vi.mocked(client.inspectStructure).mockResolvedValue({
         ...before, state_version: before.state_version + 1, undo_depth: 1,
       });
-      const change = vi.mocked(client.setNodeExcluded)
-        .mockResolvedValueOnce(true)
+      const change = vi.mocked(client.setNodesExcluded)
         .mockRejectedValueOnce(new QuireError('lost reply', 'network_error'));
       expect(await store.getState().setNodeExcluded([1, 2, 3], true)).toBe(false);
-      expect(change.mock.calls).toEqual([[1, true], [2, true]]);
+      expect(change.mock.calls).toEqual([[[1, 2, 3], true]]);
       expect(store.getState().structure?.undo_depth).toBe(1);
       expect(store.getState().lastError).toBe('lost reply');
       expect(client.setPhysicalSplits).not.toHaveBeenCalled();
@@ -83,15 +82,15 @@ describe('structural writes', () => {
     const { client, handle, store } = await openStore();
     try {
       let finish!: () => void;
-      const change = vi.mocked(client.setNodeExcluded).mockImplementationOnce(() =>
-        new Promise((resolve) => { finish = () => resolve(true); }),
+      const change = vi.mocked(client.setNodesExcluded).mockImplementationOnce(() =>
+        new Promise((resolve) => { finish = () => resolve(2); }),
       );
       const pending = store.getState().setNodeExcluded([1, 2], true);
       expect(await store.getState().setNodeExcluded(2, true)).toBe(false);
       store.setState((s) => ({ projectGen: s.projectGen + 1 }));
       finish();
       expect(await pending).toBe(false);
-      expect(change).toHaveBeenCalledExactlyOnceWith(1, true);
+      expect(change).toHaveBeenCalledExactlyOnceWith([1, 2], true);
     } finally {
       handle.dispose();
     }

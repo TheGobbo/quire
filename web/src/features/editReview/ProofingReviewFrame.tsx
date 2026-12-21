@@ -2,9 +2,9 @@ import { createPortal } from 'react-dom';
 import { type ReactNode, type Ref, useEffect, useMemo, useRef, useState } from 'react';
 import { useI18n } from '@/i18n';
 import { ruleAwaitsText } from '@/state/store/helpers';
-import { type ProofingTool, useStudioShallow } from '@/state/studioStore';
+import { type ProofingTool, useStudioSelector, useStudioShallow } from '@/state/studioStore';
 import {
-  QButton, QPendingSpinner, QSegmentedControl, QWindowedList, type QWindowedListHandle,
+  QButton, type QDialogActions, QPendingSpinner, QSegmentedControl, QWindowedList, type QWindowedListHandle,
 } from '@/ui';
 import { ChevronDown, ChevronRight, RefreshCw } from '@/ui/icons';
 import { EditScope } from './EditScope';
@@ -20,6 +20,9 @@ export interface ProofingReviewBodyProps<T extends ProofingTool> {
   tool: T;
   slots: {
     compact: boolean;
+    applying: boolean;
+    setApplying: (pending: boolean) => void;
+    dialog: QDialogActions;
     header: HTMLElement | null;
     footer: HTMLElement | null;
     mobileSwitcher: ReactNode;
@@ -27,7 +30,8 @@ export interface ProofingReviewBodyProps<T extends ProofingTool> {
   onClose: () => void;
 }
 
-interface FrameProps extends ProofingReviewBodyProps<ProofingTool> {
+interface FrameProps extends Omit<ProofingReviewBodyProps<ProofingTool>, 'onClose'> {
+  hasFindings: boolean;
   refreshing: boolean;
   onRescan: () => void;
   intro?: ReactNode;
@@ -43,7 +47,7 @@ interface FrameProps extends ProofingReviewBodyProps<ProofingTool> {
 
 function ProofingRescanButton({ tool, refreshing, onRescan }: Pick<FrameProps, 'tool' | 'refreshing' | 'onRescan'>) {
   const { t } = useI18n();
-  const disabled = useStudioShallow((s) => tool === 'chapters'
+  const disabled = useStudioSelector((s) => tool === 'chapters'
     ? ruleAwaitsText(s.splitTool.rule)
     : tool === 'find' && !s.editTool.findQuery);
   return (
@@ -61,13 +65,14 @@ function ProofingRescanButton({ tool, refreshing, onRescan }: Pick<FrameProps, '
 }
 
 export function ProofingReviewFrame({
-  tool, onClose, slots, refreshing, onRescan, intro, scopeNote, rules, rulesSummary,
+  tool, hasFindings, slots, refreshing, onRescan, intro, scopeNote, rules, rulesSummary,
   primaryAction, children, preview, showingPreview, setPreview,
 }: FrameProps) {
   const { t } = useI18n();
-  const setProofingTool = useStudioShallow((s) => s.setProofingTool);
-  const { compact, header, footer, mobileSwitcher } = slots;
-  const [rulesOpen, setRulesOpen] = useState(!compact || tool === 'find');
+  const setProofingTool = useStudioSelector((s) => s.setProofingTool);
+  const { compact, header, footer, mobileSwitcher, dialog, applying } = slots;
+  const [expanded, setRulesOpen] = useState<boolean>();
+  const rulesOpen = expanded ?? (tool === 'find' || (!compact && !hasFindings));
   const body = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const dialog = body.current?.closest<HTMLElement>('[role="dialog"]');
@@ -76,14 +81,19 @@ export function ProofingReviewFrame({
       if (!(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== 'f' || e.isComposing) return;
       if (!(e.target instanceof Element) || e.target.closest('[role="dialog"],[role="alertdialog"]') !== dialog) return;
       e.preventDefault();
-      setPreview(false);
-      setRulesOpen(true);
-      setProofingTool('find');
-      requestAnimationFrame(() => document.querySelector<HTMLInputElement>('#proofing-search')?.select());
+      if (applying) return;
+      const showFind = () => {
+        setPreview(false);
+        setRulesOpen(true);
+        setProofingTool('find');
+        requestAnimationFrame(() => document.querySelector<HTMLInputElement>('#proofing-search')?.select());
+      };
+      if (tool === 'find') showFind();
+      else slots.dialog.requestGuard(showFind);
     };
     dialog.addEventListener('keydown', find);
     return () => dialog.removeEventListener('keydown', find);
-  }, [setProofingTool, setPreview]);
+  }, [setProofingTool, setPreview, applying, tool, slots.dialog]);
 
   return (
     <>
@@ -93,7 +103,7 @@ export function ProofingReviewFrame({
       )}
       {footer && createPortal(
         <>
-          <QButton variant="secondary" size="sm" dialogDismiss testId="btn-edit-review-close" onClick={onClose}>
+          <QButton variant="secondary" size="sm" dialogDismiss testId="btn-edit-review-close" disabled={applying} onClick={dialog.requestClose}>
             {t('common.cancel')}
           </QButton>
           {primaryAction}
@@ -134,7 +144,9 @@ export function ProofingReviewFrame({
                 {t('edit.rulesHeading')}
                 <span className={styles.reviewRuleSummary} title={rulesSummary}>{rulesSummary}</span>
               </button>
-              {rulesOpen && rules}
+              {rulesOpen && (
+                <div onFocusCapture={() => setRulesOpen(true)}>{rules}</div>
+              )}
             </div>
             {children}
           </div>
@@ -147,13 +159,12 @@ export function ProofingReviewFrame({
   );
 }
 
-export function ProofingDraftsNote() {
+export function ProofingDraftsNote({ dialog }: { dialog: QDialogActions }) {
   const { tp } = useI18n();
-  const { textDraftCount, jumpToTextDraft, setProofingTool, patchEditTool } = useStudioShallow((s) => ({
+  const { textDraftCount, jumpToTextDraft, patchEditTool } = useStudioShallow((s) => ({
     textDraftCount: Object.keys(s.textDrafts).length,
     jumpToTextDraft: s.jumpToTextDraft,
     patchEditTool: s.patchEditTool,
-    setProofingTool: s.setProofingTool,
   }));
   if (textDraftCount === 0) return null;
   return (
@@ -162,11 +173,10 @@ export function ProofingDraftsNote() {
       size="xs"
       className={styles.reviewDraftsBtn}
       testId="edit-panel-drafts-note"
-      onClick={() => {
+      onClick={() => dialog.requestCloseAnd(() => {
         patchEditTool({ findQuery: '' });
-        setProofingTool(null);
         jumpToTextDraft();
-      }}
+      })}
     >
       {tp('edit.unsavedDraftsShort', textDraftCount)}
     </QButton>

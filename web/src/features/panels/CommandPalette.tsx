@@ -796,7 +796,7 @@ export function CommandPalette() {
       },
       {
         id: 'organize',
-        label: t('organize.command'),
+        label: t('organize.title'),
         group: gManuscript,
         hint: t('organize.tip'),
         keywords: 'organize chapters sections rename include exclude boilerplate merge',

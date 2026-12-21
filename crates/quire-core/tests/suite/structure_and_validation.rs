@@ -1653,6 +1653,40 @@ mod exclusion_restoration {
     }
 
     #[test]
+    fn bulk_exclusion_and_restoration_are_atomic_across_books() {
+        let mut session = common::make_session(make_flat_work(6, 8), false).unwrap();
+        session
+            .set_physical_splits(books(&[&[1, 2, 3], &[4, 5, 6]]))
+            .unwrap();
+        let original = session.project().unwrap().volumes.clone();
+        let depth = session.undo_depth();
+        let ids = vec![NodeId(5), NodeId(4), NodeId(2), NodeId(4)];
+        let err = session
+            .set_nodes_excluded(vec![NodeId(1), NodeId(4), NodeId(5), NodeId(6)], true)
+            .unwrap_err();
+        assert_eq!(
+            err.to_structured().reason,
+            Some(quire_core::error::ErrorReason::WouldEmptyBook)
+        );
+        assert_eq!(session.project().unwrap().volumes, original);
+        assert_eq!(session.undo_depth(), depth);
+        assert_eq!(session.set_nodes_excluded(ids.clone(), true).unwrap(), 3);
+        let partial = session.project().unwrap().volumes.clone();
+        assert_eq!(partial[0].node_ids, [NodeId(1), NodeId(3)]);
+        assert_eq!(partial[1].node_ids, [NodeId(6)]);
+        assert_eq!(session.set_nodes_excluded(ids.clone(), true).unwrap(), 0);
+        assert_eq!(session.undo_depth(), depth + 1);
+        session.undo().unwrap();
+        assert_eq!(session.project().unwrap().volumes, original);
+        session.redo().unwrap();
+        assert_eq!(session.project().unwrap().volumes, partial);
+        assert_eq!(session.set_nodes_excluded(ids, false).unwrap(), 3);
+        assert_eq!(session.project().unwrap().volumes, original);
+        session.undo().unwrap();
+        assert_eq!(session.project().unwrap().volumes, partial);
+    }
+
+    #[test]
     fn excluding_the_last_chapter_preserves_each_book_and_its_history() {
         use quire_core::error::{ErrorCode, ErrorReason};
         use quire_core::model::NodeKind;
@@ -7712,6 +7746,7 @@ fn core_command_wire_name(cmd: &CoreCommand) -> &'static str {
         CoreCommand::OrganizeLiterary(_) => "organize_literary",
         CoreCommand::FindChapterBreaks(_) => "find_chapter_breaks",
         CoreCommand::SetPhysicalSplits(_) => "set_physical_splits",
+        CoreCommand::SetNodesExcluded(_) => "set_nodes_excluded",
         CoreCommand::ReadChapter(_) => "read_chapter",
         CoreCommand::EditText(_) => "edit_text",
         CoreCommand::Undo => "undo",
@@ -7769,6 +7804,7 @@ fn every_json_core_command_parses_from_its_wire_form_and_byte_commands_do_not() 
         r#"{"find_chapter_breaks":{"rule":{"headings":{"levels":[1,2]}}}}"#,
         r#"{"set_physical_splits":{"explicit":{"splits":[{"title":"A","node_ids":[1]}],"subtitle_pattern":"Book {n}","dry_run":true,"expected_state_version":4}}}"#,
         r#"{"set_physical_splits":{"auto":{"node_ids":[1],"target_pages":300,"title_prefix":"P","respect_containers":false,"dry_run":false}}}"#,
+        r#"{"set_nodes_excluded":{"node_ids":[1,2],"excluded":true}}"#,
         r#"{"read_chapter":{"node_id":1,"offset":0,"limit":40,"format":"markup","include_inlines":true}}"#,
         r#"{"edit_text":{"edit_block":{"node_id":1,"block_index":0,"new_text":"x","format":"plain","align":"center"}}}"#,
         r#"{"edit_text":{"delete_blocks":{"node_id":1,"block_indices":[0,2]}}}"#,
@@ -7823,7 +7859,7 @@ fn every_json_core_command_parses_from_its_wire_form_and_byte_commands_do_not() 
     );
     assert_eq!(
         seen.len(),
-        32,
+        33,
         "every JSON command variant has a wire sample"
     );
 

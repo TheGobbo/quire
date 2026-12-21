@@ -747,7 +747,7 @@ impl QuireSession {
                     .ok_or(SessionError::UnsupportedForPdf("update_node"))?;
                 metadata_changed = update_node_metadata_with_detail(work, node_id, title, kind)?;
                 if let Some(excluded) = excluded {
-                    exclusion_change = self.set_exclusion_in_place(node_id, excluded)?;
+                    exclusion_change = self.set_exclusions_in_place(&[node_id], excluded)?.1;
                 }
                 if !metadata_changed && exclusion_change.is_none() {
                     return Ok(());
@@ -810,133 +810,172 @@ impl QuireSession {
         })
     }
 
-    /// Sets the print exclusion of node `node_id` within the caller's undo transaction.
-    /// Uses the canonical document reading order in `project.work`, preserves every
-    /// physical volume's settings, and refuses to empty a book by excluding its last chapter.
-    /// Returns the affected books, or None when the requested state is already set.
-    fn set_exclusion_in_place(
+    /// One history entry for the entire selection, including changes to book anchors.
+    pub fn set_nodes_excluded(
         &mut self,
-        node_id: NodeId,
+        node_ids: Vec<NodeId>,
         excluded: bool,
-    ) -> Result<Option<ExclusionChange>, SessionError> {
-        let anchor = self.exclusions.anchors.get(&node_id).copied();
-        let was_excluded = self.exclusions.ids.contains(&node_id);
-        let project = self.project_mut()?;
+    ) -> Result<usize, SessionError> {
+        let sw = Stopwatch::start();
+        let res = (|| {
+            self.require_editable_work("set_nodes_excluded")?;
+            let pending = self.begin_edit(self.capture_meta_snapshot("set_node_excluded"))?;
+            let result =
+                self.set_exclusions_in_place(&node_ids, excluded)
+                    .and_then(|(count, _)| {
+                        if count > 0 {
+                            self.project_mut()?.refresh_book_subtitles()?;
+                        }
+                        Ok(count)
+                    });
+            if matches!(result, Ok(0)) {
+                return result;
+            }
+            self.finish_structure_edit(Some(pending), result)
+        })();
+        self.record_result("set_nodes_excluded", &sw, res, |count| {
+            format!("updated {count} nodes")
+        })
+    }
+
+    /// Resolve the whole selection against one partition. Earlier changes in the selection
+    /// must not move a later chapter's restoration anchor or discard a book's settings.
+    fn set_exclusions_in_place(
+        &mut self,
+        ids: &[NodeId],
+        excluded: bool,
+    ) -> Result<(usize, Option<ExclusionChange>), SessionError> {
+        let project = self.project()?;
         let work = project
             .work()
             .ok_or(SessionError::UnsupportedForPdf("update_node"))?;
-        let node_map = work.node_map();
-        let Some(&target) = node_map.get(&node_id) else {
-            return Err(SessionError::NodeNotFound(node_id.0));
-        };
-        if target.blocks.is_empty() && !target.children.is_empty() {
-            return Err(SessionError::InvalidInput(format!(
-                "node {} is an empty container; set exclusion on individual content nodes",
-                node_id.0
-            )));
-        }
-
-        let all_leaves: Vec<NodeId> = work
-            .reading_order_nodes()
-            .into_iter()
-            .map(|n| n.id)
-            .collect();
-        let order_pos: HashMap<NodeId, usize> = all_leaves
-            .iter()
-            .enumerate()
-            .map(|(i, &id)| (id, i))
-            .collect();
-        let Some(&target_pos) = order_pos.get(&node_id) else {
-            return Err(SessionError::NodeNotFound(node_id.0));
-        };
-
-        // Expand every volume's node_ids to canonical leaf lists in O(N) total using `node_map`.
-        let mut vol_leaves: Vec<Vec<NodeId>> = Vec::with_capacity(project.volumes.len());
-        for vol in &project.volumes {
-            let expanded = crate::model::Work::expand_node_ids_with_map(&vol.node_ids, &node_map)
+        let nodes = work.node_map();
+        let mut books = Vec::new();
+        let mut owners = HashMap::new();
+        for (idx, vol) in project.volumes.iter().enumerate() {
+            let leaves = Work::expand_node_ids_with_map(&vol.node_ids, &nodes)
                 .map_err(SessionError::InvalidInput)?;
-            vol_leaves.push(expanded);
-        }
-        let owner = vol_leaves.iter().enumerate().find_map(|(book, ids)| {
-            ids.iter()
-                .position(|&id| id == node_id)
-                .map(|at| (book, at))
-        });
-        if owner.is_none() && excluded && !was_excluded {
-            // Marking a split gap as intentional clears a project-wide
-            // omission warning even though no book's page list changes.
-            self.exclusions.exclude(node_id, None);
-            return Ok(Some(ExclusionChange::AllBooks));
-        }
-        if owner.is_some() != excluded {
-            return Ok(None);
-        }
-        let continuations = Self::continuation_snapshot(project);
-        let numbers = project.chapter_numbers();
-
-        let id = if let Some((v_idx, at)) = owner {
-            let siblings = &mut vol_leaves[v_idx];
-            let vol = &mut project.volumes[v_idx];
-            // Removing a book also discards its inserts and settings. Only
-            // an explicit change to the physical splits should do that.
-            if siblings.len() == 1 {
-                return Err(SessionError::Rejected {
-                    reason: ErrorReason::WouldEmptyBook,
-                    message: format!(
-                        "cannot exclude the only printed chapter in book {}. Include another chapter or revise the book splits first.",
-                        vol.id
-                    ),
-                });
+            for &id in &leaves {
+                owners.entry(id).or_insert(idx);
             }
-            siblings.remove(at);
-            let anchor = siblings.get(at).or_else(|| siblings.last()).copied();
-            vol.node_ids = std::mem::take(siblings);
-            let id = vol.id;
-            self.exclusions.exclude(node_id, anchor);
-            id
+            books.push(leaves);
+        }
+        let mut targets = BTreeSet::new();
+        for &id in ids {
+            let node = nodes.get(&id).ok_or(SessionError::NodeNotFound(id.0))?;
+            if node.blocks.is_empty() && !node.children.is_empty() {
+                return Err(SessionError::InvalidInput(format!(
+                    "node {} is an empty container; set exclusion on individual content nodes",
+                    id.0
+                )));
+            }
+            // An intentional omission also resolves a previously unassigned split gap.
+            if owners.contains_key(&id) == excluded
+                || (excluded && !self.exclusions.ids.contains(&id))
+            {
+                targets.insert(id);
+            }
+        }
+        if targets.is_empty() {
+            return Ok((0, None));
+        }
+        let mut changed = BTreeSet::new();
+        let mut anchors = BTreeMap::new();
+        if excluded {
+            for (idx, book) in books.iter_mut().enumerate() {
+                let Some(last) = book.iter().rev().find(|id| !targets.contains(id)).copied() else {
+                    if book.is_empty() {
+                        continue;
+                    }
+                    return Err(SessionError::Rejected {
+                        reason: ErrorReason::WouldEmptyBook,
+                        message: format!(
+                            "cannot exclude the only printed chapter in book {}. Include another chapter or revise the book splits first.",
+                            project.volumes[idx].id
+                        ),
+                    });
+                };
+                let mut next = last;
+                for &id in book.iter().rev() {
+                    if targets.contains(&id) {
+                        changed.insert(idx);
+                        anchors.insert(id, next);
+                    } else {
+                        next = id;
+                    }
+                }
+                book.retain(|id| !targets.contains(id));
+            }
         } else {
-            if project.volumes.is_empty() {
+            if books.is_empty() {
                 return Err(SessionError::InvalidInput(
                     "no physical volumes available to include chapter".into(),
                 ));
             }
-            let before = vol_leaves
-                .iter()
-                .rposition(|ids| {
-                    ids.iter()
-                        .any(|id| order_pos.get(id).is_some_and(|&pos| pos < target_pos))
-                })
-                .unwrap_or(0);
-            let after = vol_leaves
-                .iter()
-                .position(|ids| {
-                    ids.iter()
-                        .any(|id| order_pos.get(id).is_some_and(|&pos| pos > target_pos))
-                })
-                .unwrap_or(vol_leaves.len() - 1);
-            let anchor_book =
-                anchor.and_then(|id| vol_leaves.iter().position(|ids| ids.contains(&id)));
-            let dest_idx = restoration_book(before, after, anchor_book);
-            let mut next_ids = std::mem::take(&mut vol_leaves[dest_idx]);
-            next_ids.push(node_id);
-            next_ids.sort_by_key(|id| order_pos.get(id).copied().unwrap_or(usize::MAX));
-            next_ids.dedup();
-            let vol = &mut project.volumes[dest_idx];
-            vol.node_ids = next_ids;
-            let id = vol.id;
-            self.exclusions.remove(&node_id);
-            if !was_excluded {
-                // Assigning a previously unclaimed chapter resolves the
-                // omission in the diagnostics of every book.
-                return Ok(Some(ExclusionChange::AllBooks));
+            // Bound each gap by the last book before it and the first book after it,
+            // even when physical books interleave in manuscript order.
+            let order = work.reading_order_nodes();
+            let mut after = books.len() - 1;
+            let mut following = HashMap::new();
+            for node in order.iter().rev() {
+                if let Some(&idx) = owners.get(&node.id) {
+                    after = after.min(idx);
+                } else if targets.contains(&node.id) {
+                    following.insert(node.id, after);
+                }
             }
-            id
+            let mut before = 0;
+            let mut restored = vec![Vec::new(); books.len()];
+            for node in order {
+                let id = node.id;
+                if let Some(&idx) = owners.get(&id) {
+                    before = before.max(idx);
+                    restored[idx].push(id);
+                } else if let Some(&after) = following.get(&id) {
+                    let anchor = self
+                        .exclusions
+                        .anchors
+                        .get(&id)
+                        .and_then(|a| owners.get(a))
+                        .copied();
+                    let dest = restoration_book(before, after, anchor);
+                    changed.insert(dest);
+                    restored[dest].push(id);
+                }
+            }
+            books = restored;
+        }
+        let effect = if ids.len() == 1
+            && changed.len() == 1
+            && (excluded || self.exclusions.ids.contains(&ids[0]))
+        {
+            ExclusionChange::Book {
+                id: project.volumes[*changed.first().expect("one changed book")].id,
+                continuations: Self::continuation_snapshot(project),
+                numbers: project.chapter_numbers(),
+            }
+        } else {
+            ExclusionChange::AllBooks
         };
-        Ok(Some(ExclusionChange::Book {
-            id,
-            continuations,
-            numbers,
-        }))
+        let project = self.project_mut()?;
+        for idx in changed {
+            project.volumes[idx].node_ids = std::mem::take(&mut books[idx]);
+        }
+        if excluded {
+            self.exclusions.anchors.retain(|_, anchor| {
+                if let Some(new) = anchors.get(anchor) {
+                    *anchor = *new;
+                }
+                !targets.contains(anchor)
+            });
+            self.exclusions.anchors.extend(anchors);
+            self.exclusions.ids.extend(&targets);
+        } else {
+            for id in &targets {
+                self.exclusions.remove(id);
+            }
+        }
+        Ok((targets.len(), Some(effect)))
     }
 
     /// Merges a leaf chapter onto the end of its immediately preceding leaf sibling (`DA-09`),
@@ -959,17 +998,10 @@ impl QuireSession {
                     return Err(SessionError::NodeNotFound(node_id.0));
                 }
                 if let Some(prev_id) = preceding_leaf_sibling_id(work, node_id) {
-                    let node_map = work.node_map();
-                    let mut owner_volumes: HashMap<NodeId, u32> = HashMap::new();
-                    for v in &project.volumes {
-                        let expanded = Work::expand_node_ids_with_map(&v.node_ids, &node_map)
-                            .unwrap_or_else(|_| v.node_ids.clone());
-                        for id in expanded {
-                            owner_volumes.entry(id).or_insert(v.id);
-                        }
-                    }
-                    let node_vol = owner_volumes.get(&node_id).copied();
-                    let prev_vol = owner_volumes.get(&prev_id).copied();
+                    let owners = work.owner_volume_indices(&project.volumes);
+                    let owner = |id| owners.get(&id).map(|&idx| project.volumes[idx].id);
+                    let node_vol = owner(node_id);
+                    let prev_vol = owner(prev_id);
                     match (prev_vol, node_vol) {
                         (Some(pv), Some(nv)) if pv != nv => {
                             return Err(SessionError::InvalidInput(format!(
@@ -1512,7 +1544,15 @@ impl QuireSession {
         offset: usize,
         limit: usize,
     ) -> Result<ChapterView, SessionError> {
-        self.read_chapter_with(node_id, offset, limit, ReadChapterOptions::default())
+        self.read_chapter_with(
+            node_id,
+            offset,
+            limit,
+            ReadChapterOptions {
+                include_neighbors: true,
+                ..Default::default()
+            },
+        )
     }
 
     pub fn read_chapter_with(
@@ -1541,28 +1581,29 @@ impl QuireSession {
             options,
         )
         .ok_or(SessionError::NodeNotFound(node_id.0))?;
-        let (mut prev, mut next) = crate::edit::chapter_neighbors(
-            work,
-            &project.volumes,
-            &project.image_overrides,
-            node_id,
-        );
+        if options.include_neighbors {
+            crate::edit::chapter_neighbors(
+                work,
+                &project.volumes,
+                &project.image_overrides,
+                &mut view,
+            );
+        }
+        let (prev, next) = (&mut view.prev_neighbor, &mut view.next_neighbor);
         // An untitled chapter is named in the language of the book that prints it.
         let untitled =
             |n: &Option<ChapterNeighbor>| n.as_ref().is_some_and(|n| n.title.trim().is_empty());
-        if view.display_title.is_some() || untitled(&prev) || untitled(&next) {
+        if view.display_title.is_some() || untitled(prev) || untitled(next) {
             let mut titles = work.resolved_titles_across(&project.volumes);
             if view.display_title.is_some() {
                 view.display_title = titles.remove(&node_id);
             }
-            for neighbor in [&mut prev, &mut next].into_iter().flatten() {
+            for neighbor in [prev, next].into_iter().flatten() {
                 if neighbor.title.trim().is_empty() {
                     neighbor.display_title = titles.remove(&neighbor.node_id);
                 }
             }
         }
-        view.prev_neighbor = prev;
-        view.next_neighbor = next;
         view.state_version = Some(self.state_version);
         Ok(view)
     }
@@ -1770,6 +1811,7 @@ impl QuireSession {
             }
             if opts.case_sensitive && find == replace {
                 return Ok(ReplaceReport {
+                    preceding_match_nodes: None,
                     dry_run,
                     replacements: 0,
                     affected_nodes: Vec::new(),

@@ -322,6 +322,7 @@ export type ChapterPreview = CoreChapterPreview & {
 export interface ReadChapterOptions {
   format?: TextFormat;
   includeInlines?: boolean;
+  includeNeighbors?: boolean;
 }
 
 export interface EditBlockOptions {
@@ -761,6 +762,7 @@ export interface QuireClient {
   ): Promise<SplitPreviewReport>;
   /** Sets print exclusion idempotently and returns the resulting state. */
   setNodeExcluded(nodeId: number, excluded: boolean): Promise<boolean>;
+  setNodesExcluded(nodeIds: number[], excluded: boolean): Promise<number>;
   autoSplitVolumes(opts: {
     nodeIds?: number[];
     targetPages: number;

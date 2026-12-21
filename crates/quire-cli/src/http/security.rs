@@ -49,7 +49,7 @@ pub(super) fn body_policy_for_route(method: &str, path: &str) -> RouteBodyPolicy
         ("POST", "/api/impose/preview" | "/api/initial-letters") => required(16 * 1024),
         ("POST", "/api/font-name") => required(4 * 1024),
         // A scope may list every node of the largest book.
-        ("POST", "/api/chapter-breaks") => required(256 * 1024),
+        ("POST", "/api/chapter-breaks" | "/api/set-nodes-excluded") => required(256 * 1024),
         // 5,000 split points of about 50 bytes each.
         ("POST", "/api/split-at") => required(512 * 1024),
         ("POST", "/api/shutdown") | ("POST", "/api/close") => RouteBodyPolicy {

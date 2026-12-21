@@ -417,6 +417,7 @@ fn typst_string_literals_preserve_numbered_inline_wrappers_nbsp_nested_emph_and_
             1,
             ReadChapterOptions {
                 format: TextFormat::Markup,
+                include_neighbors: false,
                 include_inlines: false,
             },
         )

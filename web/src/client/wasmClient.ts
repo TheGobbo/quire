@@ -963,6 +963,13 @@ export class WasmWorkerQuireClient implements QuireClient {
     });
   }
 
+  async setNodesExcluded(nodeIds: number[], excluded: boolean): Promise<number> {
+    const { updated } = await this.command<{ updated: number }>({
+      set_nodes_excluded: { node_ids: nodeIds, excluded },
+    });
+    return updated;
+  }
+
   mergeLiteraryWithPrevious(nodeId: NodeId): Promise<LiteraryMergeResult> {
     return this.command({ organize_literary: { merge_with_previous: { node_id: nodeId } } });
   }
@@ -1078,6 +1085,7 @@ export class WasmWorkerQuireClient implements QuireClient {
         limit,
         format: options?.format,
         include_inlines: options?.includeInlines,
+        include_neighbors: options?.includeNeighbors ?? true,
       },
     });
   }

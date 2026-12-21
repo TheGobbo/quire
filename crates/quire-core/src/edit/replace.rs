@@ -185,6 +185,10 @@ pub struct ReplaceReport {
     /// Monotonic session state version at the time this report was produced.
     #[serde(default)]
     pub state_version: u64,
+    // Number of matching nodes before the requested sample node, even if it has no hits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional))]
+    pub preceding_match_nodes: Option<usize>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -683,6 +687,7 @@ pub(crate) fn replace_text_with_budget(
     budget.check(work, growth)?;
 
     let mut report = ReplaceReport {
+        preceding_match_nodes: None,
         dry_run,
         replacements: 0,
         affected_nodes: Vec::new(),
@@ -709,6 +714,9 @@ pub(crate) fn replace_text_with_budget(
     ) -> usize {
         let mut subtree_sum = 0usize;
         for node in nodes {
+            if opts.samples.node_id == Some(node.id) {
+                report.preceding_match_nodes = Some(report.affected_nodes.len());
+            }
             let is_container = !node.children.is_empty();
             let in_scope = scope.map(|s| s.contains(&node.id)).unwrap_or(true);
             let mut own_count = 0usize;

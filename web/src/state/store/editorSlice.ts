@@ -1411,7 +1411,7 @@ export function createEditorSlice(
         const displayed = get().activeChapter;
         let version = opts.expectedStateVersion ?? get().structure?.state_version;
         if (base) {
-          const live = await client.readChapter(nodeId, blockIndex, 1, STUDIO_READ_CHAPTER_OPTS);
+          const live = await client.readChapter(nodeId, blockIndex, 1, { ...STUDIO_READ_CHAPTER_OPTS, includeNeighbors: false });
           if (gen !== get().projectGen) return null;
           const block = live.blocks.find((b) => b.index === blockIndex);
           if (
@@ -1487,7 +1487,7 @@ export function createEditorSlice(
           ? await readAfterWrite(gen, () => rereadChapter(client, nodeId, loaded))
           : hasText && draftKey in get().textDrafts
             ? await readAfterWrite(gen, () =>
-                client.readChapter(nodeId, blockIndex, 1, STUDIO_READ_CHAPTER_OPTS))
+                client.readChapter(nodeId, blockIndex, 1, { ...STUDIO_READ_CHAPTER_OPTS, includeNeighbors: false }))
             : undefined;
         if (gen !== get().projectGen) return res;
         if (full && isStillViewingNode() && sameWindow(loaded, get().activeChapter)) {

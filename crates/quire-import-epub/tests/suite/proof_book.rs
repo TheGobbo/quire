@@ -491,6 +491,7 @@ fn proof_book_markup_round_trip() {
                 200,
                 ReadChapterOptions {
                     format: TextFormat::Markup,
+                    include_neighbors: false,
                     include_inlines: true,
                 },
             )
@@ -563,6 +564,7 @@ fn proof_book_plain_edit_keeps_structure() {
             50,
             ReadChapterOptions {
                 format: TextFormat::Markup,
+                include_neighbors: false,
                 include_inlines: true,
             },
         )

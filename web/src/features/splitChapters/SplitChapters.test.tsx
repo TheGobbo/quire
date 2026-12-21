@@ -69,7 +69,8 @@ async function mount(candidates: ChapterBreakCandidate[] = BREAKS) {
 }
 
 it('switching the rule rescans the book and lists what the new rule finds', async () => {
-  const { client, find } = await mount();
+  const { client, find, showRules } = await mount();
+  await showRules(true);
   expect(find('split-candidate-1-9')).not.toBeNull();
   const select = find('split-rule-kind')!;
   await act(async () => {
@@ -200,7 +201,8 @@ it('the case switch sends the text typed inside the pause with the new case, in 
 });
 
 it('offers the length limit only to the rules the core says read block text', async () => {
-  const { find, state, store } = await mount();
+  const { find, state, store, showRules } = await mount();
+  await showRules(true);
   expect(find('split-max-chars')).not.toBeNull();
   await act(async () => state().setSplitRule({ headings: {} }));
   expect(find('split-max-chars')).toBeNull();

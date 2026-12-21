@@ -401,6 +401,7 @@ export function createMockClient(
       bounds: TEST_CONTRACT_BOUNDS,
     }),
     setNodeExcluded: async (_id, excluded) => excluded,
+    setNodesExcluded: async (ids) => ids.length,
     organizeLiteraryGroup: async () => 99,
     ungroupLiterary: async () => 2,
     updateNode: async () => undefined,
