@@ -2558,7 +2558,7 @@
   "warn.importUntitledPartsAndChapters": "{parts} e {chapters} tinham títulos vazios e mostram rótulos numerados até serem renomeados.",
   "toast.action.merge_literary_with_previous": "junção de capítulos",
   "toast.action.split_chapter": "divisão de capítulo",
-  "edit.finishDrafts": "Aplique ou descarte primeiro as edições de texto em aberto",
+  "edit.finishDrafts": "Aplique ou descarte primeiro os rascunhos de texto",
   "edit.waitForChange": "Aguarde a conclusão da alteração atual",
   "structure.saveDraftsFirst": "Aplique ou descarte os rascunhos de texto antes de mudar os limites dos capítulos",
   "toast.mergedWithPrevious": "Unido ao capítulo anterior",

@@ -87,7 +87,7 @@ const SCROLLER_QUERY =
   '[role="toolbar"], [data-q-slot="ribbon-toolbar"], [data-q-slot="ribbon-track"], [data-q-slot="tabs-list"]';
 const CONTRAST_ROOT_QUERY =
   '[data-testid="top-bar"], [data-q-slot="ribbon-toolbar"], [data-testid="status-bar"], [data-q-slot="dialog"], ' +
-  '[data-testid="left-pane"], aside, [data-testid="craft-inspector"], [data-q-audit-root]';
+  '[data-q-slot="popover"], [data-testid="left-pane"], aside, [data-testid="craft-inspector"], [data-q-audit-root]';
 const DISABLED_QUERY = ':disabled, [aria-disabled="true"]';
 const INTERACTIVE_CONTROL_QUERY =
   'button, input, select, textarea, a[href], [role="button"], [role="switch"], [role="checkbox"], ' +

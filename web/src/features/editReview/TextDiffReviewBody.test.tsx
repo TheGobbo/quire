@@ -30,7 +30,7 @@ function gate() {
 // of a reply, so the new version can be reviewed while Apply is still refreshing Spread.
 async function mount(
   mode: 'smart' | 'find',
-  hold?: 'initial' | 'sample' | 'chapter' | 'refusal' | 'unchanged' | 'silent' | 'totals' | 'secondChapter',
+  hold?: 'initial' | 'sample' | 'chapter' | 'refusal' | 'unchanged' | 'silent' | 'totals' | 'secondChapter' | 'more',
   source = '# Chapter\n\nFirst...\n\nSecond... near -- jetty.',
 ) {
   const engine = new WasmQuireSession();
@@ -81,6 +81,7 @@ async function mount(
     },
     applySmartTypography: async (opts) => {
       const { dryRun, samples, skip, only, rules, expectedStateVersion, scopeNodeIds } = opts;
+      if (hold === 'more' && samples?.offset) await reply.wait;
       return review({ edit_text: { smart_typography: {
         dry_run: dryRun, expected_state_version: expectedStateVersion, scope_node_ids: scopeNodeIds,
         options: { samples, skip, only, rules, caption_placements: opts.captionPlacements },
@@ -112,8 +113,10 @@ async function mount(
     host.remove();
     vi.useRealTimers();
   });
-  const click = (id: string) => act(async () => {
-    document.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`)!.click();
+  const click = (id: string, shiftKey = false) => act(async () => {
+    const target = document.querySelector<HTMLButtonElement>(`[data-testid="${id}"]`)!;
+    if (shiftKey) target.dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey }));
+    else target.click();
   });
   const scan = () => act(async () => { await vi.runOnlyPendingTimersAsync(); });
   const proof = () => Array.from(document.querySelectorAll('mark[data-ed-mark-key]'),
@@ -390,7 +393,10 @@ it('Escape and Cancel protect skipped hits and Apply holds all dismiss controls'
   for (const leave of [escape, () => click('btn-edit-review-close')]) {
     await leave();
     expect(onClose).not.toHaveBeenCalled();
-    expect(dialog.querySelector('[data-testid="dialog-dirty-guard"]')).not.toBeNull();
+    const guard = dialog.querySelector('[data-testid="dialog-dirty-guard"]')!;
+    expect(guard).not.toBeNull();
+    expect(arrow(guard)).toBe(false);
+    expect(arrow(guard, 'ArrowLeft')).toBe(false);
     await click('dialog-dirty-keep');
     expect(state().editTool.skippedKeys).toEqual(['1:1:0']);
   }
@@ -452,13 +458,9 @@ it.each(['find', 'smart'] as const)('%s steps in both directions and applies a c
   const unsubscribe = store.subscribe((next, prev) => {
     if (next.editTool.skippedKeys !== prev.editTool.skippedKeys) writes.push(next.editTool.skippedKeys);
   });
-  const shift = (index: number) => act(() => {
-    document.querySelector('[data-testid="edit-occ-check-1-' + index + '-0"]')!
-      .dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: true }));
-  });
-  shift(2);
+  await click('edit-occ-check-1-2-0', true);
   expect(writes).toEqual([['1:0:0', '1:1:0', '1:2:0']]);
-  shift(0);
+  await click('edit-occ-check-1-0-0', true);
   expect(writes[1]).toEqual([]);
   unsubscribe();
 });
@@ -470,14 +472,15 @@ it('leaves both arrows to focused editors, composite controls, chapter groups an
   const initial = state().editTool.currentOccurrenceKey;
   for (const key of ['ArrowLeft', 'ArrowRight']) {
     act(() => button.focus());
-    for (const modifier of ['ctrlKey', 'metaKey', 'altKey', 'isComposing']) {
+    for (const modifier of ['ctrlKey', 'metaKey', 'altKey', 'shiftKey', 'isComposing']) {
       expect(arrow(button, key, { [modifier]: true }), modifier).toBe(false);
     }
-    for (const control of ['input', 'textarea', 'select', 'contenteditable', 'radiogroup', 'tablist',
+    for (const control of ['input', 'textarea', 'select', 'contenteditable', 'plaintext-only', 'radiogroup', 'tablist',
       'menu', 'listbox', 'slider', 'treeitem', 'sticky']) {
       const el = document.createElement(['input', 'textarea', 'select'].includes(control) ? control : 'div');
       if (control === 'sticky') el.setAttribute('data-proof-group', '');
-      else if (control === 'contenteditable') el.setAttribute(control, 'true');
+      else if (control === 'contenteditable') el.setAttribute(control, '');
+      else if (control === 'plaintext-only') el.setAttribute('contenteditable', control);
       else if (el.tagName === 'DIV') el.setAttribute('role', control);
       if (control === 'treeitem') el.setAttribute('aria-expanded', 'false');
       el.tabIndex = 0;
@@ -497,4 +500,41 @@ it('does not consume arrows for a single hit', async () => {
   const paper = document.querySelector('[data-testid="proofing-paper"]')!;
   expect(arrow(paper)).toBe(false);
   expect(arrow(paper, 'ArrowLeft')).toBe(false);
+});
+
+it('leaves arrows on Matches until the compact preview is visible', async () => {
+  const media = window.matchMedia.bind(window);
+  const compact = vi.spyOn(window, 'matchMedia').mockImplementation((query) =>
+    media(query === '(max-width: 760px)' ? '(min-width: 1px)' : query),
+  );
+  onTestFinished(() => compact.mockRestore());
+  const { state, click } = await mount('smart');
+  const button = document.querySelector<HTMLElement>('[data-testid="btn-edit-review-close"]')!;
+  const step = () => {
+    act(() => button.focus());
+    return arrow(button);
+  };
+  expect(step()).toBe(false);
+  expect(state().editTool.currentOccurrenceKey).toBeNull();
+  await click('proofing-preview');
+  expect(step()).toBe(true);
+  await click('proofing-hits');
+  expect(step()).toBe(false);
+  expect(state().editTool.currentOccurrenceKey).toBe('1:1:0');
+});
+
+it.each(['collapsed', 'more', 'loading'])('starts a fresh range after a %s chapter boundary', async (gap) => {
+  const middle = gap === 'collapsed' ? 'Hidden...' : Array(21).fill('Change...').join('\n\n');
+  const { click, state, reply } = await mount('smart', gap === 'loading' ? 'more' : undefined,
+    `# One\n\nFirst...\n\nSecond...\n\n# Two\n\n${middle}\n\n# Three\n\nA...\n\nB...\n\nC...`);
+  await click('edit-occ-check-1-0-0');
+  if (gap !== 'collapsed') await click('edit-group-2');
+  // Stepping backwards reveals the last chapter even when the middle one fills the virtual list.
+  await click('proof-prev');
+  if (gap === 'loading') await click('edit-group-more-2');
+  await click('edit-occ-check-3-2-0', true);
+  expect(state().editTool.skippedKeys).toEqual(['1:0:0', '3:2:0']);
+  await click('edit-occ-check-3-0-0', true);
+  expect(state().editTool.skippedKeys).toEqual(['1:0:0', '3:2:0', '3:0:0', '3:1:0']);
+  await reply.release();
 });

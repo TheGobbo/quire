@@ -271,6 +271,7 @@
   --q-proof-after-bg: color-mix(in srgb, var(--q-ok) 14%, transparent);
   --q-proof-edge: color-mix(in srgb, currentColor 34%, transparent);
   --q-proof-active-bg: #f3c14b;
+  --q-proof-active-edge: #885812;
   --q-proof-active-ink: #252423;
   --q-danger-subtle: color-mix(in oklch, var(--q-danger) 11%, transparent);
   --q-danger-fill: var(--q-danger);
@@ -436,6 +437,7 @@
   --q-proof-after-bg: color-mix(in srgb, var(--q-ok) 20%, rgb(0 0 0 / 18%));
   --q-proof-edge: color-mix(in srgb, currentColor 42%, transparent);
   --q-proof-active-bg: #f0bd6a;
+  --q-proof-active-edge: #f8d593;
   --q-proof-active-ink: #1e1913;
   --q-danger-fill: #b31450;
   --q-danger-fill-hover: color-mix(in oklch, var(--q-danger-fill) 93%, white);

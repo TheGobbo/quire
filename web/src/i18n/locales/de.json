@@ -2558,7 +2558,7 @@
   "warn.importUntitledPartsAndChapters": "{parts} und {chapters} hatten leere Überschriften und zeigen nummerierte Bezeichnungen, bis du sie umbenennst.",
   "toast.action.merge_literary_with_previous": "Kapitel zusammenführen",
   "toast.action.split_chapter": "Kapitel teilen",
-  "edit.finishDrafts": "Zuerst offene Textänderungen anwenden oder verwerfen",
+  "edit.finishDrafts": "Zuerst die Entwürfe für den Text anwenden oder verwerfen",
   "edit.waitForChange": "Warte, bis die aktuelle Änderung abgeschlossen ist",
   "structure.saveDraftsFirst": "Vor dem Ändern der Kapitelgrenzen Textentwürfe anwenden oder verwerfen",
   "toast.mergedWithPrevious": "Mit dem vorigen Kapitel zusammengeführt",

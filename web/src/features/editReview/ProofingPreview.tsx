@@ -17,7 +17,7 @@ import { ChevronLeft, ChevronRight } from '@/ui/icons';
 import styles from './EditReview.module.css';
 
 const ARROW_CONTROLS = [
-  'input', 'textarea', 'select', '[contenteditable="true"]', '[role="radiogroup"]', '[role="tablist"]',
+  'input', 'textarea', 'select', '[contenteditable]:not([contenteditable="false"])', '[role="radiogroup"]', '[role="tablist"]',
   '[role="menu"]', '[role="listbox"]', '[role="slider"]', '[role="treeitem"][aria-expanded]', '[data-proof-group]',
 ].join(',');
 
@@ -88,21 +88,25 @@ export function ProofingPreview({
   const breaks = useMemo(() => new Map(candidates?.map((c) => [c.block_index, c])), [candidates]);
   const key = hit?.key;
   const block = hit?.blockIndex;
+  const step = useRef(onStep);
+  useLayoutEffect(() => { step.current = onStep; }, [onStep]);
   useEffect(() => {
+    if (!visible) return;
     const panel = stage.current?.closest<HTMLElement>('[role="dialog"]');
     if (!panel || !key || total < 2 || busy) return;
     const navigate = (event: KeyboardEvent) => {
       if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
-      if (event.altKey || event.ctrlKey || event.metaKey || event.isComposing || event.defaultPrevented) return;
+      if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.isComposing || event.defaultPrevented) return;
       const target = event.target;
       if (!(target instanceof Element) || target.closest('[role="dialog"],[role="alertdialog"]') !== panel) return;
+      if (panel.querySelector('[data-q-confirm="true"]')) return;
       if (target.closest(ARROW_CONTROLS) || document.activeElement?.closest(ARROW_CONTROLS)) return;
       event.preventDefault();
-      onStep(event.key === 'ArrowRight' ? 1 : -1);
+      step.current(event.key === 'ArrowRight' ? 1 : -1);
     };
     panel.addEventListener('keydown', navigate);
     return () => panel.removeEventListener('keydown', navigate);
-  }, [key, total, busy, onStep]);
+  }, [visible, key, total, busy]);
 
   useLayoutEffect(() => {
     const container = stage.current;

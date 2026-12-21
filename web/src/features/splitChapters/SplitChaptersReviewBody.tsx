@@ -8,14 +8,14 @@ import {
   ProofingReviewFrame,
   ProofingReviewList,
 } from '@/features/editReview/ProofingReviewFrame';
-import { useReviewList, useRevealHit } from '@/features/editReview/proofingReviewHooks';
+import { useReviewList, useReviewRange, useRevealHit } from '@/features/editReview/proofingReviewHooks';
 import { ProofingPreview } from '@/features/editReview/ProofingPreview';
 import { ToolIntro } from '@/features/panels/ToolIntro';
 import { useI18n } from '@/i18n';
 import { chapterBreakRuleKind, checkedSplitPoints, ruleAwaitsText, splitCandidateKey } from '@/state/store/helpers';
 import { findNodeDisplayTitle } from '@/state/structureTree';
 import { useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
-import { QBadge, QButton, QCheckbox, QPendingSpinner, useRangeSelection } from '@/ui';
+import { QBadge, QButton, QCheckbox, QPendingSpinner } from '@/ui';
 import { ChevronDown, ChevronRight } from '@/ui/icons';
 import {
   buildSplitRows,
@@ -106,9 +106,7 @@ export function SplitChaptersReviewBody({
     [byChapter, excludedSet, plan, openNodes],
   );
 
-  const selectable = useMemo(() => rows.flatMap((row) =>
-    row.kind === 'candidate' && !row.candidate.unavailable ? [row.key] : []), [rows]);
-  const { range, resetAnchor } = useRangeSelection(selectable, report);
+  const { range, resetAnchor } = useReviewRange(rows, report);
   useRevealHit(list, rows.findIndex((row) => row.key === hit?.key));
 
   const untitled = t('chapterSplit.untitled');
@@ -307,7 +305,7 @@ export function SplitChaptersReviewBody({
           excluded={excludedSet}
           candidates={hit && byChapter.get(hit.nodeId)}
           onPick={pick}
-          onToggle={(key, on) => checkSplitCandidates([key], on)}
+          onToggle={(key, on) => checkSplitCandidates(range(key, on).ids, on)}
           onStep={(delta) => {
             if (candidates?.length) pick(splitCandidateKey(candidates[(hitIndex + delta + candidates.length) % candidates.length]));
           }}

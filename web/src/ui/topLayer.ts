@@ -22,17 +22,15 @@ function isOwned(node: Node | null): boolean {
   return false;
 }
 
-function isFloatingMenuNode(node: Node | null): boolean {
-  if (!(node instanceof HTMLElement)) return false;
-  if (node.matches('[role="dialog"], [role="alertdialog"]')) return false;
-  if (
-    node.matches('[role="listbox"], [role="menu"], [data-slot="select-content"], [data-slot="menu-content"]') ||
-    node.closest('[role="listbox"], [role="menu"]') !== null
-  ) {
+const FLOATING_MENU_QUERY = '[role="listbox"], [role="menu"], [data-q-slot="popover"]';
+const MODAL_QUERY = '[role="dialog"]:not([data-q-slot="popover"]), [role="alertdialog"]';
+
+export function isFloatingMenuNode(node: Node | null): boolean {
+  if (!(node instanceof HTMLElement) || node.matches(MODAL_QUERY)) return false;
+  if (node.closest(FLOATING_MENU_QUERY) || node.matches('[data-slot="select-content"], [data-slot="menu-content"]')) {
     return true;
   }
-  if (node.querySelector('[role="dialog"], [role="alertdialog"]') !== null) return false;
-  return node.querySelector('[role="listbox"], [role="menu"]') !== null;
+  return !node.querySelector(MODAL_QUERY) && node.querySelector(FLOATING_MENU_QUERY) !== null;
 }
 
 function isNonMenuTopLayerNode(node: Node | null): boolean {

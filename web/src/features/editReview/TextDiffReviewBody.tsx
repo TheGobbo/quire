@@ -11,7 +11,7 @@ import { ToolIntro } from '@/features/panels/ToolIntro';
 import { useI18n } from '@/i18n';
 import { findNodeDisplayTitle } from '@/state/structureTree';
 import { useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
-import { QBadge, QButton, QCheckbox, QPendingSpinner, useRangeSelection, type CheckboxMeta, useSingleFlightDryRun } from '@/ui';
+import { QBadge, QButton, QCheckbox, QPendingSpinner, type CheckboxMeta, useSingleFlightDryRun } from '@/ui';
 import {
   buildChapterMarks,
   buildContainerPathMap,
@@ -36,7 +36,7 @@ import { useEditScopeIds, useReviewSummary } from './EditScope';
 import { EditRulesPane } from './EditRulesPane';
 import { ProofingPreview } from './ProofingPreview';
 import { type ProofingReviewBodyProps, ProofingDraftsNote, ProofingReviewFrame, ProofingReviewList } from './ProofingReviewFrame';
-import { useReviewList, useRevealHit } from './proofingReviewHooks';
+import { useReviewList, useReviewRange, useRevealHit } from './proofingReviewHooks';
 import styles from './EditReview.module.css';
 
 const GROUP_PAGE_SIZE = 20;
@@ -504,7 +504,7 @@ export function TextDiffReviewBody({
       });
       if (!open) continue;
       const page = nodePages[g.nodeId];
-      if (!page || page.scanKey !== scanKey || (page.loading && page.samples.length === 0)) {
+      if (!page || page.scanKey !== scanKey) {
         rows.push({ kind: 'loading', key: `loading-${g.nodeId}`, nodeId: g.nodeId });
         continue;
       }
@@ -519,7 +519,9 @@ export function TextDiffReviewBody({
           });
         }
       }
-      if (!page.loading && page.samples.length < page.total) {
+      if (page.loading) {
+        rows.push({ kind: 'loading', key: `loading-${g.nodeId}`, nodeId: g.nodeId });
+      } else if (page.samples.length < page.total) {
         rows.push({
           kind: 'more',
           key: `more-${g.nodeId}`,
@@ -566,9 +568,7 @@ export function TextDiffReviewBody({
     [nodePages, fetchNodeSamples, scanKey],
   );
 
-  const selectable = useMemo(() => treeRows.flatMap((row) =>
-    row.kind === 'change' ? [row.item.key] : []), [treeRows]);
-  const { range, resetAnchor } = useRangeSelection(selectable, scanKey);
+  const { range, resetAnchor } = useReviewRange(treeRows, scanKey);
   const toggleSkipOccurrence = (key: string, include: boolean, meta?: CheckboxMeta) => {
     const cur = storeApi.getState().editTool.skippedKeys;
     const skippedKeys = [...range(key, !include, meta).update(cur)];

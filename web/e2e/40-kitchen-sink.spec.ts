@@ -446,6 +446,7 @@ test('Shift extends the last checkbox gesture by pointer or Space without select
   await expect(all).toHaveAttribute('aria-checked', 'mixed');
   await item(2).click();
   await item(4).click({ modifiers: ['Shift'] });
+  await expect(item(4)).toBeFocused();
   await expect(all).toBeChecked();
   expect(await page.evaluate(() => window.getSelection()?.toString())).toBe('');
   await item(1).press('Shift+Space');
@@ -461,5 +462,9 @@ test('Shift extends the last checkbox gesture by pointer or Space without select
   await expect(item(4)).not.toBeChecked();
   await expect(item(3)).toBeChecked();
   await page.getByText('Ch. 1', { exact: true }).click({ modifiers: ['Shift'] });
+  await expect(item(1)).toBeFocused();
   await expect(all).toHaveAttribute('aria-checked', 'false');
+  await page.keyboard.press('Space');
+  await expect(item(1)).toBeChecked();
+  await expect(item(2)).not.toBeChecked();
 });

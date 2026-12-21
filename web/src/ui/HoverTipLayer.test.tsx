@@ -50,7 +50,7 @@ it('keeps a long-press tip up in proportion to its length', () => {
   }
 });
 
-it.each(['menu', 'listbox', 'popover'])('only a menu item can show a tip over an open %s', async (kind) => {
+it.each(['menu', 'listbox', 'popover'])('keeps background and item tips hidden over an open %s', async (kind) => {
   vi.useFakeTimers();
   const host = document.body.appendChild(document.createElement('div'));
   const root = createRoot(host);
@@ -75,7 +75,7 @@ it.each(['menu', 'listbox', 'popover'])('only a menu item can show a tip over an
       return host.querySelector('[role="tooltip"]')?.textContent;
     };
     expect(hover('button')).toBeUndefined();
-    expect(hover('span')).toBe(kind === 'menu' ? 'Apply open edits' : undefined);
+    expect(hover('span')).toBeUndefined();
     await act(async () => { root.render(<><HoverTipLayer /></>); });
     expect(host.querySelector('[role="tooltip"]')).toBeNull();
   } finally {

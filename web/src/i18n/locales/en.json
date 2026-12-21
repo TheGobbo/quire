@@ -2558,7 +2558,7 @@
   "warn.importUntitledPartsAndChapters": "{parts} and {chapters} had empty headings and show numbered labels until you rename them.",
   "toast.action.merge_literary_with_previous": "chapter merge",
   "toast.action.split_chapter": "chapter split",
-  "edit.finishDrafts": "Apply or discard open text edits first",
+  "edit.finishDrafts": "Apply or discard text drafts first",
   "edit.waitForChange": "Wait for the current change to finish",
   "structure.saveDraftsFirst": "Apply or discard text drafts before changing chapter boundaries",
   "toast.mergedWithPrevious": "Merged into the previous chapter",

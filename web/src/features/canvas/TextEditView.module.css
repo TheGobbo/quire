@@ -479,7 +479,7 @@
 .proofingPaper .edHitCurrent {
   background: var(--q-proof-active-bg);
   color: var(--q-proof-active-ink);
-  box-shadow: 0 0 0 2px var(--q-proof-active-bg);
+  box-shadow: 0 0 0 2px var(--q-proof-active-bg), 0 0 0 3px var(--q-proof-active-edge);
 }
 
 .proofingPaper .edHitCurrent.edHitSkipped {

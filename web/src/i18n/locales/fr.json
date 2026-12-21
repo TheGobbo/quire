@@ -2558,7 +2558,7 @@
   "warn.importUntitledPartsAndChapters": "{parts} et {chapters} avaient des titres vides et affichent des libellés numérotés jusqu’à ce que vous les renommiez.",
   "toast.action.merge_literary_with_previous": "fusion de chapitres",
   "toast.action.split_chapter": "scission de chapitre",
-  "edit.finishDrafts": "Appliquez ou abandonnez d’abord les modifications de texte en cours",
+  "edit.finishDrafts": "Appliquez ou abandonnez d’abord les brouillons de texte",
   "edit.waitForChange": "Attendez la fin de la modification en cours",
   "structure.saveDraftsFirst": "Appliquez ou abandonnez les brouillons de texte avant de modifier les limites des chapitres",
   "toast.mergedWithPrevious": "Fusionné avec le chapitre précédent",

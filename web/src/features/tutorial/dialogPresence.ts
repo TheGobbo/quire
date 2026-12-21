@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
 
 /** Modal layers the guide yields to. The phone nav drawer is a dialog too, but never covers the guide. */
-const MODAL_QUERY = '[role="dialog"]:not([data-testid="left-pane-drawer"]), [role="alertdialog"]';
+const DIALOG_QUERY = '[role="dialog"]:not([data-q-slot="popover"])';
+const MODAL_QUERY = `${DIALOG_QUERY}:not([data-testid="left-pane-drawer"]), [role="alertdialog"]`;
 
 /** The topmost shown modal dialog or full-screen sheet, or null when none is open. */
 export function topModalDialog(): HTMLElement | null {
@@ -14,7 +15,7 @@ export function topModalDialog(): HTMLElement | null {
 }
 
 /** Any dialog, alertdialog, or QSheet (modal or non-modal) that covers the canvas. */
-const CANVAS_OVERLAY_QUERY = '[role="dialog"], [role="alertdialog"], [data-q-sheet]';
+const CANVAS_OVERLAY_QUERY = `${DIALOG_QUERY}, [role="alertdialog"], [data-q-sheet]`;
 
 /** True while any dialog, alert, or QSheet covers the canvas. */
 export function canvasCoveredByOverlay(): boolean {

@@ -26,16 +26,10 @@ const PREFER_ABOVE_SLOT_SELECTORS =
   '[data-q-slot="select"], [data-q-slot="input"], [data-q-slot="input-field"], [data-q-slot="textarea-field"], [data-q-slot="number-input"]';
 const PREFER_ABOVE_CHILD_SELECTORS = 'select, input, textarea, [aria-haspopup], [role="combobox"]';
 
-function hasActiveFloatingControl(target?: Element | null): boolean {
+function hasActiveFloatingControl(): boolean {
   if (typeof document === 'undefined') return false;
 
   if (document.querySelector('[data-dragging]')) return true;
-  if (target?.matches('[role="menuitem"][data-q-tip]')) {
-    const menu = target.closest<HTMLElement>('[role="menu"]');
-    if (menu && !menu.hidden && (menu.hasAttribute('data-open') || menu.getBoundingClientRect().width > 0)) {
-      return false;
-    }
-  }
 
   try {
     if (document.querySelector(POPOVER_OPEN_SELECTORS)) return true;
@@ -203,7 +197,7 @@ export function HoverTipLayer() {
     /** `at`: the touch point a long press shows a `pointer` tip from. */
     const showFor = (el: Element, fromTouch = false, at?: { x: number; y: number }) => {
       timer = null;
-      if (!el.isConnected || (!fromTouch && el === suppressedTarget) || hasActiveFloatingControl(el)) {
+      if (!el.isConnected || (!fromTouch && el === suppressedTarget) || hasActiveFloatingControl()) {
         clear();
         return;
       }
@@ -315,7 +309,7 @@ export function HoverTipLayer() {
       if (e.pointerType === 'touch') {
         clear();
         const el = findTipTarget(e.target);
-        if (!el || !el.getAttribute('data-q-tip')?.trim() || hasActiveFloatingControl(el)) return;
+        if (!el || !el.getAttribute('data-q-tip')?.trim() || hasActiveFloatingControl()) return;
         // Let native text selection long-press work untouched inside editable fields.
         if (el.matches('input, textarea, [contenteditable]')) return;
         const pressId = e.pointerId;
@@ -363,8 +357,6 @@ export function HoverTipLayer() {
     let focusFrame = 0;
     const onFocusIn = (e: FocusEvent) => {
       const target = e.target instanceof Element ? e.target : null;
-      // A menu moves focus to the item under the pointer after pointerover arms its tip.
-      if (target && target === activeTarget && target.matches('[role="menuitem"]')) return;
       if (hasActiveFloatingControl() || target?.closest(FLOATING_MENU_ANCESTOR_SELECTORS)) {
         clear();
         return;
@@ -420,7 +412,7 @@ export function HoverTipLayer() {
     // A menu, list or drag that starts while a tip is up or pending clears it. Every way one
     // starts changes the DOM or toggles a popover, so these events replace a check per move.
     const dropFloatingCovered = () => {
-      if (activeTarget && (!activeTarget.isConnected || hasActiveFloatingControl(activeTarget))) {
+      if (activeTarget && (!activeTarget.isConnected || hasActiveFloatingControl())) {
         clear();
       }
     };

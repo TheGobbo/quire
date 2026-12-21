@@ -1,5 +1,22 @@
-import { useCallback, useLayoutEffect, useRef, useState } from 'react';
-import type { QWindowedListHandle } from '@/ui';
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import type { SplitReviewRow } from '@/features/splitChapters/splitChaptersModel';
+import { type QWindowedListHandle, useRangeSelection } from '@/ui';
+import type { ReviewTreeRow } from './editReviewModel';
+
+export function useReviewRange(rows: readonly (ReviewTreeRow | SplitReviewRow)[], scope: unknown) {
+  const selectable = useMemo(() => {
+    const keys: (string | null)[] = [];
+    for (const row of rows) {
+      if (row.kind === 'change') keys.push(row.item.key);
+      else if (row.kind === 'candidate' && !row.candidate.unavailable) keys.push(row.key);
+      else if (row.kind === 'more' || row.kind === 'loading' || (row.kind === 'group' && !row.open)) {
+        keys.push(null);
+      }
+    }
+    return keys;
+  }, [rows]);
+  return useRangeSelection(selectable, scope);
+}
 
 export function useReviewList(activeNodeId: number | null) {
   const [openNodes, setOpenNodes] = useState<ReadonlySet<number>>(

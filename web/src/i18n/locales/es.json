@@ -2558,7 +2558,7 @@
   "warn.importUntitledPartsAndChapters": "{parts} y {chapters} tenían encabezados vacíos y muestran etiquetas numeradas hasta que los renombres.",
   "toast.action.merge_literary_with_previous": "unión de capítulos",
   "toast.action.split_chapter": "división de capítulo",
-  "edit.finishDrafts": "Aplica o descarta primero los cambios de texto pendientes",
+  "edit.finishDrafts": "Aplica o descarta primero los borradores de texto",
   "edit.waitForChange": "Espera a que termine el cambio actual",
   "structure.saveDraftsFirst": "Aplica o descarta los borradores de texto antes de cambiar los límites de los capítulos",
   "toast.mergedWithPrevious": "Unido al capítulo anterior",

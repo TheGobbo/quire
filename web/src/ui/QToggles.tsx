@@ -1,4 +1,4 @@
-import { Checkbox, CheckboxIndicator } from '@ui-sdk/react/checkbox';
+import { Checkbox, CheckboxIndicator, createCheckboxController } from '@ui-sdk/react/checkbox';
 import { SegmentedControl, SegmentedControlItem } from '@ui-sdk/react/segmented-control';
 import {
   Slider,
@@ -92,17 +92,27 @@ export function QCheckbox({
   testId,
   hideLabel = false,
 }: QCheckboxProps) {
+  const [controller] = useState(createCheckboxController);
   return (
     <label
       className={styles.checkboxRow}
       data-q-slot="checkbox"
       onMouseDown={(event) => {
-        if (event.shiftKey) event.preventDefault();
+        if (!event.shiftKey || disabled) return;
+        event.preventDefault();
+        event.currentTarget.control?.focus({ preventScroll: true });
+      }}
+      onClick={(event) => {
+        // Firefox does not forward a Shift-click on the label to its button.
+        if (!event.shiftKey || disabled || event.currentTarget.control?.contains(event.target as Node)) return;
+        event.preventDefault();
+        controller.toggle({ reason: 'press', event: event.nativeEvent });
       }}
       data-disabled={disabled ? '' : undefined}
       data-q-tip={title ?? undefined}
     >
       <Checkbox
+        controller={controller}
         checked={indeterminate ? 'indeterminate' : checked}
         disabled={disabled}
         aria-label={label}
@@ -115,8 +125,9 @@ export function QCheckbox({
         onKeyDown={(event) => {
           // A native Space click can lose the modifier before keyup.
           if (event.key !== ' ' || !event.shiftKey || disabled) return;
+          if (event.altKey || event.ctrlKey || event.metaKey || event.nativeEvent.isComposing) return;
           event.preventDefault();
-          if (!event.repeat) onChange(indeterminate || !checked, { shiftKey: true });
+          if (!event.repeat) controller.toggle({ reason: 'press', event: event.nativeEvent });
         }}
       >
         <CheckboxIndicator className={styles.checkboxIndicator}>

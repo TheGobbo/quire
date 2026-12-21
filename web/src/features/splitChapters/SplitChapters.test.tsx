@@ -62,7 +62,10 @@ async function mount(candidates: ChapterBreakCandidate[] = BREAKS) {
   });
   const find = <T extends HTMLElement = HTMLElement>(id: string) =>
     document.querySelector<T>(`[data-testid="${id}"]`);
-  const click = (id: string) => act(async () => find(id)!.click());
+  const click = (id: string, shiftKey = false) => act(async () => {
+    if (shiftKey) find(id)!.dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey }));
+    else find(id)!.click();
+  });
   const footer = () => find<HTMLButtonElement>('btn-split-chapters-apply')!;
   const isDisabled = (el: HTMLElement) => el.hasAttribute('disabled') || el.getAttribute('aria-disabled') === 'true';
   return { client, store, state, host: document.body, find, click, footer, isDisabled, showRules };
@@ -246,8 +249,24 @@ it('steps across split hits and leaves unavailable candidates out of checkbox ra
   step('ArrowLeft');
   expect(state().splitTool.activeCandidateKey).toBe('1:0');
   await click('split-check-1-0');
-  await act(async () => {
-    find('split-check-1-9')!.dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: true }));
-  });
+  await click('split-check-1-9', true);
   expect(state().splitTool.excludedKeys).toEqual(['1:0', '1:1', '1:9']);
+});
+
+it('starts a new range when a collapsed chapter hides candidates between the endpoints', async () => {
+  const { click, state } = await mount([...BREAKS, makeChapterBreak(2, 1), makeChapterBreak(3, 1)]);
+  await click('split-group-3');
+  await click('split-check-3-1');
+  await click('split-check-1-0', true);
+  expect(state().splitTool.excludedKeys).toEqual(['3:1', '1:0']);
+  await click('split-check-1-9', true);
+  expect(state().splitTool.excludedKeys).toEqual(['3:1', '1:0', '1:1', '1:9']);
+});
+
+it('anchors the next list range at the last candidate toggled on the paper', async () => {
+  const { click, state } = await mount();
+  await click('split-check-1-9');
+  await click('proof-skip');
+  await click('split-check-1-9', true);
+  expect(state().splitTool.excludedKeys).toEqual([]);
 });

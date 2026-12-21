@@ -194,7 +194,7 @@ describe('WCAG 2.1 AA contrast across all bookcloth presets and clamped custom e
   const lightRoot = extractBlock(tokensCss, ':root');
   const darkRoot = extractBlock(tokensCss, `:root[data-theme='dark']`);
 
-  it('keeps the active proofing mark above 7:1 and menu reasons above 4.5:1 on every accent', () => {
+  it('keeps proofing ink, the active edge and menu reasons legible on every accent', () => {
     for (const preset of ACCENT_PRESETS) {
       const suffix = preset.id === DEFAULT_ACCENT ? '' : `:where([data-accent='${preset.id}'])`;
       for (const theme of ['', "[data-theme='dark']"]) {
@@ -202,6 +202,7 @@ describe('WCAG 2.1 AA contrast across all bookcloth presets and clamped custom e
         const tokens = { ...root, ...extractBlock(tokensCss, `:root${theme}${suffix}`) };
         const ratio = (ink: string, bg: string) => contrastRatio(hexToRgba(tokens[ink]), hexToRgba(tokens[bg]));
         expect(ratio('--q-proof-active-ink', '--q-proof-active-bg')).toBeGreaterThan(7);
+        expect(ratio('--q-proof-active-edge', '--q-bg-surface')).toBeGreaterThanOrEqual(3);
         expect(ratio('--q-ink-secondary', '--q-bg-surface')).toBeGreaterThanOrEqual(4.5);
       }
     }

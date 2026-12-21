@@ -46,7 +46,7 @@
   --inset: var(--q-space-3);
   --indent: 24px;
   position: relative;
-  padding-inline: calc(var(--inset) + var(--depth) * var(--indent) + var(--rail-gap, 0px)) var(--inset);
+  padding-inline: calc(var(--inset) + var(--depth) * var(--indent)) var(--inset);
 }
 
 .rails {
@@ -204,12 +204,6 @@
     grid-row: 2;
     width: 100%;
     max-width: none;
-  }
-
-  .row:has(.rails),
-  .book:has(.rails) {
-    --indent: 12px;
-    --rail-gap: 8px;
   }
 
   .row {

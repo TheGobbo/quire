@@ -3,6 +3,7 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { I18nProvider } from '@/i18n';
+import en from '@/i18n/locales/en.json';
 import { createStudioStore } from '@/state/store/createStudioStore';
 import { createMockClient, makeFile } from '@/state/store/testHarness';
 import { StudioStoreContext } from '@/state/studioStore';
@@ -40,13 +41,14 @@ it('an open menu follows the store, so items held by a structural write enable w
   await act(async () => store.setState({ structuralBusy: true }));
   await act(async () => document.querySelector<HTMLElement>(`[data-testid="section-menu-${nodeId}"]`)!.click());
   expect(edit()?.getAttribute('aria-disabled')).toBe('true');
+  expect(edit()?.textContent).toContain(en['edit.waitForChange']);
   for (const item of document.querySelectorAll('[role="menuitem"][aria-disabled=true]')) {
-    expect(item.getAttribute('data-q-tip')).toBeTruthy();
-    expect(item.textContent).toContain(item.getAttribute('data-q-tip'));
+    expect(item.hasAttribute('data-q-tip')).toBe(false);
+    expect(item.querySelector('span + span')?.textContent?.trim()).toBeTruthy();
   }
 
   await act(async () => store.setState({ structuralBusy: false }));
   expect(edit()).not.toBeNull();
-  expect(edit()!.hasAttribute('data-q-tip')).toBe(false);
+  expect(edit()!.textContent).toBe(en['section.editItem']);
   expect(edit()!.getAttribute('aria-disabled')).not.toBe('true');
 });

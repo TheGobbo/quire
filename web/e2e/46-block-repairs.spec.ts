@@ -65,11 +65,12 @@ test('paragraph repairs respect plain Unicode carets, drafts and separate undo s
   await menu.click();
   await expect(split).toBeDisabled();
   await expect(id('join-paragraph-1-1')).toBeDisabled();
-  const reason = 'Apply or discard open text edits first';
+  const reason = 'Apply or discard text drafts first';
   await expect(id('join-paragraph-1-1')).toContainText(reason);
   await split.hover();
-  await expect(id('hover-tooltip')).toHaveText(reason);
-  await expect(id('hover-tooltip')).toBeVisible();
+  await expect(split).toContainText(reason);
+  await expect(split).not.toHaveAttribute('data-q-tip');
+  await expect(id('hover-tooltip')).toBeHidden();
   await page.keyboard.press('Escape');
   await editor.fill(original);
   await editor.press('Home');

@@ -1183,10 +1183,13 @@ const BlockCard = memo(function BlockCard({
             data-align={alignAttr(block.align)}
             data-block-prose=""
             data-testid={`block-prose-${nodeId}-${block.index}`}
-            onClick={() => {
+            onMouseDown={(event) => {
+              if (selecting && event.shiftKey) event.preventDefault();
+            }}
+            onClick={(event) => {
               const sel = window.getSelection();
               if (sel && !sel.isCollapsed && sel.toString().trim().length > 0) return;
-              if (selecting) onToggleSelect(nodeId, block.index, !isSelected);
+              if (selecting) onToggleSelect(nodeId, block.index, !isSelected, { shiftKey: event.shiftKey });
               else onOpenEditor(nodeId, block.index);
             }}
           >

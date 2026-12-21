@@ -7,7 +7,7 @@ import styles from './inputs.module.css';
 export interface QMenuItem<T extends string = string> {
   value: T;
   label: string;
-  /** A second line under the label, also available on hover for disabled actions. */
+  /** A second line under the label, such as the reason an action is disabled. */
   detail?: string;
   disabled?: boolean;
   testId?: string;
@@ -83,7 +83,6 @@ export function QMenu<T extends string = string>({
             value={item.value}
             label={item.label}
             disabled={item.disabled}
-            data-q-tip={item.disabled && item.detail ? item.detail : undefined}
             className={styles.menuItem}
             data-testid={item.testId}
           >

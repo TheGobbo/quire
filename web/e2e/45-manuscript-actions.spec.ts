@@ -72,6 +72,10 @@ for (const width of [1366, 390]) {
       await checks.first().click();
       await checks.last().click({ modifiers: ['Shift'] });
       await expect(id('btn-delete-selected-blocks')).toHaveText('Delete (4)');
+      await id('block-prose-1-1').click({ modifiers: ['Shift'] });
+      await expect(id('btn-delete-selected-blocks')).toHaveText('Delete (1)');
+      await expect(checks.first()).toBeChecked();
+      expect(await page.evaluate(() => window.getSelection()?.toString())).toBe('');
       await id('btn-clear-selected-blocks').click();
       await expect(checks).toHaveCount(0);
       await select();
