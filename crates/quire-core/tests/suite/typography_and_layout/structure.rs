@@ -1562,3 +1562,50 @@ fn stranded_lines_follow_the_printed_paragraph_with_or_without_front_pages() {
     }
     assert!(widow && orphan && early && clipped);
 }
+
+#[test]
+fn text_health_warnings_follow_the_physical_books_print_selection() {
+    use quire_core::diagnostics::WarningDetail;
+
+    let work = Work {
+        tree: (1..=2)
+            .map(|id| LiteraryNode {
+                id: NodeId(id),
+                kind: NodeKind::Chapter,
+                title: format!("Part {id}"),
+                blocks: vec![Block::paragraph(vec![Inline::Text(
+                    "Here we wait,she said.".into(),
+                )])],
+                children: vec![],
+            })
+            .collect(),
+        ..Default::default()
+    };
+    let Some(mut session) = common::make_session(work, true) else {
+        return;
+    };
+    let targets = |session: &mut quire_core::session::QuireSession| {
+        session
+            .compile_and_inspect(1)
+            .unwrap()
+            .structured_warnings
+            .iter()
+            .filter_map(|w| match &w.detail {
+                Some(WarningDetail::MissingSpace {
+                    node_id,
+                    block_index,
+                    sample,
+                }) => {
+                    assert_eq!(sample, "wait,she");
+                    Some((*node_id, *block_index))
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(targets(&mut session), [(1, 0), (2, 0)]);
+    session.set_nodes_excluded(vec![NodeId(1)], true).unwrap();
+    assert_eq!(targets(&mut session), [(2, 0)]);
+    session.undo().unwrap();
+    assert_eq!(targets(&mut session), [(1, 0), (2, 0)]);
+}

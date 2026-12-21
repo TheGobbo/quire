@@ -256,7 +256,7 @@ test.describe('Figure actions on touch screens', () => {
     const figure = page.locator('[data-block-kind="image"]').first();
     await figure.getByTestId(/^block-actions-/).tap();
     await expect(page.getByRole('menuitem')).toHaveText([
-      'Frame in Illustrations…', 'Keep with next', 'Select blocks…', 'Delete block',
+      'Frame in Illustrations…', 'Move image up', 'Move image down', 'Keep with next', 'Select blocks…', 'Delete block',
     ]);
     await page.getByTestId(/^open-image-block-/).tap();
     await expect(page.getByTestId('images-dialog')).toBeVisible();

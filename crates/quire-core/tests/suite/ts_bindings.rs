@@ -383,6 +383,11 @@ fn render_core_ts() -> String {
     export_decl::<SetNodesExcludedArgs>(&cfg, &mut out);
     export_decl::<ReplaceOptions>(&cfg, &mut out);
     export_decl::<SmartTypographyOptions>(&cfg, &mut out);
+    export_decl::<quire_core::command::BlockRepairResult>(&cfg, &mut out);
+    export_decl::<quire_core::command::MoveDirection>(&cfg, &mut out);
+    export_decl::<quire_core::command::SplitParagraphArgs>(&cfg, &mut out);
+    export_decl::<quire_core::command::JoinParagraphArgs>(&cfg, &mut out);
+    export_decl::<quire_core::command::MoveFigureArgs>(&cfg, &mut out);
     export_decl::<EditTextCommand>(&cfg, &mut out);
     export_decl::<InspectImagesArgs>(&cfg, &mut out);
     export_decl::<ConfigureImageArgs>(&cfg, &mut out);

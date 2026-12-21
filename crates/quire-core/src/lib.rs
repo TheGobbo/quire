@@ -19,6 +19,7 @@ pub mod structure;
 mod svg_images;
 #[cfg(any(test, feature = "testkit"))]
 pub mod testkit;
+mod text_health;
 pub mod trace;
 pub mod typeset;
 mod warning_classify;

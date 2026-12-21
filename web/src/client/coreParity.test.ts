@@ -297,6 +297,9 @@ describe('quire-core mirror parity', () => {
 
       pdf.import_source_named('scan.pdf', buildSamplePdf({ title: 'Scan', pages: 4 }));
       for (const cmd of [
+        { split_paragraph: { node_id: 1, block_index: 0, char_offset: 3 } },
+        { join_paragraph: { node_id: 1, block_index: 1 } },
+        { move_figure: { node_id: 1, block_index: 1, direction: 'up' } },
         { find_chapter_breaks: { rule: 'chapter_label' } },
         {
           organize_literary: {

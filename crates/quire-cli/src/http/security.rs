@@ -47,7 +47,10 @@ pub(super) fn body_policy_for_route(method: &str, path: &str) -> RouteBodyPolicy
         ("POST", "/mcp" | "/api/ornament-name") => required(MAX_MCP_BODY_BYTES),
         ("POST", "/api/theme.css") => required(MAX_CUSTOM_THEME_CSS_BYTES),
         ("POST", "/api/impose/preview" | "/api/initial-letters") => required(16 * 1024),
-        ("POST", "/api/font-name") => required(4 * 1024),
+        (
+            "POST",
+            "/api/font-name" | "/api/split-paragraph" | "/api/join-paragraph" | "/api/move-figure",
+        ) => required(4 * 1024),
         // A scope may list every node of the largest book.
         ("POST", "/api/chapter-breaks" | "/api/set-nodes-excluded") => required(256 * 1024),
         // 5,000 split points of about 50 bytes each.

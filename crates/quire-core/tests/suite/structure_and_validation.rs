@@ -4804,6 +4804,17 @@ fn pdf_projects_reject_merge_with_previous_split_at_and_chapter_break_search() {
     pdf_session
         .import_pdf(Some("sample.pdf"), pdf_bytes)
         .expect("import pdf");
+    for wire in [
+        r#"{"split_paragraph":{"node_id":1,"block_index":0,"char_offset":3}}"#,
+        r#"{"join_paragraph":{"node_id":1,"block_index":1}}"#,
+        r#"{"move_figure":{"node_id":1,"block_index":1,"direction":"up"}}"#,
+    ] {
+        let err = pdf_session
+            .execute(serde_json::from_str(wire).unwrap())
+            .err()
+            .unwrap();
+        assert_eq!(err.code(), ErrorCode::UnsupportedForPdf);
+    }
     let pdf_merge_err = pdf_session
         .merge_literary_with_previous(NodeId(1))
         .expect_err("PDF merge must fail");
@@ -7748,6 +7759,9 @@ fn core_command_wire_name(cmd: &CoreCommand) -> &'static str {
         CoreCommand::SetPhysicalSplits(_) => "set_physical_splits",
         CoreCommand::SetNodesExcluded(_) => "set_nodes_excluded",
         CoreCommand::ReadChapter(_) => "read_chapter",
+        CoreCommand::SplitParagraph(_) => "split_paragraph",
+        CoreCommand::JoinParagraph(_) => "join_paragraph",
+        CoreCommand::MoveFigure(_) => "move_figure",
         CoreCommand::EditText(_) => "edit_text",
         CoreCommand::Undo => "undo",
         CoreCommand::Redo => "redo",
@@ -7805,6 +7819,9 @@ fn every_json_core_command_parses_from_its_wire_form_and_byte_commands_do_not() 
         r#"{"set_physical_splits":{"explicit":{"splits":[{"title":"A","node_ids":[1]}],"subtitle_pattern":"Book {n}","dry_run":true,"expected_state_version":4}}}"#,
         r#"{"set_physical_splits":{"auto":{"node_ids":[1],"target_pages":300,"title_prefix":"P","respect_containers":false,"dry_run":false}}}"#,
         r#"{"set_nodes_excluded":{"node_ids":[1,2],"excluded":true}}"#,
+        r#"{"split_paragraph":{"node_id":1,"block_index":0,"char_offset":3}}"#,
+        r#"{"join_paragraph":{"node_id":1,"block_index":1}}"#,
+        r#"{"move_figure":{"node_id":1,"block_index":1,"direction":"up"}}"#,
         r#"{"read_chapter":{"node_id":1,"offset":0,"limit":40,"format":"markup","include_inlines":true}}"#,
         r#"{"edit_text":{"edit_block":{"node_id":1,"block_index":0,"new_text":"x","format":"plain","align":"center"}}}"#,
         r#"{"edit_text":{"delete_blocks":{"node_id":1,"block_indices":[0,2]}}}"#,
@@ -7859,7 +7876,7 @@ fn every_json_core_command_parses_from_its_wire_form_and_byte_commands_do_not() 
     );
     assert_eq!(
         seen.len(),
-        33,
+        36,
         "every JSON command variant has a wire sample"
     );
 

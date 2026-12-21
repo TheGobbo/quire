@@ -805,6 +805,7 @@ pub(crate) fn analyze_document_with_sources(
             horizontal, vertical,
         ));
     }
+    crate::text_health::check(nodes, &mut structured_warnings);
     for node in nodes {
         let low = node.title.trim().to_ascii_lowercase();
         if (low == "index" || low.starts_with("index ")) && node_looks_like_static_index(node) {

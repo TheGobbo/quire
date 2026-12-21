@@ -29,6 +29,8 @@ import type {
   LiteraryMergeReport,
   ManuscriptExportReport,
   SplitLiteraryResult,
+  BlockRepairResult,
+  MoveDirection,
   SplitPoint,
   MarkupErrorDetail,
   MemoryProfile,
@@ -262,6 +264,8 @@ export type {
   SplitChapterFact,
   SplitChapterUnavailableReason,
   SplitLiteraryResult,
+  BlockRepairResult,
+  MoveDirection,
   SplitPoint,
   SplitPreviewReport,
   SplitSuggestion,
@@ -790,6 +794,9 @@ export interface QuireClient {
     blockIndex: number,
     patch: string | EditBlockOptions,
   ): Promise<EditBlockResult>;
+  splitParagraph(nodeId: number, blockIndex: number, charOffset: number, expectedStateVersion?: number): Promise<BlockRepairResult>;
+  joinParagraph(nodeId: number, blockIndex: number, expectedStateVersion?: number): Promise<BlockRepairResult>;
+  moveFigure(nodeId: number, blockIndex: number, direction: MoveDirection, expectedStateVersion?: number): Promise<BlockRepairResult>;
   deleteBlock(nodeId: number, blockIndex: number, expectedStateVersion?: number): Promise<void>;
   deleteBlocks(nodeId: number, blockIndices: number[], expectedStateVersion?: number): Promise<number>;
   replaceText(opts: ReplaceTextOptions): Promise<ReplaceReport>;

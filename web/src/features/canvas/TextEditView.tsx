@@ -1,4 +1,6 @@
 import {
+  ArrowUp,
+  ArrowDown,
   AlignCenter,
   AlignLeft,
   AlignRight,
@@ -55,7 +57,7 @@ import {
   useCoarsePointer,
   usePhoneLayout,
 } from '@/ui';
-import { BlockActions } from './BlockActions';
+import { BlockActions, type RepairAction } from './BlockActions';
 import studioStyles from '@/components/studio.module.css';
 import { CanvasPill, PillDivider } from './CanvasPill';
 import { useFindTarget } from './useFindTarget';
@@ -249,6 +251,7 @@ function ParagraphHint({ practice }: { practice: ParagraphPractice }) {
 
 interface BlockCardProps {
   nodeId: number;
+  stateVersion: number | undefined;
   block: ReadableBlock;
   draft: TextDraft | undefined;
   detached: boolean;
@@ -305,6 +308,7 @@ interface BlockCardProps {
 
 const BlockCard = memo(function BlockCard({
   nodeId,
+  stateVersion,
   block,
   draft,
   detached,
@@ -396,6 +400,37 @@ const BlockCard = memo(function BlockCard({
         ? t('edit.keepWithNextHiddenTip')
         : null;
   const keptWithNext = isKeptWithNext && keepWithNextBlockedTip === null;
+  const editor = useRef<HTMLTextAreaElement | null>(null);
+  const [splitOffset, setSplitOffset] = useState<number | null>(null);
+  const editorRef = useCallback((field: HTMLTextAreaElement | null) => {
+    editor.current = field;
+    practice?.inputRef(field);
+  }, [practice]);
+  const busy = structuralBusy || deleting || Boolean(saving);
+  const splitTip = !isActive || block.kind !== 'paragraph' ? undefined
+    : effectiveFormat !== 'plain' ? t('edit.splitPlainTip')
+    : splitOffset === null ? t('edit.splitCursorTip') : null;
+  const repair = async (action: RepairAction) => {
+    const state = storeApi.getState();
+    if (stateVersion === undefined) return;
+    let ok: boolean;
+    if (action === 'split') {
+      if (splitOffset === null || splitTip !== null) return;
+      ok = await state.splitParagraph(nodeId, block.index, splitOffset, stateVersion);
+    } else if (action === 'join') {
+      ok = await state.joinParagraph(nodeId, block.index, stateVersion);
+    } else {
+      ok = await state.moveFigure(nodeId, block.index, action, stateVersion);
+    }
+    if (!ok || state.projectGen !== storeApi.getState().projectGen) return;
+    const prefix = `${nodeId}:`;
+    const clearMovedKey = (key: string | null) => key?.startsWith(prefix) ? null : key;
+    onSetActiveBlockKey(clearMovedKey);
+    onSetBlockFormatOverrides((overrides) => Object.fromEntries(
+      Object.entries(overrides).filter(([key]) => !key.startsWith(prefix)),
+    ));
+    onSetPlainEnterErrorKey(clearMovedKey);
+  };
   const actions = (
     <BlockActions
       nodeId={nodeId}
@@ -404,7 +439,15 @@ const BlockCard = memo(function BlockCard({
       maxTitleChars={maxTitleChars}
       hasDrafts={hasAnyDraft}
       dirty={isDirty}
-      busy={structuralBusy || deleting || Boolean(saving)}
+      busy={busy}
+      onOpen={() => {
+        const field = editor.current;
+        // A textarea counts UTF-16 units. The core splits at a Unicode scalar offset.
+        setSplitOffset(field && field.selectionStart > 0 && field.selectionStart < field.value.length
+          ? Array.from(field.value.slice(0, field.selectionStart)).length : null);
+      }}
+      splitTip={splitTip}
+      onRepair={(action) => void repair(action)}
       kept={keptWithNext}
       keepBlocked={keepWithNextBlockedTip}
       onSplit={(keep) => void onSplitChapter({ node_id: nodeId, block_index: block.index, keep_block: keep })}
@@ -677,6 +720,9 @@ const BlockCard = memo(function BlockCard({
           return;
         }
         if (e.key === 'Escape' && isActive && !e.defaultPrevented) {
+          // Escape belongs to the open menu, including its portaled items.
+          if ((e.target instanceof Element && e.target.closest('[role="menu"]')) ||
+              e.currentTarget.querySelector('[aria-expanded="true"]')) return;
           if (showPlainEnterError && !isDirty) {
             e.preventDefault();
             e.stopPropagation();
@@ -747,6 +793,23 @@ const BlockCard = memo(function BlockCard({
               <ImageIcon size={15} aria-hidden="true" />
               <span>{parsedImage.assetId ?? t('edit.figureBlock')}</span>
             </div>
+            {canTypeset && !selecting && (['up', 'down'] as const).map((direction) => {
+              const up = direction === 'up';
+              const label = t(up ? 'edit.moveImageUp' : 'edit.moveImageDown');
+              return (
+                <QButton
+                  key={direction}
+                  variant="ghost"
+                  size="xs"
+                  icon={up ? <ArrowUp size={14} /> : <ArrowDown size={14} />}
+                  ariaLabel={label}
+                  title={hasAnyDraft ? t('structure.saveDraftsFirst') : label}
+                  disabled={busy || hasAnyDraft || !(up ? block.can_move_figure_up : block.can_move_figure_down)}
+                  testId={`figure-${direction}-${nodeId}-${block.index}`}
+                  onClick={() => void repair(direction)}
+                />
+              );
+            })}
           </div>
           {parsedImage.caption && (
             <div className={styles.msImageCaption} dir={bookDir}>
@@ -807,7 +870,7 @@ const BlockCard = memo(function BlockCard({
               >
                 <QTextarea
                   value={draftValue}
-                  inputRef={practice?.inputRef}
+                  inputRef={editorRef}
                   tutorialTarget={practice && `block-editor-${nodeId}-${block.index}`}
                   ariaDescribedBy={showHint ? 'tutorial-edit-hint' : undefined}
                   rows={
@@ -1715,6 +1778,7 @@ export function TextEditView({
                 <BlockCard
                   key={block.index}
                   nodeId={activeChapter.node_id}
+                  stateVersion={activeChapter.state_version}
                   block={block}
                   draft={textDrafts[draftKey]}
                   detached={detached.has(draftKey)}

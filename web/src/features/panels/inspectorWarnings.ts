@@ -544,7 +544,7 @@ export function collectEngineWarnings(
     const formatted = formatStructuredWarning(w, i18n);
     const chapter = warningChapter(w);
     const key = chapter != null
-      ? `${w.code}:${chapter}:${formatted}`
+      ? `${w.code}:${chapter}:${w.source_block?.block_index ?? ''}:${formatted}`
       : w.page ? `${w.page}:${formatted}` : formatted;
     if (seen.has(key)) return false;
     seen.add(key);

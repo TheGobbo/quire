@@ -61,6 +61,8 @@ import {
   type SetSessionLimitsArgs,
   type SmartTypographyOptions,
   type SplitLiteraryResult,
+  type BlockRepairResult,
+  type MoveDirection,
   type SplitPoint,
   type SplitPreviewReport,
   type StagedBatchFilePayload,
@@ -1096,6 +1098,30 @@ export class LocalHttpQuireClient implements QuireClient {
     if (opts.align !== undefined) args.align = opts.align;
     if (opts.expectedStateVersion !== undefined) args.expected_state_version = opts.expectedStateVersion;
     return this.callTool<EditBlockResult>('edit_block', args);
+  }
+
+  async splitParagraph(nodeId: number, blockIndex: number, charOffset: number, expectedStateVersion?: number): Promise<BlockRepairResult> {
+    const result = await this.postSessionCommand<BlockRepairResult>(
+      'split-paragraph', { node_id: nodeId, block_index: blockIndex, char_offset: charOffset, expected_state_version: expectedStateVersion }, 'Block repair failed',
+    );
+    this.invalidateCompiledUrls();
+    return result;
+  }
+
+  async joinParagraph(nodeId: number, blockIndex: number, expectedStateVersion?: number): Promise<BlockRepairResult> {
+    const result = await this.postSessionCommand<BlockRepairResult>(
+      'join-paragraph', { node_id: nodeId, block_index: blockIndex, expected_state_version: expectedStateVersion }, 'Block repair failed',
+    );
+    this.invalidateCompiledUrls();
+    return result;
+  }
+
+  async moveFigure(nodeId: number, blockIndex: number, direction: MoveDirection, expectedStateVersion?: number): Promise<BlockRepairResult> {
+    const result = await this.postSessionCommand<BlockRepairResult>(
+      'move-figure', { node_id: nodeId, block_index: blockIndex, direction, expected_state_version: expectedStateVersion }, 'Block repair failed',
+    );
+    this.invalidateCompiledUrls();
+    return result;
   }
 
   async deleteBlock(nodeId: number, blockIndex: number, expectedStateVersion?: number): Promise<void> {

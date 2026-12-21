@@ -191,6 +191,9 @@ pub enum ErrorReason {
     SplitAtChapterStart,
     /// Two split points name the same block.
     SplitPointRepeated,
+    InvalidParagraphSplit,
+    InvalidParagraphJoin,
+    InvalidFigureMove,
 }
 
 impl ErrorReason {

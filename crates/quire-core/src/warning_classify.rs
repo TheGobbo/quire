@@ -505,6 +505,16 @@ pub enum WarningDetail {
     VerticalWritingFallback {
         right_bound: bool,
     },
+    LongWord {
+        node_id: u32,
+        block_index: usize,
+        sample: String,
+    },
+    MissingSpace {
+        node_id: u32,
+        block_index: usize,
+        sample: String,
+    },
     StaticIndexPages {
         node_id: u32,
         title: String,
@@ -993,6 +1003,8 @@ impl WarningDetail {
             | Self::CollationMarksDense { .. }
             | Self::CollationMarksObscured { .. }
             | Self::VerticalWritingFallback { .. }
+            | Self::LongWord { .. }
+            | Self::MissingSpace { .. }
             | Self::StaticIndexPages { .. }
             | Self::LineOverflow { .. }
             | Self::TextOutsideTrim { .. }
@@ -3924,6 +3936,8 @@ mod tests {
             ("split_compile_limit_exceeded", false),
             ("split_container_exceeded", false),
             ("split_volume_overshoot", false),
+            ("long_word", false),
+            ("missing_space", false),
             ("static_index_pages", false),
             ("svg_ignores_raster_settings", false),
             ("fallback_fonts_not_embedded", false),
@@ -4428,6 +4442,8 @@ mod tests {
             "split_compile_limit_exceeded",
             "split_container_exceeded",
             "split_volume_overshoot",
+            "long_word",
+            "missing_space",
             "static_index_pages",
             "svg_ignores_raster_settings",
             "fallback_fonts_not_embedded",

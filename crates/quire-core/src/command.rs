@@ -6,6 +6,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::diagnostics::{BookDiagnostics, StructuredWarning};
+use crate::edit::repair::BlockRepair;
 use crate::edit::{
     BlockAlignPatch, ChapterView, EditBlockResult, ReadChapterOptions, ReplaceOptions,
     ReplaceReport, SmartTypographyOptions, TextFormat, TypographyCleanReport,
@@ -137,6 +138,55 @@ pub enum OrganizeLiteraryCommand {
         node_id: NodeId,
     },
     SplitAt(SplitAtArgs),
+}
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum MoveDirection {
+    Up,
+    Down,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS), ts(optional_fields))]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct SplitParagraphArgs {
+    pub node_id: NodeId,
+    pub block_index: usize,
+    pub char_offset: usize,
+    pub expected_state_version: Option<u64>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS), ts(optional_fields))]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct JoinParagraphArgs {
+    pub node_id: NodeId,
+    pub block_index: usize,
+    pub expected_state_version: Option<u64>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS), ts(optional_fields))]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct MoveFigureArgs {
+    pub node_id: NodeId,
+    pub block_index: usize,
+    pub direction: MoveDirection,
+    pub expected_state_version: Option<u64>,
+}
+
+/// The moved block and the exact history step an immediate undo may revert.
+#[derive(Debug, Serialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+pub struct BlockRepairResult {
+    pub block_index: usize,
+    pub state_version: u64,
 }
 
 /// Splits chapters at chosen blocks in one undo step (`DA-09`).
@@ -585,6 +635,9 @@ pub enum CoreCommand {
     SetPhysicalSplits(PhysicalSplitsCommand),
     SetNodesExcluded(SetNodesExcludedArgs),
     ReadChapter(ReadChapterArgs),
+    SplitParagraph(SplitParagraphArgs),
+    JoinParagraph(JoinParagraphArgs),
+    MoveFigure(MoveFigureArgs),
     EditText(EditTextCommand),
     Undo,
     Redo,
@@ -670,6 +723,7 @@ pub enum CoreOutput {
         updated: usize,
     },
     Chapter(ChapterView),
+    BlockRepaired(BlockRepairResult),
     BlockEdited(EditBlockResult),
     BlocksDeleted {
         deleted: usize,
@@ -908,6 +962,24 @@ impl QuireSession {
                     include_inlines: args.include_inlines,
                     include_neighbors: args.include_neighbors,
                 },
+            )?)),
+            CoreCommand::SplitParagraph(args) => Ok(CoreOutput::BlockRepaired(self.repair_block(
+                args.node_id,
+                args.block_index,
+                BlockRepair::Split(args.char_offset),
+                args.expected_state_version,
+            )?)),
+            CoreCommand::JoinParagraph(args) => Ok(CoreOutput::BlockRepaired(self.repair_block(
+                args.node_id,
+                args.block_index,
+                BlockRepair::Join,
+                args.expected_state_version,
+            )?)),
+            CoreCommand::MoveFigure(args) => Ok(CoreOutput::BlockRepaired(self.repair_block(
+                args.node_id,
+                args.block_index,
+                BlockRepair::Move(args.direction),
+                args.expected_state_version,
             )?)),
             CoreCommand::EditText(sub) => match sub {
                 EditTextCommand::EditBlock {

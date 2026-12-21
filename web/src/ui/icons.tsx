@@ -118,6 +118,8 @@ export const Checklist = makeIcon(
     <path d="M12 6.5h8.5M12 13h8.5M12 19.5h6" />
   </>,
 );
+export const ArrowUp = makeIcon(<path d="M12 20V4m-7 7 7-7 7 7" />);
+export const ArrowDown = makeIcon(<path d="M12 4v16m-7-7 7 7 7-7" />);
 export const ChevronDown = makeIcon(<path d="m6 9 6 6 6-6" />);
 export const ChevronLeft = makeIcon(<path d="m15 18-6-6 6-6" />);
 export const ChevronRight = makeIcon(<path d="m9 18 6-6-6-6" />);

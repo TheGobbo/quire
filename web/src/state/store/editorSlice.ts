@@ -91,6 +91,9 @@ const HISTORY_ACTION_MAP = {
   auto_split_volumes: 'toast.action.auto_split_volumes',
   edit_block: 'toast.action.edit_block',
   edit_block_align: 'toast.action.edit_block_align',
+  split_paragraph: 'toast.action.split_paragraph',
+  join_paragraph: 'toast.action.join_paragraph',
+  move_figure: 'toast.action.move_figure',
   delete_block: 'toast.action.delete_block',
   delete_blocks: 'toast.action.delete_blocks',
   replace_text: 'toast.action.replace_text',
@@ -554,7 +557,7 @@ export function createEditorSlice(
     rt.pendingReimpose = false;
   };
 
-  const runHistoryStep = (direction: 'undo' | 'redo'): Promise<void> => {
+  const runHistoryStep = (direction: 'undo' | 'redo', requestedVersion?: number): Promise<void> => {
     // Serialize Ctrl+Z / Ctrl+Y: a press made while a step is in flight runs once that step
     // settles, so a quick Undo-then-Redo is never dropped. Presses from an earlier book are skipped.
     const queuedGen = get().projectGen;
@@ -567,13 +570,14 @@ export function createEditorSlice(
       if (queuedGen !== get().projectGen) return;
       // A lost reply or another writer can leave the cached history pointing at a different
       // paragraph. Hold the editor through inspection and apply exactly the inspected step.
-      let expectedVersion: number | undefined;
+      let expectedVersion = requestedVersion;
       const drafts = Object.keys(get().textDrafts);
       if (drafts.length) {
         const live = await h.runAction((client) => client.inspectStructure(0, 0));
         if (!live || queuedGen !== get().projectGen || rt.disposed) return;
         const scope = direction === 'undo' ? live.undo_scope : live.redo_scope;
-        if (!scope || !Number.isSafeInteger(live.state_version)) {
+        if (!scope || !Number.isSafeInteger(live.state_version) ||
+            (requestedVersion !== undefined && live.state_version !== requestedVersion)) {
           h.pushToast('warn', deps.i18n.t('toast.historyChanged'));
           return;
         }
@@ -1656,7 +1660,7 @@ export function createEditorSlice(
       }
     },
 
-    undo: () => runHistoryStep('undo'),
+    undo: (version) => runHistoryStep('undo', version),
     redo: () => runHistoryStep('redo'),
     rewindHistory,
 

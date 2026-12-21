@@ -48,6 +48,7 @@ import type {
   SmartRule,
   SmartTypographyOptions,
   SplitLiteraryResult,
+  MoveDirection,
   SplitPoint,
   StructureReport,
   StructuredWarning,
@@ -864,7 +865,7 @@ export interface StudioActions {
   replaceText: (opts: ReplaceTextOptions) => Promise<ReplaceReport | null>;
   applySmartTypography: (opts: SmartTypographyOptions) => Promise<TypographyCleanReport | null>;
 
-  undo: () => Promise<void>;
+  undo: (expectedStateVersion?: number) => Promise<void>;
   redo: () => Promise<void>;
   /**
    * Undoes every change above Undo history depth `depth`, as one operation with one notice, so
@@ -900,6 +901,9 @@ export interface StudioActions {
   ) => Promise<boolean>;
   /** Appends a leaf chapter to its preceding leaf sibling and selects the result. */
   mergeNodeWithPrevious: (nodeId: number) => Promise<boolean>;
+  splitParagraph: (nodeId: number, blockIndex: number, charOffset: number, stateVersion: number) => Promise<boolean>;
+  joinParagraph: (nodeId: number, blockIndex: number, stateVersion: number) => Promise<boolean>;
+  moveFigure: (nodeId: number, blockIndex: number, direction: MoveDirection, stateVersion: number) => Promise<boolean>;
   /**
    * Starts chapters at the given blocks in one undo step. More than one point needs the
    * `state_version` they were chosen at (the open book's by default). Toasts only on success.

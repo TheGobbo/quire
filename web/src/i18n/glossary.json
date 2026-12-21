@@ -4587,6 +4587,30 @@
       }
     },
     {
+      "id": "paragraph",
+      "term": "paragraph",
+      "domain": "studio",
+      "partOfSpeech": "noun",
+      "description": "A unit of prose that can be split at the cursor or joined to the preceding paragraph during proofing.",
+      "preferred": {
+        "en": [
+          "paragraph"
+        ],
+        "pt-BR": [
+          "parágrafo"
+        ],
+        "es": [
+          "párrafo"
+        ],
+        "fr": [
+          "paragraphe"
+        ],
+        "de": [
+          "Absatz"
+        ]
+      }
+    },
+    {
       "id": "epigraph",
       "term": "epigraph",
       "domain": "bookbinding",

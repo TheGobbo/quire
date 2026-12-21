@@ -1,6 +1,7 @@
 mod capacity;
 pub mod markup;
 mod neighbors;
+pub(crate) mod repair;
 pub mod replace;
 mod scoped_captions;
 pub mod smarten;
@@ -209,6 +210,12 @@ pub struct ReadableBlock {
     /// `split_at` point with `keep_block: true`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub split_can_keep_block: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub can_move_figure_down: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub can_move_figure_up: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub can_join_previous_paragraph: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -352,6 +359,13 @@ pub fn read_chapter_with(
             block.can_split_chapter = split.can_split;
             block.split_chapter_unavailable_reason = split.reason;
             block.split_retitles_chapter = split.retitles;
+            block.can_join_previous_paragraph = repair::can_join(&node.blocks, index);
+            block.can_move_figure_up =
+                repair::figure_target(&node.blocks, index, crate::command::MoveDirection::Up)
+                    .is_some();
+            block.can_move_figure_down =
+                repair::figure_target(&node.blocks, index, crate::command::MoveDirection::Down)
+                    .is_some();
             block.split_can_keep_block = split.keeps;
             block
         })
@@ -611,6 +625,9 @@ fn build_readable_block(
         can_split_chapter: false,
         split_chapter_unavailable_reason: None,
         split_retitles_chapter: false,
+        can_join_previous_paragraph: false,
+        can_move_figure_up: false,
+        can_move_figure_down: false,
         split_can_keep_block: false,
     }
 }

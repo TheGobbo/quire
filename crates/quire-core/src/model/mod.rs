@@ -2,6 +2,7 @@ mod binding;
 pub mod bounds;
 pub mod imposition;
 mod language;
+pub(crate) use language::{is_cjk_char, is_unspaced_char};
 pub mod layout;
 mod lenient;
 pub mod lines;

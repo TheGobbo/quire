@@ -78,6 +78,8 @@ import {
   type ReplaceTextOptions,
   type SmartTypographyOptions,
   type SplitLiteraryResult,
+  type BlockRepairResult,
+  type MoveDirection,
   type SplitPoint,
   type SplitPreviewReport,
   type StagedBatchFilePayload,
@@ -1108,6 +1110,18 @@ export class WasmWorkerQuireClient implements QuireClient {
         },
       },
     });
+  }
+
+  splitParagraph(nodeId: number, blockIndex: number, charOffset: number, expectedStateVersion?: number): Promise<BlockRepairResult> {
+    return this.command({ split_paragraph: { node_id: nodeId, block_index: blockIndex, char_offset: charOffset, expected_state_version: expectedStateVersion } });
+  }
+
+  joinParagraph(nodeId: number, blockIndex: number, expectedStateVersion?: number): Promise<BlockRepairResult> {
+    return this.command({ join_paragraph: { node_id: nodeId, block_index: blockIndex, expected_state_version: expectedStateVersion } });
+  }
+
+  moveFigure(nodeId: number, blockIndex: number, direction: MoveDirection, expectedStateVersion?: number): Promise<BlockRepairResult> {
+    return this.command({ move_figure: { node_id: nodeId, block_index: blockIndex, direction, expected_state_version: expectedStateVersion } });
   }
 
   async deleteBlock(nodeId: number, blockIndex: number, expectedStateVersion?: number): Promise<void> {

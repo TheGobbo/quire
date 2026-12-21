@@ -343,6 +343,9 @@ export function createMockClient(
     inspectStructure: async () => currentReport,
     readChapter: async (nodeId: number) => makeChapter(nodeId),
     editBlock: async () => ({ changed: true, warnings: [] }),
+    splitParagraph: async (_n, block_index) => ({ block_index, state_version: 1 }),
+    joinParagraph: async (_n, block_index) => ({ block_index, state_version: 1 }),
+    moveFigure: async (_n, block_index) => ({ block_index, state_version: 1 }),
     deleteBlock: async () => undefined,
     deleteBlocks: async (_n: number, indices: number[]) => indices.length,
     replaceText: async () => ({

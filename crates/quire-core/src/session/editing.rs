@@ -7,7 +7,9 @@ use crate::batch_zip::{
     is_ignored_os_metadata, is_safe_cross_os_basename, looks_like_zip_signature,
     sanitize_display_filename,
 };
+use crate::command::BlockRepairResult;
 use crate::diagnostics::{StructuredWarning, WarningDetail, analyze_pdf_document};
+use crate::edit::repair::BlockRepair;
 use crate::edit::{
     BlockAlignPatch, ChangeOccurrence, ChapterNeighbor, ChapterView, EditBlockResult, EditBudget,
     EditError, ReadChapterOptions, ReplaceOptions, ReplaceReport, SampleWindow,
@@ -1709,6 +1711,39 @@ impl QuireSession {
                 "edited node {} block {block_index} (changed={})",
                 node_id.0, r.changed
             )
+        })
+    }
+
+    pub(crate) fn repair_block(
+        &mut self,
+        node_id: NodeId,
+        index: usize,
+        repair: BlockRepair,
+        expected_state_version: Option<u64>,
+    ) -> Result<BlockRepairResult, SessionError> {
+        let action = repair.action();
+        let sw = Stopwatch::start();
+        let mut pending = None;
+        let res = (|| {
+            self.require_editable_work(action)?;
+            self.check_expected_state_version(expected_state_version)?;
+            pending = Some(self.begin_edit(self.capture_node_snapshot(action, node_id))?);
+            let project = self.project_mut()?;
+            let work = project
+                .work_mut()
+                .ok_or(SessionError::UnsupportedForPdf(action))?;
+            let (target, relocation) = repair.apply(work, node_id, index)?;
+            relocation.apply(&mut project.volumes, &mut project.image_overrides);
+            Ok(target)
+        })();
+        let res = self
+            .finish_structure_edit(pending, res)
+            .map(|block_index| BlockRepairResult {
+                block_index,
+                state_version: self.state_version(),
+            });
+        self.record_result(action, &sw, res, |_| {
+            format!("node {} block {index}", node_id.0)
         })
     }
 

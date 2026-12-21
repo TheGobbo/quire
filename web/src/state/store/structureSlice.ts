@@ -2,6 +2,7 @@ import { formatBookChanges } from '@/client/humanizeError';
 import {
   BeforeCommandError,
   QuireError,
+  type BlockRepairResult,
   type NodeKind,
   type PhysicalSplitSpec,
   type QuireClient,
@@ -20,6 +21,7 @@ import {
   findNodeSummary,
   nodeDisplayTitle,
 } from '@/state/structureTree';
+import { containsBlock } from './chapterWindow';
 import { proofingToolOf } from './helpers';
 import type { RuntimeHelpers } from './runtimeHelpers';
 import type { SelectionController } from './selection';
@@ -43,6 +45,9 @@ export type StructureSliceActions = Pick<
   | 'ungroupLiterary'
   | 'updateNode'
   | 'mergeNodeWithPrevious'
+  | 'splitParagraph'
+  | 'joinParagraph'
+  | 'moveFigure'
   | 'splitChaptersAt'
 >;
 
@@ -104,17 +109,18 @@ export function createStructureSlice(
   };
 
   /**
-   * Runs a merge or split that moves blocks between chapters, then selects the resulting chapter
+   * Moves blocks within or between chapters, then selects the resulting chapter
    * (unless the user picked another chapter meanwhile) and re-reads its text. Text drafts are
    * keyed by block index, so a boundary change refuses to run while any draft is open rather than
    * leave drafts pointing at moved blocks.
    */
-  const changeChapterBoundary = async <R>(
+  const changeBlockPositions = async <R>(
     sourceIds: readonly number[],
     run: (client: QuireClient) => Promise<R>,
     describe: (res: R) => {
       nodeIds: number[];
       selectId: number;
+      repair?: BlockRepairResult;
       toast: string;
     },
   ): Promise<boolean> => {
@@ -141,6 +147,7 @@ export function createStructureSlice(
           });
           if (!refreshed || startPick.gen !== get().projectGen) return false;
           await internals.invalidateCompiled(true);
+          if (startPick.gen !== get().projectGen || rt.disposed) return false;
           const cur = get();
           if (cur.editTool.skippedKeys.length > 0) {
             const invalidByNode = new Map<number, ReadonlySet<string> | null>();
@@ -174,12 +181,55 @@ export function createStructureSlice(
           if (cur.activeModal?.kind === 'proofing' || cur.editTool.findQuery) {
             cur.triggerEditToolRescan(null);
           }
-          h.pushToast('ok', outcome.toast);
+          const repair = outcome.repair;
+          const version = repair?.state_version;
+          const current = version !== undefined && version === cur.structure?.state_version;
+          if (repair && current && selection.isUserPickCurrent(startPick) &&
+              cur.activeChapter?.node_id === outcome.selectId && cur.canvasView === 'edit') {
+            if (containsBlock(cur.activeChapter, repair.block_index)) {
+              set({ focusedBlock: {
+                nodeId: outcome.selectId, blockIndex: repair.block_index, scrolled: false, token: ++rt.textScrollToken,
+              } });
+            } else {
+              await cur.jumpToBlock(outcome.selectId, repair.block_index);
+              if (startPick.gen !== get().projectGen || rt.disposed) return false;
+            }
+          }
+          h.pushToast('ok', outcome.toast, current && refreshed.undo_depth > 0 ? {
+            label: deps.i18n.t('topbar.undo'),
+            onClick: () => {
+              if (startPick.gen === get().projectGen) void get().undo(version);
+            },
+          } : undefined);
           return true;
         }),
       )),
     );
     return ok === true;
+  };
+
+  const repairBlock = (
+    nodeId: number,
+    version: number,
+    run: (client: QuireClient, expected: number) => Promise<BlockRepairResult>,
+    toast: string,
+  ) => {
+    if (get().structuralBusy || rt.bookChanges) return Promise.resolve(false);
+    const gen = get().projectGen;
+    return changeBlockPositions([nodeId], async (client) => {
+      // A layout edit can advance history without reloading Text. Only the core
+      // can confirm that no intervening edit could have moved a block or caret.
+      const { structure, volumeSettings } = get();
+      const report = (volumeSettings?.state_version ?? 0) > (structure?.state_version ?? 0)
+        ? await client.inspectStructure(0, 0).catch((error) => { throw new BeforeCommandError(error); })
+        : structure;
+      if (!report || gen !== get().projectGen || rt.disposed) throw new BeforeCommandError('Project changed');
+      if (report.review_version > version) {
+        await h.reconcileUnconfirmedWrite(client, gen, version, nodeId);
+        throw new QuireError('Chapter changed', 'stale_preview');
+      }
+      return run(client, Math.max(version, report.state_version));
+    }, (repair) => ({ nodeIds: [nodeId], selectId: nodeId, toast, repair }));
   };
 
   const splitToast = (res: SplitLiteraryResult): string => {
@@ -447,7 +497,7 @@ export function createStructureSlice(
     },
 
     mergeNodeWithPrevious: (nodeId: number) =>
-      changeChapterBoundary(
+      changeBlockPositions(
         [nodeId],
         (client) => client.mergeLiteraryWithPrevious(nodeId),
         (res) => ({
@@ -462,10 +512,22 @@ export function createStructureSlice(
         }),
       ),
 
+    splitParagraph: (nodeId, blockIndex, charOffset, version) =>
+      repairBlock(nodeId, version, (client, expected) =>
+        client.splitParagraph(nodeId, blockIndex, charOffset, expected), deps.i18n.t('toast.paragraphSplit')),
+
+    joinParagraph: (nodeId, blockIndex, version) =>
+      repairBlock(nodeId, version, (client, expected) =>
+        client.joinParagraph(nodeId, blockIndex, expected), deps.i18n.t('toast.paragraphJoined')),
+
+    moveFigure: (nodeId, blockIndex, direction, version) =>
+      repairBlock(nodeId, version, (client, expected) =>
+        client.moveFigure(nodeId, blockIndex, direction, expected), deps.i18n.t('toast.figureMoved')),
+
     splitChaptersAt: async (points: SplitPoint[], expectedStateVersion?: number) => {
       const version = expectedStateVersion ??
         (points.length > 1 ? get().structure?.state_version : undefined);
-      const ok = await changeChapterBoundary(
+      const ok = await changeBlockPositions(
         [...new Set(points.map((p) => p.node_id))],
         (client) => client.splitAt(points, version),
         (res) => {

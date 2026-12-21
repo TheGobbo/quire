@@ -54,6 +54,10 @@ function warningTopic(warn: InspectorWarning, { t }: WarningI18n): string | unde
       return t('inspector.overrideDropCap');
     case 'chapter_leading_limited':
       return t('inspector.tab.overrides');
+    case 'long_word':
+      return t('inspector.longWord');
+    case 'missing_space':
+      return t('inspector.missingSpace');
     case 'static_index_pages':
       return detail.title;
     case 'added_page_text_overflow':

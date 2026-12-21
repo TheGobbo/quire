@@ -731,3 +731,211 @@ fn chapter_break_reports_carry_the_state_version_a_split_checks() {
     let split_words: Vec<usize> = rep.chapters[1..].iter().map(|c| c.words).collect();
     assert_eq!(split_words, words);
 }
+
+mod repairs {
+    use super::*;
+    use crate::command::{
+        CoreCommand, CoreOutput, JoinParagraphArgs, MoveDirection, MoveFigureArgs,
+        SplitParagraphArgs,
+    };
+    use crate::model::TextAlign;
+    use MoveDirection::{Down, Up};
+
+    const ID: NodeId = NodeId(1);
+
+    fn fixture() -> QuireSession {
+        let mut work = serial_chapter(1, 1);
+        let asset_id = work.assets.insert(PLATE, "image/png", vec![1, 2, 3]);
+        work.tree[0].blocks = vec![
+            Block::aligned_paragraph(
+                vec![
+                    Inline::Ruby {
+                        base: "月光".into(),
+                        annotation: "げっこう".into(),
+                    },
+                    Inline::Strong(vec![Inline::Emphasis(text("𐐀bc  def".into()))]),
+                    Inline::Footnote(text("A note".into())),
+                ],
+                Some(TextAlign::Center),
+            ),
+            Block::Image {
+                asset_id: asset_id.clone(),
+                alt: "Art".into(),
+                caption: None,
+            },
+            Block::paragraph(text("Last".into())),
+        ];
+        let mut p = Project::from_work(work);
+        p.volumes[0]
+            .layout
+            .keep_with_next_blocks
+            .insert(ID, BTreeSet::from([0, 1]));
+        p.image_overrides
+            .entry(asset_id)
+            .or_default()
+            .occurrence_caption_overrides
+            .insert(ImageSpec::occurrence_key(ID, 1), "Plate".into());
+        session_for(p)
+    }
+
+    fn positions(s: &QuireSession, kept: &[usize], image: usize) {
+        let p = s.project().unwrap();
+        assert_eq!(
+            p.volumes[0].layout.keep_with_next_blocks[&ID],
+            kept.iter().copied().collect()
+        );
+        assert_eq!(
+            p.image_overrides[&AssetId(PLATE.into())].occurrence_caption_overrides,
+            BTreeMap::from([(ImageSpec::occurrence_key(ID, image), "Plate".into())])
+        );
+        let view = s.read_chapter(ID, image, 1).unwrap();
+        let figure = &view.blocks[0];
+        assert_eq!(figure.kind, "image");
+        assert_eq!(figure.can_move_figure_up, image > 0);
+        assert_eq!(figure.can_move_figure_down, image + 1 < view.total_blocks);
+        assert!(!figure.can_join_previous_paragraph);
+    }
+
+    fn split(index: usize, offset: usize) -> CoreCommand {
+        CoreCommand::SplitParagraph(SplitParagraphArgs {
+            node_id: ID,
+            block_index: index,
+            char_offset: offset,
+            expected_state_version: None,
+        })
+    }
+    fn join(index: usize) -> CoreCommand {
+        CoreCommand::JoinParagraph(JoinParagraphArgs {
+            node_id: ID,
+            block_index: index,
+            expected_state_version: None,
+        })
+    }
+    fn slide(index: usize, direction: MoveDirection) -> CoreCommand {
+        CoreCommand::MoveFigure(MoveFigureArgs {
+            node_id: ID,
+            block_index: index,
+            direction,
+            expected_state_version: None,
+        })
+    }
+
+    fn apply(s: &mut QuireSession, cmd: CoreCommand, target: usize) {
+        let before = state(s);
+        let depth = s.undo_depth();
+        let version = s.state_version();
+        let mut stale = cmd.clone();
+        *match &mut stale {
+            CoreCommand::SplitParagraph(a) => &mut a.expected_state_version,
+            CoreCommand::JoinParagraph(a) => &mut a.expected_state_version,
+            CoreCommand::MoveFigure(a) => &mut a.expected_state_version,
+            _ => unreachable!(),
+        } = Some(version + 1);
+        assert!(matches!(
+            s.execute(stale),
+            Err(SessionError::StalePreview { .. })
+        ));
+        assert_eq!(state(s), before);
+        assert!(
+            matches!(s.execute(cmd), Ok(CoreOutput::BlockRepaired(r)) if r.block_index == target && r.state_version == s.state_version())
+        );
+        assert_eq!(s.undo_depth(), depth + 1);
+        let after = state(s);
+        s.undo().unwrap();
+        assert_eq!(state(s), before);
+        s.redo().unwrap();
+        assert_eq!(state(s), after);
+    }
+
+    fn refused(s: &mut QuireSession, cmd: CoreCommand, reason: ErrorReason) {
+        let before = (state(s), s.undo_depth(), s.state_version());
+        let err = s.execute(cmd).err().unwrap();
+        assert_eq!(err.to_structured().reason, Some(reason));
+        assert_eq!((state(s), s.undo_depth(), s.state_version()), before);
+    }
+
+    #[test]
+    fn split_and_join_preserve_nested_runs_annotations_alignment_and_positions() {
+        let mut s = fixture();
+        for (index, offset) in [(0, 0), (0, 1), (0, 13), (0, usize::MAX), (1, 1), (4, 2)] {
+            refused(
+                &mut s,
+                split(index, offset),
+                ErrorReason::InvalidParagraphSplit,
+            );
+        }
+        for index in [0, 1, 2, usize::MAX] {
+            refused(&mut s, join(index), ErrorReason::InvalidParagraphJoin);
+        }
+        apply(&mut s, split(0, 6), 1);
+        positions(&s, &[0, 2], 2);
+        let view = s.read_chapter(ID, 0, 4).unwrap();
+        assert_eq!(view.total_blocks, 4);
+        assert_eq!(view.blocks[0].text, "月光𐐀bc");
+        assert_eq!(view.blocks[1].text, "def [A note]");
+        assert!(view.blocks[1].can_join_previous_paragraph);
+        assert!(
+            view.blocks[..2]
+                .iter()
+                .all(|b| b.align == Some(TextAlign::Center))
+        );
+        s.project_mut().unwrap().volumes[0]
+            .layout
+            .keep_with_next_blocks
+            .get_mut(&ID)
+            .unwrap()
+            .insert(1);
+        apply(&mut s, join(1), 0);
+        positions(&s, &[0, 1], 1);
+        let blocks = &s.project().unwrap().work().unwrap().tree[0].blocks;
+        let Block::Paragraph { content, .. } = &blocks[0] else {
+            panic!()
+        };
+        assert!(matches!(&content[0], Inline::Ruby { annotation, .. } if annotation == "げっこう"));
+        for (i, value) in [(1, "𐐀bc"), (3, "def")] {
+            assert_eq!(
+                content[i],
+                Inline::Strong(vec![Inline::Emphasis(text(value.into()))])
+            );
+        }
+        assert_eq!(content[4], Inline::Footnote(text("A note".into())));
+        assert_eq!(blocks[0].plain_text(), "月光𐐀bc def [A note]");
+    }
+
+    #[test]
+    fn image_can_only_swap_with_a_neighbor_and_takes_its_tags_with_it() {
+        let mut s = fixture();
+        for i in [0, 2, usize::MAX] {
+            refused(&mut s, slide(i, Up), ErrorReason::InvalidFigureMove);
+        }
+        apply(&mut s, slide(1, Down), 2);
+        positions(&s, &[0, 2], 2);
+        refused(&mut s, slide(2, Down), ErrorReason::InvalidFigureMove);
+        apply(&mut s, slide(2, Up), 1);
+        positions(&s, &[0, 1], 1);
+        apply(&mut s, slide(1, Up), 0);
+        positions(&s, &[0, 1], 0);
+        refused(&mut s, slide(0, Up), ErrorReason::InvalidFigureMove);
+    }
+
+    #[test]
+    fn joins_respect_existing_spaces_and_cjk() {
+        for (a, b, result) in [
+            ("One", "Two", "One Two"),
+            ("One ", "Two", "One Two"),
+            ("One", " Two", "One Two"),
+            ("一", "二", "一二"),
+            ("One", "二", "One二"),
+            ("한", "Two", "한Two"),
+        ] {
+            let mut work = serial_chapter(1, 1);
+            work.tree[0].blocks = vec![
+                Block::paragraph(text(a.into())),
+                Block::paragraph(text(b.into())),
+            ];
+            let mut s = session_for(Project::from_work(work));
+            apply(&mut s, join(1), 0);
+            assert_eq!(s.read_chapter(ID, 0, 1).unwrap().blocks[0].text, result);
+        }
+    }
+}

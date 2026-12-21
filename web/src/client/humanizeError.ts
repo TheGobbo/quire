@@ -129,6 +129,9 @@ const REASON_MESSAGES: Partial<Record<ErrorReason, MessageKey>> = {
   split_not_boundary: 'errors.splitNotBoundary',
   split_empty_chapter: 'errors.splitEmptyChapter',
   split_at_chapter_start: 'errors.splitAtChapterStart',
+  invalid_paragraph_split: 'errors.invalidParagraphSplit',
+  invalid_paragraph_join: 'errors.invalidParagraphJoin',
+  invalid_figure_move: 'errors.invalidFigureMove',
   split_point_repeated: 'errors.splitPointRepeated',
 };
 
@@ -925,6 +928,10 @@ function formatWarningDetail(detail: WarningDetail, i18n: WarningI18n): string {
       return detail.right_bound
         ? t('warn.verticalWritingFallbackRtl')
         : t('warn.verticalWritingFallback');
+    case 'long_word':
+      return t('warn.longWord', { sample: detail.sample });
+    case 'missing_space':
+      return t('warn.missingSpace', { sample: detail.sample });
     case 'static_index_pages':
       return t('warn.staticIndexPages', { title: detail.title });
     case 'chapter_leading_limited':

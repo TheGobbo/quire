@@ -127,15 +127,17 @@ multi-alternative writeup (or this list grows past ~15 entries), graduate it to
   Smart Typography, per-block alignment, tag-wrapping markup bar, single-page binder inserts such as
   title verso/credits/colophon and dedication, chapter-boundary import repair via undoable merge
   with previous chapter or split at chosen blocks (consuming a heading or paragraph as the new title,
-  or starting an untitled chapter), and print-prep image framing with Download
-  All / Replace All) and controls book-wide typography plus imposition. Quire deliberately stays out
+  or starting an untitled chapter), and print-prep image framing with Download All / Replace All).
+  For OCR errors, the binder can split one paragraph at the cursor or join it to the preceding
+  paragraph to repair a mid-sentence break. An illustration can move one block up or down within
+  its chapter to balance a printed spread. Quire controls typography and imposition and stays out
   of prose authoring from scratch ("new blank book"), WYSIWYG / `contentEditable` / ProseMirror rich
-  editors, cross-block word-processor surgery (splitting/merging/reordering arbitrary prose blocks
-  or table-structure editing), and photo-editor or DTP features (free-shape non-uniform crop, text
-  wrap around irregular art, straighten/auto-trim, per-paragraph font/color overrides, or raw LaTeX
-  editing). Heavy writing belongs in LibreOffice, Word, Google Docs, Pages, Scrivener, or Obsidian;
-  artwork in Canva, GIMP, or Photoshop; bespoke page spreads in Affinity Publisher, InDesign, or raw
-  Typst, connected via clean import/export bridges and Pre-Typeset PDF imposition. *Revisit when:* a
+  editors, arbitrary prose-block reordering, table-structure editing, and photo-editor or DTP
+  features (free-shape non-uniform crop, text wrap around irregular art, straighten/auto-trim,
+  per-paragraph font/color overrides, or raw LaTeX editing). Heavy writing belongs in LibreOffice,
+  Word, Google Docs, Pages, Scrivener, or Obsidian. Artwork belongs in Canva, GIMP, or Photoshop.
+  Bespoke page spreads belong in Affinity Publisher, InDesign, or raw Typst, connected via clean
+  import/export bridges and Pre-Typeset PDF imposition. *Revisit when:* a
   single core operation earns its cross-layer cost strictly for print-prep cleanup without adding a
   competing document model.
 - **`DA-10` Shared UI kit & single responsive feature body (`L2`, `L3`, `L6`, `L7`):**

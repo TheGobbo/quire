@@ -27,7 +27,57 @@ async function open(client: QuireClient, file = makeFile('book.epub', [0x50, 0x4
 }
 
 describe('text writes and chapter refreshes', () => {
+  const repairs = [
+    ['splitParagraph', (s) => s.splitParagraph(1, 0, 3, 0)],
+    ['joinParagraph', (s) => s.joinParagraph(1, 1, 0)],
+    ['moveFigure', (s) => s.moveFigure(1, 1, 'up', 0)],
+  ] as const satisfies ReadonlyArray<[keyof QuireClient, (s: StudioStore) => Promise<boolean>]>;
+
+  it.each(repairs)('blocks %s during a draft or another repair and respects later navigation',
+    async (method, repair) => {
+      const client = createMockClient();
+      const { state, dispose } = await open(client);
+      try {
+        state().setTextDraft('2:0', 'A draft in another chapter');
+        expect(await repair(state())).toBe(false);
+        expect(client[method]).not.toHaveBeenCalled();
+        state().setTextDraft('2:0', null);
+        const queue = createReplyQueue(client);
+        const pending = repair(state());
+        await queue.settle();
+        expect(state().structuralBusy).toBe(true);
+        expect(await repair(state())).toBe(false);
+        const navigation = state().selectNode(2);
+        await queue.drain();
+        await navigation;
+        expect(await pending).toBe(true);
+        expect(queue.calls.filter((call) => call.name === method)).toHaveLength(1);
+        expect(state().selectedNodeId).toBe(2);
+        expect(state().focusedBlock).toBeNull();
+      } finally {
+        dispose();
+      }
+    });
+
+  it.each(repairs)('refuses %s at an older text revision and refreshes the chapter', async (method, repair) => {
+    const latest = makeEpubReport({ state_version: 3, review_version: 2 });
+    const client = createMockClient({
+      inspectStructure: async () => latest,
+      readChapter: async () => ({ ...makeChapter(1), state_version: 3 }),
+    });
+    const { state, store, dispose } = await open(client);
+    try {
+      store.setState({ structure: latest, activeChapter: { ...makeChapter(1), state_version: 0 } });
+      expect(await repair(state())).toBe(false);
+      expect(client[method]).not.toHaveBeenCalled();
+      expect(state().activeChapter?.state_version).toBe(3);
+    } finally {
+      dispose();
+    }
+  });
+
   const bookWrites = [
+    ...repairs,
     ['replaceText', (s) => s.replaceText({
       find: 'First', replace: 'Updated', dryRun: false, caseSensitive: false, includeTitles: false,
     })],

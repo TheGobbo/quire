@@ -1531,6 +1531,21 @@ fn session_wrapper_drops_panicked_and_poisoned_sessions_on_every_route() {
             "/mcp",
             r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#,
         ),
+        (
+            "POST",
+            "/api/split-paragraph",
+            r#"{"node_id":1,"block_index":1,"char_offset":3}"#,
+        ),
+        (
+            "POST",
+            "/api/join-paragraph",
+            r#"{"node_id":1,"block_index":1}"#,
+        ),
+        (
+            "POST",
+            "/api/move-figure",
+            r#"{"node_id":1,"block_index":1,"direction":"up"}"#,
+        ),
         ("POST", "/api/chapter-breaks", r#"{"rule":"chapter_label"}"#),
         (
             "POST",
@@ -1752,6 +1767,15 @@ fn chapter_routes_edit_the_session_and_refuse_pdf_projects() {
         .import_pdf(Some("scan.pdf"), pdf)
         .unwrap();
     for (path, body) in [
+        (
+            "/api/split-paragraph",
+            r#"{"node_id":1,"block_index":0,"char_offset":3}"#,
+        ),
+        ("/api/join-paragraph", r#"{"node_id":1,"block_index":1}"#),
+        (
+            "/api/move-figure",
+            r#"{"node_id":1,"block_index":1,"direction":"up"}"#,
+        ),
         ("/api/chapter-breaks", r#"{"rule":"chapter_label"}"#),
         (
             "/api/set-nodes-excluded",
