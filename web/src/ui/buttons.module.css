@@ -140,6 +140,25 @@
   background-color: var(--q-bg-hover);
 }
 
+.btn.popoverTrigger {
+  gap: var(--q-space-05);
+  padding-inline: var(--q-space-1);
+  color: var(--q-ink-secondary);
+}
+
+.btn.popoverTrigger svg {
+  width: 12px;
+  height: 12px;
+  color: currentColor;
+}
+
+.btn.popoverTrigger[data-active],
+.btn.popoverTrigger[data-active]:hover {
+  background-color: var(--q-accent-subtle);
+  border-color: var(--q-selected-edge);
+  color: var(--q-accent);
+}
+
 .btn-danger {
   background-color: var(--q-danger-subtle);
   color: var(--q-danger);

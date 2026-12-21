@@ -1,12 +1,14 @@
 import { useEffect, useMemo, useRef } from 'react';
 import type { ReplaceReport, ReplaceTextOptions } from '@/client/types';
 import { useI18n } from '@/i18n';
+import { DEFAULT_FIND_OPTIONS } from '@/state/store/helpers';
 import { useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
-import { QButton, QInput, useSingleFlightDryRun } from '@/ui';
-import { ChevronLeft, ChevronRight } from '@/ui/icons';
+import { QButton, QCheckbox, QInput, useSingleFlightDryRun } from '@/ui';
+import { QPopover } from '@/ui/QPopover';
+import { ChevronLeft, ChevronRight, Search, X } from '@/ui/icons';
 import {
-  buildChapterMarks, buildNodeMatchCounts, buildReviewGroups, extractSampleOccurrences,
-  readChapterMatches, sharedCaptionNodes, type SampleOccurrenceItem,
+  buildChapterMarks, buildNodeMatchCounts, buildReviewGroups, changedFind, extractSampleOccurrences,
+  readChapterMatches, sameFindOptions, sharedCaptionNodes, type SampleOccurrenceItem,
 } from '@/features/editReview/editReviewModel';
 import { useReviewSummary } from '@/features/editReview/EditScope';
 import styles from './RibbonFind.module.css';
@@ -29,6 +31,7 @@ interface RibbonFindResult {
 export function RibbonFind() {
   const { t, formatNumber } = useI18n();
   const storeApi = useStudioStoreApi();
+  const inputRef = useRef<HTMLInputElement>(null);
   const {
     structure, projectGen, activeNodeId, selectedNodeId, editTool, setProofingTool,
     patchEditTool, replaceText, jumpToBlock, isShown,
@@ -79,8 +82,9 @@ export function RibbonFind() {
         const match = sample && extractSampleOccurrences(sample).at(step === 1 ? 0 : -1);
         if (match) {
           const now = storeApi.getState();
-          if (now.activeModal || now.structure?.state_version !== scan.version ||
-            now.selectedNodeId !== selectedNodeId || now.editTool.findQuery !== query.find) return null;
+          if (now.projectGen !== projectGen || now.activeModal || now.structure?.state_version !== scan.version ||
+            now.selectedNodeId !== selectedNodeId || now.editTool.findQuery !== query.find ||
+            !sameFindOptions(now.editTool, query)) return null;
           patchEditTool({ currentOccurrenceKey: match.key });
           void jumpToBlock(chapterId, match.blockIndex ?? 0);
         }
@@ -89,8 +93,8 @@ export function RibbonFind() {
     },
   });
 
-  const findQuery = editTool.findQuery;
-  const rescanToken = editTool.rescanToken;
+  const { findQuery, caseSensitive, wholeWord, includeTitles, rescanToken } = editTool;
+  const optionsActive = !sameFindOptions(editTool, DEFAULT_FIND_OPTIONS);
   // A chapter jump already reads its matches. Reuse that scan until the query or book changes.
   const scan = useMemo<RibbonFindScan>(
     () => ({
@@ -99,20 +103,23 @@ export function RibbonFind() {
         find: findQuery,
         // A search has no replacement. An empty one would reject a full-title match.
         replace: '…',
-        caseSensitive: false,
-        wholeWord: false,
-        includeTitles: true,
+        caseSensitive,
+        wholeWord,
+        includeTitles,
       },
       version: structure?.state_version,
       rescanToken,
     }),
-    [findQuery, structure?.state_version, rescanToken],
+    [findQuery, caseSensitive, wholeWord, includeTitles, structure?.state_version, rescanToken],
   );
   const scanCurrent = dryRun.data?.scan === scan && dryRun.data.chapterId === activeNodeId;
   useReviewSummary(isShown && findQuery && scanCurrent ? dryRun.data?.report : undefined);
   const { reset, run, cancel } = dryRun;
+  const previousQuery = useRef(scan.query);
 
   useEffect(() => {
+    const optionsChanged = !sameFindOptions(previousQuery.current, scan.query);
+    previousQuery.current = scan.query;
     if (!isShown || !structure) return;
     if (!findQuery) {
       reset();
@@ -123,9 +130,13 @@ export function RibbonFind() {
       });
       return;
     }
-    const timer = scanCurrent ? undefined : window.setTimeout(() => {
-      run({ scan, chapterId: activeNodeId });
-    }, 180);
+    const rescan = () => run({ scan, chapterId: activeNodeId });
+    let timer: number | undefined;
+    if (!scanCurrent) {
+      // Toggle clicks are discrete changes. Only typing and background refreshes need the debounce.
+      if (optionsChanged) rescan();
+      else timer = window.setTimeout(rescan, 180);
+    }
     return () => {
       window.clearTimeout(timer);
       runTokenRef.current += 1;
@@ -205,40 +216,74 @@ export function RibbonFind() {
     current: formatNumber(currentOcc ? preceding + matchIndex + 1 : 0, 0),
     total: formatNumber(totalMatches, 0),
   }) : '';
-  const change = (value: string) => patchEditTool({
-    findQuery: value, currentOccurrenceKey: null, skippedKeys: [], skipsResetChapter: null,
-    activeChapterMarks: {}, nodeMatchCounts: {},
-  });
+  const change = (findQuery: string) => patchEditTool(changedFind({ findQuery }));
   return (
     <div className={styles.find} role="search" aria-label={t('edit.findLabel')}>
-      <QInput
-        id="ribbon-search"
-        testId="ribbon-find"
-        ariaLabel={t('edit.findLabel')}
-        value={findQuery}
-        disabled={!structure}
-        placeholder={t('edit.findPlaceholder')}
-        onChange={change}
-        onKeyDown={(e) => {
-          if (e.nativeEvent.isComposing) return;
-          if (e.key === 'Escape') {
-            e.preventDefault();
-            e.stopPropagation();
-            change('');
-            document.querySelector<HTMLElement>('[data-text-canvas]')?.focus({ preventScroll: true });
-          } else if (e.key === 'Enter') {
-            e.preventDefault();
-            stepMatch(e.shiftKey ? -1 : 1);
-          }
-        }}
-      />
+      <div className={styles.search}>
+        <Search className={styles.glass} aria-hidden="true" />
+        <QInput
+          id="ribbon-search"
+          inputRef={inputRef}
+          testId="ribbon-find"
+          ariaLabel={t('edit.findLabel')}
+          value={findQuery}
+          disabled={!structure}
+          placeholder={t('edit.findPlaceholder')}
+          onChange={change}
+          onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing) return;
+            if (e.key === 'Escape') {
+              e.preventDefault();
+              e.stopPropagation();
+              change('');
+              document.querySelector<HTMLElement>('[data-text-canvas]')?.focus({ preventScroll: true });
+            } else if (e.key === 'Enter') {
+              e.preventDefault();
+              stepMatch(e.shiftKey ? -1 : 1);
+            }
+          }}
+        />
+        {findQuery && (
+          <QButton variant="ghost" size="xs" icon={<X />} ariaLabel={t('edit.clearSearch')}
+            title={t('edit.clearSearch')} testId="ribbon-find-clear" onClick={() => {
+              change('');
+              inputRef.current?.focus({ preventScroll: true });
+            }} />
+        )}
+      </div>
       <div className={styles.actions}>
-        <span className={styles.count} data-testid="ribbon-find-count" title={count} aria-live="polite">{count}</span>
         <QButton variant="ghost" size="xs" icon={<ChevronLeft />} ariaLabel={t('edit.findPrev')}
           title={t('edit.findPrev')} testId="ribbon-find-prev" disabled={!canStep} onClick={() => stepMatch(-1)} />
+        <span className={styles.count} data-testid="ribbon-find-count" title={count} aria-live="polite">{count}</span>
         <QButton variant="ghost" size="xs" icon={<ChevronRight />} ariaLabel={t('edit.findNext')}
           title={t('edit.findNext')} testId="ribbon-find-next" disabled={!canStep} onClick={() => stepMatch(1)} />
-        <QButton variant="secondary" size="xs" title={t('tip.findReplace')} testId="ribbon-find-replace"
+        <QPopover trigger="Aa" label={t('edit.findOptionsAria')} active={optionsActive}
+          disabled={!structure} testId="ribbon-find-options">
+          <div className={styles.options}>
+            <div className={styles.option}>
+              <QCheckbox label={t('edit.caseSensitive')} checked={caseSensitive}
+                onChange={(caseSensitive) => patchEditTool(changedFind({ caseSensitive }))} />
+              <span aria-hidden="true">Aa</span>
+            </div>
+            <div className={styles.option}>
+              <QCheckbox label={t('edit.wholeWord')} checked={wholeWord}
+                onChange={(wholeWord) => patchEditTool(changedFind({ wholeWord }))} />
+              <span aria-hidden="true">ab</span>
+            </div>
+            <div className={styles.option}>
+              <QCheckbox label={t('edit.includeTitles')} checked={includeTitles}
+                onChange={(includeTitles) => patchEditTool(changedFind({ includeTitles }))} />
+            </div>
+            <div className={styles.reset}>
+              <QButton variant="ghost" size="xs" testId="ribbon-find-reset-options" disabled={!optionsActive}
+                onClick={() => patchEditTool(changedFind(DEFAULT_FIND_OPTIONS))}>
+                {t('edit.resetOptions')}
+              </QButton>
+            </div>
+          </div>
+        </QPopover>
+        <span className={styles.divider} aria-hidden="true" />
+        <QButton variant="ghost" size="xs" title={t('tip.findReplace')} testId="ribbon-find-replace"
           disabled={!structure} onClick={() => setProofingTool('find')}>
           {t('edit.replaceMore')}
         </QButton>

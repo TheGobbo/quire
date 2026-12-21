@@ -2180,6 +2180,8 @@
   "edit.applyChangesCount.other": "Aplicar {count} alterações",
   "edit.captionItem": "Legenda",
   "edit.findNext": "Próxima ocorrência (Enter)",
+  "edit.clearSearch": "Limpar busca",
+  "edit.resetOptions": "Redefinir opções",
   "edit.findOfTotal": "{current} de {total}",
   "edit.findOptionsAria": "Opções de busca",
   "edit.findPlaceholder": "Localizar no livro…",

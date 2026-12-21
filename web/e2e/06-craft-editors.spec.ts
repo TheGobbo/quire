@@ -574,7 +574,7 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
         await page.getByTestId('ribbon-find-replace').click();
         await page.getByTestId('input-find-text').fill('...');
         await page.getByTestId('input-replace-text').fill('…');
-        await page.getByTestId('find-include-titles').click();
+        await expect(page.getByTestId('find-include-titles')).toHaveAttribute('aria-pressed', 'true');
       }
 
       const groups = page.locator('[data-testid^="edit-group-"][aria-expanded]');
@@ -728,7 +728,7 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     await id('ribbon-find-replace').click();
     await id('input-find-text').fill('h');
     await id('input-replace-text').fill('X');
-    await id('find-include-titles').click();
+    await expect(id('find-include-titles')).toHaveAttribute('aria-pressed', 'true');
     await expect(view('Now')).toBeChecked();
     await view('After').click();
     const title = text.locator('h2 mark').first();
@@ -1578,6 +1578,52 @@ test('Ctrl+F unfolds Manuscript, keeps drafts intact, and hands the query to Rep
   await expect(editor).toHaveValue('First draft');
 });
 
+for (const theme of ['light', 'dark']) {
+  test(`Ribbon Find updates the page and chapters before opening Replace in ${theme}`, async ({ page }) => {
+    await page.addInitScript(value => localStorage.setItem('quire.theme', value), theme);
+    await openStudio(page, { width: 1366, height: 768 });
+    const id = (name: string) => page.getByTestId(name);
+    await id('input-import-file').setInputFiles({
+      name: 'thread.md', mimeType: 'text/markdown',
+      buffer: Buffer.from('# Red thread\n\nThread and threads and thread.\n\n# Blue\n\nThreads.'),
+    });
+    await openTab(page, 'manuscript');
+    const options = id('ribbon-find-options');
+    const audit = async () => {
+      expect(await page.evaluate(() => window.__quireAgent.auditLayout())).toMatchObject({
+        theme, clippedControls: [], horizontalOverflows: [], overlappingControls: [], occludedControls: [],
+        offCentreControls: [], contrastIssues: [], runtimeErrors: [],
+      });
+    };
+    await id('ribbon-find').fill('thread');
+    await expect(id('ribbon-find-count')).toHaveText('1 of 5');
+    await expect(id('tree-match-badge-1')).toHaveText('4');
+    await expect(id('tree-match-badge-2')).toHaveText('1');
+    await audit();
+    await options.click();
+    await expect(id('ribbon-find-reset-options')).toBeDisabled();
+    for (const name of ['Case sensitive', 'Whole word', 'Include chapter titles']) {
+      await page.getByRole('checkbox', { name }).click();
+    }
+    await expect(id('ribbon-find-count')).toHaveText('1 of 1');
+    await expect(id('tree-match-badge-1')).toHaveText('1');
+    await expect(id('tree-match-badge-2')).toHaveCount(0);
+    await expect(id('text-edit-view').locator('mark')).toHaveText('thread');
+    await audit();
+    // A press over Clear dismisses only the popover.
+    const clear = (await id('ribbon-find-clear').boundingBox())!;
+    await page.mouse.click(clear.x + clear.width / 2, clear.y + clear.height / 2);
+    await expect(options).toBeFocused();
+    await expect(id('ribbon-find')).toHaveValue('thread');
+    await id('ribbon-find-replace').click();
+    await expect(id('input-find-text')).toHaveValue('thread');
+    await expect(id('find-case-sensitive')).toHaveAttribute('aria-pressed', 'true');
+    await expect(id('find-whole-word')).toHaveAttribute('aria-pressed', 'true');
+    await expect(id('find-include-titles')).toHaveAttribute('aria-pressed', 'false');
+    await expect(id('proof-position')).toHaveText('1 / 1');
+  });
+}
+
 test('phone Ctrl+F opens Find and Replace directly', async ({ page }) => {
   await openStudio(page, { width: 390, height: 844 });
   await importEpubFromWelcome(page, 'sample.epub', SAMPLE_EPUB, 'The Bindery Chronicles');
@@ -1601,6 +1647,7 @@ test('Find and Replace keeps Unicode filters reversible and applies only the mar
   const find = id('input-find-text');
   const count = id('proof-position');
   await find.fill('ΦΩΣ');
+  await id('find-case-sensitive').click();
   await id('find-whole-word').click();
   await expect(count).toHaveText('1 / 1');
   await find.fill('\u093f');
@@ -1741,7 +1788,7 @@ test('a part title cannot silently expand Current chapter to its children', asyn
   await find.press('Enter');
   await expect(count).toHaveText('2 of 7');
   await page.getByTestId('ribbon-find-replace').click();
-  await page.getByTestId('find-include-titles').click();
+  await expect(page.getByTestId('find-include-titles')).toHaveAttribute('aria-pressed', 'true');
   await scope.click();
   await expect(page.getByTestId('proof-position')).toHaveText('1 / 2');
   await page.getByTestId('find-whole-word').click();
@@ -1749,6 +1796,8 @@ test('a part title cannot silently expand Current chapter to its children', asyn
   await page.getByTestId('tree-node-1').click();
   // Proofing's chapter scope has no target on a Part. Ribbon Find still sees other Parts.
   await find.fill('cLO');
+  await expect(count).toHaveText('0 of 0');
+  await find.fill('cLOth');
   await expect(count).toHaveText('0 of 1');
   await find.press('Enter');
   await expect(count).toHaveText('1 of 1');

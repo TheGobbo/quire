@@ -56,6 +56,7 @@ import {
   Type,
 } from '@/ui/icons';
 import { QMenu } from '@/ui/QMenu';
+import { QPopover } from '@/ui/QPopover';
 import styles from './KitchenSink.module.css';
 import { sampleText, toolbarStyle, type KitchenCase } from './kitchenCase';
 
@@ -177,6 +178,7 @@ export function PatternsAndBehaviorSection({ onRaiseToast, replay }: PatternsAnd
   const [marginMm, setMarginMm] = useState(12);
   const [sliderScale, setSliderScale] = useState(100);
   const [checkEnabled, setCheckEnabled] = useState(true);
+  const [matchCase, setMatchCase] = useState(false);
 
   // Scroll cues
   const [scrollBodyEl, setScrollBodyEl] = useState<HTMLDivElement | null>(null);
@@ -637,6 +639,9 @@ export function PatternsAndBehaviorSection({ onRaiseToast, replay }: PatternsAnd
               testId="ks-input-margin"
               onChange={setMarginMm}
             />
+            <QPopover label={t('edit.findOptionsAria')} trigger="Aa" active={matchCase} testId="ks-popover">
+              <QCheckbox label={t('edit.caseSensitive')} checked={matchCase} onChange={setMatchCase} testId="ks-match-case" />
+            </QPopover>
             <QMenu<'title' | 'untitled'>
               size="xs"
               icon={<More size={13} />}

@@ -16,7 +16,12 @@ const EXPECTED = JSON.parse(
   title: string;
   spine_files: number;
   smart_typography: { total_substitutions: number };
-  replace_thread: { any_case: number; case_sensitive: number };
+  replace_thread: {
+    any_case: number;
+    case_sensitive: number;
+    with_titles_any_case: number;
+    with_titles_case_sensitive: number;
+  };
 };
 
 interface LayoutAudit {
@@ -78,14 +83,15 @@ test.describe('Proof Book Studio Walk', () => {
     const rulesPane = page.getByTestId('edit-rules-pane');
     await expect(find).toBeVisible();
     await rulesPane.getByTestId('input-find-text').fill('thread');
-    // Find & Replace defaults to case-sensitive (`28`); toggling it off matches `any_case` (`30`).
-    await expect
-      .poll(() => totalOf(find), { timeout: 30_000 })
-      .toBe(EXPECTED.replace_thread.case_sensitive);
+    const totals = EXPECTED.replace_thread;
+    const expectTotal = (count: number) => expect.poll(() => totalOf(find), { timeout: 30_000 }).toBe(count);
+    await expectTotal(totals.with_titles_any_case);
     await rulesPane.getByTestId('find-case-sensitive').click();
-    await expect
-      .poll(() => totalOf(find), { timeout: 30_000 })
-      .toBe(EXPECTED.replace_thread.any_case);
+    await expectTotal(totals.with_titles_case_sensitive);
+    await rulesPane.getByTestId('find-include-titles').click();
+    await expectTotal(totals.case_sensitive);
+    await rulesPane.getByTestId('find-case-sensitive').click();
+    await expectTotal(totals.any_case);
     await page.keyboard.press('Escape');
     await expect(find).toBeHidden();
     await expect(page.getByTestId('ribbon-find')).toHaveValue('thread');

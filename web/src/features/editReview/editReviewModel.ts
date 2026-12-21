@@ -17,6 +17,26 @@ import type {
 import type { EditTextMark, EditToolState, StudioState } from '@/state/store/types';
 import { collectLeafIds, findNodeSummary, nodeDisplayTitle, printedNodeIds } from '@/state/structureTree';
 
+type FindOptions = Pick<ReplaceTextOptions, 'caseSensitive' | 'wholeWord' | 'includeTitles'>;
+
+export function sameFindOptions(a: FindOptions, b: FindOptions): boolean {
+  return a.caseSensitive === b.caseSensitive && a.wholeWord === b.wholeWord && a.includeTitles === b.includeTitles;
+}
+
+/** Occurrence keys, marks and chapter badges only describe the search that produced them. */
+export function changedFind(
+  patch: Partial<FindOptions & Pick<EditToolState, 'findQuery'>>,
+): Partial<EditToolState> {
+  return {
+    ...patch,
+    currentOccurrenceKey: null,
+    skippedKeys: [],
+    skipsResetChapter: null,
+    activeChapterMarks: {},
+    nodeMatchCounts: {},
+  };
+}
+
 /** A part heading has no chapter of its own. Scoping to it would search its children. */
 export function editChapterId({
   activeChapter,
@@ -482,9 +502,7 @@ export function sameReviewSelection(before: StudioState, after: StudioState): bo
   return before.projectGen === after.projectGen && before.activeModal === after.activeModal &&
     before.selectedNodeId === after.selectedNodeId && before.activeVolumeId === after.activeVolumeId &&
     a.rescanToken === b.rescanToken && a.scope === b.scope && a.enabledRules === b.enabledRules &&
-    a.findQuery === b.findQuery && a.replaceText === b.replaceText &&
-    a.caseSensitive === b.caseSensitive && a.wholeWord === b.wholeWord &&
-    a.includeTitles === b.includeTitles;
+    a.findQuery === b.findQuery && a.replaceText === b.replaceText && sameFindOptions(a, b);
 }
 
 /** Returns the distinct node IDs referenced by `skippedKeys`. */

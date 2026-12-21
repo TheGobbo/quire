@@ -2,6 +2,7 @@ import { Type } from '@/ui/icons';
 import { useI18n } from '@/i18n';
 import { QButton } from '@/ui';
 import { useStudioShallow } from '@/state/studioStore';
+import { changedFind } from './editReviewModel';
 import styles from './EditReview.module.css';
 
 export function FindOptionsBar() {
@@ -18,21 +19,6 @@ export function FindOptionsBar() {
     patchEditTool: s.patchEditTool,
   }));
 
-  const toggle = (
-    patch: Partial<{
-      caseSensitive: boolean;
-      wholeWord: boolean;
-      includeTitles: boolean;
-    }>,
-  ) => {
-    patchEditTool({
-      ...patch,
-      currentOccurrenceKey: null,
-      skippedKeys: [],
-      skipsResetChapter: null,
-    });
-  };
-
   return (
     <div className={styles.findToggleBar} role="group" aria-label={t('edit.findOptionsAria')}>
       <QButton
@@ -42,7 +28,7 @@ export function FindOptionsBar() {
         pressed={caseSensitive}
         title={t('edit.caseSensitive')}
         testId="find-case-sensitive"
-        onClick={() => toggle({ caseSensitive: !caseSensitive })}
+        onClick={() => patchEditTool(changedFind({ caseSensitive: !caseSensitive }))}
       >
         Aa
       </QButton>
@@ -53,7 +39,7 @@ export function FindOptionsBar() {
         pressed={wholeWord}
         title={t('edit.wholeWord')}
         testId="find-whole-word"
-        onClick={() => toggle({ wholeWord: !wholeWord })}
+        onClick={() => patchEditTool(changedFind({ wholeWord: !wholeWord }))}
       >
         ab
       </QButton>
@@ -65,7 +51,7 @@ export function FindOptionsBar() {
         pressed={includeTitles}
         title={t('edit.includeTitles')}
         testId="find-include-titles"
-        onClick={() => toggle({ includeTitles: !includeTitles })}
+        onClick={() => patchEditTool(changedFind({ includeTitles: !includeTitles }))}
       />
     </div>
   );

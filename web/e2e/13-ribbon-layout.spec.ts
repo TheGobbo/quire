@@ -745,12 +745,13 @@ for (const locale of ALL_LOCALES) {
   test.describe(`Manuscript ribbon in ${locale}`, () => {
     test.use({ locale });
 
-    test('keeps its book-wide groups whole and unobstructed at 1366px, 1024px and on the phone sheet', async ({
+    test('keeps its book-wide groups whole and unobstructed on desktop and the phone sheet', async ({
       page,
     }) => {
       await openTutorial(page, { width: 1366, height: 768 });
       const sheet = page.getByTestId('phone-ribbon-sheet');
       for (const viewport of [
+        { width: 1920, height: 1080 },
         { width: 1366, height: 768 },
         { width: 1024, height: 768 },
         { width: 390, height: 844 },
@@ -773,7 +774,7 @@ for (const locale of ALL_LOCALES) {
           );
         expect(groups, `${where}: groups and their commands`).toEqual(
           MANUSCRIPT_GROUPS.map((group, index) => index === 2 && !phone
-            ? ['ribbon-find-prev', 'ribbon-find-next', ...group] : group),
+            ? ['ribbon-find-prev', 'ribbon-find-next', 'ribbon-find-options', ...group] : group),
         );
         await expectCleanBars(page, where);
         if (phone) {
@@ -787,7 +788,24 @@ for (const locale of ALL_LOCALES) {
           expect(command.clipped, `${where} ${command.id}: label not clipped`).toBe(false);
           expect(command.lines, `${where} ${command.id}: label within two lines`).toBeLessThanOrEqual(2);
         }
-        // The book-wide commands alone fit the track at both desktop widths.
+        const find = page.getByTestId('ribbon-find');
+        const options = page.getByTestId('ribbon-find-options');
+        const next = page.getByTestId('ribbon-find-next');
+        const resting = await next.boundingBox();
+        await find.fill('the');
+        await expect(next).toBeEnabled();
+        expect(await next.boundingBox(), where).toEqual(resting);
+        await expectCleanBars(page, where);
+        await options.click();
+        await expect(page.getByTestId('ribbon-find-reset-options')).toBeVisible();
+        await settleRibbon(page);
+        await expectCleanBars(page, where);
+        await page.keyboard.press('Escape');
+        await expect(options).toBeFocused();
+        await expect(find).toHaveValue('the');
+        await page.getByTestId('ribbon-find-clear').click();
+        await expect(find).toBeFocused();
+        await expect(find).toHaveValue('');
         expect(overflow, `${where}: no horizontal scroll`).toBeLessThanOrEqual(0);
         await expect(panel.locator('[data-q-slot^="ribbon-scroll-"]'), `${where}: no scroll arrows`).toHaveCount(0);
       }

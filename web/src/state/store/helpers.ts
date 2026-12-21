@@ -52,13 +52,17 @@ export const ALL_SMART_RULES: readonly SmartRule[] = [
   'spaces',
 ];
 
+export const DEFAULT_FIND_OPTIONS = {
+  caseSensitive: false,
+  wholeWord: false,
+  includeTitles: true,
+};
+
 export function initialEditToolState(): EditToolState {
   return {
     findQuery: '',
     replaceText: '',
-    caseSensitive: true,
-    wholeWord: false,
-    includeTitles: false,
+    ...DEFAULT_FIND_OPTIONS,
     scope: 'manuscript',
     enabledRules: [...ALL_SMART_RULES],
     skippedKeys: [],

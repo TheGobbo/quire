@@ -2180,6 +2180,8 @@
   "edit.applyChangesCount.other": "{count} Änderungen anwenden",
   "edit.captionItem": "Bildunterschrift",
   "edit.findNext": "Nächster Treffer (Eingabe)",
+  "edit.clearSearch": "Suche löschen",
+  "edit.resetOptions": "Optionen zurücksetzen",
   "edit.findOfTotal": "{current} von {total}",
   "edit.findOptionsAria": "Suchoptionen",
   "edit.findPlaceholder": "Im Buch suchen…",

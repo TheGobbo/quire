@@ -135,6 +135,13 @@ for (const hasTouch of [false, true]) {
             await command.press('Space');
             await expect(command).toHaveAttribute('aria-pressed', 'false');
           });
+
+          await activate(id('ks-popover'));
+          await activate(id('ks-match-case'));
+          await expect(id('ks-match-case')).toBeVisible();
+          await checkControls(page, code, 'popover');
+          await page.keyboard.press('Escape');
+          await expect(id('ks-popover')).toBeFocused();
         });
       }
 

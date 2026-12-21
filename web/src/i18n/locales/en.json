@@ -2180,6 +2180,8 @@
   "edit.applyChangesCount.other": "Apply {count} changes",
   "edit.captionItem": "Caption",
   "edit.findNext": "Next match (Enter)",
+  "edit.clearSearch": "Clear search",
+  "edit.resetOptions": "Reset options",
   "edit.findOfTotal": "{current} of {total}",
   "edit.findOptionsAria": "Search options",
   "edit.findPlaceholder": "Find in book…",

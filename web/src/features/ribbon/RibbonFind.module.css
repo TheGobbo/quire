@@ -1,8 +1,50 @@
 .find {
-  width: clamp(210px, 22vw, 262px);
+  width: clamp(264px, 22vw, 278px);
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--q-space-1);
   align-content: center;
+}
+
+.search {
+  position: relative;
+  display: flex;
+  align-items: center;
+  background: var(--q-bg-input);
+  border: var(--q-border-w) solid var(--q-border-strong);
+  border-radius: var(--q-radius-sm);
+}
+
+.search:hover {
+  border-color: var(--q-ink-muted);
+}
+
+.search:has(input:focus) {
+  border-color: var(--q-border-focus);
+}
+
+.search:has(input:focus-visible) {
+  box-shadow: var(--q-focus-shadow-field);
+}
+
+.glass {
+  position: absolute;
+  inset-inline-start: var(--q-space-2);
+  color: var(--q-ink-muted);
+  pointer-events: none;
+}
+
+.search [data-q-slot='input-field'] {
+  flex: 1;
+}
+
+.search input {
+  /* The outer frame already draws the field ring around the input and its clear action. */
+  --q-focus-shadow-field: none;
+  min-height: calc(var(--q-action-h) - 2 * var(--q-border-w));
+  padding-inline: 30px var(--q-space-2);
+  background: transparent;
+  border: 0;
 }
 
 .actions {
@@ -14,10 +56,64 @@
 .count {
   flex: 1;
   min-width: 0;
+  text-align: center;
   font-size: var(--q-text-xs);
   font-variant-numeric: tabular-nums;
   color: var(--q-ink-secondary);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.divider {
+  width: 1px;
+  height: 14px;
+  margin-inline-start: var(--q-space-1);
+  background: var(--q-border-subtle);
+}
+
+.options {
+  display: grid;
+  min-width: 200px;
+}
+
+.option {
+  display: grid;
+  align-items: center;
+}
+
+.option label {
+  grid-area: 1 / 1;
+  min-height: var(--q-action-h);
+  padding-inline: var(--q-space-2);
+  border-radius: var(--q-radius-sm);
+}
+
+.option label:hover {
+  background: var(--q-bg-hover);
+}
+
+.option label:has(+ span) {
+  padding-inline-end: var(--q-space-12);
+}
+
+.option > span {
+  grid-area: 1 / 1;
+  justify-self: end;
+  margin-inline-end: var(--q-space-2);
+  color: var(--q-ink-muted);
+  font-weight: var(--q-weight-medium);
+  font-size: var(--q-text-xs);
+  pointer-events: none;
+}
+
+.reset {
+  margin-top: var(--q-space-1);
+  padding-top: var(--q-space-1);
+  border-top: 1px solid var(--q-border-subtle);
+}
+
+.reset button {
+  justify-content: start;
+  width: 100%;
 }

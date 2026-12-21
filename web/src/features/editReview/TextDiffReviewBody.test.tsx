@@ -416,8 +416,8 @@ it('ignores a preview delivered after another project opens at the same hit', as
   expect(document.querySelector('[data-testid="proofing-paper"]')?.textContent).toContain('New project');
 });
 
-it.each(['next', 'prev'])('ribbon %s starts beside a chapter without matches and ignores Proofing filters', async (step) => {
-  const source = '# One\n\nPin...\n\n# Two\n\nspinning\n\n# Three\n\nOther\n\n# Four\n\nPINE\n\n# Five\n\npin';
+it.each(['next', 'prev'])('ribbon %s shares Proofing filters but searches beyond the scoped chapter', async (step) => {
+  const source = '# One\n\nPin...\n\n# Two\n\nspinning pin\n\n# Three\n\nOther\n\n# Four\n\nPINE pin\n\n# Five\n\npins';
   const { state, render, scan, click } = await mount('find', undefined, source);
   await render(false);
   await act(async () => {
@@ -426,7 +426,7 @@ it.each(['next', 'prev'])('ribbon %s starts beside a chapter without matches and
     state().patchEditTool({ findQuery: 'pin', caseSensitive: true, wholeWord: true, scope: 'chapter' });
   });
   await scan();
-  expect(document.querySelector('[data-testid="ribbon-find-count"]')?.textContent).toBe('0 of 4');
+  expect(document.querySelector('[data-testid="ribbon-find-count"]')?.textContent).toBe('0 of 2');
   await click('ribbon-find-' + step);
   await scan();
   expect(state().activeChapter?.node_id).toBe(step === 'next' ? 4 : 2);

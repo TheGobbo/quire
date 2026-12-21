@@ -3,7 +3,7 @@ import type { ReplaceReport, SmartRule, TypographyCleanReport } from '@/client/t
 import { useI18n } from '@/i18n';
 import { useStudioShallow } from '@/state/studioStore';
 import { QCheckbox, QInput } from '@/ui';
-import { formatRulePair, SMART_RULES, visibleWhitespace } from './editReviewModel';
+import { changedFind, formatRulePair, SMART_RULES, visibleWhitespace } from './editReviewModel';
 import { FindOptionsBar } from './FindOptionsBar';
 import styles from './EditReview.module.css';
 
@@ -150,14 +150,7 @@ export function EditRulesPane({ tool, report, pending }: {
             value={editTool.findQuery}
             placeholder={t('edit.findPlaceholder')}
             testId="input-find-text"
-            onChange={(val) =>
-              patchEditTool({
-                findQuery: val,
-                currentOccurrenceKey: null,
-                skippedKeys: [],
-                skipsResetChapter: null,
-              })
-            }
+            onChange={(findQuery) => patchEditTool(changedFind({ findQuery }))}
           />
           <QInput
             label={t('edit.replaceLabel')}
