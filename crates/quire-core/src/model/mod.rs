@@ -46,7 +46,7 @@ pub use layout::{
     SourceWritingMode, TextCase, TextDirection, TocConfig, TocStyle, TrimPreset,
     format_f64_compact, initial_asset_letter, normalize_hex_color, validate_text_field,
 };
-pub(crate) use layout::{checked_language_tag, deserialize_double_option};
+pub(crate) use layout::{TitleOrnament, checked_language_tag, deserialize_double_option};
 pub use lines::{
     LastLineMeasure, TAB_STOP_COLUMNS, code_language_hint, display_columns, expand_tabs,
     expanded_tabs_len, is_verse_paragraph, last_line_columns, next_tab_stop, normalize_inlines,

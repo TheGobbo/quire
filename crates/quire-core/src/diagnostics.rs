@@ -497,6 +497,9 @@ pub(crate) fn analyze_document_with_sources(
             Some("heading-ornament") => {
                 decorations.heading.get_or_insert(pos.page.get());
             }
+            Some("divider-ornament") => {
+                decorations.divider.get_or_insert(pos.page.get());
+            }
             Some("scene-ornament") => {
                 decorations.scene.get_or_insert(pos.page.get());
             }
@@ -754,6 +757,7 @@ pub(crate) fn analyze_document_with_sources(
                         .as_deref()
                         .and_then(|id| added_page_nums.get(id).copied()),
                     crate::images::ImageRole::ChapterHeadingOrnament
+                    | crate::images::ImageRole::DividerOrnament
                     | crate::images::ImageRole::SceneBreak
                     | crate::images::ImageRole::DropCap
                     | crate::images::ImageRole::Illustration => diag.page,

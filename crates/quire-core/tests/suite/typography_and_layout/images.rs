@@ -644,7 +644,7 @@ fn image_keep_with_next_is_sticky_and_moves_with_following_paragraph() {
             width_px: Some(1200),
             height_px: Some(900),
             intrinsic_size: Some((1200.0, 900.0)),
-            faded_vpath: None,
+            faded_vpaths: Default::default(),
         },
     );
     let src = quire_core::typeset::generate_typst_source(
@@ -721,7 +721,7 @@ fn caption_override_replaces_or_hides_the_paired_source_caption() {
                 width_px: Some(600),
                 height_px: Some(400),
                 intrinsic_size: Some((600.0, 400.0)),
-                faded_vpath: None,
+                faded_vpaths: Default::default(),
             },
         )]);
         quire_core::typeset::generate_typst_source(
@@ -1367,7 +1367,7 @@ fn hidden_images_and_blockquotes_pair_and_hide_fig_captions_consistently() {
                 width_px: Some(200),
                 height_px: Some(150),
                 intrinsic_size: Some((200.0, 150.0)),
-                faded_vpath: None,
+                faded_vpaths: Default::default(),
             },
         );
     }
@@ -2035,7 +2035,7 @@ fn occurrence_caption_override_preserves_other_figures_across_typst_and_exports(
             width_px: Some(600),
             height_px: Some(400),
             intrinsic_size: Some((600.0, 400.0)),
-            faded_vpath: None,
+            faded_vpaths: Default::default(),
         },
     );
     let typst_src = quire_core::typeset::generate_typst_source(

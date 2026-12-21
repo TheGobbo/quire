@@ -2,6 +2,7 @@ mod assets;
 mod craft;
 mod drop_cap;
 mod inlines;
+mod title_stack;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
@@ -12,12 +13,10 @@ use typst::text::{Glyph, TextItem};
 
 use crate::diagnostics::{SourceBlock, StructuredWarning};
 use crate::images::{
-    body_width_mm, compute_framed_geometry, effective_inline_box_f64, fit_contain_f64,
-    plate_frame_mm_with_caption,
+    body_width_mm, compute_framed_geometry, effective_inline_box_f64, plate_frame_mm_with_caption,
 };
 use crate::model::bounds::{
-    CHAPTER_AFTER_SPACE_MAX_MM, CHAPTER_AFTER_SPACE_MIN_MM, CHAPTER_HEADING_ORNAMENT_HEIGHT_MAX_MM,
-    CHAPTER_HEADING_ORNAMENT_HEIGHT_MIN_MM, CHAPTER_ORNAMENT_GAP_MAX_MM,
+    BOUNDS, CHAPTER_AFTER_SPACE_MAX_MM, CHAPTER_AFTER_SPACE_MIN_MM, CHAPTER_ORNAMENT_GAP_MAX_MM,
     CHAPTER_ORNAMENT_GAP_MIN_MM, CHAPTER_TITLE_SIZE_MAX_PT, CHAPTER_TITLE_SIZE_MIN_PT,
     CHAPTER_TITLE_TRACKING_MAX_EM, CHAPTER_TITLE_TRACKING_MIN_EM, RUNNING_HEAD_SIZE_MAX_PT,
     RUNNING_HEAD_SIZE_MIN_PT, RUNNING_HEAD_TRACKING_MAX_EM, RUNNING_HEAD_TRACKING_MIN_EM,
@@ -37,13 +36,13 @@ use super::script_fonts::{
     build_font_list_expr_with_extras, is_cursive_joining_char, resolve_volume_font_stack,
 };
 pub use assets::PreparedAsset;
-pub(super) use assets::collect_needed_assets;
 #[cfg(test)]
 pub(crate) use assets::prepare_virtual_assets;
 pub(crate) use assets::{
     PreparedAssetCache, collect_book_needed_assets, prepare_virtual_assets_bytes,
     prepare_virtual_assets_with_prefix,
 };
+pub(super) use assets::{collect_divider_needed_assets, collect_needed_assets};
 use assets::{format_framed_image_box, format_page_art_content};
 pub(super) use craft::chapter_label;
 use craft::{
@@ -52,6 +51,7 @@ use craft::{
 pub use drop_cap::chapter_opening_letter;
 use drop_cap::render_opening;
 pub(crate) use drop_cap::{opening_letter, printed_initial};
+use title_stack::{PrintedOrnament, TitleParts, title_stack};
 
 /// Label of the metadata that records the innermost container a recto running head names.
 const PART_TITLE_LABEL: &str = "quire-part-title";
@@ -1134,6 +1134,16 @@ pub(super) fn emit_title_page(
     }
 }
 
+/// The full-page artwork a divider page prints in place of its title. `None` also when the
+/// assigned artwork did not load, because that divider falls back to its title.
+pub(super) fn divider_artwork<'a>(
+    layout: &LayoutSpec,
+    node_id: NodeId,
+    prepared_assets: &'a HashMap<AssetId, PreparedAsset>,
+) -> Option<&'a PreparedAsset> {
+    prepared_assets.get(layout.divider_page_assets.get(&node_id)?)
+}
+
 /// `page_prelude` is out-of-flow markup placed on the divider page (outline entries of
 /// containers continued from an earlier physical book).
 #[allow(clippy::too_many_arguments)]
@@ -1158,9 +1168,7 @@ pub(super) fn emit_divider_page(
         node_id.0,
         escape_typst_string(title),
     );
-    if let Some(aid) = layout.divider_page_assets.get(&node_id)
-        && let Some(pa) = prepared_assets.get(aid)
-    {
+    if let Some(pa) = divider_artwork(layout, node_id, prepared_assets) {
         let default_framing = PageArtworkFraming::default();
         let framing = layout
             .divider_page_framings
@@ -1631,36 +1639,9 @@ fn build_heading_rules(
     let font_arg = heading_font_expr
         .map(|expr| format!("font: {expr}, "))
         .unwrap_or_default();
-    let behind = l.chapter_heading_ornament_position == ChapterHeadingOrnamentPosition::Behind;
-    // (image markup, drawn height in mm)
-    let ornament: Option<(String, f64)> = l
-        .chapter_heading_ornament_asset
-        .as_ref()
-        .and_then(|aid| prepared_assets.get(aid))
-        .map(|pa| {
-            let vpath = match &pa.faded_vpath {
-                Some(faded) if behind => faded,
-                _ => &pa.vpath,
-            };
-            let escaped = escape_typst_string(vpath);
-            let height_mm = l.chapter_heading_ornament_height_mm.clamp(
-                CHAPTER_HEADING_ORNAMENT_HEIGHT_MIN_MM,
-                CHAPTER_HEADING_ORNAMENT_HEIGHT_MAX_MM,
-            );
-            let body_w_mm = body_width_mm(l);
-            // `prepare_virtual_assets` always populates `intrinsic_size`; synthetic dim-less
-            // assets in tests fall back to a 1:1 square so every ornament stays a uniform block `#image`.
-            let (aspect_w, aspect_h) = pa.aspect_dims().unwrap_or((1.0, 1.0));
-            let (draw_w_mm, draw_h_mm) = fit_contain_f64(aspect_w, aspect_h, body_w_mm, height_mm);
-            // A block, not an inline image: inline, the art would sit on a text line and carry that
-            // line's descender room, which would print as extra space beside the heading gap.
-            (
-                format!(
-                    "#metadata((kind: \"heading-ornament\")) <quire-marker>#block(image(\"{escaped}\", width: {draw_w_mm}mm, height: {draw_h_mm}mm, fit: \"contain\"))"
-                ),
-                draw_h_mm,
-            )
-        });
+    let ornament = l
+        .heading_ornament()
+        .and_then(|orn| PrintedOrnament::new(orn, "heading-ornament", l, prepared_assets));
 
     let align_kw = match l.chapter_heading_style {
         ChapterHeadingStyle::Left => "start",
@@ -1712,58 +1693,22 @@ fn build_heading_rules(
             case_expr(label_case, small_caps, "it.supplement")
         )
     });
+    // An ornament below the title takes the place of the ornamental rule.
     let show_ornamental_rule = l.chapter_heading_style == ChapterHeadingStyle::Ornamental
-        && !(ornament.is_some()
-            && l.chapter_heading_ornament_position == ChapterHeadingOrnamentPosition::Below);
-    let mut chapter_parts = Vec::with_capacity(4);
-    if let Some((ref orn, _)) = ornament
-        && l.chapter_heading_ornament_position == ChapterHeadingOrnamentPosition::Above
-    {
-        chapter_parts.push(orn.clone());
-    }
-    chapter_parts.push(title_elem);
-    if let Some((ref orn, _)) = ornament
-        && l.chapter_heading_ornament_position == ChapterHeadingOrnamentPosition::Below
-    {
-        chapter_parts.push(orn.clone());
-    }
-    if show_ornamental_rule {
-        chapter_parts.push(format!(
-            "#line(length: 28mm, stroke: {})",
-            rule_stroke(l, 0.45)
-        ));
-    }
-    // The label sits directly above the title and carries its own trailing gap, so it joins the
-    // stack only when the chapter has one.
-    let title_idx = usize::from(
-        ornament.is_some()
-            && l.chapter_heading_ornament_position == ChapterHeadingOrnamentPosition::Above,
+        && ornament
+            .as_ref()
+            .is_none_or(|orn| orn.position != ChapterHeadingOrnamentPosition::Below);
+    let aligned_content = title_stack(
+        align_kw,
+        gap_mm,
+        ornament.as_ref(),
+        TitleParts {
+            label: label_elem,
+            title: title_elem,
+            rule: show_ornamental_rule
+                .then(|| format!("#line(length: 28mm, stroke: {})", rule_stroke(l, 0.45))),
+        },
     );
-    let mut stack = chapter_parts[..title_idx].join(&format!("\n        #v({gap_mm}mm)\n        "));
-    if title_idx > 0 {
-        let _ = write!(stack, "\n        #v({gap_mm}mm)\n        ");
-    }
-    if let Some(ref label) = label_elem {
-        stack.push_str(label);
-        stack.push_str("\n        ");
-    }
-    stack
-        .push_str(&chapter_parts[title_idx..].join(&format!("\n        #v({gap_mm}mm)\n        ")));
-    let multi_part = chapter_parts.len() > 1 || label_elem.is_some();
-    // Inside the stack the set gap is the only space between its parts: the body's paragraph and
-    // block spacing are zeroed, so a gap of N mm prints N mm between the art's edge and the
-    // title's line box (and the same between label, title and rule).
-    let aligned_content = match ornament {
-        // The ornament is centered behind the label and title in a box as tall as the taller of
-        // the two, so it never reaches the running head above or the opening text below.
-        Some((ref orn, draw_h_mm)) if behind => format!(
-            "#layout(region => {{\n        let stack = align({align_kw})[\n        #set par(spacing: 0pt)\n        #set block(spacing: 0pt)\n        {stack}\n        ]\n        block(width: 100%, height: calc.max(measure(block(width: region.width, stack)).height, {draw_h_mm}mm))[\n          #place(center + horizon)[{orn}]\n          #align(horizon)[#stack]\n        ]\n      }})"
-        ),
-        _ if multi_part => format!(
-            "#align({align_kw})[\n        #set par(spacing: 0pt)\n        #set block(spacing: 0pt)\n        {stack}\n      ]"
-        ),
-        _ => format!("#align({align_kw})[{stack}]"),
-    };
 
     let chapter_inner = |is_flow: bool| -> String {
         let sticky = if is_flow { "true" } else { "false" };
@@ -1783,7 +1728,26 @@ fn build_heading_rules(
     };
     let chapter_fresh = chapter_inner(false);
     let chapter_flow = chapter_inner(true);
-    let part_rule = rule_stroke(l, 0.5);
+    let divider_ornament = l
+        .divider_ornament()
+        .and_then(|orn| PrintedOrnament::new(orn, "divider-ornament", l, prepared_assets));
+    let divider_stack = title_stack(
+        "center",
+        BOUNDS
+            .layout
+            .divider_ornament_gap_mm
+            .clamp(l.divider_ornament_gap_mm),
+        divider_ornament.as_ref(),
+        TitleParts {
+            label: None,
+            title: format!(
+                "#text({font_arg}size: sz, weight: \"regular\", tracking: {part_tracking}{heading_fill})[#it.body]"
+            ),
+            rule: l
+                .divider_show_rule
+                .then(|| format!("#line(length: 34mm, stroke: {})", rule_stroke(l, 0.5))),
+        },
+    );
 
     let mut rules = format!(
         r#"#show heading.where(outlined: true): it => {{
@@ -1795,9 +1759,7 @@ fn build_heading_rules(
       #align(center + horizon)[
         #set text(hyphenate: false)
         #set par(justify: false, first-line-indent: 0pt)
-        #text({font_arg}size: sz, weight: "regular", tracking: {part_tracking}{heading_fill})[#it.body]
-        #v(4mm)
-        #line(length: 34mm, stroke: {part_rule})
+        {divider_stack}
       ]
     ]
   }} else if it.has("label") and it.label == <quire-chapter-heading-flow> {{

@@ -1,6 +1,7 @@
 mod artwork;
 mod book_assets;
 mod chapter_craft;
+mod divider_craft;
 mod dpi_caps;
 mod drop_caps_alignment;
 mod figure_placement;

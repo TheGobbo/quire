@@ -100,6 +100,18 @@ pub const SCENE_BREAK_HEIGHT_MIN_MM: f64 = 4.0;
 pub const SCENE_BREAK_HEIGHT_MAX_MM: f64 = 35.0;
 pub const SCENE_BREAK_HEIGHT_DEFAULT_MM: f64 = 10.0;
 
+pub const DIVIDER_ORNAMENT_HEIGHT_MIN_MM: f64 = 3.0;
+pub const DIVIDER_ORNAMENT_HEIGHT_MAX_MM: f64 = 60.0;
+pub const DIVIDER_ORNAMENT_HEIGHT_DEFAULT_MM: f64 = 14.0;
+
+pub const DIVIDER_ORNAMENT_OPACITY_MIN: f64 = 0.1;
+pub const DIVIDER_ORNAMENT_OPACITY_MAX: f64 = 1.0;
+pub const DIVIDER_ORNAMENT_OPACITY_DEFAULT: f64 = 1.0;
+
+pub const DIVIDER_ORNAMENT_GAP_MIN_MM: f64 = 0.0;
+pub const DIVIDER_ORNAMENT_GAP_MAX_MM: f64 = 20.0;
+pub const DIVIDER_ORNAMENT_GAP_DEFAULT_MM: f64 = 4.0;
+
 pub const DROP_CAP_LINES_MIN: usize = 2;
 pub const DROP_CAP_LINES_MAX: usize = 5;
 pub const DROP_CAP_LINES_DEFAULT: usize = 3;
@@ -222,6 +234,11 @@ pub struct NumericBound {
 }
 
 impl NumericBound {
+    /// The nearest value inside `min..=max`, for output built from settings no one validated.
+    pub fn clamp(self, value: f64) -> f64 {
+        value.clamp(self.min, self.max)
+    }
+
     /// Rejects a value that is not finite or lies outside `min..=max`.
     pub fn check(self, field: &str, value: f64, unit: Option<RangeUnit>) -> Result<(), SpecError> {
         if value.is_finite() && (self.min..=self.max).contains(&value) {
@@ -295,6 +312,9 @@ pub struct LayoutBounds {
     pub running_head_size_pt: NumericBound,
     pub running_head_tracking_em: NumericBound,
     pub scene_break_height_mm: NumericBound,
+    pub divider_ornament_height_mm: NumericBound,
+    pub divider_ornament_opacity: NumericBound,
+    pub divider_ornament_gap_mm: NumericBound,
     pub drop_cap_lines: IntBound,
     pub drop_cap_gap_mm: NumericBound,
     pub toc_depth: IntBound,
@@ -592,6 +612,21 @@ impl ContractBounds {
                     max: SCENE_BREAK_HEIGHT_MAX_MM,
                     default: SCENE_BREAK_HEIGHT_DEFAULT_MM,
                 },
+                divider_ornament_height_mm: NumericBound {
+                    min: DIVIDER_ORNAMENT_HEIGHT_MIN_MM,
+                    max: DIVIDER_ORNAMENT_HEIGHT_MAX_MM,
+                    default: DIVIDER_ORNAMENT_HEIGHT_DEFAULT_MM,
+                },
+                divider_ornament_opacity: NumericBound {
+                    min: DIVIDER_ORNAMENT_OPACITY_MIN,
+                    max: DIVIDER_ORNAMENT_OPACITY_MAX,
+                    default: DIVIDER_ORNAMENT_OPACITY_DEFAULT,
+                },
+                divider_ornament_gap_mm: NumericBound {
+                    min: DIVIDER_ORNAMENT_GAP_MIN_MM,
+                    max: DIVIDER_ORNAMENT_GAP_MAX_MM,
+                    default: DIVIDER_ORNAMENT_GAP_DEFAULT_MM,
+                },
                 drop_cap_lines: IntBound {
                     min: DROP_CAP_LINES_MIN,
                     max: DROP_CAP_LINES_MAX,
@@ -869,7 +904,7 @@ mod tests {
             layout.scene_break_height_mm
         );
         assert_eq!(b.layout.toc_depth.default, toc.depth as usize);
-        let pairs: [(NumericBound, f64, &str); 8] = [
+        let pairs: [(NumericBound, f64, &str); 11] = [
             (
                 b.layout.chapter_heading_ornament_opacity,
                 layout.chapter_heading_ornament_opacity,
@@ -909,6 +944,21 @@ mod tests {
                 b.layout.scene_break_height_mm,
                 layout.scene_break_height_mm,
                 "scene_break_height_mm",
+            ),
+            (
+                b.layout.divider_ornament_height_mm,
+                layout.divider_ornament_height_mm,
+                "divider_ornament_height_mm",
+            ),
+            (
+                b.layout.divider_ornament_opacity,
+                layout.divider_ornament_opacity,
+                "divider_ornament_opacity",
+            ),
+            (
+                b.layout.divider_ornament_gap_mm,
+                layout.divider_ornament_gap_mm,
+                "divider_ornament_gap_mm",
             ),
         ];
         for (bound, model, name) in pairs {
@@ -1205,7 +1255,7 @@ mod tests {
         );
 
         type LayoutF64 = fn(&mut LayoutSpec, f64);
-        let crafted: [(NumericBound, LayoutF64, &str); 7] = [
+        let crafted: [(NumericBound, LayoutF64, &str); 10] = [
             (
                 b.layout.chapter_heading_ornament_opacity,
                 |l, v| l.chapter_heading_ornament_opacity = v,
@@ -1240,6 +1290,21 @@ mod tests {
                 b.layout.running_head_tracking_em,
                 |l, v| l.running_head_tracking_em = v,
                 "running_head_tracking_em",
+            ),
+            (
+                b.layout.divider_ornament_height_mm,
+                |l, v| l.divider_ornament_height_mm = v,
+                "divider_ornament_height_mm",
+            ),
+            (
+                b.layout.divider_ornament_opacity,
+                |l, v| l.divider_ornament_opacity = v,
+                "divider_ornament_opacity",
+            ),
+            (
+                b.layout.divider_ornament_gap_mm,
+                |l, v| l.divider_ornament_gap_mm = v,
+                "divider_ornament_gap_mm",
             ),
         ];
         for (bound, set, name) in crafted {

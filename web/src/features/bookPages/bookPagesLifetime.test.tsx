@@ -2,14 +2,17 @@
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
-import { type BookPageEntry, QuireError } from '@/client/types';
+import { type BookPageEntry, type LayoutSpec, QuireError, type TypographyPatch } from '@/client/types';
 import { I18nProvider } from '@/i18n';
 import { createStudioStore } from '@/state/store/createStudioStore';
 import { applyOptimisticTypography } from '@/state/store/helpers';
 import { makeTestVolumeSettings } from '@/state/store/testFixtures';
-import { createMockClient, createReplyQueue, makeFile, setInputValue } from '@/state/store/testHarness';
+import {
+  createMockClient, createReplyQueue, makeFile, makePreview, setInputValue,
+} from '@/state/store/testHarness';
 import { type PageDesignTarget, StudioStoreContext } from '@/state/studioStore';
 import { PHONE_LAYOUT_MEDIA_QUERY } from '@/ui';
+import { BOOK_PAGES_RESET_FIELDS } from './bookPages.options';
 import { BookPagesDialog } from './BookPagesDialog';
 import { makeNewAddedPage } from './bookPagesModel';
 
@@ -31,6 +34,7 @@ const edit = (id: string, text: string) => act(async () => {
   Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set?.call(el, text);
   el.dispatchEvent(new Event('input', { bubbles: true }));
 });
+const selected = (id: string) => control(id).getAttribute('aria-selected') === 'true';
 
 const title = { kind: 'title_page' } as const;
 const end = { kind: 'end_page' } as const;
@@ -41,11 +45,31 @@ const leaf = (key: BookPageEntry['key'], name: string): BookPageEntry => ({
   exact: true, page: 1, facing: 'none',
 });
 
-async function open(target: PageDesignTarget, refuse: boolean | QuireError = false, compiled = false) {
+async function open(
+  target: PageDesignTarget,
+  refuse: boolean | QuireError = false,
+  compiled = false,
+  layout: Partial<LayoutSpec> = {},
+) {
+  const defaults = makeTestVolumeSettings().layout;
   let settings = makeTestVolumeSettings();
-  settings.layout.added_pages = [
-    makeNewAddedPage({ id: insert.id, kind: 'epigraph', name: 'Epigraph', position: { slot: 'after_title' } }),
-  ];
+  const save = (patch: TypographyPatch) => {
+    const next = applyOptimisticTypography(settings, patch);
+    const typography = BOOK_PAGES_RESET_FIELDS.ornament.typography
+      .filter((key) => next.layout[key] !== defaults[key]);
+    settings = {
+      ...next,
+      state_version: next.state_version + 1,
+      non_default: { typography, imposition: [] },
+    };
+    return settings;
+  };
+  save({
+    ...layout,
+    added_pages: [
+      makeNewAddedPage({ id: insert.id, kind: 'epigraph', name: 'Epigraph', position: { slot: 'after_title' } }),
+    ],
+  });
   settings.book_pages = [
     leaf(title, 'Title'), leaf(insert, 'Epigraph'), leaf(end, 'End'),
     leaf({ kind: 'divider_page', node_id: divider.nodeId }, divider.title),
@@ -60,10 +84,16 @@ async function open(target: PageDesignTarget, refuse: boolean | QuireError = fal
             ? { ...entry, title } : entry),
       };
     },
-    setTypography: async (_, patch) => {
-      settings = applyOptimisticTypography(settings, patch);
-      return settings;
-    },
+    setTypography: async (_, patch) => save(patch),
+    resetSettings: async (_, { typography = [] }) =>
+      save(Object.fromEntries(typography.map((key) => [key, defaults[key as keyof LayoutSpec]]))),
+    listLocalAssets: async () => ({
+      fonts: [], initials: [], ornaments: ['rose', 'vine'], pages: [],
+      loaded_font_families: [], quarantined_fonts: [],
+    }),
+    previewChapterSvg: async (_, nodeId) => ({
+      ...makePreview(nodeId ?? 1), svgs: [`<svg data-version="${settings.state_version}"></svg>`],
+    }),
   });
   if (refuse) vi.spyOn(client, 'setTypography').mockRejectedValueOnce(refuse === true ? new Error('session lost') : refuse);
   const { store, dispose } = createStudioStore({
@@ -94,8 +124,17 @@ async function open(target: PageDesignTarget, refuse: boolean | QuireError = fal
     );
   });
   const queue = createReplyQueue(client);
+  const calls = (name: string) => queue.calls.filter((c) => c.name === name);
   return {
     store,
+    calls,
+    /** Lands replies up to the first call of `name`, which stays due. */
+    releaseTo: async (name: string) => {
+      while (queue.nextDue() && queue.nextDue()!.name !== name) {
+        await act(async () => { await queue.step(); });
+      }
+      expect(queue.nextDue()?.name).toBe(name);
+    },
     modal: () => store.getState().activeModal,
     move: (next: PageDesignTarget) => act(async () => state.retargetPageDesign(next)),
     release: () => act(async () => { await queue.drain(); }),
@@ -319,6 +358,99 @@ describe('Book Pages saves and navigation', () => {
     await release();
     expect(writes()).toHaveLength(1);
     expect(modal()).toBeNull();
+  });
+});
+
+describe('the Ornament section', () => {
+  const ornament: Partial<LayoutSpec> = {
+    divider_ornament_asset: 'vine', divider_ornament_position: 'behind', divider_ornament_opacity: 0.3,
+  };
+  const openOrnament = (layout: Partial<LayoutSpec> = ornament) =>
+    open({ ...divider, openTab: 'ornament' }, false, false, layout);
+  const image = () =>
+    document.querySelector<HTMLImageElement>('[data-testid="book-pages-stage-paper"] img')!.src;
+  const type = (id: string, text: string) => act(async () => {
+    control(id).focus();
+    setInputValue(control(id), text);
+    control(id).blur();
+  });
+  const choose = async (id: string, label: string) => {
+    await click(id);
+    const option = [...document.querySelectorAll<HTMLElement>('[role="option"]')]
+      .find((o) => o.textContent === label);
+    await act(async () => option!.click());
+  };
+
+  it.each([
+    [() => choose('select-divider-ornament', 'rose'), { divider_ornament_asset: 'rose' }],
+    [() => click('divider-ornament-position-above'), { divider_ornament_position: 'above' }],
+    [() => type('input-divider-ornament-height', '21'), { divider_ornament_height_mm: 21 }],
+    [() => type('input-divider-ornament-opacity', '55'), { divider_ornament_opacity: 0.55 }],
+    [() => type('input-divider-ornament-gap', '6.5'), { divider_ornament_gap_mm: 6.5 }],
+    [() => click('switch-divider-rule'), { divider_show_rule: false }],
+  ] as const)('redraws the page once for a change and keeps its last image until then (%#)', async (change, patch) => {
+    const { calls, release, releaseTo } = await openOrnament();
+    const before = image();
+    expect(before).toMatch(/^blob:/);
+    await change();
+    expect(calls('setTypography').map((c) => c.args)).toEqual([[1, patch]]);
+    // The engine draws saved settings, so the page asks for its new image after the save.
+    expect(calls('previewChapterSvg')).toHaveLength(0);
+    expect(image()).toBe(before);
+    await releaseTo('previewChapterSvg');
+    expect(image()).toBe(before);
+    await release();
+    expect(image()).toMatch(/^blob:/);
+    expect(image()).not.toBe(before);
+    expect(calls('previewChapterSvg').map((c) => [c.args[1], c.args[5]])).toEqual([[1, 'divider_page']]);
+  });
+
+  it('saves a pending title, opens the ornament library, and returns to the same page and section', async () => {
+    const { store, modal, release, calls } = await openOrnament();
+    await click('book-pages-tab-text');
+    await edit('page-design-divider-input', 'Prologue');
+    await click('book-pages-tab-ornament');
+    await click('book-pages-manage-ornaments');
+    await release();
+    expect(calls('updateNode')).toHaveLength(1);
+    expect(modal()?.kind).toBe('assets');
+    await act(async () => store.getState().setAssetsOpen(false));
+    expect(modal()).toMatchObject({ kind: 'pageDesign', target: divider });
+    expect(selected('book-pages-tab-ornament')).toBe(true);
+  });
+
+  it('shows Text on a page without an ornament and Ornament again on the divider', async () => {
+    const { move } = await openOrnament();
+    expect(selected('book-pages-tab-ornament')).toBe(true);
+    await move(end);
+    expect(document.querySelector('[data-testid="book-pages-tab-ornament"]')).toBeNull();
+    expect(selected('book-pages-tab-text')).toBe(true);
+    await move({ ...divider });
+    expect(selected('book-pages-tab-ornament')).toBe(true);
+  });
+
+  it('resets the ornament and the rule together and leaves the rest of the book', async () => {
+    const { store, release, calls } = await openOrnament({
+      ...ornament, divider_show_rule: false, margin_inner_mm: 21,
+    });
+    const resetDone = () => control('book-pages-reset').matches(':disabled, [aria-disabled="true"]');
+    expect(resetDone()).toBe(false);
+    await click('book-pages-reset');
+    await release();
+    expect(calls('resetSettings').map((c) => c.args)).toEqual([[1, {
+      typography: [
+        'divider_ornament_asset', 'divider_ornament_position', 'divider_ornament_opacity',
+        'divider_show_rule',
+      ],
+      imposition: [],
+    }]]);
+    expect(resetDone()).toBe(true);
+    const { layout } = store.getState().volumeSettings!;
+    expect(layout).toMatchObject({
+      divider_ornament_asset: null, divider_show_rule: true, margin_inner_mm: 21,
+    });
+    await click('book-pages-tab-text');
+    expect(document.querySelector('[data-testid="book-pages-reset"]')).toBeNull();
   });
 });
 

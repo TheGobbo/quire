@@ -215,6 +215,7 @@ fn layout_artwork_dpi_warnings_cover_every_role_before_and_after_compile() {
         ("divider-lowres", "image/png", common::make_png(96, 96)),
         ("end-lowres", "image/png", common::make_png(96, 96)),
         ("ch-orn-lowres", "image/png", common::make_png(32, 8)),
+        ("div-orn-lowres", "image/png", common::make_png(48, 12)),
         ("orn-lowres", "image/png", common::make_png(40, 10)),
         ("cap-lowres", "image/png", common::make_png(20, 20)),
         ("cap-override", "image/png", common::make_png(16, 16)),
@@ -238,6 +239,7 @@ fn layout_artwork_dpi_warnings_cover_every_role_before_and_after_compile() {
                 divider_page_assets: BTreeMap::from([(NodeId(10), Some(aid("divider-lowres")))]),
                 chapter_heading_ornament_asset: Some(Some(aid("ch-orn-lowres"))),
                 chapter_heading_ornament_height_mm: Some(12.0),
+                divider_ornament_asset: Some(Some(aid("div-orn-lowres"))),
                 scene_break_asset: Some(Some(aid("orn-lowres"))),
                 drop_cap: Some(DropCapStyle::WoodcutImages {
                     assets_by_letter: BTreeMap::from([
@@ -285,24 +287,22 @@ fn layout_artwork_dpi_warnings_cover_every_role_before_and_after_compile() {
         find(ImageRole::EndPage, "end-lowres").severity,
         DpiSeverity::Critical
     );
-    let ch_ornament = find(ImageRole::ChapterHeadingOrnament, "ch-orn-lowres");
-    assert_eq!(ch_ornament.severity, DpiSeverity::Critical);
-    assert!(
-        ch_ornament
-            .note
-            .as_deref()
-            .unwrap()
-            .contains("ornament height")
-    );
-    let ornament = find(ImageRole::SceneBreak, "orn-lowres");
-    assert_eq!(ornament.severity, DpiSeverity::Critical);
-    assert!(
-        ornament
-            .note
-            .as_deref()
-            .unwrap()
-            .contains("ornament height")
-    );
+    for (role, asset) in [
+        (ImageRole::ChapterHeadingOrnament, "ch-orn-lowres"),
+        (ImageRole::DividerOrnament, "div-orn-lowres"),
+        (ImageRole::SceneBreak, "orn-lowres"),
+    ] {
+        let ornament = find(role, asset);
+        assert_eq!(ornament.severity, DpiSeverity::Critical, "{role:?}");
+        assert!(
+            ornament
+                .note
+                .as_deref()
+                .unwrap()
+                .contains("ornament height"),
+            "{role:?}"
+        );
+    }
     let woodcuts: Vec<_> = artwork
         .iter()
         .filter(|d| d.role == ImageRole::DropCap && d.asset_id.0 == "cap-lowres")
@@ -877,7 +877,7 @@ fn chapter_heading_font_ornament_tracking_and_glyph_coverage_contracts() {
             width_px: Some(400),
             height_px: Some(100),
             intrinsic_size: Some((400.0, 100.0)),
-            faded_vpath: None,
+            faded_vpaths: Default::default(),
         },
     )]);
     let leaf_nodes = [&work.tree[0].children[0], &work.tree[0].children[1]];
@@ -968,7 +968,7 @@ fn chapter_heading_font_ornament_tracking_and_glyph_coverage_contracts() {
             width_px: Some(400),
             height_px: Some(20),
             intrinsic_size: Some((400.0, 20.0)),
-            faded_vpath: None,
+            faded_vpaths: Default::default(),
         },
     )]);
     let pocket_markup = generate_typst_source(
@@ -991,7 +991,7 @@ fn chapter_heading_font_ornament_tracking_and_glyph_coverage_contracts() {
             width_px: None,
             height_px: None,
             intrinsic_size: None,
-            faded_vpath: None,
+            faded_vpaths: Default::default(),
         },
     )]);
     let novb_markup = generate_typst_source(
@@ -1377,7 +1377,7 @@ fn flow_chapter_heading_ornament_never_splits_across_page_break() {
             width_px: Some(400),
             height_px: Some(100),
             intrinsic_size: Some((400.0, 100.0)),
-            faded_vpath: None,
+            faded_vpaths: Default::default(),
         },
     )]);
     let probe_markup = generate_typst_source(
@@ -1967,7 +1967,7 @@ fn behind_heading_ornament_that_cannot_be_faded_emits_structured_warning() {
     assert!(
         diag.structured_warnings.iter().any(|w| matches!(
             &w.detail,
-            Some(WarningDetail::HeadingOrnamentNotFaded { asset_id })
+            Some(WarningDetail::HeadingOrnamentNotFaded { asset_id, .. })
                 if asset_id == "ornaments/unfadeable.svg"
         )),
         "expected HeadingOrnamentNotFaded warning, got: {:?}",

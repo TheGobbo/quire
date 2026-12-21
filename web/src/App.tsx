@@ -22,7 +22,7 @@ import { StatusBar } from '@/features/panels/StatusBar';
 import { Ribbon } from '@/features/ribbon/Ribbon';
 import { TutorialProvider, useTutorial } from '@/features/tutorial/TutorialRuntime';
 import { I18nProvider, type LocaleMessages, useI18n } from '@/i18n';
-import { LEFT_PANE_DRAWER_MAX_WIDTH } from '@/state/store/helpers';
+import { LEFT_PANE_DRAWER_MAX_WIDTH, suspendedModalsOf } from '@/state/store/helpers';
 import { StudioProvider, useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
 import { ThemeProvider } from '@/theme/ThemeProvider';
 import {
@@ -562,6 +562,7 @@ function StudioOverlays() {
   const { store, notifyLoadError, handleTutorialChunkError } = useChunkLoadRecovery();
   const {
     activeModal,
+    bookPagesMounted,
     bookshelfOpen,
     settingsOpen,
     exportPreflightOpen,
@@ -574,6 +575,8 @@ function StudioOverlays() {
     setCommandPaletteOpen,
   } = useStudioShallow((s) => ({
     activeModal: s.activeModal?.kind ?? null,
+    bookPagesMounted:
+      s.activeModal?.kind === 'pageDesign' || suspendedModalsOf(s).includes('pageDesign'),
     bookshelfOpen: s.bookshelfOpen,
     settingsOpen: s.settingsOpen,
     exportPreflightOpen: s.exportPreflight !== null,
@@ -639,9 +642,9 @@ function StudioOverlays() {
           <IllustrationsDialog />
         </LazyDialogSlot>
       )}
-      {activeModal === 'pageDesign' && (
+      {bookPagesMounted && (
         <LazyDialogSlot
-          resetKey={activeModal}
+          resetKey={bookPagesMounted}
           title={t('pageDesign.dialogTitle')}
           onClose={() => store.getState().setPageDesignTarget(null)}
           onError={notifyLoadError}

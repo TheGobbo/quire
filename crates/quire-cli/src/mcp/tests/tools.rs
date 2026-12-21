@@ -1,7 +1,7 @@
 use std::fs;
 use std::sync::Arc;
 
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::files::FileStore;
 use crate::mcp::{HttpContext, McpServer};
@@ -596,7 +596,6 @@ fn mcp_read_chapter_markup_edit_block_alignment_and_undo_redo_roundtrip() {
 #[test]
 fn mcp_proof_book_walk_every_action_errors_and_undo_to_zero() {
     use super::encode_base64;
-    use serde_json::Value;
     use std::io::Write;
     use std::path::{Path, PathBuf};
     use zip::write::SimpleFileOptions;
@@ -903,6 +902,139 @@ fn mcp_set_typography_chapter_heading_hooks_schema_and_execution() {
             .is_none()
             || cleared["layout"]["chapter_heading_ornament_asset"].is_null()
     );
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+/// The divider settings reach the printed divider through MCP: the preview draws the ornament
+/// and drops the rule, a patch keeps what it omits, `null` clears the ornament, a value outside
+/// its range is refused, and a reset restores the rule in one step.
+#[test]
+fn mcp_set_typography_styles_divider_pages_and_reset_settings_restores_them() {
+    use quire_core::archive::export_project_archive;
+    use quire_core::model::{
+        AssetStore, Block, Inline, LiteraryNode, NodeId, NodeKind, Project, Work, WorkMetadata,
+    };
+
+    let (tmp, host) = temp_mcp_host("divider-ornament");
+    let mut srv = McpServer::with_host(host, false);
+    let work = Work {
+        metadata: WorkMetadata {
+            title: "Divider MCP".into(),
+            ..Default::default()
+        },
+        tree: vec![LiteraryNode {
+            id: NodeId(10),
+            kind: NodeKind::Part,
+            title: "Part One".into(),
+            blocks: Vec::new(),
+            children: vec![LiteraryNode {
+                id: NodeId(1),
+                kind: NodeKind::Chapter,
+                title: "Chapter 1".into(),
+                blocks: vec![Block::paragraph(vec![Inline::Text("Opening.".into())])],
+                children: Vec::new(),
+            }],
+        }],
+        assets: AssetStore::default(),
+        ..Default::default()
+    };
+    let archive = export_project_archive(&Project::from_work(work)).unwrap();
+    srv.session.load_project_archive(&archive).unwrap();
+    let svg =
+        br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 10"><path d="M0 5 H40"/></svg>"#;
+    srv.session
+        .add_custom_asset("mcp-fleuron", "image/svg+xml", svg.to_vec())
+        .unwrap();
+
+    let patch = |srv: &mut McpServer, patch: Value| {
+        srv.dispatch_tool(
+            "set_typography",
+            &json!({ "volume_id": 1, "patch": patch }),
+            None,
+        )
+    };
+    // The images and stroked lines drawn on the divider page.
+    let drawn = |srv: &mut McpServer| {
+        let preview = srv
+            .dispatch_tool(
+                "preview_chapter",
+                &json!({ "volume_id": 1, "node_id": 10, "page_kind": "divider_page" }),
+                None,
+            )
+            .expect("divider preview");
+        let svg = preview["svgs"][0].as_str().expect("divider SVG").to_owned();
+        (
+            svg.matches("<image ").count(),
+            svg.matches("stroke=").count(),
+        )
+    };
+    let (images, rules) = drawn(&mut srv);
+    assert_eq!(
+        (images, rules),
+        (0, 1),
+        "a new book prints the title and rule"
+    );
+
+    let styled = patch(
+        &mut srv,
+        json!({
+            "divider_ornament_asset": "mcp-fleuron",
+            "divider_ornament_position": "behind",
+            "divider_ornament_height_mm": 32.5,
+            "divider_ornament_opacity": 0.4,
+            "divider_ornament_gap_mm": 0,
+            "divider_show_rule": false
+        }),
+    )
+    .expect("divider patch");
+    for (field, want) in [
+        ("divider_ornament_asset", json!("mcp-fleuron")),
+        ("divider_ornament_position", json!("behind")),
+        ("divider_ornament_height_mm", json!(32.5)),
+        ("divider_ornament_opacity", json!(0.4)),
+        ("divider_ornament_gap_mm", json!(0.0)),
+        ("divider_show_rule", json!(false)),
+    ] {
+        assert_eq!(styled["layout"][field], want, "{field}");
+    }
+    assert_eq!(drawn(&mut srv), (1, 0));
+
+    let refused = patch(&mut srv, json!({ "divider_ornament_gap_mm": 20.5 }))
+        .expect_err("a gap past its range");
+    let range = refused.structured.range.expect("typed range");
+    assert_eq!((range.min, range.max), (0.0, 20.0));
+
+    let cleared = patch(&mut srv, json!({ "divider_ornament_asset": null })).expect("clear");
+    assert!(
+        cleared["layout"]
+            .get("divider_ornament_asset")
+            .is_none_or(Value::is_null)
+    );
+    assert_eq!(cleared["layout"]["divider_ornament_height_mm"], 32.5);
+    assert_eq!(drawn(&mut srv), (0, 0));
+
+    let settings = srv
+        .dispatch_tool("get_volume_settings", &json!({ "volume_id": 1 }), None)
+        .unwrap();
+    let changed = settings["non_default"]["typography"].clone();
+    assert_eq!(
+        changed,
+        json!([
+            "divider_ornament_position",
+            "divider_ornament_height_mm",
+            "divider_ornament_opacity",
+            "divider_ornament_gap_mm",
+            "divider_show_rule"
+        ])
+    );
+    srv.dispatch_tool(
+        "reset_settings",
+        &json!({ "volume_id": 1, "typography": changed }),
+        None,
+    )
+    .expect("reset the divider settings");
+    assert_eq!(drawn(&mut srv), (0, 1));
 
     let _ = fs::remove_dir_all(&tmp);
 }
@@ -1953,7 +2085,7 @@ fn mcp_replace_manuscript_positional_review_rows_default_drop_and_keep_migrates(
     )
     .expect("exclude Chapter Two");
 
-    let stage = |srv: &mut McpServer, extra: serde_json::Value| {
+    let stage = |srv: &mut McpServer, extra: Value| {
         let mut args = json!({
             "base64_data": encode_base64(v2_md),
             "filename": "v2.md"

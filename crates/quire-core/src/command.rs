@@ -244,10 +244,7 @@ pub struct ReadChapterArgs {
     pub format: TextFormat,
     /// Include structured `inlines` (and nested blockquote/list/table inline data) for visual rendering (default: `false`).
     #[serde(default)]
-    #[cfg_attr(
-        feature = "schemars",
-        schemars(description = "Include structured inline AST.")
-    )]
+    #[cfg_attr(feature = "schemars", schemars(description = "Structured inline AST."))]
     #[cfg_attr(feature = "ts-rs", ts(as = "Option<_>", optional))]
     pub include_inlines: bool,
     #[serde(default)]
@@ -583,10 +580,7 @@ pub struct SetSessionLimitsArgs {
 pub struct GetTracesArgs {
     /// Clear the ring buffer after returning the report.
     #[serde(default)]
-    #[cfg_attr(
-        feature = "schemars",
-        schemars(description = "Clear trace buffer after reading.")
-    )]
+    #[cfg_attr(feature = "schemars", schemars(description = "After reading."))]
     pub clear: bool,
 }
 

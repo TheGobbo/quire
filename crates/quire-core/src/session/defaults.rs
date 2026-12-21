@@ -229,6 +229,17 @@ reset_table! {
             => d.vol.layout.scene_break_asset,
         scene_break_height_mm: d.book.layout.scene_break_height_mm
             => d.vol.layout.scene_break_height_mm,
+        divider_ornament_asset: d.book.layout.divider_ornament_asset.clone()
+            => d.vol.layout.divider_ornament_asset,
+        divider_ornament_position: d.book.layout.divider_ornament_position
+            => d.vol.layout.divider_ornament_position,
+        divider_ornament_height_mm: d.book.layout.divider_ornament_height_mm
+            => d.vol.layout.divider_ornament_height_mm,
+        divider_ornament_opacity: d.book.layout.divider_ornament_opacity
+            => d.vol.layout.divider_ornament_opacity,
+        divider_ornament_gap_mm: d.book.layout.divider_ornament_gap_mm
+            => d.vol.layout.divider_ornament_gap_mm,
+        divider_show_rule: d.book.layout.divider_show_rule => d.vol.layout.divider_show_rule,
         include_end_page: d.book.layout.include_end_page => d.vol.layout.include_end_page,
         drop_cap: d.book.layout.drop_cap.clone() => d.vol.layout.drop_cap,
     }

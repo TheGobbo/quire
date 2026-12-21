@@ -68,7 +68,7 @@ Most bookbinding tools break down when a single EPUB is too big, or already divi
    - Trim size (default A5: `148 × 210 mm`), margins (inner gutter / outer / top / bottom), font family, body size, leading, paragraph indent, recto chapter starts, running headers, drop caps, scene-break glyphs, LTR/RTL binding and independent text flow.
    - **Bring-Your-Own Craft Assets (Mechanism, Not Content):** Quire ships only a minimal, clean set of open-source book fonts so it works out of the box; it does *not* bloat itself by curating font packs or ornament libraries. Instead, it provides first-class layout hooks for user-supplied assets:
      - **Custom fonts** (`.ttf` / `.otf` / `.ttc`).
-     - **Custom woodcut drop-cap initials** (`A`–`Z` / per-chapter images), **scene-break ornaments / fleurons**, and **custom full-page artwork** for title, divider, and end-of-book pages.
+     - **Custom woodcut drop-cap initials** (`A`–`Z` / per-chapter images), **ornaments / fleurons** for scene breaks, chapter headings, and divider pages, and **custom full-page artwork** for title, divider, and end-of-book pages.
      - *Storage parity:* In **Browser Mode**, custom assets live in browser storage and portable `.quire` exports. In **Local Native Mode**, Quire saves them into a persistent local asset library reusable across projects.
    - Per-chapter/per-image **overrides** (subtle tracking/leading nudges to pull back a 2-line trailing page; image placement as inline / full-page plate / hidden + grayscale/contrast/brightness prep; keep-with-next block attachment).
 4. **Imposition & Print Spec (`imposition`)**

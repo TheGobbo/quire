@@ -750,7 +750,7 @@ mod tests {
                     width_px: None,
                     height_px: None,
                     intrinsic_size: None,
-                    faded_vpath: None,
+                    faded_vpaths: Default::default(),
                 },
             )]);
             for chapter in [false, true] {

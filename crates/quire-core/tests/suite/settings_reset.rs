@@ -92,6 +92,10 @@ fn reset(
 /// Moves every setting a fixture allows off its default. A PDF takes no typography.
 fn scramble(session: &mut QuireSession) {
     if session_is_epub(session) {
+        let fleuron = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 10"><path d="M0 5 H20"/></svg>"#;
+        session
+            .add_custom_asset("fleuron", "image/svg+xml", fleuron.to_vec())
+            .unwrap();
         session
             .set_typography(
                 1,
@@ -108,6 +112,7 @@ fn scramble(session: &mut QuireSession) {
                     "chapter_label_text": "Book", "opening_lead_in": "words",
                     "opening_lead_in_words": 4, "opening_lead_in_style": "uppercase",
                     "chapter_ornament_gap_mm": 5, "chapter_after_space_mm": 9,
+                    "chapter_heading_ornament_asset": "fleuron",
                     "chapter_heading_ornament_position": "above",
                     "chapter_heading_ornament_height_mm": 12,
                     "chapter_heading_ornament_opacity": 0.5, "include_title_page": false,
@@ -117,8 +122,11 @@ fn scramble(session: &mut QuireSession) {
                     "running_head_italic": false, "running_head_tracking_em": 0.1,
                     "running_head_recto": "book",
                     "toc": { "enabled": true, "title": "Index", "style": "compact", "depth": 3 },
-                    "scene_break_glyph": "~", "scene_break_height_mm": 9,
-                    "include_end_page": true,
+                    "scene_break_glyph": "~", "scene_break_asset": "fleuron",
+                    "scene_break_height_mm": 9, "divider_ornament_asset": "fleuron",
+                    "divider_ornament_position": "above", "divider_ornament_height_mm": 20,
+                    "divider_ornament_opacity": 0.5, "divider_ornament_gap_mm": 9,
+                    "divider_show_rule": false, "include_end_page": true,
                     "drop_cap": { "mode": "typographic", "lines": 3, "gap_mm": 1 }
                 }"##,
                 )

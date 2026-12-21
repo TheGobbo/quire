@@ -125,13 +125,16 @@ export interface InspectorPrintReport {
   warnings: StructuredWarning[];
 }
 
-/** `returnToBookOptions` reopens Book Options when Book Pages closes. */
+/**
+ * `returnToBookOptions` reopens Book Options when Book Pages closes. `openTab` is the settings tab
+ * shown first, when it is not Text.
+ */
 export type PageDesignTarget = (
   | { kind: 'title_page' }
   | { kind: 'divider_page'; nodeId: number; title: string }
   | { kind: 'added_page'; id: string }
   | { kind: 'end_page' }
-) & { returnToBookOptions?: boolean; openArtwork?: boolean };
+) & { returnToBookOptions?: boolean; openTab?: 'artwork' | 'ornament' };
 
 /**
  * Workspace dialogs that never stack: opening one replaces the active one, and closing a kind
@@ -144,8 +147,11 @@ export type StudioModal =
   | { kind: 'exportManuscript' }
   | { kind: 'preset' }
   | { kind: 'replaceSource' }
-  /** `returnToBookOptions` reopens Book Options when Assets closes. */
-  | { kind: 'assets'; returnToBookOptions: boolean }
+  /**
+   * `returnToBookOptions` reopens Book Options when Assets closes; `returnToPageDesign` reopens
+   * Book Pages on the page it left.
+   */
+  | { kind: 'assets'; returnToBookOptions: boolean; returnToPageDesign?: PageDesignTarget }
   | { kind: 'images'; target?: { assetId: string; occurrenceKey?: string } }
   | { kind: 'bookOptions' }
   /**
@@ -671,7 +677,10 @@ export interface StudioActions {
   setExportManuscriptOpen: (open: boolean) => void;
   setPresetDialogOpen: (open: boolean) => void;
   setReplaceSourceOpen: (open: boolean) => void;
-  setAssetsOpen: (open: boolean, options?: { returnToBookOptions?: boolean }) => void;
+  setAssetsOpen: (
+    open: boolean,
+    options?: { returnToBookOptions?: boolean; returnToPageDesign?: PageDesignTarget },
+  ) => void;
   /** Opening the Illustrations gallery re-reads the image list first. */
   setImagesModalOpen: (open: boolean, focusAssetId?: string | null, focusOccurrenceKey?: string) => void;
   setBookOptionsOpen: (open: boolean) => void;

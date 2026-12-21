@@ -6,14 +6,14 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use crate::diagnostics::StructuredWarning;
 use crate::images::{ImageRole, plate_frame_mm_with_caption};
 use crate::model::{
-    AddedPageKind, AssetId, Block, Caption, ChapterHeadingOrnamentPosition, ChapterNumbers,
-    DropCapStyle, ImagePlacement, ImageSpec, Inline, LayoutSpec, LiteraryNode, NodeId,
-    OpeningLeadIn, OpeningLeadInStyle, PageDirection, PhysicalBook, SourceWritingMode, TextCase,
-    TextDirection, Work, is_cjk_traditionally_vertical_language, is_rtl_language,
+    AddedPageKind, AssetId, Block, Caption, ChapterNumbers, DropCapStyle, ImagePlacement,
+    ImageSpec, Inline, LayoutSpec, LiteraryNode, NodeId, OpeningLeadIn, OpeningLeadInStyle,
+    PageDirection, PhysicalBook, SourceWritingMode, TextCase, TextDirection, TitleOrnament, Work,
+    is_cjk_traditionally_vertical_language, is_rtl_language,
 };
 
 use super::fonts::FontRegistry;
-use super::markup::{PreparedAsset, resolve_end_page_lines_for_work};
+use super::markup::{PreparedAsset, divider_artwork, resolve_end_page_lines_for_work};
 use super::script_fonts::{
     FontScanText, is_cursive_joining_char, is_ignorable_glyph_char, is_rtl_script_char,
 };
@@ -151,11 +151,40 @@ fn push_missing_body_font_warning(
     has_body_family
 }
 
+/// Reports an ornament that cannot print as set: the picture does not load, or it prints behind
+/// the title at full strength because it could not be faded.
+fn push_ornament_warning(
+    role: ImageRole,
+    ornament: Option<TitleOrnament<'_>>,
+    prepared_assets: &HashMap<AssetId, PreparedAsset>,
+    bad_assets: &HashMap<AssetId, String>,
+    out: &mut Vec<StructuredWarning>,
+) {
+    let Some(ornament) = ornament else {
+        return;
+    };
+    let asset_id = ornament.asset.0.clone();
+    if let Some(reason) = bad_assets.get(ornament.asset) {
+        out.push(StructuredWarning::unreadable_layout_asset(
+            role, asset_id, None, None, reason,
+        ));
+    } else if let Some(opacity) = ornament.fade()
+        && prepared_assets
+            .get(ornament.asset)
+            .is_some_and(|pa| pa.faded_vpath(opacity).is_none())
+    {
+        out.push(StructuredWarning::heading_ornament_not_faded(
+            role, asset_id,
+        ));
+    }
+}
+
 pub(super) fn collect_divider_warnings(
     layout: &LayoutSpec,
     container: &LiteraryNode,
     display_title: &str,
     fonts: &FontRegistry,
+    prepared_assets: &HashMap<AssetId, PreparedAsset>,
     bad_assets: &HashMap<AssetId, String>,
 ) -> Vec<StructuredWarning> {
     let mut out = Vec::new();
@@ -170,8 +199,18 @@ pub(super) fn collect_divider_warnings(
             reason,
         ));
     }
+    let prints_title = divider_artwork(layout, container.id, prepared_assets).is_none();
+    if prints_title {
+        push_ornament_warning(
+            ImageRole::DividerOrnament,
+            layout.divider_ornament(),
+            prepared_assets,
+            bad_assets,
+            &mut out,
+        );
+    }
     push_missing_body_font_warning(fonts, layout, &mut out);
-    if !layout.divider_page_assets.contains_key(&container.id)
+    if prints_title
         && let Some(hf) = layout
             .chapter_heading_font
             .as_deref()
@@ -227,26 +266,13 @@ pub(super) fn collect_content_warnings(
         .cloned()
         .collect();
 
-    if let Some(ref orn_id) = layout.chapter_heading_ornament_asset {
-        if let Some(reason) = bad_assets.get(orn_id) {
-            out.push(StructuredWarning::unreadable_layout_asset(
-                ImageRole::ChapterHeadingOrnament,
-                orn_id.0.clone(),
-                None,
-                None,
-                reason,
-            ));
-        } else if layout.chapter_heading_ornament_position == ChapterHeadingOrnamentPosition::Behind
-            && layout.chapter_heading_ornament_opacity < 0.999
-            && prepared_assets
-                .get(orn_id)
-                .is_some_and(|pa| pa.faded_vpath.is_none())
-        {
-            out.push(StructuredWarning::heading_ornament_not_faded(
-                orn_id.0.clone(),
-            ));
-        }
-    }
+    push_ornament_warning(
+        ImageRole::ChapterHeadingOrnament,
+        layout.heading_ornament(),
+        prepared_assets,
+        bad_assets,
+        &mut out,
+    );
     if let Some(ref sb_id) = layout.scene_break_asset
         && let Some(reason) = bad_assets.get(sb_id)
     {
@@ -565,17 +591,30 @@ pub(super) fn collect_content_warnings(
     );
     if emit_dividers {
         let mut seen_dividers = HashSet::new();
+        let prints_title = |id| divider_artwork(layout, id, prepared_assets).is_none();
+        let mut any_title_divider = false;
         for node in nodes {
+            any_title_divider |= text.opens_divider(node) && prints_title(node.id);
             for &(anc_id, anc) in text.dividers(node.id) {
                 if seen_dividers.insert((anc_id, anc)) {
                     scan.scan_str(anc, false);
-                    if !layout.divider_page_assets.contains_key(&anc_id)
-                        && let Some(ref mut hg) = heading_glyphs
-                    {
-                        hg.scan_str(fonts, anc);
+                    if prints_title(anc_id) {
+                        any_title_divider = true;
+                        if let Some(ref mut hg) = heading_glyphs {
+                            hg.scan_str(fonts, anc);
+                        }
                     }
                 }
             }
+        }
+        if any_title_divider {
+            push_ornament_warning(
+                ImageRole::DividerOrnament,
+                layout.divider_ornament(),
+                prepared_assets,
+                bad_assets,
+                &mut scan.warnings,
+            );
         }
         if layout.include_end_page && layout.end_page_asset.is_none() {
             let end_lines = resolve_end_page_lines_for_work(work, book);

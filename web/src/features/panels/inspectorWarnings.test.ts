@@ -12,6 +12,7 @@ import deMessages from '@/i18n/locales/de.json';
 import esMessages from '@/i18n/locales/es.json';
 import frMessages from '@/i18n/locales/fr.json';
 import ptBrMessages from '@/i18n/locales/pt-BR.json';
+import { testCatalogs } from '@/i18n/testCatalogs';
 import { makeTestImageDiagnostic } from '@/state/store/testFixtures';
 import { makeEpubReport } from '@/state/store/testHarness';
 import {
@@ -420,12 +421,21 @@ describe('inspectorWarnings', () => {
       'divider_page',
       'end_page',
       'chapter_heading_ornament',
+      'divider_ornament',
       'scene_break',
       'drop_cap',
     ] as const) {
       const label = imageRoleLabel(role, t);
       expect(label).toBeTruthy();
       expect(label).not.toMatch(/^images\./);
+    }
+  });
+
+  it('tells the ornament of divider pages from their artwork and from chapter headings, in every language', () => {
+    for (const { locale, i18n } of testCatalogs) {
+      const labels = (['divider_ornament', 'divider_page', 'chapter_heading_ornament', 'scene_break'] as const)
+        .map((role) => imageRoleLabel(role, i18n.t));
+      expect(new Set(labels).size, `${locale}: ${labels.join(', ')}`).toBe(labels.length);
     }
   });
 
@@ -785,6 +795,17 @@ describe('inspectorWarnings', () => {
         }),
         expect200: true,
         expectKey: (tr) => tr('assets.ornamentDpiTip', { dpi: 84 }),
+      },
+      {
+        name: 'divider ornament',
+        diag: makeTestImageDiagnostic({
+          role: 'divider_ornament',
+          placement: 'inline',
+          severity: 'low',
+          effective_dpi: 171.8,
+        }),
+        expect200: true,
+        expectKey: (tr) => tr('assets.ornamentDpiTip', { dpi: 171 }),
       },
       {
         name: 'scene-break ornament',

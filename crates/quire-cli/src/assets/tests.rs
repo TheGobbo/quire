@@ -1074,7 +1074,7 @@ fn remove_referenced_library_ornament_keeps_open_and_sibling_books_compilable_an
     )
     .unwrap();
 
-    // Sibling session also loads and references `fleuron`.
+    // Sibling session also loads `fleuron` and prints it on its divider pages.
     let mut s2 = session_with_project();
     let _ = lib.load_fonts_into(&mut s2);
     let mut s2_ids = HashSet::new();
@@ -1083,7 +1083,7 @@ fn remove_referenced_library_ornament_keeps_open_and_sibling_books_compilable_an
     s2.set_typography(
         1,
         TypographyPatch {
-            chapter_heading_ornament_asset: Some(Some(AssetId("fleuron".into()))),
+            divider_ornament_asset: Some(Some(AssetId("fleuron".into()))),
             ..Default::default()
         },
     )

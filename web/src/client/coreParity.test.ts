@@ -10,6 +10,7 @@ import type { CoreCommand } from '@/client/generated/core';
 import type {
   BookDiagnostics,
   ChapterBreakReport,
+  ChapterPreview,
   DuplexMode,
   ImpositionPreviewResult,
   SettingFields,
@@ -18,6 +19,7 @@ import type {
   SplitLiteraryResult,
   StructuredWarning,
   StructureReport,
+  TypographyPatch,
   VolumeSettingsView,
 } from '@/client/types';
 import {
@@ -34,6 +36,8 @@ import {
 import { BOOK_OPTIONS_RESET_FIELDS } from '@/features/bookOptions/bookOptions.options';
 import { accentPresetFor, customInkInput, usesDefaultTocTitle } from '@/features/bookOptions/bookOptionsModel';
 import { chapterLabelText, labelLineType, labelWordFor } from '@/features/bookOptions/previewType';
+import { BOOK_PAGES_RESET_FIELDS } from '@/features/bookPages/bookPages.options';
+import { dividerStackHasGap } from '@/features/bookPages/bookPagesModel';
 import { makeTestVolumeSettings } from '@/state/store/testFixtures';
 import { getOptionsBound, walkSectionFields } from '@/ui';
 import { buildDefaultSewing, buildImposeOptionsSections } from '@/features/imposeOptions';
@@ -614,6 +618,7 @@ describe('quire-core mirror parity', () => {
       { typography: paper.typography },
       margins,
       ...Object.values(BOOK_OPTIONS_RESET_FIELDS),
+      ...Object.values(BOOK_PAGES_RESET_FIELDS),
       ...Object.values(IMPOSE_OPTIONS_RESET_FIELDS),
       ...Object.values(SIGNATURES_RESET_FIELDS),
     ];
@@ -638,6 +643,46 @@ describe('quire-core mirror parity', () => {
     };
     expect(twice('typography')).toEqual([]);
     expect(twice('imposition')).toEqual([]);
+  });
+
+  it('offers the divider gap exactly when it moves what core prints on a divider page', () => {
+    initSync({ module: readFileSync(path.join(REPO_ROOT, 'web/src/wasm-pkg/quire_wasm_bg.wasm')) });
+    const s = new WasmQuireSession();
+    try {
+      s.add_font_bytes(readFileSync(path.join(REPO_ROOT, 'web/public/fonts/LiberationSerif-Regular.ttf')));
+      s.import_source_named('book.md', new TextEncoder().encode('# One\n\nPlain prose.\n'));
+      const run = <T,>(cmd: CoreCommand) => JSON.parse(s.execute_command(JSON.stringify(cmd))) as T;
+      const { created_node_id: node_id } = run<{ created_node_id: number }>({
+        organize_literary: { group: { kind: 'part', title: 'Part I', member_ids: [1] } },
+      });
+      const art = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 10"><path d="M0 0h40v10H0z"/></svg>';
+      s.add_custom_asset('vine', 'image/svg+xml', new TextEncoder().encode(art));
+      const print = (patch: TypographyPatch) => {
+        const { layout } = run<VolumeSettingsView>({
+          set_typography: { volume_id: 1, patch, dry_run: false },
+        });
+        const { svgs } = run<ChapterPreview>({
+          preview_chapter: {
+            volume_id: 1, node_id, max_pages: 1, page_offset: 0, allow_unassigned: true,
+            format: 'svg', page_kind: 'divider_page',
+          },
+        });
+        expect(svgs).toHaveLength(1);
+        return { layout, page: svgs![0] };
+      };
+      for (const divider_ornament_asset of [null, 'vine']) {
+        for (const divider_ornament_position of ['above', 'below', 'behind'] as const) {
+          for (const divider_show_rule of [true, false]) {
+            const look = { divider_ornament_asset, divider_ornament_position, divider_show_rule };
+            const near = print({ ...look, divider_ornament_gap_mm: 2 });
+            const far = print({ divider_ornament_gap_mm: 12 });
+            expect(dividerStackHasGap(far.layout), JSON.stringify(look)).toBe(near.page !== far.page);
+          }
+        }
+      }
+    } finally {
+      s.free();
+    }
   });
 
   it('withholds oversized rasters from WASM previews while retaining the original files', () => {
@@ -1072,9 +1117,10 @@ describe('quire-core mirror parity', () => {
     const optionsFieldSrc = readRust('web/src/ui/options/QOptionsField.tsx');
     expect(optionsFieldSrc).toContain('min={bound?.min}');
     expect(optionsFieldSrc).toContain('max={bound?.max}');
-    const bookControlsSrc = readRust('web/src/features/bookOptions/BookOptionsControls.tsx');
-    expect(bookControlsSrc).toContain('bounds.chapter_heading_ornament_opacity.min');
-    expect(bookControlsSrc).toContain('bounds.chapter_heading_ornament_opacity.max');
+    const titleOrnamentSrc = readRust('web/src/features/bookOptions/titleOrnament.tsx');
+    expect(titleOrnamentSrc).toContain('bound={bounds[opacity]}');
+    expect(titleOrnamentSrc).toContain('min={Math.round(bound.min * 100)}');
+    expect(titleOrnamentSrc).toContain('max={Math.round(bound.max * 100)}');
     const noopTextField = { draft: null, error: null, setDraft: () => {}, commit: async () => {}, cancel: () => {} };
     const bookSections = buildBookOptionsSections({
       bounds: TEST_CONTRACT_BOUNDS.layout,

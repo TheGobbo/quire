@@ -101,6 +101,12 @@ fn shape_distance((w, h): (f64, f64), (page_w, page_h): (f64, f64)) -> (bool, f6
     )
 }
 
+/// A blank ornament ID clears the ornament.
+fn ornament_id(id: AssetId) -> Option<AssetId> {
+    let trimmed = id.0.trim();
+    (!trimmed.is_empty()).then(|| AssetId(trimmed.to_string()))
+}
+
 /// Applies `patch` to a cloned candidate of `vol` and validates every constraint before
 /// returning `(candidate, will_change)`. Shared by both `set_typography_with_version` and
 /// `preview_typography_impact` so dry-run preview and apply never diverge.
@@ -254,10 +260,7 @@ pub(super) fn apply_typography_patch(
         next.layout.chapter_after_space_mm = v;
     }
     if let Some(v) = patch.chapter_heading_ornament_asset {
-        next.layout.chapter_heading_ornament_asset = v.and_then(|aid| {
-            let trimmed = aid.0.trim().to_string();
-            (!trimmed.is_empty()).then_some(AssetId(trimmed))
-        });
+        next.layout.chapter_heading_ornament_asset = v.and_then(ornament_id);
     }
     if let Some(v) = patch.chapter_heading_ornament_position {
         next.layout.chapter_heading_ornament_position = v;
@@ -382,6 +385,24 @@ pub(super) fn apply_typography_patch(
                 next.layout.divider_page_framings.remove(&nid);
             }
         }
+    }
+    if let Some(v) = patch.divider_ornament_asset {
+        next.layout.divider_ornament_asset = v.and_then(ornament_id);
+    }
+    if let Some(v) = patch.divider_ornament_position {
+        next.layout.divider_ornament_position = v;
+    }
+    if let Some(v) = patch.divider_ornament_height_mm {
+        next.layout.divider_ornament_height_mm = v;
+    }
+    if let Some(v) = patch.divider_ornament_opacity {
+        next.layout.divider_ornament_opacity = v;
+    }
+    if let Some(v) = patch.divider_ornament_gap_mm {
+        next.layout.divider_ornament_gap_mm = v;
+    }
+    if let Some(v) = patch.divider_show_rule {
+        next.layout.divider_show_rule = v;
     }
     if let Some(v) = patch.include_end_page {
         next.layout.include_end_page = v;

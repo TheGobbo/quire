@@ -53,8 +53,8 @@ pub use markup::{
     resolve_title_page_lines,
 };
 use markup::{
-    GlyphSources, collect_needed_assets, emit_added_page, emit_divider_page, emit_end_page,
-    emit_title_page,
+    GlyphSources, collect_divider_needed_assets, collect_needed_assets, emit_added_page,
+    emit_divider_page, emit_end_page, emit_title_page,
 };
 pub(crate) use markup::{
     PreparedAssetCache, collect_book_needed_assets, generate_typst_source_with_options,
@@ -120,10 +120,7 @@ const MAX_PREVIEW_EST_PAGES: f64 = 150.0;
 ///   faster re-previews and re-compiles at higher peak memory usage.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
-#[cfg_attr(
-    feature = "schemars",
-    schemars(description = "Memory vs. speed profile.")
-)]
+#[cfg_attr(feature = "schemars", schemars(description = ""))]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum MemoryProfile {
@@ -1099,10 +1096,7 @@ pub(crate) fn preview_divider_page_with_cache(
         paper_caliper_mm: book.paper_caliper_mm,
     };
 
-    let mut needed = HashSet::new();
-    if let Some(aid) = preview_book.layout.divider_page_assets.get(&container.id) {
-        needed.insert(aid.clone());
-    }
+    let needed = collect_divider_needed_assets(container.id, &preview_book.layout);
     let (virtual_files, prepared_assets, bad_assets) = prepare_virtual_assets_bytes(
         &work.assets,
         extra_assets,
@@ -1151,6 +1145,7 @@ pub(crate) fn preview_divider_page_with_cache(
         container,
         &container_display_title,
         fonts,
+        &prepared_assets,
         &bad_assets,
     );
     push_typst_warnings(&mut structured_warnings, &warned.warnings, fonts);

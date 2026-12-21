@@ -10,10 +10,7 @@ use super::{
     compute_framed_geometry, decode_or_finish, fit_contain_mm, page_artwork_frame_mm,
     resolve_asset,
 };
-use crate::model::bounds::{
-    CHAPTER_HEADING_ORNAMENT_HEIGHT_MAX_MM, CHAPTER_HEADING_ORNAMENT_HEIGHT_MIN_MM,
-    DROP_CAP_LINES_DEFAULT, PAGE_ARTWORK_ZOOM_MIN,
-};
+use crate::model::bounds::{DROP_CAP_LINES_DEFAULT, PAGE_ARTWORK_ZOOM_MIN};
 use crate::model::{
     AddedPagePosition, Asset, AssetId, AssetStore, Block, DropCapStyle, ImageAlignment,
     ImagePlacement, ImageRotation, ImageSpec, LiteraryNode, NodeId, PageArtworkFit,
@@ -23,6 +20,7 @@ use crate::model::{
 #[derive(Default)]
 pub(crate) struct PrintedDecorations {
     pub(crate) heading: Option<usize>,
+    pub(crate) divider: Option<usize>,
     pub(crate) scene: Option<usize>,
     initials: BTreeMap<(Option<NodeId>, AssetId), Initial>,
 }
@@ -56,10 +54,10 @@ impl PrintedDecorations {
 }
 
 /// Inspects the book's layout artwork at the exact boxes the typesetter prints it in: custom
-/// title, divider and end pages (contained in the trim box), the scene-break ornament (contained
-/// in the body width by the ornament height) and woodcut drop-cap initials (scaled to the cap
-/// height). `nodes` are the book's expanded nodes in reading order; a divider prints only for
-/// containers not in `continued_containers`.
+/// title, divider and end pages (contained in the trim box), the chapter-heading, divider and
+/// scene-break ornaments (contained in the body width by the ornament height) and woodcut drop-cap
+/// initials (scaled to the cap height). `nodes` are the book's expanded nodes in reading order; a
+/// divider prints only for containers not in `continued_containers`.
 pub fn inspect_layout_artwork(
     work: &Work,
     extra_assets: &AssetStore,
@@ -190,12 +188,14 @@ pub(super) fn visit_artwork<'a>(
     }
 
     let need_dividers = !layout.divider_page_assets.is_empty()
+        || (reviewing && layout.divider_ornament_asset.is_some())
         || layout.added_pages.iter().any(|p| {
             p.enabled
                 && p.asset_id.is_some()
                 && matches!(p.position, AddedPagePosition::AfterDivider { .. })
         });
     let mut seen_dividers: HashSet<NodeId> = HashSet::new();
+    let mut prints_title_divider = false;
     if need_dividers {
         let ancestors_map = ancestors();
         let mut dividers: Vec<NodeId> = Vec::new();
@@ -221,6 +221,8 @@ pub(super) fn visit_artwork<'a>(
                     .get(&cid)
                     .unwrap_or(&default_framing);
                 inspect_page(ImageRole::DividerPage, Some(cid), None, aid, framing);
+            } else {
+                prints_title_divider = true;
             }
         }
     }
@@ -282,31 +284,38 @@ pub(super) fn visit_artwork<'a>(
         });
     };
 
-    if let Some(aid) = &layout.chapter_heading_ornament_asset
+    let box_w = body_width_mm(layout);
+    if let Some(ornament) = layout.heading_ornament()
         && (!reviewing
             || nodes.iter().any(|n| {
                 n.children.is_empty()
                     || ancestors().get(&n.id).is_some_and(|trail| trail.len() >= 2)
             }))
     {
-        let box_w = body_width_mm(layout);
-        let box_h = layout.chapter_heading_ornament_height_mm.clamp(
-            CHAPTER_HEADING_ORNAMENT_HEIGHT_MIN_MM,
-            CHAPTER_HEADING_ORNAMENT_HEIGHT_MAX_MM,
-        );
         inspect(
             ImageRole::ChapterHeadingOrnament,
             None,
-            aid,
+            ornament.asset,
             placed.and_then(|p| p.heading),
-            &|w_px, h_px| fit_contain_mm(w_px, h_px, box_w, box_h),
+            &|w_px, h_px| fit_contain_mm(w_px, h_px, box_w, ornament.height_mm),
+        );
+    }
+
+    if let Some(ornament) = layout.divider_ornament()
+        && (!reviewing || prints_title_divider)
+    {
+        inspect(
+            ImageRole::DividerOrnament,
+            None,
+            ornament.asset,
+            placed.and_then(|p| p.divider),
+            &|w_px, h_px| fit_contain_mm(w_px, h_px, box_w, ornament.height_mm),
         );
     }
 
     if let Some(aid) = &layout.scene_break_asset
         && (!reviewing || nodes.iter().any(|n| has_scene_break(&n.blocks)))
     {
-        let box_w = body_width_mm(layout);
         let box_h = layout.scene_break_height_mm.clamp(4.0, 35.0);
         inspect(
             ImageRole::SceneBreak,
@@ -455,7 +464,9 @@ fn inspect_artwork(
                 px_200(target_w_mm),
                 px_200(target_h_mm),
             ),
-            ImageRole::SceneBreak | ImageRole::ChapterHeadingOrnament => format!(
+            ImageRole::SceneBreak
+            | ImageRole::ChapterHeadingOrnament
+            | ImageRole::DividerOrnament => format!(
                 "ornament prints {target_h_mm:.1} mm tall ({DPI_OK_THRESHOLD}+ DPI recommended); lower the ornament height or use a higher-res source"
             ),
             ImageRole::DropCap if node_id.is_none() => format!(

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createStudioStore } from './createStudioStore';
-import { suspendedModalOf } from './helpers';
+import { selectPageDesignTarget, suspendedModalsOf } from './helpers';
 import { createMockClient, makeFile } from './testHarness';
 import type { StudioModalKind, StudioStore } from './types';
 
@@ -151,6 +151,24 @@ describe('createStudioStore (workspace dialogs never stack)', () => {
     handle.dispose();
   });
 
+  it('hands Book Pages to Assets and gets it back on the page it left', async () => {
+    const handle = await openBook();
+    const { store } = handle;
+    const page = { kind: 'divider_page', nodeId: 1, title: 'Part I', returnToBookOptions: true } as const;
+
+    store.getState().setPageDesignTarget(page);
+    store.getState().setAssetsOpen(true, { returnToPageDesign: page });
+    // The page stays the dialog's own while it waits, so an edit still saving there lands on it.
+    expect(selectPageDesignTarget(store.getState())).toBe(page);
+    store.getState().setAssetsOpen(false);
+    expect(store.getState().activeModal).toEqual({ kind: 'pageDesign', target: page });
+    expect(selectPageDesignTarget(store.getState())).toBe(page);
+    store.getState().setPageDesignTarget(null);
+    expect(store.getState().activeModal).toEqual({ kind: 'bookOptions' });
+
+    handle.dispose();
+  });
+
   it('moving Book Pages to another page never opens it or replaces another dialog', async () => {
     const handle = await openBook();
     const { store } = handle;
@@ -210,23 +228,32 @@ describe('createStudioStore (workspace dialogs never stack)', () => {
     handle.dispose();
   });
 
-  it('keeps mounted exactly the dialog that closing the active one reopens', async () => {
+  it('keeps mounted exactly the dialogs that closing the active one reopens, in order', async () => {
     const handle = await openBook();
     const { store } = handle;
     const handOffs: Array<(s: StudioStore) => void> = [
       (s) => s.setAssetsOpen(true, { returnToBookOptions: true }),
       (s) => s.setPageDesignTarget({ kind: 'title_page', returnToBookOptions: true }),
+      (s) => s.setAssetsOpen(true, { returnToPageDesign: { kind: 'title_page' } }),
+      (s) => s.setAssetsOpen(true, {
+        returnToPageDesign: { kind: 'title_page', returnToBookOptions: true },
+      }),
       ...KINDS.map((kind) => OPEN[kind]),
     ];
+    const depths = new Set<number>();
     for (const open of handOffs) {
       open(store.getState());
-      const active = store.getState().activeModal;
-      const suspended = suspendedModalOf(store.getState());
-      CLOSE[active!.kind](store.getState());
-      expect(store.getState().activeModal?.kind ?? null).toBe(suspended);
-      if (suspended) CLOSE[suspended](store.getState());
-      expect(store.getState().activeModal).toBeNull();
+      let waiting = suspendedModalsOf(store.getState());
+      depths.add(waiting.length);
+      for (;;) {
+        CLOSE[store.getState().activeModal!.kind](store.getState());
+        expect(store.getState().activeModal?.kind).toBe(waiting[0]);
+        if (waiting.length === 0) break;
+        waiting = waiting.slice(1);
+        expect(suspendedModalsOf(store.getState())).toEqual(waiting);
+      }
     }
+    expect([...depths].sort()).toEqual([0, 1, 2]);
     handle.dispose();
   });
 });

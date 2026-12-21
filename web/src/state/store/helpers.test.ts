@@ -13,7 +13,7 @@ import {
   typographyNeedsStructureInspect,
 } from './helpers';
 import type { LayoutSpec, TypographyPatch } from '@/client/types';
-import { ornamentPositionPatch } from '@/features/bookOptions/bookOptionsModel';
+import { ornamentPositionPatch } from '@/features/bookOptions/titleOrnament';
 import { pagePaperBounds } from '@/features/pagePaper/pagePaper.options';
 import { remapDeletedBlockKey } from './runtimeHelpers';
 import { makeTestVolumeSettings, TEST_CONTRACT_BOUNDS } from './testFixtures';
@@ -129,11 +129,17 @@ describe('studioStore helpers', () => {
     expect(cleared.chapter_overrides).toEqual({ '3': { tracking_em: 0.01 } });
   });
 
-  it('shows every chapter-craft setting in a patch at once, merging accent targets field by field', () => {
+  it('shows every chapter-craft and divider setting in a patch at once, merging accent targets field by field', () => {
     const base = makeTestVolumeSettings();
     const scalars = {
       chapter_heading_ornament_position: 'behind',
       chapter_heading_ornament_opacity: 0.3,
+      divider_ornament_asset: 'vine',
+      divider_ornament_position: 'above',
+      divider_ornament_height_mm: 22,
+      divider_ornament_opacity: 0.6,
+      divider_ornament_gap_mm: 7,
+      divider_show_rule: false,
       chapter_title_size_pt: 24,
       chapter_title_case: 'small_caps',
       chapter_title_tracking_em: 0.1,
@@ -164,13 +170,15 @@ describe('studioStore helpers', () => {
     expect(next.layout.accent_targets).toEqual({ ...base.layout.accent_targets, running_head: true });
 
     // Moving art behind fades it in the same frame, so the title never shows dark art over it.
-    const art = { ...base, layout: { ...base.layout, chapter_heading_ornament_asset: 'vine' } };
-    const behind = applyOptimisticTypography(
-      art,
-      ornamentPositionPatch('behind', 1, TEST_CONTRACT_BOUNDS.layout),
-    );
-    expect(behind.layout.chapter_heading_ornament_position).toBe('behind');
-    expect(behind.layout.chapter_heading_ornament_opacity).toBe(0.3);
+    for (const role of ['chapter_heading_ornament', 'divider_ornament'] as const) {
+      const art = { ...base, layout: { ...base.layout, [`${role}_asset`]: 'vine' } };
+      const behind = applyOptimisticTypography(
+        art,
+        ornamentPositionPatch(role, 'behind', art.layout, TEST_CONTRACT_BOUNDS.layout),
+      );
+      expect(behind.layout[`${role}_position`], role).toBe('behind');
+      expect(behind.layout[`${role}_opacity`], role).toBe(0.3);
+    }
 
     const cleared = applyOptimisticTypography(next, { accent_color: null, chapter_label_text: '  ' });
     expect(cleared.layout.accent_color).toBeNull();

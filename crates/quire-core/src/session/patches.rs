@@ -570,7 +570,7 @@ pub struct TypographyPatch {
     #[serde(default, deserialize_with = "crate::model::deserialize_double_option")]
     #[cfg_attr(
         feature = "schemars",
-        schemars(with = "Option<AssetId>", description = "Asset (null clears).")
+        schemars(with = "Option<AssetId>", description = "")
     )]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable, type = "AssetId | null"))]
     pub chapter_heading_ornament_asset: Option<Option<AssetId>>,
@@ -612,7 +612,7 @@ pub struct TypographyPatch {
     #[serde(default, deserialize_with = "crate::model::deserialize_double_option")]
     #[cfg_attr(
         feature = "schemars",
-        schemars(with = "Option<AssetId>", description = "Asset (null clears).")
+        schemars(with = "Option<AssetId>", description = "")
     )]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable, type = "AssetId | null"))]
     pub scene_break_asset: Option<Option<AssetId>>,
@@ -637,7 +637,7 @@ pub struct TypographyPatch {
     #[serde(default, deserialize_with = "crate::model::deserialize_double_option")]
     #[cfg_attr(
         feature = "schemars",
-        schemars(with = "Option<AssetId>", description = "Asset (null clears).")
+        schemars(with = "Option<AssetId>", description = "")
     )]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable, type = "AssetId | null"))]
     pub title_page_asset: Option<Option<AssetId>>,
@@ -666,6 +666,39 @@ pub struct TypographyPatch {
         ts(optional, type = "Record<string, PageArtworkFramingPatch | null>")
     )]
     pub divider_page_framings: BTreeMap<NodeId, Option<PageArtworkFramingPatch>>,
+    /// Optional ornament image asset printed with every divider title that has no full-page
+    /// artwork (`null` clears).
+    #[serde(default, deserialize_with = "crate::model::deserialize_double_option")]
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(with = "Option<AssetId>", description = "")
+    )]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable, type = "AssetId | null"))]
+    pub divider_ornament_asset: Option<Option<AssetId>>,
+    /// Placement of `divider_ornament_asset` relative to divider titles.
+    #[cfg_attr(feature = "schemars", schemars(description = ""))]
+    pub divider_ornament_position: Option<ChapterHeadingOrnamentPosition>,
+    /// Height in mm of the divider ornament image (default `14`).
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(range(min = 3, max = 60), description = "")
+    )]
+    pub divider_ornament_height_mm: Option<f64>,
+    /// Ornament opacity when its position is `behind`.
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(range(min = 0.1, max = 1), description = "")
+    )]
+    pub divider_ornament_opacity: Option<f64>,
+    /// Space in mm between the title, ornament and rule of a divider page (default `4`).
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(range(min = 0, max = 20), description = "")
+    )]
+    pub divider_ornament_gap_mm: Option<f64>,
+    /// Print the hairline rule below divider titles (default `true`).
+    #[cfg_attr(feature = "schemars", schemars(description = ""))]
+    pub divider_show_rule: Option<bool>,
     /// Toggle optional End-of-Volume / Colophon closing page.
     #[cfg_attr(feature = "schemars", schemars(description = ""))]
     pub include_end_page: Option<bool>,
@@ -729,7 +762,7 @@ pub struct TypographyPatch {
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS), ts(optional_fields))]
 #[serde(deny_unknown_fields)]
 pub struct ChapterOverridePatch {
-    #[cfg_attr(feature = "schemars", schemars(range(min = -4.0, max = 4.0)))]
+    #[cfg_attr(feature = "schemars", schemars(range(min = -4, max = 4)))]
     pub leading_delta_pt: Option<f64>,
     #[cfg_attr(feature = "schemars", schemars(range(min = -0.1, max = 0.2)))]
     pub tracking_em: Option<f64>,

@@ -1,4 +1,4 @@
-/* Book Options specific controls: accent ink block, commit-on-blur error line, and inline accessories. */
+/* Book Options specific controls: accent ink block, commit-on-blur error line, and preview notes. */
 
 .inkBlock {
   display: flex;
@@ -12,13 +12,6 @@
   font-size: var(--q-text-xs);
   line-height: var(--q-leading-xs);
   color: var(--q-danger);
-}
-
-.inlineAccessory {
-  flex: 1 1 100%;
-  display: flex;
-  align-items: center;
-  gap: var(--q-space-2);
 }
 
 .artworkCountHint {

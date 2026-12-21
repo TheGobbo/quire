@@ -1,8 +1,5 @@
-import type { ContractBounds, ImageDiagnostic } from '@/client/types';
-import { dpiSeverityLabel, imageWarningHint } from '@/features/panels/inspectorWarnings';
 import type { useI18n } from '@/i18n';
-import { QBadge, QButton, QNumberInput, QSwatchPicker, type TextCommitField } from '@/ui';
-import { Palette } from '@/ui/icons';
+import { QSwatchPicker, type TextCommitField } from '@/ui';
 import { QFieldNote } from '@/ui/options/QOptionsFieldNote';
 import {
   ACCENT_INK_PRESETS,
@@ -82,92 +79,6 @@ export function AccentInkControl({
         testId="accent-custom-error"
       />
     </div>
-  );
-}
-
-export interface HeadingOrnamentAccessoryProps {
-  canPickArt: boolean;
-  artDpi: ImageDiagnostic | null;
-  t: BookOptionsTranslate;
-  onOpenAssets: () => void;
-}
-
-/** Inline accessory under the Heading ornament select: Add in Assets shortcut or DPI badge. */
-export function HeadingOrnamentAccessory({
-  canPickArt,
-  artDpi,
-  t,
-  onOpenAssets,
-}: HeadingOrnamentAccessoryProps) {
-  if (!canPickArt) {
-    return (
-      <div className={styles.inlineAccessory}>
-        <QButton
-          variant="secondary"
-          size="xs"
-          icon={<Palette size={13} aria-hidden="true" />}
-          title={t('bookOpt.addOrnamentInAssetsTip')}
-          testId="book-options-add-heading-ornament"
-          onClick={onOpenAssets}
-        >
-          {t('bookOpt.addOrnamentInAssets')}
-        </QButton>
-      </div>
-    );
-  }
-  if (artDpi) {
-    return (
-      <div className={styles.inlineAccessory}>
-        <QBadge
-          tone={artDpi.severity === 'critical' ? 'danger' : 'warn'}
-          focusable
-          title={imageWarningHint(artDpi, t) ?? dpiSeverityLabel(artDpi.severity, t)}
-          testId="book-opt-heading-ornament-dpi"
-        >
-          {artDpi.effective_dpi != null
-            ? t('images.dpiValue', { dpi: Math.floor(artDpi.effective_dpi) })
-            : dpiSeverityLabel(artDpi.severity, t)}
-        </QBadge>
-      </div>
-    );
-  }
-  return null;
-}
-
-export interface OpacityPercentInputProps {
-  opacity: number;
-  bounds: ContractBounds['layout'];
-  disabled: boolean;
-  ariaLabel: string;
-  title: string;
-  unit: string;
-  onChange: (nextOpacity: number) => void;
-}
-
-/** Percent view (10..100%) of core's 0.1..1.0 `chapter_heading_ornament_opacity` bound. */
-export function OpacityPercentInput({
-  opacity,
-  bounds,
-  disabled,
-  ariaLabel,
-  title,
-  unit,
-  onChange,
-}: OpacityPercentInputProps) {
-  return (
-    <QNumberInput
-      ariaLabel={ariaLabel}
-      title={title}
-      value={Math.round(opacity * 100)}
-      min={Math.round(bounds.chapter_heading_ornament_opacity.min * 100)}
-      max={Math.round(bounds.chapter_heading_ornament_opacity.max * 100)}
-      step={5}
-      integer
-      disabled={disabled}
-      unit={unit}
-      testId="input-heading-ornament-opacity"
-      onChange={(pct) => onChange(pct / 100)}
-    />
   );
 }
 

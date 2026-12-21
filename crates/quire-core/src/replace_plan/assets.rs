@@ -282,6 +282,7 @@ fn apply_chrome_remapping(
     remap_slot(&mut l.end_page_asset, Some(&mut l.end_page_framing));
     remap_slot(&mut l.scene_break_asset, None);
     remap_slot(&mut l.chapter_heading_ornament_asset, None);
+    remap_slot(&mut l.divider_ornament_asset, None);
     for page in &mut l.added_pages {
         remap_slot(&mut page.asset_id, Some(&mut page.framing));
     }

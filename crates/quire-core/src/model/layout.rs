@@ -7,13 +7,15 @@ use super::bounds::{
     BOUNDS, CHAPTER_AFTER_SPACE_DEFAULT_MM, CHAPTER_BREAK_SPACE_DEFAULT_MM,
     CHAPTER_HEADING_ORNAMENT_HEIGHT_DEFAULT_MM, CHAPTER_ORNAMENT_GAP_DEFAULT_MM,
     CHAPTER_TITLE_SIZE_DEFAULT_PT, CHAPTER_TITLE_TRACKING_DEFAULT_EM, CHAPTER_TOP_SPACE_DEFAULT_MM,
-    DROP_CAP_GAP_DEFAULT_MM, DROP_CAP_LINES_DEFAULT, FONT_SIZE_DEFAULT_PT, IMAGE_WIDTH_DEFAULT_PCT,
-    INDENT_DEFAULT_EM, IntBound, LEADING_DEFAULT_PT, MARGIN_BOTTOM_DEFAULT_MM,
-    MARGIN_INNER_DEFAULT_MM, MARGIN_OUTER_DEFAULT_MM, MARGIN_TOP_DEFAULT_MM,
-    MAX_ADDED_PAGE_NAME_CHARS, MAX_ADDED_PAGE_SOURCE_CHARS, MAX_ADDED_PAGE_TEXT_CHARS,
-    MAX_ADDED_PAGES, MAX_PAGE_SUBTITLE_CHARS, MAX_PAGE_TITLE_CHARS, NumericBound,
-    OPENING_LEAD_IN_WORDS_DEFAULT, RUNNING_HEAD_SIZE_DEFAULT_PT, SCENE_BREAK_HEIGHT_DEFAULT_MM,
-    TEXT_BLOCK_MIN_MM, TOC_DEPTH_DEFAULT, TRIM_HEIGHT_DEFAULT_MM, TRIM_WIDTH_DEFAULT_MM,
+    DIVIDER_ORNAMENT_GAP_DEFAULT_MM, DIVIDER_ORNAMENT_HEIGHT_DEFAULT_MM,
+    DIVIDER_ORNAMENT_OPACITY_DEFAULT, DROP_CAP_GAP_DEFAULT_MM, DROP_CAP_LINES_DEFAULT,
+    FONT_SIZE_DEFAULT_PT, IMAGE_WIDTH_DEFAULT_PCT, INDENT_DEFAULT_EM, IntBound, LEADING_DEFAULT_PT,
+    MARGIN_BOTTOM_DEFAULT_MM, MARGIN_INNER_DEFAULT_MM, MARGIN_OUTER_DEFAULT_MM,
+    MARGIN_TOP_DEFAULT_MM, MAX_ADDED_PAGE_NAME_CHARS, MAX_ADDED_PAGE_SOURCE_CHARS,
+    MAX_ADDED_PAGE_TEXT_CHARS, MAX_ADDED_PAGES, MAX_PAGE_SUBTITLE_CHARS, MAX_PAGE_TITLE_CHARS,
+    NumericBound, OPENING_LEAD_IN_WORDS_DEFAULT, RUNNING_HEAD_SIZE_DEFAULT_PT,
+    SCENE_BREAK_HEIGHT_DEFAULT_MM, TEXT_BLOCK_MIN_MM, TOC_DEPTH_DEFAULT, TRIM_HEIGHT_DEFAULT_MM,
+    TRIM_WIDTH_DEFAULT_MM,
 };
 use super::imposition::ImpositionSpec;
 use super::language::{normalize_language_tag, primary_lang_subtag};
@@ -102,7 +104,7 @@ pub enum ChapterHeadingStyle {
     Ornamental,
 }
 
-/// Placement of a custom chapter-heading ornament relative to the chapter title.
+/// Placement of a custom ornament relative to the chapter or divider title it prints with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "schemars", schemars(description = ""))]
@@ -112,7 +114,7 @@ pub enum ChapterHeadingOrnamentPosition {
     Above,
     #[default]
     Below,
-    /// Centered behind the heading stack, faded by `chapter_heading_ornament_opacity`.
+    /// Centered behind the heading stack, faded by the ornament's opacity.
     Behind,
 }
 
@@ -448,7 +450,7 @@ pub enum DropCapStyle {
         #[cfg_attr(feature = "schemars", schemars(range(min = 2, max = 5)))]
         lines: u8,
         #[serde(default = "default_drop_cap_gap")]
-        #[cfg_attr(feature = "schemars", schemars(range(min = 0.0, max = 20.0)))]
+        #[cfg_attr(feature = "schemars", schemars(range(min = 0, max = 20)))]
         gap_mm: f64,
     },
     /// User-supplied woodcut/historiated initial images mapped by uppercase letter (`A`..`Z`).
@@ -463,7 +465,7 @@ pub enum DropCapStyle {
         #[cfg_attr(feature = "schemars", schemars(range(min = 2, max = 5)))]
         lines: u8,
         #[serde(default = "default_drop_cap_gap")]
-        #[cfg_attr(feature = "schemars", schemars(range(min = 0.0, max = 20.0)))]
+        #[cfg_attr(feature = "schemars", schemars(range(min = 0, max = 20)))]
         gap_mm: f64,
     },
 }
@@ -687,21 +689,21 @@ pub struct PageArtworkFraming {
     #[serde(default = "default_one_f64")]
     #[cfg_attr(
         feature = "schemars",
-        schemars(range(min = 0.25, max = 3.0), description = "")
+        schemars(range(min = 0.25, max = 3), description = "")
     )]
     pub zoom: f64,
     /// Horizontal focal position in `[-1.0, 1.0]` (`-1.0` = left, `0.0` = center, `1.0` = right).
     #[serde(default)]
     #[cfg_attr(
         feature = "schemars",
-        schemars(range(min = -1.0, max = 1.0), description = "")
+        schemars(range(min = -1, max = 1), description = "")
     )]
     pub offset_x: f64,
     /// Vertical focal position in `[-1.0, 1.0]` (`-1.0` = top, `0.0` = center, `1.0` = bottom).
     #[serde(default)]
     #[cfg_attr(
         feature = "schemars",
-        schemars(range(min = -1.0, max = 1.0), description = "")
+        schemars(range(min = -1, max = 1), description = "")
     )]
     pub offset_y: f64,
 }
@@ -730,19 +732,19 @@ pub struct PageArtworkFramingPatch {
     /// Scale multiplier (`0.25..=3.0`; default `1.0`).
     #[cfg_attr(
         feature = "schemars",
-        schemars(range(min = 0.25, max = 3.0), description = "")
+        schemars(range(min = 0.25, max = 3), description = "")
     )]
     pub zoom: Option<f64>,
     /// Horizontal focal position (`-1.0..=1.0`; `0.0` = center).
     #[cfg_attr(
         feature = "schemars",
-        schemars(range(min = -1.0, max = 1.0), description = "")
+        schemars(range(min = -1, max = 1), description = "")
     )]
     pub offset_x: Option<f64>,
     /// Vertical focal position (`-1.0..=1.0`; `0.0` = center).
     #[cfg_attr(
         feature = "schemars",
-        schemars(range(min = -1.0, max = 1.0), description = "")
+        schemars(range(min = -1, max = 1), description = "")
     )]
     pub offset_y: Option<f64>,
 }
@@ -921,6 +923,18 @@ fn default_running_head_size_pt() -> f64 {
     RUNNING_HEAD_SIZE_DEFAULT_PT
 }
 
+fn default_divider_ornament_height_mm() -> f64 {
+    DIVIDER_ORNAMENT_HEIGHT_DEFAULT_MM
+}
+
+fn default_divider_ornament_opacity() -> f64 {
+    DIVIDER_ORNAMENT_OPACITY_DEFAULT
+}
+
+fn default_divider_ornament_gap_mm() -> f64 {
+    DIVIDER_ORNAMENT_GAP_DEFAULT_MM
+}
+
 /// Deserializes an explicit JSON `null` as `Some(None)` while omitted keys remain `None`,
 /// allowing partial patch structs to distinguish "leave unchanged" from "clear to null".
 pub(crate) fn deserialize_double_option<'de, T, D>(
@@ -937,10 +951,7 @@ where
 /// preserves unrelated fields (e.g. `grayscale`, `width_percent`).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
-#[cfg_attr(
-    feature = "schemars",
-    schemars(description = "Partial image settings patch.")
-)]
+#[cfg_attr(feature = "schemars", schemars(description = "Partial patch."))]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS), ts(optional_fields))]
 #[serde(deny_unknown_fields)]
 pub struct ImageSpecPatch {
@@ -949,28 +960,25 @@ pub struct ImageSpecPatch {
     /// Linear contrast multiplier (`1.0` = unchanged, `>1.0` = punchier B&W; `0.1..=5.0`).
     #[cfg_attr(
         feature = "schemars",
-        schemars(range(min = 0.1, max = 5.0), description = "Contrast multiplier.")
+        schemars(range(min = 0.1, max = 5), description = "")
     )]
     pub contrast: Option<f64>,
     /// Brightness offset (`-1.0..=1.0`).
     #[cfg_attr(
         feature = "schemars",
-        schemars(range(min = -1.0, max = 1.0), description = "Brightness offset.")
+        schemars(range(min = -1, max = 1), description = "")
     )]
     pub brightness: Option<f64>,
     /// Inline width percentage of text column (`5..=100`; default `85`). Does not change
     /// `cap_to_natural_size`, so a capped image prints at the lower of the two widths.
     #[cfg_attr(
         feature = "schemars",
-        schemars(range(min = 5.0, max = 100.0), description = "Inline column width %.")
+        schemars(range(min = 5, max = 100), description = "Inline column width %.")
     )]
     pub width_percent: Option<f64>,
     /// Cap inline raster images at their 150 DPI natural width (default `true`). Stays on until
     /// set to `false`; setting `width_percent` alone leaves it unchanged.
-    #[cfg_attr(
-        feature = "schemars",
-        schemars(description = "Cap inline raster width at natural size.")
-    )]
+    #[cfg_attr(feature = "schemars", schemars(description = "Inline rasters only."))]
     pub cap_to_natural_size: Option<bool>,
     /// Printed caption: `null` restores the source caption, `""` hides it, other text replaces it.
     #[serde(default, deserialize_with = "deserialize_double_option")]
@@ -978,7 +986,7 @@ pub struct ImageSpecPatch {
         feature = "schemars",
         schemars(
             with = "Option<String>",
-            description = "Caption: null restores source, '' hides."
+            description = "null restores source, '' hides."
         )
     )]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable, type = "string | null"))]
@@ -992,7 +1000,7 @@ pub struct ImageSpecPatch {
         feature = "schemars",
         schemars(
             with = "Option<BTreeMap<String, Option<String>>>",
-            description = "Per-occurrence captions keyed by 'node_id:block_idx' (null clears)."
+            description = "'node_id:block_idx' -> caption (null clears)."
         )
     )]
     #[cfg_attr(
@@ -1012,19 +1020,19 @@ pub struct ImageSpecPatch {
     /// Crop zoom multiplier inside the image frame (`1.0..=3.0`; default `1.0`).
     #[cfg_attr(
         feature = "schemars",
-        schemars(range(min = 1.0, max = 3.0), description = "")
+        schemars(range(min = 1, max = 3), description = "")
     )]
     pub zoom: Option<f64>,
     /// Horizontal focal position (`-1.0..=1.0`; `0.0` = center).
     #[cfg_attr(
         feature = "schemars",
-        schemars(range(min = -1.0, max = 1.0), description = "")
+        schemars(range(min = -1, max = 1), description = "")
     )]
     pub offset_x: Option<f64>,
     /// Vertical focal position (`-1.0..=1.0`; `0.0` = center).
     #[cfg_attr(
         feature = "schemars",
-        schemars(range(min = -1.0, max = 1.0), description = "")
+        schemars(range(min = -1, max = 1), description = "")
     )]
     pub offset_y: Option<f64>,
 }
@@ -1788,6 +1796,29 @@ pub struct LayoutSpec {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     #[cfg_attr(feature = "ts-rs", ts(type = "Record<string, PageArtworkFraming>"))]
     pub divider_page_framings: BTreeMap<NodeId, PageArtworkFraming>,
+    /// Optional ornament image asset printed with the title of every divider page that has no
+    /// full-page artwork of its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub divider_ornament_asset: Option<AssetId>,
+    /// Placement of `divider_ornament_asset` relative to divider titles.
+    #[serde(default)]
+    pub divider_ornament_position: ChapterHeadingOrnamentPosition,
+    /// Target height in mm for the divider ornament (default `14.0`).
+    #[serde(default = "default_divider_ornament_height_mm")]
+    #[cfg_attr(feature = "schemars", schemars(range(min = 3.0, max = 60.0)))]
+    pub divider_ornament_height_mm: f64,
+    /// Opacity of the ornament when it prints `behind` the divider title (default `1.0`).
+    #[serde(default = "default_divider_ornament_opacity")]
+    #[cfg_attr(feature = "schemars", schemars(range(min = 0.1, max = 1.0)))]
+    pub divider_ornament_opacity: f64,
+    /// Space in mm between the stacked title, ornament and rule of a divider page.
+    #[serde(default = "default_divider_ornament_gap_mm")]
+    #[cfg_attr(feature = "schemars", schemars(range(min = 0.0, max = 20.0)))]
+    pub divider_ornament_gap_mm: f64,
+    /// Print the hairline rule below divider titles (default `true`).
+    #[serde(default = "default_true")]
+    pub divider_show_rule: bool,
     /// Append a closing / End-of-Volume page after the final chapter (default `false`).
     #[serde(default)]
     pub include_end_page: bool,
@@ -1870,14 +1901,12 @@ impl LayoutSpec {
             .chain(self.added_pages.iter().filter_map(|p| p.asset_id.as_ref()))
     }
 
-    /// All assets assigned to layout chrome roles (full-page artwork, heading and scene-break
-    /// ornaments, woodcut drop-cap sets, and per-chapter drop-cap overrides). Hiding a book image
-    /// inline must never suppress its use in any of these layout roles.
+    /// All assets assigned to layout chrome roles (full-page artwork, heading, divider and
+    /// scene-break ornaments, woodcut drop-cap sets, and per-chapter drop-cap overrides). Hiding a
+    /// book image inline must never suppress its use in any of these layout roles.
     pub fn layout_artwork_assets(&self) -> Vec<&AssetId> {
         let mut ids: Vec<&AssetId> = self.page_artwork_assets().collect();
-        if let Some(ref orn) = self.chapter_heading_ornament_asset {
-            ids.push(orn);
-        }
+        ids.extend(self.title_ornaments().map(|orn| orn.asset));
         if let Some(ref sb) = self.scene_break_asset {
             ids.push(sb);
         }
@@ -1894,6 +1923,38 @@ impl LayoutSpec {
             }
         }
         ids
+    }
+
+    /// The ornament every chapter heading prints with, when one is set.
+    pub(crate) fn heading_ornament(&self) -> Option<TitleOrnament<'_>> {
+        let bounds = BOUNDS.layout;
+        Some(TitleOrnament {
+            asset: self.chapter_heading_ornament_asset.as_ref()?,
+            position: self.chapter_heading_ornament_position,
+            height_mm: bounds
+                .chapter_heading_ornament_height_mm
+                .clamp(self.chapter_heading_ornament_height_mm),
+            opacity: self.chapter_heading_ornament_opacity,
+        })
+    }
+
+    /// The ornament every divider page without full-page artwork prints with, when one is set.
+    pub(crate) fn divider_ornament(&self) -> Option<TitleOrnament<'_>> {
+        let bounds = BOUNDS.layout;
+        Some(TitleOrnament {
+            asset: self.divider_ornament_asset.as_ref()?,
+            position: self.divider_ornament_position,
+            height_mm: bounds
+                .divider_ornament_height_mm
+                .clamp(self.divider_ornament_height_mm),
+            opacity: self.divider_ornament_opacity,
+        })
+    }
+
+    pub(crate) fn title_ornaments(&self) -> impl Iterator<Item = TitleOrnament<'_>> {
+        self.heading_ornament()
+            .into_iter()
+            .chain(self.divider_ornament())
     }
 
     /// The current margins on the current trim.
@@ -2152,6 +2213,21 @@ impl LayoutSpec {
         validate_text_field(&self.scene_break_glyph, "scene_break_glyph", 64)?;
         b.scene_break_height_mm
             .check("scene_break_height_mm", self.scene_break_height_mm, mm)?;
+        b.divider_ornament_height_mm.check(
+            "divider_ornament_height_mm",
+            self.divider_ornament_height_mm,
+            mm,
+        )?;
+        b.divider_ornament_opacity.check(
+            "divider_ornament_opacity",
+            self.divider_ornament_opacity,
+            None,
+        )?;
+        b.divider_ornament_gap_mm.check(
+            "divider_ornament_gap_mm",
+            self.divider_ornament_gap_mm,
+            mm,
+        )?;
         if let Some(ref end_t) = self.end_page_title {
             validate_text_field(end_t, "end_page_title", MAX_PAGE_TITLE_CHARS)?;
         }
@@ -2189,6 +2265,15 @@ impl LayoutSpec {
         {
             return Err(SpecError::MissingAsset(format!(
                 "chapter_heading_ornament_asset '{}' not found in project",
+                aid.0
+            )));
+        }
+        if let Some(ref aid) = self.divider_ornament_asset
+            && check_assets
+            && !asset_exists(aid)
+        {
+            return Err(SpecError::MissingAsset(format!(
+                "divider_ornament_asset '{}' not found in project",
                 aid.0
             )));
         }
@@ -2297,6 +2382,25 @@ impl LayoutSpec {
             }
         }
         Ok(())
+    }
+}
+
+/// A custom ornament printed with a title: on every chapter heading, or on every divider page.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct TitleOrnament<'a> {
+    pub(crate) asset: &'a AssetId,
+    pub(crate) position: ChapterHeadingOrnamentPosition,
+    /// Height of the box the artwork is contained in, within its bounds. The box is as wide as
+    /// the text column.
+    pub(crate) height_mm: f64,
+    opacity: f64,
+}
+
+impl TitleOrnament<'_> {
+    /// The strength the artwork is faded to. Only an ornament behind its title prints faded.
+    pub(crate) fn fade(&self) -> Option<f64> {
+        (self.position == ChapterHeadingOrnamentPosition::Behind && self.opacity < 0.999)
+            .then_some(self.opacity)
     }
 }
 
@@ -2432,6 +2536,12 @@ impl Default for LayoutSpec {
             title_page_framing: PageArtworkFraming::default(),
             divider_page_assets: BTreeMap::new(),
             divider_page_framings: BTreeMap::new(),
+            divider_ornament_asset: None,
+            divider_ornament_position: ChapterHeadingOrnamentPosition::Below,
+            divider_ornament_height_mm: default_divider_ornament_height_mm(),
+            divider_ornament_opacity: default_divider_ornament_opacity(),
+            divider_ornament_gap_mm: default_divider_ornament_gap_mm(),
+            divider_show_rule: true,
             include_end_page: false,
             end_page_title: None,
             end_page_subtitle: None,

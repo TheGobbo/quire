@@ -3,8 +3,9 @@ import { rangeFieldPath } from '@/client/humanizeError';
 import type { AddedPage, BookPageEntry, PageArtworkFraming } from '@/client/types';
 import { DEFAULT_PAGE_FRAMING, isDefaultPageFraming } from '@/features/panels/artworkFraming';
 import { useOptionDrafts } from '@/features/useOptionDrafts';
+import { useSectionReset } from '@/features/useSectionReset';
 import { useI18n } from '@/i18n';
-import { isCompileCurrent } from '@/state/store/helpers';
+import { isCompileCurrent, suspendedModalsOf } from '@/state/store/helpers';
 import type { BookEditGuard, FieldRefusal } from '@/state/store/types';
 import { findNodeSummary } from '@/state/structureTree';
 import {
@@ -23,9 +24,11 @@ import {
   QSwitch,
   usePhoneLayout,
 } from '@/ui';
-import { BookOpen, PageFrame } from '@/ui/icons';
+import { BookOpen, PageFrame, RotateCcw } from '@/ui/icons';
 import { canShowFieldError } from '@/ui/options/QOptionsFieldNote';
 import {
+  BOOK_PAGES_RESET_FIELDS,
+  bookPagesBounds,
   type BookPagesFocusField,
   type BookPagesFormValues,
   type BookPagesOptionsContext,
@@ -92,13 +95,14 @@ function spreadDestination(entry: BookPageEntry | null | undefined, pages: numbe
 
 /**
  * Book Pages dialog built on the shared `QOptionsDialog` shell (`Subjects` rail, `Text` /
- * `Artwork` / `Placement` tabs, and direct-manipulation artwork stage).
+ * `Ornament` / `Artwork` / `Placement` tabs, and direct-manipulation artwork stage).
  * Live commit-on-blur with remove-first Escape handling and inline overwrite alert.
  */
 export function BookPagesDialog() {
   const { t, formatNumber } = useI18n();
   const storeApi = useStudioStoreApi();
   const { begin, invalidate } = useOptionDrafts('pageDesign');
+  const sectionReset = useSectionReset();
   const isPhone = usePhoneLayout();
   const {
     structure,
@@ -110,10 +114,13 @@ export function BookPagesDialog() {
     compiledPageCount,
     images,
     localAssets,
+    open,
+    suspended,
     pageDesignTarget,
     setPageDesignTarget,
     retargetPageDesign,
     setBookOptionsOpen,
+    setAssetsOpen,
     jumpToSpreadPage,
     updateTypography,
     updateNode,
@@ -128,19 +135,21 @@ export function BookPagesDialog() {
     compiledPageCount: compiledPages(s),
     images: s.images,
     localAssets: s.localAssets,
+    open: s.activeModal?.kind === 'pageDesign',
+    suspended: suspendedModalsOf(s).includes('pageDesign'),
     pageDesignTarget: selectPageDesignTarget(s),
     setPageDesignTarget: s.setPageDesignTarget,
     retargetPageDesign: s.retargetPageDesign,
     setBookOptionsOpen: s.setBookOptionsOpen,
+    setAssetsOpen: s.setAssetsOpen,
     jumpToSpreadPage: s.jumpToSpreadPage,
     updateTypography: s.updateTypography,
     updateNode: s.updateNode,
     refreshAssets: s.refreshAssets,
   }));
 
-  const open = pageDesignTarget !== null;
   const [display, setDisplay] = useState<{ tab: BookPagesTab; view: BookPagesView }>({
-    tab: pageDesignTarget?.openArtwork ? 'artwork' : 'text',
+    tab: pageDesignTarget?.openTab ?? 'text',
     view: 'page',
   });
   const { tab: activeTab, view } = display;
@@ -558,6 +567,10 @@ export function BookPagesDialog() {
     framingDraft !== null || (textDraftOverride !== null && textChanged(savedText, textDraftOverride));
   const spreadPage = spreadDestination(activeEntry, draftChangesLayout ? 0 : compiledPageCount);
 
+  const manageOrnaments = useCallback(async () => {
+    if (await flushBeforeClose()) setAssetsOpen(true, { returnToPageDesign: activeTarget });
+  }, [flushBeforeClose, setAssetsOpen, activeTarget]);
+
   const showInSpread = useCallback(async () => {
     if (typeof spreadPage !== 'number' || !(await flushBeforeClose())) return;
     // A save can retire the compile or move the page. Resolve the same row again before leaving.
@@ -748,6 +761,7 @@ export function BookPagesDialog() {
   };
 
   const formValues: BookPagesFormValues = {
+    ...layout,
     targetKind: activeTarget.kind,
     hasArtwork: Boolean(currentAssetId),
     fit: currentFraming.fit,
@@ -769,6 +783,7 @@ export function BookPagesDialog() {
     addedPages,
     images,
     savedPageAssets: localAssets?.pages ?? [],
+    ornaments: localAssets?.ornaments ?? [],
     bounds,
     textDrafts,
     textError,
@@ -816,6 +831,8 @@ export function BookPagesDialog() {
         setPendingRemove({ id: activeAddedPage.id, name: activeAddedPage.name });
       }
     },
+    onManageOrnaments: () => void manageOrnaments(),
+    ornamentReset: sectionReset(BOOK_PAGES_RESET_FIELDS.ornament, { onBeforeReset: invalidate }),
   };
 
   const baseMetrics = initialMetrics ?? {
@@ -877,6 +894,7 @@ export function BookPagesDialog() {
       <BookPagesOptionsShell
         sectionsContext={sectionsContext}
         open={open}
+        suspended={suspended}
         onOpenChange={(next) => {
           if (!next) void handleClose();
         }}
@@ -885,8 +903,13 @@ export function BookPagesDialog() {
         testId="page-design-dialog"
         workspaceTestId="book-pages-workspace"
         values={formValues}
-        bounds={bounds.page_artwork}
-        onChange={() => {}}
+        bounds={bookPagesBounds(bounds)}
+        onChange={(change) => {
+          // Only the Ornament rows report a change; every other row saves through its own callback.
+          if (Object.keys(change).length === 0) return;
+          invalidate();
+          void updateTypography(change);
+        }}
         sectionId={activeTab}
         onSectionChange={(id) => {
           invalidate();
@@ -987,6 +1010,12 @@ export function BookPagesDialog() {
           }),
         }}
         footer={{
+          reset: {
+            label: (section) => t('common.resetSection', { section }),
+            compactLabel: t('common.reset'),
+            icon: <RotateCcw size={13} />,
+            testId: 'book-pages-reset',
+          },
           start: <BookPagesFooterStart state={footerState} />,
           end: () => (
             <BookPagesFooterEnd

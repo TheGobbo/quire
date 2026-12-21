@@ -3,7 +3,7 @@ import { useAssetObjectUrl } from '@/features/useAssetObjectUrl';
 import { useOptionDrafts } from '@/features/useOptionDrafts';
 import { useSectionReset } from '@/features/useSectionReset';
 import { useI18n } from '@/i18n';
-import { suspendedModalOf } from '@/state/store/helpers';
+import { suspendedModalsOf } from '@/state/store/helpers';
 import { useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
 import {
   type BlurCommitField,
@@ -70,7 +70,7 @@ export function BookOptionsDialog({ fontFamilies }: { fontFamilies: string[] }) 
     typographyPending: s.typographyPending,
     spotlight: s.spotlight,
     bookOptionsOpen: s.activeModal?.kind === 'bookOptions',
-    bookOptionsSuspended: suspendedModalOf(s) === 'bookOptions',
+    bookOptionsSuspended: suspendedModalsOf(s).includes('bookOptions'),
     setBookOptionsOpen: s.setBookOptionsOpen,
     setAssetsOpen: s.setAssetsOpen,
     setPageDesignTarget: s.setPageDesignTarget,

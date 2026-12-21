@@ -1144,6 +1144,8 @@ mod tests {
         project.volumes[0].layout.title_page_asset = Some(AssetId("OEBPS/kept-cover.svg".into()));
         project.volumes[0].layout.scene_break_asset =
             Some(AssetId("OEBPS/old-ornament.svg".into()));
+        project.volumes[0].layout.divider_ornament_asset =
+            Some(AssetId("OEBPS/old-ornament.svg".into()));
 
         let mut session = QuireSession::new();
         session.replace_project(project, AssetStore::default());
@@ -1202,9 +1204,16 @@ mod tests {
             proj_after.volumes[0].layout.title_page_asset,
             Some(AssetId("OEBPS/kept-cover.svg".into()))
         );
+        let ornaments = |project: &Project| {
+            let l = &project.volumes[0].layout;
+            [
+                l.scene_break_asset.clone(),
+                l.divider_ornament_asset.clone(),
+            ]
+        };
         assert_eq!(
-            proj_after.volumes[0].layout.scene_break_asset.as_ref(),
-            Some(&promoted_id)
+            ornaments(proj_after),
+            [Some(promoted_id.clone()), Some(promoted_id.clone())]
         );
         assert_eq!(
             proj_after.custom_assets.get(&promoted_id).unwrap().bytes,
@@ -1215,10 +1224,8 @@ mod tests {
         session.undo().expect("undo promoted chrome");
         let proj_undone = session.project().unwrap();
         assert!(proj_undone.custom_assets.get(&promoted_id).is_none());
-        assert_eq!(
-            proj_undone.volumes[0].layout.scene_break_asset,
-            Some(AssetId("OEBPS/old-ornament.svg".into()))
-        );
+        let original = Some(AssetId("OEBPS/old-ornament.svg".into()));
+        assert_eq!(ornaments(proj_undone), [original.clone(), original]);
 
         // 2. `ClearUnmatched`: old-ornament -> Cleared (`None`), custom_assets untouched!
         let stage_clear = session
@@ -1244,12 +1251,7 @@ mod tests {
                 source_digest: stage_clear.source_digest,
             })
             .expect("apply clear chrome");
-        assert!(
-            session.project().unwrap().volumes[0]
-                .layout
-                .scene_break_asset
-                .is_none()
-        );
+        assert_eq!(ornaments(session.project().unwrap()), [None, None]);
         assert!(session.project().unwrap().custom_assets.is_empty());
     }
 

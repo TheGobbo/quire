@@ -9,6 +9,12 @@ record of finished work here. New features go in [docs/IDEAS.md](docs/IDEAS.md).
 
 - **Illustration zoom.** In `16-image-framing.spec.ts:505`, zoom the Page preview with Ctrl+wheel.
   The measured horizontal pointer position was 0.451 instead of 0.4 on the untouched baseline.
+- **Landing page after Typeset.** Open the tutorial book, close the tour and press Typeset. It opens on
+  Chapter I (pages 2 to 3), although `isAtBookOpening` (`readingSync.ts`) sends an untouched opening to the
+  title page. The first tour step sets both page counters to 1 (`tutorial/steps.ts`), and that counts as the
+  reader's navigation. `18-mobile-phone-ux.spec.ts:1198` and `:1400` expect page 1 and fail on both runtimes.
+  `11-dogfooding-craft-dialogs.spec.ts:193` fails too, but it opens other chapters first, so only that test
+  is out of date.
 - **Print the proof.** Calibration sheet, a Folio, and an Octavo on real printers.
 - **Back on Android.** In Chrome on a real phone, press Back while a dialog refuses to close, then again.
   `useBackDismiss.ts` adds the history entry back without a tap, which Chrome may skip.
@@ -143,7 +149,7 @@ record of finished work here. New features go in [docs/IDEAS.md](docs/IDEAS.md).
 - **Low Memory navigation tests.** After Low Memory frees the sheets PDF, `studioStore.editing.test.ts` checks
   that a re-impose keeps the physical sheet, that Design lands on its page, and that Manuscript opens its
   chapter. A re-impose after a page turn, a scroll or a Quick Preview page is still untested.
-- **Studio first-visit bundle.** 1456.6 KiB, past the near-budget mark of 1445 KiB. The gate is 1520 KiB.
+- **Studio first-visit bundle.** 1479.7 KiB, past the near-budget mark of 1445 KiB. The gate is 1520 KiB.
 - **Error codes for a missing node.** `update_node`, `preview_chapter`, and sibling handlers return `invalid_input` instead of `SessionError::NodeNotFound` (`node_not_found`) for a missing node.
 - **Fixed to Fit re-anchor rounding.** Switching the page from Fixed to Fit re-anchors it with a rounding
   step. Pin the round trip in a test.

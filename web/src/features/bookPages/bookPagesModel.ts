@@ -21,7 +21,7 @@ import type { PageDesignTarget } from '@/state/store/types';
 import type { QSelectOption } from '@/ui';
 
 export type BookPagesView = 'page' | 'spread';
-export type BookPagesTab = 'text' | 'artwork' | 'placement';
+export type BookPagesTab = 'text' | 'ornament' | 'artwork' | 'placement';
 
 export const ADDED_PAGE_KINDS: readonly AddedPageKind[] = [
   'half_title',
@@ -507,6 +507,23 @@ export function halfTitlePrintedText(
     page.heading?.trim() ||
     page.text?.trim() ||
     halfTitleFallbackText(bookTitle, page.name)
+  );
+}
+
+/**
+ * Whether a divider page stacks a second part with its title (the rule, or an ornament above or
+ * below), so `divider_ornament_gap_mm` has space to set.
+ * // mirrors crates/quire-core/src/typeset/markup/title_stack.rs (title_stack)
+ */
+export function dividerStackHasGap(
+  layout: Pick<
+    LayoutSpec,
+    'divider_show_rule' | 'divider_ornament_asset' | 'divider_ornament_position'
+  >,
+): boolean {
+  return (
+    layout.divider_show_rule ||
+    (Boolean(layout.divider_ornament_asset) && layout.divider_ornament_position !== 'behind')
   );
 }
 

@@ -395,6 +395,7 @@ pub enum WarningDetail {
         effective_pt: f64,
     },
     HeadingOrnamentNotFaded {
+        role: ImageRole,
         asset_id: String,
     },
     PresetUnknownEnumValue {
@@ -2580,13 +2581,13 @@ impl StructuredWarning {
         )
     }
 
-    pub(crate) fn heading_ornament_not_faded(asset_id: String) -> Self {
+    pub(crate) fn heading_ornament_not_faded(role: ImageRole, asset_id: String) -> Self {
         Self::new(
             WarningCode::General,
             format!(
                 "behind-title ornament '{asset_id}' could not be faded for print and prints at full strength"
             ),
-            Some(WarningDetail::HeadingOrnamentNotFaded { asset_id }),
+            Some(WarningDetail::HeadingOrnamentNotFaded { role, asset_id }),
         )
     }
 
@@ -2654,6 +2655,9 @@ impl StructuredWarning {
         let message = match role {
             ImageRole::ChapterHeadingOrnament => format!(
                 "unreadable chapter_heading_ornament_asset '{asset_id}' ({reason}); fell back to plain chapter heading"
+            ),
+            ImageRole::DividerOrnament => format!(
+                "unreadable divider_ornament_asset '{asset_id}' ({reason}); fell back to plain divider title"
             ),
             ImageRole::SceneBreak => format!(
                 "unreadable scene_break_asset '{asset_id}' ({reason}); fell back to text scene break"

@@ -576,20 +576,29 @@ export function createUiSlice(
         if (!s.structure || !s.capabilities.can_typeset) return s;
         return { activeModal: { kind: 'replaceSource' }, ribbonSheetOpen: false };
       }),
-    setAssetsOpen: (open: boolean, options?: { returnToBookOptions?: boolean }) => {
+    setAssetsOpen: (
+      open: boolean,
+      options?: { returnToBookOptions?: boolean; returnToPageDesign?: PageDesignTarget },
+    ) => {
       if (open) {
+        const page = options?.returnToPageDesign;
         set({
           activeModal: {
             kind: 'assets',
             returnToBookOptions: Boolean(options?.returnToBookOptions),
+            ...(page && { returnToPageDesign: page }),
           },
         });
         return;
       }
       const closed = closeModal('assets');
       if (!closed) return;
+      // The dialog that comes back flushes any deferred preview refresh when it closes itself.
+      if (closed.returnToPageDesign) {
+        get().setPageDesignTarget(closed.returnToPageDesign);
+        return;
+      }
       if (closed.returnToBookOptions) {
-        // Book Options flushes any deferred preview refresh when it closes itself.
         get().setBookOptionsOpen(true);
         return;
       }

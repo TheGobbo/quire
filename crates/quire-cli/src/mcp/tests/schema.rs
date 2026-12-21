@@ -260,6 +260,28 @@ fn mcp_schema_parity_nullable_enums_enforced_required_fields_and_numeric_bounds(
         "expected at least 17 nullable enum fields across MCP tools, found {nullable_enum_count}"
     );
 
+    // Import policies advertise the default the core applies when they are omitted.
+    let policy_default = |tool: &str, field: &str| &by_name[tool]["properties"][field]["default"];
+    for tool in [
+        "import_source",
+        "import_manuscripts",
+        "append_manuscript",
+        "stage_replace_manuscript",
+    ] {
+        assert_eq!(
+            policy_default(tool, "structure_policy"),
+            &json!(quire_core::importer::StructurePolicy::default()),
+            "{tool}"
+        );
+    }
+    for tool in ["import_manuscripts", "append_manuscript"] {
+        assert_eq!(
+            policy_default(tool, "combine_mode"),
+            &json!(quire_core::importer::CombineMode::default()),
+            "{tool}"
+        );
+    }
+
     // 2. Every declared required field is enforced: `{}` names the first missing one.
     for tool in tools {
         let name = tool["name"].as_str().unwrap();
@@ -316,6 +338,9 @@ fn mcp_schema_parity_nullable_enums_enforced_required_fields_and_numeric_bounds(
         ("chapter_top_space_mm", 0.0, 120.0),
         ("chapter_heading_ornament_height_mm", 3.0, 60.0),
         ("chapter_heading_ornament_opacity", 0.1, 1.0),
+        ("divider_ornament_height_mm", 3.0, 60.0),
+        ("divider_ornament_opacity", 0.1, 1.0),
+        ("divider_ornament_gap_mm", 0.0, 20.0),
         ("scene_break_height_mm", 4.0, 35.0),
         ("chapter_title_size_pt", 10.0, 36.0),
         ("chapter_title_tracking_em", 0.0, 0.4),
@@ -535,6 +560,15 @@ fn mcp_schema_bounds_match_core_runtime_validation_at_edges() {
         }),
         ("chapter_heading_ornament_opacity", 0.01, |l, v| {
             l.chapter_heading_ornament_opacity = v
+        }),
+        ("divider_ornament_height_mm", 0.5, |l, v| {
+            l.divider_ornament_height_mm = v
+        }),
+        ("divider_ornament_opacity", 0.01, |l, v| {
+            l.divider_ornament_opacity = v
+        }),
+        ("divider_ornament_gap_mm", 0.5, |l, v| {
+            l.divider_ornament_gap_mm = v
         }),
         ("chapter_title_size_pt", 0.5, |l, v| {
             l.chapter_title_size_pt = v
@@ -772,8 +806,8 @@ fn mcp_schema_bounds_match_core_runtime_validation_at_edges() {
 
 #[test]
 fn mcp_tools_list_is_transport_clean_within_byte_budget_and_free_of_ticket_refs() {
-    // Ceiling for compact `tools/list` JSON: 41,800 B. The 59 tools measure 41,719 B over stdio and
-    // 41,547 B over HTTP, which leaves room for one short field; anything larger has to shorten
+    // Ceiling for compact `tools/list` JSON: 41,800 B. The 59 tools measure 41,325 B over stdio and
+    // 41,153 B over HTTP, which leaves room for a few short fields; anything larger has to shorten
     // wording elsewhere. The ceiling was 41,600 B until `reset_settings` (402 B) arrived and rose
     // to 41,950 B for `split_chapter` block lists, until redundant schema prose was trimmed.
     // Never raise it past `HARD_CEILING_BYTES`.

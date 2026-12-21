@@ -206,17 +206,19 @@ export function holdsCanvasImpose(s: Pick<StudioState, 'activeModal'>): boolean 
 }
 
 /**
- * The dialog that handed off to the active one and reopens when it closes. It stays mounted,
- * hidden, until then, so the user comes back to the section, view, and scroll they left.
+ * The dialogs that wait behind the active one, nearest first: each handed off to the one above it
+ * and reopens when that one closes. They stay mounted, hidden, until then, so the user comes back
+ * to the section, view, and scroll they left.
  */
-export function suspendedModalOf(
+export function suspendedModalsOf(
   s: Pick<StudioState, 'activeModal'>,
-): 'bookOptions' | null {
+): readonly ('pageDesign' | 'bookOptions')[] {
   const modal = s.activeModal;
-  if (!modal) return null;
-  if (modal.kind === 'assets' && modal.returnToBookOptions) return 'bookOptions';
-  if (modal.kind === 'pageDesign' && modal.target.returnToBookOptions) return 'bookOptions';
-  return null;
+  if (modal?.kind === 'pageDesign') return modal.target.returnToBookOptions ? ['bookOptions'] : [];
+  if (modal?.kind !== 'assets') return [];
+  const page = modal.returnToPageDesign;
+  if (page) return page.returnToBookOptions ? ['pageDesign', 'bookOptions'] : ['pageDesign'];
+  return modal.returnToBookOptions ? ['bookOptions'] : [];
 }
 
 /**
@@ -227,9 +229,11 @@ export function selectTextDraftCount(s: Pick<StudioState, 'textDrafts'>): number
   return Object.keys(s.textDrafts).length;
 }
 
-/** Book Pages target while Book Pages is the active dialog. */
+/** Book Pages target while Book Pages is the active dialog, or waits behind Assets. */
 export function selectPageDesignTarget(s: Pick<StudioState, 'activeModal'>): PageDesignTarget | null {
-  return activeModalOf(s, 'pageDesign')?.target ?? null;
+  return (
+    activeModalOf(s, 'pageDesign')?.target ?? activeModalOf(s, 'assets')?.returnToPageDesign ?? null
+  );
 }
 
 /**
@@ -761,6 +765,22 @@ export function applyOptimisticTypography(
   if (patch.chapter_heading_ornament_opacity !== undefined) {
     nextLayout.chapter_heading_ornament_opacity = patch.chapter_heading_ornament_opacity;
   }
+  if (patch.divider_ornament_asset !== undefined) {
+    nextLayout.divider_ornament_asset = patch.divider_ornament_asset;
+  }
+  if (patch.divider_ornament_position !== undefined) {
+    nextLayout.divider_ornament_position = patch.divider_ornament_position;
+  }
+  if (patch.divider_ornament_height_mm !== undefined) {
+    nextLayout.divider_ornament_height_mm = patch.divider_ornament_height_mm;
+  }
+  if (patch.divider_ornament_opacity !== undefined) {
+    nextLayout.divider_ornament_opacity = patch.divider_ornament_opacity;
+  }
+  if (patch.divider_ornament_gap_mm !== undefined) {
+    nextLayout.divider_ornament_gap_mm = patch.divider_ornament_gap_mm;
+  }
+  if (patch.divider_show_rule !== undefined) nextLayout.divider_show_rule = patch.divider_show_rule;
   if (patch.chapter_title_size_pt !== undefined) {
     nextLayout.chapter_title_size_pt = patch.chapter_title_size_pt;
   }

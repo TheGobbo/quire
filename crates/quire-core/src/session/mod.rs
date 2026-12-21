@@ -148,8 +148,8 @@ pub(super) struct ProjectSnapshot {
 impl ProjectSnapshot {
     /// Returns `true` if restoring this undo/redo snapshot would reference `id` in any volume
     /// layout artwork (`title_page_asset`, `end_page_asset`, `chapter_heading_ornament_asset`,
-    /// `scene_break_asset`, woodcut drop caps, `added_pages`, `divider_page_assets`,
-    /// `chapter_overrides`), `image_overrides`, or snapshotted tree blocks.
+    /// `divider_ornament_asset`, `scene_break_asset`, woodcut drop caps, `added_pages`,
+    /// `divider_page_assets`, `chapter_overrides`), `image_overrides`, or snapshotted tree blocks.
     fn references_asset_id(&self, id: &AssetId) -> bool {
         fn blocks_reference(blocks: &[Block], id: &AssetId) -> bool {
             blocks.iter().any(|b| match b {
@@ -3338,6 +3338,19 @@ mod tests {
 
     #[test]
     fn remove_custom_asset_pins_bytes_while_referenced_in_undo_or_redo_history() {
+        assert_history_pins_ornament(|asset| TypographyPatch {
+            chapter_heading_ornament_asset: Some(asset),
+            ..Default::default()
+        });
+        assert_history_pins_ornament(|asset| TypographyPatch {
+            divider_ornament_asset: Some(asset),
+            ..Default::default()
+        });
+    }
+
+    /// Sets and clears one ornament slot through `slot`, checking that its file stays in the
+    /// library while only the undo or the redo history still needs it.
+    fn assert_history_pins_ornament(slot: fn(Option<AssetId>) -> TypographyPatch) {
         let mut session = make_session_with_asset(
             "Opening prose for ornament pin test.",
             "inline.svg",
@@ -3355,23 +3368,11 @@ mod tests {
 
         // 1. Set ornament -> unlink -> remove from library -> Undo -> compile + save + load succeed.
         session
-            .set_typography(
-                1,
-                TypographyPatch {
-                    chapter_heading_ornament_asset: Some(Some(fleuron.clone())),
-                    ..Default::default()
-                },
-            )
-            .expect("set chapter heading ornament");
+            .set_typography(1, slot(Some(fleuron.clone())))
+            .expect("set ornament");
         session
-            .set_typography(
-                1,
-                TypographyPatch {
-                    chapter_heading_ornament_asset: Some(None),
-                    ..Default::default()
-                },
-            )
-            .expect("unlink chapter heading ornament");
+            .set_typography(1, slot(None))
+            .expect("unlink ornament");
 
         assert!(
             !session.remove_custom_asset(&fleuron),

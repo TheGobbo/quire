@@ -1,33 +1,29 @@
+// @vitest-environment happy-dom
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import type { AddedPage, ContractBounds, VolumeSettingsView } from '@/client/types';
+import type { AddedPage, LayoutSpec, VolumeSettingsView } from '@/client/types';
 import { DEFAULT_PAGE_FRAMING } from '@/features/panels/artworkFraming';
-import { createTranslator } from '@/i18n';
+import { createTranslator, type Translate } from '@/i18n';
+import { testCatalogs } from '@/i18n/testCatalogs';
+import { makeTestVolumeSettings, TEST_CONTRACT_BOUNDS } from '@/state/store/testFixtures';
 import type { PageDesignTarget } from '@/state/store/types';
+import { QOptionsSheet, walkSectionFields } from '@/ui/options';
 import {
   verifyOptionsBounds,
   verifyOptionsHelp,
   verifyOptionsStructure,
 } from '@/ui/options/definitionContract';
 import {
+  BOOK_PAGES_RESET_FIELDS,
+  bookPagesBounds,
   type BookPagesFormValues,
   buildBookPagesSections,
 } from './bookPages.options';
+import type { BookPagesView } from './bookPagesModel';
 
-const { t } = createTranslator('en', null);
-
-const SAMPLE_BOUNDS = {
-  layout: {},
-  imposition: {},
-  image: { max_asset_bytes: 10_000_000 },
-  page_artwork: {
-    zoom: { min: 0.25, default: 1, max: 3 },
-    cover_zoom_min: 1,
-    offset_x: { min: -1, default: 0, max: 1 },
-    offset_y: { min: -1, default: 0, max: 1 },
-  },
-  page_design: { max_added_pages: 50, max_added_text_bytes: 65_536 },
-  split_target_pages: { min: 24, default: 256, max: 1200 },
-} as unknown as ContractBounds;
+const english = createTranslator('en', null).t;
+const SAMPLE_BOUNDS = bookPagesBounds(TEST_CONTRACT_BOUNDS);
 
 const SAMPLE_ADDED_PAGE: AddedPage = {
   id: 'dedication-1',
@@ -44,17 +40,38 @@ const SAMPLE_ADDED_PAGE: AddedPage = {
   enabled: true,
 };
 
-const SAMPLE_SETTINGS = {
-  title: 'The Canterville Ghost',
-  subtitle: null,
-  author_line: 'Oscar Wilde',
-  toc: { enabled: true },
-  end_page_lines: { default_title: 'The End', default_subtitle: null },
-} as unknown as VolumeSettingsView;
+const DIVIDER: PageDesignTarget = { kind: 'divider_page', nodeId: 1, title: 'Part I' };
+const TARGETS: readonly PageDesignTarget[] = [
+  { kind: 'title_page' },
+  DIVIDER,
+  { kind: 'end_page' },
+  { kind: 'added_page', id: 'dedication-1' },
+];
+/** Rows whose label alone says what they set. */
+const SELF_EVIDENT = ['addedKind', 'addedPosition', 'addedListInContents'];
 
-function makeSections(target: PageDesignTarget, hasArtwork = false) {
-  const activeAddedPage = target.kind === 'added_page' ? SAMPLE_ADDED_PAGE : null;
+interface SampleSections {
+  hasArtwork?: boolean;
+  addedPage?: AddedPage;
+  layout?: Partial<LayoutSpec>;
+  t?: Translate;
+}
+
+function makeSections(
+  target: PageDesignTarget,
+  { hasArtwork = false, addedPage = SAMPLE_ADDED_PAGE, layout, t = english }: SampleSections = {},
+) {
+  const activeAddedPage = target.kind === 'added_page' ? addedPage : null;
+  const settings = makeTestVolumeSettings();
+  const volumeSettings: VolumeSettingsView = {
+    ...settings,
+    title: 'The Canterville Ghost',
+    author_line: 'Oscar Wilde',
+    end_page_lines: { title: 'The End', default_title: 'The End' },
+    layout: { ...settings.layout, ...layout },
+  };
   const values: BookPagesFormValues = {
+    ...volumeSettings.layout,
     targetKind: target.kind,
     hasArtwork,
     fit: 'contain',
@@ -70,12 +87,13 @@ function makeSections(target: PageDesignTarget, hasArtwork = false) {
   const sections = buildBookPagesSections({
     activeTarget: target,
     activeAddedPage,
-    volumeSettings: SAMPLE_SETTINGS,
+    volumeSettings,
     bookPages: [],
-    addedPages: [SAMPLE_ADDED_PAGE],
+    addedPages: [addedPage],
     images: [],
     savedPageAssets: [],
-    bounds: SAMPLE_BOUNDS,
+    ornaments: ['vine'],
+    bounds: TEST_CONTRACT_BOUNDS,
     textDrafts: {
       title: 'The Canterville Ghost',
       subtitle: '',
@@ -83,8 +101,8 @@ function makeSections(target: PageDesignTarget, hasArtwork = false) {
       dividerTitle: 'Part I',
       endTitle: '',
       endSubtitle: '',
-      addedName: 'Dedication',
-      addedText: 'For the reader.',
+      addedName: addedPage.name,
+      addedText: addedPage.text ?? '',
       addedSource: '',
     },
     textError: null,
@@ -107,28 +125,83 @@ function makeSections(target: PageDesignTarget, hasArtwork = false) {
     onUpdateAddedPage: () => {},
     onMoveAddedPage: () => {},
     onRequestRemoveAddedPage: () => {},
+    onManageOrnaments: () => {},
+    ornamentReset: { atDefaults: false, onReset: () => {} },
   });
   return { sections, values };
 }
 
+/** The Ornament section of a divider page as it is drawn. */
+function drawOrnament(sample?: SampleSections) {
+  const { sections, values } = makeSections(DIVIDER, sample);
+  const section = sections.find(({ id }) => id === 'ornament')!;
+  const host = document.createElement('div');
+  host.innerHTML = renderToStaticMarkup(
+    createElement(QOptionsSheet<BookPagesFormValues, never, BookPagesView>, {
+      section, values, bounds: SAMPLE_BOUNDS, onChange: () => {},
+    }),
+  );
+  return {
+    section,
+    byId: (id: string) => host.querySelector(`[data-testid="${id}"]`),
+    /** Every control in the section that still takes input. */
+    enabled: () =>
+      [...host.querySelectorAll('input, button, [role="combobox"], [role="switch"]')]
+        .filter((el) => !el.matches(':disabled, [aria-disabled="true"]')),
+  };
+}
+
 describe('Book Pages options definition contracts', () => {
-  it('passes structure and ContractBounds.page_artwork invariants across every target kind', () => {
-    const targets: PageDesignTarget[] = [
-      { kind: 'title_page' },
-      { kind: 'divider_page', nodeId: 1, title: 'Part I' },
-      { kind: 'end_page' },
-      { kind: 'added_page', id: 'dedication-1' },
-    ];
-    for (const target of targets) {
-      const { sections, values } = makeSections(target, true);
+  it('passes structure and core bounds invariants across every target kind', () => {
+    for (const target of TARGETS) {
+      const { sections, values } = makeSections(target, { hasArtwork: true });
       expect(verifyOptionsStructure(sections, values)).toEqual([]);
-      expect(verifyOptionsHelp(sections, values, [
-        'addedKind', 'addedPosition', 'addedListInContents',
-      ])).toEqual([]);
-      const boundsCheck = verifyOptionsBounds(sections, SAMPLE_BOUNDS.page_artwork);
+      const boundsCheck = verifyOptionsBounds(sections, SAMPLE_BOUNDS);
       expect(boundsCheck.violations).toEqual([]);
-      expect(boundsCheck.boundKeys).toEqual(['zoom', 'offset_x', 'offset_y']);
+      expect(boundsCheck.boundKeys).toEqual([
+        'divider_ornament_height_mm', 'divider_ornament_opacity', 'divider_ornament_gap_mm',
+        'zoom', 'offset_x', 'offset_y',
+      ]);
     }
+  });
+
+  it('keeps every range of the book layout and of the page artwork in one map', () => {
+    const { layout, page_artwork } = TEST_CONTRACT_BOUNDS;
+    expect(SAMPLE_BOUNDS).toMatchObject(layout);
+    expect(SAMPLE_BOUNDS).toMatchObject(page_artwork);
+  });
+
+  it.each(testCatalogs)('explains every control, naming no select option, in $locale', ({ i18n }) => {
+    for (const target of TARGETS) {
+      for (const hasArtwork of [false, true]) {
+        const { sections, values } = makeSections(target, { hasArtwork, t: i18n.t });
+        expect(verifyOptionsHelp(sections, values, SELF_EVIDENT)).toEqual([]);
+      }
+    }
+  });
+
+  it('offers the Ornament section on divider pages only', () => {
+    const shown = TARGETS.map((target) => {
+      const { sections, values } = makeSections(target);
+      return sections.filter((s) => !s.show || s.show(values)).map((s) => s.id);
+    });
+    expect(shown).toEqual([
+      ['text', 'artwork', 'placement'],
+      ['text', 'ornament', 'artwork', 'placement'],
+      ['text', 'artwork', 'placement'],
+      ['text', 'artwork', 'placement'],
+    ]);
+  });
+
+  it('resets exactly the settings a section edits', () => {
+    const edited: Record<string, Set<string>> = {};
+    walkSectionFields(makeSections(DIVIDER).sections, ({ field, section }) => {
+      if (!section.reset || field.control === 'info') return;
+      (edited[section.id] ??= new Set()).add(field.id);
+    });
+    const reset = Object.entries(BOOK_PAGES_RESET_FIELDS)
+      .map(([id, fields]) => [id, new Set(fields.typography)]);
+    expect(edited).toEqual(Object.fromEntries(reset));
   });
 
   it('uses the book title as fallback text for an untitled Half-Title page without showing an empty-page note', () => {
@@ -139,47 +212,10 @@ describe('Book Pages options definition contracts', () => {
       name: 'Half-title',
       text: null,
     };
-    const sections = buildBookPagesSections({
-      activeTarget: { kind: 'added_page', id: halfTitle.id },
-      activeAddedPage: halfTitle,
-      volumeSettings: SAMPLE_SETTINGS,
-      bookPages: [],
-      addedPages: [halfTitle],
-      images: [],
-      savedPageAssets: [],
-      bounds: SAMPLE_BOUNDS,
-      textDrafts: {
-        title: 'The Canterville Ghost',
-        subtitle: '',
-        author: 'Oscar Wilde',
-        dividerTitle: 'Part I',
-        endTitle: '',
-        endSubtitle: '',
-        addedName: 'Half-title',
-        addedText: '',
-        addedSource: '',
-      },
-      textError: null,
-      onRegisterInput: () => {},
-      currentAssetId: null,
-      currentFraming: { ...DEFAULT_PAGE_FRAMING },
-      artworkDiagnostic: null,
-      frameBoundHit: null,
-      canPanX: true,
-      canPanY: true,
-      uploading: false,
-      t,
-      onTextChange: () => {},
-      onCommitText: async () => true,
-      onAssignArtwork: () => {},
-      onTriggerUpload: () => {},
-      onChangeFramingImmediate: () => {},
-      onChangeFramingDebounced: () => {},
-      onResetFraming: () => {},
-      onUpdateAddedPage: () => {},
-      onMoveAddedPage: () => {},
-      onRequestRemoveAddedPage: () => {},
-    });
+    const { sections } = makeSections(
+      { kind: 'added_page', id: halfTitle.id },
+      { addedPage: halfTitle },
+    );
     const textSec = sections.find((s) => s.id === 'text')!;
     const afterEl = textSec.after?.({} as BookPagesFormValues) as { props?: { children?: string } } | null;
     expect(afterEl?.props?.children).toBe('\u00a0');
@@ -193,6 +229,60 @@ describe('Book Pages options definition contracts', () => {
         linkAttrs: () => ({}),
       }) as { props?: { placeholder?: string } };
       expect(rendered.props?.placeholder).toBe('The Canterville Ghost');
+    }
+  });
+});
+
+describe('the Ornament section of a divider page', () => {
+  const vine = { divider_ornament_asset: 'vine' } as const;
+
+  it('says that it styles every typographic divider, whatever the page shows', () => {
+    for (const hasArtwork of [false, true]) {
+      expect(drawOrnament({ hasArtwork }).byId('page-design-ornament-scope')!.textContent)
+        .toMatch(/every typographic divider page in this book/);
+    }
+  });
+
+  it('turns every row off under one reason while full-page artwork replaces the divider', () => {
+    for (const layout of [
+      {},
+      { ...vine, divider_ornament_position: 'above' },
+      { ...vine, divider_ornament_position: 'behind', divider_show_rule: false },
+    ] as const) {
+      const { section, byId, enabled } = drawOrnament({ hasArtwork: true, layout });
+      expect(enabled()).toEqual([]);
+      expect(byId('page-design-ornament-reason')!.textContent)
+        .toBe('Artwork replaces the typographic text on this page');
+      for (const other of [
+        'page-design-gap-reason',
+        'book-pages-reason-divider-ornament',
+        'book-pages-reason-ornament-opacity',
+      ]) {
+        expect(byId(other), other).toBeNull();
+      }
+      expect(section.reset).toBeUndefined();
+    }
+  });
+
+  it('keeps the rule and the gap of a divider without an ornament, and asks for one to size it', () => {
+    const { byId, section } = drawOrnament();
+    const off = (id: string) => byId(id)!.matches(':disabled, [aria-disabled="true"]');
+    expect(off('switch-divider-rule')).toBe(false);
+    expect(off('input-divider-ornament-gap')).toBe(false);
+    expect(off('input-divider-ornament-height')).toBe(true);
+    expect(byId('book-pages-reason-divider-ornament')!.textContent).toBe('Pick art to adjust');
+    expect(byId('page-design-gap-reason')).toBeNull();
+    expect(section.reset).toBeDefined();
+  });
+
+  it('says why the gap changes nothing when the title prints alone', () => {
+    for (const layout of [
+      { divider_show_rule: false },
+      { ...vine, divider_ornament_position: 'behind', divider_show_rule: false },
+    ] as const) {
+      const { byId } = drawOrnament({ layout });
+      expect(byId('input-divider-ornament-gap')!.matches(':disabled')).toBe(true);
+      expect(byId('page-design-gap-reason')!.textContent).toBe('Title only');
     }
   });
 });

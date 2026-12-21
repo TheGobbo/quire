@@ -65,10 +65,10 @@ export function InspectorImagesSection({
   };
 
   // Book Options and Book Pages belong to Design, the tab they open from everywhere else.
-  const openArtwork = (target: PageDesignTarget) => {
+  const openBookPages = (target: PageDesignTarget) => {
     const state = store.getState();
     state.setRibbonTab('design');
-    state.setPageDesignTarget({ ...target, openArtwork: true });
+    state.setPageDesignTarget(target);
   };
   const openOption = (control: string, label: string) => {
     const state = store.getState();
@@ -82,8 +82,21 @@ export function InspectorImagesSection({
     const artwork = (target: PageDesignTarget) => ({
       icon: <PageFrame size={13} />,
       label: `${t('pageDesign.dialogTitle')} · ${t('pageDesign.tabArtwork')}`,
-      run: () => openArtwork(target),
+      run: () => openBookPages({ ...target, openTab: 'artwork' }),
     });
+    // Every divider without artwork of its own carries the ornament: the first one shows it.
+    const dividerOrnament = () => {
+      for (const { key, title, enabled, inactive_reason, has_artwork } of pages ?? []) {
+        if (key.kind !== 'divider_page' || !enabled || inactive_reason || has_artwork) continue;
+        const { kind, node_id } = key;
+        return {
+          icon: <Fleuron size={13} />,
+          label: `${t('pageDesign.dialogTitle')} · ${t('pageDesign.tabOrnament')}`,
+          run: () => openBookPages({ kind, nodeId: node_id, title, openTab: 'ornament' }),
+        };
+      }
+      return null;
+    };
     const option = (control: string) => ({
       icon: role === 'drop_cap' ? <SlidersHorizontal size={13} /> : <Fleuron size={13} />,
       label: `${t('typeset.bookOptions')} · ${location}`,
@@ -99,6 +112,8 @@ export function InspectorImagesSection({
         return id ? artwork({ kind: role, id }) : null;
       case 'chapter_heading_ornament':
         return option('select-heading-ornament');
+      case 'divider_ornament':
+        return dividerOrnament();
       case 'scene_break':
         return option('select-scene-break-ornament');
       case 'drop_cap':

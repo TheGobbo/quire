@@ -374,6 +374,76 @@ fn mcp_cross_session_asset_and_font_refresh_propagates_add_overwrite_and_remove(
     let _ = fs::remove_dir_all(&tmp);
 }
 
+/// A library ornament printed only on divider pages counts as used by the open book: a new
+/// drawing installed from another session reaches the divider and advances the book's version.
+#[test]
+fn a_sibling_overwrite_of_a_divider_ornament_reprints_the_open_books_dividers() {
+    let (tmp, host) = temp_mcp_host("divider-library-art");
+    let mut installer = McpServer::with_host(Arc::clone(&host), false);
+    let mut binder = McpServer::with_host(host, false);
+    let mut install = |ink: &str, overwrite: bool| {
+        let svg = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 30 10"><rect width="30" height="10" fill="{ink}"/></svg>"#
+        );
+        installer
+            .dispatch_tool(
+                "register_local_asset",
+                &json!({
+                    "category": "ornaments", "asset_id": "fleuron", "filename": "fleuron.svg",
+                    "base64_data": encode_base64(svg.as_bytes()), "overwrite": overwrite,
+                }),
+                None,
+            )
+            .unwrap();
+    };
+    install("#111111", false);
+    binder
+        .dispatch_tool(
+            "import_source",
+            &json!({
+                "filename": "book.md",
+                "base64_data": encode_base64(b"# Part One\n\n## Chapter 1\n\nText."),
+                "structure_policy": "h1_parts_h2_chapters",
+            }),
+            None,
+        )
+        .unwrap();
+    binder
+        .dispatch_tool(
+            "set_typography",
+            &json!({ "volume_id": 1, "patch": { "divider_ornament_asset": "fleuron" } }),
+            None,
+        )
+        .unwrap();
+    let divider = |srv: &mut McpServer| {
+        let structure = srv
+            .dispatch_tool("inspect_structure", &json!({}), None)
+            .unwrap();
+        let preview = srv
+            .dispatch_tool(
+                "preview_chapter",
+                &json!({
+                    "volume_id": 1, "page_kind": "divider_page",
+                    "node_id": structure["tree"][0]["id"],
+                }),
+                None,
+            )
+            .unwrap();
+        preview["svgs"][0].as_str().unwrap().to_owned()
+    };
+    let (printed, version) = (divider(&mut binder), binder.session.state_version());
+    assert_eq!(printed.matches("<image ").count(), 1);
+
+    install("#222222", true);
+    binder.sync_library();
+    assert!(binder.session.state_version() > version);
+    let reprinted = divider(&mut binder);
+    assert_eq!(reprinted.matches("<image ").count(), 1);
+    assert_ne!(reprinted, printed);
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
 #[test]
 fn mcp_sibling_sync_preserves_same_id_archive_assets_and_embedded_fonts() {
     use quire_core::archive::export_project_archive;

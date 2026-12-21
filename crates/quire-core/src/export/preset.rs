@@ -161,6 +161,11 @@ lenient_enum_de!(
     "layout.chapter_heading_ornament_position"
 );
 lenient_enum_de!(
+    de_divider_ornament_position,
+    ChapterHeadingOrnamentPosition,
+    "layout.divider_ornament_position"
+);
+lenient_enum_de!(
     de_page_number_position,
     PageNumberPosition,
     "layout.page_number_position"
@@ -489,7 +494,7 @@ pub enum PresetDropCapSpec {
 }
 
 /// Reusable book-wide typography & page layout fields scrubbed of book-specific node IDs, titles,
-/// chapter overrides, added pages, divider assets, and text/page direction.
+/// chapter overrides, added pages, full-page divider artwork, and text/page direction.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
@@ -552,6 +557,15 @@ pub struct PresetLayoutSpec {
     pub chapter_heading_ornament_position: ChapterHeadingOrnamentPosition,
     pub chapter_heading_ornament_height_mm: f64,
     pub chapter_heading_ornament_opacity: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub divider_ornament_asset: Option<PresetAssetRef>,
+    #[serde(deserialize_with = "de_divider_ornament_position")]
+    pub divider_ornament_position: ChapterHeadingOrnamentPosition,
+    pub divider_ornament_height_mm: f64,
+    pub divider_ornament_opacity: f64,
+    pub divider_ornament_gap_mm: f64,
+    pub divider_show_rule: bool,
     pub include_title_page: bool,
     pub include_end_page: bool,
     pub justify: bool,
@@ -620,6 +634,12 @@ impl Default for PresetLayoutSpec {
             chapter_heading_ornament_position: d.chapter_heading_ornament_position,
             chapter_heading_ornament_height_mm: d.chapter_heading_ornament_height_mm,
             chapter_heading_ornament_opacity: d.chapter_heading_ornament_opacity,
+            divider_ornament_asset: None,
+            divider_ornament_position: d.divider_ornament_position,
+            divider_ornament_height_mm: d.divider_ornament_height_mm,
+            divider_ornament_opacity: d.divider_ornament_opacity,
+            divider_ornament_gap_mm: d.divider_ornament_gap_mm,
+            divider_show_rule: d.divider_show_rule,
             include_title_page: d.include_title_page,
             include_end_page: d.include_end_page,
             justify: d.justify,
@@ -1093,6 +1113,15 @@ pub(crate) fn build_craft_preset(
         chapter_heading_ornament_position: layout.chapter_heading_ornament_position,
         chapter_heading_ornament_height_mm: layout.chapter_heading_ornament_height_mm,
         chapter_heading_ornament_opacity: layout.chapter_heading_ornament_opacity,
+        divider_ornament_asset: layout
+            .divider_ornament_asset
+            .as_ref()
+            .and_then(|aid| build_asset_ref(aid, &project.custom_assets, work_assets)),
+        divider_ornament_position: layout.divider_ornament_position,
+        divider_ornament_height_mm: layout.divider_ornament_height_mm,
+        divider_ornament_opacity: layout.divider_ornament_opacity,
+        divider_ornament_gap_mm: layout.divider_ornament_gap_mm,
+        divider_show_rule: layout.divider_show_rule,
         include_title_page: layout.include_title_page,
         include_end_page: layout.include_end_page,
         justify: layout.justify,
@@ -1163,7 +1192,10 @@ pub(crate) fn build_craft_preset(
 }
 
 fn preset_references_any_asset(layout: &PresetLayoutSpec) -> bool {
-    if layout.scene_break_asset.is_some() || layout.chapter_heading_ornament_asset.is_some() {
+    if layout.scene_break_asset.is_some()
+        || layout.chapter_heading_ornament_asset.is_some()
+        || layout.divider_ornament_asset.is_some()
+    {
         return true;
     }
     matches!(
@@ -1374,6 +1406,11 @@ fn apply_layout_from_preset(l: &mut LayoutSpec, preset: &PresetLayoutSpec) {
     l.chapter_heading_ornament_position = preset.chapter_heading_ornament_position;
     l.chapter_heading_ornament_height_mm = preset.chapter_heading_ornament_height_mm;
     l.chapter_heading_ornament_opacity = preset.chapter_heading_ornament_opacity;
+    l.divider_ornament_position = preset.divider_ornament_position;
+    l.divider_ornament_height_mm = preset.divider_ornament_height_mm;
+    l.divider_ornament_opacity = preset.divider_ornament_opacity;
+    l.divider_ornament_gap_mm = preset.divider_ornament_gap_mm;
+    l.divider_show_rule = preset.divider_show_rule;
     l.include_title_page = preset.include_title_page;
     l.include_end_page = preset.include_end_page;
     l.justify = preset.justify;
@@ -1651,30 +1688,24 @@ pub(crate) fn prepare_preset_application(
                 BTreeMap::new()
             };
 
-        let resolved_heading_ornament = preset
-            .layout
-            .chapter_heading_ornament_asset
-            .as_ref()
-            .and_then(|r| {
-                resolve_preset_asset_ref(
-                    r,
-                    "chapter_heading_ornament",
-                    &custom_hashes,
-                    work_assets,
-                    &mut structured_warnings,
-                    &mut omitted_warnings,
-                )
-            });
-        let resolved_scene_break = preset.layout.scene_break_asset.as_ref().and_then(|r| {
+        let mut resolve_ornament = |asset: &Option<PresetAssetRef>, role: &str| {
             resolve_preset_asset_ref(
-                r,
-                "scene_break",
+                asset.as_ref()?,
+                role,
                 &custom_hashes,
                 work_assets,
                 &mut structured_warnings,
                 &mut omitted_warnings,
             )
-        });
+        };
+        let resolved_heading_ornament = resolve_ornament(
+            &preset.layout.chapter_heading_ornament_asset,
+            "chapter_heading_ornament",
+        );
+        let resolved_divider_ornament =
+            resolve_ornament(&preset.layout.divider_ornament_asset, "divider_ornament");
+        let resolved_scene_break =
+            resolve_ornament(&preset.layout.scene_break_asset, "scene_break");
 
         let mut resolved_drop_cap = preset_drop_cap_style(&preset.layout.drop_cap, |ch, aref| {
             resolve_preset_asset_ref(
@@ -1725,6 +1756,7 @@ pub(crate) fn prepare_preset_application(
             let l = &mut vol.layout;
             apply_layout_from_preset(l, &preset.layout);
             l.chapter_heading_ornament_asset = resolved_heading_ornament.clone();
+            l.divider_ornament_asset = resolved_divider_ornament.clone();
             l.scene_break_asset = resolved_scene_break.clone();
             l.drop_cap = resolved_drop_cap.clone();
             if let Some(dir) = opt_in_direction {
@@ -2491,6 +2523,11 @@ mod tests {
                 l.chapter_after_space_mm,
                 l.chapter_heading_ornament_position,
                 l.chapter_heading_ornament_opacity,
+                l.divider_ornament_position,
+                l.divider_ornament_height_mm,
+                l.divider_ornament_opacity,
+                l.divider_ornament_gap_mm,
+                l.divider_show_rule,
                 l.running_head_size_pt,
                 l.running_head_case,
                 l.running_head_italic,
@@ -2520,6 +2557,11 @@ mod tests {
         l.chapter_after_space_mm = 14.0;
         l.chapter_heading_ornament_position = ChapterHeadingOrnamentPosition::Behind;
         l.chapter_heading_ornament_opacity = 0.35;
+        l.divider_ornament_position = ChapterHeadingOrnamentPosition::Above;
+        l.divider_ornament_height_mm = 22.0;
+        l.divider_ornament_opacity = 0.6;
+        l.divider_ornament_gap_mm = 9.0;
+        l.divider_show_rule = false;
         l.running_head_size_pt = 9.5;
         l.running_head_case = TextCase::Uppercase;
         l.running_head_italic = false;
@@ -2544,6 +2586,48 @@ mod tests {
             .expect("apply preset");
             assert_eq!(craft(&dst.get_volume_settings(1).unwrap().layout), want);
         }
+    }
+
+    /// A preset saved before dividers had an ornament and a rule setting puts them at their
+    /// defaults, like every other setting it does not name.
+    #[test]
+    fn a_preset_without_divider_settings_applies_their_defaults() {
+        let mut preset: serde_json::Value = serde_json::from_str(
+            &session_from_project(&make_literary_project("Source", 1))
+                .export_preset(&ExportPresetArgs::default())
+                .expect("export preset")
+                .preset_json,
+        )
+        .unwrap();
+        let layout = preset["layout"].as_object_mut().unwrap();
+        let named = layout.len();
+        layout.retain(|key, _| !key.starts_with("divider_"));
+        assert_eq!(named - layout.len(), 5, "an unset ornament is left out");
+
+        let mut project = make_literary_project("Dest", 1);
+        let l = &mut project.volumes[0].layout;
+        l.divider_ornament_height_mm = 30.0;
+        l.divider_ornament_gap_mm = 12.0;
+        l.divider_show_rule = false;
+        let mut session = session_from_project(&project);
+        session
+            .apply_preset(&ApplyPresetArgs {
+                preset_json: preset.to_string(),
+                volume_id: None,
+                apply_direction: false,
+            })
+            .expect("apply preset");
+        let applied = session.get_volume_settings(1).unwrap().layout;
+        let default = LayoutSpec::default();
+        assert_eq!(
+            applied.divider_ornament_height_mm,
+            default.divider_ornament_height_mm
+        );
+        assert_eq!(
+            applied.divider_ornament_gap_mm,
+            default.divider_ornament_gap_mm
+        );
+        assert!(applied.divider_show_rule);
     }
 
     /// A preset from a newer Quire loads whichever of its objects gained a field: every object in
@@ -2630,6 +2714,7 @@ mod tests {
         sv.layout.font_size_pt = 11.2;
         sv.layout.scene_break_asset = Some(AssetId("ornaments/exact.svg".into()));
         sv.layout.chapter_heading_ornament_asset = Some(AssetId("ornaments/relocated.svg".into()));
+        sv.layout.divider_ornament_asset = Some(AssetId("ornaments/relocated.svg".into()));
         let mut woodcut = BTreeMap::new();
         woodcut.insert('A', AssetId("initials/A.svg".into()));
         woodcut.insert('B', AssetId("initials/B.svg".into()));
@@ -2742,6 +2827,10 @@ mod tests {
             );
             assert_eq!(
                 view.layout.chapter_heading_ornament_asset,
+                Some(AssetId("ornaments/moved-copy.svg".into()))
+            );
+            assert_eq!(
+                view.layout.divider_ornament_asset,
                 Some(AssetId("ornaments/moved-copy.svg".into()))
             );
             // Both woodcut letters failed binding (A hash mismatch, B not loaded) -> None.
@@ -3015,6 +3104,8 @@ mod tests {
             Some(AssetId("ornaments/shared.svg".into()));
         src_project.volumes[0].layout.chapter_heading_ornament_asset =
             Some(AssetId("OEBPS/book-only.svg".into()));
+        src_project.volumes[0].layout.divider_ornament_asset =
+            Some(AssetId("OEBPS/book-only.svg".into()));
 
         let mut src_session = session_from_project(&src_project);
         let exported = src_session
@@ -3026,7 +3117,8 @@ mod tests {
             "custom asset shadowed by work.assets must not export"
         );
         assert!(
-            parsed.layout.chapter_heading_ornament_asset.is_none(),
+            parsed.layout.chapter_heading_ornament_asset.is_none()
+                && parsed.layout.divider_ornament_asset.is_none(),
             "book-only work asset must not export"
         );
 
@@ -3050,6 +3142,10 @@ mod tests {
                     asset_id: AssetId("ornaments/fleur.svg".into()),
                     sha256: sha256_hex(SVG_A),
                 }),
+                divider_ornament_asset: Some(PresetAssetRef {
+                    asset_id: AssetId("ornaments/fleur.svg".into()),
+                    sha256: sha256_hex(SVG_A),
+                }),
                 ..Default::default()
             },
             ..Default::default()
@@ -3062,19 +3158,18 @@ mod tests {
                 apply_direction: false,
             })
             .expect("apply shadowed preset");
-        assert!(
-            dst_session
-                .get_volume_settings(1)
-                .unwrap()
-                .layout
-                .scene_break_asset
-                .is_none()
-        );
-        assert!(applied.structured_warnings.iter().any(|w| matches!(
-            &w.detail,
-            Some(WarningDetail::PresetAssetShadowedByBook { asset_id, role })
-                if asset_id == "ornaments/fleur.svg" && role == "scene_break"
-        )));
+        let layout = dst_session.get_volume_settings(1).unwrap().layout;
+        assert!(layout.scene_break_asset.is_none() && layout.divider_ornament_asset.is_none());
+        for slot in ["scene_break", "divider_ornament"] {
+            assert!(
+                applied.structured_warnings.iter().any(|w| matches!(
+                    &w.detail,
+                    Some(WarningDetail::PresetAssetShadowedByBook { asset_id, role })
+                        if asset_id == "ornaments/fleur.svg" && role == slot
+                )),
+                "{slot}"
+            );
+        }
 
         // 3. Reject `drop_cap.assets_by_letter` > 256 with InvalidInput.
         let mut too_many = BTreeMap::new();

@@ -7,10 +7,13 @@ import type {
   BookPageEntry,
   ContractBounds,
   ImageDiagnostic,
+  LayoutSpec,
   PageArtworkFit,
   PageArtworkFraming,
+  SettingResetFields,
   VolumeSettingsView,
 } from '@/client/types';
+import { titleOrnamentField } from '@/features/bookOptions/titleOrnament';
 import {
   isDefaultPageFraming,
   rotationDegrees,
@@ -22,6 +25,7 @@ import type { Translate } from '@/i18n';
 import type { PageDesignTarget } from '@/state/store/types';
 import {
   type OptionsSectionDef,
+  type OptionsSectionReset,
   QBadge,
   QButton,
   QInput,
@@ -36,6 +40,7 @@ import {
   type BookPagesView,
   buildAddedPagePositionOptions,
   canMoveAddedPage,
+  dividerStackHasGap,
   halfTitleFallbackText,
   optionValueToPosition,
   pageArtworkMinZoom,
@@ -56,7 +61,27 @@ export interface BookPagesTextDrafts {
   addedSource: string;
 }
 
-export interface BookPagesFormValues {
+/** What each section's reset puts back, by section id: the settings its fields edit. */
+export const BOOK_PAGES_RESET_FIELDS = {
+  ornament: {
+    typography: [
+      'divider_ornament_asset',
+      'divider_ornament_position',
+      'divider_ornament_height_mm',
+      'divider_ornament_opacity',
+      'divider_ornament_gap_mm',
+      'divider_show_rule',
+    ],
+  },
+} as const satisfies Record<string, SettingResetFields>;
+
+/** The ranges of the numeric rows: the book's layout, and the page's own artwork framing. */
+export function bookPagesBounds({ layout, page_artwork }: ContractBounds) {
+  return { ...layout, ...page_artwork };
+}
+
+/** The page's own state beside the book's layout, which the Ornament section edits. */
+export interface BookPagesFormValues extends LayoutSpec {
   targetKind: PageDesignTarget['kind'];
   hasArtwork: boolean;
   fit: PageArtworkFit;
@@ -78,6 +103,8 @@ export interface BookPagesOptionsContext {
   addedPages: readonly AddedPage[];
   images: readonly ImageDiagnostic[];
   savedPageAssets: readonly string[];
+  /** The ornament library's ids. */
+  ornaments: readonly string[];
   bounds: ContractBounds;
   textDrafts: BookPagesTextDrafts;
   textError: { field: BookPagesFocusField; message: string } | null;
@@ -100,13 +127,16 @@ export interface BookPagesOptionsContext {
   onUpdateAddedPage: (patch: Partial<AddedPage>, bringSpreadForward?: boolean) => void;
   onMoveAddedPage: (dir: -1 | 1) => void;
   onRequestRemoveAddedPage: () => void;
+  onManageOrnaments: () => void;
+  ornamentReset: OptionsSectionReset;
 }
 
 export type BookPagesSection = OptionsSectionDef<BookPagesFormValues, never, BookPagesView>;
 
 /**
- * Pure Book Pages sections definition (`Text`, `Artwork`, `Placement`) for `QOptionsDialog`.
- * Every numeric framing input binds `ContractBounds.page_artwork` without hardcoded bounds.
+ * Pure Book Pages sections definition (`Text`, `Ornament`, `Artwork`, `Placement`) for
+ * `QOptionsDialog`. Every numeric framing input binds `ContractBounds.page_artwork`, and every
+ * ornament input `ContractBounds.layout`, without hardcoded bounds.
  */
 export function buildBookPagesSections(ctx: BookPagesOptionsContext): readonly BookPagesSection[] {
   const {
@@ -117,6 +147,7 @@ export function buildBookPagesSections(ctx: BookPagesOptionsContext): readonly B
     addedPages,
     images,
     savedPageAssets,
+    ornaments,
     bounds,
     textDrafts,
     textError,
@@ -139,6 +170,8 @@ export function buildBookPagesSections(ctx: BookPagesOptionsContext): readonly B
     onUpdateAddedPage,
     onMoveAddedPage,
     onRequestRemoveAddedPage,
+    onManageOrnaments,
+    ornamentReset,
   } = ctx;
 
   const hasArtwork = Boolean(currentAssetId);
@@ -196,9 +229,10 @@ export function buildBookPagesSections(ctx: BookPagesOptionsContext): readonly B
   let textReason: string | null = null;
   if (activeTarget.kind === 'title_page' && hasArtwork) {
     textReason = t('pageDesign.reasonTitleHidden');
-  } else if (activeTarget.kind === 'divider_page' && hasArtwork) {
-    textReason = t('pageDesign.reasonDividerHidden');
-  } else if (activeTarget.kind === 'end_page' && hasArtwork) {
+  } else if (
+    (activeTarget.kind === 'divider_page' || activeTarget.kind === 'end_page') &&
+    hasArtwork
+  ) {
     textReason = t('pageDesign.reasonEndReplaced');
   } else if (activeAddedPage) {
     if (activeAddedPage.kind === 'blank_leaf') {
@@ -463,6 +497,62 @@ export function buildBookPagesSections(ctx: BookPagesOptionsContext): readonly B
         },
         textReason ?? '\u00a0',
       ),
+  };
+
+  const ornamentSection: BookPagesSection = {
+    id: 'ornament',
+    label: t('pageDesign.tabOrnament'),
+    railTestId: 'book-pages-tab-ornament',
+    view: 'page',
+    show: (v) => v.targetKind === 'divider_page',
+    items: [
+      {
+        id: 'ornamentScope',
+        label: t('pageDesign.ornamentScope'),
+        control: 'info',
+        testId: 'page-design-ornament-scope',
+      },
+      titleOrnamentField<never, BookPagesView>({
+        role: 'divider_ornament',
+        bounds: bounds.layout,
+        ornaments,
+        artworkDiagnostics: volumeSettings.artwork_diagnostics ?? [],
+        t,
+        onOpenAssets: onManageOrnaments,
+        // The first row states the reason for the whole section; the rows under it only dim.
+        off: () =>
+          hasArtwork && {
+            text: t('pageDesign.reasonEndReplaced'),
+            testId: 'page-design-ornament-reason',
+          },
+      }),
+      {
+        id: 'divider_show_rule',
+        label: t('pageDesign.dividerRule'),
+        title: t('pageDesign.dividerRuleHint'),
+        control: 'switch',
+        testId: 'switch-divider-rule',
+        off: (v) => v.hasArtwork,
+      },
+      {
+        id: 'divider_ornament_gap_mm',
+        label: t('bookOpt.gap'),
+        title: t('pageDesign.ornamentGapHint'),
+        control: 'number',
+        step: 0.5,
+        unit: t('unit.mm'),
+        testId: 'input-divider-ornament-gap',
+        off: (v) =>
+          v.hasArtwork ||
+          (!dividerStackHasGap(v) && {
+            text: t('bookOpt.gapStackOnly'),
+            tip: t('pageDesign.ornamentGapTip'),
+            testId: 'page-design-gap-reason',
+          }),
+      },
+    ],
+    // With the rows off, a reset would change the other dividers and nothing in view.
+    reset: hasArtwork ? undefined : ornamentReset,
   };
 
   const artworkSection: BookPagesSection = {
@@ -832,5 +922,5 @@ export function buildBookPagesSections(ctx: BookPagesOptionsContext): readonly B
           ),
   };
 
-  return [textSection, artworkSection, placementSection];
+  return [textSection, ornamentSection, artworkSection, placementSection];
 }

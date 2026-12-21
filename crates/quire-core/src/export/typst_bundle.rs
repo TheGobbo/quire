@@ -208,27 +208,25 @@ fn collect_bundle_asset_warnings(
 ) -> Vec<StructuredWarning> {
     let layout = &book.layout;
     let mut out = Vec::new();
-    if let Some(ref orn_id) = layout.chapter_heading_ornament_asset
-        && let Some(reason) = bad_assets.get(orn_id)
-    {
-        out.push(StructuredWarning::unreadable_layout_asset(
+    for (role, asset_id) in [
+        (
             ImageRole::ChapterHeadingOrnament,
-            orn_id.0.clone(),
-            None,
-            None,
-            reason,
-        ));
-    }
-    if let Some(ref sb_id) = layout.scene_break_asset
-        && let Some(reason) = bad_assets.get(sb_id)
-    {
-        out.push(StructuredWarning::unreadable_layout_asset(
-            ImageRole::SceneBreak,
-            sb_id.0.clone(),
-            None,
-            None,
-            reason,
-        ));
+            &layout.chapter_heading_ornament_asset,
+        ),
+        (ImageRole::DividerOrnament, &layout.divider_ornament_asset),
+        (ImageRole::SceneBreak, &layout.scene_break_asset),
+    ] {
+        if let Some(asset_id) = asset_id
+            && let Some(reason) = bad_assets.get(asset_id)
+        {
+            out.push(StructuredWarning::unreadable_layout_asset(
+                role,
+                asset_id.0.clone(),
+                None,
+                None,
+                reason,
+            ));
+        }
     }
     if layout.include_title_page
         && let Some(ref tp_id) = layout.title_page_asset
