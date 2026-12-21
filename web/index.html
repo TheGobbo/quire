@@ -576,22 +576,18 @@
         box-shadow: var(--q-focus-shadow-inset);
       }
 
-      /* Hero: five-track grid so the bench band runs from the stage track to the window's right
-         edge while the paper aligns to the content column's right edge. */
+      /* Hero: two-column editorial grid matching .sec (41% / 59%) inside .wrap so the endpaper
+         plate shares the same outer boundaries as the masthead, FAQ, and footer. */
       .hero {
         container-type: inline-size;
         display: grid;
-        grid-template-columns:
-          minmax(0, 1fr)
-          minmax(0, calc((var(--x-wrap) - var(--x-gap)) * 0.41))
-          var(--x-gap)
-          minmax(0, calc((var(--x-wrap) - var(--x-gap)) * 0.59))
-          minmax(0, 1fr);
+        grid-template-columns: minmax(0, 0.82fr) minmax(0, 1.18fr);
+        gap: var(--x-gap);
+        padding-block-start: calc(32px - 32 * var(--x-squeeze));
       }
       .hero-copy {
-        grid-column: 2;
         align-self: center;
-        padding-block: calc(48px - 48 * var(--x-squeeze)) calc(64px - 64 * var(--x-squeeze));
+        padding-block: calc(24px - 24 * var(--x-squeeze));
         min-width: 0;
       }
       h1 {
@@ -626,16 +622,17 @@
         text-wrap: pretty;
       }
 
-      /* Bench band with static endpaper drawing (.q-ground-endpaper) and pool of light. */
+      /* Framed bench plate with static endpaper drawing (.q-ground-endpaper) and pool of light. */
       .hero-band {
-        grid-column: 4 / 6;
         position: relative;
         display: grid;
         place-items: center;
         padding-block: calc(64px - 64 * var(--x-squeeze));
-        padding-inline: var(--x-gap) max(24px, (100cqi - 1120px) / 2);
+        padding-inline: clamp(24px, 6cqi, var(--x-gap));
         overflow: hidden;
         min-width: 0;
+        border: var(--q-border-w) solid var(--q-border-subtle);
+        border-radius: var(--q-radius-md);
         background-color: var(--q-bg-workbench);
         background-image: var(--q-grad-bench);
       }
@@ -683,12 +680,12 @@
         mix-blend-mode: multiply;
       }
 
-      /* Questions: no top hairline (the bench band ends the hero). */
+      /* Questions: shares the same 41% / 59% editorial split as the hero above. */
       .sec {
         display: grid;
         grid-template-columns: minmax(0, 0.82fr) minmax(0, 1.18fr);
         gap: var(--x-gap);
-        padding-block: calc(64px - 64 * var(--x-squeeze));
+        padding-block: calc(48px - 48 * var(--x-squeeze));
       }
       h2 {
         margin: 0;
@@ -742,7 +739,7 @@
         margin-block-start: -12px;
       }
 
-      /* Footer */
+      /* Footer: full-width top hairline mirroring the masthead, links balanced across .wrap. */
       .foot {
         margin-block-start: auto;
         padding-block: calc(36px - 36 * var(--x-squeeze));
@@ -752,6 +749,13 @@
         line-height: var(--q-land-leading-small);
       }
       .foot nav {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px 24px;
+      }
+      .foot-group {
         display: flex;
         flex-wrap: wrap;
         gap: 8px 24px;
@@ -796,13 +800,14 @@
           --x-fit-page: 0px;
         }
         .hero {
-          grid-template-columns: minmax(0, 1fr) minmax(0, var(--x-wrap)) minmax(0, 1fr);
+          grid-template-columns: minmax(0, 1fr);
+          gap: 0;
+          padding-block-start: 0;
         }
         .hero-copy {
           padding-block: 32px;
         }
         .hero-band {
-          grid-column: 1 / -1;
           padding: 24px;
         }
         .plate-stack {
@@ -885,7 +890,7 @@
     </header>
 
     <main>
-      <div class="hero">
+      <div class="hero wrap">
         <div class="hero-copy">
           <h1 data-i18n="hero.h1"></h1>
           <p class="lead" data-i18n="hero.lead"></p>
@@ -962,14 +967,20 @@
       </section>
     </main>
 
-    <footer class="foot wrap">
-      <nav data-i18n-attr="aria-label:footer.navAria">
-        <a href="/studio" data-i18n="hero.openStudio"></a>
-        <a href="/download" data-i18n="hero.download"></a>
-        <a href="/studio?tutorial=1" data-testid="landing-try-tutorial" data-i18n="hero.tryTutorial"></a>
-        <a href="%QUIRE_REPO_URL%" rel="noopener" data-i18n="footer.github"></a>
-        <a href="https://www.slopmanifesto.com/" target="_blank" rel="noopener noreferrer" data-i18n="footer.manifesto"></a>
-      </nav>
+    <footer class="foot">
+      <div class="wrap">
+        <nav data-i18n-attr="aria-label:footer.navAria">
+          <div class="foot-group">
+            <a href="/studio" data-i18n="hero.openStudio"></a>
+            <a href="/download" data-i18n="hero.download"></a>
+            <a href="/studio?tutorial=1" data-testid="landing-try-tutorial" data-i18n="hero.tryTutorial"></a>
+          </div>
+          <div class="foot-group">
+            <a href="%QUIRE_REPO_URL%" rel="noopener" data-i18n="footer.github"></a>
+            <a href="https://www.slopmanifesto.com/" target="_blank" rel="noopener noreferrer" data-i18n="footer.manifesto"></a>
+          </div>
+        </nav>
+      </div>
     </footer>
   </body>
 </html>
