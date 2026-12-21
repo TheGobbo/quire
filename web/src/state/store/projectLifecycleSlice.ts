@@ -469,6 +469,7 @@ export function createProjectLifecycleSlice(
           plan: imposed.plan,
           imposition: imposed.imposition,
           outputPdfPages: imposed.outputPdfPages,
+          stale: false,
         };
       } else if (rt.lastImposedMeta?.volumeId === volId) {
         rt.lastImposedMeta = null;

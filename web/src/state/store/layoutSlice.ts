@@ -369,10 +369,11 @@ export function createLayoutSlice(
               if (state.imposedOutput && !state.reimposeOwed) {
                 set({ imposedOutput: refreshBindingWarnings(state.imposedOutput, updated) });
               }
-              if (rt.lastImposedMeta?.volumeId === volId) {
-                rt.lastImposedMeta = { ...rt.lastImposedMeta, imposition: updated.imposition };
-              }
               return true;
+            }
+
+            if (rt.lastImposedMeta?.volumeId === volId && !rt.lastImposedMeta.stale) {
+              rt.lastImposedMeta = { ...rt.lastImposedMeta, stale: true };
             }
 
             // A replacement for interrupted first sheets can be in flight before
@@ -783,6 +784,9 @@ export function createLayoutSlice(
         // Only the sheets changed: the canvas re-imposes, as after an imposition edit.
         h.retireInspectorPages();
         syncCompiledPlan(updated);
+        if (rt.lastImposedMeta?.volumeId === volId && !rt.lastImposedMeta.stale) {
+          rt.lastImposedMeta = { ...rt.lastImposedMeta, stale: true };
+        }
         if (!get().imposedOutput && !get().reimposeOwed) return true;
         rt.imposeSeq += 1;
         set({ reimposeOwed: true });

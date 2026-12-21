@@ -16,6 +16,13 @@ export interface ImposedSheetsMeta {
   plan: NonNullable<RenderedSheets['plan']>;
   imposition: RenderedSheets['imposition'];
   outputPdfPages?: RenderedSheets['outputPdfPages'];
+  /**
+   * True once a later imposition-invalidating write committed without rendering new sheets.
+   * Stale metadata remains valid for historical `activeSheetIndex` remapping in `imposePrepared`
+   * because its rendered geometry still describes the prior pass, but is never used as a current
+   * navigation source in `syncReadingPosition`.
+   */
+  stale: boolean;
 }
 
 export type PriorSheets = Pick<RenderedSheets, 'plan' | 'imposition' | 'outputPdfPages'>;

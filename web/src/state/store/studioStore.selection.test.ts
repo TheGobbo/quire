@@ -1232,6 +1232,43 @@ describe('a book picked while the books are being renumbered', () => {
     }
   });
 
+  it('keeps a queued book switch intact when an earlier deferred Design-to-Manuscript read settles during a structural exclusion', async () => {
+    const { handle, store, queue } = await openFixtureBook();
+    const s = () => store.getState();
+    try {
+      const compiled = s().compileActiveVolume();
+      await queue.drain();
+      await compiled;
+
+      // Start a deferred Design -> Manuscript read for Chapter 2 (held on the queue).
+      const ch2 = s().diagnostics!.chapters.find((c) => c.node_id === 2)!;
+      s().setRibbonTab('design');
+      s().setActiveSpreadPage(ch2.start_page);
+      s().setRibbonTab('manuscript');
+      await queue.settle();
+      expect(queue.nextDue()?.name).toBe('readChapter');
+
+      // Hold a structural exclusion and queue a switch to Book 2 while the earlier read is pending.
+      const excluded = s().setNodeExcluded(3, true);
+      await queue.settle();
+      const picked = s().selectVolume(2);
+      expect(s().pendingVolumeId).toBe(2);
+
+      // Step ONLY the earlier deferred readChapter(2): it must abort without clearing pendingVolumeId
+      // or bumping userNodeSeq to cancel Book 2.
+      expect(await queue.step()).toBe(true);
+      expect(s().pendingVolumeId).toBe(2);
+      expect(s().activeVolumeId).toBe(1);
+
+      await queue.drain();
+      await Promise.all([excluded, picked]);
+      expect(s().pendingVolumeId).toBeNull();
+      expect(view(s())).toEqual({ book: 2, holds: [4, 5], tree: 4, text: 4, spread: 4 });
+    } finally {
+      handle.dispose();
+    }
+  });
+
   it('follows the open book across renumbering when an earlier book is emptied', async () => {
     const mergeEmpty = WORKS.find(
       (w) => w.name === 'merging the only chapter of a book with the previous one',

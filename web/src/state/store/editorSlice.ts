@@ -804,14 +804,19 @@ export function createEditorSlice(
           ...(!sameLoadedChapter && { chapter: null }),
           extra: { pendingTextScrollBlock: null },
         });
+    const pickCurrent = () =>
+      selection.isPickCurrent(pick) &&
+      (!deferredSync || selection.isUserPickCurrent(pick));
     if (!deferredSync) {
       get().switchCanvasView('edit', { syncPosition: false });
     }
     if (existing && existing.node_id === nodeId) {
       const targetBlock = targetFor(existing.total_blocks);
       if (containsBlock(existing, targetBlock)) {
-        if (get().canvasView === 'edit' && !isSuperseded()) {
-          const targetPick = deferredSync ? selection.pick({ nodeId, bumpNode: true }) : pick;
+        if (get().canvasView === 'edit' && pickCurrent() && !isSuperseded()) {
+          const targetPick = deferredSync
+            ? selection.pick({ nodeId, bumpNode: true, bumpUserPick: false })
+            : pick;
           selection.showForPick(targetPick, {
             extra: (state) =>
               state.canvasView === 'edit' && !isSuperseded()
@@ -830,14 +835,16 @@ export function createEditorSlice(
             existing && existing.node_id === nodeId
               ? existing
               : await client.readChapter(nodeId, 0, 80, STUDIO_READ_CHAPTER_OPTS);
-          if (!selection.isPickCurrent(pick) || isSuperseded()) return;
+          if (!pickCurrent() || isSuperseded()) return;
           const targetBlock = targetFor(ch.total_blocks);
           if (ch.total_blocks > 0 && !containsBlock(ch, targetBlock)) {
             ch = await readChapterAt(client, nodeId, targetBlock);
-            if (!selection.isPickCurrent(pick) || isSuperseded()) return;
+            if (!pickCurrent() || isSuperseded()) return;
           }
-          if (isSuperseded()) return;
-          const targetPick = deferredSync ? selection.pick({ nodeId, bumpNode: true }) : pick;
+          if (!pickCurrent() || isSuperseded()) return;
+          const targetPick = deferredSync
+            ? selection.pick({ nodeId, bumpNode: true, bumpUserPick: false })
+            : pick;
           selection.showForPick(targetPick, {
             chapter: (current) => (isSuperseded() ? current : ch),
             extra: (state) =>
@@ -868,7 +875,9 @@ export function createEditorSlice(
       const sheets = selectCurrentSheets(s);
       if (sheets) return sheets;
       if (s.impositionPending || s.reimposeOwed) return null;
-      return rt.lastImposedMeta?.volumeId === s.activeVolumeId ? rt.lastImposedMeta : null;
+      return rt.lastImposedMeta?.volumeId === s.activeVolumeId && !rt.lastImposedMeta.stale
+        ? rt.lastImposedMeta
+        : null;
     };
     const syncEditFromImposedSheet = (imposedAuth: NavAuthority) => {
       const sheets = currentImposedSource();

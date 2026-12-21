@@ -650,6 +650,7 @@ export function createRenderSlice(
             plan: imposed.plan,
             imposition: imposed.imposition,
             outputPdfPages: imposed.outputPdfPages,
+            stale: false,
           };
         }
         const after = get();

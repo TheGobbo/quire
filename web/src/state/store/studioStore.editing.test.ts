@@ -3424,6 +3424,7 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
     let volSettings = makeTestVolumeSettings();
     let imposeCalls = 0;
     let onImposeCompleted: (() => void) | null = null;
+    let holdSetImposition: { onEntered: () => void; release?: () => void } | null = null;
     const heldReads = new Map<
       number,
       { onEntered: () => void; release?: () => void }
@@ -3434,11 +3435,39 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
       inspectStructure: vi.fn(async () => currentReport()),
       getVolumeSettings: vi.fn(async () => ({ ...volSettings, state_version: structureVersion })),
       setImposition: vi.fn(async (_volId: number, patch) => {
+        if (holdSetImposition) {
+          const held = holdSetImposition;
+          holdSetImposition = null;
+          held.onEntered();
+          await new Promise<void>((resolve) => {
+            held.release = resolve;
+          });
+        }
         structureVersion += 1;
+        const nextImposition = { ...volSettings.imposition, ...patch };
         volSettings = {
           ...volSettings,
           state_version: structureVersion,
-          imposition: { ...volSettings.imposition, ...patch },
+          imposition: nextImposition,
+          non_default: {
+            ...volSettings.non_default,
+            imposition: nextImposition.page_range ? ['page_range'] : [],
+          },
+        };
+        return volSettings;
+      }),
+      resetSettings: vi.fn(async (_volId: number, fields) => {
+        structureVersion += 1;
+        const nextImposition = { ...volSettings.imposition };
+        if (fields.imposition?.includes('page_range')) nextImposition.page_range = null;
+        volSettings = {
+          ...volSettings,
+          state_version: structureVersion,
+          imposition: nextImposition,
+          non_default: {
+            ...volSettings.non_default,
+            imposition: nextImposition.page_range ? ['page_range'] : [],
+          },
         };
         return volSettings;
       }),
@@ -3574,6 +3603,77 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
       state().setRibbonTab('manuscript');
       await vi.waitFor(() => expect(state().activeChapter?.node_id).toBe(3));
       expect(state().selectedNodeId).toBe(3);
+      // Page 16 inside Chapter 3 (pages 13..16, 20 blocks) maps to block ceil((16-13)*20/4) = 15.
+      expect(state().pendingTextScrollBlock).toMatchObject({ nodeId: 3, blockIndex: 15 });
+
+      // 2b) Low Memory page_range change while leaving Print and releasing imposedOutput before
+      //     layout settles marks retained sheet metadata stale so entering Manuscript does NOT
+      //     open excluded Chapter 1 from stale full-book metadata (and same across resetSettings).
+      await state().selectNode(2, true);
+      expect(state().activeChapter?.node_id).toBe(2);
+      state().setRibbonTab('print');
+      await state().imposeActiveVolume();
+      state().setActiveSheetIndex(2); // Sheet 2 Front [3, 14] -> Chapter 1
+
+      const rangeHold = { onEntered: () => {}, release: undefined as (() => void) | undefined };
+      const rangeEntered = new Promise<void>((resolve) => {
+        rangeHold.onEntered = resolve;
+      });
+      holdSetImposition = rangeHold;
+      const rangeWrite = state().updateImposition({ page_range: '9-16' });
+      await rangeEntered;
+      // Leave Print and release imposedOutput before setImposition settles.
+      state().setRibbonTab('design');
+      handle.store.setState({ imposedOutput: null });
+      rangeHold.release?.();
+      expect(await rangeWrite).toBe(true);
+      expect(state().impositionPending).toBe(false);
+      expect(state().reimposeOwed).toBe(false);
+      state().setRibbonTab('manuscript');
+      expect(state().activeChapter?.node_id).toBe(2);
+      expect(state().selectedNodeId).toBe(2);
+
+      // Re-impose on '9-16', then release imposedOutput and reset page_range via resetSettings:
+      // retained metadata must likewise be marked stale so Manuscript does not open from it.
+      state().setRibbonTab('print');
+      await state().imposeActiveVolume();
+      state().setActiveSheetIndex(2);
+      state().setRibbonTab('design');
+      handle.store.setState({ imposedOutput: null });
+      expect(await state().resetSettings({ imposition: ['page_range'] })).toBe(true);
+      expect(state().impositionPending).toBe(false);
+      expect(state().reimposeOwed).toBe(false);
+      state().setRibbonTab('manuscript');
+      expect(state().activeChapter?.node_id).toBe(2);
+
+      // 2c) Caliper-only adjustment with manual creep committed while fronts_only re-imposition is
+      //     owed must NEVER overwrite retained duplex geometry: releasing imposedOutput during the
+      //     debounce still decodes index 2 as duplex Sheet 2 Front and lands on fronts_only idx 1
+      //     (Sheet 2 Front), NOT idx 2 (Sheet 3 Front).
+      await state().updateImposition({ duplex_mode: 'duplex', creep_mode: 'manual' });
+      state().setRibbonTab('print');
+      await state().imposeActiveVolume();
+      state().setActiveSheetIndex(2); // duplex Sheet 2 Front [3, 14]
+
+      const caliperDone = new Promise<void>((resolve) => {
+        onImposeCompleted = resolve;
+      });
+      await state().updateImposition({ duplex_mode: 'fronts_only' });
+      expect(state().reimposeOwed).toBe(true);
+      await state().updateImposition({ paper_caliper_mm: 0.14 });
+      state().setRibbonTab('design');
+      handle.store.setState({ imposedOutput: null });
+
+      await caliperDone;
+      onImposeCompleted = null;
+      await vi.waitFor(() => expect(state().reimposeOwed).toBe(false));
+      expect(state().activeSheetIndex).toBe(1);
+      expect(
+        decodeOutputSide(state().activeSheetIndex, sigPlan16.total_sheets, 'fronts_only', true),
+      ).toEqual({ sheetNum: 2, side: 'front' });
+      expect(state().activeSpreadPage).toBe(3);
+
+      await state().updateImposition({ duplex_mode: 'duplex' });
       state().setMemoryProfile('balanced');
 
       // 3a) Earlier delayed selectNode(2) superseded by deferred Design -> Manuscript landing on

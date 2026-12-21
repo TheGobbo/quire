@@ -59,6 +59,7 @@ export function createBookNavigation(
           plan: imposed.plan,
           imposition: imposed.imposition,
           outputPdfPages: imposed.outputPdfPages,
+          stale: false,
         };
       }
       if (rt.navAuthority?.volumeId === pick.volumeId && sheetResolved) {

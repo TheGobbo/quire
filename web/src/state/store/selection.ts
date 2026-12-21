@@ -66,8 +66,14 @@ export interface PickOptions {
   report?: StructureReport | null;
   /** Advance the volume sequence (default: `volumeId !== undefined`). */
   bumpVolume?: boolean;
-  /** Advance the node and user-pick sequences (default: `nodeId !== undefined`). */
+  /** Advance the node sequence (default: `nodeId !== undefined`). */
   bumpNode?: boolean;
+  /**
+   * Advance the user-pick sequence and clear any pending book switch (default: `bumpNode`).
+   * Pass `false` for deferred view syncs that must invalidate older chapter reads without
+   * cancelling a queued book switch.
+   */
+  bumpUserPick?: boolean;
   /** Co-committed non-selection fields applied in the same atomic Zustand update. */
   extra?: ExtraPatch;
 }
@@ -327,11 +333,10 @@ export function createSelectionController(
   const pick = (opts: PickOptions): SelectionPick => {
     const shouldBumpVol = opts.bumpVolume ?? opts.volumeId !== undefined;
     const shouldBumpNode = opts.bumpNode ?? opts.nodeId !== undefined;
+    const shouldBumpUserPick = opts.bumpUserPick ?? shouldBumpNode;
     if (shouldBumpVol) volSeq += 1;
-    if (shouldBumpNode) {
-      nodeSeq += 1;
-      userNodeSeq += 1;
-    }
+    if (shouldBumpNode) nodeSeq += 1;
+    if (shouldBumpUserPick) userNodeSeq += 1;
 
     if (opts.report !== undefined) {
       if (opts.report === null) {
@@ -348,7 +353,7 @@ export function createSelectionController(
       const next: Partial<StudioStore> = {
         ...extraPatch,
         // Any explicit user pick supersedes a pending book switch immediately.
-        ...((shouldBumpVol || shouldBumpNode) &&
+        ...((shouldBumpVol || shouldBumpUserPick) &&
         s.pendingVolumeId !== null &&
         extraPatch.pendingVolumeId === undefined
           ? { pendingVolumeId: null }
