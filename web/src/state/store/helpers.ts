@@ -245,11 +245,13 @@ export function isCompileCurrent(
 }
 
 /** Keep the previous PDF on the canvas during a deferred re-impose.
- * Its plan and warnings no longer describe the current settings. */
+ * Its plan and warnings no longer describe the current settings. A write commits its settings
+ * before it can mark the re-impose owed, so sheets from another version are never current. */
 export function selectCurrentSheets(
-  s: Pick<StudioState, 'imposedOutput' | 'reimposeOwed' | 'impositionPending'>,
+  s: Pick<StudioState, 'imposedOutput' | 'reimposeOwed' | 'impositionPending' | 'volumeSettings'>,
 ) {
-  return s.reimposeOwed || s.impositionPending ? null : s.imposedOutput;
+  const superseded = s.volumeSettings && s.volumeSettings.state_version !== s.imposedOutput?.state_version;
+  return s.reimposeOwed || s.impositionPending || superseded ? null : s.imposedOutput;
 }
 
 /**
@@ -257,7 +259,7 @@ export function selectCurrentSheets(
  * show the same sheets. From another view, imposing also navigates to Sheets, so it stays useful.
  */
 export function isImposedViewCurrent(
-  s: Pick<StudioState, 'imposedOutput' | 'canvasView' | 'compileState' | 'impositionPending' | 'reimposeOwed'>,
+  s: Parameters<typeof selectCurrentSheets>[0] & Pick<StudioState, 'canvasView' | 'compileState'>,
 ): boolean {
   return (
     selectCurrentSheets(s) !== null &&

@@ -52,15 +52,20 @@ function hasUnverifiedAccentColor(patch: TypographyPatch): boolean {
   return !/^#[0-9a-fA-F]{6}$/.test(trimmed);
 }
 
-/** In manual creep the sheet pixels stay valid. Preserve findings from PDF conversion
- * while replacing the thickness-dependent measurements with the replanned book's. */
+/** In manual creep the sheet pixels stay valid under the new settings. Preserve findings from PDF
+ * conversion while replacing the thickness-dependent measurements with the replanned book's. */
 function refreshBindingWarnings(output: RenderedSheets, settings: VolumeSettingsView): RenderedSheets {
   const current = settings.compiled_structured_warnings ?? settings.structured_warnings ?? [];
   const structured = [
     ...toStructuredList(output.structured_warnings, output.warnings).filter((w) => !isPrintedBindingWarning(w)),
     ...current.filter(isPrintedBindingWarning),
   ];
-  return { ...output, structured_warnings: structured, warnings: structured.map((w) => w.message) };
+  return {
+    ...output,
+    state_version: settings.state_version,
+    structured_warnings: structured,
+    warnings: structured.map((w) => w.message),
+  };
 }
 
 function canCoalesceTypographyPatch(base: TypographyPatch, incoming: TypographyPatch): boolean {
@@ -85,13 +90,8 @@ export function createLayoutSlice(
   requireLayoutRead: StoreInternals['requireLayoutRead'];
   ensureLayoutSettings: StoreInternals['ensureLayoutSettings'];
 } {
-  // Both queues receive a complete volume. The other queue may already have
-  // published a later edit by the time this reply reaches Studio.
   const publishSettings = (volId: number, next: VolumeSettingsView) => {
-    const state = get();
-    if (state.activeVolumeId !== volId) return;
-    if (state.volumeSettings && state.volumeSettings.state_version > next.state_version) return;
-    set({ volumeSettings: h.withQueuedOptimistic(volId, next) });
+    if (get().activeVolumeId === volId) set({ volumeSettings: h.withQueuedOptimistic(volId, next) });
   };
 
   const rollbackVolumeSettings = async (
@@ -371,8 +371,12 @@ export function createLayoutSlice(
             syncCompiledPlan(updated);
 
             if (caliperOnly) {
-              if (state.imposedOutput && !state.reimposeOwed) {
-                set({ imposedOutput: refreshBindingWarnings(state.imposedOutput, updated) });
+              // The same ink still serves the new thickness, unless a reset that is still
+              // settling changed the print choices it was rendered with.
+              const sheets = state.imposedOutput;
+              if (sheets && !state.reimposeOwed &&
+                  JSON.stringify(sheets.imposition) === JSON.stringify(updated.imposition)) {
+                set({ imposedOutput: refreshBindingWarnings(sheets, updated) });
               }
               return true;
             }
@@ -869,7 +873,7 @@ export function createLayoutSlice(
                 reimposeOwed: false,
                 compileState: 'ready',
                 activeSpreadPage: nextPage,
-                volumeSettings: settings,
+                volumeSettings: h.withQueuedOptimistic(volId, settings),
               });
             } else {
               rt.compiledByVol.delete(volId);

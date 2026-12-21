@@ -442,14 +442,13 @@ export function createRenderSlice(
 
   /**
    * The imposed output an Imposed PDF export decided its preflight from, while the download may
-   * reuse it: nothing replaced it and no re-impose is queued.
+   * reuse it: nothing replaced or superseded it and no re-impose is queued.
    */
   const reusableExportImposed = (held: HeldExportImposed | undefined): ImposedOutput | null => {
     if (
       !held ||
       !h.isStillActive(held.gen, held.volId) ||
-      get().imposedOutput !== held.output ||
-      get().reimposeOwed ||
+      selectCurrentSheets(get()) !== held.output ||
       rt.imposeTimer !== null ||
       rt.pendingReimpose
     ) {
@@ -571,8 +570,7 @@ export function createRenderSlice(
       rt.imposeTimer = null;
     }
     const impSeq = ++rt.imposeSeq;
-    let settingsVersion =
-      get().volumeSettings?.volume_id === volId ? get().volumeSettings?.state_version : undefined;
+    let settingsVersion: number | undefined;
     const unchanged = captureOutput();
     const current = () =>
       unchanged() &&
@@ -593,7 +591,9 @@ export function createRenderSlice(
         if (!(await compileIfStale(client, volId, current, fetchPdf))) return null;
         const settings = get().volumeSettings;
         if (!settings) return null;
-        if (settingsVersion === undefined) settingsVersion = settings.state_version;
+        // The compile can bring the shown settings up to date after an edit that did not reread
+        // them. From here on, a newer version means a write committed during the render.
+        settingsVersion = settings.state_version;
         if (!current()) return null;
         // Capture prior sheets before the async imposition call and fall back to lightweight
         // `rt.lastImposedMeta` so Low Memory `imposedOutput` release (whether during an auto-impose

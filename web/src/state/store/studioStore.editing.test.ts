@@ -5,6 +5,7 @@ import { QuireError, type HistoryScope } from '@/client/types';
 import { decodeOutputSide } from '@/features/canvas/spreadMath';
 import { createStudioStore } from './createStudioStore';
 import { LEFT_PANE_DRAWER_MAX_WIDTH } from './helpers';
+import { renderedSheets } from './renderedSheets';
 import type { StudioStore } from './types';
 import { BASE_SIGNATURE_PLAN, makeTestImageDiagnostic, makeTestVolumeSettings, TEST_CONTRACT_BOUNDS } from './testFixtures';
 import {
@@ -1191,14 +1192,12 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
         warnings: [],
         structured_warnings: [],
       },
-      imposedOutput: {
-        imposition: settings.imposition,
-        imposition_summary: settings.imposition_summary,
+      imposedOutput: renderedSheets(settings, {
         pdfBytes: new Uint8Array([0x25, 0x50, 0x44, 0x46]),
         warnings: [],
         outputPdfPages: 4,
         plan,
-      },
+      }),
     });
 
     // Source page 2 is outside page_range "9-16" -> stays on sheet index 0 and reports out of range.
@@ -1307,11 +1306,9 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
           warnings: [],
           structured_warnings: [],
         },
-        imposedOutput: {
-          imposition: settings.imposition,
-          imposition_summary: settings.imposition_summary,
+        imposedOutput: renderedSheets(settings, {
           pdfBytes: PDF, warnings: [], outputPdfPages: 4, plan: BASE_SIGNATURE_PLAN,
-        },
+        }),
         reimposeOwed: false,
         impositionPending: false,
       });

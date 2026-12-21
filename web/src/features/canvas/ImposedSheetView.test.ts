@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { DuplexMode } from '@/client/types';
 import { I18nProvider } from '@/i18n';
 import { createStudioStore } from '@/state/store/createStudioStore';
+import { renderedSheets } from '@/state/store/renderedSheets';
 import { createMockClient, makeFile } from '@/state/store/testHarness';
 import { StudioStoreContext } from '@/state/studioStore';
 import { decodeOutputSide } from './spreadMath';
@@ -76,15 +77,16 @@ describe('ImposedSheetView Back toggle behavior', () => {
       await store.getState().importManuscript(makeFile('sheets.epub', [0x50, 0x4b, 0x03, 0x04]));
 
       const currentSettings = store.getState().volumeSettings!;
-      const imposition = {
-        ...currentSettings.imposition, duplex_mode: duplexMode, reverse_manual_backs: reverseManualBacks,
+      const volumeSettings = {
+        ...currentSettings,
+        imposition: {
+          ...currentSettings.imposition, duplex_mode: duplexMode, reverse_manual_backs: reverseManualBacks,
+        },
       };
       store.setState({
         canvasView: 'imposed',
-        volumeSettings: { ...currentSettings, imposition },
-        imposedOutput: {
-          imposition,
-          imposition_summary: currentSettings.imposition_summary,
+        volumeSettings,
+        imposedOutput: renderedSheets(volumeSettings, {
           pdfBytes: new Uint8Array([0x25, 0x50, 0x44, 0x46]),
           plan: {
             minimum_sheets: 3,
@@ -100,7 +102,7 @@ describe('ImposedSheetView Back toggle behavior', () => {
             sheets_per_sig: [totalSheets],
           },
           warnings: [],
-        },
+        }),
       });
 
       for (let sheetNum = 1; sheetNum <= totalSheets; sheetNum++) {

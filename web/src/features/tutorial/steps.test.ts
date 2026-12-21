@@ -22,6 +22,7 @@ import { defaultTranslator } from '@/i18n';
 import { createStudioStore } from '@/state/store/createStudioStore';
 import type { InspectorNudgeState, TextDraft } from '@/state/store/types';
 import { selectTextDraftCount, STUDIO_READ_CHAPTER_OPTS, TUTORIAL_BOOK_URL } from '@/state/store/helpers';
+import { renderedSheets } from '@/state/store/renderedSheets';
 import { createMockClient } from '@/state/store/testHarness';
 import { WasmQuireSession, initSync } from '@/wasm-pkg/quire_wasm.js';
 import { quoteExample, hasTypographicQuotes } from './editEvidence';
@@ -418,9 +419,8 @@ class Walk {
   impose(): ImposedOutput {
     this.ensureCompiled();
     const imposed = this.book.impose();
-    const { imposition, imposition_summary } = this.s.volumeSettings!;
     this.set({
-      imposedOutput: { ...imposed, imposition, imposition_summary },
+      imposedOutput: renderedSheets(this.s.volumeSettings!, imposed),
       reimposeOwed: false,
       compileState: 'ready', canvasView: 'imposed',
     });

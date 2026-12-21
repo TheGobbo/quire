@@ -378,7 +378,7 @@ export function createProjectLifecycleSlice(
         ]);
         if (!current()) return;
         set({
-          volumeSettings: settings,
+          volumeSettings: h.withQueuedOptimistic(volId, settings),
           localAssets: assets,
           diagnostics: compiled.diagnostics,
           compiledPdfBytes: compiled.pdfBytes,

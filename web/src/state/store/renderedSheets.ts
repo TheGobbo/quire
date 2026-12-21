@@ -7,8 +7,10 @@ import {
 import { decodeOutputSide, encodeOutputSide } from '@/features/canvas/spreadMath';
 import type { NavAuthority, StudioState } from './types';
 
-/** The controls can move on before the next PDF arrives. Keep its pass and guides with the ink. */
-export type RenderedSheets = ImposedOutput & Pick<VolumeSettingsView, 'imposition' | 'imposition_summary'>;
+/** The controls can move on before the next PDF arrives. Keep its pass and guides with the ink,
+ * and the version they came from: a newer committed setting retires the sheets by itself. */
+export type RenderedSheets = ImposedOutput &
+  Pick<VolumeSettingsView, 'state_version' | 'imposition' | 'imposition_summary'>;
 
 /** Lightweight sheet metadata retained across Low Memory `pdfBytes` release (zero PDF bytes). */
 export interface ImposedSheetsMeta {
@@ -28,10 +30,10 @@ export interface ImposedSheetsMeta {
 export type PriorSheets = Pick<RenderedSheets, 'plan' | 'imposition' | 'outputPdfPages'>;
 
 export function renderedSheets(
-  { imposition, imposition_summary }: VolumeSettingsView,
+  { state_version, imposition, imposition_summary }: VolumeSettingsView,
   output: ImposedOutput,
 ): RenderedSheets {
-  return { ...output, imposition, imposition_summary };
+  return { ...output, state_version, imposition, imposition_summary };
 }
 
 export function sheetIndex(index: number, output: ImposedOutput) {

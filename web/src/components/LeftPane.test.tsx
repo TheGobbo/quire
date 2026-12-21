@@ -5,6 +5,7 @@ import { expect, it, onTestFinished, vi } from 'vitest';
 import type { SignaturePlan, StructureReport } from '@/client/types';
 import { I18nProvider } from '@/i18n';
 import { createStudioStore } from '@/state/store/createStudioStore';
+import { renderedSheets } from '@/state/store/renderedSheets';
 import { BASE_SIGNATURE_PLAN, makeTestVolumeSettings } from '@/state/store/testFixtures';
 import { createMockClient, makeEpubReport, makeFile } from '@/state/store/testHarness';
 import { StudioStoreContext } from '@/state/studioStore';
@@ -90,14 +91,12 @@ it('Sheets keeps [ Chapters | Books ], shows collapsible Signatures (N) above Ch
         { ...chapter, title: 'Chapter 2', node_id: 2, start_page: 9, end_page: 16 },
       ],
     },
-    imposedOutput: {
-      imposition: settings.imposition,
-      imposition_summary: settings.imposition_summary,
+    imposedOutput: renderedSheets(settings, {
       pdfBytes: new Uint8Array([0x25, 0x50, 0x44, 0x46]),
       warnings: [],
       outputPdfPages: 8,
       plan: TWO_SIG_PLAN,
-    },
+    }),
     jumpToSignature,
   });
 

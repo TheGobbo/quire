@@ -622,8 +622,11 @@ export function createRuntimeHelpers(
     rt.impPendingByVol.clear();
   };
 
+  // Every settings reply carries a complete volume. A later write may already be on screen by the
+  // time it arrives, with its queued edits applied, so an older reply never replaces it.
   const withQueuedOptimistic = (volId: number, base: VolumeSettingsView): VolumeSettingsView => {
-    const gen = get().projectGen;
+    const { projectGen: gen, volumeSettings: live } = get();
+    if (live?.volume_id === volId && live.state_version > base.state_version) return live;
     let shown = base;
     const typoQueue = rt.typoPendingByVol.get(volId);
     if (typoQueue) {

@@ -17,6 +17,10 @@ record of finished work here. New features go in [docs/IDEAS.md](docs/IDEAS.md).
 
 ## After release
 
+- **Print files made during a reset.** On Local Native, Studio fetches a signature PDF, the signatures ZIP, a
+  test print and the calibration sheet after the engine made them. A print settings reset that commits in
+  between lets the old file download under the new settings' name. Retire those renders when `resetSettings`
+  commits (`layoutSlice.ts`), as the full sheets PDF already is.
 - **Manuscript tools for MCP.** Defer `set_nodes_excluded`, `split_paragraph`, `join_paragraph` and
   `move_figure` until both transports have room in the `tools/list` byte budget.
 
@@ -136,6 +140,9 @@ record of finished work here. New features go in [docs/IDEAS.md](docs/IDEAS.md).
   `16-image-framing.spec.ts:1791` (slider width endpoint), `11-dogfooding.spec.ts:119` (Hyphenate clicks
   against a 3.5 s budget), and vitest `tutorial/ledger.test.ts`, which times out under parallel load.
   `spacingPractice.test.tsx` is under Release checks.
+- **Low Memory navigation tests.** After Low Memory frees the sheets PDF, store tests check the retained sheet
+  position (`rt.lastImposedMeta`) only when Manuscript opens the chapter on the sheet. Cover Manuscript to
+  Design, Print to Design, and a re-impose after a page turn, a scroll or a Quick Preview page.
 - **Studio first-visit bundle.** 1456.6 KiB, past the near-budget mark of 1445 KiB. The gate is 1520 KiB.
 - **Error codes for a missing node.** `update_node`, `preview_chapter`, and sibling handlers return `invalid_input` instead of `SessionError::NodeNotFound` (`node_not_found`) for a missing node.
 - **Fixed to Fit re-anchor rounding.** Switching the page from Fixed to Fit re-anchors it with a rounding
