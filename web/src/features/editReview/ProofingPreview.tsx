@@ -16,6 +16,11 @@ import { QButton, type QDialogActions, QPendingSpinner, QSegmentedControl, scrol
 import { ChevronLeft, ChevronRight } from '@/ui/icons';
 import styles from './EditReview.module.css';
 
+const ARROW_CONTROLS = [
+  'input', 'textarea', 'select', '[contenteditable="true"]', '[role="radiogroup"]', '[role="tablist"]',
+  '[role="menu"]', '[role="listbox"]', '[role="slider"]', '[role="treeitem"][aria-expanded]', '[data-proof-group]',
+].join(',');
+
 interface Hit {
   key: string;
   nodeId: number;
@@ -26,6 +31,7 @@ interface PreviewProps {
   dialog: QDialogActions;
   hit?: Hit;
   version?: number;
+  pulseToken: number;
   position: number;
   total: number;
   visible: boolean;
@@ -68,30 +74,56 @@ function usePreviewChapter(hit: Hit | undefined, version: number | undefined) {
 }
 
 export function ProofingPreview({
-  dialog, hit, version, position, total, visible, pending, busy, excluded, marks, candidates, onPick, onToggle, onStep,
+  dialog, hit, version, pulseToken, position, total, visible, pending, busy,
+  excluded, marks, candidates, onPick, onToggle, onStep,
 }: PreviewProps) {
   const { t, formatNumber } = useI18n();
   const store = useStudioStoreApi();
   const layout = useStudioSelector((s) => s.volumeSettings?.layout);
   const [view, setView] = useState<'now' | 'after'>('now');
   const stage = useRef<HTMLDivElement>(null);
+  const lastPulse = useRef(0);
   const result = usePreviewChapter(visible ? hit : undefined, version);
   const chapter = result?.chapter;
   const breaks = useMemo(() => new Map(candidates?.map((c) => [c.block_index, c])), [candidates]);
   const key = hit?.key;
   const block = hit?.blockIndex;
+  useEffect(() => {
+    const panel = stage.current?.closest<HTMLElement>('[role="dialog"]');
+    if (!panel || !key || total < 2 || busy) return;
+    const navigate = (event: KeyboardEvent) => {
+      if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+      if (event.altKey || event.ctrlKey || event.metaKey || event.isComposing || event.defaultPrevented) return;
+      const target = event.target;
+      if (!(target instanceof Element) || target.closest('[role="dialog"],[role="alertdialog"]') !== panel) return;
+      if (target.closest(ARROW_CONTROLS) || document.activeElement?.closest(ARROW_CONTROLS)) return;
+      event.preventDefault();
+      onStep(event.key === 'ArrowRight' ? 1 : -1);
+    };
+    panel.addEventListener('keydown', navigate);
+    return () => panel.removeEventListener('keydown', navigate);
+  }, [key, total, busy, onStep]);
+
   useLayoutEffect(() => {
     const container = stage.current;
     if (!visible || !container || !chapter || !key) return;
     const target = container.querySelector<HTMLElement>('mark[aria-current=true], [data-active-break]') ??
       container.querySelector<HTMLElement>('[data-proof-block="' + block + '"]');
-    if (target) scrollElementIntoContainer(target, { container, block: 'center', behavior: 'instant' });
-    else container.scrollTop = 0;
-  }, [visible, chapter, key, block, view]);
+    if (!target) {
+      container.scrollTop = 0;
+      return;
+    }
+    scrollElementIntoContainer(target, { container, block: 'center', behavior: 'instant' });
+    if (lastPulse.current === pulseToken) return;
+    lastPulse.current = pulseToken;
+    const arrival = target.querySelector('button') ?? target;
+    arrival.setAttribute('data-proof-arrival', '');
+    return () => arrival.removeAttribute('data-proof-arrival');
+  }, [visible, chapter, key, block, view, pulseToken]);
 
   if (!hit || !chapter) {
     return (
-      <div className={styles.emptyPreview}>
+      <div ref={stage} className={styles.emptyPreview}>
         {result?.error ? humanizeError(result.error, t).message : hit
           ? <QPendingSpinner pending variant="inline" label={t('common.loading')} />
           : !pending && t('edit.noChanges')}

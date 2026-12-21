@@ -67,12 +67,14 @@ export function QSwitch({
   );
 }
 
+export interface CheckboxMeta { shiftKey: boolean }
+
 export interface QCheckboxProps {
   label: string;
   checked: boolean;
   /** Mixed / partial selection state (renders minus bar and `aria-checked="mixed"`). */
   indeterminate?: boolean;
-  onChange: (checked: boolean) => void;
+  onChange: (checked: boolean, meta?: CheckboxMeta) => void;
   disabled?: boolean;
   title?: string;
   testId?: string;
@@ -94,6 +96,9 @@ export function QCheckbox({
     <label
       className={styles.checkboxRow}
       data-q-slot="checkbox"
+      onMouseDown={(event) => {
+        if (event.shiftKey) event.preventDefault();
+      }}
       data-disabled={disabled ? '' : undefined}
       data-q-tip={title ?? undefined}
     >
@@ -104,7 +109,15 @@ export function QCheckbox({
         data-testid={testId}
         data-indeterminate={indeterminate ? '' : undefined}
         className={styles.checkboxRoot}
-        onCheckedChange={(next) => onChange(next === true)}
+        onCheckedChange={(next, { event }) => onChange(next === true, {
+          shiftKey: (event instanceof MouseEvent || event instanceof KeyboardEvent) && event.shiftKey,
+        })}
+        onKeyDown={(event) => {
+          // A native Space click can lose the modifier before keyup.
+          if (event.key !== ' ' || !event.shiftKey || disabled) return;
+          event.preventDefault();
+          if (!event.repeat) onChange(indeterminate || !checked, { shiftKey: true });
+        }}
       >
         <CheckboxIndicator className={styles.checkboxIndicator}>
           {indeterminate ? (

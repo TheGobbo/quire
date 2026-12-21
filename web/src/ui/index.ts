@@ -61,6 +61,7 @@ export {
   type SingleFlightDryRunOptions,
   type SingleFlightDryRunState,
 } from './useSingleFlightDryRun';
+export { useRangeSelection } from './useRangeSelection';
 export { isDialogPlaceholder } from './dialogFocus';
 export { useTopLayer } from './topLayer';
 export {
@@ -139,6 +140,7 @@ export {
   QSwitch,
   QToggleChip,
   type QCaseSegmentedProps,
+  type CheckboxMeta,
   type QCheckboxProps,
   type QSegmentedControlProps,
   type QSegmentedOption,

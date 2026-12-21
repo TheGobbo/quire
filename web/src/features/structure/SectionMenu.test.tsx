@@ -40,8 +40,13 @@ it('an open menu follows the store, so items held by a structural write enable w
   await act(async () => store.setState({ structuralBusy: true }));
   await act(async () => document.querySelector<HTMLElement>(`[data-testid="section-menu-${nodeId}"]`)!.click());
   expect(edit()?.getAttribute('aria-disabled')).toBe('true');
+  for (const item of document.querySelectorAll('[role="menuitem"][aria-disabled=true]')) {
+    expect(item.getAttribute('data-q-tip')).toBeTruthy();
+    expect(item.textContent).toContain(item.getAttribute('data-q-tip'));
+  }
 
   await act(async () => store.setState({ structuralBusy: false }));
   expect(edit()).not.toBeNull();
+  expect(edit()!.hasAttribute('data-q-tip')).toBe(false);
   expect(edit()!.getAttribute('aria-disabled')).not.toBe('true');
 });

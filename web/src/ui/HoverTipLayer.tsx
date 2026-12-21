@@ -26,8 +26,16 @@ const PREFER_ABOVE_SLOT_SELECTORS =
   '[data-q-slot="select"], [data-q-slot="input"], [data-q-slot="input-field"], [data-q-slot="textarea-field"], [data-q-slot="number-input"]';
 const PREFER_ABOVE_CHILD_SELECTORS = 'select, input, textarea, [aria-haspopup], [role="combobox"]';
 
-function hasActiveFloatingControl(): boolean {
+function hasActiveFloatingControl(target?: Element | null): boolean {
   if (typeof document === 'undefined') return false;
+
+  if (document.querySelector('[data-dragging]')) return true;
+  if (target?.matches('[role="menuitem"][data-q-tip]')) {
+    const menu = target.closest<HTMLElement>('[role="menu"]');
+    if (menu && !menu.hidden && (menu.hasAttribute('data-open') || menu.getBoundingClientRect().width > 0)) {
+      return false;
+    }
+  }
 
   try {
     if (document.querySelector(POPOVER_OPEN_SELECTORS)) return true;
@@ -37,8 +45,6 @@ function hasActiveFloatingControl(): boolean {
 
   if (document.querySelector(DATA_OPEN_SELECTORS)) return true;
   if (document.querySelector(EXPANDED_POPUP_TRIGGER_SELECTORS)) return true;
-  if (document.querySelector('[data-dragging]')) return true;
-
   const menus = document.querySelectorAll<HTMLElement>(FLOATING_MENU_SELECTORS);
   for (const menu of menus) {
     if (menu.hidden) continue;
@@ -136,8 +142,8 @@ function tipSpace(el: Element, rect: DOMRect) {
 /**
  * Lightweight global hover tooltip for any element carrying `data-q-tip`.
  * Measures its own box after mount and clamps strictly inside the viewport so tooltips
- * on edge/corner buttons never clip off screen, while staying silent whenever dropdowns,
- * menus, popovers, or slider drags are active. `data-q-tip-place="above"` prefers the space above
+ * on edge/corner buttons never clip off screen, while staying silent behind dropdowns,
+ * menus, popovers, and during slider drags. `data-q-tip-place="above"` prefers the space above
  * the element; `"pointer"` anchors a mouse tip just below the pointer and moves it with the
  * pointer, and a long-press tip just above the finger, instead of at the element.
  */
@@ -197,7 +203,7 @@ export function HoverTipLayer() {
     /** `at`: the touch point a long press shows a `pointer` tip from. */
     const showFor = (el: Element, fromTouch = false, at?: { x: number; y: number }) => {
       timer = null;
-      if (!el.isConnected || (!fromTouch && el === suppressedTarget) || hasActiveFloatingControl()) {
+      if (!el.isConnected || (!fromTouch && el === suppressedTarget) || hasActiveFloatingControl(el)) {
         clear();
         return;
       }
@@ -309,7 +315,7 @@ export function HoverTipLayer() {
       if (e.pointerType === 'touch') {
         clear();
         const el = findTipTarget(e.target);
-        if (!el || !el.getAttribute('data-q-tip')?.trim() || hasActiveFloatingControl()) return;
+        if (!el || !el.getAttribute('data-q-tip')?.trim() || hasActiveFloatingControl(el)) return;
         // Let native text selection long-press work untouched inside editable fields.
         if (el.matches('input, textarea, [contenteditable]')) return;
         const pressId = e.pointerId;
@@ -357,6 +363,8 @@ export function HoverTipLayer() {
     let focusFrame = 0;
     const onFocusIn = (e: FocusEvent) => {
       const target = e.target instanceof Element ? e.target : null;
+      // A menu moves focus to the item under the pointer after pointerover arms its tip.
+      if (target && target === activeTarget && target.matches('[role="menuitem"]')) return;
       if (hasActiveFloatingControl() || target?.closest(FLOATING_MENU_ANCESTOR_SELECTORS)) {
         clear();
         return;
@@ -412,7 +420,7 @@ export function HoverTipLayer() {
     // A menu, list or drag that starts while a tip is up or pending clears it. Every way one
     // starts changes the DOM or toggles a popover, so these events replace a check per move.
     const dropFloatingCovered = () => {
-      if ((activeTarget !== null || timer !== null) && hasActiveFloatingControl()) {
+      if (activeTarget && (!activeTarget.isConnected || hasActiveFloatingControl(activeTarget))) {
         clear();
       }
     };

@@ -6,6 +6,11 @@ export function useReviewList(activeNodeId: number | null) {
     () => new Set(activeNodeId !== null ? [activeNodeId] : []),
   );
   const [preview, setPreview] = useState(false);
+  const [pulseToken, setPulseToken] = useState(0);
+  const arrive = () => {
+    setPreview(true);
+    setPulseToken((token) => token + 1);
+  };
   const listRef = useRef<QWindowedListHandle>(null);
   const toggleGroup = useCallback((nodeId: number) => {
     setOpenNodes((prev) => {
@@ -17,7 +22,7 @@ export function useReviewList(activeNodeId: number | null) {
   const revealGroup = useCallback((nodeId: number) => {
     setOpenNodes((prev) => prev.has(nodeId) ? prev : new Set(prev).add(nodeId));
   }, []);
-  return { openNodes, toggleGroup, revealGroup, listRef, preview, setPreview };
+  return { openNodes, toggleGroup, revealGroup, listRef, preview, setPreview, pulseToken, arrive };
 }
 
 // A phone's list has no measurable viewport until the reader returns from Preview.

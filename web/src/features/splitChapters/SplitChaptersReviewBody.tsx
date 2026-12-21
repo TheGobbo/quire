@@ -15,7 +15,7 @@ import { useI18n } from '@/i18n';
 import { chapterBreakRuleKind, checkedSplitPoints, ruleAwaitsText, splitCandidateKey } from '@/state/store/helpers';
 import { findNodeDisplayTitle } from '@/state/structureTree';
 import { useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
-import { QBadge, QButton, QCheckbox, QPendingSpinner } from '@/ui';
+import { QBadge, QButton, QCheckbox, QPendingSpinner, useRangeSelection } from '@/ui';
 import { ChevronDown, ChevronRight } from '@/ui/icons';
 import {
   buildSplitRows,
@@ -92,7 +92,7 @@ export function SplitChaptersReviewBody({
   }, [candidate, revealGroup]);
   const pick = (key: string) => {
     setSplitActiveCandidate(key);
-    setPreview(true);
+    list.arrive();
   };
 
   const byChapter = useMemo(() => candidatesByChapter(report), [report]);
@@ -106,6 +106,9 @@ export function SplitChaptersReviewBody({
     [byChapter, excludedSet, plan, openNodes],
   );
 
+  const selectable = useMemo(() => rows.flatMap((row) =>
+    row.kind === 'candidate' && !row.candidate.unavailable ? [row.key] : []), [rows]);
+  const { range, resetAnchor } = useRangeSelection(selectable, report);
   useRevealHit(list, rows.findIndex((row) => row.key === hit?.key));
 
   const untitled = t('chapterSplit.untitled');
@@ -177,7 +180,7 @@ export function SplitChaptersReviewBody({
           indeterminate={row.checked > 0 && row.checked < available}
           disabled={available === 0 || busy}
           testId={isSticky ? undefined : `split-group-check-${row.nodeId}`}
-          onChange={(on) => checkSplitCandidates(row.availableKeys, on)}
+          onChange={(on) => { resetAnchor(); checkSplitCandidates(row.availableKeys, on); }}
         />
         <button
           type="button"
@@ -236,7 +239,7 @@ export function SplitChaptersReviewBody({
           disabled={reason !== null || busy}
           title={reason ?? undefined}
           testId={`split-check-${c.node_id}-${c.block_index}`}
-          onChange={(on) => checkSplitCandidates([row.key], on)}
+          onChange={(on, meta) => checkSplitCandidates(range(row.key, on, meta).ids, on)}
         />
         <span className={styles.blockIndex}>¶{formatNumber(blockNumber, 0)}</span>
         <button
@@ -293,6 +296,7 @@ export function SplitChaptersReviewBody({
       preview={
         <ProofingPreview
           dialog={slots.dialog}
+          pulseToken={list.pulseToken}
           visible={!slots.compact || preview}
           hit={hit}
           version={report?.state_version}
@@ -343,7 +347,7 @@ export function SplitChaptersReviewBody({
         {excludedKeys.length > 0 && (
           <>
             <QBadge>{tp('edit.skippedCount', excludedKeys.length)}</QBadge>
-            <QButton variant="ghost" size="xs" disabled={busy} onClick={() => checkSplitCandidates(excludedKeys, true)}>
+            <QButton variant="ghost" size="xs" disabled={busy} onClick={() => { resetAnchor(); checkSplitCandidates(excludedKeys, true); }}>
               {t('edit.selectAll')}
             </QButton>
           </>

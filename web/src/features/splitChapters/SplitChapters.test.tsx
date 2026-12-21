@@ -231,3 +231,23 @@ it('mounts only a window of rows for a book with thousands of breaks, and says w
   expect(host.querySelectorAll('[data-testid^="split-candidate-"]').length).toBeLessThan(100);
   expect(find('split-truncated-note')!.textContent).toBe('Showing the first 3,200 of 7,000.');
 });
+
+it('steps across split hits and leaves unavailable candidates out of checkbox ranges', async () => {
+  const { find, state, click } = await mount([
+    ...BREAKS.slice(0, 2), makeChapterBreak(1, 5, { unavailable: 'empty_chapter' }), BREAKS[2],
+  ]);
+  const step = (key: string) => act(() => {
+    const button = find('proof-next')!;
+    button.focus();
+    button.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }));
+  });
+  step('ArrowRight');
+  expect(state().splitTool.activeCandidateKey).toBe('1:1');
+  step('ArrowLeft');
+  expect(state().splitTool.activeCandidateKey).toBe('1:0');
+  await click('split-check-1-0');
+  await act(async () => {
+    find('split-check-1-9')!.dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: true }));
+  });
+  expect(state().splitTool.excludedKeys).toEqual(['1:0', '1:1', '1:9']);
+});

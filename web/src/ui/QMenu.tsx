@@ -7,10 +7,7 @@ import styles from './inputs.module.css';
 export interface QMenuItem<T extends string = string> {
   value: T;
   label: string;
-  /**
-   * A second line under the label, such as why the item cannot run: hover tips stay hidden while
-   * a menu is open, so the reason has to be in the item.
-   */
+  /** A second line under the label, also available on hover for disabled actions. */
   detail?: string;
   disabled?: boolean;
   testId?: string;
@@ -86,6 +83,7 @@ export function QMenu<T extends string = string>({
             value={item.value}
             label={item.label}
             disabled={item.disabled}
+            data-q-tip={item.disabled && item.detail ? item.detail : undefined}
             className={styles.menuItem}
             data-testid={item.testId}
           >

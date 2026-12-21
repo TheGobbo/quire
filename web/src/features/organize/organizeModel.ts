@@ -6,14 +6,21 @@ export type Filter = 'all' | 'boilerplate' | 'excluded' | 'lowDpi';
 export interface SectionRow {
   node: NodeSummary;
   siblings: NodeSummary[];
-  depth: number;
+  parents: NodeSummary[];
   book?: VolumeEstimate;
   boilerplate: boolean;
   excluded: boolean;
   lowDpi: boolean;
 }
 
-export type OrganizeItem = SectionRow | { header: VolumeEstimate };
+interface Rail {
+  first: boolean;
+  last: boolean;
+}
+
+export type OrganizeItem =
+  | (SectionRow & { rails: Rail[]; breadcrumb?: string; expanded?: boolean })
+  | { header: VolumeEstimate; rails: Rail[] };
 
 function lowDpiChapters(images: ImageDiagnostic[]) {
   const ids = new Set<number>();
@@ -39,12 +46,12 @@ export function organizeRows(structure: StructureReport, images: ImageDiagnostic
   const lowDpi = lowDpiChapters(images);
   const rows: SectionRow[] = [];
   const counts = { boilerplate: 0, excluded: 0, lowDpi: 0 };
-  const walk = (siblings: NodeSummary[], depth: number): VolumeEstimate | undefined => {
+  const walk = (siblings: NodeSummary[], parents: NodeSummary[]): VolumeEstimate | undefined => {
     let firstBook: VolumeEstimate | undefined;
     for (const node of siblings) {
       const book = printed.get(node.id);
       const row: SectionRow = {
-        node, siblings, depth, book,
+        node, siblings, parents, book,
         excluded: hasOwnContent(node) && printed.size > 0 && !book,
         boilerplate: boilerplate.has(node.id),
         lowDpi: lowDpi.has(node.id),
@@ -53,29 +60,44 @@ export function organizeRows(structure: StructureReport, images: ImageDiagnostic
       if (row.excluded) counts.excluded++;
       if (row.boilerplate) counts.boilerplate++;
       if (row.lowDpi) counts.lowDpi++;
-      const childBook = node.children.length ? walk(node.children, depth + 1) : undefined;
+      const childBook = node.children.length ? walk(node.children, [...parents, node]) : undefined;
       if (!hasOwnContent(node)) row.book = childBook;
       firstBook ??= book ?? childBook;
     }
     return firstBook;
   };
-  walk(structure.tree, 0);
+  walk(structure.tree, []);
   return { rows, counts };
 }
 
-export function filterRows(rows: SectionRow[], filter: Filter, query: string, showBooks: boolean) {
+export function filterRows(
+  rows: SectionRow[], filter: Filter, query: string, showBooks: boolean, collapsed: ReadonlySet<number> = new Set(),
+) {
   const search = query.trim().toLowerCase();
+  const flat = filter !== 'all' || Boolean(search);
+  const visible = rows.filter((row) => flat
+    ? (filter === 'all' || row[filter]) && (!search || nodeDisplayTitle(row.node).toLowerCase().includes(search))
+    : !row.parents.some((parent) => collapsed.has(parent.id)));
+
+  // The window can start or end anywhere. Cap rails only at actual subtree boundaries.
+  const depth = (index: number) => flat ? 0 : Math.min(4, visible[index]?.parents.length ?? 0);
   const items: OrganizeItem[] = [];
   let previous: VolumeEstimate | undefined;
-  for (const row of rows) {
-    if (filter !== 'all' && !row[filter]) continue;
-    if (search && !nodeDisplayTitle(row.node).toLowerCase().includes(search)) continue;
+  visible.forEach((row, index) => {
+    const rails = Array.from({ length: depth(index) }, (_, level) => ({
+      first: depth(index - 1) <= level,
+      last: depth(index + 1) <= level,
+    }));
     if (showBooks && row.book && row.book !== previous) {
-      items.push({ header: row.book });
+      // A physical book can start part way through a literary container.
+      const through = rails.filter((rail) => !rail.first).map(() => ({ first: false, last: false }));
+      items.push({ header: row.book, rails: through });
       previous = row.book;
     }
-    items.push(row);
-  }
+    const breadcrumb = flat && row.parents.length ? row.parents.map(nodeDisplayTitle).join(' › ') + ' ›' : undefined;
+    const expanded = !flat && row.node.children.length ? !collapsed.has(row.node.id) : undefined;
+    items.push({ ...row, rails, breadcrumb, expanded });
+  });
   return items;
 }
 

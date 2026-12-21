@@ -44,17 +44,19 @@ export function BlockActions({
       ? t('edit.splitChapterTitleTooLongTip', { max: formatNumber(maxTitleChars, 0) })
       : t(UNAVAILABLE_REASONS[why]);
 
+  const busyTip = busy ? t('edit.waitForChange') : undefined;
   const unavailable = block.split_chapter_unavailable_reason;
   const keepText = block.kind === 'paragraph' && block.split_can_keep_block && !block.split_retitles_chapter;
   if (canTypeset) {
-    const draftTip = hasDrafts ? t('structure.saveDraftsFirst') : undefined;
+    const repairTip = hasDrafts ? t('edit.finishDrafts') : busyTip;
+    const draftTip = hasDrafts ? t('structure.saveDraftsFirst') : busyTip;
     if (splitTip !== undefined) items.push({
       value: 'split', label: t('edit.splitParagraph'), disabled: busy || hasDrafts || !!splitTip,
-      detail: draftTip ?? splitTip ?? undefined, testId: `split-paragraph-${id}`,
+      detail: repairTip ?? splitTip ?? undefined, testId: `split-paragraph-${id}`,
     });
     if (block.can_join_previous_paragraph) items.push({
       value: 'join', label: t('edit.joinParagraph'), disabled: busy || hasDrafts,
-      detail: draftTip, testId: `join-paragraph-${id}`,
+      detail: repairTip, testId: `join-paragraph-${id}`,
     });
     if (block.can_split_chapter || unavailable) items.push({
       value: 'title',
@@ -71,17 +73,17 @@ export function BlockActions({
     });
   }
   if (block.kind === 'image') {
-    items.push({ value: 'frame', label: t('edit.frameFigure'), disabled: busy, testId: `open-image-block-${id}` });
+    items.push({ value: 'frame', label: t('edit.frameFigure'), disabled: busy, detail: busyTip, testId: `open-image-block-${id}` });
   }
   if (KEEP_KINDS.has(block.kind)) items.push({
     value: 'keep', label: t(kept ? 'edit.releaseNext' : 'edit.keepNext'),
-    disabled: busy || Boolean(keepBlocked), detail: keepBlocked ?? undefined, testId: `keep-with-next-${id}`,
+    disabled: busy || Boolean(keepBlocked), detail: keepBlocked ?? busyTip, testId: `keep-with-next-${id}`,
   });
   items.push(
-    { value: 'select', label: t('edit.selectBlocks'), disabled: busy, testId: `select-blocks-${id}` },
+    { value: 'select', label: t('edit.selectBlocks'), disabled: busy, detail: busyTip, testId: `select-blocks-${id}` },
     {
       value: 'delete', label: t('edit.deleteBlock'), disabled: busy || dirty,
-      detail: dirty ? t('toast.deleteBlockedByDrafts') : undefined, testId: `delete-block-${id}`,
+      detail: dirty ? t('toast.deleteBlockedByDrafts') : busyTip, testId: `delete-block-${id}`,
     },
   );
   const actions = {

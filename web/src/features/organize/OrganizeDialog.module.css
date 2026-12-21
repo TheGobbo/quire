@@ -41,9 +41,40 @@
   scroll-padding-block: var(--q-space-2);
 }
 
+.book,
+.row {
+  --inset: var(--q-space-3);
+  --indent: 24px;
+  position: relative;
+  padding-inline: calc(var(--inset) + var(--depth) * var(--indent) + var(--rail-gap, 0px)) var(--inset);
+}
+
+.rails {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: calc(var(--inset) + (var(--q-check-size) - 2px) / 2);
+  display: flex;
+  gap: calc(var(--indent) - 2px);
+  pointer-events: none;
+}
+
+.rails > span {
+  width: 2px;
+  background: color-mix(in srgb, var(--q-border-strong) 60%, var(--q-border-subtle));
+}
+
+.rails [data-first] {
+  margin-block-start: var(--q-space-2);
+  border-radius: 2px 2px 0 0;
+}
+
+.rails [data-last] {
+  margin-block-end: var(--q-space-2);
+  border-end-start-radius: 2px;
+  border-end-end-radius: 2px;
+}
+
 .book {
-  padding-inline: var(--q-space-3);
-  height: 40px;
   font-size: var(--q-text-sm);
   background: var(--q-bg-chrome);
   color: var(--q-ink-secondary);
@@ -54,7 +85,7 @@
   color: var(--q-accent);
 }
 
-.book span:first-of-type {
+.book strong + span {
   flex: 1;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -66,9 +97,7 @@
   grid-template-columns: auto minmax(0, 1fr) minmax(180px, 24%) 156px 240px;
   align-items: center;
   gap: var(--q-space-3);
-  padding-inline: var(--q-space-3);
-  height: var(--organize-row-h);
-  border-block-end: var(--q-border-w) solid var(--q-border-subtle);
+  box-shadow: inset 0 -1px var(--q-border-subtle);
 }
 
 .row[data-container] {
@@ -83,7 +112,24 @@
   background: var(--q-accent-subtle);
 }
 
+.name {
+  display: flex;
+  align-items: center;
+  gap: var(--q-space-1);
+}
+
+.path {
+  display: block;
+  padding-inline: var(--q-space-1);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--q-text-xs);
+  color: var(--q-ink-muted);
+}
+
 .name,
+.caption,
 .kind {
   min-width: 0;
 }
@@ -135,10 +181,15 @@
 }
 
 @media (max-width: 960px) {
+  .row,
+  .book {
+    --inset: var(--q-space-1);
+    --indent: 14px;
+  }
+
   .row {
-    grid-template-columns: auto minmax(0, 1fr) 144px 132px 224px;
+    grid-template-columns: auto minmax(0, 1fr) 120px 120px 224px;
     gap: var(--q-space-2);
-    padding-inline: var(--q-space-1);
   }
 }
 
@@ -153,6 +204,12 @@
     grid-row: 2;
     width: 100%;
     max-width: none;
+  }
+
+  .row:has(.rails),
+  .book:has(.rails) {
+    --indent: 12px;
+    --rail-gap: 8px;
   }
 
   .row {

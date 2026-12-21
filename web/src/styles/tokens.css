@@ -267,6 +267,11 @@
   --q-warn-surface: #f9f0dc;
   --q-warn-border: #e2c48c;
   --q-danger: #9a124a;
+  --q-proof-now-bg: color-mix(in srgb, var(--q-danger) 14%, transparent);
+  --q-proof-after-bg: color-mix(in srgb, var(--q-ok) 14%, transparent);
+  --q-proof-edge: color-mix(in srgb, currentColor 34%, transparent);
+  --q-proof-active-bg: #f3c14b;
+  --q-proof-active-ink: #252423;
   --q-danger-subtle: color-mix(in oklch, var(--q-danger) 11%, transparent);
   --q-danger-fill: var(--q-danger);
   --q-danger-fill-hover: color-mix(in oklch, var(--q-danger-fill) 86%, black);
@@ -426,6 +431,12 @@
   --q-warn-surface: #352c1c;
   --q-warn-border: #6b532c;
   --q-danger: #fc93ae;
+  /* Shade the surface behind the translucent ink to keep small marks above 4.5:1. */
+  --q-proof-now-bg: color-mix(in srgb, var(--q-danger) 19%, rgb(0 0 0 / 18%));
+  --q-proof-after-bg: color-mix(in srgb, var(--q-ok) 20%, rgb(0 0 0 / 18%));
+  --q-proof-edge: color-mix(in srgb, currentColor 42%, transparent);
+  --q-proof-active-bg: #f0bd6a;
+  --q-proof-active-ink: #1e1913;
   --q-danger-fill: #b31450;
   --q-danger-fill-hover: color-mix(in oklch, var(--q-danger-fill) 93%, white);
   --q-danger-fill-active: color-mix(in oklch, var(--q-danger-fill) 86%, black);

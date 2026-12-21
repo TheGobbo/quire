@@ -78,3 +78,31 @@ it('blank blur reverts the title, and moving to Close leaves a rename for the di
   expect(get('dialog-dirty-guard')).not.toBeNull();
   expect(client.updateNode).not.toHaveBeenCalled();
 });
+
+it('collapsing retains selected leaves, and a hidden anchor cannot extend a range', async () => {
+  const { store, get, click } = await mount();
+  const report = store.getState().structure!;
+  const [one, two] = report.tree;
+  const part = { ...one, id: 3, title: 'Spring', kind: 'part' as const, block_count: 0, children: [one, two] };
+  await act(async () => store.setState({ structure: { ...report, tree: [part, { ...two, id: 4 }, { ...two, id: 5 }] } }));
+  const shift = (id: number) => act(async () => {
+    get('organize-check-' + id)!.dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: true }));
+  });
+  await click('organize-check-1');
+  await shift(2);
+  expect(get('organize-group')!.textContent).toContain('Group Selected…');
+  await click('organize-toggle-3');
+  expect(get('organize-check-2')).toBeNull();
+  expect(get('organize-group')!.matches(':disabled, [aria-disabled=true]')).toBe(false);
+  await shift(5);
+  expect(get('organize-check-4')!.getAttribute('aria-checked')).toBe('false');
+  await click('organize-toggle-3');
+  for (const id of [1, 2, 5]) expect(get('organize-check-' + id)!.getAttribute('aria-checked')).toBe('true');
+  await click('organize-clear');
+  await shift(1);
+  expect(get('organize-check-2')!.getAttribute('aria-checked')).toBe('false');
+  await act(async () => setInputValue(get('organize-search') as HTMLInputElement, 'Spring'));
+  await act(async () => setInputValue(get('organize-search') as HTMLInputElement, ''));
+  await shift(5);
+  expect(get('organize-check-2')!.getAttribute('aria-checked')).toBe('false');
+});

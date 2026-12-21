@@ -19,6 +19,8 @@ import {
   QBadge,
   QButton,
   QCheckbox,
+  type CheckboxMeta,
+  useRangeSelection,
   QDialog,
   QInput,
   QSelect,
@@ -164,17 +166,14 @@ function GroupNodesDialog({
   // Opening the dialog keeps the kind last used, so a discard restores the kind it opened on.
   const groupGuard = useDirtyGuard(group.dirty, () => group.reset(group.initial), group.isDirty);
   const groupFirstSelectedIndex = Math.max(0, groupSelectionInfo.minPos);
+  const memberIdsInOrder = useMemo(() => activeSiblingGroup?.children.map((node) => node.id) ?? [], [activeSiblingGroup]);
+  const { range } = useRangeSelection(memberIdsInOrder, groupParentId);
   const toggleGroupMember = useCallback(
-    (id: number, checked: boolean) =>
-      updateGroup((prev) => ({
-        ...prev,
-        selectedIds: checked
-          ? prev.selectedIds.includes(id)
-            ? prev.selectedIds
-            : [...prev.selectedIds, id]
-          : prev.selectedIds.filter((x) => x !== id),
-      })),
-    [updateGroup],
+    (id: number, checked: boolean, meta?: CheckboxMeta) => {
+      const { update } = range(id, checked, meta);
+      updateGroup((prev) => ({ ...prev, selectedIds: [...update(prev.selectedIds)] }));
+    },
+    [range, updateGroup],
   );
 
   const submitGroup = () =>
@@ -447,7 +446,7 @@ const GroupMemberRow = memo(function GroupMemberRow({
   node: NodeSummary;
   checked: boolean;
   disabled: boolean;
-  onToggle: (id: number, checked: boolean) => void;
+  onToggle: (id: number, checked: boolean, meta?: CheckboxMeta) => void;
 }) {
   const { t, tp, formatNumber } = useI18n();
   return (
@@ -461,7 +460,7 @@ const GroupMemberRow = memo(function GroupMemberRow({
           checked={checked}
           disabled={disabled}
           testId={`group-member-${node.id}`}
-          onChange={(next) => onToggle(node.id, next)}
+          onChange={(next, meta) => onToggle(node.id, next, meta)}
         />
       </div>
       <div className={styles.nodePickerMeta}>

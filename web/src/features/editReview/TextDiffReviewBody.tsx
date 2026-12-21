@@ -11,7 +11,7 @@ import { ToolIntro } from '@/features/panels/ToolIntro';
 import { useI18n } from '@/i18n';
 import { findNodeDisplayTitle } from '@/state/structureTree';
 import { useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
-import { QBadge, QButton, QCheckbox, QPendingSpinner, useSingleFlightDryRun } from '@/ui';
+import { QBadge, QButton, QCheckbox, QPendingSpinner, useRangeSelection, type CheckboxMeta, useSingleFlightDryRun } from '@/ui';
 import {
   buildChapterMarks,
   buildContainerPathMap,
@@ -450,13 +450,14 @@ export function TextDiffReviewBody({
   const preceding = groups.slice(0, groupIndex).reduce((sum, g) => sum + g.count, 0);
   const pick = (key: string) => {
     patchEditTool({ currentOccurrenceKey: key });
-    setPreview(true);
+    list.arrive();
   };
   const step = (delta: 1 | -1) => {
     const next = hits[hitIndex + delta];
     if (next) return pick(next.key);
     const group = groups[(groupIndex + delta + groups.length) % groups.length];
     if (!group) return;
+    list.arrive();
     setEdge({ nodeId: group.nodeId, last: delta < 0, scanKey });
     patchEditTool({ currentOccurrenceKey: null });
   };
@@ -565,14 +566,14 @@ export function TextDiffReviewBody({
     [nodePages, fetchNodeSamples, scanKey],
   );
 
-  const toggleSkipOccurrence = useCallback(
-    (key: string, include: boolean) => {
-      const cur = storeApi.getState().editTool.skippedKeys;
-      const next = include ? cur.filter((k) => k !== key) : cur.includes(key) ? cur : [...cur, key];
-      patchEditTool({ skippedKeys: next, skipsResetChapter: null });
-    },
-    [patchEditTool, storeApi],
-  );
+  const selectable = useMemo(() => treeRows.flatMap((row) =>
+    row.kind === 'change' ? [row.item.key] : []), [treeRows]);
+  const { range, resetAnchor } = useRangeSelection(selectable, scanKey);
+  const toggleSkipOccurrence = (key: string, include: boolean, meta?: CheckboxMeta) => {
+    const cur = storeApi.getState().editTool.skippedKeys;
+    const skippedKeys = [...range(key, !include, meta).update(cur)];
+    patchEditTool({ skippedKeys, skipsResetChapter: null });
+  };
 
   const scanCurrent = scan !== null && !dryRun.pending;
   const refreshing = dryRun.pending && treeRows.length > 0;
@@ -793,6 +794,7 @@ export function TextDiffReviewBody({
       preview={
         <ProofingPreview
           dialog={slots.dialog}
+          pulseToken={list.pulseToken}
           visible={!slots.compact || preview}
           hit={hit}
           version={scan?.state_version}
@@ -853,7 +855,7 @@ export function TextDiffReviewBody({
         )}
         {skippedCount > 0 && (
           <QButton variant="ghost" size="xs" disabled={applying || !scanCurrent}
-            onClick={() => patchEditTool({ skippedKeys: [], skipsResetChapter: null })}>
+            onClick={() => { resetAnchor(); patchEditTool({ skippedKeys: [], skipsResetChapter: null }); }}>
             {t('edit.selectAll')}
           </QButton>
         )}
@@ -944,7 +946,7 @@ export function TextDiffReviewBody({
                 checked={!skipped}
                 disabled={applying || !scanCurrent}
                 testId={`edit-occ-check-${item.nodeId}-${item.blockIndex ?? 'title'}-${item.ordinal}`}
-                onChange={(checked) => toggleSkipOccurrence(item.key, checked)}
+                onChange={(checked, meta) => toggleSkipOccurrence(item.key, checked, meta)}
               />
               <span
                 className={styles.changeLoc}

@@ -10,13 +10,24 @@ import { hasOwnContent, nodeDisplayTitle } from '@/state/structureTree';
 import { useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
 import {
   QBadge, QButton, QCheckbox, QDialog, QInput, QSegmentedControl, QSelect, QSwitch,
-  QWindowedList, type QWindowedListHandle, useMediaQuery,
+  QWindowedList, type QWindowedListHandle, useMediaQuery, useRangeSelection,
 } from '@/ui';
-import { ChevronRight } from '@/ui/icons';
+import { ChevronDown, ChevronRight } from '@/ui/icons';
 import {
   type Filter, filterRows, type OrganizeItem, organizeRows, selectedSections,
 } from './organizeModel';
 import styles from './OrganizeDialog.module.css';
+
+function Rails({ rails }: Pick<OrganizeItem, 'rails'>) {
+  if (!rails.length) return null;
+  return (
+    <span className={styles.rails} aria-hidden="true">
+      {rails.map(({ first, last }, level) => (
+        <span key={level} data-first={first || undefined} data-last={last || undefined} />
+      ))}
+    </span>
+  );
+}
 
 export function OrganizeDialog() {
   const { t } = useI18n();
@@ -43,6 +54,7 @@ function Organizer({ structure, refreshing, close }: {
   const [pending, run] = useInFlight();
   const [filter, setFilter] = useState<Filter>('all');
   const [query, setQuery] = useState('');
+  const [collapsed, setCollapsed] = useState(new Set<number>());
   const [selection, setSelection] = useState<Set<number>>(new Set());
   const [rename, setRename, readRename] = useLiveState<{ node: NodeSummary; text: string; invalid?: boolean } | null>(null);
   const [dirty, setDirty, isDirty] = useDirtyState();
@@ -53,8 +65,10 @@ function Organizer({ structure, refreshing, close }: {
   const held = busy || dirty;
   const canSplit = structure.capabilities.can_split_volumes;
   const { rows, counts } = useMemo(() => organizeRows(structure, images), [structure, images]);
-  const items = useMemo(() => filterRows(rows, filter, query, structure.volumes.length > 1),
-    [rows, filter, query, structure.volumes.length]);
+  const items = useMemo(() => filterRows(rows, filter, query, structure.volumes.length > 1, collapsed),
+    [rows, filter, query, structure.volumes.length, collapsed]);
+  const visibleIds = useMemo(() => items.flatMap((item) => 'node' in item ? [item.node.id] : []), [items]);
+  const { range, resetAnchor } = useRangeSelection(visibleIds, filter + ':' + query);
   const { selected, group, leaves, merge } = useMemo(() => selectedSections(rows, selection), [rows, selection]);
   const mergeTip = hasTextDrafts ? t('structure.saveDraftsFirst')
     : selected.length !== 1 || !leaves.length ? t('organize.oneChapter')
@@ -75,7 +89,10 @@ function Organizer({ structure, refreshing, close }: {
     input.current?.select();
   }, [rename?.node.id]);
 
-  const clear = () => setSelection(new Set());
+  const clear = () => {
+    resetAnchor();
+    setSelection(new Set());
+  };
   const cancel = () => {
     setRename(null);
     setDirty(false);
@@ -97,10 +114,9 @@ function Organizer({ structure, refreshing, close }: {
     if (!title) return enter ? setRename({ ...draft, invalid: true }) : cancel();
     void write(() => store.getState().updateNode(draft.node.id, title), cancel);
   };
-  const toggle = (id: number, checked: boolean) => setSelection((current) => {
+  const toggleFolder = (id: number) => setCollapsed((current) => {
     const next = new Set(current);
-    if (checked) next.add(id);
-    else next.delete(id);
+    if (!next.delete(id)) next.add(id);
     return next;
   });
   const bulk = (exclude: boolean) => {
@@ -121,21 +137,24 @@ function Organizer({ structure, refreshing, close }: {
   const rowHeight = compact ? 120 : 52;
   const getRowHeight = useCallback((item: OrganizeItem) => {
     if ('header' in item) return 40;
-    return item.node.children.length && hasOwnContent(item.node) ? rowHeight + 44 : rowHeight;
+    const extra = item.node.children.length && hasOwnContent(item.node) ? 44 : 0;
+    return rowHeight + extra + (item.breadcrumb ? 18 : 0);
   }, [rowHeight]);
   const render = (item: OrganizeItem) => {
+    const style = { '--depth': item.rails.length, height: getRowHeight(item) } as CSSProperties;
     if ('header' in item) {
       const book = item.header;
       const label = t('structure.splitBookSubtitle', { n: formatNumber(book.volume_id, 0) });
       return (
-        <div className={styles.book} data-testid={`organize-book-${book.volume_id}`}>
+        <div className={styles.book} style={style} data-testid={`organize-book-${book.volume_id}`}>
+          <Rails rails={item.rails} />
           <strong>{label}</strong>
           <span data-q-user-text="">{[book.title, book.subtitle].filter((s) => s && s !== label).join(' · ')}</span>
           <span>{t('pane.estPages', { pages: formatNumber(book.estimated_pages, 0) })}</span>
         </div>
       );
     }
-    const { node, depth, excluded, lowDpi, boilerplate } = item;
+    const { node, breadcrumb, expanded, excluded, lowDpi, boilerplate } = item;
     const { id, kind } = node;
     const title = nodeDisplayTitle(node);
     const container = node.children.length > 0;
@@ -143,7 +162,7 @@ function Organizer({ structure, refreshing, close }: {
     return (
       <div
         className={styles.row}
-        style={{ '--organize-row-h': getRowHeight(item) + 'px' } as CSSProperties}
+        style={style}
         data-testid={`organize-row-${id}`}
         data-selected={checked || undefined}
         data-container={container || undefined}
@@ -151,11 +170,12 @@ function Organizer({ structure, refreshing, close }: {
         role="group"
         aria-label={title}
       >
+        <Rails rails={item.rails} />
         <QCheckbox
           label={t('organize.select', { title })} hideLabel checked={checked} disabled={held}
-          testId={`organize-check-${id}`} onChange={(next) => toggle(id, next)}
+          testId={`organize-check-${id}`} onChange={(next, meta) => setSelection(range(id, next, meta).update)}
         />
-        <div className={styles.name} style={{ paddingInlineStart: Math.min(depth, 4) * 12 }}
+        <div className={styles.name}
           onBlur={(event) => {
             if (rename?.node.id !== id) return;
             if (event.relatedTarget instanceof Element &&
@@ -163,33 +183,45 @@ function Organizer({ structure, refreshing, close }: {
             commit(false);
           }}
         >
-          {rename?.node.id === id ? (
-            <QInput
-              inputRef={input}
-              value={rename.text}
-              readOnly={busy}
-              testId={`organize-input-${id}`}
-              ariaLabel={t('structure.nodeTitle')}
-              invalid={rename.invalid}
-              onChange={(text) => {
-                setRename({ node, text });
-                setDirty(text.trim() !== node.title.trim());
-              }}
-              onEnter={() => commit(true)}
-              onKeyDown={(event) => {
-                if (event.key !== 'Escape') return;
-                event.preventDefault();
-                event.stopPropagation();
-                if (!busy) cancel();
-              }}
+          {expanded !== undefined && (
+            <QButton
+              size="xs" variant="ghost" held={held} testId={`organize-toggle-${id}`}
+              ariaLabel={t('pane.bookFolderToggle', { label: title })} ariaExpanded={expanded}
+              icon={expanded ? <ChevronDown /> : <ChevronRight />}
+              onClick={() => toggleFolder(id)}
             />
-          ) : (
-            <button
-              type="button" className={styles.title} data-q-user-text="" data-q-tip={title}
-              disabled={held} data-testid={`organize-title-${id}`}
-              onClick={() => setRename({ node, text: node.title })}
-            >{title}</button>
           )}
+          <div className={styles.caption}>
+            {breadcrumb && <span className={styles.path} data-q-user-text="" data-q-tip={breadcrumb}>{breadcrumb}</span>}
+            {rename?.node.id === id ? (
+              <QInput
+                inputRef={input}
+                value={rename.text}
+                readOnly={busy}
+                testId={`organize-input-${id}`}
+                ariaLabel={t('structure.nodeTitle')}
+                invalid={rename.invalid}
+                onChange={(text) => {
+                  setRename({ node, text });
+                  setDirty(text.trim() !== node.title.trim());
+                }}
+                onEnter={() => commit(true)}
+                onKeyDown={(event) => {
+                  if (event.key !== 'Escape') return;
+                  event.preventDefault();
+                  event.stopPropagation();
+                  if (!busy) cancel();
+                }}
+              />
+            ) : (
+              <button
+                type="button" className={styles.title} data-q-user-text="" data-q-tip={title}
+                disabled={held} data-testid={`organize-title-${id}`}
+                onClick={() => setRename({ node, text: node.title })}
+              >{title}</button>
+            )}
+          </div>
+          {container && <QBadge title={tp('edit.itemsCount', node.children.length)}>{formatNumber(node.children.length, 0)}</QBadge>}
         </div>
         <div className={styles.meta}>
           <span>{tp('structure.wordsShort', node.word_count, { count: formatNumber(node.word_count, 0) })}</span>
@@ -256,7 +288,7 @@ function Organizer({ structure, refreshing, close }: {
                 size="xs" disabled={!group.isContiguous} held={held} testId="organize-group"
                 title={group.isContiguous ? undefined : t('organize.adjacent')}
                 onClick={() => store.getState().setGroupNodesOpen(true, group.orderedIds[0], group.orderedIds)}
-              >{t('section.groupItem')}</QButton>
+              >{t('organize.groupSelected')}</QButton>
               {bulk(true)}
               {bulk(false)}
               <QButton

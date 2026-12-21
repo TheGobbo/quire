@@ -431,3 +431,28 @@ test('An options info row spans the sheet on the card surface with readable ink 
     ).toEqual([]);
   }
 });
+
+test('Shift extends the last checkbox gesture by pointer or Space without selecting text', async ({ page }) => {
+  await page.goto(new URL('kitchen-sink', server.resolvedUrls!.local[0]).href);
+  const item = (n: number) => page.getByTestId('ks-range-' + n);
+  const all = page.getByTestId('ks-checkbox-indeterminate');
+  await expect(all).toHaveAttribute('aria-checked', 'mixed');
+  await item(2).click();
+  await item(4).click({ modifiers: ['Shift'] });
+  await expect(all).toBeChecked();
+  expect(await page.evaluate(() => window.getSelection()?.toString())).toBe('');
+  await item(1).press('Shift+Space');
+  await expect(all).toHaveAttribute('aria-checked', 'false');
+  await item(4).click();
+  await expect(item(3)).not.toBeChecked();
+  await item(1).click({ modifiers: ['Shift'] });
+  await expect(all).toBeChecked();
+  const result = await page.evaluate(() => window.__quireAgent.act({
+    steps: [{ ref: 'Ch. 4', action: 'setChecked', args: [false] }],
+  }));
+  expect(result.ok).toBe(true);
+  await expect(item(4)).not.toBeChecked();
+  await expect(item(3)).toBeChecked();
+  await page.getByText('Ch. 1', { exact: true }).click({ modifiers: ['Shift'] });
+  await expect(all).toHaveAttribute('aria-checked', 'false');
+});

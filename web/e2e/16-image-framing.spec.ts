@@ -1668,6 +1668,8 @@ test.describe('Image framing, rotation, alignment, and full-page artwork fit', (
     await row(matches[0]).click();
     await expect(all).toHaveAttribute('aria-checked', 'mixed');
     await count(1);
+    await row(matches[3]).click({ modifiers: ['Shift'] });
+    await count(4);
     await all.press('Space');
     await count(matches.length);
     await row(matches[0]).press('Space');

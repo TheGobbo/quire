@@ -231,7 +231,7 @@ export function ProofingReviewList<T>({
   return (
     <div className={styles.reviewListHost}>
       {stickyGroup && renderStickyGroup && (
-        <div className={styles.reviewStickyHead}>{renderStickyGroup(stickyGroup)}</div>
+        <div className={styles.reviewStickyHead} data-proof-group="">{renderStickyGroup(stickyGroup)}</div>
       )}
 
       {rows.length === 0 ? (

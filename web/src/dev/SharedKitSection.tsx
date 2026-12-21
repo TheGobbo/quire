@@ -28,6 +28,7 @@ import {
   useDragFrame,
   useOptionsDialogActions,
   useSingleFlightDryRun,
+  useRangeSelection,
 } from '@/ui';
 import { Layers, Ruler, SlidersHorizontal } from '@/ui/icons';
 import styles from './KitchenSink.module.css';
@@ -99,7 +100,9 @@ export function SharedKitSection() {
   const [optionsStartView, setOptionsStartView] = useState<OptionsDemoView | undefined>(undefined);
   const [listPressed, setListPressed] = useState<number | null>(null);
   const [demoSubjectId, setDemoSubjectId] = useState<string>('title');
-  const [checks, setChecks] = useState<[boolean, boolean]>([true, false]);
+  const chapters = [1, 2, 3, 4];
+  const [checks, setChecks] = useState(new Set([1]));
+  const { range, resetAnchor } = useRangeSelection(chapters);
   const [textCase, setTextCase] = useState<QTextCase>('small_caps');
   const [chips, setChips] = useState({ headings: true, rules: false });
   const [dragPos, setDragPos] = useState(50);
@@ -560,21 +563,23 @@ export function SharedKitSection() {
           <div className={styles.chipRow}>
             <QCheckbox
               label="All chapters"
-              checked={checks[0] && checks[1]}
-              indeterminate={checks[0] !== checks[1]}
+              checked={checks.size === chapters.length}
+              indeterminate={checks.size > 0 && checks.size < chapters.length}
               testId="ks-checkbox-indeterminate"
-              onChange={(next) => setChecks([next, next])}
+              onChange={(next) => {
+                resetAnchor();
+                setChecks(new Set(next ? chapters : []));
+              }}
             />
-            <QCheckbox
-              label="Ch. 1"
-              checked={checks[0]}
-              onChange={(next) => setChecks([next, checks[1]])}
-            />
-            <QCheckbox
-              label="Ch. 2"
-              checked={checks[1]}
-              onChange={(next) => setChecks([checks[0], next])}
-            />
+            {chapters.map((id) => (
+              <QCheckbox
+                key={id}
+                label={'Ch. ' + id}
+                testId={'ks-range-' + id}
+                checked={checks.has(id)}
+                onChange={(next, meta) => setChecks(range(id, next, meta).update)}
+              />
+            ))}
           </div>
           <div className={styles.chipRow}>
             <QButton

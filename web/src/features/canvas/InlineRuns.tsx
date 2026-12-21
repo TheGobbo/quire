@@ -64,7 +64,8 @@ function renderMarkedText(
     const shown = isResult && !deleted ? span.after : text.slice(span.start, span.end);
     const cls = [
       styles.edHit,
-      span.current ? styles.edHitCurrent : span.skipped ? styles.edHitSkipped : '',
+      span.current ? styles.edHitCurrent : '',
+      span.skipped ? styles.edHitSkipped : '',
       deleted ? styles.edHitDeleted : isResult ? styles.edHitResult : '',
     ]
       .filter(Boolean)

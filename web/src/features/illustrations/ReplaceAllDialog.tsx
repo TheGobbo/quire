@@ -329,8 +329,8 @@ export function ReplaceAllDialog({ batch, bounds, onDownloadAll }: ReplaceAllDia
                         hideLabel
                         checked={checked}
                         disabled={!isMatched || busy}
-                        onChange={(next) => {
-                          if (entry.matched_asset_id) selection.setChecked(entry.matched_asset_id, next);
+                        onChange={(next, meta) => {
+                          if (entry.matched_asset_id) selection.setChecked(entry.matched_asset_id, next, meta);
                         }}
                       />
                     </span>

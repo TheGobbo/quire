@@ -49,3 +49,38 @@ it('keeps a long-press tip up in proportion to its length', () => {
     vi.useRealTimers();
   }
 });
+
+it.each(['menu', 'listbox', 'popover'])('only a menu item can show a tip over an open %s', async (kind) => {
+  vi.useFakeTimers();
+  const host = document.body.appendChild(document.createElement('div'));
+  const root = createRoot(host);
+  try {
+    act(() => root.render(
+      <>
+        <HoverTipLayer />
+        <button data-q-tip="Background" />
+        <div data-open="" role={kind} data-q-slot={kind}>
+          <div role="menuitem" aria-disabled="true" data-q-tip="Apply open edits"><span>Split</span></div>
+        </div>
+      </>,
+    ));
+    const hover = (selector: string) => {
+      const el = host.querySelector<HTMLElement>(selector)!;
+      el.closest('[data-q-tip]')!.getBoundingClientRect = () => new DOMRect(100, 100, 80, 24);
+      act(() => {
+        el.dispatchEvent(new PointerEvent('pointerover', { bubbles: true, pointerType: 'mouse' }));
+        el.closest('[role="menuitem"]')?.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+        vi.advanceTimersByTime(400);
+      });
+      return host.querySelector('[role="tooltip"]')?.textContent;
+    };
+    expect(hover('button')).toBeUndefined();
+    expect(hover('span')).toBe(kind === 'menu' ? 'Apply open edits' : undefined);
+    await act(async () => { root.render(<><HoverTipLayer /></>); });
+    expect(host.querySelector('[role="tooltip"]')).toBeNull();
+  } finally {
+    act(() => root.unmount());
+    host.remove();
+    vi.useRealTimers();
+  }
+});

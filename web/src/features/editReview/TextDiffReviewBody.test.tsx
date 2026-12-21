@@ -432,3 +432,69 @@ it.each(['next', 'prev'])('ribbon %s starts beside a chapter without matches and
   expect(state().activeChapter?.node_id).toBe(step === 'next' ? 4 : 2);
   expect(state().editTool).toMatchObject({ caseSensitive: true, wholeWord: true, scope: 'chapter' });
 });
+
+function arrow(target: Element, key = 'ArrowRight', modifiers: KeyboardEventInit = {}) {
+  const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...modifiers });
+  act(() => { target.dispatchEvent(event); });
+  return event.defaultPrevented;
+}
+
+it.each(['find', 'smart'] as const)('%s steps in both directions and applies a checkbox range in one write', async (mode) => {
+  const { state, store, click } = await mount(mode, undefined, '# One\n\nFirst...\n\nSecond...\n\nThird...');
+  const button = document.querySelector<HTMLElement>('[data-testid="proof-next"]')!;
+  act(() => button.focus());
+  expect(arrow(button)).toBe(true);
+  expect(state().editTool.currentOccurrenceKey).toBe('1:1:0');
+  expect(arrow(button, 'ArrowLeft')).toBe(true);
+  expect(state().editTool.currentOccurrenceKey).toBe('1:0:0');
+  await click('edit-occ-check-1-0-0');
+  const writes: string[][] = [];
+  const unsubscribe = store.subscribe((next, prev) => {
+    if (next.editTool.skippedKeys !== prev.editTool.skippedKeys) writes.push(next.editTool.skippedKeys);
+  });
+  const shift = (index: number) => act(() => {
+    document.querySelector('[data-testid="edit-occ-check-1-' + index + '-0"]')!
+      .dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: true }));
+  });
+  shift(2);
+  expect(writes).toEqual([['1:0:0', '1:1:0', '1:2:0']]);
+  shift(0);
+  expect(writes[1]).toEqual([]);
+  unsubscribe();
+});
+
+it('leaves both arrows to focused editors, composite controls, chapter groups and modified shortcuts', async () => {
+  const { state } = await mount('smart');
+  const button = document.querySelector<HTMLElement>('[data-testid="proof-next"]')!;
+  const dialog = button.closest('[role="dialog"]')!;
+  const initial = state().editTool.currentOccurrenceKey;
+  for (const key of ['ArrowLeft', 'ArrowRight']) {
+    act(() => button.focus());
+    for (const modifier of ['ctrlKey', 'metaKey', 'altKey', 'isComposing']) {
+      expect(arrow(button, key, { [modifier]: true }), modifier).toBe(false);
+    }
+    for (const control of ['input', 'textarea', 'select', 'contenteditable', 'radiogroup', 'tablist',
+      'menu', 'listbox', 'slider', 'treeitem', 'sticky']) {
+      const el = document.createElement(['input', 'textarea', 'select'].includes(control) ? control : 'div');
+      if (control === 'sticky') el.setAttribute('data-proof-group', '');
+      else if (control === 'contenteditable') el.setAttribute(control, 'true');
+      else if (el.tagName === 'DIV') el.setAttribute('role', control);
+      if (control === 'treeitem') el.setAttribute('aria-expanded', 'false');
+      el.tabIndex = 0;
+      dialog.appendChild(el);
+      act(() => button.focus());
+      expect(arrow(el, key), control).toBe(false);
+      act(() => el.focus());
+      expect(arrow(button, key), 'focus in ' + control).toBe(false);
+      el.remove();
+    }
+  }
+  expect(state().editTool.currentOccurrenceKey).toBe(initial);
+});
+
+it('does not consume arrows for a single hit', async () => {
+  await mount('smart', undefined, '# One\n\nOnly...');
+  const paper = document.querySelector('[data-testid="proofing-paper"]')!;
+  expect(arrow(paper)).toBe(false);
+  expect(arrow(paper, 'ArrowLeft')).toBe(false);
+});

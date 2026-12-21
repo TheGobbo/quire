@@ -3,7 +3,7 @@ import { humanizeError } from '@/client/humanizeError';
 import { type AssetBatchRow, QuireError } from '@/client/types';
 import { useI18n } from '@/i18n';
 import { useStudioSelector } from '@/state/studioStore';
-import { useSingleFlightDryRun } from '@/ui';
+import { type CheckboxMeta, useRangeSelection, useSingleFlightDryRun } from '@/ui';
 import type { ReplaceAllBatch } from './useReplaceAllBatch';
 
 interface Selection {
@@ -41,6 +41,8 @@ export function useReplacementSelection({ report, stale, invalidate }: ReplaceAl
   const [selection, setSelection] = useState(() => initialSelection(report));
   if (selection.report !== report) setSelection(initialSelection(report, selection));
   const { ids: selectedIds, matches } = selection;
+  const orderedIds = useMemo(() => [...matches.keys()], [matches]);
+  const { range, resetAnchor } = useRangeSelection(orderedIds, report);
   const all = matches.size > 0 && selectedIds.size === matches.size;
   const request = useMemo(() => {
     if (!client || !report || !selectedIds.size || all || stale) return null;
@@ -72,14 +74,15 @@ export function useReplacementSelection({ report, stale, invalidate }: ReplaceAl
   return {
     selectedIds,
     all,
-    setAll: (checked: boolean) => setSelection({ report, matches, ids: checked ? new Set(matches.keys()) : new Set() }),
-    setChecked: (id: string, checked: boolean) => setSelection((current) => {
-      if (current.report !== report || !matches.has(id)) return current;
-      const ids = new Set(current.ids);
-      if (checked) ids.add(id);
-      else ids.delete(id);
-      return { report, matches, ids };
-    }),
+    setAll: (checked: boolean) => {
+      resetAnchor();
+      setSelection({ report, matches, ids: checked ? new Set(orderedIds) : new Set() });
+    },
+    setChecked: (id: string, checked: boolean, meta?: CheckboxMeta) => {
+      if (!matches.has(id)) return;
+      const { update } = range(id, checked, meta);
+      setSelection((current) => current.report !== report ? current : { report, matches, ids: update(current.ids) });
+    },
     checking: Boolean(request && over == null && !failure),
     failure: stale ? t('errors.stalePreview')
       : failure && (failure.localized ? failure.message : t('errors.unknown')),

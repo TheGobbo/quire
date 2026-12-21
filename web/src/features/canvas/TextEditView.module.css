@@ -452,33 +452,64 @@
   text-decoration: none;
 }
 
-/* With a review open, marks take the rules' colours on every accent: red for the text a change
-   takes out, green for the text it puts in. A deletion drawn in After is text taken out, so it
-   stays red; the picked change is ringed in ink. */
+/* In After, a deletion still shows the removed text in the Now colour. */
 .proofingPaper .edHit {
-  /* Back the translucent ink with the same surface as the rule chips so a selected or dirty
-     paragraph cannot change the mark's contrast. */
-  --mark-tint: var(--q-danger-subtle);
+  /* Reserve the bold glyph widths so stepping never changes line breaks. */
+  font-weight: bold;
+  --mark-tint: var(--q-proof-now-bg);
   background: linear-gradient(var(--mark-tint) 0 0), var(--q-bg-surface);
   color: var(--q-danger);
-  box-shadow: inset 0 -1.5px 0 var(--q-danger);
+  box-shadow: 0 0 0 1px var(--q-proof-edge);
 }
 
 .proofingPaper .edHitResult {
-  --mark-tint: var(--q-ok-subtle);
+  --mark-tint: var(--q-proof-after-bg);
   color: var(--q-ok);
-  box-shadow: inset 0 -1.5px 0 var(--q-ok);
-}
-
-.proofingPaper .edHitCurrent {
-  box-shadow: 0 0 0 1.5px var(--q-ink-primary);
 }
 
 .edHitSkipped,
 .proofingPaper .edHitSkipped {
   background: transparent;
-  box-shadow: inset 0 -1.5px 0 var(--q-border-strong);
+  box-shadow: none;
   color: var(--q-ink-secondary);
+  text-decoration: underline dotted;
+  text-underline-offset: 2px;
+}
+
+.proofingPaper .edHitCurrent {
+  background: var(--q-proof-active-bg);
+  color: var(--q-proof-active-ink);
+  box-shadow: 0 0 0 2px var(--q-proof-active-bg);
+}
+
+.proofingPaper .edHitCurrent.edHitSkipped {
+  outline: 1px dashed currentColor;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .proofingPaper [data-proof-arrival] {
+    position: relative;
+  }
+
+  .proofingPaper [data-proof-arrival]::before {
+    content: '';
+    position: absolute;
+    inset: -2px;
+    border-radius: var(--q-radius-sm);
+    pointer-events: none;
+    animation: proofArrival 450ms ease-out both;
+  }
+}
+
+@keyframes proofArrival {
+  from {
+    opacity: 0.8;
+    box-shadow: 0 0 0 1px var(--q-proof-active-bg);
+  }
+  to {
+    opacity: 0;
+    box-shadow: 0 0 0 12px var(--q-proof-active-bg);
+  }
 }
 
 .msTextareaHost {

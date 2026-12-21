@@ -400,9 +400,13 @@
   font-weight: var(--q-weight-strong);
 }
 
-.selectItem[data-disabled],
-.menuItem[data-disabled] {
+.selectItem[data-disabled] {
   opacity: var(--q-disabled-opacity);
+  cursor: not-allowed;
+}
+
+.menuItem[data-disabled] {
+  color: var(--q-ink-muted);
   cursor: not-allowed;
 }
 
@@ -429,7 +433,7 @@
 
 .menuItemDetail {
   font-size: var(--q-text-xs);
-  color: var(--q-ink-muted);
+  color: var(--q-ink-secondary);
 }
 
 .selectGroupLabel {

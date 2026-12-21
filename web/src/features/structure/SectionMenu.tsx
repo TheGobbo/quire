@@ -47,17 +47,19 @@ export function sectionMenuItems(
   const section = chapter ?? node;
   if (!section) return [];
   const busy = s.structuralBusy;
+  const pending = { disabled: busy, detail: busy ? t('edit.waitForChange') : undefined };
   const testId = (action: SectionAction) => `section-menu-${action}-${nodeId}`;
   const items: QMenuItem<SectionAction>[] = [];
   const container = chapter?.is_container || node?.children.length;
   if (surface === 'row' || container) {
-    items.push({ value: 'edit', label: t('section.editItem'), disabled: busy, testId: testId('edit') });
+    items.push({ value: 'edit', label: t('section.editItem'), ...pending, testId: testId('edit') });
   }
   if (container) {
     items.push({
       value: 'divider',
       label: t('section.dividerPageItem'),
-      disabled: !s.capabilities.can_typeset,
+      disabled: !s.capabilities.can_typeset || busy,
+      detail: !s.capabilities.can_typeset ? t('ribbon.pdfOnlyEpub') : pending.detail,
       testId: testId('divider'),
     });
   } else {
@@ -74,7 +76,7 @@ export function sectionMenuItems(
         ? t('tip.mergePreviousUnavailable')
         : drafts
           ? t('structure.saveDraftsFirst')
-          : undefined,
+          : pending.detail,
       disabled: !canMerge || drafts || busy,
       testId: testId('merge'),
     });
@@ -85,26 +87,26 @@ export function sectionMenuItems(
       items.push({
         value: 'startBook',
         label: t('section.startBookHere'),
-        disabled: busy,
+        ...pending,
         testId: testId('startBook'),
       });
     }
   }
-  items.push({ value: 'group', label: t('section.groupItem'), disabled: busy, testId: testId('group') });
+  items.push({ value: 'group', label: t('section.groupItem'), ...pending, testId: testId('group') });
   if (container) {
-    items.push({ value: 'ungroup', label: t('structure.ungroupSelected'), disabled: busy, testId: testId('ungroup') });
+    items.push({ value: 'ungroup', label: t('structure.ungroupSelected'), ...pending, testId: testId('ungroup') });
   }
   if (!hasOwnContent(section)) return items;
   if (surface === 'slip' && s.capabilities.can_typeset && s.textSelection?.nodeId !== nodeId) {
-    items.push({ value: 'selectBlocks', label: t('edit.selectBlocks'), disabled: busy, testId: testId('selectBlocks') });
+    items.push({ value: 'selectBlocks', label: t('edit.selectBlocks'), ...pending, testId: testId('selectBlocks') });
   }
   if (surface === 'row') {
     const printed = printedNodeIds(structure.volumes);
     const included = printed.size === 0 || printed.has(nodeId);
     items.push(
       included
-        ? { value: 'exclude', label: t('section.excludeFromPrint'), disabled: busy, testId: testId('exclude') }
-        : { value: 'include', label: t('section.includeInPrint'), disabled: busy, testId: testId('include') },
+        ? { value: 'exclude', label: t('section.excludeFromPrint'), ...pending, testId: testId('exclude') }
+        : { value: 'include', label: t('section.includeInPrint'), ...pending, testId: testId('include') },
     );
   }
   return items;

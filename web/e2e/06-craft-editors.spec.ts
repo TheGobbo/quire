@@ -1852,3 +1852,46 @@ test.describe('Bulk text scope', () => {
     await expect(id('text-edit-view')).toContainText('"One..."');
   });
 });
+
+test('proofing pings each explicit arrival, including repeats, and respects reduced motion', async ({ page }) => {
+  await openStudio(page);
+  const id = (name: string) => page.getByTestId(name);
+  await id('input-import-file').setInputFiles({
+    name: 'shore.md', mimeType: 'text/markdown', buffer: Buffer.from('# Shore\n\n"Wait," she said. "Listen."'),
+  });
+  await id('view-mode-edit').click();
+  await dismissVisibleNotices(page);
+  await id('ribbon-smart-typography').click();
+  const paper = id('proofing-paper');
+  const current = paper.locator('mark[aria-current=true]');
+  await expect(current).toHaveText('"');
+  await paper.evaluate((el) => {
+    el.addEventListener('animationstart', (event) => {
+      if (event instanceof AnimationEvent && event.pseudoElement === '::before') {
+        el.dataset.pings = String(Number(el.dataset.pings ?? 0) + 1);
+      }
+    });
+  });
+  const glyphs = () => paper.locator('mark').evaluateAll((marks) => marks.map((mark) => {
+    const { x, y, width } = mark.getBoundingClientRect();
+    return [x, y, width];
+  }));
+  await current.click();
+  await expect(paper).toHaveAttribute('data-pings', '1');
+  await current.click();
+  await expect(paper).toHaveAttribute('data-pings', '2');
+  await id('diff-card-1-0').locator('button:not([role="checkbox"])').first().click();
+  await expect(paper).toHaveAttribute('data-pings', '3');
+  const before = await glyphs();
+  await page.keyboard.press('ArrowRight');
+  await expect(paper).toHaveAttribute('data-pings', '4');
+  await expect(id('proof-position')).toHaveText('2 / 4');
+  expect(await glyphs()).toEqual(before);
+  await id('proof-skip').click();
+  await expect(current).toHaveCSS('outline-style', 'dashed');
+  await id('proof-skip').click();
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await id('proof-next').press('ArrowLeft');
+  await expect(id('proof-position')).toHaveText('1 / 4');
+  expect(await current.evaluate((el) => getComputedStyle(el, '::before').animationName)).toBe('none');
+});

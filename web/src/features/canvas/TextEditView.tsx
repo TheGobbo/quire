@@ -52,6 +52,8 @@ import {
   modalDialogOpen,
   QButton,
   QCheckbox,
+  type CheckboxMeta,
+  useRangeSelection,
   QTextarea,
   scrollElementIntoContainer,
   useCoarsePointer,
@@ -283,7 +285,7 @@ interface BlockCardProps {
   t: Translate;
   locale: string;
   onOpenEditor: (nodeId: number, blockIndex: number) => void;
-  onToggleSelect: (nodeId: number, blockIndex: number, checked: boolean) => void;
+  onToggleSelect: (nodeId: number, blockIndex: number, checked: boolean, meta?: CheckboxMeta) => void;
   onToggleKeepWithNext: (nodeId: number, blockIndex: number) => Promise<void>;
   maxTitleChars: number;
   canTypeset: boolean;
@@ -774,7 +776,7 @@ const BlockCard = memo(function BlockCard({
             label={t('edit.selectBlockAria', { index: blockNumber })}
             hideLabel
             checked={isSelected}
-            onChange={(checked) => onToggleSelect(nodeId, block.index, checked)}
+            onChange={(checked, meta) => onToggleSelect(nodeId, block.index, checked, meta)}
           />
         </div>
       ) : keptWithNext && (
@@ -1501,15 +1503,18 @@ export function TextEditView({
     });
   }, [storeApi, setTextReadingBlock]);
 
+  const blockIds = useMemo(() => activeChapter?.blocks.map((block) => block.index) ?? [], [activeChapter?.blocks]);
+  const { range, resetAnchor } = useRangeSelection(blockIds, chapterNodeId);
+  useLayoutEffect(() => {
+    if (!selecting) resetAnchor();
+  }, [selecting, resetAnchor]);
   const toggleSelect = useCallback(
-    (nodeId: number, idx: number, checked: boolean) => {
+    (nodeId: number, idx: number, checked: boolean, meta?: CheckboxMeta) => {
       const cur = storeApi.getState().textSelection;
-      const next = new Set(cur && cur.nodeId === nodeId ? cur.indices : []);
-      if (checked) next.add(idx);
-      else next.delete(idx);
+      const next = range(idx, checked, meta).update(cur?.nodeId === nodeId ? cur.indices : []);
       setTextSelection({ nodeId, indices: [...next].sort((a, b) => a - b) });
     },
-    [storeApi, setTextSelection],
+    [range, storeApi, setTextSelection],
   );
 
   const imageByAsset = useMemo(
