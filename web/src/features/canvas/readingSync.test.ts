@@ -2,11 +2,13 @@ import { describe, expect, it } from 'vitest';
 import type { BookDiagnostics, SignaturePlan, StructureReport } from '@/client/types';
 import {
   blockIndexToSpreadPage,
+  chapterForSheetPages,
   chapterForSpreadPage,
   compileLandingPage,
   isAtBookOpening,
   parseDraftKey,
   pickFirstDraftTarget,
+  selectionPageInput,
   sheetIndexForTargetPage,
   sourcePagesOnSheet,
   spreadPageToBlockIndex,
@@ -267,6 +269,88 @@ describe('readingSync', () => {
 
     // Excluded chapter has no compiled target page.
     expect(targetPageForSelection({ diagnostics: diag, structure, nodeId: 30 })).toBeNull();
+
+    // selectionPageInput suppresses Quick Preview offset by default (explicit selectNode)
+    // and applies it only when includePreviewOffset is explicitly requested.
+    const snapshot = {
+      diagnostics: diag,
+      structure,
+      activeVolumeId: 1,
+      selectedNodeId: 10,
+      activeChapter: { node_id: 10, total_blocks: 10 },
+      activeSpreadPage: 1,
+      previewSpreadPage: 3,
+      chapterPreview: { node_id: 10 },
+    };
+    expect(targetPageForSelection(selectionPageInput(snapshot))).toMatchObject({
+      kind: 'chapter',
+      page: 3,
+    });
+    expect(
+      targetPageForSelection(selectionPageInput(snapshot, { includePreviewOffset: true })),
+    ).toMatchObject({ kind: 'chapter', page: 5 });
+  });
+
+  it('resolves exact printed sheet chapters without inventing excluded facing pages (folio range 2,7,10,17)', () => {
+    const plan: SignaturePlan = {
+      ...makeDiagnostics().signature_plan,
+      sheets_per_sig: [1],
+      minimum_sheets: 1,
+      total_sheets: 1,
+      logical_pages: 4,
+      padded_pages: 4,
+      pages_per_sheet: 4,
+      blank_pages: 0,
+      trailing_blank_pages: 0,
+      // Custom folio range: 2,7,10,17 -> Front has [2, 17], Back has [7, 10].
+      source_page_indices: [1, 6, 9, 16],
+    };
+    const diag: BookDiagnostics = {
+      ...makeDiagnostics(),
+      total_pages: 20,
+      blank_verso_pages: [2, 7, 10],
+      signature_plan: plan,
+      chapters: [
+        {
+          node_id: 10,
+          title: 'Absent Facing Chapter',
+          start_page: 3,
+          end_page: 6,
+          page_span: 4,
+          trailing_lines: 10,
+          trailing_fill_ratio: 0.5,
+        },
+        {
+          node_id: 40,
+          title: 'Printed Sheet Chapter',
+          start_page: 17,
+          end_page: 20,
+          page_span: 4,
+          trailing_lines: 10,
+          trailing_fill_ratio: 0.5,
+        },
+      ],
+    };
+
+    const front = sourcePagesOnSheet(plan, 0, 'duplex', true);
+    expect(front).toEqual({ sidePages: [2, 17], sheetPages: [2, 7, 10, 17] });
+    // Print resolves printed page 17 on Front instead of inventing absent facing page 3.
+    expect(chapterForSheetPages(diag, front.sidePages, front.sheetPages)).toEqual({
+      chapter: diag.chapters[1],
+      page: 17,
+    });
+    // Back side [7, 10] has no chapter of its own, so it falls back to printed page 17 on the sheet.
+    const back = sourcePagesOnSheet(plan, 1, 'duplex', true);
+    expect(back).toEqual({ sidePages: [7, 10], sheetPages: [2, 7, 10, 17] });
+    expect(chapterForSheetPages(diag, back.sidePages, back.sheetPages)).toEqual({
+      chapter: diag.chapters[1],
+      page: 17,
+    });
+    // Design (Spread) keeps its facing-page fallback for blank verso page 2 -> page 3.
+    expect(chapterForSpreadPage(diag, 2)).toEqual({
+      chapter: diag.chapters[0],
+      page: 3,
+    });
   });
 
   it('maps target pages to sheets across duplex modes, source_page_indices (!1), and decodes sheet pages back', () => {

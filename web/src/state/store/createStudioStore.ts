@@ -32,6 +32,7 @@ import { createStructureSlice } from './structureSlice';
 import type {
   I18nBridge,
   SliceSet,
+  StorageLike,
   StoreInternals,
   StudioDeps,
   StudioRuntime,
@@ -41,12 +42,26 @@ import type {
 } from './types';
 import { createUiSlice } from './uiSlice';
 
+export type ReloadBlockReason = 'drafts' | 'save_failed' | 'deleted' | 'busy' | 'unsaved' | 'changed';
+
+export interface ReloadSnapshot {
+  projectGen: number;
+  editRevision: number;
+}
+
+export type ReloadAuthorization =
+  | { ok: true; snapshot: ReloadSnapshot }
+  | { ok: false; reason: ReloadBlockReason; hasTextDrafts: boolean };
+
 export interface StudioStoreHandle {
   store: StoreApi<StudioStore>;
+  localStorage: StorageLike | null;
   setI18n: (i18n: I18nBridge) => void;
   setThemeBridge: (theme: ThemeBridge) => void;
   hasPendingPatches: () => boolean;
   flushBrowserSave: () => Promise<boolean>;
+  authorizeReload: (expected?: ReloadSnapshot) => ReloadAuthorization;
+  prepareForReload: () => Promise<ReloadAuthorization>;
   activate: () => void;
   dispose: () => void;
 }
@@ -127,13 +142,8 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
     impWaiters: [],
     compiledByVol: new Map(),
     importSeq: 0,
-    spreadNavSeq: 0,
-    lastSyncedSpreadSeq: 0,
     textNavSeq: 0,
-    lastSyncedTextSeq: 0,
-    sheetNavSeq: 0,
-    lastSyncedSheetSeq: 0,
-    lastNavSource: null,
+    readingDest: null,
     textScrollToken: 0,
     textReadingBlockByNode: new Map(),
     textDraftBases: new Map(),
@@ -167,6 +177,9 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
   let clearPendingPatchesFn: () => void = () => {};
   let flushBrowserSave!: () => Promise<boolean>;
   let hasPendingPatchesFn: () => boolean = () => false;
+  let browserAutosavesFn: () => boolean = () => false;
+  let pendingBookWritesFn: () => Promise<void> | null = () => null;
+  let withBusyFn!: <T>(label: string, fn: () => Promise<T>, kind?: 'structural' | 'preview') => Promise<T>;
   let onDocRotatedFn: (newDocId: string) => void = () => {};
 
   const store = createStore<StudioStore>()((set, get) => {
@@ -179,6 +192,9 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
     clearPendingPatchesFn = h.clearPendingPatches;
     flushBrowserSave = h.flushBrowserSave;
     hasPendingPatchesFn = h.hasPendingPatches;
+    browserAutosavesFn = h.browserAutosaves;
+    pendingBookWritesFn = h.pendingBookWrites;
+    withBusyFn = h.withBusy;
     onDocRotatedFn = (newDocId: string) => {
       if (rt.disposed) return;
       h.cancelDraftSnapshot();
@@ -442,8 +458,125 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
   };
   attachDocRotation();
 
+  const authorizeReload = (expected?: ReloadSnapshot): ReloadAuthorization => {
+    const s = store.getState();
+    const textDraftCount = Object.keys(s.textDrafts).length;
+    const hasDrafts = textDraftCount > 0 || s.detachedTextDrafts.length > 0;
+    if (rt.disposed || s.serverStopped) {
+      return { ok: false, reason: 'busy', hasTextDrafts: textDraftCount > 0 };
+    }
+    if (
+      expected &&
+      (s.projectGen !== expected.projectGen || rt.editRevision !== expected.editRevision)
+    ) {
+      return {
+        ok: false,
+        reason: hasDrafts ? 'drafts' : 'changed',
+        hasTextDrafts: textDraftCount > 0,
+      };
+    }
+    if (hasDrafts) {
+      return { ok: false, reason: 'drafts', hasTextDrafts: textDraftCount > 0 };
+    }
+    if (
+      rt.opening ||
+      rt.explicitSave ||
+      pendingBookWritesFn() ||
+      hasPendingPatchesFn() ||
+      s.openingProject ||
+      s.savingProject
+    ) {
+      return { ok: false, reason: 'busy', hasTextDrafts: false };
+    }
+    if (s.structure) {
+      if (browserAutosavesFn()) {
+        if (s.browserSave === 'deleted') {
+          return { ok: false, reason: 'deleted', hasTextDrafts: false };
+        }
+        if (s.browserSave === 'failed') {
+          return { ok: false, reason: 'save_failed', hasTextDrafts: false };
+        }
+        if (s.browserSave !== 'saved' || rt.editRevision !== rt.savedRevision) {
+          return { ok: false, reason: 'unsaved', hasTextDrafts: false };
+        }
+      } else if (s.hasUnsavedChanges || rt.editRevision !== rt.savedRevision) {
+        return { ok: false, reason: 'unsaved', hasTextDrafts: false };
+      }
+    }
+    return {
+      ok: true,
+      snapshot: { projectGen: s.projectGen, editRevision: rt.editRevision },
+    };
+  };
+
+  const prepareForReload = async (): Promise<ReloadAuthorization> => {
+    const startGen = store.getState().projectGen;
+    const saving = rt.explicitSave;
+    const pending = pendingBookWritesFn();
+    if (pending) await pending;
+    const confirmed = !saving || (await saving);
+    const afterWait = store.getState();
+    if (rt.disposed || afterWait.serverStopped) {
+      return { ok: false, reason: 'busy', hasTextDrafts: false };
+    }
+    const textDraftCount = Object.keys(afterWait.textDrafts).length;
+    const hasDrafts = textDraftCount > 0 || afterWait.detachedTextDrafts.length > 0;
+    if (afterWait.projectGen !== startGen) {
+      return {
+        ok: false,
+        reason: hasDrafts ? 'drafts' : 'changed',
+        hasTextDrafts: textDraftCount > 0,
+      };
+    }
+    if (hasDrafts) {
+      return { ok: false, reason: 'drafts', hasTextDrafts: textDraftCount > 0 };
+    }
+    if (afterWait.structure && browserAutosavesFn()) {
+      if (afterWait.browserSave === 'deleted' && !hasPendingPatchesFn()) {
+        return { ok: false, reason: 'deleted', hasTextDrafts: false };
+      }
+      if (!confirmed && afterWait.browserSave === 'failed') {
+        return { ok: false, reason: 'save_failed', hasTextDrafts: false };
+      }
+      const needsFlush =
+        afterWait.browserSave !== 'saved' ||
+        rt.editRevision !== rt.savedRevision ||
+        hasPendingPatchesFn() ||
+        Boolean(pendingBookWritesFn());
+      if (needsFlush) {
+        const flushed = await withBusyFn(
+          deps.i18n.t('busy.browserSave'),
+          flushBrowserSave,
+          'structural',
+        );
+        if (!flushed) {
+          const afterFlush = store.getState();
+          const draftsAfter = Object.keys(afterFlush.textDrafts).length;
+          if (draftsAfter > 0 || afterFlush.detachedTextDrafts.length > 0) {
+            return { ok: false, reason: 'drafts', hasTextDrafts: draftsAfter > 0 };
+          }
+          if (afterFlush.projectGen !== startGen) {
+            return { ok: false, reason: 'changed', hasTextDrafts: false };
+          }
+          if (afterFlush.browserSave === 'deleted') {
+            return { ok: false, reason: 'deleted', hasTextDrafts: false };
+          }
+          if (afterFlush.browserSave === 'failed') {
+            return { ok: false, reason: 'save_failed', hasTextDrafts: false };
+          }
+          if (hasPendingPatchesFn() || pendingBookWritesFn() || rt.opening || rt.explicitSave) {
+            return { ok: false, reason: 'busy', hasTextDrafts: false };
+          }
+          return { ok: false, reason: 'save_failed', hasTextDrafts: false };
+        }
+      }
+    }
+    return authorizeReload({ projectGen: startGen, editRevision: rt.editRevision });
+  };
+
   return {
     store,
+    localStorage: deps.localStorage,
     setI18n: (i18n: I18nBridge) => {
       deps.i18n = i18n;
     },
@@ -452,6 +585,8 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
     },
     flushBrowserSave,
     hasPendingPatches: () => !!rt.explicitSave || hasPendingPatchesFn() || rt.editorWrites.size > 0 || rt.bookChanges > 0,
+    authorizeReload,
+    prepareForReload,
     activate: () => {
       rt.disposed = false;
       attachDocRotation();

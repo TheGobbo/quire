@@ -5,7 +5,7 @@ import {
   sheetIndexForTargetPage,
 } from '@/features/canvas/readingSync';
 import { decodeOutputSide, encodeOutputSide } from '@/features/canvas/spreadMath';
-import type { StudioState } from './types';
+import type { ReadingDestination, StudioState } from './types';
 
 /** The controls can move on before the next PDF arrives. Keep its pass and guides with the ink. */
 export type RenderedSheets = ImposedOutput & Pick<VolumeSettingsView, 'imposition' | 'imposition_summary'>;
@@ -23,7 +23,7 @@ export function sheetIndex(index: number, output: ImposedOutput) {
 
 export interface ShowSheetsOptions {
   readingBlock?: number;
-  lastNavSource?: 'spread' | 'text' | 'imposed' | null;
+  readingDest?: ReadingDestination | null;
 }
 
 function freshSheetLanding(
@@ -34,15 +34,35 @@ function freshSheetLanding(
   if (state.isPdfProject || !output.plan || !state.diagnostics) {
     return { sheetIndex: null, spreadPage: null };
   }
-  const landingPage =
-    state.canvasView === 'spread' || (opts?.lastNavSource === 'spread' && state.activeSpreadPage > 1)
-      ? Math.max(1, Math.min(state.diagnostics.total_pages, state.activeSpreadPage))
-      : compileLandingPage({
-          ...selectionPageInput(state, { readingBlock: opts?.readingBlock ?? 0 }),
-          volumeId: state.activeVolumeId,
-          activeSpreadPage: state.activeSpreadPage,
-          preservePage: false,
-        });
+  const totalPages = Math.max(1, state.diagnostics.total_pages);
+  const clamp = (page: number) => Math.max(1, Math.min(totalPages, Math.round(page)));
+  const dest = opts?.readingDest?.volId === state.activeVolumeId ? opts.readingDest : null;
+  let landingPage: number;
+  if (dest && (dest.source === 'imposed' || dest.source === 'spread') && dest.page !== undefined) {
+    landingPage = clamp(dest.page);
+  } else if (dest && dest.source === 'edit') {
+    landingPage = compileLandingPage({
+      ...selectionPageInput(state, {
+        nodeId: dest.nodeId !== undefined ? dest.nodeId : state.selectedNodeId,
+        readingBlock: dest.blockIndex ?? opts?.readingBlock ?? 0,
+      }),
+      volumeId: state.activeVolumeId,
+      activeSpreadPage: state.activeSpreadPage,
+      preservePage: false,
+    });
+  } else if (state.canvasView === 'spread') {
+    landingPage = clamp(state.activeSpreadPage);
+  } else {
+    landingPage = compileLandingPage({
+      ...selectionPageInput(state, {
+        readingBlock: opts?.readingBlock ?? 0,
+        includePreviewOffset: true,
+      }),
+      volumeId: state.activeVolumeId,
+      activeSpreadPage: state.activeSpreadPage,
+      preservePage: false,
+    });
+  }
   const resolved = sheetIndexForTargetPage(
     output.plan,
     landingPage,

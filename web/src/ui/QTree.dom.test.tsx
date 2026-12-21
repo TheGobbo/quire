@@ -253,4 +253,134 @@ describe('QTree off-screen zero mounting and StrictMode keyboard focus', () => {
 
     act(() => root.unmount());
   });
+
+  it('waits for wrapped variable-height ResizeObserver measurements before acknowledging reveal and cancels immediately on user input', async () => {
+    const observers: Array<{ cb: ResizeObserverCallback; targets: Set<Element> }> = [];
+    class MockResizeObserver {
+      private entry: { cb: ResizeObserverCallback; targets: Set<Element> };
+      constructor(cb: ResizeObserverCallback) {
+        this.entry = { cb, targets: new Set() };
+        observers.push(this.entry);
+      }
+      observe(el: Element) {
+        this.entry.targets.add(el);
+      }
+      unobserve(el: Element) {
+        this.entry.targets.delete(el);
+      }
+      disconnect() {
+        this.entry.targets.clear();
+      }
+    }
+    vi.stubGlobal('ResizeObserver', MockResizeObserver);
+
+    const scroller = document.createElement('div');
+    scroller.style.overflowY = 'auto';
+    Object.defineProperty(scroller, 'clientHeight', { configurable: true, value: 240 });
+    Object.defineProperty(scroller, 'scrollHeight', { configurable: true, value: 4000 });
+    scroller.scrollTop = 0;
+    document.body.appendChild(scroller);
+
+    const mount = document.createElement('div');
+    scroller.appendChild(mount);
+    const root = createRoot(mount);
+
+    const wrappedHeights = new Map<string, number>();
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      if (this === scroller) return domRect(0, 0, 260, 240);
+      if (
+        this.getAttribute('role') === 'tree' ||
+        this.parentElement?.getAttribute('role') === 'tree'
+      ) {
+        return domRect(0, -scroller.scrollTop, 260, 4000);
+      }
+      const key = this.dataset.qTreeRow;
+      if (key) {
+        return domRect(0, 0, 260, wrappedHeights.get(key) ?? 28);
+      }
+      return domRect(0, 0, 260, 28);
+    });
+
+    const onRevealed = vi.fn();
+    const items = makeNestedNodes(80);
+    const renderTree = (value: string | null, revealToken: number | null) => (
+      <QTree
+        items={items}
+        value={value}
+        revealToken={revealToken}
+        onRevealed={onRevealed}
+        expanded={['part-1']}
+        onChange={() => {}}
+        ariaLabel="Chapters"
+        renderItem={(node) => (
+          <QTreeItem
+            value={node.value}
+            label={node.label}
+            branch={node.children !== undefined}
+            testId={`row-${node.value}`}
+          />
+        )}
+      />
+    );
+
+    const flushFrame = () =>
+      act(async () => {
+        await new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
+      });
+
+    act(() => root.render(renderTree('ch-60', 1)));
+    // Initial scroll uses estimated 28px rows; onRevealed waits for confirmation frame.
+    const initialScrollTop = scroller.scrollTop;
+    expect(initialScrollTop).toBeGreaterThan(1000);
+    expect(onRevealed).not.toHaveBeenCalled();
+
+    // Simulate narrow-pane wrapped chapter titles above and at ch-60 expanding from 28px to 60px.
+    const rowObserver = observers.find((o) =>
+      [...o.targets].some((t) => (t as HTMLElement).dataset?.qTreeRow !== undefined),
+    )!;
+    expect(rowObserver).toBeDefined();
+    const resizedEntries: ResizeObserverEntry[] = [];
+    for (const el of rowObserver.targets) {
+      const key = (el as HTMLElement).dataset.qTreeRow;
+      if (!key) continue;
+      const num = Number(key.replace('ch-', ''));
+      if (Number.isFinite(num) && num >= 48 && num <= 60) {
+        wrappedHeights.set(key, 60);
+        resizedEntries.push({
+          target: el,
+          borderBoxSize: [{ blockSize: 60, inlineSize: 260 }],
+        } as unknown as ResizeObserverEntry);
+      }
+    }
+    act(() => {
+      rowObserver.cb(resizedEntries, {} as ResizeObserver);
+    });
+
+    // QTree must re-adjust scrollTop downward so ch-60 stays inside the 240px viewport!
+    expect(scroller.scrollTop).toBeGreaterThan(initialScrollTop + 200);
+    const ch60Slot = scroller.querySelector<HTMLElement>('[data-q-tree-row="ch-60"]')!;
+    const transformY = Number(/translateY\(([-\d.]+)px\)/.exec(ch60Slot.style.transform)?.[1] ?? '0');
+    expect(transformY - scroller.scrollTop).toBeGreaterThanOrEqual(0);
+    expect(transformY + 60 - scroller.scrollTop).toBeLessThanOrEqual(240);
+
+    // Confirmation frame now acknowledges reveal once measured bounds sit in view.
+    await flushFrame();
+    expect(onRevealed).toHaveBeenCalledExactlyOnceWith(1);
+
+    // Starting a new reveal and immediately receiving manual wheel input cancels without snapping back.
+    onRevealed.mockClear();
+    act(() => root.render(renderTree('ch-10', 2)));
+    scroller.scrollTop = 900;
+    act(() => {
+      scroller.dispatchEvent(new Event('wheel'));
+    });
+    await flushFrame();
+    expect(scroller.scrollTop).toBe(900);
+    expect(onRevealed).toHaveBeenCalledWith(2);
+
+    act(() => root.unmount());
+    vi.unstubAllGlobals();
+  });
 });

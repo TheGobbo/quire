@@ -189,9 +189,26 @@ self.addEventListener('activate', (event) => {
   );
 });
 
+async function handleSkipWaiting(event) {
+  const port = event.ports && event.ports[0];
+  // Never retire the previous build's cache while another Quire tab is still open on it:
+  // an offline tab can lazy-load an older content-hashed chunk at any point in its lifetime.
+  const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+  const sourceId = event.source && 'id' in event.source ? event.source.id : null;
+  const hasOtherTabs = sourceId
+    ? windows.some((client) => client.id !== sourceId)
+    : windows.length > 1;
+  if (hasOtherTabs) {
+    port?.postMessage({ status: 'deferred', reason: 'other_tabs' });
+    return;
+  }
+  port?.postMessage({ status: 'activating' });
+  await self.skipWaiting();
+}
+
 self.addEventListener('message', (event) => {
   if (event.data?.type === 'QUIRE_SKIP_WAITING') {
-    event.waitUntil(self.skipWaiting());
+    event.waitUntil(handleSkipWaiting(event));
     return;
   }
   const downloadOnly = event.data?.type === 'QUIRE_WARM_DOWNLOAD';

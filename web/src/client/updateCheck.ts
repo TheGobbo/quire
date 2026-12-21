@@ -11,28 +11,50 @@ export const AUTO_CHECK_UPDATES_KEY = 'quire.autoCheckUpdates';
 export const LAST_UPDATE_CHECK_KEY = 'quire.lastUpdateCheckAt';
 export const DISMISSED_UPDATE_VERSION_KEY = 'quire.dismissedUpdateVersion';
 export const UPDATE_CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000;
+const STORAGE_PROBE_KEY = 'quire.updateStorageProbe';
 
-export function readAutoCheckUpdates(storage: UpdateStorage | null): boolean {
+/**
+ * Verifies that `storage` can persist and read back update preferences and throttle timestamps.
+ * Unattended startup checks fail closed when storage is blocked, read-only, or throwing.
+ */
+export function canPersistUpdateState(storage: UpdateStorage | null): boolean {
+  if (!storage) return false;
   try {
-    const raw = storage?.getItem(AUTO_CHECK_UPDATES_KEY);
-    if (raw === '0' || raw === 'false') return false;
+    storage.setItem(STORAGE_PROBE_KEY, '1');
+    const verified = storage.getItem(STORAGE_PROBE_KEY) === '1';
+    storage.removeItem(STORAGE_PROBE_KEY);
+    return verified;
   } catch {
-    // Storage unavailable: keep default enabled.
+    return false;
   }
-  return true;
 }
 
-export function writeAutoCheckUpdates(storage: UpdateStorage | null, enabled: boolean): void {
+export function readAutoCheckUpdates(storage: UpdateStorage | null): boolean {
+  if (!canPersistUpdateState(storage)) return false;
   try {
-    storage?.setItem(AUTO_CHECK_UPDATES_KEY, enabled ? '1' : '0');
+    const raw = storage!.getItem(AUTO_CHECK_UPDATES_KEY);
+    if (raw === '0' || raw === 'false') return false;
+    return true;
   } catch {
-    // Ignore storage unavailability.
+    return false;
+  }
+}
+
+export function writeAutoCheckUpdates(storage: UpdateStorage | null, enabled: boolean): boolean {
+  if (!storage) return false;
+  const expected = enabled ? '1' : '0';
+  try {
+    storage.setItem(AUTO_CHECK_UPDATES_KEY, expected);
+    return storage.getItem(AUTO_CHECK_UPDATES_KEY) === expected;
+  } catch {
+    return false;
   }
 }
 
 export function readLastUpdateCheckAt(storage: UpdateStorage | null): number | null {
+  if (!storage) return null;
   try {
-    const raw = storage?.getItem(LAST_UPDATE_CHECK_KEY);
+    const raw = storage.getItem(LAST_UPDATE_CHECK_KEY);
     if (!raw) return null;
     const parsed = Number(raw);
     return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
@@ -41,28 +63,38 @@ export function readLastUpdateCheckAt(storage: UpdateStorage | null): number | n
   }
 }
 
-export function writeLastUpdateCheckAt(storage: UpdateStorage | null, atMs: number): void {
+export function writeLastUpdateCheckAt(storage: UpdateStorage | null, atMs: number): boolean {
+  if (!storage || !Number.isFinite(atMs) || atMs <= 0) return false;
+  const expected = String(Math.floor(atMs));
   try {
-    storage?.setItem(LAST_UPDATE_CHECK_KEY, String(Math.floor(atMs)));
+    storage.setItem(LAST_UPDATE_CHECK_KEY, expected);
+    return storage.getItem(LAST_UPDATE_CHECK_KEY) === expected;
   } catch {
-    // Ignore storage unavailability.
+    return false;
   }
 }
 
 export function readDismissedUpdateVersion(storage: UpdateStorage | null): string | null {
+  if (!storage) return null;
   try {
-    const raw = storage?.getItem(DISMISSED_UPDATE_VERSION_KEY)?.trim();
+    const raw = storage.getItem(DISMISSED_UPDATE_VERSION_KEY)?.trim();
     return raw ? raw : null;
   } catch {
     return null;
   }
 }
 
-export function writeDismissedUpdateVersion(storage: UpdateStorage | null, version: string): void {
+export function writeDismissedUpdateVersion(
+  storage: UpdateStorage | null,
+  version: string,
+): boolean {
+  if (!storage) return false;
+  const expected = version.trim();
   try {
-    storage?.setItem(DISMISSED_UPDATE_VERSION_KEY, version.trim());
+    storage.setItem(DISMISSED_UPDATE_VERSION_KEY, expected);
+    return storage.getItem(DISMISSED_UPDATE_VERSION_KEY) === expected;
   } catch {
-    // Ignore storage unavailability.
+    return false;
   }
 }
 
@@ -71,8 +103,16 @@ export function isUpdateCheckDue(
   nowMs = Date.now(),
   intervalMs = UPDATE_CHECK_INTERVAL_MS,
 ): boolean {
-  const lastAt = readLastUpdateCheckAt(storage);
-  if (lastAt === null) return true;
+  if (!storage) return false;
+  let raw: string | null;
+  try {
+    raw = storage.getItem(LAST_UPDATE_CHECK_KEY);
+  } catch {
+    return false;
+  }
+  if (!raw) return true;
+  const lastAt = Number(raw);
+  if (!Number.isFinite(lastAt) || lastAt <= 0) return true;
   if (nowMs < lastAt) return true;
   return nowMs - lastAt >= intervalMs;
 }
@@ -90,7 +130,7 @@ export function isAutomatedEnvironment(): boolean {
 }
 
 export type NativeUpdateCheckOutcome =
-  | { status: 'skipped'; reason: 'disabled' | 'automated' | 'throttled' }
+  | { status: 'skipped'; reason: 'disabled' | 'automated' | 'throttled' | 'storage_unavailable' }
   | { status: 'up_to_date'; manifest: ReleaseManifest }
   | { status: 'available'; manifest: ReleaseManifest; notify: boolean }
   | { status: 'error' };
@@ -108,8 +148,9 @@ export interface NativeUpdateCheckOptions {
 }
 
 /**
- * Quiet daily update check for Local Native builds. Never throws, never logs to console, and
- * records its attempt timestamp so offline restarts do not retry repeatedly within 24 hours.
+ * Quiet daily update check for Local Native builds. Never throws, never logs to console, fails
+ * closed when storage cannot persist opt-out or throttle state, and records its attempt timestamp
+ * before fetching so offline restarts do not retry repeatedly within 24 hours.
  */
 export async function checkNativeUpdateIfDue({
   isNative,
@@ -127,11 +168,19 @@ export async function checkNativeUpdateIfDue({
   if (!ignoreAutomationGuard && isAutomatedEnvironment()) {
     return { status: 'skipped', reason: 'automated' };
   }
+  if (!canPersistUpdateState(storage)) {
+    return { status: 'skipped', reason: 'storage_unavailable' };
+  }
+  if (!readAutoCheckUpdates(storage)) {
+    return { status: 'skipped', reason: 'disabled' };
+  }
   const nowMs = now();
   if (!isUpdateCheckDue(storage, nowMs)) {
     return { status: 'skipped', reason: 'throttled' };
   }
-  writeLastUpdateCheckAt(storage, nowMs);
+  if (!writeLastUpdateCheckAt(storage, nowMs)) {
+    return { status: 'skipped', reason: 'storage_unavailable' };
+  }
   try {
     const manifest = await fetchManifest(url);
     if (compareCalVer(currentVersion, manifest.version) < 0) {

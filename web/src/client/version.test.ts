@@ -9,6 +9,10 @@ import {
   compareCalVer,
   fetchReleaseManifest,
   GITHUB_DIAGNOSTICS_TRUNCATED_NOTE,
+  isAllowedReleaseUrl,
+  parseReleaseManifest,
+  QUIRE_GITHUB_REPO_URL,
+  QUIRE_SITE_URL,
   RELEASE_MANIFEST_TIMEOUT_MS,
   type GithubIssueRuntime,
   MAX_GITHUB_ISSUE_URL_LEN,
@@ -212,6 +216,67 @@ describe('fetchReleaseManifest', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('validates optional manifest fields, enforces official HTTPS release URLs, and discards malformed asset entries', () => {
+    const validSha = 'a'.repeat(64);
+    const repoRelease = `${QUIRE_GITHUB_REPO_URL}/releases/tag/v2026.12.01`;
+    const repoDownload = `${QUIRE_GITHUB_REPO_URL}/releases/download/v2026.12.01/quire-linux.tar.gz`;
+    const siteDownload = `${QUIRE_SITE_URL}/downloads/Quire-macos-arm64.app.zip`;
+
+    expect(isAllowedReleaseUrl(repoRelease)).toBe(true);
+    expect(isAllowedReleaseUrl(repoDownload)).toBe(true);
+    expect(isAllowedReleaseUrl(siteDownload)).toBe(true);
+
+    // Reject non-HTTPS, credentials, unexpected hosts, other GitHub repos, and traversal.
+    for (const bad of [
+      'http://bookbinder.party/release.json',
+      'javascript:alert(1)',
+      'https://evil.example/quire.zip',
+      `https://user:pass@bookbinder.party/quire.zip`,
+      'https://github.com/other-org/other-repo/releases/tag/v1',
+      `${QUIRE_GITHUB_REPO_URL}/releases/../../other-org/other-repo/releases/tag/v1`,
+      `${QUIRE_GITHUB_REPO_URL}/issues/1`,
+    ]) {
+      expect(isAllowedReleaseUrl(bad), bad).toBe(false);
+    }
+
+    const parsed = parseReleaseManifest({
+      version: ' 2026.12.01 ',
+      published_at: 12345, // malformed -> dropped
+      notes: { text: 'not a string' }, // malformed -> dropped
+      release_url: 'https://evil.example/releases', // untrusted -> dropped
+      assets: {
+        linux_x86_64: { filename: 'quire-linux.tar.gz', url: repoDownload, sha256: validSha.toUpperCase() },
+        macos_arm64: { filename: 'Quire-macos-arm64.app.zip', url: siteDownload, sha256: '' },
+        macos_x86_64: { filename: '../escape.zip', url: repoDownload, sha256: validSha }, // traversal -> dropped
+        windows_x86_64: { filename: 'quire-win.zip', url: 'https://evil.example/win.zip', sha256: validSha }, // untrusted -> dropped
+      },
+    });
+
+    expect(parsed).toEqual({
+      version: '2026.12.01',
+      assets: {
+        linux_x86_64: { filename: 'quire-linux.tar.gz', url: repoDownload, sha256: validSha },
+        macos_arm64: { filename: 'Quire-macos-arm64.app.zip', url: siteDownload, sha256: '' },
+      },
+    });
+
+    // Rejects assets with malformed non-empty sha256 hashes while preserving valid release_url & notes.
+    const withBadHash = parseReleaseManifest({
+      version: '2026.12.01',
+      notes: 'Clean release notes',
+      release_url: repoRelease,
+      assets: {
+        linux_x86_64: { filename: 'quire-linux.tar.gz', url: repoDownload, sha256: 'deadbeef' },
+      },
+    });
+    expect(withBadHash).toEqual({
+      version: '2026.12.01',
+      notes: 'Clean release notes',
+      release_url: repoRelease,
+      assets: {},
+    });
   });
 
   it('is served cross-origin and uncached, so the native Studio always reads the current release', () => {

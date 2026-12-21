@@ -745,19 +745,26 @@ function ChaptersView({
     loadAllTreeNodes,
     canvasView,
     compiledDiagnostics,
-  } = useStudioShallow((s) => ({
-    activeVolumeId: s.activeVolumeId,
-    pendingVolumeId: s.pendingVolumeId,
-    selectedNodeId: s.selectedNodeId,
-    nodeMatchCounts: s.editTool.nodeMatchCounts,
-    selectNode: s.selectNode,
-    selectVolume: s.selectVolume,
-    setNodeExcluded: s.setNodeExcluded,
-    loadMoreTreeNodes: s.loadMoreTreeNodes,
-    loadAllTreeNodes: s.loadAllTreeNodes,
-    canvasView: s.canvasView,
-    compiledDiagnostics: s.canvasView === 'edit' ? null : s.diagnostics,
-  }));
+    impositionDuplex,
+    impositionReverseBacks,
+  } = useStudioShallow((s) => {
+    const activeImposition = selectCurrentSheets(s)?.imposition ?? s.volumeSettings?.imposition;
+    return {
+      activeVolumeId: s.activeVolumeId,
+      pendingVolumeId: s.pendingVolumeId,
+      selectedNodeId: s.selectedNodeId,
+      nodeMatchCounts: s.editTool.nodeMatchCounts,
+      selectNode: s.selectNode,
+      selectVolume: s.selectVolume,
+      setNodeExcluded: s.setNodeExcluded,
+      loadMoreTreeNodes: s.loadMoreTreeNodes,
+      loadAllTreeNodes: s.loadAllTreeNodes,
+      canvasView: s.canvasView,
+      compiledDiagnostics: s.canvasView === 'edit' ? null : s.diagnostics,
+      impositionDuplex: activeImposition?.duplex_mode ?? 'duplex',
+      impositionReverseBacks: activeImposition?.reverse_manual_backs ?? true,
+    };
+  });
   const [signaturesOpen, setSignaturesOpen] = useState(true);
   // Reveal the active chapter on mount (reopening Chapters tab, drawer, or new project) and
   // whenever `selectedNodeId` changes, never when the same selected row merely moves between
@@ -788,8 +795,11 @@ function ChaptersView({
     [compiledDiagnostics],
   );
   const sigByPage = useMemo(
-    () => (canvasView === 'imposed' && sigPlan ? signatureBySourcePage(sigPlan) : null),
-    [canvasView, sigPlan],
+    () =>
+      canvasView === 'imposed' && sigPlan
+        ? signatureBySourcePage(sigPlan, impositionDuplex, impositionReverseBacks)
+        : null,
+    [canvasView, sigPlan, impositionDuplex, impositionReverseBacks],
   );
   const showMatchBadges = Object.keys(nodeMatchCounts).length > 0;
   const { shelves, selectedVolId, expandedIds, setExpandedIds, isBookOpen, toggleBook, excludedOpen, setExcludedOpen } =

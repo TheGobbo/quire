@@ -931,27 +931,72 @@ test.describe('Close Book, ribbon/canvas coupling, Sheets impose card & Physical
       timeout: 15_000,
     });
 
-    // Switch Manuscript -> Print and impose fresh sheets: lands past Sheet 1 (NOT Sheet 1 Front!).
+    // Switch Manuscript -> Print and impose fresh sheets: lands on Chapter 42's exact signature & sheet!
     await openTab(page, 'print');
     await page.getByTestId('ribbon-impose-view').click();
     const studio = page.locator('[data-quire-studio]');
     await expect(studio).toHaveAttribute('data-quire-compile-state', 'ready', { timeout: 45_000 });
     await expect(page.getByTestId('imposed-sheet-stage')).toBeVisible({ timeout: 30_000 });
     const imposedToolbar = page.getByTestId('imposed-toolbar');
-    const sheetNum = Number((await imposedToolbar.getAttribute('data-quire-sheet-index')) ?? '1');
-    expect(sheetNum).toBeGreaterThan(1);
+    const landedSheetNum = Number((await imposedToolbar.getAttribute('data-quire-sheet-index')) ?? '0');
+    const landedSheetSide = (await imposedToolbar.getAttribute('data-quire-sheet-side')) ?? '';
+    const ch42PrintLabel = (await ch42.textContent()) ?? '';
+    const ch42SigMatch = /Sig\.\s*(\d+)/.exec(ch42PrintLabel);
+    expect(ch42SigMatch).not.toBeNull();
+    const ch42Sig = Number(ch42SigMatch![1]);
+    await expect(imposedToolbar).toContainText(`Sig ${ch42Sig}`);
+    await expect(page.getByTestId(`sig-jump-${ch42Sig}`)).toHaveAttribute('aria-current', 'true');
 
-    // Switch Print -> Design (even with lazily fetched reading PDF): lands on Chapter 42's page (> 1).
+    // Switch Print -> Design (even with lazily fetched reading PDF): lands on Chapter 42's exact spread!
     await openTab(page, 'design');
     await expect(page.getByTestId('spread-stage')).toBeVisible({ timeout: 30_000 });
-    const spreadPage = await page.evaluate(() => window.__quireAgent.getCraftTelemetry().activeSpreadPage);
-    expect(spreadPage).toBeGreaterThan(10);
+    const ch42DesignLabel = (await ch42.textContent()) ?? '';
+    const ch42PageMatch = /p\.\s*(\d+)/.exec(ch42DesignLabel);
+    expect(ch42PageMatch).not.toBeNull();
+    const exactCh42Page = Number(ch42PageMatch![1]);
+    const expectedSpreadLeft = exactCh42Page <= 1 ? 1 : exactCh42Page % 2 === 0 ? exactCh42Page : exactCh42Page - 1;
+    const spreadToolbar = page.getByTestId('spread-toolbar');
+    const leftPage = Number((await spreadToolbar.getAttribute('data-quire-spread-left-page')) ?? '0');
+    const rightPage = Number((await spreadToolbar.getAttribute('data-quire-spread-right-page')) ?? '0');
+    expect([leftPage, rightPage]).toContain(exactCh42Page);
+    expect(leftPage).toBe(expectedSpreadLeft);
+    expect(await page.evaluate(() => window.__quireAgent.getCraftTelemetry().activeSpreadPage)).toBe(
+      expectedSpreadLeft,
+    );
 
-    // Manual sidebar scroll back to top must stay put when switching views without changing chapter.
+    // Passive Design -> Print -> Design round trip keeps the exact rendered sheet, side, and spread,
+    // and clicking Chapter 42 on Print confirms landedSheetNum/landedSheetSide hold exactCh42Page.
+    await openTab(page, 'print');
+    await expect(page.getByTestId('imposed-sheet-stage')).toBeVisible({ timeout: 30_000 });
+    expect(Number((await imposedToolbar.getAttribute('data-quire-sheet-index')) ?? '0')).toBe(
+      landedSheetNum,
+    );
+    expect(await imposedToolbar.getAttribute('data-quire-sheet-side')).toBe(landedSheetSide);
+    await expect(imposedToolbar).toContainText(`Sig ${ch42Sig}`);
+
+    await ch42.click();
+    await expect(page.getByTestId('toast-neutral')).toContainText(`p. ${exactCh42Page}`);
+    await expect(page.getByTestId('toast-neutral')).toContainText(`Sheet ${landedSheetNum}`);
+    expect(Number((await imposedToolbar.getAttribute('data-quire-sheet-index')) ?? '0')).toBe(
+      landedSheetNum,
+    );
+    expect(await imposedToolbar.getAttribute('data-quire-sheet-side')).toBe(landedSheetSide);
+
+    await openTab(page, 'design');
+    await expect(page.getByTestId('spread-stage')).toBeVisible({ timeout: 30_000 });
+    expect(await page.evaluate(() => window.__quireAgent.getCraftTelemetry().activeSpreadPage)).toBe(
+      expectedSpreadLeft,
+    );
+
+    // Manual sidebar scroll back to top must stay put when returning to Manuscript, while preserving Chapter 42 identity.
     await page.getByTestId('left-pane-scroll').evaluate((el) => {
       el.scrollTop = 0;
     });
     await openTab(page, 'manuscript');
+    await expect(page.getByTestId('block-prose-42-0')).toContainText('Revised paragraph one', {
+      timeout: 15_000,
+    });
+    await expect(ch42).toHaveAttribute('aria-selected', 'true');
     const scrollAfter = await page.getByTestId('left-pane-scroll').evaluate((el) => el.scrollTop);
     expect(scrollAfter).toBe(0);
   });

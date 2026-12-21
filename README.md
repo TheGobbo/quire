@@ -81,7 +81,7 @@ line are in [FOUNDATION.md](FOUNDATION.md#6-deliberate-tradeoffs--decision-ancho
 - **Not a prepress RIP or printer driver.** No PDF/X-4, spot colors, or CUPS/IPP.
 - **Not a cover, case, or non-folded binding tool.** Sewn folded signatures only.
 - **Not a font or clipart pack.** A few open-source book fonts; bring your own fonts and art.
-- **No telemetry or silent updates.** The desktop app checks for updates only when you ask.
+- **No telemetry or silent installs.** The desktop app checks `https://bookbinder.party/release.json` at most once a day on startup (opt out in Settings) and never downloads or installs updates automatically.
 - **Browser Mode is not for very large books.** Use the desktop app for 3,000+ chapters.
 
 Known limit: Bengali and Thai print correctly, but copying or searching that text in a PDF can give

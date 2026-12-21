@@ -2,8 +2,9 @@ import { readWorkspaceMeta } from '../scripts/workspace-meta.mjs';
 import { expect, type Locator, type Page, test } from './test';
 import { openOptionsSection } from './helpers';
 
-const { calVer: currentVersion } = readWorkspaceMeta();
+const { calVer: currentVersion, repository } = readWorkspaceMeta();
 const futureVersion = '2099.01.01';
+const mockSha = (hex: string) => hex.repeat(64).slice(0, 64);
 
 /** Asserts the unboxed Quire glyph renders and its mull reads darker than the leaf ink. */
 async function expectBrandGlyph(scope: Locator) {
@@ -60,23 +61,23 @@ test.describe('Studio Shell, Theme & Explicit Updates', () => {
           assets: {
             linux_x86_64: {
               filename: `quire-${mockVersion}-linux-x86_64.tar.gz`,
-              url: 'https://example.invalid/linux.tar.gz',
-              sha256: 'deadbeef',
+              url: `${repository}/releases/download/v${mockVersion}/quire-${mockVersion}-linux-x86_64.tar.gz`,
+              sha256: mockSha('a'),
             },
             macos_arm64: {
               filename: `Quire-${mockVersion}-macos-arm64.app.zip`,
-              url: 'https://example.invalid/macos-arm64.zip',
-              sha256: 'cafebabe',
+              url: `${repository}/releases/download/v${mockVersion}/Quire-${mockVersion}-macos-arm64.app.zip`,
+              sha256: mockSha('b'),
             },
             macos_x86_64: {
               filename: `Quire-${mockVersion}-macos-x86_64.app.zip`,
-              url: 'https://example.invalid/macos-x86_64.zip',
-              sha256: 'feedface',
+              url: `${repository}/releases/download/v${mockVersion}/Quire-${mockVersion}-macos-x86_64.app.zip`,
+              sha256: mockSha('c'),
             },
             windows_x86_64: {
               filename: `quire-${mockVersion}-windows-x86_64.zip`,
-              url: 'https://example.invalid/windows.zip',
-              sha256: 'baadf00d',
+              url: `${repository}/releases/download/v${mockVersion}/quire-${mockVersion}-windows-x86_64.zip`,
+              sha256: mockSha('d'),
             },
           },
         }),
@@ -190,12 +191,46 @@ test.describe('Studio Shell, Theme & Explicit Updates', () => {
     await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
   });
 
+  test('Local Native startup checks a controlled manifest once, shows the notice and dot, and silences on dismiss', async ({
+    page,
+  }, testInfo) => {
+    test.skip(testInfo.project.name !== 'local-native', 'Auto startup update checks run only in Local Native');
+    let releaseFetches = 0;
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, 'webdriver', { get: () => false, configurable: true });
+    });
+    await page.route('**/release.json', async (route) => {
+      releaseFetches += 1;
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          version: futureVersion,
+          notes: 'Controlled startup manifest',
+          release_url: `${repository}/releases/tag/v${futureVersion}`,
+        }),
+      });
+    });
+
+    await page.goto('/studio');
+    await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
+    await expect(page.getByTestId('settings-update-dot')).toBeVisible();
+    await expect(page.getByTestId('toast-neutral')).toContainText(futureVersion);
+    expect(releaseFetches).toBe(1);
+
+    // Dismissing silences this release, and throttling skips a second fetch within 24 hours.
+    await page.getByTestId('toast-neutral').getByRole('button', { name: 'Dismiss notification' }).click();
+    await page.reload();
+    await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
+    expect(releaseFetches).toBe(1);
+  });
+
   test('download keeps one releases link for missing builds and exposes platform details on demand', async ({
     page,
   }, testInfo) => {
     test.skip(testInfo.project.name !== 'browser-wasm', 'Browser loads the manifest on entry');
-    const url = 'https://example.invalid/quire.zip';
-    const releaseUrl = 'https://example.invalid/releases';
+    const url = `${repository}/releases/download/v${currentVersion}/quire-windows-x86_64.zip`;
+    const releaseUrl = `${repository}/releases/tag/v${currentVersion}`;
     const filename = 'quire-windows-x86_64.zip';
     const sha256 = '1234abcd'.repeat(8);
     const engines: string[] = [];

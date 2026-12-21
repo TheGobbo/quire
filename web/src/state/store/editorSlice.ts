@@ -23,7 +23,9 @@ import {
 } from '@/features/editReview/editReviewModel';
 import {
   blockIndexToSpreadPage,
+  chapterForSheetPages,
   chapterForSpreadPage,
+  chapterOnPage,
   isAtBookOpening,
   parseDraftKey,
   pickFirstDraftTarget,
@@ -67,6 +69,7 @@ import { outcomeUnknown, retryRead, unconfirmedWrite } from './writeRecovery';
 import type {
   ApplyBookAssetBatchResult,
   CanvasViewMode,
+  ReadingDestination,
   SliceSet,
   StoreGet,
   StoreInternals,
@@ -729,7 +732,7 @@ export function createEditorSlice(
   // A different page, selection or book revision retires the link.
   let linkedSource: {
     pick: SelectionPick;
-    seq: number;
+    dest: ReadingDestination | null;
     version: number | undefined;
     page: number;
     nodeId: number;
@@ -739,7 +742,7 @@ export function createEditorSlice(
   const linkSpreadSource = (page: number, nodeId?: number, blockIndex?: number) => {
     linkedSource = nodeId !== undefined && blockIndex !== undefined ? {
       pick: selection.snapshot(),
-      seq: rt.spreadNavSeq,
+      dest: rt.readingDest,
       version: get().structure?.state_version,
       page, nodeId, blockIndex,
     } : undefined;
@@ -755,15 +758,23 @@ export function createEditorSlice(
     const source = linkedSource;
     linkedSource = undefined;
     const exact = source && source.page === page && source.nodeId === nodeId &&
-      source.seq === rt.spreadNavSeq && source.version === get().structure?.state_version &&
+      source.dest === rt.readingDest && source.version === get().structure?.state_version &&
       selection.isPickCurrent(source.pick) ? source.blockIndex : undefined;
     const targetFor = (count: number) => exact !== undefined && exact >= 0 && exact < count
       ? exact : spreadPageToBlockIndex(page, startPage, endPage, count);
     const position = (blockIndex: number) => {
       rt.textReadingBlockByNode.set(nodeId, blockIndex);
-      rt.lastSyncedSpreadSeq = rt.spreadNavSeq;
-      rt.lastSyncedTextSeq = rt.textNavSeq;
-      rt.lastSyncedSheetSeq = rt.sheetNavSeq;
+      if (opts?.switchView !== false) {
+        rt.readingDest = {
+          volId: get().activeVolumeId,
+          source: 'edit',
+          nodeId,
+          leafId: nodeId,
+          blockIndex,
+          page,
+          applied: { edit: true, spread: true, imposed: false },
+        };
+      }
       const target = { nodeId, blockIndex, token: ++rt.textScrollToken };
       return {
         pendingTextScrollBlock: target,
@@ -810,32 +821,35 @@ export function createEditorSlice(
     const s = get();
     if (!s.structure || s.isPdfProject || !s.capabilities.can_edit_text) return;
 
-    const syncNavSeqs = () => {
-      rt.lastSyncedSpreadSeq = rt.spreadNavSeq;
-      rt.lastSyncedTextSeq = rt.textNavSeq;
-      rt.lastSyncedSheetSeq = rt.sheetNavSeq;
-    };
+    const dest = rt.readingDest?.volId === s.activeVolumeId ? rt.readingDest : null;
     const selectedLoc = s.selectedNodeId !== null ? chapterLocation(s.structure, s.selectedNodeId) : null;
     const selectedExcluded =
       selectedLoc?.volumeId === null && s.structure.volumes.some((v) => (v.node_ids?.length ?? 0) > 0);
     const activeLeafId = selectedLoc ? selectedLoc.leafId : (s.activeChapter?.node_id ?? null);
     const activeReadingBlock =
       activeLeafId !== null ? (rt.textReadingBlockByNode.get(activeLeafId) ?? 0) : 0;
+    const clampPage = (page: number) =>
+      Math.max(1, Math.min(Math.max(1, s.diagnostics?.total_pages ?? 1), Math.round(page)));
 
     if (fromView === 'spread' && toView === 'edit') {
-      const spreadMoved = rt.spreadNavSeq > rt.lastSyncedSpreadSeq;
       if (s.diagnostics && !selectedExcluded) {
-        const hit = chapterForSpreadPage(s.diagnostics, s.activeSpreadPage, s.selectedNodeId);
+        if (dest?.applied.edit) return;
+        const page = dest && !dest.applied.edit && dest.page !== undefined
+          ? clampPage(dest.page)
+          : s.activeSpreadPage;
+        const hit = chapterForSpreadPage(
+          s.diagnostics,
+          page,
+          dest?.nodeId !== undefined ? dest.nodeId : s.selectedNodeId,
+        );
         if (!hit) {
-          syncNavSeqs();
+          if (dest) dest.applied.edit = true;
           return;
         }
+        const pendingForEdit = dest !== null && !dest.applied.edit;
         const chapterChanged = s.activeChapter?.node_id !== hit.chapter.node_id;
-        if (!chapterChanged && !spreadMoved) {
-          syncNavSeqs();
-          return;
-        }
-        syncNavSeqs();
+        if (dest) dest.applied.edit = true;
+        if (!chapterChanged && !pendingForEdit) return;
         void openChapterForPage(
           hit.chapter.node_id,
           hit.page,
@@ -850,22 +864,17 @@ export function createEditorSlice(
         const previewNodeId = s.chapterPreview.node_id;
         // Quick Preview renders one chapter asynchronously; ignore a stale preview whose node
         // no longer matches the user's current selection (e.g. switching to Text before preview finishes).
-        if (s.selectedNodeId !== null && previewNodeId !== s.selectedNodeId) {
-          syncNavSeqs();
-          return;
-        }
+        if (s.selectedNodeId !== null && previewNodeId !== s.selectedNodeId) return;
         const { leafId } = chapterLocation(s.structure, previewNodeId);
+        const pendingForEdit = dest !== null && !dest.applied.edit && dest.source === 'spread';
         const chapterChanged = s.activeChapter?.node_id !== leafId;
-        if (!chapterChanged && !spreadMoved) {
-          syncNavSeqs();
-          return;
-        }
-        syncNavSeqs();
+        if (dest) dest.applied.edit = true;
+        if (!chapterChanged && !pendingForEdit) return;
         const totalPreviewPages =
           previewNodeId === leafId ? Math.max(1, s.chapterPreview.total_chapter_pages) : 1;
         const previewPage =
           previewNodeId === leafId
-            ? Math.max(1, Math.min(totalPreviewPages, s.previewSpreadPage))
+            ? Math.max(1, Math.min(totalPreviewPages, dest?.previewPage ?? s.previewSpreadPage))
             : 1;
         void openChapterForPage(leafId, previewPage, 1, totalPreviewPages, { switchView: false });
       }
@@ -873,24 +882,54 @@ export function createEditorSlice(
     }
 
     if (fromView === 'edit' && toView === 'spread') {
-      const spreadJustNavigated =
-        rt.lastNavSource === 'spread' && rt.spreadNavSeq > rt.lastSyncedSpreadSeq;
-      if (spreadJustNavigated) {
-        syncNavSeqs();
-        return;
+      // Passive return from Manuscript after landing there from Design or Print: keep the
+      // resolved Spread page instead of snapping back to a stale chapter boundary. Only skip
+      // uncompiled Quick Preview sync when the preview already shows the current selection.
+      if (dest && dest.source !== 'edit') {
+        if (s.diagnostics && !selectedExcluded) {
+          if (dest.applied.spread) {
+            if (dest.page !== undefined) {
+              const target = clampPage(dest.page);
+              if (target !== s.activeSpreadPage) set({ activeSpreadPage: target });
+            }
+            return;
+          }
+          if (dest.page !== undefined) {
+            const target = clampPage(dest.page);
+            dest.page = target;
+            dest.applied.spread = true;
+            if (target !== s.activeSpreadPage) set({ activeSpreadPage: target });
+            return;
+          }
+        } else if (
+          dest.applied.spread &&
+          (s.selectedNodeId === null || s.chapterPreview?.node_id === s.selectedNodeId)
+        ) {
+          return;
+        }
       }
+
       const ch = s.activeChapter;
       const nodeId = ch?.node_id ?? activeLeafId;
       if (nodeId === null) return;
-      const textMoved = rt.textNavSeq > rt.lastSyncedTextSeq;
+      const editDestMatches = dest !== null && dest.source === 'edit' && dest.leafId === nodeId;
+      const pendingForSpread = editDestMatches && !dest.applied.spread;
       const totalBlocks = Math.max(1, ch?.total_blocks ?? 1);
-      const readingBlock = rt.textReadingBlockByNode.get(nodeId) ?? 0;
+      const readingBlock =
+        editDestMatches && dest.blockIndex !== undefined
+          ? dest.blockIndex
+          : (rt.textReadingBlockByNode.get(nodeId) ?? 0);
 
       // When compiled diagnostics exist (even while reading PDF bytes are lazily fetched via
       // getCompiledPdf after Print or Low Memory), sync `activeSpreadPage` directly via the
       // shared target resolver whenever Text moved or Spread is pointing at a different chapter.
       const compiledTarget = !selectedExcluded
-        ? targetPageForSelection(selectionPageInput(s, { readingBlock }))
+        ? targetPageForSelection(
+            selectionPageInput(s, {
+              nodeId: editDestMatches && dest.nodeId !== undefined ? dest.nodeId : s.selectedNodeId,
+              readingBlock,
+            }),
+          )
         : null;
       if (s.diagnostics && compiledTarget) {
         const currentHit = chapterForSpreadPage(s.diagnostics, s.activeSpreadPage, s.selectedNodeId);
@@ -899,7 +938,7 @@ export function createEditorSlice(
             ? s.activeSpreadPage === compiledTarget.page
             : currentHit?.chapter.node_id === nodeId;
         const keepOpening =
-          !textMoved &&
+          !pendingForSpread &&
           s.activeSpreadPage <= 1 &&
           isAtBookOpening({
             structure: s.structure,
@@ -909,10 +948,11 @@ export function createEditorSlice(
             readingBlock,
             previewSpreadPage: 1,
           });
-        if (!keepOpening && (textMoved || !pageMatchesTarget)) {
+        if (!keepOpening && (pendingForSpread || !pageMatchesTarget)) {
           set({ activeSpreadPage: compiledTarget.page });
+          if (dest) dest.page = compiledTarget.page;
         }
-        syncNavSeqs();
+        if (dest) dest.applied.spread = true;
         return;
       }
 
@@ -926,7 +966,7 @@ export function createEditorSlice(
         pickedAt.leafId === nodeId && readingBlock === 0
       ) {
         if (s.capabilities.can_preview_chapter) {
-          syncNavSeqs();
+          if (dest) dest.applied.spread = true;
           if (s.chapterPreview?.node_id !== picked) void internals.refreshQuickPreview(s.activeVolumeId, picked);
           return;
         }
@@ -935,7 +975,7 @@ export function createEditorSlice(
       if (!s.capabilities.can_preview_chapter) return;
       const samePreviewChapter = s.chapterPreview?.node_id === nodeId;
       if (samePreviewChapter && s.chapterPreview) {
-        if (!textMoved) return;
+        if (!pendingForSpread) return;
         const totalPreviewPages = Math.max(1, s.chapterPreview.total_chapter_pages);
         const targetPage = blockIndexToSpreadPage(readingBlock, totalBlocks, 1, totalPreviewPages);
         const winStart = (s.chapterPreview.page_offset ?? 0) + 1;
@@ -943,7 +983,7 @@ export function createEditorSlice(
           winStart +
           Math.max(1, s.chapterPreview.svgs?.length ?? s.chapterPreview.rendered_pages ?? 1) -
           1;
-        syncNavSeqs();
+        if (dest) dest.applied.spread = true;
         if (targetPage >= winStart && targetPage <= winEnd) {
           set({ previewSpreadPage: targetPage });
         } else {
@@ -960,7 +1000,7 @@ export function createEditorSlice(
       if (!client) return;
       const volId = s.activeVolumeId;
       const previewPick = selection.beginPreview({ volumeId: volId, checkNodeSeq: false });
-      syncNavSeqs();
+      if (dest) dest.applied.spread = true;
       const previewPages = MEMORY_PROFILE_VIEW[s.memoryProfile].previewPages;
       void client
         .previewChapterSvg(volId, nodeId, previewPages, 0, true)
@@ -989,12 +1029,16 @@ export function createEditorSlice(
     }
 
     if (fromView === 'spread' && toView === 'imposed') {
-      if (!s.diagnostics || selectedExcluded) {
-        syncNavSeqs();
+      if (!s.diagnostics || selectedExcluded) return;
+      const sheets = selectCurrentSheets(s);
+      if (dest?.applied.imposed) {
+        if (!sheets?.plan) {
+          // Low Memory dropped imposedOutput while on Spread: let fresh impose land on `dest`.
+          dest.applied.imposed = false;
+        }
         return;
       }
-      const targetPage = Math.max(1, Math.min(s.diagnostics.total_pages, s.activeSpreadPage));
-      const sheets = selectCurrentSheets(s);
+      const targetPage = clampPage(dest?.page ?? s.activeSpreadPage);
       if (sheets?.plan) {
         const resolved = sheetIndexForTargetPage(
           sheets.plan,
@@ -1003,41 +1047,63 @@ export function createEditorSlice(
           sheets.imposition.reverse_manual_backs,
           sheets.outputPdfPages,
         );
-        if (resolved) set({ activeSheetIndex: resolved.sheetIndex });
+        if (resolved) {
+          set({ activeSheetIndex: resolved.sheetIndex });
+          if (dest) {
+            dest.sheetIndex = resolved.sheetIndex;
+            dest.applied.imposed = true;
+          }
+        }
       }
-      syncNavSeqs();
       return;
     }
 
     if (fromView === 'edit' && toView === 'imposed') {
-      const ch = s.activeChapter;
-      const nodeId = ch?.node_id ?? activeLeafId;
-      if (!s.diagnostics || selectedExcluded || nodeId === null) {
-        syncNavSeqs();
-        return;
-      }
-      const textMoved = rt.textNavSeq > rt.lastSyncedTextSeq;
-      const readingBlock = rt.textReadingBlockByNode.get(nodeId) ?? 0;
-      const target = targetPageForSelection(selectionPageInput(s, { readingBlock }));
-      if (!target) {
-        syncNavSeqs();
-        return;
-      }
-      const keepOpening =
-        !textMoved &&
-        s.activeSpreadPage <= 1 &&
-        isAtBookOpening({
-          structure: s.structure,
-          volumeId: s.activeVolumeId,
-          diagnostics: s.diagnostics,
-          nodeId: s.selectedNodeId,
-          readingBlock,
-          previewSpreadPage: 1,
-        });
-      const targetPage = keepOpening ? 1 : target.page;
+      if (!s.diagnostics || selectedExcluded) return;
       const sheets = selectCurrentSheets(s);
+      if (dest && dest.source !== 'edit' && dest.applied.imposed) {
+        if (!sheets?.plan) dest.applied.imposed = false;
+        return;
+      }
+      let targetPage: number;
+      if (dest && dest.source !== 'edit' && dest.page !== undefined) {
+        targetPage = clampPage(dest.page);
+      } else {
+        const ch = s.activeChapter;
+        const nodeId = ch?.node_id ?? activeLeafId;
+        if (nodeId === null) return;
+        const editDestMatches = dest !== null && dest.source === 'edit' && dest.leafId === nodeId;
+        const pendingForImposed = editDestMatches && !dest.applied.imposed;
+        const readingBlock =
+          editDestMatches && dest.blockIndex !== undefined
+            ? dest.blockIndex
+            : (rt.textReadingBlockByNode.get(nodeId) ?? 0);
+        const target = targetPageForSelection(
+          selectionPageInput(s, {
+            nodeId: editDestMatches && dest.nodeId !== undefined ? dest.nodeId : s.selectedNodeId,
+            readingBlock,
+          }),
+        );
+        if (!target) return;
+        const keepOpening =
+          !pendingForImposed &&
+          s.activeSpreadPage <= 1 &&
+          isAtBookOpening({
+            structure: s.structure,
+            volumeId: s.activeVolumeId,
+            diagnostics: s.diagnostics,
+            nodeId: s.selectedNodeId,
+            readingBlock,
+            previewSpreadPage: 1,
+          });
+        targetPage = keepOpening ? 1 : target.page;
+      }
       const patch: { activeSpreadPage?: number; activeSheetIndex?: number } = {};
       if (targetPage !== s.activeSpreadPage) patch.activeSpreadPage = targetPage;
+      if (dest) {
+        dest.page = targetPage;
+        dest.applied.spread = true;
+      }
       if (sheets?.plan) {
         const resolved = sheetIndexForTargetPage(
           sheets.plan,
@@ -1046,45 +1112,70 @@ export function createEditorSlice(
           sheets.imposition.reverse_manual_backs,
           sheets.outputPdfPages,
         );
-        if (resolved) patch.activeSheetIndex = resolved.sheetIndex;
+        if (resolved) {
+          patch.activeSheetIndex = resolved.sheetIndex;
+          if (dest) {
+            dest.sheetIndex = resolved.sheetIndex;
+            dest.applied.imposed = true;
+          }
+        }
       }
       if (Object.keys(patch).length > 0) set(patch);
-      syncNavSeqs();
       return;
     }
 
     if (fromView === 'imposed' && toView === 'spread') {
-      const spreadJustNavigated =
-        rt.lastNavSource === 'spread' && rt.spreadNavSeq > rt.lastSyncedSpreadSeq;
-      if (spreadJustNavigated) {
-        syncNavSeqs();
-        return;
-      }
       if (s.diagnostics && !selectedExcluded) {
+        if (dest) {
+          if (dest.applied.spread) {
+            if (dest.page !== undefined) {
+              const target = clampPage(dest.page);
+              if (target !== s.activeSpreadPage) set({ activeSpreadPage: target });
+            }
+            return;
+          }
+          let nextPage: number | null = null;
+          if (dest.page !== undefined) {
+            nextPage = clampPage(dest.page);
+          } else if (dest.source === 'imposed') {
+            const sheets = selectCurrentSheets(s);
+            if (sheets?.plan) {
+              const sheetInfo = sourcePagesOnSheet(
+                sheets.plan,
+                dest.sheetIndex ?? s.activeSheetIndex,
+                sheets.imposition.duplex_mode,
+                sheets.imposition.reverse_manual_backs,
+              );
+              const first = sheetInfo.sidePages[0] ?? sheetInfo.sheetPages[0];
+              if (first !== undefined) nextPage = clampPage(first);
+            }
+          } else if (dest.source === 'edit') {
+            const readingBlock = dest.blockIndex ?? activeReadingBlock;
+            const target = targetPageForSelection(
+              selectionPageInput(s, {
+                nodeId: dest.nodeId !== undefined ? dest.nodeId : s.selectedNodeId,
+                readingBlock,
+              }),
+            );
+            if (target) nextPage = clampPage(target.page);
+          }
+          if (nextPage !== null) {
+            dest.page = nextPage;
+            dest.applied.spread = true;
+            if (nextPage !== s.activeSpreadPage) set({ activeSpreadPage: nextPage });
+          } else {
+            dest.applied.spread = true;
+          }
+          return;
+        }
+
+        // No explicit destination recorded yet (e.g. initial open / direct state setup): keep
+        // opening at Page 1, otherwise align Spread to the selected chapter if it drifted.
         const selectedTarget = targetPageForSelection(
           selectionPageInput(s, { readingBlock: activeReadingBlock }),
         );
-        const sheetMoved = rt.sheetNavSeq > rt.lastSyncedSheetSeq;
-        const sheets = selectCurrentSheets(s);
-        const sheetInfo = sheets?.plan
-          ? sourcePagesOnSheet(
-              sheets.plan,
-              s.activeSheetIndex,
-              sheets.imposition.duplex_mode,
-              sheets.imposition.reverse_manual_backs,
-            )
-          : null;
-        let nextPage: number | null = null;
-        if (sheetMoved && sheetInfo) {
-          if (selectedTarget && sheetInfo.sheetPages.includes(selectedTarget.page)) {
-            nextPage = selectedTarget.page;
-          } else if (sheetInfo.sidePages.length > 0 || sheetInfo.sheetPages.length > 0) {
-            nextPage = sheetInfo.sidePages[0] ?? sheetInfo.sheetPages[0]!;
-          }
-        }
-        if (nextPage === null && selectedTarget) {
+        if (selectedTarget) {
           const keepOpening =
-            !sheetMoved &&
             s.activeSpreadPage <= 1 &&
             isAtBookOpening({
               structure: s.structure,
@@ -1100,17 +1191,9 @@ export function createEditorSlice(
               ? s.activeSpreadPage === selectedTarget.page
               : currentHit?.chapter.node_id === activeLeafId;
           if (!keepOpening && !matchesSelection) {
-            const onSameSheet =
-              sheetInfo !== null && sheetInfo.sheetPages.includes(s.activeSpreadPage);
-            if (!onSameSheet || rt.lastNavSource !== 'spread') {
-              nextPage = selectedTarget.page;
-            }
+            set({ activeSpreadPage: selectedTarget.page });
           }
         }
-        if (nextPage !== null && nextPage !== s.activeSpreadPage) {
-          set({ activeSpreadPage: nextPage });
-        }
-        syncNavSeqs();
         return;
       }
       if (
@@ -1120,64 +1203,20 @@ export function createEditorSlice(
       ) {
         void internals.refreshQuickPreview(s.activeVolumeId, s.selectedNodeId);
       }
-      syncNavSeqs();
       return;
     }
 
     if (fromView === 'imposed' && toView === 'edit') {
-      if (!s.diagnostics || selectedExcluded) {
-        syncNavSeqs();
-        return;
-      }
-      const sheets = selectCurrentSheets(s);
-      const sheetMoved = rt.sheetNavSeq > rt.lastSyncedSheetSeq;
-      if (!sheets?.plan) {
-        syncNavSeqs();
-        return;
-      }
-      const selectedTarget = targetPageForSelection(
-        selectionPageInput(s, { readingBlock: activeReadingBlock }),
-      );
-      const { sidePages, sheetPages } = sourcePagesOnSheet(
-        sheets.plan,
-        s.activeSheetIndex,
-        sheets.imposition.duplex_mode,
-        sheets.imposition.reverse_manual_backs,
-      );
-      if (selectedTarget && sheetPages.includes(selectedTarget.page)) {
-        syncNavSeqs();
-        return;
-      }
-      const keepOpening =
-        !sheetMoved &&
-        s.activeSpreadPage <= 1 &&
-        isAtBookOpening({
-          structure: s.structure,
-          volumeId: s.activeVolumeId,
-          diagnostics: s.diagnostics,
-          nodeId: s.selectedNodeId,
-          readingBlock: activeReadingBlock,
-          previewSpreadPage: 1,
-        });
-      if (keepOpening) {
-        syncNavSeqs();
-        return;
-      }
-      const candidates: number[] = [];
-      if (!sheetMoved && sheetPages.includes(s.activeSpreadPage)) {
-        candidates.push(s.activeSpreadPage);
-      }
-      if (sidePages.length > 0) candidates.push(sidePages[0]!);
-      for (const page of sheetPages) {
-        if (!candidates.includes(page)) candidates.push(page);
-      }
-      const hit = candidates
-        .map((page) => chapterForSpreadPage(s.diagnostics, page, s.selectedNodeId))
-        .find((entry) => entry !== null);
-      if (hit) {
-        const chapterChanged = s.activeChapter?.node_id !== hit.chapter.node_id;
-        if (chapterChanged || sheetMoved) {
-          syncNavSeqs();
+      if (!s.diagnostics || selectedExcluded) return;
+      if (!dest || dest.applied.edit) return;
+      if (dest.source === 'spread' && dest.page !== undefined) {
+        const hit = chapterForSpreadPage(
+          s.diagnostics,
+          clampPage(dest.page),
+          dest.nodeId !== undefined ? dest.nodeId : s.selectedNodeId,
+        );
+        dest.applied.edit = true;
+        if (hit) {
           void openChapterForPage(
             hit.chapter.node_id,
             hit.page,
@@ -1185,10 +1224,56 @@ export function createEditorSlice(
             hit.chapter.end_page,
             { switchView: false },
           );
+        }
+        return;
+      }
+      if (dest.source === 'imposed') {
+        if (dest.explicitPick && dest.page !== undefined) {
+          const hit = chapterOnPage(
+            s.diagnostics.chapters,
+            clampPage(dest.page),
+            dest.leafId ?? dest.nodeId ?? s.selectedNodeId,
+          );
+          dest.applied.edit = true;
+          if (hit) {
+            void openChapterForPage(
+              hit.node_id,
+              clampPage(dest.page),
+              hit.start_page,
+              hit.end_page,
+              { switchView: false },
+            );
+          }
           return;
         }
+        const sheets = selectCurrentSheets(s);
+        if (!sheets?.plan) return;
+        const { sidePages, sheetPages } = sourcePagesOnSheet(
+          sheets.plan,
+          dest.sheetIndex ?? s.activeSheetIndex,
+          sheets.imposition.duplex_mode,
+          sheets.imposition.reverse_manual_backs,
+        );
+        // Resolve exact printed chapters on the visible side first, then on the reverse side of
+        // the same physical sheet, never inventing a facing page excluded from the imposed range.
+        const hit = chapterForSheetPages(
+          s.diagnostics,
+          sidePages,
+          sheetPages,
+          s.selectedNodeId,
+          dest.page,
+        );
+        dest.applied.edit = true;
+        if (hit) {
+          void openChapterForPage(
+            hit.chapter.node_id,
+            hit.page,
+            hit.chapter.start_page,
+            hit.chapter.end_page,
+            { switchView: false },
+          );
+        }
       }
-      syncNavSeqs();
     }
   };
 
@@ -1196,9 +1281,17 @@ export function createEditorSlice(
     const switching = internals.switchBookForNode(nodeId);
     const pick = switching ? await switching : selection.pick({ nodeId, extra: { pendingTextScrollBlock: null } });
     if (!pick || !selection.isPickCurrent(pick)) return;
-    rt.textReadingBlockByNode.set(nodeId, Math.max(0, blockIndex));
+    const clampedBlock = Math.max(0, blockIndex);
+    rt.textReadingBlockByNode.set(nodeId, clampedBlock);
     rt.textNavSeq += 1;
-    rt.lastNavSource = 'text';
+    rt.readingDest = {
+      volId: get().activeVolumeId,
+      source: 'edit',
+      nodeId,
+      leafId: nodeId,
+      blockIndex: clampedBlock,
+      applied: { edit: true, spread: false, imposed: false },
+    };
     get().switchCanvasView('edit', { syncPosition: false });
     await h.runAction(async (client) => {
       const active = get().activeChapter;
@@ -1229,7 +1322,14 @@ export function createEditorSlice(
         if (parsed) {
           rt.textReadingBlockByNode.set(parsed.nodeId, parsed.blockIndex);
           rt.textNavSeq += 1;
-          rt.lastNavSource = 'text';
+          rt.readingDest = {
+            volId: get().activeVolumeId,
+            source: 'edit',
+            nodeId: parsed.nodeId,
+            leafId: parsed.nodeId,
+            blockIndex: parsed.blockIndex,
+            applied: { edit: true, spread: false, imposed: false },
+          };
           const original = get().textDrafts[key]?.target;
           if (original) normalized = { ...normalized, target: original };
           if (!rt.textDraftBases.has(key)) {
@@ -1302,10 +1402,19 @@ export function createEditorSlice(
       fromUser = true,
     ) => {
       if (get().projectGen !== projectGen) return;
-      rt.textReadingBlockByNode.set(nodeId, Math.max(0, blockIndex));
+      const clamped = Math.max(0, blockIndex);
+      rt.textReadingBlockByNode.set(nodeId, clamped);
       if (fromUser) {
         rt.textNavSeq += 1;
-        rt.lastNavSource = 'text';
+        const s = get();
+        rt.readingDest = {
+          volId: s.activeVolumeId,
+          source: 'edit',
+          nodeId: s.selectedNodeId ?? nodeId,
+          leafId: nodeId,
+          blockIndex: clamped,
+          applied: { edit: true, spread: false, imposed: false },
+        };
       }
     },
 
@@ -1368,6 +1477,11 @@ export function createEditorSlice(
         });
       }
       state.setActiveSpreadPage(page);
+      if (rt.readingDest && nodeId !== undefined) {
+        rt.readingDest.nodeId = nodeId;
+        rt.readingDest.leafId = nodeId;
+        if (blockIndex !== undefined) rt.readingDest.blockIndex = blockIndex;
+      }
       linkSpreadSource(page, nodeId, blockIndex);
       state.switchCanvasView('spread', { syncPosition: false });
     },
@@ -1390,20 +1504,14 @@ export function createEditorSlice(
       const resume = targetView === 'edit' && !switchToEdit && !isContainer
         ? rt.textReadingBlockByNode.get(leafId) ?? 0 : 0;
       rt.textReadingBlockByNode.set(leafId, resume);
-      if (targetView === 'edit') {
-        rt.textNavSeq += 1;
-        rt.lastNavSource = 'text';
-      } else {
-        rt.lastSyncedSpreadSeq = rt.spreadNavSeq;
-        rt.lastSyncedTextSeq = rt.textNavSeq;
-        rt.lastSyncedSheetSeq = rt.sheetNavSeq;
-      }
       const occurrence = opts?.occurrence;
+      // Explicit chapter picks must never inherit a stale Quick Preview page offset.
       const target = targetPageForSelection(
         selectionPageInput(s, {
           nodeId,
           readingBlock: 0,
           occurrenceKey: occurrence?.occurrence_key,
+          includePreviewOffset: false,
         }),
       );
       const figurePage = target?.kind === 'figure' ? target.page : undefined;
@@ -1416,12 +1524,36 @@ export function createEditorSlice(
         s.switchCanvasView('spread', { syncPosition: false });
       }
 
+      if (targetView === 'edit') {
+        rt.textNavSeq += 1;
+        rt.readingDest = {
+          volId,
+          source: 'edit',
+          nodeId,
+          leafId,
+          blockIndex: resume,
+          explicitPick: true,
+          applied: { edit: true, spread: false, imposed: false },
+        };
+      }
+
       if (targetView === 'spread' && compiled && figurePage !== undefined && occurrence) {
         s.jumpToSpreadPage(figurePage, occurrence.node_id, occurrence.block_index);
         return;
       }
       if (targetView === 'spread' && targetPage !== undefined) {
         // Low Memory may still be fetching the reading PDF. It opens on this page when it lands.
+        rt.readingDest = {
+          volId,
+          source: 'spread',
+          nodeId,
+          leafId,
+          page: targetPage,
+          kind: target?.kind,
+          explicitPick: true,
+          applied: { edit: !occurrence, spread: true, imposed: false },
+        };
+        if (occurrence) linkSpreadSource(targetPage, occurrence.node_id, occurrence.block_index);
         set({ activeSpreadPage: targetPage });
       } else if (targetView === 'imposed' && targetPage !== undefined && plan) {
         const duplexMode = s.volumeSettings?.imposition.duplex_mode ?? 'duplex';
@@ -1436,6 +1568,20 @@ export function createEditorSlice(
         );
         const labelTitle =
           target?.divider?.title ?? target?.chapter?.title ?? (summary ? nodeDisplayTitle(summary) : '');
+        if (resolved) {
+          rt.readingDest = {
+            volId,
+            source: 'imposed',
+            nodeId,
+            leafId,
+            page: targetPage,
+            kind: target?.kind,
+            sheetIndex: resolved.sheetIndex,
+            explicitPick: true,
+            applied: { edit: !occurrence, spread: false, imposed: true },
+          };
+          if (occurrence) linkSpreadSource(targetPage, occurrence.node_id, occurrence.block_index);
+        }
         if (resolved && !resolved.omittedSide) {
           set({ activeSheetIndex: resolved.sheetIndex });
           const side =
@@ -1544,15 +1690,23 @@ export function createEditorSlice(
             const previewPage = previewFigure();
             const firstPage = (prev.page_offset ?? 0) + 1;
             const hasFigure = previewPage != null && previewPage >= firstPage && previewPage <= windowEnd(prev);
+            const landedPreviewPage = opts?.atEnd ? windowEnd(prev) : hasFigure ? previewPage : firstPage;
             const applied = selection.showForPick(previewPick, {
               preview: prev,
               extra: {
-                previewSpreadPage: opts?.atEnd ? windowEnd(prev) : hasFigure ? previewPage : firstPage,
+                previewSpreadPage: landedPreviewPage,
               },
             });
-            if (applied && (opts?.atEnd || hasFigure)) {
-              rt.spreadNavSeq += 1;
-              rt.lastNavSource = 'spread';
+            if (applied) {
+              rt.readingDest = {
+                volId,
+                source: 'spread',
+                nodeId,
+                leafId,
+                previewPage: landedPreviewPage,
+                explicitPick: true,
+                applied: { edit: !(opts?.atEnd || hasFigure), spread: true, imposed: false },
+              };
               if (hasFigure && occurrence && !opts?.atEnd) {
                 linkSpreadSource(previewPage, occurrence.node_id, occurrence.block_index);
               }
@@ -2132,11 +2286,18 @@ export function createEditorSlice(
         if (!switched || !selection.isPickCurrent(switched)) return;
       }
       rt.textNavSeq += 1;
-      rt.lastNavSource = 'text';
       const pick = selection.pick({
         nodeId: resolvedNodeId,
         extra: { pendingTextScrollBlock: null },
       });
+      rt.readingDest = {
+        volId: get().activeVolumeId,
+        source: 'edit',
+        nodeId: resolvedNodeId,
+        leafId: resolvedNodeId,
+        blockIndex: 0,
+        applied: { edit: true, spread: false, imposed: false },
+      };
       get().switchCanvasView('edit', { syncPosition: false });
       await h.withBusy(
         deps.i18n.t('busy.openChapter'),
@@ -2145,7 +2306,10 @@ export function createEditorSlice(
             const match = await findImageWindow(client, resolvedNodeId, assetId, () => selection.isPickCurrent(pick));
             if (!match || !selection.isPickCurrent(pick)) return;
             const { chapter, index } = match;
-            if (index !== undefined) rt.textReadingBlockByNode.set(resolvedNodeId, index);
+            if (index !== undefined) {
+              rt.textReadingBlockByNode.set(resolvedNodeId, index);
+              if (rt.readingDest?.leafId === resolvedNodeId) rt.readingDest.blockIndex = index;
+            }
             selection.showForPick(pick, {
               chapter,
               extra: index !== undefined

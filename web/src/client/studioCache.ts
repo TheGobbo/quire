@@ -1,4 +1,12 @@
-export type StudioUpdateHandler = () => void;
+export type StudioUpdateApplyResult =
+  | 'reloading'
+  | 'deferred_other_tabs'
+  | 'aborted'
+  | 'unavailable';
+
+export type StudioUpdateHandler = (opts?: {
+  canReload?: () => boolean;
+}) => Promise<StudioUpdateApplyResult>;
 
 type StudioUpdateListener = (applyUpdate: StudioUpdateHandler) => void;
 
@@ -46,22 +54,86 @@ export async function registerStudioCache(
     const waiting = registration.waiting;
     if (!waiting || !workers.controller) return;
     if (pendingUpdate?.worker === waiting) return;
-    let applied = false;
-    const apply: StudioUpdateHandler = () => {
-      if (applied) return;
-      applied = true;
-      if (pendingUpdate?.worker === waiting) pendingUpdate = null;
-      let reloaded = false;
-      const finish = () => {
-        if (reloaded) return;
-        reloaded = true;
-        reload();
-      };
-      workers.addEventListener('controllerchange', finish, { once: true });
-      waiting.postMessage({ type: 'QUIRE_SKIP_WAITING' });
-      if (waiting.state === 'activated' || waiting.state === 'redundant') {
-        finish();
+    let applying = false;
+    let activated = false;
+    const apply: StudioUpdateHandler = (applyOpts) => {
+      if (applying) return Promise.resolve('aborted');
+      const canReload = applyOpts?.canReload ?? (() => true);
+      if (waiting.state === 'redundant' && !activated) {
+        if (pendingUpdate?.worker === waiting) pendingUpdate = null;
+        return Promise.resolve('unavailable');
       }
+      if (!canReload()) {
+        return Promise.resolve('aborted');
+      }
+      if (activated || waiting.state === 'activated' || workers.controller === waiting) {
+        activated = true;
+        if (pendingUpdate?.worker === waiting) pendingUpdate = null;
+        reload();
+        return Promise.resolve('reloading');
+      }
+      applying = true;
+      return new Promise<StudioUpdateApplyResult>((resolve) => {
+        let settled = false;
+        let channel: MessageChannel | null = null;
+        const cleanup = () => {
+          applying = false;
+          workers.removeEventListener('controllerchange', onControllerChange);
+          waiting.removeEventListener('statechange', onStateChange);
+          if (channel) {
+            channel.port1.onmessage = null;
+            channel.port1.close();
+            channel = null;
+          }
+        };
+        const finish = (result: StudioUpdateApplyResult) => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          resolve(result);
+        };
+        const tryReload = () => {
+          activated = true;
+          if (!canReload()) {
+            finish('aborted');
+            return;
+          }
+          if (pendingUpdate?.worker === waiting) pendingUpdate = null;
+          finish('reloading');
+          reload();
+        };
+        const onControllerChange = () => {
+          tryReload();
+        };
+        const onStateChange = () => {
+          if (waiting.state === 'activated') {
+            tryReload();
+          } else if (waiting.state === 'redundant' && !activated) {
+            if (pendingUpdate?.worker === waiting) pendingUpdate = null;
+            finish('unavailable');
+          }
+        };
+        workers.addEventListener('controllerchange', onControllerChange);
+        waiting.addEventListener('statechange', onStateChange);
+        if (typeof MessageChannel !== 'undefined') {
+          channel = new MessageChannel();
+          channel.port1.onmessage = (event: MessageEvent) => {
+            const payload = event.data as { status?: string; reason?: string } | null;
+            if (payload?.status === 'deferred' && payload.reason === 'other_tabs') {
+              finish('deferred_other_tabs');
+            }
+          };
+          waiting.postMessage({ type: 'QUIRE_SKIP_WAITING' }, [channel.port2]);
+        } else {
+          waiting.postMessage({ type: 'QUIRE_SKIP_WAITING' });
+        }
+        if (waiting.state === 'activated') {
+          tryReload();
+        } else if (waiting.state === 'redundant') {
+          if (pendingUpdate?.worker === waiting) pendingUpdate = null;
+          finish('unavailable');
+        }
+      });
     };
     pendingUpdate = { worker: waiting, apply };
     for (const listener of updateListeners) {

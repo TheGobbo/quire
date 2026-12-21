@@ -92,6 +92,7 @@ export function QTree<N extends QTreeNode>({
   const rowPxRef = useRef(rowPx);
   const [heights, setHeights] = useState<ReadonlyMap<string, number>>(() => new Map());
   const rowElsRef = useRef<Set<HTMLDivElement>>(new Set());
+  const slotByKeyRef = useRef<Map<string, HTMLDivElement>>(new Map());
   const rowObserverRef = useRef<ResizeObserver | null>(null);
   useEffect(() => {
     if (typeof ResizeObserver === 'undefined') return;
@@ -121,10 +122,15 @@ export function QTree<N extends QTreeNode>({
   }, []);
   const observeRow = useCallback((el: HTMLDivElement | null) => {
     if (!el) return;
+    const key = el.dataset.qTreeRow;
     rowElsRef.current.add(el);
+    if (key !== undefined) slotByKeyRef.current.set(key, el);
     rowObserverRef.current?.observe(el);
     return () => {
       rowElsRef.current.delete(el);
+      if (key !== undefined && slotByKeyRef.current.get(key) === el) {
+        slotByKeyRef.current.delete(key);
+      }
       rowObserverRef.current?.unobserve(el);
     };
   }, []);
@@ -231,17 +237,21 @@ export function QTree<N extends QTreeNode>({
 
   /** Scrolls row `index` into view (`block: 'nearest'`) and mounts the rows around it. */
   const revealRow = useCallback(
-    (index: number, edgePad = 0) => {
+    (index: number, edgePad = 0): { adjusted: boolean; scrollTop: number; inView: boolean } => {
       const body = bodyRef.current;
       const scroller = scrollerRef.current;
       if (!body || !scroller || scroller.clientHeight <= 0 || index < 0 || index >= rows.length) {
-        return;
+        return { adjusted: false, scrollTop: scroller?.scrollTop ?? 0, inView: false };
       }
       const viewTop = scroller.getBoundingClientRect().top;
       const viewBottom = viewTop + scroller.clientHeight;
       const bodyTop = body.getBoundingClientRect().top;
+      const key = rows[index].item.value;
       const rowTop = bodyTop + offsetsRef.current[index] + gapBefore(index);
-      const rowBottom = bodyTop + offsetsRef.current[index + 1];
+      const slotEl = slotByKeyRef.current.get(key);
+      const measuredHeight = slotEl ? slotEl.getBoundingClientRect().height : 0;
+      const rowBottom =
+        measuredHeight > 0 ? rowTop + measuredHeight : bodyTop + offsetsRef.current[index + 1];
       const pad = edgePad > 0 ? Math.min(edgePad, Math.floor(scroller.clientHeight / 4)) : 0;
       let delta = 0;
       if (rowTop < viewTop) {
@@ -250,14 +260,25 @@ export function QTree<N extends QTreeNode>({
         delta = rowBottom - viewBottom + pad;
         if (rowTop - delta < viewTop) delta = rowTop - viewTop - pad;
       }
+      const beforeScroll = scroller.scrollTop;
       if (delta !== 0) {
-        const rawNext = Math.max(0, Math.round(scroller.scrollTop + delta));
+        const rawNext = Math.max(0, Math.round(beforeScroll + delta));
         const maxScroll = scroller.scrollHeight - scroller.clientHeight;
         scroller.scrollTop = maxScroll > 0 ? Math.min(maxScroll, rawNext) : rawNext;
       }
+      const applied = scroller.scrollTop - beforeScroll;
+      const settledTop = rowTop - applied;
+      const settledBottom = rowBottom - applied;
+      const maxScroll = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+      const clampedAtEdge =
+        (delta < 0 && scroller.scrollTop <= 0) ||
+        (delta > 0 && maxScroll > 0 && scroller.scrollTop >= maxScroll);
+      const inView =
+        clampedAtEdge || (settledTop >= viewTop - 1 && settledBottom <= viewBottom + 1);
       updateRange();
+      return { adjusted: applied !== 0, scrollTop: scroller.scrollTop, inView };
     },
-    [rows.length, gapBefore, updateRange],
+    [rows, gapBefore, updateRange],
   );
 
   const lastRevealedTokenRef = useRef<number | null>(null);
@@ -267,30 +288,181 @@ export function QTree<N extends QTreeNode>({
     onRevealedRef.current = onRevealed;
   }, [onRevealed]);
 
-  // Auto-reveal controlled selection once mounted, measured, and present in `rows`, without
-  // fighting subsequent manual scrolling once a given selection/token has been revealed.
+  // Tracks an in-flight auto-reveal until the selected row's measured rect sits inside the
+  // scrollport across ResizeObserver height updates, or cancels immediately on manual input.
+  const pendingRevealRef = useRef<{
+    key: string;
+    controlled: boolean;
+    token: number | null;
+    expectedScrollTop: number | null;
+    rafId: number | null;
+    attempts: number;
+  } | null>(null);
+
+  const finalizePendingReveal = useCallback((notify: boolean) => {
+    const pending = pendingRevealRef.current;
+    if (!pending) return;
+    if (pending.rafId !== null) {
+      window.cancelAnimationFrame(pending.rafId);
+      pending.rafId = null;
+    }
+    pendingRevealRef.current = null;
+    if (pending.controlled) {
+      lastRevealedTokenRef.current = pending.token;
+      if (notify && pending.token !== null) onRevealedRef.current?.(pending.token);
+    } else {
+      lastRevealedValueRef.current = pending.key;
+    }
+  }, []);
+
+  // Cancel any pending auto-reveal immediately on manual pointer, wheel, touch, scroll, or key input.
+  useEffect(() => {
+    const scroller = scrollerRef.current;
+    if (!scroller) return;
+    const cancel = () => {
+      if (pendingRevealRef.current) finalizePendingReveal(true);
+    };
+    const onScroll = () => {
+      const pending = pendingRevealRef.current;
+      if (!pending || pending.expectedScrollTop === null) return;
+      if (Math.abs(scroller.scrollTop - pending.expectedScrollTop) > 2) {
+        finalizePendingReveal(true);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (
+        event.key === 'ArrowUp' ||
+        event.key === 'ArrowDown' ||
+        event.key === 'PageUp' ||
+        event.key === 'PageDown' ||
+        event.key === 'Home' ||
+        event.key === 'End' ||
+        event.key === ' '
+      ) {
+        cancel();
+      }
+    };
+    scroller.addEventListener('wheel', cancel, { passive: true });
+    scroller.addEventListener('touchstart', cancel, { passive: true });
+    scroller.addEventListener('pointerdown', cancel, { passive: true });
+    scroller.addEventListener('scroll', onScroll, { passive: true });
+    scroller.addEventListener('keydown', onKeyDown);
+    return () => {
+      scroller.removeEventListener('wheel', cancel);
+      scroller.removeEventListener('touchstart', cancel);
+      scroller.removeEventListener('pointerdown', cancel);
+      scroller.removeEventListener('scroll', onScroll);
+      scroller.removeEventListener('keydown', onKeyDown);
+    };
+  }, [layoutReady, finalizePendingReveal]);
+
+  useEffect(
+    () => () => {
+      const pending = pendingRevealRef.current;
+      if (pending?.rafId !== null && pending?.rafId !== undefined) {
+        window.cancelAnimationFrame(pending.rafId);
+      }
+      pendingRevealRef.current = null;
+    },
+    [],
+  );
+
+  // Auto-reveal controlled selection once mounted, measured, and present in `rows`, re-adjusting
+  // if variable-height wrapped rows update `offsets` before the next animation frame, and
+  // immediately yielding to manual scroll without snapping back.
   useLayoutEffect(() => {
+    const controlled = revealToken !== undefined;
     if (value === null) {
-      if (revealToken === undefined) lastRevealedValueRef.current = null;
+      if (pendingRevealRef.current?.rafId != null) {
+        window.cancelAnimationFrame(pendingRevealRef.current.rafId);
+      }
+      pendingRevealRef.current = null;
+      if (!controlled) lastRevealedValueRef.current = null;
       return;
     }
     if (!layoutReady || !hasViewport) return;
-    const controlled = revealToken !== undefined;
-    if (controlled) {
-      if (revealToken === null || revealToken === lastRevealedTokenRef.current) return;
-    } else if (value === lastRevealedValueRef.current) {
-      return;
-    }
+
+    const alreadyDone = controlled
+      ? revealToken === null || revealToken === lastRevealedTokenRef.current
+      : value === lastRevealedValueRef.current;
+    if (alreadyDone) return;
+
     const index = indexOf.get(value);
     if (index === undefined) return;
-    revealRow(index, REVEAL_EDGE_PAD_PX);
-    if (controlled) {
-      lastRevealedTokenRef.current = revealToken;
-      onRevealedRef.current?.(revealToken);
+
+    const scroller = scrollerRef.current;
+    if (!scroller) return;
+
+    let pending = pendingRevealRef.current;
+    const sameTarget =
+      pending !== null &&
+      pending.key === value &&
+      pending.controlled === controlled &&
+      pending.token === (controlled ? revealToken : null);
+
+    if (sameTarget && pending !== null) {
+      // Preserve programmatic or manual scroll changes that happened before confirmation.
+      if (
+        pending.expectedScrollTop !== null &&
+        Math.abs(scroller.scrollTop - pending.expectedScrollTop) > 2
+      ) {
+        finalizePendingReveal(true);
+        return;
+      }
+      if (pending.rafId !== null) {
+        window.cancelAnimationFrame(pending.rafId);
+        pending.rafId = null;
+      }
     } else {
-      lastRevealedValueRef.current = value;
+      if (pending?.rafId != null) {
+        window.cancelAnimationFrame(pending.rafId);
+      }
+      pending = {
+        key: value,
+        controlled,
+        token: controlled ? revealToken : null,
+        expectedScrollTop: null,
+        rafId: null,
+        attempts: 0,
+      };
+      pendingRevealRef.current = pending;
     }
-  }, [value, revealToken, layoutReady, hasViewport, indexOf, revealRow]);
+
+    const res = revealRow(index, REVEAL_EDGE_PAD_PX);
+    pending.expectedScrollTop = res.scrollTop;
+
+    const confirm = () => {
+      const cur = pendingRevealRef.current;
+      if (cur !== pending) return;
+      cur.rafId = null;
+      const activeScroller = scrollerRef.current;
+      if (!activeScroller) {
+        finalizePendingReveal(true);
+        return;
+      }
+      if (
+        cur.expectedScrollTop !== null &&
+        Math.abs(activeScroller.scrollTop - cur.expectedScrollTop) > 2
+      ) {
+        finalizePendingReveal(true);
+        return;
+      }
+      const curIdx = indexOf.get(cur.key);
+      if (curIdx === undefined) {
+        finalizePendingReveal(true);
+        return;
+      }
+      const check = revealRow(curIdx, REVEAL_EDGE_PAD_PX);
+      cur.expectedScrollTop = check.scrollTop;
+      if ((check.adjusted || !check.inView) && cur.attempts < 6) {
+        cur.attempts += 1;
+        cur.rafId = window.requestAnimationFrame(confirm);
+        return;
+      }
+      finalizePendingReveal(true);
+    };
+    pending.rafId = window.requestAnimationFrame(confirm);
+  }, [value, revealToken, layoutReady, hasViewport, indexOf, offsets, revealRow, finalizePendingReveal]);
 
   /**
    * ArrowRight on an open branch and ArrowLeft to a scrolled-off parent: mount the destination row

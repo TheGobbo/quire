@@ -5,9 +5,10 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { TopBarEnd } from '@/components/TopBar';
 import { I18nProvider } from '@/i18n';
 import { createStudioStore } from '@/state/store/createStudioStore';
-import { createMockClient } from '@/state/store/testHarness';
-import { StudioLifecycle, StudioStoreContext } from '@/state/studioStore';
+import { createMockClient, makeEpubReport, makeFile } from '@/state/store/testHarness';
+import { StudioLifecycle, StudioStoreContext, useStudioShallow } from '@/state/studioStore';
 import { ThemeProvider } from '@/theme/ThemeProvider';
+import { QToastStack } from '@/ui';
 import { registerStudioCache, resetStudioUpdateForTests } from './studioCache';
 import {
   AUTO_CHECK_UPDATES_KEY,
@@ -21,7 +22,7 @@ import {
   writeLastUpdateCheckAt,
   type UpdateStorage,
 } from './updateCheck';
-import type { ReleaseManifest } from './version';
+import { DEFAULT_RELEASE_MANIFEST_URL, type ReleaseManifest } from './version';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -35,21 +36,92 @@ function memoryStorage(): UpdateStorage & { data: Map<string, string> } {
   };
 }
 
+function throwingStorage(): UpdateStorage {
+  return {
+    getItem: () => {
+      throw new Error('SecurityError');
+    },
+    setItem: () => {
+      throw new Error('QuotaExceededError');
+    },
+    removeItem: () => {
+      throw new Error('SecurityError');
+    },
+  };
+}
+
+function readOnlyStorage(): UpdateStorage {
+  return {
+    getItem: () => null,
+    setItem: () => {
+      // Silently drops writes.
+    },
+    removeItem: () => {},
+  };
+}
+
+function LiveToastStack() {
+  const { toasts, dismissToast, setToastsPaused } = useStudioShallow((s) => ({
+    toasts: s.toasts,
+    dismissToast: s.dismissToast,
+    setToastsPaused: s.setToastsPaused,
+  }));
+  return (
+    <QToastStack
+      toasts={toasts}
+      onDismiss={dismissToast}
+      onPauseChange={setToastsPaused}
+    />
+  );
+}
+
 describe('updateCheck (Local Native quiet daily check)', () => {
   afterEach(() => {
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
     resetStudioUpdateForTests();
   });
 
-  it('persists autoCheckUpdates defaulting to true and respects opt-out', () => {
+  it('persists autoCheckUpdates defaulting to true on writable storage and respects opt-out', () => {
     const storage = memoryStorage();
     expect(readAutoCheckUpdates(storage)).toBe(true);
-    writeAutoCheckUpdates(storage, false);
+    expect(writeAutoCheckUpdates(storage, false)).toBe(true);
     expect(storage.data.get(AUTO_CHECK_UPDATES_KEY)).toBe('0');
     expect(readAutoCheckUpdates(storage)).toBe(false);
-    writeAutoCheckUpdates(storage, true);
+    expect(writeAutoCheckUpdates(storage, true)).toBe(true);
     expect(storage.data.get(AUTO_CHECK_UPDATES_KEY)).toBe('1');
     expect(readAutoCheckUpdates(storage)).toBe(true);
+  });
+
+  it('fails closed when preference or throttle storage is missing, throwing, or read-only', async () => {
+    const fetchManifest = vi.fn<() => Promise<ReleaseManifest>>();
+    for (const badStorage of [null, throwingStorage(), readOnlyStorage()]) {
+      expect(readAutoCheckUpdates(badStorage)).toBe(false);
+      expect(writeAutoCheckUpdates(badStorage, false)).toBe(false);
+      expect(
+        await checkNativeUpdateIfDue({
+          isNative: true,
+          currentVersion: '2026.12.20',
+          autoCheckEnabled: true,
+          storage: badStorage,
+          fetchManifest,
+          ignoreAutomationGuard: true,
+        }),
+      ).toEqual({ status: 'skipped', reason: 'storage_unavailable' });
+    }
+    expect(fetchManifest).not.toHaveBeenCalled();
+
+    // Store setAutoCheckUpdates returns false, reverts state, and warns when storage fails.
+    const handle = createStudioStore({
+      createClient: async () => createMockClient(),
+      localStorage: throwingStorage(),
+      sessionStorage: null,
+    });
+    onTestFinished(() => handle.dispose());
+    expect(handle.store.getState().autoCheckUpdates).toBe(false);
+    expect(handle.store.getState().setAutoCheckUpdates(true)).toBe(false);
+    expect(handle.store.getState().autoCheckUpdates).toBe(false);
+    expect(handle.store.getState().toasts.some((toast) => toast.tone === 'warn')).toBe(true);
   });
 
   it('skips network fetch when opted out, non-native, or under automation guard', async () => {
@@ -212,7 +284,7 @@ describe('updateCheck (Local Native quiet daily check)', () => {
     onTestFinished(() => handle.dispose());
 
     expect(handle.store.getState().autoCheckUpdates).toBe(true);
-    handle.store.getState().setAutoCheckUpdates(false);
+    expect(handle.store.getState().setAutoCheckUpdates(false)).toBe(true);
     expect(handle.store.getState().autoCheckUpdates).toBe(false);
     expect(storage.data.get(AUTO_CHECK_UPDATES_KEY)).toBe('0');
 
@@ -222,6 +294,82 @@ describe('updateCheck (Local Native quiet daily check)', () => {
     handle.store.getState().dismissToast(toastId);
     expect(onDismiss).toHaveBeenCalledTimes(1);
     expect(handle.store.getState().toasts).toHaveLength(0);
+  });
+
+  it('exercises the real Local Native startup path through StudioLifecycle without automation bypass', async () => {
+    const originalWebdriver = Object.getOwnPropertyDescriptor(navigator, 'webdriver');
+    Object.defineProperty(navigator, 'webdriver', { value: false, configurable: true });
+    onTestFinished(() => {
+      if (originalWebdriver) Object.defineProperty(navigator, 'webdriver', originalWebdriver);
+      else delete (navigator as { webdriver?: boolean }).webdriver;
+    });
+    const storage = memoryStorage();
+    const fetchMock = vi.fn(async () =>
+      new Response(JSON.stringify({ version: '2026.12.25', notes: 'Release notes' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const client = createMockClient({
+      info: {
+        mode: 'local_native',
+        version: '2026.12.20',
+        capabilities: {
+          bookshelf: true,
+          localAssets: true,
+          localMcp: true,
+          customThemeCss: true,
+          canShutdown: true,
+          draftRecovery: false,
+        },
+      },
+    });
+    const handle = createStudioStore({
+      createClient: async () => client,
+      localStorage: storage,
+      sessionStorage: null,
+    });
+    const host = document.body.appendChild(document.createElement('div'));
+    const root = createRoot(host);
+    onTestFinished(() => {
+      act(() => root.unmount());
+      handle.dispose();
+      host.remove();
+    });
+
+    await act(async () => {
+      root.render(
+        <ThemeProvider>
+          <I18nProvider initialLocale="en">
+            <StudioStoreContext.Provider value={handle.store}>
+              <StudioLifecycle handle={handle} />
+              <TopBarEnd />
+              <LiveToastStack />
+            </StudioStoreContext.Provider>
+          </I18nProvider>
+        </ThemeProvider>,
+      );
+    });
+
+    await vi.waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(DEFAULT_RELEASE_MANIFEST_URL, expect.anything());
+      expect(host.querySelector('[data-testid="settings-update-dot"]')).not.toBeNull();
+      expect(document.body.querySelector('[data-testid="toast-neutral"]')?.textContent).toContain(
+        'Quire 2026.12.25 is available',
+      );
+    });
+
+    // Dismissing via the real QToastStack dismiss button persists the dismissed release version.
+    const dismissBtn = document.body.querySelector<HTMLButtonElement>(
+      '[data-testid="toast-neutral"] button[aria-label="Dismiss notification"]',
+    );
+    expect(dismissBtn).not.toBeNull();
+    await act(async () => {
+      dismissBtn!.click();
+    });
+    expect(storage.data.get(DISMISSED_UPDATE_VERSION_KEY)).toBe('2026.12.25');
   });
 
   it('renders the subtle accent dot on the TopBar Settings button only when a newer native release is available', async () => {
@@ -235,7 +383,7 @@ describe('updateCheck (Local Native quiet daily check)', () => {
           localMcp: true,
           customThemeCss: true,
           canShutdown: true,
-          draftRecovery: true,
+          draftRecovery: false,
         },
       },
     });
@@ -287,8 +435,19 @@ describe('updateCheck (Local Native quiet daily check)', () => {
     expect(host.querySelector('[data-testid="settings-update-dot"]')).toBeNull();
   });
 
-  it('shows one PWA Reload toast when a waiting service worker installs, and protects unsaved text drafts before reloading', async () => {
-    const waiting = Object.assign(new EventTarget(), { state: 'installed', postMessage: vi.fn() });
+  it('guards PWA reload through the real QToastStack across drafts, failed flushes, multi-tab deferral, and mid-activation edits', async () => {
+    let otherTabsOpen = false;
+    const waiting = Object.assign(new EventTarget(), {
+      state: 'installed',
+      postMessage: vi.fn((_msg: unknown, transfer?: Transferable[]) => {
+        const port = transfer?.[0] as MessagePort | undefined;
+        if (otherTabsOpen) {
+          port?.postMessage({ status: 'deferred', reason: 'other_tabs' });
+        } else {
+          port?.postMessage({ status: 'activating' });
+        }
+      }),
+    });
     const controller = { postMessage: vi.fn() };
     const registration = Object.assign(new EventTarget(), {
       waiting: waiting as unknown as ServiceWorker,
@@ -303,8 +462,72 @@ describe('updateCheck (Local Native quiet daily check)', () => {
 
     await registerStudioCache(workers as unknown as ServiceWorkerContainer, undefined, { reload });
 
+    let saveBlocked = false;
+    let releaseArchive!: () => void;
+    let holdArchive = false;
+    const client = createMockClient({
+      info: {
+        mode: 'browser_wasm',
+        version: '2026.12.20',
+        capabilities: {
+          bookshelf: false,
+          localAssets: false,
+          localMcp: false,
+          customThemeCss: false,
+          canShutdown: false,
+          draftRecovery: true,
+        },
+      },
+      inspectStructure: vi.fn(async () => makeEpubReport()),
+      importManuscript: vi.fn(async () => makeEpubReport()),
+      exportProjectArchive: vi.fn(async () => {
+        if (holdArchive) {
+          holdArchive = false;
+          await new Promise<void>((resolve) => {
+            releaseArchive = resolve;
+          });
+        }
+        return new Uint8Array([0x50, 0x4b, 0x03, 0x04]);
+      }),
+    });
+    let activeDocId: string | null = 'doc-1';
+    const browserDraftStore = {
+      list: vi.fn(async () => []),
+      load: vi.fn(async () => null),
+      save: vi.fn(async (id: string, title: string, bytes: Uint8Array) =>
+        saveBlocked
+          ? ({ kind: 'full', maxEntries: 5 } as const)
+          : ({
+              kind: 'saved',
+              entry: {
+                id,
+                title,
+                savedAtUnix: 1_700_000_000,
+                sizeBytes: bytes.byteLength,
+                sourceKind: 'epub' as const,
+                bookKey: id,
+                checkpoints: [],
+              },
+            } as const),
+      ),
+      remove: vi.fn(async () => true),
+      getActiveDocId: () => activeDocId,
+      startNewDoc: vi.fn(async () => {
+        activeDocId = 'doc-1';
+        return activeDocId;
+      }),
+      bindExistingDoc: vi.fn(async (id: string) => {
+        activeDocId = id;
+        return true;
+      }),
+      releaseActiveDoc: vi.fn(),
+      onActiveDocRotated: vi.fn(() => () => {}),
+      dispose: vi.fn(),
+    };
+
     const handle = createStudioStore({
-      createClient: async () => createMockClient(),
+      createClient: async () => client,
+      browserDraftStore: browserDraftStore as never,
       localStorage: null,
       sessionStorage: null,
     });
@@ -321,63 +544,145 @@ describe('updateCheck (Local Native quiet daily check)', () => {
         <I18nProvider initialLocale="en">
           <StudioStoreContext.Provider value={handle.store}>
             <StudioLifecycle handle={handle} />
+            <LiveToastStack />
           </StudioStoreContext.Provider>
         </I18nProvider>,
       );
     });
 
-    // Wait for mock client connection, then confirm Browser Mode receives the waiting SW update toast.
-    await act(async () => {
-      await Promise.resolve();
-      handle.store.setState({
-        ready: true,
-        runtime: {
-          mode: 'browser_wasm',
-          version: '2026.12.20',
-          capabilities: {
-            bookshelf: false,
-            localAssets: false,
-            localMcp: false,
-            customThemeCss: false,
-            canShutdown: false,
-            draftRecovery: true,
-          },
-        },
-      });
+    await vi.waitFor(() => {
+      expect(handle.store.getState().ready).toBe(true);
+      expect(document.body.querySelector('[data-testid="toast-action-neutral"]')?.textContent).toBe('Reload');
     });
-
-    const toast = handle.store.getState().toasts.find((t) => t.message === 'New version ready');
-    expect(toast).toBeDefined();
-    expect(toast?.action?.label).toBe('Reload');
 
     // Never auto-reloads on its own.
     expect(waiting.postMessage).not.toHaveBeenCalled();
     expect(reload).not.toHaveBeenCalled();
 
-    // Open text draft blocks reload cleanly and warns instead of losing work.
+    // 1) Open a book and simulate a delayed flush that fails (storage full): Reload refuses without
+    // activating SW, shows distinct save warning (NOT draft warning), and keeps a Reload retry button.
     await act(async () => {
-      handle.store.setState({
-        textDrafts: { '1:0': { value: 'Unsaved edit', format: 'plain' } },
-      });
-      toast!.action!.onClick();
+      await handle.store.getState().importManuscript(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
+      handle.store.setState({ browserSave: 'pending' });
+    });
+    saveBlocked = true;
+    holdArchive = true;
+    await act(async () => {
+      document.body.querySelector<HTMLButtonElement>('[data-testid="toast-action-neutral"]')!.click();
       await Promise.resolve();
     });
     expect(waiting.postMessage).not.toHaveBeenCalled();
-    expect(reload).not.toHaveBeenCalled();
-    expect(
-      handle.store.getState().toasts.some((t) => t.tone === 'warn' && /draft/i.test(t.message)),
-    ).toBe(true);
-
-    // Once drafts are cleared, clicking Reload posts QUIRE_SKIP_WAITING and reloads on controllerchange.
     await act(async () => {
-      handle.store.setState({ textDrafts: {} });
-      toast!.action!.onClick();
+      releaseArchive();
+      await Promise.resolve();
       await Promise.resolve();
     });
-    expect(waiting.postMessage).toHaveBeenCalledWith({ type: 'QUIRE_SKIP_WAITING' });
+    await vi.waitFor(() => {
+      const warns = [...document.body.querySelectorAll<HTMLElement>('[data-testid="toast-warn"]')];
+      const saveWarn = warns.find((el) =>
+        el.textContent?.includes('Save or export your book before reloading'),
+      );
+      expect(saveWarn).toBeDefined();
+      expect(saveWarn?.querySelector('[data-testid="toast-action-warn"]')?.textContent).toBe('Reload');
+    });
+    expect(waiting.postMessage).not.toHaveBeenCalled();
+
+    // 2) Storage clears, but an open text draft blocks Reload: distinct draft warning appears and
+    // automatically re-offers "New version ready" + "Reload" once the draft clears!
+    saveBlocked = false;
+    await act(async () => {
+      handle.store.setState({
+        browserSave: 'saved',
+        hasUnsavedChanges: false,
+        textDrafts: { '1:0': { value: 'Unsaved edit', format: 'plain' } },
+      });
+      const reloadRetryBtn = [
+        ...document.body.querySelectorAll<HTMLButtonElement>('[data-testid="toast-action-warn"]'),
+      ].find((btn) => btn.textContent === 'Reload');
+      expect(reloadRetryBtn).toBeDefined();
+      reloadRetryBtn!.click();
+      await Promise.resolve();
+    });
+    await vi.waitFor(() => {
+      const warns = [...document.body.querySelectorAll<HTMLElement>('[data-testid="toast-warn"]')];
+      const draftWarn = warns.find((el) =>
+        el.textContent?.includes('Apply or discard open text drafts before reloading'),
+      );
+      expect(draftWarn).toBeDefined();
+      expect(draftWarn?.querySelector('[data-testid="toast-action-warn"]')?.textContent).toBe(
+        'Review drafts',
+      );
+    });
+    expect(waiting.postMessage).not.toHaveBeenCalled();
+
+    // Clearing drafts automatically re-offers the Reload toast in QToastStack.
+    await act(async () => {
+      handle.store.setState({ textDrafts: {} });
+    });
+    await vi.waitFor(() => {
+      expect(document.body.querySelector('[data-testid="toast-action-neutral"]')?.textContent).toBe('Reload');
+    });
+
+    // 3) Peer tab open -> SW defers activation, warns to close other tabs, and keeps Reload retryable.
+    otherTabsOpen = true;
+    await act(async () => {
+      document.body.querySelector<HTMLButtonElement>('[data-testid="toast-action-neutral"]')!.click();
+      await new Promise((r) => setTimeout(r, 10));
+    });
+    await vi.waitFor(() => {
+      const warns = [...document.body.querySelectorAll<HTMLElement>('[data-testid="toast-warn"]')];
+      const tabsWarn = warns.find((el) =>
+        el.textContent?.includes('Close other Quire tabs before reloading'),
+      );
+      expect(tabsWarn).toBeDefined();
+      expect(tabsWarn?.querySelector('[data-testid="toast-action-warn"]')?.textContent).toBe('Reload');
+    });
     expect(reload).not.toHaveBeenCalled();
 
-    workers.dispatchEvent(new Event('controllerchange'));
+    // 4) Peer tab closed -> click Reload -> mid-activation edit arrives BEFORE controllerchange ->
+    // reload() is aborted! Clearing the draft re-offers Reload, which then reloads cleanly.
+    otherTabsOpen = false;
+    await act(async () => {
+      const retryBtn = [
+        ...document.body.querySelectorAll<HTMLButtonElement>('[data-testid="toast-action-warn"]'),
+      ].find((btn) => btn.textContent === 'Reload');
+      expect(retryBtn).toBeDefined();
+      retryBtn!.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(waiting.postMessage).toHaveBeenCalledTimes(2);
+    expect(reload).not.toHaveBeenCalled();
+
+    // Mid-activation draft appears before controllerchange fires.
+    await act(async () => {
+      handle.store.setState({
+        textDrafts: { '1:0': { value: 'Mid-activation edit', format: 'plain' } },
+      });
+      workers.dispatchEvent(new Event('controllerchange'));
+      await Promise.resolve();
+    });
+    expect(reload).not.toHaveBeenCalled();
+    await vi.waitFor(() => {
+      const warns = [...document.body.querySelectorAll<HTMLElement>('[data-testid="toast-warn"]')];
+      expect(
+        warns.some((el) =>
+          el.textContent?.includes('Apply or discard open text drafts before reloading'),
+        ),
+      ).toBe(true);
+    });
+
+    // Clearing the mid-activation draft re-offers Reload; clicking it reloads immediately on the activated SW.
+    await act(async () => {
+      handle.store.setState({ textDrafts: {} });
+    });
+    await vi.waitFor(() => {
+      expect(document.body.querySelector('[data-testid="toast-action-neutral"]')?.textContent).toBe('Reload');
+    });
+    await act(async () => {
+      document.body.querySelector<HTMLButtonElement>('[data-testid="toast-action-neutral"]')!.click();
+      await Promise.resolve();
+    });
     expect(reload).toHaveBeenCalledTimes(1);
   });
 });

@@ -168,13 +168,8 @@ export function createProjectLifecycleSlice(
     if (opts.bumpImportSeq) {
       rt.importSeq += 1;
     }
-    rt.spreadNavSeq = 0;
-    rt.lastSyncedSpreadSeq = 0;
     rt.textNavSeq = 0;
-    rt.lastSyncedTextSeq = 0;
-    rt.sheetNavSeq = 0;
-    rt.lastSyncedSheetSeq = 0;
-    rt.lastNavSource = null;
+    rt.readingDest = null;
     rt.textReadingBlockByNode.clear();
     rt.textDraftBases.clear();
 

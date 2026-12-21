@@ -2309,15 +2309,58 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
       state().setRibbonTab('design');
       expect(state().activeSpreadPage).toBe(9);
 
-      // Navigating signatures in Print (jumpToSignature(2)) and switching Print -> Design or Manuscript
-      // follows the inspected signature sheet!
+      // Navigating signatures in Print (jumpToSignature(2)) and switching Print -> Design -> Print -> Design
+      // preserves page 17 instead of snapping back to stale Chapter 87 on page 9!
       state().setRibbonTab('print');
       await state().jumpToSignature(2);
+      const sig2SheetIndex = state().activeSheetIndex;
+      state().setRibbonTab('design');
+      expect(state().activeSpreadPage).toBe(17);
+      state().setRibbonTab('print');
+      expect(state().activeSheetIndex).toBe(sig2SheetIndex);
       state().setRibbonTab('design');
       expect(state().activeSpreadPage).toBe(17);
 
+      // Low Memory re-imposition after Print (Sig 2, p. 17) -> Design (drops imposedOutput) -> Print
+      // lands back on Sig 2 / p. 17 instead of snapping back to stale selectedNodeId (Ch 87, p. 9).
+      await state().setMemoryProfile('low_memory');
+      handle.store.setState({ imposedOutput: null });
+      state().setRibbonTab('print');
+      const reimposedLowMem = await state().imposeActiveVolume();
+      expect(reimposedLowMem).not.toBeNull();
+      expect(state().activeSpreadPage).toBe(17);
+      expect(state().activeSheetIndex).toBe(sig2SheetIndex);
+      await state().setMemoryProfile('balanced');
+
+      // Same-chapter page turn in Design -> Print -> Manuscript preserves the page turn until Manuscript consumes it.
+      state().setRibbonTab('design');
+      await state().selectNode(86);
+      expect(state().activeSpreadPage).toBe(3);
+      state().setActiveSpreadPage(7);
+      state().setRibbonTab('print');
+      state().setRibbonTab('manuscript');
+      // Page 7 inside Chapter 86 (pages 3..8, 20 blocks) maps to block ceil((7 - 3) * 20 / 6) = 14.
+      await vi.waitFor(() =>
+        expect(state().pendingTextScrollBlock).toMatchObject({ nodeId: 86, blockIndex: 14 }),
+      );
+
+      // Explicit chapter selection (selectNode) never inherits a stale Quick Preview page offset.
+      state().setRibbonTab('design');
+      handle.store.setState({
+        chapterPreview: makePreview(86),
+        previewSpreadPage: 2,
+      });
+      await state().selectNode(86);
+      expect(state().activeSpreadPage).toBe(3);
+
+      // Print -> Manuscript resolves exact printed pages on the visible side first (Sheet 1 Front
+      // prints Title Page 1 and Chapter 88 page 16; Sheet 2 Front prints Chapter 86 page 3).
       state().setRibbonTab('print');
       await state().jumpToSignature(1);
+      state().setRibbonTab('manuscript');
+      await vi.waitFor(() => expect(state().activeChapter?.node_id).toBe(88));
+      state().setRibbonTab('print');
+      state().setActiveSheetIndex(2); // Sheet 2 Front: pages [3, 14]
       state().setRibbonTab('manuscript');
       await vi.waitFor(() => expect(state().activeChapter?.node_id).toBe(86));
 

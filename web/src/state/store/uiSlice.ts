@@ -1,6 +1,6 @@
 import { humanizeError } from '@/client/humanizeError';
 import type { ChapterOverridePatch, MemoryProfile } from '@/client/types';
-import { writeAutoCheckUpdates } from '@/client/updateCheck';
+import { readAutoCheckUpdates, writeAutoCheckUpdates } from '@/client/updateCheck';
 import { activeImageWarnings, collectCountedEngineWarnings } from '@/features/panels/inspectorWarnings';
 import {
   activeModalOf,
@@ -786,8 +786,13 @@ export function createUiSlice(
 
     setSelectedImageAssetId: (assetId: string | null) => set({ selectedImageAssetId: assetId }),
     setActiveSpreadPage: (page: number) => {
-      rt.spreadNavSeq += 1;
-      rt.lastNavSource = 'spread';
+      const s = get();
+      rt.readingDest = {
+        volId: s.activeVolumeId,
+        source: 'spread',
+        page,
+        applied: { edit: false, spread: true, imposed: false },
+      };
       set({ activeSpreadPage: page });
     },
     showBreakLines: () => {
@@ -797,8 +802,15 @@ export function createUiSlice(
       set({ breakCue: { token: breakCueToken, lines: diagnostics.widows_and_orphans, page, nodeId } });
     },
     setPreviewSpreadPage: (page: number) => {
-      rt.spreadNavSeq += 1;
-      rt.lastNavSource = 'spread';
+      const s = get();
+      const previewNode = s.chapterPreview?.node_id ?? s.selectedNodeId;
+      rt.readingDest = {
+        volId: s.activeVolumeId,
+        source: 'spread',
+        nodeId: previewNode,
+        previewPage: page,
+        applied: { edit: false, spread: true, imposed: false },
+      };
       set({ previewSpreadPage: page });
     },
     openSplitEditor: async (targetPages?: number) => {
@@ -858,8 +870,14 @@ export function createUiSlice(
     setDismissedOversize: (key: string | null) => set({ dismissedOversize: key }),
     setLatestRelease: (manifest) => set({ latestRelease: manifest }),
     setAutoCheckUpdates: (enabled: boolean) => {
+      const saved = writeAutoCheckUpdates(deps.localStorage, enabled);
+      if (!saved) {
+        set({ autoCheckUpdates: readAutoCheckUpdates(deps.localStorage) });
+        h.pushToast('warn', deps.i18n.t('toast.updatePrefSaveFailed'));
+        return false;
+      }
       set({ autoCheckUpdates: enabled });
-      writeAutoCheckUpdates(deps.localStorage, enabled);
+      return true;
     },
 
     pushToast: h.pushToast,

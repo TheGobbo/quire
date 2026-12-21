@@ -2,14 +2,18 @@ import React, { createContext, useContext, useEffect, useRef, useState } from 'r
 import { useStore } from 'zustand';
 import { useShallow } from 'zustand/react/shallow';
 import type { StoreApi } from 'zustand/vanilla';
-import { subscribeStudioUpdate } from '@/client/studioCache';
+import { type StudioUpdateHandler, subscribeStudioUpdate } from '@/client/studioCache';
 import { checkNativeUpdateIfDue, writeDismissedUpdateVersion } from '@/client/updateCheck';
 import { APP_VERSION } from '@/client/version';
 import { TUTORIAL_STEP_COUNT } from '@/features/tutorial/progress';
 import { useI18n } from '@/i18n';
 import { useTheme } from '@/theme/ThemeProvider';
 import { isBackDismissPopState, useBeforeUnloadGuard } from '@/ui';
-import { createStudioStore, type StudioStoreHandle } from './store/createStudioStore';
+import {
+  createStudioStore,
+  type ReloadAuthorization,
+  type StudioStoreHandle,
+} from './store/createStudioStore';
 import {
   activeModalOf,
   selectPageDesignTarget,
@@ -63,14 +67,6 @@ export {
 
 export const StudioStoreContext = createContext<StoreApi<StudioStore> | null>(null);
 
-function safeLocalStorage(): Storage | null {
-  try {
-    return typeof window !== 'undefined' ? window.localStorage : null;
-  } catch {
-    return null;
-  }
-}
-
 /** Browser-only side effects isolated here so StudioProvider itself never re-renders children. */
 export function StudioLifecycle({ handle }: { handle: StudioStoreHandle }) {
   const { t } = useI18n();
@@ -82,11 +78,25 @@ export function StudioLifecycle({ handle }: { handle: StudioStoreHandle }) {
   const autoCheckUpdates = useStore(store, (s) => s.autoCheckUpdates);
   const hasStructure = useStore(store, (s) => s.structure !== null);
   const hasDetachedText = useStore(store, (s) => s.detachedTextDrafts.length > 0);
+  const hasReloadBlocker = useStore(
+    store,
+    (s) =>
+      Object.keys(s.textDrafts).length > 0 ||
+      s.detachedTextDrafts.length > 0 ||
+      s.openingProject ||
+      s.savingProject ||
+      s.browserSave === 'pending' ||
+      s.browserSave === 'failed' ||
+      s.browserSave === 'deleted' ||
+      (s.structure !== null && s.hasUnsavedChanges),
+  );
   const canvasView = useStore(store, (s) => s.canvasView);
   const hasDiagnostics = useStore(store, (s) => s.diagnostics !== null);
   const hasCompiledPdf = useStore(store, (s) => s.compiledPdfBytes !== null);
   const activeVolumeId = useStore(store, (s) => s.activeVolumeId);
   const tutorialQueryHandledRef = useRef(false);
+  const pwaReloadApplyRef = useRef<StudioUpdateHandler | null>(null);
+  const pwaReloadDeferredRef = useRef(false);
   const tRef = useRef(t);
   useEffect(() => {
     tRef.current = t;
@@ -209,7 +219,7 @@ export function StudioLifecycle({ handle }: { handle: StudioStoreHandle }) {
   useEffect(() => {
     if (!ready || runtimeMode !== 'local_native' || !autoCheckUpdates) return;
     let cancelled = false;
-    const storage = safeLocalStorage();
+    const storage = handle.localStorage;
     void checkNativeUpdateIfDue({
       isNative: true,
       currentVersion: runtimeVersion,
@@ -229,7 +239,9 @@ export function StudioLifecycle({ handle }: { handle: StudioStoreHandle }) {
             onClick: () => store.getState().setRoute('download'),
           },
           {
-            onDismiss: () => writeDismissedUpdateVersion(storage, version),
+            onDismiss: () => {
+              writeDismissedUpdateVersion(storage, version);
+            },
           },
         );
       }
@@ -237,45 +249,94 @@ export function StudioLifecycle({ handle }: { handle: StudioStoreHandle }) {
     return () => {
       cancelled = true;
     };
-  }, [ready, runtimeMode, runtimeVersion, autoCheckUpdates, store]);
+  }, [ready, runtimeMode, runtimeVersion, autoCheckUpdates, handle, store]);
 
   // Browser PWA update notice: when a new build finishes installing while Studio is open,
-  // offer one quiet Reload toast and protect open text drafts before activating it.
+  // offer one quiet Reload toast and require a confirmed clean working copy both before
+  // activating the waiting worker and immediately before reloading on `controllerchange`.
+  const offerPwaUpdateToastRef = useRef<(applyUpdate: StudioUpdateHandler) => void>(() => {});
   useEffect(() => {
+    const showBlockedToast = (
+      auth: Extract<ReloadAuthorization, { ok: false }>,
+      applyUpdate: StudioUpdateHandler,
+    ) => {
+      const after = store.getState();
+      pwaReloadDeferredRef.current = true;
+      if (auth.reason === 'drafts') {
+        after.pushToast(
+          'warn',
+          tRef.current('toast.pwaUpdateBlockedByDrafts'),
+          auth.hasTextDrafts
+            ? {
+                label: tRef.current('replace.reviewDrafts'),
+                onClick: () => void store.getState().jumpToTextDraft(),
+              }
+            : undefined,
+        );
+        return;
+      }
+      after.pushToast('warn', tRef.current('toast.pwaUpdateBlockedBySave'), {
+        label: tRef.current('common.reload'),
+        onClick: () => void requestReload(applyUpdate),
+      });
+    };
+
+    const requestReload = async (applyUpdate: StudioUpdateHandler) => {
+      const auth = await handle.prepareForReload();
+      if (!auth.ok) {
+        showBlockedToast(auth, applyUpdate);
+        return;
+      }
+      const result = await applyUpdate({
+        canReload: () => handle.authorizeReload(auth.snapshot).ok,
+      });
+      if (result === 'reloading' || result === 'unavailable') {
+        pwaReloadDeferredRef.current = false;
+        pwaReloadApplyRef.current = null;
+        return;
+      }
+      if (result === 'deferred_other_tabs') {
+        store.getState().pushToast('warn', tRef.current('toast.pwaUpdateCloseOtherTabs'), {
+          label: tRef.current('common.reload'),
+          onClick: () => void requestReload(applyUpdate),
+        });
+        return;
+      }
+      // Mid-activation edit, draft, or project switch raced controllerchange: keep retry alive.
+      const recheck = handle.authorizeReload(auth.snapshot);
+      if (!recheck.ok) {
+        showBlockedToast(recheck, applyUpdate);
+      } else {
+        offerToast(applyUpdate);
+      }
+    };
+
+    const offerToast = (applyUpdate: StudioUpdateHandler) => {
+      const readyMessage = tRef.current('toast.pwaUpdateReady');
+      const state = store.getState();
+      if (state.toasts.some((toast) => toast.message === readyMessage)) return;
+      state.pushToast('neutral', readyMessage, {
+        label: tRef.current('common.reload'),
+        onClick: () => void requestReload(applyUpdate),
+      });
+    };
+
+    offerPwaUpdateToastRef.current = offerToast;
     if (!ready || runtimeMode !== 'browser_wasm') return;
     return subscribeStudioUpdate((applyUpdate) => {
-      const state = store.getState();
-      state.pushToast('neutral', tRef.current('toast.pwaUpdateReady'), {
-        label: tRef.current('common.reload'),
-        onClick: () => {
-          void (async () => {
-            const current = store.getState();
-            if (handle.hasPendingPatches() || current.browserSave === 'pending') {
-              await handle.flushBrowserSave();
-            }
-            const after = store.getState();
-            const textDraftCount = Object.keys(after.textDrafts).length;
-            const hasDrafts = textDraftCount > 0 || after.detachedTextDrafts.length > 0;
-            const saveUnsure = after.browserSave === 'failed' || after.browserSave === 'deleted';
-            if (hasDrafts || saveUnsure) {
-              after.pushToast(
-                'warn',
-                tRef.current('toast.pwaUpdateBlockedByDrafts'),
-                textDraftCount > 0
-                  ? {
-                      label: tRef.current('replace.reviewDrafts'),
-                      onClick: () => void store.getState().jumpToTextDraft(),
-                    }
-                  : undefined,
-              );
-              return;
-            }
-            applyUpdate();
-          })();
-        },
-      });
+      pwaReloadApplyRef.current = applyUpdate;
+      pwaReloadDeferredRef.current = false;
+      offerToast(applyUpdate);
     });
   }, [ready, runtimeMode, handle, store]);
+
+  // Once blocking drafts or save states clear after a blocked Reload attempt, re-offer Reload.
+  useEffect(() => {
+    if (!ready || runtimeMode !== 'browser_wasm') return;
+    if (!pwaReloadDeferredRef.current || hasReloadBlocker || !pwaReloadApplyRef.current) return;
+    pwaReloadDeferredRef.current = false;
+    offerPwaUpdateToastRef.current(pwaReloadApplyRef.current);
+  }, [ready, runtimeMode, hasReloadBlocker]);
 
   return null;
 }

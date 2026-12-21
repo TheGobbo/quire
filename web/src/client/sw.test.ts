@@ -26,6 +26,7 @@ function loadServiceWorker(opts: {
   previousUrls?: string[];
   waiting?: Map<string, Response>;
   waitingWorker?: Pick<ServiceWorker, 'postMessage'>;
+  windowClients?: Array<{ id: string }>;
   locales?: Record<string, string>;
   fetchImpl?: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
   putRejects?: boolean;
@@ -76,7 +77,10 @@ function loadServiceWorker(opts: {
     Response,
     registration: { active: opts.previousUrls ? {} : null, waiting: opts.waitingWorker },
     skipWaiting: vi.fn(),
-    clients: { claim: vi.fn() },
+    clients: {
+      claim: vi.fn(),
+      matchAll: vi.fn(async () => opts.windowClients ?? []),
+    },
     addEventListener: (type: string, fn: (event: unknown) => void) => {
       const list = listeners.get(type) ?? [];
       list.push(fn);
@@ -131,10 +135,20 @@ function dispatchFetch(
   return { response, waitUntils };
 }
 
-async function dispatchCacheEvent(harness: MockSwHarness, name: string, data?: unknown) {
+async function dispatchCacheEvent(
+  harness: MockSwHarness,
+  name: string,
+  data?: unknown,
+  extra?: { source?: { id: string }; ports?: Array<{ postMessage: (msg: unknown) => void }> },
+) {
   const pending: Promise<unknown>[] = [];
   for (const fn of harness.listeners.get(name) ?? []) {
-    fn({ data, waitUntil: (p: Promise<unknown>) => pending.push(p) });
+    fn({
+      data,
+      source: extra?.source,
+      ports: extra?.ports ?? [],
+      waitUntil: (p: Promise<unknown>) => pending.push(p),
+    });
   }
   await Promise.all(pending);
 }
@@ -670,16 +684,41 @@ describe('Service Worker offline PWA & Studio warming', () => {
     }
   });
 
-  it('calls self.skipWaiting() only when explicitly asked via QUIRE_SKIP_WAITING', async () => {
-    const harness = loadServiceWorker({});
+  it('calls self.skipWaiting() only when explicitly asked via QUIRE_SKIP_WAITING and no other Quire tab is open', async () => {
+    const windowClients = [{ id: 'tab-1' }, { id: 'tab-2' }];
+    const harness = loadServiceWorker({
+      previousUrls: ['/assets/quire_wasm_bg-old.wasm'],
+      windowClients,
+    });
     await dispatchCacheEvent(harness, 'install');
     expect(harness.skipWaiting).not.toHaveBeenCalled();
 
-    await dispatchCacheEvent(harness, 'message', { type: 'QUIRE_SKIP_WAITING' });
+    // While another Quire tab is open, defer skipWaiting so the old build's cache stays intact offline.
+    const replyDeferred = vi.fn();
+    await dispatchCacheEvent(
+      harness,
+      'message',
+      { type: 'QUIRE_SKIP_WAITING' },
+      { source: { id: 'tab-1' }, ports: [{ postMessage: replyDeferred }] },
+    );
+    expect(replyDeferred).toHaveBeenCalledWith({ status: 'deferred', reason: 'other_tabs' });
+    expect(harness.skipWaiting).not.toHaveBeenCalled();
+    expect(harness.deleteCache).not.toHaveBeenCalledWith('quire-pwa-old');
+
+    // Once the peer tab closes, retrying QUIRE_SKIP_WAITING activates cleanly.
+    windowClients.pop();
+    const replyActivating = vi.fn();
+    await dispatchCacheEvent(
+      harness,
+      'message',
+      { type: 'QUIRE_SKIP_WAITING' },
+      { source: { id: 'tab-1' }, ports: [{ postMessage: replyActivating }] },
+    );
+    expect(replyActivating).toHaveBeenCalledWith({ status: 'activating' });
     expect(harness.skipWaiting).toHaveBeenCalledTimes(1);
   });
 
-  it('notifies update listeners once when a waiting worker installs over an active controller and reloads on controllerchange', async () => {
+  it('notifies update listeners once when a waiting worker installs over an active controller, handles multi-tab deferral, and revalidates before reload', async () => {
     resetStudioUpdateForTests();
     const idle: Array<() => void> = [];
     const browser = Object.assign(new EventTarget(), { requestIdleCallback: (fn: () => void) => idle.push(fn) });
@@ -711,7 +750,19 @@ describe('Service Worker offline PWA & Studio warming', () => {
 
       // Subsequent update over an active controller notifies exactly once.
       workers.controller = { postMessage: vi.fn() } as unknown as ServiceWorker;
-      const next = Object.assign(new EventTarget(), { state: 'installing', postMessage: vi.fn() });
+      let deferOtherTabs = true;
+      const next = Object.assign(new EventTarget(), {
+        state: 'installed',
+        postMessage: vi.fn((_msg: unknown, transfer?: Transferable[]) => {
+          const port = transfer?.[0] as MessagePort | undefined;
+          if (deferOtherTabs) {
+            port?.postMessage({ status: 'deferred', reason: 'other_tabs' });
+          } else {
+            port?.postMessage({ status: 'activating' });
+          }
+        }),
+      });
+      next.state = 'installing';
       registration.installing = next as unknown as ServiceWorker;
       registration.dispatchEvent(new Event('updatefound'));
       registration.waiting = next as unknown as ServiceWorker;
@@ -723,11 +774,29 @@ describe('Service Worker offline PWA & Studio warming', () => {
       next.dispatchEvent(new Event('statechange'));
       expect(onReady).toHaveBeenCalledTimes(1);
 
-      const applyUpdate = onReady.mock.calls[0]![0] as () => void;
-      applyUpdate();
-      expect(next.postMessage).toHaveBeenCalledWith({ type: 'QUIRE_SKIP_WAITING' });
+      const applyUpdate = onReady.mock.calls[0]![0] as (opts?: {
+        canReload?: () => boolean;
+      }) => Promise<string>;
+
+      // Peer tab open -> deferred without reloading, and handler stays retryable.
+      await expect(applyUpdate()).resolves.toBe('deferred_other_tabs');
+      expect(next.postMessage).toHaveBeenCalledTimes(1);
+      expect(next.postMessage.mock.calls[0]?.[0]).toEqual({ type: 'QUIRE_SKIP_WAITING' });
       expect(reload).not.toHaveBeenCalled();
+
+      // Peer tab closed, but mid-activation edit causes canReload() to turn false before controllerchange.
+      deferOtherTabs = false;
+      let allowed = true;
+      const pending = applyUpdate({ canReload: () => allowed });
+      expect(next.postMessage).toHaveBeenCalledTimes(2);
+      allowed = false;
       workers.dispatchEvent(new Event('controllerchange'));
+      await expect(pending).resolves.toBe('aborted');
+      expect(reload).not.toHaveBeenCalled();
+
+      // Once clean again, retrying reload proceeds immediately on the already-activated worker.
+      allowed = true;
+      await expect(applyUpdate({ canReload: () => allowed })).resolves.toBe('reloading');
       expect(reload).toHaveBeenCalledTimes(1);
     } finally {
       unsub();

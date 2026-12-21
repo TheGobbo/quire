@@ -42,12 +42,15 @@ export function createBookNavigation(
       const readingBlock = leafId !== null ? (rt.textReadingBlockByNode.get(leafId) ?? 0) : 0;
       set((s) => ({
         compiledPdfBytes: s.memoryProfile === 'low_memory' ? null : s.compiledPdfBytes,
-        ...showSheets(s, imposed, { readingBlock, lastNavSource: rt.lastNavSource }),
+        ...showSheets(s, imposed, { readingBlock, readingDest: rt.readingDest }),
         compileState: 'ready',
       }));
-      rt.lastSyncedSpreadSeq = rt.spreadNavSeq;
-      rt.lastSyncedTextSeq = rt.textNavSeq;
-      rt.lastSyncedSheetSeq = rt.sheetNavSeq;
+      if (rt.readingDest?.volId === pick.volumeId) {
+        rt.readingDest.applied.imposed = true;
+        rt.readingDest.sheetIndex = get().activeSheetIndex;
+        rt.readingDest.page = get().activeSpreadPage;
+        rt.readingDest.applied.spread = true;
+      }
       return true;
     } catch (err) {
       if (!current()) return get().projectGen === pick.gen;
@@ -102,11 +105,13 @@ export function createBookNavigation(
     }
     // A repeated click keeps the switch that owns the settings, cache check and first sheets.
     if (sameBook && loadingVolume && selection.isPickCurrent(loadingVolume)) {
+      rt.readingDest = null;
       set({ activeSpreadPage: 1, previewSpreadPage: 1, activeSheetIndex: 0 });
       return null;
     }
     // Returning to the start of a loaded book only supersedes the chapter pick.
     if (sameBook && cur.volumeSettings && (cur.compiledPdfBytes || cur.imposedOutput)) {
+      rt.readingDest = null;
       const pick = selection.pick({
         volumeId,
         ...(firstNode !== null ? { nodeId: firstNode } : {}),
@@ -164,6 +169,9 @@ export function createBookNavigation(
           rt.imposeTimer = null;
         }
         rt.imposeSeq += 1;
+        if (targetNode === undefined) {
+          rt.readingDest = null;
+        }
         // Publish the destination and its book together. A direct chapter pick
         // owns its own text and preview reads once the book is ready.
         const pick = selection.pick({
@@ -248,6 +256,7 @@ export function createBookNavigation(
               ...selectionPageInput(s, {
                 diagnostics: compiled.diagnostics,
                 readingBlock: leafId !== null ? (rt.textReadingBlockByNode.get(leafId) ?? 0) : 0,
+                includePreviewOffset: true,
               }),
               volumeId,
               activeSpreadPage: s.activeSpreadPage,

@@ -7,7 +7,11 @@ import type {
   StructureReport,
 } from '@/client/types';
 import { chapterLocation } from '@/state/structureTree';
-import { signatureOfSheet } from './signatureRuns';
+import {
+  resolveLogicalPageForSource,
+  signatureOfSheet,
+  signatureRange,
+} from './signatureRuns';
 import {
   decodeOutputSide,
   encodeOutputSide,
@@ -112,6 +116,41 @@ export function chapterForSpreadPage(
     }
   }
   return null;
+}
+
+/**
+ * Resolves a chapter actually printed on an imposed sheet: prefers an exact match on
+ * `preferredPage` when printed on the sheet, then checks exact printed pages on the visible
+ * `sidePages`, then falls back to exact printed pages on `sheetPages`. Never performs Design's
+ * facing-page fallback (which could invent a chapter page excluded from a custom range).
+ */
+export function chapterForSheetPages(
+  diagnostics: BookDiagnostics | null | undefined,
+  sidePages: readonly number[],
+  sheetPages: readonly number[],
+  preferredNodeId?: number | null,
+  preferredPage?: number | null,
+): SpreadChapterHit | null {
+  if (!diagnostics || diagnostics.chapters.length === 0 || diagnostics.total_pages <= 0) {
+    return null;
+  }
+  if (preferredPage != null && sheetPages.includes(preferredPage)) {
+    const direct = chapterOnPage(diagnostics.chapters, preferredPage, preferredNodeId);
+    if (direct) return { chapter: direct, page: preferredPage };
+  }
+  const probe = (pages: readonly number[]): SpreadChapterHit | null => {
+    let first: SpreadChapterHit | null = null;
+    for (const page of pages) {
+      const chapter = chapterOnPage(diagnostics.chapters, page, preferredNodeId);
+      if (!chapter) continue;
+      if (preferredNodeId != null && chapter.node_id === preferredNodeId) {
+        return { chapter, page };
+      }
+      first ??= { chapter, page };
+    }
+    return first;
+  };
+  return probe(sidePages) ?? probe(sheetPages);
 }
 
 /**
@@ -316,7 +355,11 @@ export function compileLandingPage(
   return target ? clamp(target.page) : 1;
 }
 
-/** Convenience adapter from a store snapshot to `SelectionPageInput`. */
+/**
+ * Convenience adapter from a store snapshot to `SelectionPageInput`. Pass
+ * `includePreviewOffset: true` only when restoring a Quick Preview page across a compile; explicit
+ * chapter picks (`selectNode`) leave it false so stale preview offsets never shift chapter starts.
+ */
 export function selectionPageInput(
   state: ReadingPositionSnapshot,
   overrides?: {
@@ -324,16 +367,18 @@ export function selectionPageInput(
     nodeId?: number | null;
     readingBlock?: number;
     occurrenceKey?: string;
+    includePreviewOffset?: boolean;
   },
 ): SelectionPageInput {
+  const includePreview = overrides?.includePreviewOffset === true;
   return {
     diagnostics: overrides?.diagnostics !== undefined ? overrides.diagnostics : state.diagnostics,
     structure: state.structure,
     nodeId: overrides?.nodeId !== undefined ? overrides.nodeId : state.selectedNodeId,
     chapter: state.activeChapter,
     readingBlock: overrides?.readingBlock ?? 0,
-    previewSpreadPage: state.previewSpreadPage,
-    chapterPreviewNodeId: state.chapterPreview?.node_id ?? null,
+    previewSpreadPage: includePreview ? state.previewSpreadPage : 1,
+    chapterPreviewNodeId: includePreview ? (state.chapterPreview?.node_id ?? null) : null,
     occurrenceKey: overrides?.occurrenceKey,
   };
 }
@@ -349,20 +394,18 @@ export function sheetIndexForTargetPage(
   reverseManualBacks = true,
   outputPdfPages?: number,
 ): TargetSheetResolution | null {
-  const outputSide = (page: number) => sheetIndexForPage(plan, page, duplexMode, reverseManualBacks);
-  let logicalPage = targetPage;
-  const selected = plan.source_page_indices;
-  if (selected) {
-    // A later copy can print even when the first falls on an omitted side.
-    const source = targetPage - 1;
-    const printed = selected.findIndex((index, i) => index === source && outputSide(i + 1) !== null);
-    logicalPage = (printed >= 0 ? printed : selected.indexOf(source)) + 1;
-  }
+  const logicalPage = resolveLogicalPageForSource(
+    plan,
+    targetPage,
+    duplexMode,
+    reverseManualBacks,
+  );
+  if (logicalPage === null) return null;
   const location = sheetLocationForPage(plan, logicalPage);
   if (!location) return null;
   const clamp = (idx: number) =>
     outputPdfPages && outputPdfPages > 0 ? Math.max(0, Math.min(idx, outputPdfPages - 1)) : idx;
-  const exact = outputSide(logicalPage);
+  const exact = sheetIndexForPage(plan, logicalPage, duplexMode, reverseManualBacks);
   if (exact !== null) {
     return {
       sheetIndex: clamp(exact),
@@ -409,23 +452,12 @@ export function sourcePagesOnSheet(
     duplexMode,
     reverseManualBacks,
   );
-  const sig = signatureOfSheet(plan, sheetNum);
-  if (sig <= 0) return { sidePages: [], sheetPages: [] };
-
-  const contentStart = plan.front_flyleaf_pages + plan.leading_blank_pages;
-  let sheetCursor = 0;
-  for (let i = 0; i < sig - 1; i += 1) {
-    sheetCursor += plan.sheets_per_sig[i];
-  }
-  const sigSheets = plan.sheets_per_sig[sig - 1] ?? 0;
-  const pageOffset = sheetCursor * plan.pages_per_sheet;
-  const pageCount = sigSheets * plan.pages_per_sheet;
-  const firstLogical = Math.max(0, pageOffset - contentStart);
-  const endLogical = Math.min(plan.logical_pages, pageOffset + pageCount - contentStart);
+  const range = signatureRange(plan, signatureOfSheet(plan, sheetNum));
+  if (!range) return { sidePages: [], sheetPages: [] };
 
   const sideSet = new Set<number>();
   const sheetSet = new Set<number>();
-  for (let logical = firstLogical; logical < endLogical; logical += 1) {
+  for (let logical = range.firstLogical; logical < range.endLogical; logical += 1) {
     const loc = sheetLocationForPage(plan, logical + 1);
     if (!loc || loc.sheetNum !== sheetNum) continue;
     const srcPage = (plan.source_page_indices?.[logical] ?? logical) + 1;

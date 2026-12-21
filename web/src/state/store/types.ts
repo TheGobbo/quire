@@ -751,7 +751,7 @@ export interface StudioActions {
   setTutorialStep: (step: number | null) => void;
   setDismissedOversize: (key: string | null) => void;
   setLatestRelease: (manifest: ReleaseManifest | null) => void;
-  setAutoCheckUpdates: (enabled: boolean) => void;
+  setAutoCheckUpdates: (enabled: boolean) => boolean;
   pushToast: (
     tone: ToastNotice['tone'],
     message: string,
@@ -1041,6 +1041,28 @@ export interface CachedVolumeCompile {
   activeSpreadPage: number;
 }
 
+/**
+ * Canonical cross-view reading destination for one physical book, with per-view consumption flags
+ * so passive view round trips never snap back to a stale chapter or drop an unconsumed page turn.
+ */
+export interface ReadingDestination {
+  volId: number;
+  source: CanvasViewMode;
+  nodeId?: number | null;
+  leafId?: number | null;
+  blockIndex?: number;
+  page?: number;
+  previewPage?: number;
+  sheetIndex?: number;
+  kind?: 'chapter' | 'divider' | 'figure';
+  explicitPick?: boolean;
+  applied: {
+    edit: boolean;
+    spread: boolean;
+    imposed: boolean;
+  };
+}
+
 /** Per-store mutable coordination state (timers, in-flight queues, sequence guards). */
 export interface StudioRuntime {
   toastSeq: number;
@@ -1084,13 +1106,8 @@ export interface StudioRuntime {
   impWaiters: Array<() => void>;
   compiledByVol: Map<number, CachedVolumeCompile>;
   importSeq: number;
-  spreadNavSeq: number;
-  lastSyncedSpreadSeq: number;
   textNavSeq: number;
-  lastSyncedTextSeq: number;
-  sheetNavSeq: number;
-  lastSyncedSheetSeq: number;
-  lastNavSource: 'spread' | 'text' | 'imposed' | null;
+  readingDest: ReadingDestination | null;
   textScrollToken: number;
   textReadingBlockByNode: Map<number, number>;
   /** Opening baseline text/markup captured when a text draft starts, for save conflict checks. */
