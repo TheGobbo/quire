@@ -2,7 +2,14 @@ import type { Page } from '@playwright/test';
 import { expect, test } from './test';
 import { buildSampleEpub } from './fixtures';
 import { whilePending } from './pendingOperation';
-import { expectTreesCaughtUp, importEpubFromWelcome, openStudio, openTab, revealTreeRow } from './helpers';
+import {
+  chooseSectionAction,
+  expectTreesCaughtUp,
+  importEpubFromWelcome,
+  openStudio,
+  openTab,
+  revealTreeRow,
+} from './helpers';
 
 /**
  * The chapter tree of a 3,000-chapter book mounts what is on screen, before and after the book
@@ -343,8 +350,7 @@ test.describe('Chapter inclusion focus', () => {
   async function splitAndSelect(page: Page) {
     const id = (name: string) => page.getByTestId(name);
     await id('tree-node-3').click();
-    await id('ribbon-tab-manuscript').click();
-    await id('ribbon-split-here').click();
+    await chooseSectionAction(page, 3, 'startBook');
     await id('book-tree-1').getByTestId('tree-node-2').click();
     await id('ribbon-tab-manuscript').click();
     await expect(id('block-prose-2-0')).toContainText('Lantern 2.');
@@ -408,7 +414,8 @@ test.describe('Chapter inclusion focus', () => {
   test('pending inclusion changes keep focus until the user moves it', async ({ page }) => {
     const id = (name: string) => page.getByTestId(name);
     const toggle = id('toggle-exclude-2');
-    const next = id('toggle-exclude-3');
+    // Tab moves on to the next row's first control, its Section Menu.
+    const next = id('section-menu-3');
     await whilePending(page, 'organize', () => toggle.press('Enter'), async () => {
       await expect(toggle).toHaveAttribute('aria-busy', 'true');
       await expect(toggle).toBeDisabled();

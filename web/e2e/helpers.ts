@@ -394,6 +394,26 @@ export async function revealTreeRow(tree: Locator, hasText: string | RegExp): Pr
   return row;
 }
 
+/** A Section Menu action, as the `section-menu-{action}-{nodeId}` item names it. */
+export type SectionAction = 'edit' | 'merge' | 'startBook' | 'group' | 'include' | 'exclude' | 'divider' | 'ungroup';
+
+/** The node id a navigator row stands for, read from its `tree-node-{id}` test id. */
+export async function rowNodeId(row: Locator): Promise<number> {
+  const testId = await row.getAttribute('data-testid');
+  const id = /^tree-node-(\d+)/.exec(testId ?? '')?.[1];
+  if (!id) throw new Error(`not a chapter row: ${testId}`);
+  return Number(id);
+}
+
+/**
+ * Opens the Section Menu of the navigator row for `nodeId` and picks `action`. The row need not
+ * be selected: every row carries its own menu.
+ */
+export async function chooseSectionAction(page: Page, nodeId: number, action: SectionAction) {
+  await page.getByTestId(`section-menu-${nodeId}`).click();
+  await page.getByTestId(`section-menu-${action}-${nodeId}`).click();
+}
+
 export async function importEpubFromWelcome(
   page: Page,
   name: string,

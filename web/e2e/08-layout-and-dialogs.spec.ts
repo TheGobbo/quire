@@ -1,6 +1,7 @@
 import { expect, type Locator, type Page, test } from './test';
 import { buildSampleEpub, buildSamplePdf, buildSamplePng, loadGrandChronicleEpub } from './fixtures';
 import {
+  chooseSectionAction,
   dismissVisibleNotices,
   expectShellPinned,
   importEpubFromWelcome,
@@ -10,6 +11,7 @@ import {
   openStudio,
   openTab,
   readDownloadBuffer,
+  rowNodeId,
   settleEdit,
   showSignaturesView,
 } from './helpers';
@@ -1215,14 +1217,16 @@ test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, C
     await expect(signatures).toBeHidden();
     await page.getByTestId('view-mode-spread').click();
 
-    // Rename Node (pure form): Cancel and Escape ask; Discard leaves the tree unchanged.
+    // Edit Section (pure form) from a row's Section Menu: Cancel and Escape ask; Discard leaves
+    // the tree unchanged.
     await openTab(page, 'manuscript');
-    await page.getByTestId('ribbon-rename-node').click();
+    const renamedId = await rowNodeId(page.locator('[data-testid^="tree-node-"]').first());
+    await chooseSectionAction(page, renamedId, 'edit');
     const rename = page.getByTestId('rename-node-dialog');
     await expect(rename).toBeVisible();
     await rename.getByRole('button', { name: 'Cancel' }).click();
     await expect(rename, 'an untouched form closes at once').toBeHidden();
-    await page.getByTestId('ribbon-rename-node').click();
+    await chooseSectionAction(page, renamedId, 'edit');
     const renameTitle = page.getByTestId('rename-node-title');
     await renameTitle.fill('Draft Rename');
     const cancelRename = rename.getByRole('button', { name: 'Cancel' });
@@ -1418,8 +1422,8 @@ test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, C
     await openTab(page, 'manuscript');
     const tree = page.getByTestId('literary-tree');
 
-    // Rename Node: Enter on an unchanged or an empty title keeps the dialog open and saves nothing.
-    await page.getByTestId('ribbon-rename-node').click();
+    // Edit Section: Enter on an unchanged or an empty title keeps the dialog open and saves nothing.
+    await chooseSectionAction(page, await rowNodeId(tree.locator('[data-testid^="tree-node-"]').first()), 'edit');
     const rename = page.getByTestId('rename-node-dialog');
     const renameTitle = page.getByTestId('rename-node-title');
     await expect(rename).toBeVisible();

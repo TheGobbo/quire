@@ -8,6 +8,7 @@ import {
   openOptionsSection,
   openStudio,
   openTab,
+  rowNodeId,
   settleAnimations,
   startTutorialFromWelcome,
 } from './helpers';
@@ -708,9 +709,12 @@ test.describe('Locale: pt-BR Studio completeness and error framing', () => {
     await expect(textView).toContainText('Capítulo');
     await expect(textView).not.toContainText('· chapter ·');
 
-    // Rename dialog uses bookbinder copy ("Editar seção", "Título da seção", "Tipo de seção").
-    await openTab(page, 'manuscript');
-    await page.getByTestId('ribbon-rename-node').click();
+    // The row's Section Menu and the dialog it opens use bookbinder copy ("Editar seção",
+    // "Título da seção", "Tipo de seção").
+    const rowId = await rowNodeId(page.locator('[data-testid^="tree-node-"]').first());
+    await page.getByTestId(`section-menu-${rowId}`).click();
+    await expect(page.getByTestId(`section-menu-edit-${rowId}`)).toHaveText('Editar seção…');
+    await page.getByTestId(`section-menu-edit-${rowId}`).click();
     const rename = page.getByTestId('rename-node-dialog');
     await expect(rename).toBeVisible();
     await expect(rename.locator('[data-q-dialog-dismiss]')).toHaveAttribute('aria-label', 'Fechar janela');

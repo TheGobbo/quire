@@ -734,6 +734,64 @@ for (const locale of ALL_LOCALES) {
   });
 }
 
+/** The Manuscript ribbon's groups by their commands: book-wide commands only, two or more a group. */
+const MANUSCRIPT_GROUPS = [
+  ['ribbon-split-books', 'ribbon-exclude-boilerplate'],
+  ['ribbon-split-chapters', 'ribbon-group-nodes'],
+  ['ribbon-find-replace', 'ribbon-smart-typography', 'ribbon-open-images'],
+];
+
+for (const locale of ALL_LOCALES) {
+  test.describe(`Manuscript ribbon in ${locale}`, () => {
+    test.use({ locale });
+
+    test('keeps its book-wide groups whole and unobstructed at 1366px, 1024px and on the phone sheet', async ({
+      page,
+    }) => {
+      await openTutorial(page, { width: 1366, height: 768 });
+      const sheet = page.getByTestId('phone-ribbon-sheet');
+      for (const viewport of [
+        { width: 1366, height: 768 },
+        { width: 1024, height: 768 },
+        { width: 390, height: 844 },
+      ]) {
+        await page.setViewportSize(viewport);
+        const phone = viewport.width === 390;
+        await page.getByTestId('ribbon-tab-manuscript').click();
+        if (phone) await expect(sheet).toBeVisible();
+        const panel = page.getByTestId('ribbon-panel-manuscript');
+        await expect(panel).toBeVisible();
+        await settleRibbon(page);
+        const where = `${locale} ${viewport.width}px`;
+        // The phone sheet stacks the same groups as sections.
+        const groups = await panel
+          .locator('[data-q-slot="ribbon-group"], [data-q-slot="sheet-group"]')
+          .evaluateAll((els) =>
+            els.map((group) =>
+              [...group.querySelectorAll<HTMLElement>('[data-q-slot="button"][data-testid]')].map((b) => b.dataset.testid),
+            ),
+          );
+        expect(groups, `${where}: groups and their commands`).toEqual(MANUSCRIPT_GROUPS);
+        await expectCleanBars(page, where);
+        if (phone) {
+          await page.keyboard.press('Escape');
+          await expect(sheet).toBeHidden();
+          continue;
+        }
+        const { commands, thinGroups, overflow } = await measureTab(page, 'manuscript');
+        expect(thinGroups, `${where}: groups with fewer than two controls`).toEqual([]);
+        for (const command of commands) {
+          expect(command.clipped, `${where} ${command.id}: label not clipped`).toBe(false);
+          expect(command.lines, `${where} ${command.id}: label within two lines`).toBeLessThanOrEqual(2);
+        }
+        // The book-wide commands alone fit the track at both desktop widths.
+        expect(overflow, `${where}: no horizontal scroll`).toBeLessThanOrEqual(0);
+        await expect(panel.locator('[data-q-slot^="ribbon-scroll-"]'), `${where}: no scroll arrows`).toHaveCount(0);
+      }
+    });
+  });
+}
+
 for (const locale of ['pt-BR', 'es', 'fr', 'de'] as const) {
   test.describe(`compact header at 1024px in ${locale}`, () => {
     test.use({ locale });
@@ -1116,24 +1174,24 @@ test('view labels fit without adding a header row when crossing the phone breakp
 });
 
 test('returning to a fitting width releases the ribbon scroll buttons', async ({ page }) => {
+  // File is the compact tab that fits at 1024px and scrolls at 680px. Manuscript still fits at
+  // 680px, so it has no arrows to release there.
   await openTutorial(page, { width: 1024, height: 768 });
-  for (const tab of ['file', 'manuscript']) {
-    await page.getByTestId(`ribbon-tab-${tab}`).click();
-    const panel = page.getByTestId(`ribbon-panel-${tab}`);
-    const arrows = panel.locator('[data-q-slot^="ribbon-scroll-"]');
-    const track = panel.locator('[data-q-slot="ribbon-track"]');
-    await expect(arrows).toHaveCount(0);
-    const slack = await panel.evaluate((el) => {
-      const row = el.querySelector('[data-q-slot="ribbon-track"]')!;
-      return el.clientWidth - row.scrollWidth;
-    });
-    await page.setViewportSize({ width: 680, height: 768 });
-    await expect(panel.locator('[data-q-slot="ribbon-scroll-next"]')).toBeVisible();
-    await page.setViewportSize({ width: tab === 'file' ? 1024 : 1024 - slack + 17, height: 768 });
-    await expect(arrows).toHaveCount(0);
-    expect(await track.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
-    await page.setViewportSize({ width: 1024, height: 768 });
-  }
+  await page.getByTestId('ribbon-tab-file').click();
+  const panel = page.getByTestId('ribbon-panel-file');
+  const arrows = panel.locator('[data-q-slot^="ribbon-scroll-"]');
+  const track = panel.locator('[data-q-slot="ribbon-track"]');
+  await expect(arrows).toHaveCount(0);
+  const slack = await panel.evaluate((el) => {
+    const row = el.querySelector('[data-q-slot="ribbon-track"]')!;
+    return el.clientWidth - row.scrollWidth;
+  });
+  await page.setViewportSize({ width: 680, height: 768 });
+  await expect(panel.locator('[data-q-slot="ribbon-scroll-next"]')).toBeVisible();
+  // Back to a width the track only just fits: the arrows go even with little room to spare.
+  await page.setViewportSize({ width: Math.min(1024, 1024 - slack + 17), height: 768 });
+  await expect(arrows).toHaveCount(0);
+  expect(await track.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
 });
 
 /**

@@ -466,6 +466,9 @@ test.describe('Split Chapters', () => {
     await id(page, 'btn-edit-review-close').click();
     await expect(sheet).toBeHidden();
     await expectBackLayerReleased(page);
+    // The import notice sits over the foot of the paper, where the next chapter's seam now opens.
+    await dismissVisibleNotices(page);
+    await expect(id(page, 'seam-open-next')).toBeVisible();
     await expectCleanAudit(page, 'phone-after-split');
     await id(page, 'toggle-left-pane').click();
     await expect(treeRows(page)).toHaveCount(3);

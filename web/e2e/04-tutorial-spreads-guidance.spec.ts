@@ -1740,13 +1740,16 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     await expect(page.getByTestId('imposed-empty-stage')).toBeVisible();
     await expect(page.getByTestId('imposed-sheet-stage')).toHaveCount(0);
     await page.getByTestId('btn-impose-from-canvas').click();
-    // Click Chapter 2 -> stays in Sheets and jumps to its sheet!
+    // The sidebar lists the signatures in Sheets: a row stays in Sheets and opens its signature.
     await expect(page.getByTestId('imposed-sheet-stage')).toBeVisible({ timeout: 40_000 });
-    await page.getByTestId('tree-node-2').click();
-    await expect(page.locator('[data-quire-studio]')).toHaveAttribute(
-      'data-quire-last-toast',
-      /Sheet \d+/,
-    );
+    const signatureRows = page.getByTestId('left-pane-signatures').locator('[data-testid^="sig-jump-"]');
+    await expect(signatureRows.nth(1)).toBeVisible();
+    const lastSig = await signatureRows.count();
+    await page.getByTestId(`sig-jump-${lastSig}`).click();
+    await expect(page.getByTestId('imposed-sheet-stage')).toBeVisible();
+    await expect(page.getByTestId('imposed-toolbar')).toContainText(`Sig ${lastSig}`);
+    await expect(page.getByTestId(`sig-jump-${lastSig}`)).toHaveAttribute('aria-current', 'true');
+    await expect(page.getByTestId('sig-jump-1')).not.toHaveAttribute('aria-current', 'true');
   });
 
   test('a book that fails to import leaves a copyable diagnostic report, even with no book open', async ({

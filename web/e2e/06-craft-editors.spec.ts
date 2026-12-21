@@ -10,6 +10,7 @@ import {
 } from './fixtures';
 import {
   chooseExport,
+  chooseSectionAction,
   closeTutorialGuide,
   dismissVisibleNotices,
   expectStill,
@@ -367,8 +368,7 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     await id('override-apply-btn').click();
     await expect(row).toContainText('+0.040 em');
     await expect(studio).toHaveAttribute('data-quire-busy', '');
-    await id('ribbon-tab-manuscript').click();
-    await id('ribbon-split-here').click();
+    await chooseSectionAction(page, 3, 'startBook');
     await expect(id('book-folder-2')).toBeVisible();
     await id('tree-node-1').click();
     await expect(section).toHaveAccessibleName('Chapter Overrides, 0');
@@ -584,7 +584,7 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
       const groups = page.locator('[data-testid^="edit-group-"][aria-expanded]');
       await expect(groups).toHaveCount(3);
       await expect(page.getByTestId('edit-totals')).toContainText('3 items');
-      await expect(page.getByTestId('text-edit-view').getByText(/· 1 word$/)).toBeVisible();
+      await expect(page.getByTestId('title-slip')).toContainText('1 word · 1 block');
       await page.getByTestId('edit-group-apply-1').click();
       await expect(firstPart).toContainText('Part One…');
       await expect(chapter).toContainText('Alpha...');
@@ -1989,8 +1989,7 @@ test.describe('Bulk text scope', () => {
     await expect(studio).toHaveAttribute('data-quire-busy', '');
     await id('tree-node-4').click();
     await expect(studio).toHaveAttribute('data-quire-busy', '');
-    await id('ribbon-tab-manuscript').click();
-    await id('ribbon-split-here').click();
+    await chooseSectionAction(page, 4, 'startBook');
     await expect(id('book-folder-2')).toBeVisible();
     await id('tree-node-1').click();
     await expect(studio).toHaveAttribute('data-quire-busy', '');

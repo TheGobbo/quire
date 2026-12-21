@@ -1,6 +1,6 @@
 import { expect, type Locator, type Page, test } from './test';
 import { buildSampleEpub } from './fixtures';
-import { importEpubFromWelcome, openStudio, openTab } from './helpers';
+import { chooseSectionAction, importEpubFromWelcome, openStudio, openTab } from './helpers';
 
 interface AuditReport {
   clippedControls: Array<{ testId: string | null; reason: string; text: string }>;
@@ -139,20 +139,22 @@ test.describe('Chapter Boundaries, Untitled Labels & Structure Decision', () => 
     await page.getByTestId('btn-edit-review-close').click();
     await expect(page.getByTestId('split-chapters-panel')).toBeHidden();
 
-    // 4. Manuscript ribbon: Merge untitled Chapter 2 into untitled Chapter 1, verify compile,
-    //    then Undo back to 4 chapters.
-    await openTab(page, 'manuscript');
-    const mergeBtn = page.getByTestId('ribbon-merge-previous');
-    await expect(mergeBtn).toBeVisible();
+    // 4. The paper's top seam: Merge untitled Chapter 2 up into untitled Chapter 1, verify
+    //    compile, then Undo back to 4 chapters.
+    const seamTop = page.getByTestId('seam-top');
+    const mergeBtn = page.getByTestId('seam-merge-up');
 
-    // First chapter (Prologue) cannot merge with previous.
+    // The first chapter (Prologue) has no chapter above it, so no top seam and no Merge Up.
     await treeNodes.nth(0).click();
-    await expect(mergeBtn).toBeDisabled();
+    await expect(page.getByTestId('title-slip')).toContainText('Prologue');
+    await expect(seamTop).toHaveCount(0);
+    await expect(mergeBtn).toHaveCount(0);
 
     // Untitled Chapter 2 merges cleanly into Chapter 1.
     await treeNodes.nth(2).click();
+    await expect(seamTop).toHaveAttribute('data-seam-kind', 'chapter');
     await expect(mergeBtn).toBeEnabled();
-    await expectCleanAudit(page, 'structure-ribbon-merge-enabled');
+    await expectCleanAudit(page, 'text-view-seam-merge-enabled');
 
     await mergeBtn.click();
     await expect(treeNodes).toHaveCount(3);
@@ -185,7 +187,7 @@ test.describe('Chapter Boundaries, Untitled Labels & Structure Decision', () => 
       });
       await expect(page.getByTestId('busy-overlay')).toBeHidden({ timeout: 30_000 });
       await openTab(page, 'manuscript');
-      await expect(page.getByTestId('ribbon-merge-previous')).toBeVisible();
+      await expect(page.getByTestId('ribbon-group-nodes')).toBeVisible();
 
       for (const vp of [
         { width: 1366, height: 768 },
@@ -911,4 +913,165 @@ test('Split into Books keeps one Tab stop in its grid through a scroll and keeps
   await expect(handles).toHaveCount(0);
   await expect(list.getByTestId('split-book-1')).toBeFocused();
   expect(await tabStops()).toEqual(['split-book-1']);
+});
+
+test.describe('Chapter actions on the paper and its navigator', () => {
+  const TITLE = 'Seams and Menus';
+
+  async function openSeamsBook(page: Page) {
+    await openStudio(page, { width: 1366, height: 860 });
+    await importEpubFromWelcome(
+      page,
+      'seams.epub',
+      buildSampleEpub({ title: TITLE, chapters: 4, paragraphsPerChapter: 3 }),
+      TITLE,
+    );
+    await page.getByTestId('tree-node-1').click();
+    await page.getByTestId('view-mode-edit').click();
+    await expect(page.getByTestId('text-edit-view')).toBeVisible();
+    return (name: string) => page.getByTestId(name);
+  }
+
+  const draftCount = (page: Page) =>
+    page.evaluate(() => window.__quireAgent.getCraftTelemetry().textDraftCount);
+
+  /** Waits out a print inclusion write: a second write to the same chapter waits for the first. */
+  const settled = (page: Page) =>
+    expect(page.locator('[data-quire-studio]')).toHaveAttribute('data-quire-busy', '');
+
+  test('a row Section Menu acts on its own chapter, and its print items agree with the row checkbox', async ({
+    page,
+  }) => {
+    const id = await openSeamsBook(page);
+    await expect(id('tree-node-1')).toHaveAttribute('aria-selected', 'true');
+
+    // Every row keeps the row height the virtual tree places rows by, Section Menu included.
+    const rowHeights = await id('literary-tree').evaluate((tree) => {
+      const token = Number.parseFloat(getComputedStyle(tree).getPropertyValue('--q-tree-row-h'));
+      return [...tree.querySelectorAll('[role="treeitem"]')].map((row) => row.getBoundingClientRect().height - token);
+    });
+    expect(rowHeights).toEqual([0, 0, 0, 0]);
+
+    // Edit Section from the menu of a row that is not selected edits that row's chapter.
+    await chooseSectionAction(page, 3, 'edit');
+    const rename = id('rename-node-dialog');
+    await expect(rename).toBeVisible();
+    await expect(id('rename-node-title')).toHaveValue('Chapter 3: Folio 3');
+    await page.keyboard.press('Escape');
+    await expect(rename).toBeHidden();
+    await expect(id('tree-node-1')).toHaveAttribute('aria-selected', 'true');
+
+    // Exclude and Include in the menu flip the state the row checkbox shows, and the checkbox
+    // still toggles print inclusion by itself.
+    const toggle = id('toggle-exclude-3');
+    await expect(toggle).toHaveAttribute('aria-checked', 'true');
+    await chooseSectionAction(page, 3, 'exclude');
+    await expect(toggle).toHaveAttribute('aria-checked', 'false');
+    await expect(id('excluded-badge-3')).toBeVisible();
+    await settled(page);
+    await chooseSectionAction(page, 3, 'include');
+    await expect(toggle).toHaveAttribute('aria-checked', 'true');
+    await settled(page);
+    await toggle.click();
+    await expect(toggle).toHaveAttribute('aria-checked', 'false');
+    await settled(page);
+    await id('section-menu-3').click();
+    await expect(id('section-menu-include-3')).toBeVisible();
+    await expect(id('section-menu-exclude-3')).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    await expect(id('section-menu-include-3')).toHaveCount(0);
+    await toggle.click();
+    await expect(toggle).toHaveAttribute('aria-checked', 'true');
+    await expect(id('tree-node-1')).toHaveAttribute('aria-selected', 'true');
+  });
+
+  test('the paper shows each neighbor at its seams, opens it, and merges up only without text drafts', async ({
+    page,
+  }) => {
+    const id = await openSeamsBook(page);
+    const slip = id('title-slip');
+    const rows = page.locator('[data-testid^="tree-node-"]');
+    await expect(rows).toHaveCount(4);
+
+    // The first chapter has nothing above it.
+    await expect(slip).toContainText('Chapter 1: Folio 1');
+    await expect(id('seam-top')).toHaveCount(0);
+    await expect(id('seam-bottom')).toHaveAttribute('data-seam-kind', 'chapter');
+
+    // Chapter 2 shows the end of Chapter 1 above its seam; pressing that fringe opens Chapter 1.
+    await id('tree-node-2').click();
+    await expect(slip).toContainText('Chapter 2: Folio 2');
+    await expect(id('seam-top')).toHaveAttribute('data-seam-kind', 'chapter');
+    const fringe = id('seam-top-fringe');
+    await expect(fringe).toContainText('every spread opened flat.');
+    await fringe.click();
+    await expect(id('tree-node-1')).toHaveAttribute('aria-selected', 'true');
+    await expect(slip).toContainText('Chapter 1: Folio 1');
+
+    // Open on the bottom seam of Chapter 2 opens Chapter 3.
+    await id('tree-node-2').click();
+    await id('seam-open-next').click();
+    await expect(id('tree-node-3')).toHaveAttribute('aria-selected', 'true');
+    await expect(slip).toContainText('Chapter 3: Folio 3');
+
+    // A text draft holds Merge Up until it is saved.
+    const mergeUp = id('seam-merge-up');
+    await expect(mergeUp).toBeEnabled();
+    await id('block-prose-3-0').click();
+    await id('block-editor-3-0').fill('A drafted paragraph before the merge.');
+    await expect.poll(() => draftCount(page)).toBe(1);
+    await expect(mergeUp).toBeDisabled();
+    await id('save-block-3-0').click();
+    await expect.poll(() => draftCount(page)).toBe(0);
+    await expect(mergeUp).toBeEnabled();
+
+    // Merge Up joins Chapter 3 to Chapter 2; Undo brings the four chapters back.
+    await mergeUp.click();
+    await expect(rows).toHaveCount(3);
+    await expect(id('tree-node-3')).toHaveCount(0);
+    await id('btn-undo').click();
+    await expect(rows).toHaveCount(4);
+    await expect(id('tree-node-3')).toBeVisible();
+  });
+
+  test('the title slip renames in place, cancels on Escape, and switches print inclusion with the row checkbox', async ({
+    page,
+  }) => {
+    const id = await openSeamsBook(page);
+    await id('tree-node-2').click();
+    const slipTitle = id('slip-title');
+    const field = id('slip-title-input');
+    await expect(slipTitle).toContainText('Chapter 2: Folio 2');
+
+    // Escape leaves the title as it was.
+    await slipTitle.click();
+    await expect(field).toBeFocused();
+    await expect(field).toHaveValue('Chapter 2: Folio 2');
+    await field.fill('Discarded Title');
+    await field.press('Escape');
+    await expect(field).toHaveCount(0);
+    await expect(slipTitle).toBeFocused();
+    await expect(slipTitle).toContainText('Chapter 2: Folio 2');
+    await expect(id('tree-node-2')).toContainText('Chapter 2: Folio 2');
+
+    // Enter renames the chapter, and the navigator row follows.
+    await slipTitle.click();
+    await field.fill('The Second Gathering');
+    await field.press('Enter');
+    await expect(field).toHaveCount(0);
+    await expect(slipTitle).toContainText('The Second Gathering');
+    await expect(id('tree-node-2')).toContainText('The Second Gathering');
+
+    // In Print and the row checkbox show and change one state.
+    const inPrint = id('slip-in-print');
+    const toggle = id('toggle-exclude-2');
+    await expect(inPrint).toHaveAttribute('aria-checked', 'true');
+    await inPrint.click();
+    await expect(toggle).toHaveAttribute('aria-checked', 'false');
+    await expect(inPrint).toHaveAttribute('aria-checked', 'false');
+    await settled(page);
+    await toggle.click();
+    await expect(inPrint).toHaveAttribute('aria-checked', 'true');
+    await expect(toggle).toHaveAttribute('aria-checked', 'true');
+  });
 });

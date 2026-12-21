@@ -2,6 +2,7 @@ import { expect, type Locator, type Page, test } from './test';
 import { buildSampleEpub, buildSamplePdf } from './fixtures';
 import {
   applyPreviewedEndings,
+  chooseSectionAction,
   inspectOtherChapter,
   closeTutorialGuide,
   dismissVisibleNotices,
@@ -17,6 +18,7 @@ import {
   openOptionsSection,
   openStudio,
   ribbonControl,
+  rowNodeId,
   startTutorialFromWelcome,
   TUTORIAL_GUIDE_SURFACES,
   TUTORIAL_STEP_COUNT,
@@ -404,27 +406,27 @@ test.describe('Mobile & phone UX invariants', () => {
     await expectTutorialStepDone(page, 3);
 
     // The sidebar opens as an overlay drawer that keeps the canvas wide; picking a chapter closes
-    // it, and the Manuscript tab sheet renames that chapter.
+    // it, and the chapter's own Section Menu in the drawer renames it.
+    const drawer = page.getByTestId('left-pane-drawer');
     await page.getByTestId('toggle-left-pane').click();
-    await expect(page.getByTestId('left-pane-drawer')).toBeVisible();
+    await expect(drawer).toBeVisible();
     const canvasBox = (await page.getByTestId('canvas-area').boundingBox())!;
     expect(canvasBox.width).toBeGreaterThanOrEqual(370);
-    await page.locator('[role="treeitem"]', { hasText: 'Chapter VII' }).click();
-    await expect(page.getByTestId('left-pane-drawer')).toHaveCount(0);
-    await openTab(page, 'manuscript');
-    await expect(page.getByTestId('phone-ribbon-sheet')).toBeVisible();
-    await page.getByTestId('ribbon-rename-node').click();
+    const chapterRow = page.locator('[role="treeitem"]', { hasText: 'Chapter VII' });
+    const chapterId = await rowNodeId(chapterRow);
+    await chapterRow.click();
+    await expect(drawer).toHaveCount(0);
+    await page.getByTestId('toggle-left-pane').click();
+    await expect(drawer).toBeVisible();
+    await chooseSectionAction(page, chapterId, 'edit');
     const renameInput = page.getByTestId('rename-node-title');
     await expect(renameInput).toHaveValue('Chapter VII');
     await renameInput.fill('Chapter VII. The Garden of Death');
     await page.getByTestId('confirm-rename-node').click();
     await expect(renameInput).toHaveCount(0);
-    await page.getByTestId('toggle-left-pane').click();
-    await expect(
-      page.getByTestId('left-pane-drawer').locator('[role="treeitem"]', { hasText: 'The Garden of Death' }),
-    ).toBeVisible();
+    await expect(drawer.locator('[role="treeitem"]', { hasText: 'The Garden of Death' })).toBeVisible();
     await page.keyboard.press('Escape');
-    await expect(page.getByTestId('left-pane-drawer')).toHaveCount(0);
+    await expect(drawer).toHaveCount(0);
 
     // typeset: Design tab sheet, then Book Options as a full sheet with its preview pinned short.
     await step(4);
@@ -637,7 +639,6 @@ test.describe('Mobile & phone UX invariants', () => {
     await closeTutorialGuide(page);
     const sheet = page.getByTestId('phone-ribbon-sheet');
     for (const [query, target] of [
-      ['rename', 'ribbon-rename-node'],
       ['font size', 'input-font-size'],
       ['line spacing', 'input-leading'],
       ['indent', 'input-indent'],
@@ -664,6 +665,16 @@ test.describe('Mobile & phone UX invariants', () => {
       await page.keyboard.press('Escape');
       await expect(sheet).toBeHidden();
     }
+    // A chapter command opens its dialog on the selected chapter directly, with no tab sheet.
+    await page.getByTestId('btn-command-palette').click();
+    await page.getByTestId('command-palette-input').fill('rename');
+    await page.getByTestId('command-palette-input').press('Enter');
+    const rename = page.getByTestId('rename-node-dialog');
+    await expect(rename).toBeVisible();
+    await expect(page.getByTestId('rename-node-title')).not.toHaveValue('');
+    await expect(sheet).toBeHidden();
+    await page.keyboard.press('Escape');
+    await expect(rename).toBeHidden();
     // A setting shared with the ribbon opens in context, even when a synonym in another
     // command also matches (e.g. "folio" in Page numbers).
     const options = page.getByTestId('impose-options-dialog');

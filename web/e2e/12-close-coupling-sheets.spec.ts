@@ -2,6 +2,7 @@ import { expect, type Locator, type Page, test } from './test';
 import { buildSampleEpub, buildSamplePdf } from './fixtures';
 import {
   chooseExport,
+  chooseSectionAction,
   dismissVisibleNotices,
   importEpubFromWelcome,
   importPdfFromWelcome,
@@ -211,6 +212,76 @@ test.describe('Close Book, ribbon/canvas coupling, Sheets impose card & Physical
         `ribbon-panel-${tab}`,
       ).toEqual([]);
     }
+  });
+
+  test('the navigator follows the view at one width: start pages in Spread, signatures in Sheets, chapters in Text', async ({
+    page,
+  }) => {
+    await openStudio(page, { width: 1366, height: 860 });
+    const title = 'Navigator by View';
+    await importEpubFromWelcome(
+      page,
+      'navigator.epub',
+      buildSampleEpub({ title, chapters: 6, paragraphsPerChapter: 18 }),
+      title,
+    );
+    const id = (name: string) => page.getByTestId(name);
+    const pane = id('left-pane');
+    const paneWidth = async () => (await pane.boundingBox())!.width;
+    await id('view-mode-edit').click();
+    await expect(id('literary-tree')).toBeVisible();
+    const textWidth = await paneWidth();
+
+    // Spread numbers a chapter row by the page it starts on once the book is compiled.
+    await id('view-mode-spread').click();
+    await id('ribbon-compile-book').click();
+    const compiled = await page.evaluate(() => window.__quireAgent.waitForCompile(60_000));
+    expect(compiled.compileState).toBe('ready');
+    await expect(id('tree-node-2')).toContainText(/p\. \d+/);
+    expect(await paneWidth()).toBe(textWidth);
+
+    // Sheets lists the signatures of the one book under a plain heading, and a row opens its signature.
+    await id('view-mode-imposed').click();
+    await id('btn-impose-from-canvas').click();
+    await expect(id('imposed-sheet-stage')).toBeVisible({ timeout: 40_000 });
+    const signatures = id('left-pane-signatures');
+    await expect(signatures).toBeVisible();
+    await expect(id('literary-tree')).toHaveCount(0);
+    await expect(id('left-pane-switch')).toHaveCount(0);
+    await expect(id('sig-jump-1')).toBeVisible();
+    const sigCount = await signatures.locator('[data-testid^="sig-jump-"]').count();
+    expect(sigCount).toBeGreaterThan(1);
+    await id(`sig-jump-${sigCount}`).click();
+    await expect(id('imposed-toolbar')).toContainText(`Sig ${sigCount}`);
+    await expect(id(`sig-jump-${sigCount}`)).toHaveAttribute('aria-current', 'true');
+    expect(await paneWidth()).toBe(textWidth);
+
+    // Text shows the chapters again, where a second book starts from a row's Section Menu.
+    await id('view-mode-edit').click();
+    await expect(id('literary-tree')).toBeVisible();
+    await expect(signatures).toHaveCount(0);
+    expect(await paneWidth()).toBe(textWidth);
+    await chooseSectionAction(page, 4, 'startBook');
+    await expect(id('book-folder-2')).toBeVisible();
+
+    // With two books, Sheets switches between their signatures and the books list.
+    await id('view-mode-imposed').click();
+    const signaturesTab = id('left-tab-literary');
+    await expect(signaturesTab).toHaveText('Signatures');
+    await expect(signaturesTab).toHaveAttribute('aria-checked', 'true');
+    await expect(signatures).toBeVisible();
+    await id('left-tab-physical').click();
+    await expect(id('physical-books-list')).toBeVisible();
+    await expect(id('volume-card-2')).toBeVisible();
+    await expect(signatures).toHaveCount(0);
+    await signaturesTab.click();
+    await expect(signatures).toBeVisible();
+    expect(await paneWidth()).toBe(textWidth);
+
+    await id('view-mode-edit').click();
+    await expect(id('left-tab-literary')).toHaveText('Chapters');
+    await expect(id('literary-tree')).toBeVisible();
+    expect(await paneWidth()).toBe(textWidth);
   });
 
   test('ribbon accents stay fixed through compile and impose, and Impose fields carry no titles', async ({
@@ -577,7 +648,7 @@ test.describe('Close Book, ribbon/canvas coupling, Sheets impose card & Physical
     });
     await id('ribbon-tab-manuscript').click();
     await id('tree-node-3').click();
-    await id('ribbon-split-here').click();
+    await chooseSectionAction(page, 3, 'startBook');
     await expect(id('tree-vol-divider-2')).toHaveAttribute('aria-current', 'true');
 
     // From Book 2, group chapters 2 and 3 without clicking the new divider afterward.
@@ -655,9 +726,9 @@ test.describe('Close Book, ribbon/canvas coupling, Sheets impose card & Physical
       .getAttribute('data-testid');
     const partId = partTestId!.replace('tree-node-', '');
 
-    // Split Here at Chapter 3: Book 1 = Chapters 1-2, Book 2 = Chapters 3-4, so Part One continues.
+    // Start a book at Chapter 3: Book 1 = Chapters 1-2, Book 2 = Chapters 3-4, so Part One continues.
     await page.getByTestId(`tree-node-${chapterIds[2]}`).click();
-    await page.getByTestId('ribbon-split-here').click();
+    await chooseSectionAction(page, Number(chapterIds[2]), 'startBook');
     await expect(page.getByTestId('book-folder-2')).toBeVisible({ timeout: 15_000 });
     await expect(page.getByTestId('tree-vol-divider-2')).toHaveAttribute('aria-current', 'true');
     const contRow = page.getByTestId('book-tree-2').getByTestId(`tree-node-${partId}-cont-2`);
