@@ -9,9 +9,9 @@ use crate::batch_zip::{
 };
 use crate::diagnostics::{StructuredWarning, WarningDetail, analyze_pdf_document};
 use crate::edit::{
-    BlockAlignPatch, ChangeOccurrence, ChapterView, EditBlockResult, EditBudget, EditError,
-    ReadChapterOptions, ReplaceOptions, ReplaceReport, SampleWindow, SmartTypographyOptions,
-    TextFormat, TypographyCleanReport, delete_blocks, detect_boilerplate,
+    BlockAlignPatch, ChangeOccurrence, ChapterNeighbor, ChapterView, EditBlockResult, EditBudget,
+    EditError, ReadChapterOptions, ReplaceOptions, ReplaceReport, SampleWindow,
+    SmartTypographyOptions, TextFormat, TypographyCleanReport, delete_blocks, detect_boilerplate,
     edit_block_text_with_detail, read_chapter_with, replace_text_with_budget,
     smarten::apply_smart_typography_with_budget,
 };
@@ -269,16 +269,7 @@ impl QuireSession {
 
                 let resolved_titles = work.resolved_titles_across(&project.volumes);
                 let own_words = work.own_word_counts();
-                let node_map = work.node_map();
-                // Archived IDs are unique but need not follow book order.
-                let mut owner_volumes = HashMap::new();
-                for (index, v) in project.volumes.iter().enumerate() {
-                    let expanded = Work::expand_node_ids_with_map(&v.node_ids, &node_map)
-                        .unwrap_or_else(|_| v.node_ids.clone());
-                    for id in expanded {
-                        owner_volumes.entry(id).or_insert(index);
-                    }
-                }
+                let owner_volumes = work.owner_volume_indices(&project.volumes);
                 let leaves = work.reading_order_nodes();
                 let preceding_top = if tree_offset > 0 && tree_offset <= total_top {
                     work.tree.get(tree_offset - 1)
@@ -1550,12 +1541,28 @@ impl QuireSession {
             options,
         )
         .ok_or(SessionError::NodeNotFound(node_id.0))?;
+        let (mut prev, mut next) = crate::edit::chapter_neighbors(
+            work,
+            &project.volumes,
+            &project.image_overrides,
+            node_id,
+        );
         // An untitled chapter is named in the language of the book that prints it.
-        if view.display_title.is_some() {
-            view.display_title = work
-                .resolved_titles_across(&project.volumes)
-                .remove(&node_id);
+        let untitled =
+            |n: &Option<ChapterNeighbor>| n.as_ref().is_some_and(|n| n.title.trim().is_empty());
+        if view.display_title.is_some() || untitled(&prev) || untitled(&next) {
+            let mut titles = work.resolved_titles_across(&project.volumes);
+            if view.display_title.is_some() {
+                view.display_title = titles.remove(&node_id);
+            }
+            for neighbor in [&mut prev, &mut next].into_iter().flatten() {
+                if neighbor.title.trim().is_empty() {
+                    neighbor.display_title = titles.remove(&neighbor.node_id);
+                }
+            }
         }
+        view.prev_neighbor = prev;
+        view.next_neighbor = next;
         view.state_version = Some(self.state_version);
         Ok(view)
     }

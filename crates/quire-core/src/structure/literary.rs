@@ -2,7 +2,7 @@
 //! (`DA-09`). These edits change `Work.tree` only; the session keeps physical books and
 //! position-keyed settings in step.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use crate::edit::EditError;
 use crate::model::{Block, LiteraryNode, NodeId, NodeKind, Work, validate_text_field};
@@ -284,6 +284,21 @@ pub fn preceding_leaf_sibling_id(work: &Work, node_id: NodeId) -> Option<NodeId>
         siblings.iter().find_map(|n| walk(&n.children, target))
     }
     walk(&work.tree, node_id)
+}
+
+/// Whether leaf `node` can merge onto `prev`, its immediately preceding sibling: both are leaves
+/// and both print in the same physical book or both are left out. `owner_volumes` comes from
+/// `Work::owner_volume_indices`. This is the rule `merge_literary_with_previous` enforces, so every
+/// place that advertises a merge asks it.
+pub(crate) fn can_merge_with_previous(
+    node: &LiteraryNode,
+    prev: Option<&LiteraryNode>,
+    owner_volumes: &HashMap<NodeId, usize>,
+) -> bool {
+    node.children.is_empty()
+        && prev.is_some_and(|p| {
+            p.children.is_empty() && owner_volumes.get(&p.id) == owner_volumes.get(&node.id)
+        })
 }
 
 /// Merges leaf chapter `node_id` onto the end of its immediately preceding leaf sibling (`DA-09`).

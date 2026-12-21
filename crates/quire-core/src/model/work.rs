@@ -1238,6 +1238,22 @@ impl Work {
         self.chapter_numbers(&printed)
     }
 
+    /// Maps every node these volumes print to the index of the first volume that names it, with
+    /// containers expanded to the nodes they print. A node missing from the map is left out.
+    /// Archived IDs are unique but need not follow book order, so the first volume wins.
+    pub(crate) fn owner_volume_indices(&self, volumes: &[PhysicalBook]) -> HashMap<NodeId, usize> {
+        let node_map = self.node_map();
+        let mut owners = HashMap::new();
+        for (index, v) in volumes.iter().enumerate() {
+            let expanded = Self::expand_node_ids_with_map(&v.node_ids, &node_map)
+                .unwrap_or_else(|_| v.node_ids.clone());
+            for id in expanded {
+                owners.entry(id).or_insert(index);
+            }
+        }
+        owners
+    }
+
     /// Resolves display/typeset titles for every node in `self.tree` in a single `O(N)` pass.
     /// Titled nodes keep their exact `node.title`; untitled nodes (`node.title.trim().is_empty()`)
     /// receive sequential language-localized fallback labels (`"Chapter 1"`, `"Part 1"`, etc.),

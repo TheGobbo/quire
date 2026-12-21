@@ -18,11 +18,11 @@ use quire_core::diagnostics::{
     SystemFontSkipReason, TypstFontSkipReason, WarningCode, WarningDetail, WidowOrphanIssue,
 };
 use quire_core::edit::{
-    BlockAlignPatch, BoilerplateCandidate, ChangeOccurrence, ChapterView, DiffMark, DiffSegment,
-    EditBlockResult, NodeMatchCount, NodeTypographyCount, ReadableBlock, ReplaceOptions,
-    ReplaceReport, RuleSamplePair, SampleLocationKind, SampleWindow, SmartRule,
-    SmartTypographyOptions, SplitChapterUnavailableReason, TextFormat, TypographyCleanReport,
-    TypographyDiffSample,
+    BlockAlignPatch, BoilerplateCandidate, ChangeOccurrence, ChapterNeighbor, ChapterSeamKind,
+    ChapterView, DiffMark, DiffSegment, EditBlockResult, NodeMatchCount, NodeTypographyCount,
+    ReadableBlock, ReplaceOptions, ReplaceReport, RuleSamplePair, SampleLocationKind, SampleWindow,
+    SmartRule, SmartTypographyOptions, SplitChapterUnavailableReason, TextFormat,
+    TypographyCleanReport, TypographyDiffSample,
 };
 use quire_core::error::{
     ErrorCode, ErrorReason, MarginAxis, MarkupErrorDetail, OversizeErrorDetails, RangeUnit,
@@ -246,6 +246,8 @@ fn render_core_ts() -> String {
     export_decl::<Inline>(&cfg, &mut out);
     export_decl::<SplitChapterUnavailableReason>(&cfg, &mut out);
     export_decl::<ReadableBlock>(&cfg, &mut out);
+    export_decl::<ChapterSeamKind>(&cfg, &mut out);
+    export_decl::<ChapterNeighbor>(&cfg, &mut out);
     export_decl::<ChapterView>(&cfg, &mut out);
     export_decl::<EditBlockResult>(&cfg, &mut out);
     export_decl::<SmartRule>(&cfg, &mut out);

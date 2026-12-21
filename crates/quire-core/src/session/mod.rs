@@ -2163,10 +2163,7 @@ fn summarize_siblings(
             } else {
                 nodes.get(idx - 1)
             };
-            let can_merge = node.children.is_empty()
-                && prev.is_some_and(|p| {
-                    p.children.is_empty() && owner_volumes.get(&p.id) == owner_volumes.get(&node.id)
-                });
+            let can_merge = crate::structure::can_merge_with_previous(node, prev, owner_volumes);
             let display_title = node
                 .title
                 .trim()

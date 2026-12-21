@@ -1151,11 +1151,38 @@ split_retitles_chapter?: boolean,
  */
 split_can_keep_block?: boolean, };
 
+export type ChapterSeamKind = "chapter" | "part" | "book";
+
+export type ChapterNeighbor = { node_id: NodeId, title: string, 
+/**
+ * Derived display/typeset title when `title` is empty (`DA-12`).
+ */
+display_title?: string | null, 
+/**
+ * Whitespace-collapsed text nearest the seam: the tail of the last text block of a previous
+ * chapter, the head of the first text block of a next one. `None` when it has no text.
+ */
+excerpt?: string | null, seam_kind: ChapterSeamKind, 
+/**
+ * The shown chapter can merge onto this one. Only a previous neighbor sets it, under the
+ * rule `NodeSummary.can_merge_with_previous` reports.
+ */
+can_merge_up?: boolean, };
+
 export type ChapterView = { node_id: NodeId, kind: NodeKind, title: string, 
 /**
  * Derived display/typeset title when `title` is empty (`DA-12`).
  */
-display_title?: string | null, word_count: number, total_blocks: number, blocks: Array<ReadableBlock>, state_version?: number, };
+display_title?: string | null, word_count: number, total_blocks: number, blocks: Array<ReadableBlock>, state_version?: number, 
+/**
+ * The chapter before this one in manuscript order, left-out chapters included. Set only
+ * when this node is a leaf chapter read through a session.
+ */
+prev_neighbor?: ChapterNeighbor | null, 
+/**
+ * The chapter after this one in manuscript order, under the same rules as `prev_neighbor`.
+ */
+next_neighbor?: ChapterNeighbor | null, };
 
 export type EditBlockResult = { changed: boolean, state_version?: number, warnings?: Array<StructuredWarning>, };
 

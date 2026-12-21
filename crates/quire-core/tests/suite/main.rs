@@ -3,6 +3,7 @@ mod common;
 
 mod archive_compat;
 mod book_language;
+mod chapter_neighbors;
 mod import_and_cleanup;
 mod imposition_and_calibration;
 mod pdf_import;

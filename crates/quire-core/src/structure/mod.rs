@@ -14,7 +14,9 @@ pub use literary::{
     MergeLiteraryDelta, group_literary_nodes, merge_literary_with_previous,
     preceding_leaf_sibling_id, ungroup_literary_node, update_node_metadata,
 };
-pub(crate) use literary::{group_literary_nodes_with_detail, update_node_metadata_with_detail};
+pub(crate) use literary::{
+    can_merge_with_previous, group_literary_nodes_with_detail, update_node_metadata_with_detail,
+};
 pub use split::{SplitChapterUnavailableReason, SplitLiteraryDelta, SplitPoint, split_literary_at};
 pub(crate) use split::{SplitError, apply_split, plan_split, split_point_availability};
 

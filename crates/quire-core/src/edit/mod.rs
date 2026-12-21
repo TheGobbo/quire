@@ -1,5 +1,6 @@
 mod capacity;
 pub mod markup;
+mod neighbors;
 pub mod replace;
 mod scoped_captions;
 pub mod smarten;
@@ -72,6 +73,7 @@ pub use markup::{
     MAX_MARKUP_BYTES, MAX_MARKUP_DEPTH, MarkupParseError, format_inlines_markup,
     parse_inlines_markup,
 };
+pub(crate) use neighbors::chapter_neighbors;
 pub(crate) use replace::replace_text_with_budget;
 pub use replace::{
     ChangeOccurrence, DiffMark, DiffSegment, MAX_SAMPLE_LIMIT, NodeMatchCount, ReplaceOptions,
@@ -225,6 +227,50 @@ pub struct ChapterView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-rs", ts(optional))]
     pub state_version: Option<u64>,
+    /// The chapter before this one in manuscript order, left-out chapters included. Set only
+    /// when this node is a leaf chapter read through a session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub prev_neighbor: Option<ChapterNeighbor>,
+    /// The chapter after this one in manuscript order, under the same rules as `prev_neighbor`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub next_neighbor: Option<ChapterNeighbor>,
+}
+
+/// What separates two chapters that follow each other in manuscript order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum ChapterSeamKind {
+    /// Two chapters under the same parent, printed in the same book.
+    Chapter,
+    /// A part, volume, or book container starts or ends between them.
+    Part,
+    /// Both print, in different physical books.
+    Book,
+}
+
+/// A leaf chapter next to the one a `ChapterView` shows, with the seam between them.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+pub struct ChapterNeighbor {
+    pub node_id: NodeId,
+    pub title: String,
+    /// Derived display/typeset title when `title` is empty (`DA-12`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub display_title: Option<String>,
+    /// Whitespace-collapsed text nearest the seam: the tail of the last text block of a previous
+    /// chapter, the head of the first text block of a next one. `None` when it has no text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub excerpt: Option<String>,
+    pub seam_kind: ChapterSeamKind,
+    /// The shown chapter can merge onto this one. Only a previous neighbor sets it, under the
+    /// rule `NodeSummary.can_merge_with_previous` reports.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub can_merge_up: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -317,6 +363,8 @@ pub fn read_chapter_with(
         word_count: node.own_word_count(),
         total_blocks: node.blocks.len(),
         blocks,
+        prev_neighbor: None,
+        next_neighbor: None,
     })
 }
 
