@@ -752,6 +752,8 @@ export function createEditorSlice(
     } : undefined;
   };
 
+  let openChapterForPageSeq = 0;
+
   const openChapterForPage = async (
     nodeId: number,
     page: number,
@@ -759,6 +761,13 @@ export function createEditorSlice(
     endPage: number,
     opts?: { switchView?: boolean; authToAck?: NavAuthority | null },
   ) => {
+    const callSeq = ++openChapterForPageSeq;
+    const startTextNavSeq = rt.textNavSeq;
+    const startAuth = rt.navAuthority;
+    const isSuperseded = () =>
+      callSeq !== openChapterForPageSeq ||
+      rt.textNavSeq !== startTextNavSeq ||
+      rt.navAuthority !== startAuth;
     const source = linkedSource;
     linkedSource = undefined;
     const exact = source && source.page === page && source.nodeId === nodeId &&
@@ -784,15 +793,24 @@ export function createEditorSlice(
         focusedBlock: exact === blockIndex ? { ...target, scrolled: true } : null,
       };
     };
-    const pick = selection.pick({ nodeId, extra: { pendingTextScrollBlock: null } });
-    if (opts?.switchView !== false) {
+    const deferredSync = opts?.switchView === false;
+    const pick = deferredSync
+      ? selection.snapshot()
+      : selection.pick({ nodeId, extra: { pendingTextScrollBlock: null } });
+    if (!deferredSync) {
       get().switchCanvasView('edit', { syncPosition: false });
     }
     const existing = get().activeChapter;
     if (existing && existing.node_id === nodeId) {
       const targetBlock = targetFor(existing.total_blocks);
       if (containsBlock(existing, targetBlock)) {
-        if (get().canvasView === 'edit') set(position(targetBlock));
+        if (get().canvasView === 'edit' && !isSuperseded()) {
+          if (deferredSync && get().selectedNodeId !== nodeId) {
+            selection.pick({ nodeId, bumpNode: false, extra: position(targetBlock) });
+          } else {
+            set(position(targetBlock));
+          }
+        }
         return;
       }
     }
@@ -804,16 +822,39 @@ export function createEditorSlice(
             existing && existing.node_id === nodeId
               ? existing
               : await client.readChapter(nodeId, 0, 80, STUDIO_READ_CHAPTER_OPTS);
-          if (!selection.isPickCurrent(pick)) return;
+          if (!selection.isPickCurrent(pick) || isSuperseded()) return;
           const targetBlock = targetFor(ch.total_blocks);
           if (ch.total_blocks > 0 && !containsBlock(ch, targetBlock)) {
             ch = await readChapterAt(client, nodeId, targetBlock);
-            if (!selection.isPickCurrent(pick)) return;
+            if (!selection.isPickCurrent(pick) || isSuperseded()) return;
           }
-          selection.showForPick(pick, {
-            chapter: ch,
-            extra: (state) => state.canvasView === 'edit' ? position(targetBlock) : {},
-          });
+          if (isSuperseded()) return;
+          if (deferredSync) {
+            const curCh = get().activeChapter;
+            const isOlder =
+              ch.state_version !== undefined &&
+              curCh?.state_version !== undefined &&
+              ch.node_id === curCh.node_id &&
+              ch.state_version < curCh.state_version;
+            if (isOlder) return;
+            selection.pick({
+              nodeId,
+              bumpNode: false,
+              chapter: ch,
+              extra: (state) =>
+                state.canvasView === 'edit' && !isSuperseded()
+                  ? position(targetBlock)
+                  : { pendingTextScrollBlock: null },
+            });
+          } else {
+            selection.showForPick(pick, {
+              chapter: (current) => (isSuperseded() ? current : ch),
+              extra: (state) =>
+                state.canvasView === 'edit' && !isSuperseded()
+                  ? position(targetBlock)
+                  : { pendingTextScrollBlock: null },
+            });
+          }
         });
       },
       'preview',
@@ -833,10 +874,29 @@ export function createEditorSlice(
       activeLeafId !== null ? (rt.textReadingBlockByNode.get(activeLeafId) ?? 0) : 0;
     const clampPage = (page: number) =>
       Math.max(1, Math.min(Math.max(1, s.diagnostics?.total_pages ?? 1), Math.round(page)));
+    const syncEditFromImposedSheet = (imposedAuth: NavAuthority) => {
+      const sheets = selectCurrentSheets(s);
+      const target = resolveImposedSheetTarget(s.diagnostics, sheets, s.activeSheetIndex, null);
+      if (!target?.chapterHit) return;
+      void openChapterForPage(
+        target.chapterHit.chapter.node_id,
+        target.chapterHit.page,
+        target.chapterHit.chapter.start_page,
+        target.chapterHit.chapter.end_page,
+        { switchView: false, authToAck: imposedAuth },
+      );
+    };
 
     if (fromView === 'spread' && toView === 'edit') {
       if (s.diagnostics && !selectedExcluded) {
         if (auth?.synced.edit) return;
+        // Dispatch on the live authority kind: if a manual Print sheet turn still owns navigation
+        // (e.g. Print -> Design -> Manuscript without turning a page in Design), resolve from the
+        // imposed sheet identically to direct Print -> Manuscript.
+        if (auth?.kind === 'imposed') {
+          syncEditFromImposedSheet(auth);
+          return;
+        }
         const page = clampPage(s.activeSpreadPage);
         const hit = chapterForSpreadPage(s.diagnostics, page, s.selectedNodeId);
         if (!hit) return;
@@ -1027,7 +1087,7 @@ export function createEditorSlice(
       if (!s.diagnostics || selectedExcluded) return;
       const sheets = selectCurrentSheets(s);
       if (auth?.synced.imposed) {
-        if (!sheets?.plan) {
+        if (!sheets?.plan && (auth.kind !== 'imposed' || auth.synced.spread)) {
           // Low Memory dropped imposedOutput while on Spread: let fresh impose land on `activeSpreadPage`.
           auth.synced.imposed = false;
         }
@@ -1054,7 +1114,9 @@ export function createEditorSlice(
       if (!s.diagnostics || selectedExcluded) return;
       const sheets = selectCurrentSheets(s);
       if (auth && auth.kind !== 'text' && auth.synced.imposed) {
-        if (!sheets?.plan) auth.synced.imposed = false;
+        if (!sheets?.plan && (auth.kind !== 'imposed' || auth.synced.spread)) {
+          auth.synced.imposed = false;
+        }
         return;
       }
       let targetPage: number;
@@ -1198,18 +1260,7 @@ export function createEditorSlice(
         return;
       }
       if (auth.kind === 'imposed') {
-        const sheets = selectCurrentSheets(s);
-        // Share the exact same deterministic sheet-to-page/chapter resolver as Design view so
-        // manual sheet turns never diverge by tab click order.
-        const target = resolveImposedSheetTarget(s.diagnostics, sheets, s.activeSheetIndex, null);
-        if (!target?.chapterHit) return;
-        void openChapterForPage(
-          target.chapterHit.chapter.node_id,
-          target.chapterHit.page,
-          target.chapterHit.chapter.start_page,
-          target.chapterHit.chapter.end_page,
-          { switchView: false, authToAck: auth },
-        );
+        syncEditFromImposedSheet(auth);
       }
     }
   };

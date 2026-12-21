@@ -6,6 +6,7 @@ import {
   compileLandingPage,
   resolveImposedSheetTarget,
   selectionPageInput,
+  sourcePagesOnSheet,
 } from '@/features/canvas/readingSync';
 import { signatureRange } from '@/features/canvas/signatureRuns';
 import { decodeOutputSide, encodeOutputSide } from '@/features/canvas/spreadMath';
@@ -584,19 +585,34 @@ export function createRenderSlice(
         if (!(await compileIfStale(client, volId, current, fetchPdf))) return null;
         const settings = get().volumeSettings;
         if (!settings) return null;
+        // Capture prior sheets before the async imposition call so a mid-flight Low Memory
+        // reading-PDF fetch that clears `imposedOutput` does not discard the Print sheet being remapped.
+        const startSheets = get().imposedOutput;
         const imposed = renderedSheets(settings, await client.imposePdf(volId));
         if (!current()) return null;
         const dropReading = get().memoryProfile === 'low_memory';
-        const priorSheets = get().imposedOutput;
-        const priorPhysical = priorSheets?.plan
+        const authBeforeSet = rt.navAuthority?.volumeId === volId ? rt.navAuthority : null;
+        const currentPrior = get().imposedOutput;
+        const effectivePrior =
+          currentPrior ?? (authBeforeSet?.kind === 'imposed' ? startSheets : null);
+        const priorPhysical = effectivePrior?.plan
           ? decodeOutputSide(
               get().activeSheetIndex,
-              priorSheets.plan.total_sheets,
-              priorSheets.imposition.duplex_mode,
-              priorSheets.imposition.reverse_manual_backs,
+              effectivePrior.plan.total_sheets,
+              effectivePrior.imposition.duplex_mode,
+              effectivePrior.imposition.reverse_manual_backs,
             )
           : null;
+        const priorSidePages = effectivePrior?.plan
+          ? sourcePagesOnSheet(
+              effectivePrior.plan,
+              get().activeSheetIndex,
+              effectivePrior.imposition.duplex_mode,
+              effectivePrior.imposition.reverse_manual_backs,
+            ).sidePages
+          : null;
         const readingBlock = readingBlockForState();
+        let outcome = { remapped: false, sheetResolved: false };
         set((s) => ({
           // Drop the reading PDF from React/pdf.js while viewing imposed sheets to halve JS RAM.
           compiledPdfBytes: dropReading ? null : s.compiledPdfBytes,
@@ -604,6 +620,10 @@ export function createRenderSlice(
             readingBlock,
             navAuthority: rt.navAuthority,
             bookOpeningUntouched: rt.bookOpeningUntouched,
+            priorSheets: authBeforeSet?.kind === 'imposed' ? startSheets : null,
+            onResolved: (res) => {
+              outcome = res;
+            },
           }),
           diagnostics:
             s.diagnostics && imposed.plan
@@ -622,26 +642,39 @@ export function createRenderSlice(
         }));
         const after = get();
         const auth = rt.navAuthority?.volumeId === volId ? rt.navAuthority : null;
-        if (!priorSheets) {
-          if (auth && imposed.plan && after.diagnostics) {
+        if (!outcome.remapped) {
+          if (auth && outcome.sheetResolved && imposed.plan && after.diagnostics) {
             auth.synced.imposed = true;
             auth.synced.spread = true;
           }
           const cached = rt.compiledByVol.get(volId);
           if (cached) cached.activeSpreadPage = after.activeSpreadPage;
         } else if (auth?.kind === 'imposed' && imposed.plan) {
-          // If the new print pass moved to a different physical sheet or side (e.g. duplex back ->
-          // fronts_only front), invalidate prior Spread/Text sync so those views follow the new side.
+          if (outcome.sheetResolved) auth.synced.imposed = true;
+          // If the new print pass moved to a different physical sheet/side or changed the printed
+          // pages on the displayed side (e.g. duplex back -> fronts_only front, or page_range),
+          // invalidate prior Spread/Text sync so those views follow the new side.
           const nextPhysical = decodeOutputSide(
             after.activeSheetIndex,
             imposed.plan.total_sheets,
             imposed.imposition.duplex_mode,
             imposed.imposition.reverse_manual_backs,
           );
+          const nextSidePages = sourcePagesOnSheet(
+            imposed.plan,
+            after.activeSheetIndex,
+            imposed.imposition.duplex_mode,
+            imposed.imposition.reverse_manual_backs,
+          ).sidePages;
+          const sidePagesChanged =
+            priorSidePages !== null &&
+            (priorSidePages.length !== nextSidePages.length ||
+              priorSidePages.some((p, i) => p !== nextSidePages[i]));
           if (
-            priorPhysical !== null &&
-            (priorPhysical.sheetNum !== nextPhysical.sheetNum ||
-              priorPhysical.side !== nextPhysical.side)
+            (priorPhysical !== null &&
+              (priorPhysical.sheetNum !== nextPhysical.sheetNum ||
+                priorPhysical.side !== nextPhysical.side)) ||
+            sidePagesChanged
           ) {
             auth.synced.spread = false;
             auth.synced.edit = false;

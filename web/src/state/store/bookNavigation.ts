@@ -40,16 +40,20 @@ export function createBookNavigation(
         ? chapterLocation(curState.structure, curState.selectedNodeId).leafId
         : curState.activeChapter?.node_id ?? null;
       const readingBlock = leafId !== null ? (rt.textReadingBlockByNode.get(leafId) ?? 0) : 0;
+      let sheetResolved = false;
       set((s) => ({
         compiledPdfBytes: s.memoryProfile === 'low_memory' ? null : s.compiledPdfBytes,
         ...showSheets(s, imposed, {
           readingBlock,
           navAuthority: rt.navAuthority,
           bookOpeningUntouched: rt.bookOpeningUntouched,
+          onResolved: (res) => {
+            sheetResolved = res.sheetResolved;
+          },
         }),
         compileState: 'ready',
       }));
-      if (rt.navAuthority?.volumeId === pick.volumeId) {
+      if (rt.navAuthority?.volumeId === pick.volumeId && sheetResolved) {
         rt.navAuthority.synced.imposed = true;
         rt.navAuthority.synced.spread = true;
       }

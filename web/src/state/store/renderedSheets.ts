@@ -25,6 +25,13 @@ export interface ShowSheetsOptions {
   readingBlock?: number;
   navAuthority?: NavAuthority | null;
   bookOpeningUntouched?: boolean;
+  /**
+   * Fallback prior sheets captured when an imposition started, used when Low Memory mode
+   * released `state.imposedOutput` mid-flight while Print still owns navigation.
+   */
+  priorSheets?: RenderedSheets | null;
+  /** Reports whether `showSheets` remapped prior sheets or landed on a resolved sheet. */
+  onResolved?: (outcome: { remapped: boolean; sheetResolved: boolean }) => void;
 }
 
 function freshSheetLanding(
@@ -107,10 +114,18 @@ export function showSheets(
   output: RenderedSheets | null,
   opts?: ShowSheetsOptions,
 ) {
-  const { imposedOutput: prior, activeSheetIndex } = state;
+  const prior = state.imposedOutput ?? opts?.priorSheets ?? null;
+  const auth = opts?.navAuthority?.volumeId === state.activeVolumeId ? opts.navAuthority : null;
+  const pendingNonImposedLanding =
+    Boolean(auth && auth.kind !== 'imposed' && !auth.synced.imposed);
+  const { activeSheetIndex } = state;
   let index = activeSheetIndex;
   let spreadPagePatch: { activeSpreadPage: number } | undefined;
-  if (prior?.plan && output?.plan) {
+  let remapped = false;
+  let sheetResolved = false;
+
+  const remapPrior = () => {
+    if (!prior?.plan || !output?.plan) return;
     const before = prior.imposition;
     const after = output.imposition;
     const { sheetNum, side } = decodeOutputSide(
@@ -119,13 +134,34 @@ export function showSheets(
     index = encodeOutputSide(
       sheetNum, side, output.plan.total_sheets, after.duplex_mode, after.reverse_manual_backs,
     );
-  } else if (!prior && output?.plan) {
+    remapped = true;
+  };
+
+  if (output?.plan && (!prior?.plan || pendingNonImposedLanding)) {
     const landing = freshSheetLanding(state, output, opts);
-    if (landing.sheetIndex !== null) index = landing.sheetIndex;
-    if (landing.spreadPage !== null && landing.spreadPage !== state.activeSpreadPage) {
+    if (landing.sheetIndex !== null) {
+      index = landing.sheetIndex;
+      sheetResolved = true;
+      if (
+        (!prior?.plan || !auth?.synced.spread) &&
+        landing.spreadPage !== null &&
+        landing.spreadPage !== state.activeSpreadPage
+      ) {
+        spreadPagePatch = { activeSpreadPage: landing.spreadPage };
+      }
+    } else if (prior?.plan) {
+      // Target page is still omitted (e.g. outside `page_range`): remap the displayed sheet
+      // without acknowledging `synced.imposed` so restoring the range lands on the target.
+      remapPrior();
+    } else if (landing.spreadPage !== null && landing.spreadPage !== state.activeSpreadPage) {
       spreadPagePatch = { activeSpreadPage: landing.spreadPage };
     }
+  } else if (prior?.plan && output?.plan) {
+    remapPrior();
+    sheetResolved = true;
   }
+
+  opts?.onResolved?.({ remapped, sheetResolved });
   return {
     imposedOutput: output,
     activeSheetIndex: output ? sheetIndex(index, output) : index,
