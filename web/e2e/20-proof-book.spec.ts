@@ -74,8 +74,6 @@ test.describe('Proof Book Studio Walk', () => {
     await expect(smart).toBeHidden();
 
     await page.getByTestId('ribbon-find-replace').click();
-    await expect(page.getByTestId('quick-find-bar')).toBeVisible();
-    await page.getByTestId('btn-quick-find-review').click();
     const find = page.getByTestId('find-replace-dialog');
     const rulesPane = page.getByTestId('edit-rules-pane');
     await expect(find).toBeVisible();
@@ -90,9 +88,9 @@ test.describe('Proof Book Studio Walk', () => {
       .toBe(EXPECTED.replace_thread.any_case);
     await page.keyboard.press('Escape');
     await expect(find).toBeHidden();
-    await expect(page.getByTestId('quick-find-bar')).toBeVisible();
-    await page.keyboard.press('Escape');
-    await expect(page.getByTestId('quick-find-bar')).toBeHidden();
+    await expect(page.getByTestId('ribbon-find')).toHaveValue('thread');
+    await page.getByTestId('ribbon-find').press('Escape');
+    await expect(page.getByTestId('ribbon-find')).toHaveValue('');
 
     // 3. Edit one paragraph in Plain mode (`1. Plain Prose`) and one in Markup mode (`2. Every Inline`).
     await treeNodes.filter({ hasText: '1. Plain Prose' }).first().click();
@@ -108,7 +106,7 @@ test.describe('Proof Book Studio Walk', () => {
     await treeNodes.filter({ hasText: '2. Every Inline' }).first().click();
     const markupToggle = page.getByTestId('btn-toggle-markup-mode');
     await markupToggle.click();
-    await expect(markupToggle).toHaveAttribute('aria-pressed', 'true');
+    await expect(markupToggle).toHaveAttribute('aria-checked', 'true');
     const emBlock = page.locator('[data-testid^="block-prose-"]').filter({ hasText: 'QP-031' }).first();
     await expect(emBlock).toBeVisible();
     await emBlock.click();

@@ -1,5 +1,4 @@
 import { expect, type Locator, test } from './test';
-import { whilePending } from './pendingOperation';
 import {
   buildFormattedInlineEpub,
   buildRenamedTestFontTtf,
@@ -511,7 +510,7 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
 
     const headers = page.locator('[data-q-slot="pane-header"]');
     const checkHeaders = async () => {
-      await expect(headers).toHaveCount(3);
+      await expect(headers).toHaveCount(2);
       for (const width of [1024, 1366]) {
         await page.setViewportSize({ width, height: 768 });
         await expect.poll(() => headers.evaluateAll((panes) => {
@@ -547,12 +546,10 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     await openTab(page, 'manuscript');
     await page.getByTestId('ribbon-smart-typography').click();
     await expect(page.getByTestId('text-result-view')).toBeVisible();
-    await checkHeaders();
+    await expect(page.getByTestId('text-edit-view').locator('[data-q-slot="pane-header"]')).toHaveCount(0);
     await checkReviewFooter('smart');
-    await page.getByTestId('ribbon-find-replace').click();
-    await page.getByTestId('btn-quick-find-review').click();
+    await page.getByTestId('proofing-tool-find').click();
     await expect(page.getByTestId('find-replace-dialog')).toBeVisible();
-    await checkHeaders();
     await checkReviewFooter('replace');
   });
 
@@ -578,7 +575,6 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
         await page.getByTestId('input-find-text').fill('...');
         await page.getByTestId('input-replace-text').fill('…');
         await page.getByTestId('find-include-titles').click();
-        await page.getByTestId('btn-quick-find-review').click();
       }
 
       const groups = page.locator('[data-testid^="edit-group-"][aria-expanded]');
@@ -589,11 +585,14 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
       await expect(firstPart).toContainText('Part One…');
       await expect(chapter).toContainText('Alpha...');
       await expect(groups).toHaveCount(2);
+      await page.keyboard.press('Escape');
       await page.getByTestId('btn-undo').click();
       await expect(firstPart).toContainText('Part One...');
+      await page.getByTestId(mode === 'smart' ? 'ribbon-smart-typography' : 'ribbon-find-replace').click();
       await expect(groups).toHaveCount(3);
 
-      await page.getByTestId('edit-group-1').click();
+      const group = page.getByTestId('edit-group-1');
+      if (await group.getAttribute('aria-expanded') !== 'true') await group.click();
       await page.getByTestId('edit-occ-check-1-title-0').click();
       await expect(page.getByTestId('edit-skipped-badge')).toBeVisible();
       await page.getByTestId(`btn-${mode}-apply`).click();
@@ -619,7 +618,7 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     await expect(smart).toBeVisible();
     await expect(smart.getByTestId('edit-totals')).toContainText(/changes/, { timeout: 30_000 });
 
-    // One checkbox per rule in LeftPane's Rules section, each with its count.
+    // One checkbox per rule in the dialog's Rules section, each with its count.
     const rulesPane = page.getByTestId('edit-rules-pane');
     for (const rule of ['ellipsis', 'dashes', 'double_quotes'] as const) {
       const box = rulesPane.getByTestId(`smart-rule-${rule}`);
@@ -652,10 +651,8 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     await rulesPane.getByTestId('smart-rule-double_quotes').click();
     await expect.poll(() => totalOf(smart), { timeout: 30_000 }).toBe(allRules);
 
-    // Find & Replace opens Quick Find first, then Review groups its matches across 230 chapters.
-    await page.getByTestId('ribbon-find-replace').click();
-    await expect(page.getByTestId('quick-find-bar')).toBeVisible();
-    await page.getByTestId('btn-quick-find-review').click();
+    // Switching passes keeps the same book and grouped review.
+    await page.getByTestId('proofing-tool-find').click();
     const find = page.getByTestId('find-replace-dialog');
     await expect(find).toBeVisible();
     await rulesPane.getByTestId('input-find-text').fill('craftsperson');
@@ -700,8 +697,6 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
 
     // Apply Find & Replace via Review -> block 85 refreshes live again without losing loaded blocks.
     await page.getByTestId('ribbon-find-replace').click();
-    await expect(page.getByTestId('quick-find-bar')).toBeVisible();
-    await page.getByTestId('btn-quick-find-review').click();
     const find = page.getByTestId('find-replace-dialog');
     const rulesPane = page.getByTestId('edit-rules-pane');
     await expect(find).toBeVisible();
@@ -715,11 +710,11 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     await expect(lateBlock).not.toContainText(/craftsperson/);
   });
 
-  test('title and nested marks follow the selected diff in plain and markup views', async ({ page }) => {
+  test('title and nested marks follow the selected diff and match the applied text', async ({ page }) => {
     await openStudio(page, { width: 1366, height: 860 });
     await importEpubFromWelcome(page, 'formatted.epub', buildFormattedInlineEpub(), 'Typesetter Proof');
     const id = (name: string) => page.getByTestId(name);
-    const text = id('text-edit-view');
+    const text = id('proofing-paper');
     const view = (name: 'After' | 'Now') =>
       id('text-result-view').getByRole('radio', { name, exact: true });
     await id('view-mode-edit').click();
@@ -728,7 +723,6 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     await id('input-find-text').fill('h');
     await id('input-replace-text').fill('X');
     await id('find-include-titles').click();
-    await id('btn-quick-find-review').click();
     await expect(view('Now')).toBeChecked();
     await view('After').click();
     const title = text.locator('h2 mark').first();
@@ -745,8 +739,7 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     await check.click();
     await expect(check).toHaveAttribute('aria-checked', 'false');
 
-    for (const markup of [false, true]) {
-      if (markup) await id('btn-toggle-markup-mode').click();
+    {
       await view('Now').click();
       for (const hit of [title, quote, list]) await expect(hit).toHaveText('h');
       await view('After').click();
@@ -762,106 +755,37 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     await id('btn-replace-apply').click();
     await expect(id('btn-undo')).toBeEnabled();
     await id('btn-edit-review-close').click();
-    await expect(text.locator('mark')).toHaveCount(0);
-    await expect(shown).toHaveText(expected);
+    await expect(text).toHaveCount(0);
+    await expect(id('text-edit-view').locator('h2, blockquote, li strong')).toHaveText(expected);
   });
 
-  test('Text view marks every change of the open chapter and shows each review result through Now | After', async ({
-    page,
-  }) => {
+  test('proofing marks every change in the chapter window and steps across groups', async ({ page }) => {
     await openStudio(page, { width: 1366, height: 860 });
     await importEpubFromWelcome(page, 'long-chapter.epub', LONG_CHAPTER_EPUB, 'Long Chapter Chronicle');
-    await page.getByTestId('view-mode-edit').click();
-    await page.getByTestId('btn-load-more-blocks').click();
-    const lateBlock = page.getByTestId('block-prose-1-85');
-    await expect(lateBlock).toBeVisible({ timeout: 15_000 });
-
-    const resultView = page.getByTestId('text-result-view');
-    const viewOption = (name: 'Now' | 'After') => resultView.getByRole('radio', { name, exact: true });
-    await expect(resultView).toHaveCount(0);
-
-    // Smart Typography opens on Now: the current text, where every paragraph with a straight
-    // quote carries a mark, the ones past the review list's first page included.
+    const id = (name: string) => page.getByTestId(name);
     await openTab(page, 'manuscript');
-    await page.getByTestId('ribbon-smart-typography').click();
-    const smart = page.getByTestId('smart-typography-dialog');
-    await expect(smart.getByTestId('edit-totals')).toContainText(/changes/, { timeout: 20_000 });
+    await id('ribbon-smart-typography').click();
+    const viewOption = (name: 'Now' | 'After') => id('text-result-view').getByRole('radio', { name, exact: true });
     await expect(viewOption('Now')).toBeChecked();
-    await expect(lateBlock).toContainText(/"Precision," she noted --/);
-    await expect(lateBlock.locator('mark[data-ed-mark-key]').first()).toBeVisible({ timeout: 20_000 });
-    const unmarked = await page.locator('[data-testid^="block-prose-1-"]').evaluateAll((blocks) =>
-      blocks
-        .filter((b) => /["']/.test(b.textContent ?? '') && !b.querySelector('mark[data-ed-mark-key]'))
-        .map((b) => b.getAttribute('data-testid')),
-    );
+    const paper = id('proofing-paper');
+    const unmarked = await paper.locator('[data-proof-block]').evaluateAll((blocks) => blocks
+      .filter((b) => /["']/.test(b.textContent ?? '') && !b.querySelector('mark[data-ed-mark-key]'))
+      .map((b) => b.getAttribute('data-proof-block')));
     expect(unmarked).toEqual([]);
-
-    // After reads the chapter as the core will leave it.
     await viewOption('After').click();
-    await expect(lateBlock).toContainText(/“Precision,” she noted —/, { timeout: 20_000 });
-    await expect(lateBlock.locator('mark[data-ed-result]').first()).toBeVisible();
-
-    // Find & Replace review opens on Now as well; After draws the replacement in place.
-    await page.getByTestId('ribbon-find-replace').click();
-    await expect(page.getByTestId('quick-find-bar')).toBeVisible();
-    await page.getByTestId('btn-quick-find-review').click();
-    const find = page.getByTestId('find-replace-dialog');
-    const rulesPane = page.getByTestId('edit-rules-pane');
-    await expect(find).toBeVisible();
-    // With a review open the pane is narrow at 1366 and 1024 wide. The block tools stand in the
-    // margin there, so they cover no first line, and a match near a first line's end ("bindery"
-    // ends the first line of each paragraph at these widths) takes a real click.
-    await rulesPane.getByTestId('input-find-text').fill('bindery');
-    await expect(lateBlock.locator('mark[data-ed-mark-key]').first()).toBeVisible({ timeout: 20_000 });
-    for (const width of [1366, 1024]) {
-      await page.setViewportSize({ width, height: 860 });
-      const firstLines = () =>
-        page.locator('[data-testid^="block-prose-1-"]').evaluateAll((proses) => {
-          const covered: string[] = [];
-          let nearestEnd = { index: -1, gap: Number.POSITIVE_INFINITY };
-          const marks = [...document.querySelectorAll('mark[data-ed-mark-key]')];
-          for (const prose of proses) {
-            // The tool rail is the parent of the block's Delete button.
-            const tools = prose
-              .closest('[data-block-index]')
-              ?.querySelector('[data-testid^="delete-block-"]')?.parentElement;
-            const range = document.createRange();
-            range.selectNodeContents(prose);
-            const lines = [...range.getClientRects()];
-            if (!tools || lines.length === 0) continue;
-            const top = Math.min(...lines.map((r) => r.top));
-            const first = lines.filter((r) => r.top < top + 4);
-            const lineEnd = Math.max(...first.map((r) => r.right));
-            const t = tools.getBoundingClientRect();
-            const overlaps = first.some(
-              (r) =>
-                Math.min(t.right, r.right) - Math.max(t.left, r.left) > 0.5 &&
-                Math.min(t.bottom, r.bottom) - Math.max(t.top, r.top) > 0.5,
-            );
-            if (overlaps) covered.push(prose.getAttribute('data-testid') ?? '');
-            for (const mark of prose.querySelectorAll('mark[data-ed-mark-key]')) {
-              const m = mark.getBoundingClientRect();
-              if (m.top < top + 4 && lineEnd - m.right < nearestEnd.gap) {
-                nearestEnd = { index: marks.indexOf(mark), gap: lineEnd - m.right };
-              }
-            }
-          }
-          return { covered, nearestEnd: nearestEnd.index };
-        });
-      await expect.poll(async () => (await firstLines()).covered).toEqual([]);
-      const { nearestEnd } = await firstLines();
-      expect(nearestEnd).toBeGreaterThanOrEqual(0);
-      const endMark = page.locator('mark[data-ed-mark-key]').nth(nearestEnd);
-      await endMark.click();
-      await expect(endMark).toHaveAttribute('aria-current', 'true');
-    }
-    await page.setViewportSize({ width: 1366, height: 860 });
-    await rulesPane.getByTestId('input-find-text').fill('craftsperson');
-    await rulesPane.getByTestId('input-replace-text').fill('bookbinder');
-    await expect(find.getByTestId('edit-totals')).toContainText(/changes/, { timeout: 20_000 });
+    await expect(paper).toContainText(/“Precision,” she noted —/);
+    await id('proof-prev').click();
+    await expect(paper.locator('mark[aria-current=true]')).toHaveAttribute('data-ed-mark-key', /^2:/);
+    await id('proof-next').click();
+    await expect(paper.locator('mark[aria-current=true]')).toHaveAttribute('data-ed-mark-key', /^1:/);
+    await id('proofing-tool-find').click();
+    const rulesPane = id('edit-rules-pane');
+    await id('input-find-text').fill('craftsperson');
+    await id('input-replace-text').fill('bookbinder');
     await expect(viewOption('Now')).toBeChecked();
     await viewOption('After').click();
-    await expect(lateBlock.locator('mark[data-ed-result]')).toContainText('bookbinder', { timeout: 20_000 });
+    const lateBlock = paper.locator('[data-proof-block="60"]');
+    await expect(lateBlock.locator('mark[data-ed-result]')).toContainText('bookbinder');
     await expect(lateBlock).not.toContainText('craftsperson');
     // Review marks take the rules' colours, whatever the accent: green for what comes in.
     const tokenColour = (token: string) =>
@@ -899,7 +823,7 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
   // than a one-line block. Only the block pointed at or worked in opens its column, on top, so
   // neighbouring short blocks never cover each other's tools.
   for (const { label, viewport } of [
-    { label: 'Web tight with a review open', viewport: { width: 1024, height: 768 } },
+    { label: 'a compact desktop', viewport: { width: 1024, height: 768 } },
     { label: 'a phone', viewport: { width: 390, height: 844 } },
   ]) {
     test(`neighbouring one-line kept blocks never cover each other's tools on ${label}`, async ({ page }) => {
@@ -925,17 +849,10 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
       }
       await dismissVisibleNotices(page);
 
-      // Marks in both blocks: the Smart Typography review on the web, Quick Find on the phone.
-      await openTab(page, 'manuscript');
-      if (phone) {
-        await page.getByTestId('ribbon-find-replace').click();
-        await page.getByTestId('input-find-text').fill('short');
-      } else {
-        await page.getByTestId('ribbon-smart-typography').click();
-        await expect(page.getByTestId('smart-typography-dialog')).toBeVisible();
-      }
-      for (const card of cards) {
-        await expect(card.locator('mark[data-ed-mark-key]').first()).toBeVisible({ timeout: 20_000 });
+      if (!phone) {
+        await openTab(page, 'manuscript');
+        await page.getByTestId('ribbon-find').fill('short');
+        for (const card of cards) await expect(card.locator('mark').first()).toBeVisible();
       }
 
       // The tool columns that are open (visible and taking the pointer), with their boxes.
@@ -973,16 +890,16 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
         await expect.poll(async () => (await openColumns()).map((c) => c.id)).toEqual([id]);
         expect(intersecting(await openColumns())).toEqual([]);
         const tools = card.locator('[data-testid^="delete-block-"]').locator('..').getByRole('button');
-        // Edit, Keep with next and Delete: the Scissors belongs to Split Chapters.
-        await expect(tools).toHaveCount(3);
+        await expect(tools).toHaveCount(4);
         for (const tool of await tools.all()) {
           await prose(card).hover();
           await tool.click({ trial: true, timeout: 3_000 });
         }
-        // A mark beside the open column takes a real click; in the review it becomes the picked one.
-        const mark = card.locator('mark[data-ed-mark-key]').first();
-        await mark.click();
-        if (!phone) await expect(mark).toHaveAttribute('aria-current', 'true');
+        if (!phone) {
+          const mark = card.locator('mark[data-ed-mark-key]').first();
+          await mark.click();
+          await expect(mark).toHaveAttribute('aria-current', 'true');
+        }
       }
     });
   }
@@ -1099,15 +1016,12 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
     const canvasBox = (await page.getByTestId('canvas-area').boundingBox())!;
     expect(inspBox.x).toBeGreaterThanOrEqual(canvasBox.x + canvasBox.width - 2);
 
-    // Opening Smart Typography replaces Craft Inspector in the shared right-hand workspace slot
+    // Proofing leaves the inspector dock in place
     await page.getByTestId('view-mode-edit').click();
     await openTab(page, 'manuscript');
     await page.getByTestId('ribbon-smart-typography').click();
     await expect(page.getByTestId('smart-typography-dialog')).toBeVisible();
-    await expect(inspector).toBeHidden();
-
-    // Reopening Craft Inspector replaces Smart Typography cleanly
-    await page.getByTestId('status-inspector-toggle').click();
+    await page.keyboard.press('Escape');
     await expect(inspector).toBeVisible();
     await expect(page.getByTestId('smart-typography-dialog')).toHaveCount(0);
 
@@ -1621,87 +1535,52 @@ test.describe('Craft Editors: Node Pickers, Chapter Overrides, & Bulk Woodcuts (
   }
 });
 
-test('Quick Find sends keys to the latest field even before the next frame', async ({ page }) => {
+test('Ctrl+F unfolds Manuscript, keeps drafts intact, and hands the query to Replace', async ({ page }) => {
   await openStudio(page);
   const id = (key: string) => page.getByTestId(key);
-  const editor = id('block-editor-1-0');
-  const find = id('input-find-text');
-  const replace = id('input-replace-text');
   await id('input-import-file').setInputFiles({
-    name: 'focus.md', mimeType: 'text/markdown', buffer: Buffer.from('# One\n\nFirst\n'),
+    name: 'focus.md', mimeType: 'text/markdown', buffer: Buffer.from('# Needle\n\nFirst\n\nNeedle\n\n# Next\n\nLast'),
   });
-  await id('tree-node-1').click();
   await id('view-mode-edit').click();
-  await id('edit-block-1-0').waitFor();
-  await page.clock.install();
-  await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 60_000);
+  await expect(id('text-chapter-position')).toHaveText('Ch. 1 / 2');
+  await id('text-next-chapter').click();
+  await expect(id('text-chapter-position')).toHaveText('Ch. 2 / 2');
+  await id('text-prev-chapter').click();
   await id('edit-block-1-0').press('Enter');
-  await expect(editor).toBeFocused();
-  await page.keyboard.press('Control+f');
-  await page.keyboard.type('needle');
-  await expect(find).toHaveValue('needle');
-  await expect(editor).toHaveValue('First');
-  await replace.focus();
-  await page.clock.runFor(32);
-  await page.keyboard.type('pin');
-  await expect(replace).toHaveValue('pin');
-  await expect(find).toHaveValue('needle');
-
-  await id('btn-quick-find-close').press('Enter');
-  await editor.press('Control+a');
-  await id('block-fmt-b-1-0').press('Enter');
-  await page.keyboard.press('Control+f');
-  await page.clock.runFor(32);
-  await expect(find).toBeFocused();
-  await expect(editor).toHaveValue('<b>First</b>');
-  await page.clock.resume();
-});
-
-test('Quick Find waits for a locked editor and yields to newer focus or dismissal', async ({ page }) => {
-  await openStudio(page);
-  const id = (name: string) => page.getByTestId(name);
-  await id('input-import-file').setInputFiles({
-    name: 'focus.md', mimeType: 'text/markdown', buffer: Buffer.from('# One\n\nFirst\n'),
-  });
-  await id('view-mode-edit').click();
-  const paragraph = id('block-prose-1-0');
-  await paragraph.click();
   const editor = id('block-editor-1-0');
-  await editor.fill('Second');
-  await editor.press('Control+Enter');
-  await expect(paragraph).toHaveText('Second');
-  const find = id('input-find-text');
-  const text = id('text-edit-view');
-  const opener = id('view-mode-edit');
-  const next = id('ribbon-find-replace');
-  for (const action of ['move', 'return', 'dismiss', 'keep']) {
-    await whilePending(page, 'undo', () => id('btn-undo').click(), async () => {
-      await expect(text).toHaveAttribute('inert', '');
-      await opener.click();
-      await page.keyboard.press('Control+f');
-      await expect(find).toBeVisible();
-      if (action === 'move' || action === 'return') await next.focus();
-      if (action === 'return') await opener.focus();
-      if (action === 'dismiss') await page.keyboard.press('Escape');
-    });
-    await expect(text).not.toHaveAttribute('inert');
-    await expect(paragraph).toHaveText('First');
-    if (action === 'keep') break;
-    if (action !== 'dismiss') {
-      await expect(action === 'move' ? next : opener).toBeFocused();
-      await page.keyboard.press('Escape');
-    }
-    await expect(find).toBeHidden();
-    await id('btn-redo').click();
-    await expect(paragraph).toHaveText('Second');
-  }
+  await editor.fill('First draft');
+  await id('ribbon-tab-manuscript').dblclick();
+  await page.keyboard.press('Control+f');
+  const find = id('ribbon-find');
   await expect(find).toBeFocused();
-  await page.keyboard.type('Fir');
-  await expect(find).toHaveValue('Fir');
-  await expect(paragraph).toHaveText('First');
+  await page.keyboard.type('Needle');
+  await expect(id('ribbon-find-count')).toHaveText('1 of 2');
+  await expect(id('title-slip').locator('mark')).toHaveText('Needle');
+  await find.press('Enter');
+  await expect(id('ribbon-find-count')).toHaveText('2 of 2');
+  await id('ribbon-find-replace').click();
+  await expect(id('input-find-text')).toHaveValue('Needle');
+  await expect(id('edit-panel-drafts-note')).toBeVisible();
+  await id('proofing-tool-smart').click();
+  await page.keyboard.press('Control+f');
+  await expect(id('input-find-text')).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(id('ribbon-find-replace')).toBeFocused();
+  await find.press('Escape');
+  await expect(find).toHaveValue('');
+  await expect(id('text-edit-scroll')).toBeFocused();
+  await expect(editor).toHaveValue('First draft');
 });
 
-test('Quick Find and Review keep Unicode filters reversible and apply only the marked text', async ({ page }) => {
+test('phone Ctrl+F opens Find and Replace directly', async ({ page }) => {
+  await openStudio(page, { width: 390, height: 844 });
+  await importEpubFromWelcome(page, 'sample.epub', SAMPLE_EPUB, 'The Bindery Chronicles');
+  await page.getByTestId('view-mode-edit').click();
+  await page.keyboard.press('Control+f');
+  await expect(page.getByTestId('input-find-text')).toBeVisible();
+});
+
+test('Find and Replace keeps Unicode filters reversible and applies only the marked text', async ({ page }) => {
   await openStudio(page);
   const id = (name: string) => page.getByTestId(name);
   await id('input-import-file').setInputFiles({
@@ -1711,25 +1590,23 @@ test('Quick Find and Review keep Unicode filters reversible and apply only the m
   });
   await id('tree-node-1').click();
   await id('view-mode-edit').click();
-  const quote = id('text-edit-view').locator('blockquote');
-  await expect(quote).toHaveText('📚 ΦΩΣ και φως.');
-  await page.keyboard.press('Control+f');
+  const quote = id('proofing-paper').locator('blockquote');
+  await id('ribbon-find-replace').click();
   const find = id('input-find-text');
-  const count = id('quick-find-count');
+  const count = id('proof-position');
   await find.fill('ΦΩΣ');
   await id('find-whole-word').click();
-  await expect(count).toHaveText('1 of 1');
+  await expect(count).toHaveText('1 / 1');
   await find.fill('\u093f');
-  await expect(count).toHaveText('0 of 0');
+  await expect(id('btn-replace-apply')).toBeDisabled();
   await id('find-whole-word').click();
-  await expect(count).toHaveText('1 of 2');
+  await expect(count).toHaveText('1 / 2');
 
   await find.fill('ΦΩΣ');
-  await expect(count).toHaveText('1 of 1');
+  await expect(count).toHaveText('1 / 1');
   await id('find-case-sensitive').click();
-  await expect(count).toHaveText('1 of 2');
+  await expect(count).toHaveText('1 / 2');
   await id('input-replace-text').fill('ink');
-  await id('btn-quick-find-review').click();
   await expect(quote).toHaveText('📚 ΦΩΣ και φως.');
   await id('text-result-view').getByRole('radio', { name: 'After', exact: true }).click();
   await expect(quote).toHaveText('📚 ink και ink.');
@@ -1738,13 +1615,14 @@ test('Quick Find and Review keep Unicode filters reversible and apply only the m
   await id('btn-replace-apply').click();
   await expect(id('btn-undo')).toBeEnabled();
   await id('btn-edit-review-close').click();
-  await expect(quote).toHaveText('📚 ink και φως.');
+  const applied = id('text-edit-view').locator('blockquote');
+  await expect(applied).toHaveText('📚 ink και φως.');
   await id('btn-undo').click();
-  await expect(quote).toHaveText('📚 ΦΩΣ και φως.');
-  await expect(quote.locator('strong')).toHaveText('ΩΣ');
+  await expect(applied).toHaveText('📚 ΦΩΣ και φως.');
+  await expect(applied.locator('strong')).toHaveText('ΩΣ');
 });
 
-test('Quick Find reveals each match through sparse windows and keeps manual scrolling during replacement typing', async ({ page }) => {
+test('Ribbon Find and Open in Text reveal sparse windows without losing a draft', async ({ page }) => {
   await openStudio(page);
   const id = (name: string) => page.getByTestId(name);
   const positions = [93, 365, 471];
@@ -1762,144 +1640,30 @@ test('Quick Find reveals each match through sparse windows and keeps manual scro
   await id('edit-block-1-0').press('Enter');
   await draft.fill('Unsaved folio');
   await page.keyboard.press('Control+f');
-  const find = id('input-find-text');
-  const replace = id('btn-quick-find-replace-one');
+  const find = id('ribbon-find');
   const current = stage.locator('mark[aria-current=true]');
   const expectCurrent = async (index: number) => {
     await expect(id(`block-card-1-${index}`).locator('mark[aria-current=true]')).toBeInViewport({ ratio: 1 });
     await expect(current).toHaveText('São Tomé');
-    await expect(replace).toBeEnabled();
   };
   await find.fill('São Tomé');
   await expectCurrent(positions[0]);
   await expect(find).toBeFocused();
-  await stage.evaluate((el) => el.scrollTo(0, 0));
-  await expect(current).not.toBeInViewport();
-  await id('input-replace-text').fill('Ponte');
-  await expect(id('btn-quick-find-replace-all')).toBeEnabled();
-  await expect(id('input-replace-text')).toBeFocused();
-  await expect(current).not.toBeInViewport();
-  await replace.press('Enter');
-  await expectCurrent(positions[0]);
-  await expect(replace).toBeFocused();
   await find.press('Enter');
-  for (const [step, index] of [...positions.slice(1), positions[0]].entries()) {
-    await expectCurrent(index);
-    if (step === 0) {
-      await id('quick-find-drafts-jump').click();
-      await expect(draft).toBeInViewport();
-      await expect(current).toHaveCount(0);
-      await replace.press('Enter');
-      await expectCurrent(index);
-      await expect(replace).toBeFocused();
-    }
-    await replace.click();
-    await expect(id('quick-find-count')).toHaveText(new RegExp(`of ${positions.length - step}$`));
-  }
-  await expect(id('quick-find-count')).toHaveText('0 of 1');
-  await expect(replace).toBeDisabled();
-  await expect(find).toBeFocused();
-  await page.keyboard.press('Enter');
-  await expect(id('tree-node-2')).toHaveAttribute('aria-selected', 'true');
-  await expect(current).toBeInViewport();
-  await id('quick-find-drafts-jump').click();
-  await expect(draft).toHaveValue('Unsaved folio');
+  await expectCurrent(positions[1]);
+  await id('ribbon-find-replace').click();
+  await expect(id('proofing-paper').locator('mark[aria-current=true]')).toHaveText('São Tomé');
+  await id('proof-next').click();
+  await id('proof-next').click();
+  await expect(id('proof-position')).toHaveText('3 / 4');
+  await id('proof-open-text').click();
+  await expect(id('find-replace-dialog')).toBeHidden();
+  await expect(id('block-card-1-471')).toBeInViewport();
+  await expect(id('btn-load-earlier-blocks')).toBeVisible();
+  await expect.poll(() => page.evaluate(() => window.__quireAgent.getCraftTelemetry().textDraftCount)).toBe(1);
 });
 
-test.describe('Quick Find in a short touch editor', () => {
-  test.use({ hasTouch: true });
-
-  test('reveals a whole line even when the center of a hit is already visible', async ({ page }) => {
-    await openStudio(page, { width: 680, height: 415 });
-    const id = (name: string) => page.getByTestId(name);
-    const title = 'Crossing '.repeat(25) + 'Azores';
-    const wrapped = 'Winds and waves '.repeat(10) + 'at the lighthouse';
-    const text = 'Along the quay. '.repeat(80) + 'São **Tomé**.' + ' Waves and sails.'.repeat(80) + wrapped;
-    await id('input-import-file').setInputFiles({
-      name: 'quay.md', mimeType: 'text/markdown', buffer: Buffer.from(`# ${title}\n\n> ${text}`),
-    });
-    await id('view-mode-edit').tap();
-    const stage = id('text-edit-scroll');
-    await stage.waitFor();
-    await dismissVisibleNotices(page);
-    await page.keyboard.press('Control+f');
-    const find = id('input-find-text');
-    const mark = stage.locator('mark[aria-current=true]').first();
-    await find.fill('São Tomé');
-    await expect(id('btn-quick-find-replace-one')).toBeEnabled();
-    await expect(mark).toBeInViewport({ ratio: 1 });
-
-    // Leave the line's center in view but move its lower edge past the clipping ancestor.
-    await mark.evaluate((el) => {
-      const pane = el.closest('[data-testid="text-edit-scroll"]')!;
-      const shell = el.closest('[data-testid="text-edit-view"]')!;
-      const bottom = Math.min(pane.getBoundingClientRect().bottom, shell.getBoundingClientRect().bottom);
-      const line = el.getBoundingClientRect();
-      pane.scrollBy({ top: line.bottom - bottom - line.height / 4, behavior: 'instant' });
-    });
-    await expect(mark).toBeInViewport({ ratio: 0.5 });
-    await expect(mark).not.toBeInViewport({ ratio: 1 });
-    await find.press('Enter');
-    await expect(mark).toBeInViewport({ ratio: 1 });
-    await expect(find).toBeFocused();
-
-    // A single mark can be taller than the entire editor. Its opening line must still be readable.
-    await find.fill(wrapped);
-    await expect(mark).toHaveText(wrapped);
-    await expect(id('btn-quick-find-replace-one')).toBeEnabled();
-    expect(await mark.evaluate((el) => {
-      const [line] = el.getClientRects();
-      const x = line.left + line.width / 2;
-      return [line.top + 1, line.bottom - 1].every((y) => el.contains(document.elementFromPoint(x, y)));
-    })).toBe(true);
-  });
-});
-
-test('Quick Find skips newly inserted matches when continuing single replacements', async ({ page }) => {
-  await openStudio(page);
-  const id = (name: string) => page.getByTestId(name);
-  const words = ['one', 'two', 'three'];
-  const replacement = '📚 port to port';
-  const title = 'Harbours and crossings '.repeat(14) + 'Azores';
-  await id('input-import-file').setInputFiles({
-    name: 'harbours.md', mimeType: 'text/markdown',
-    buffer: Buffer.from(`# ${title}\n\n` + words.map((word) => `📚 ${word} port.`).join(' ')),
-  });
-  await id('view-mode-edit').click();
-  const paragraph = id('block-prose-1-0');
-  await paragraph.waitFor();
-  await page.keyboard.press('Control+f');
-  await id('input-find-text').fill('port');
-  await id('input-replace-text').fill(replacement);
-  const matches = paragraph.locator('mark');
-  await expect(matches).toHaveCount(words.length);
-  await matches.nth(1).click();
-  const replace = id('btn-quick-find-replace-one');
-  for (const [step, word] of [words[1], words[2], words[0]].entries()) {
-    await expect(paragraph.locator('mark[aria-current=true]')).toBeVisible();
-    await expect.poll(() => paragraph.locator('mark[aria-current=true]').evaluate(
-      (mark, label) => mark.previousSibling?.textContent?.trim().endsWith(label), word,
-    )).toBe(true);
-    await replace.click();
-    await expect(paragraph).toContainText(`${word} ${replacement}.`);
-    if (step + 1 < words.length) await expect(replace).toBeFocused();
-  }
-  await expect(matches).toHaveCount(2 * words.length);
-  await expect(replace).toBeDisabled();
-  await id('btn-quick-find-next').click();
-  await expect(replace).toBeEnabled();
-
-  const heading = id('text-edit-view').getByRole('heading', { name: title });
-  await id('input-replace-text').fill('Cape');
-  await id('find-include-titles').click();
-  await id('input-find-text').fill('Azores');
-  await expect(heading.locator('mark[aria-current=true]')).toBeInViewport();
-  await expect(heading).not.toHaveCSS('text-overflow', 'ellipsis');
-  await id('input-find-text').fill('port');
-  await expect(heading).toHaveJSProperty('scrollLeft', 0);
-});
-
-test('Quick Find walks the displayed count in both directions and respects chapter scope', async ({
+test('Ribbon Find walks the displayed count in both directions and respects chapter scope', async ({
   page,
 }) => {
   await openStudio(page);
@@ -1917,11 +1681,11 @@ test('Quick Find walks the displayed count in both directions and respects chapt
   await page.getByTestId('view-mode-edit').click();
   await page.getByTestId('text-edit-view').waitFor();
   await page.keyboard.press('Control+f');
-  const find = page.getByTestId('input-find-text');
-  const count = page.getByTestId('quick-find-count');
+  const find = page.getByTestId('ribbon-find');
+  const count = page.getByTestId('ribbon-find-count');
   await find.fill('thread');
   await expect(count).toHaveText('0 of 5');
-  await page.getByTestId('btn-quick-find-next').click();
+  await page.getByTestId('ribbon-find-next').click();
   await expect(count).toHaveText('1 of 5');
   for (const [key, ordinal, chapter] of [
     ['Shift+Enter', 5, 'Last'],
@@ -1935,13 +1699,13 @@ test('Quick Find walks the displayed count in both directions and respects chapt
     await expect(count).toHaveText(`${ordinal} of 5`);
     await expect(page.getByTestId('text-edit-view').getByRole('heading', { name: chapter, exact: true })).toBeVisible();
   }
+  await page.getByTestId('ribbon-find-replace').click();
   await page.getByTestId('find-scope-current').click();
-  await expect(count).toHaveText('1 of 2');
-  await page.getByTestId('btn-quick-find-prev').click();
-  await expect(count).toHaveText('2 of 2');
   await page.getByTestId('input-replace-text').fill('cord');
-  await page.getByTestId('btn-quick-find-replace-one').click();
-  await expect(count).toHaveText('1 of 1');
+  await expect(page.getByTestId('proof-position')).toHaveText('1 / 2');
+  await page.getByTestId('proof-prev').click();
+  await expect(page.getByTestId('proof-position')).toHaveText('2 / 2');
+  await page.getByTestId('edit-occ-apply-2-1-0').click();
   await expect(page.getByTestId('text-edit-view')).toContainText('More cord.');
 });
 
@@ -1958,19 +1722,22 @@ test('a part title cannot silently expand Current chapter to its children', asyn
   await page.getByTestId('view-mode-edit').click();
   await page.getByTestId('text-edit-view').waitFor();
   await page.keyboard.press('Control+f');
-  const find = page.getByTestId('input-find-text');
-  const count = page.getByTestId('quick-find-count');
+  const find = page.getByTestId('ribbon-find');
+  const count = page.getByTestId('ribbon-find-count');
   const scope = page.getByTestId('find-scope-current');
   await find.fill('...');
-  await page.getByTestId('find-include-titles').click();
   await expect(count).toHaveText('2 of 7');
   await find.press('Shift+Enter');
   await expect(count).toHaveText('1 of 7');
+  await page.getByTestId('ribbon-find-replace').click();
   await expect(scope).toBeDisabled();
+  await page.keyboard.press('Escape');
   await find.press('Enter');
   await expect(count).toHaveText('2 of 7');
+  await page.getByTestId('ribbon-find-replace').click();
+  await page.getByTestId('find-include-titles').click();
   await scope.click();
-  await expect(count).toHaveText('1 of 2');
+  await expect(page.getByTestId('proof-position')).toHaveText('1 / 2');
 });
 
 test.describe('Bulk text scope', () => {
@@ -1996,31 +1763,31 @@ test.describe('Bulk text scope', () => {
     await dismissVisibleNotices(page);
   });
 
-  test('Quick Find and Review use the printed chapter IDs and undo the entire selection once', async ({ page }) => {
+  test('Proofing uses the printed chapter IDs and undoes the entire selection once', async ({ page }) => {
     const id = (name: string) => page.getByTestId(name);
-    const count = id('quick-find-count');
+    const count = id('proof-position');
     await id('ribbon-tab-manuscript').click();
     await id('ribbon-find-replace').click();
     await id('input-find-text').fill('harbour');
     await id('input-replace-text').fill('harbor');
-    await expect(count).toHaveText('1 of 5');
-    await expect(id('quick-find-bar')).toContainText('Includes text excluded from print');
+    await expect(count).toHaveText('1 / 5');
+    await expect(id('find-replace-dialog')).toContainText('Includes text excluded from print');
     await id('edit-scope-book').click();
-    await expect(count).toHaveText('1 of 2');
-    await id('btn-quick-find-next').click();
-    await expect(count).toHaveText('2 of 2');
-    await expect(id('text-edit-view')).toContainText('Three');
-    await id('btn-quick-find-replace-all').click();
-    await expect(count).toHaveText('0 of 0');
+    await expect(count).toHaveText('1 / 2');
+    await id('proof-next').click();
+    await expect(count).toHaveText('2 / 2');
+    await expect(id('proofing-paper')).toContainText('Three');
+    await id('btn-replace-apply').click();
+    await expect(id('text-edit-view')).toContainText('harbor');
     await id('edit-scope-manuscript').click();
-    await expect(count).toHaveText('0 of 3');
+    await expect(id('edit-totals')).toContainText('3 changes');
+    await page.keyboard.press('Escape');
     await id('btn-undo').click();
-    await expect(count).toHaveText('3 of 5');
-
+    await expect(id('text-edit-view')).toContainText('harbour');
     await id('tree-node-4').click();
+    await id('ribbon-find-replace').click();
     await expect(id('edit-scope-book')).toHaveText('Book 2');
     await id('edit-scope-book').click();
-    await id('btn-quick-find-review').click();
     await expect(id('edit-group-4')).toBeVisible();
     await expect(id('edit-group-5')).toBeVisible();
     await expect(id('edit-totals')).toContainText('2 changes');
@@ -2059,7 +1826,7 @@ test.describe('Bulk text scope', () => {
     await id('smart-rule-all').getByRole('checkbox').click();
     await expect(apply).toHaveText('Apply 6 changes');
     await id('smart-rule-filter-ellipsis').click();
-    await page.keyboard.press('Escape');
+    await id('btn-edit-open-rules').click();
     await expect(id('edit-totals')).toContainText('2 changes');
     await expect(id('edit-group-2')).toHaveCount(0);
     await apply.click();

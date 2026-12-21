@@ -381,7 +381,6 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
       await expect(page.getByTestId('preview-svg-page-1')).toBeVisible();
       for (const key of ['ArrowRight', 'PageDown', 'Control+k', 'Control+f']) await page.keyboard.press(key);
       await expect(page.getByTestId('command-palette')).toHaveCount(0);
-      await expect(page.getByTestId('quick-find-bar')).toHaveCount(0);
       await expect(page.getByTestId('preview-svg-page-1')).toBeVisible();
       await acknowledgeWithHeldEnter(page);
     }
@@ -483,7 +482,7 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     await expectRingOn(page, 'ribbon-smart-typography');
     await expect(dock.locator('blockquote mark')).toHaveText(['"', '"']);
     await page.getByTestId('ribbon-smart-typography').click();
-    // Edit Review splits the canvas on its left; the rail stays docked beside it.
+    // The guide stays beside the proofing dialog.
     await expect(page.getByTestId('btn-smart-apply')).toBeVisible();
     await expect(dock).toBeVisible();
     await expect(page.getByTestId('tutorial-strip')).toHaveCount(0);
@@ -491,7 +490,6 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     // The shared header stays aligned. The guide controls follow their own text.
     await expect(locate).toContainText('Compare Now and After');
     for (const ids of [
-      ['tutorial-step-button', 'btn-edit-review-close'],
       ['tutorial-prev', 'tutorial-next'],
     ]) {
       const boxes = await Promise.all(ids.map((id) => page.getByTestId(id).boundingBox()));

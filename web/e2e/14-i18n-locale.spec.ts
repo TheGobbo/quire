@@ -830,7 +830,7 @@ for (const locale of ['en-US', 'pt-BR', 'es', 'fr', 'de'] as const) {
 }
 
 /**
- * The docked review panel that Smart Typography and Find & Replace share, at 760x700: there the
+ * The proofing dialog that Smart Typography and Find & Replace share, at 760x700: there the
  * split pane holds it at its 260px floor, the narrowest width a user can drag it to. Every button
  * stays inside the panel and nothing Quire writes in it is cut, with a three- or four-digit change
  * count in the footer's apply label and the locale's own row action.
@@ -911,15 +911,16 @@ test.describe('German Smart Typography', () => {
     await openTab(page, 'manuscript');
     await page.getByTestId('ribbon-smart-typography').click();
     await expect(page.getByTestId('edit-totals')).toContainText('1');
+    await page.getByTestId('btn-edit-open-rules').click();
     await expect.poll(() => reviewPanelMisfits(page, 'edit-rules-pane')).toEqual([]);
   });
 });
 
 for (const locale of ['en-US', 'pt-BR', 'es', 'fr', 'de'] as const) {
-  test.describe(`Locale: ${locale} docked review panel`, () => {
+  test.describe(`Locale: ${locale} proofing dialog`, () => {
     test.use({ locale });
 
-    test('the review footer and change rows fit the panel at its narrowest docked width', async ({ page }) => {
+    test('the review footer and change rows fit the compact dialog', async ({ page }) => {
       await openStudio(page, { width: 760, height: 700 });
       await importEpubFromWelcome(page, 'review.epub', REVIEW_EPUB, 'The Bindery Chronicles');
       await openTab(page, 'manuscript');
@@ -931,7 +932,6 @@ for (const locale of ['en-US', 'pt-BR', 'es', 'fr', 'de'] as const) {
           await page.getByTestId('ribbon-find-replace').click();
           await page.getByTestId('input-find-text').fill('e');
           await page.getByTestId('input-replace-text').fill('E');
-          await page.getByTestId('btn-quick-find-review').click();
         }
         const review = page.getByTestId(panel);
         await expect(review.locator('[data-testid^="diff-card-"]').first()).toBeVisible({ timeout: 30_000 });

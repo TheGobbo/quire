@@ -242,13 +242,18 @@ test.describe('Split Chapters', () => {
     const apply = id(page, 'btn-split-chapters-apply');
     await expect(apply).toHaveText('Split into 3 chapters');
 
-    // The Text view marks each break; leaving one out updates the divider and the planned count.
+    // The dialog preview marks each break; leaving one out updates the divider and the planned count.
     await expect(page.locator('[data-testid^="chapter-break-"]')).toHaveCount(3);
     const second = await candidates(page).nth(1).getAttribute('data-testid');
     const secondBlock = Number(second!.split('-').pop());
     await id(page, `split-check-${node}-${secondBlock}`).click();
     await expect(apply).toHaveText('Split into 2 chapters');
     await expect(id(page, `chapter-break-${node}-${secondBlock}`)).toHaveAttribute('data-checked', 'false');
+    const divider = id(page, `chapter-break-${node}-${secondBlock}`);
+    await divider.click();
+    await expect(apply).toHaveText('Split into 3 chapters');
+    await divider.click();
+    await expect(apply).toHaveText('Split into 2 chapters');
     await expectCleanAudit(page, 'review-desktop');
 
     await apply.click();
@@ -347,7 +352,7 @@ test.describe('Split Chapters', () => {
   }) => {
     // Local Native answers the refused selection with HTTP 400, which Chrome logs.
     runtimeErrors.allow(/status of 400 \(Bad Request\) \(\S+\/api\/split-at\)$/);
-    // Wide enough that the manuscript beside the review keeps its tools in a row, so the split
+    // Wide enough that the manuscript on the canvas keeps its tools in a row, so the split
     // menu hangs below the block instead of over the rail's other tools.
     await openStudio(page, { width: 1920, height: 1080 });
     await importEpubFromWelcome(page, 'lone.epub', LONE_EPUB, LONE_TITLE);
@@ -355,7 +360,6 @@ test.describe('Split Chapters', () => {
     await treeRows(page).first().click();
     await id(page, 'view-mode-edit').click();
     await expect(id(page, 'text-edit-view')).toBeVisible();
-    await openSplitChaptersFromRibbon(page);
     const blockWith = async (text: string) => {
       const card = page.locator(`[data-testid^="block-card-${node}-"]`).filter({ hasText: text }).first();
       return Number((await card.getAttribute('data-testid'))!.split('-').pop());
@@ -430,7 +434,7 @@ test.describe('Split Chapters', () => {
     await expect(treeRows(page)).toHaveCount(1);
   });
 
-  test('on a phone the review sheet drills into rules, peeks at a break and splits, and the split survives a reload', async ({
+  test('on a phone the dialog expands rules, previews a break and splits, and the split survives a reload', async ({
     page,
   }, testInfo) => {
     await page.emulateMedia({ reducedMotion: 'reduce' });
@@ -448,22 +452,24 @@ test.describe('Split Chapters', () => {
     await pickRule(page, 'numeral');
     await expectCleanAudit(page, 'phone-rules');
     await pickRule(page, 'chapter_label');
-    await id(page, 'sheet-back').click();
+    await id(page, 'btn-edit-open-rules').click();
     await expect(id(page, 'split-rules-pane')).toHaveCount(0);
     await expect(candidates(page)).toHaveCount(3);
 
     await candidates(page).nth(1).locator('button').last().click();
-    await expect(id(page, 'phone-return-bar')).toBeVisible();
-    await expect(id(page, 'phone-return-pos')).toHaveText('2 of 3');
-    await expect(sheet).toBeHidden();
-    await id(page, 'phone-return-back').click();
-    await expect(sheet).toBeVisible();
+    await expect(id(page, 'proof-position')).toHaveText('2 / 3');
+    await expect(id(page, 'proofing-paper')).toBeVisible();
+    await expectCleanAudit(page, 'phone-preview');
+    await id(page, 'proof-skip').click();
+    await expect(id(page, 'btn-split-chapters-apply')).toHaveText('Split into 2 chapters');
+    await id(page, 'proof-skip').click();
+    await id(page, 'proofing-hits').click();
+    await expect(id(page, 'btn-split-chapters-apply')).toHaveText('Split into 3 chapters');
 
     await settleEdit(page, LONE_TITLE, async () => {
       await id(page, 'btn-split-chapters-apply').click();
       await expect(candidates(page)).toHaveCount(0);
     });
-    await id(page, 'btn-edit-review-close').click();
     await expect(sheet).toBeHidden();
     await expectBackLayerReleased(page);
     // The import notice sits over the foot of the paper, where the next chapter's seam now opens.
@@ -484,12 +490,12 @@ test.describe('Split Chapters', () => {
     await expect(treeRows(page)).toHaveCount(3);
   });
 
-  // At 1920px the manuscript stays wide beside the review, so its rail stays one row of four.
+  // At 1920px the manuscript stays wide on the canvas, so its rail stays one row of four.
   for (const { rowRail, ...viewport } of [
     { width: 1366, height: 768, rowRail: false },
     { width: 1920, height: 1080, rowRail: true },
   ]) {
-    test(`at ${viewport.width}x${viewport.height} a block's Scissors shows only in Split Chapters, and no tool rail covers the prose`, async ({
+    test(`at ${viewport.width}x${viewport.height} spot splitting is reachable without covering prose`, async ({
       page,
     }) => {
       await openStudio(page, viewport);
@@ -502,15 +508,6 @@ test.describe('Split Chapters', () => {
       const longBlock = page.locator(`[data-testid^="block-card-${node}-"]`).filter({ hasText: PROSE }).first();
       const longIndex = Number((await longBlock.getAttribute('data-testid'))!.split('-').pop());
 
-      // The Text view's rail holds Edit, Keep with next and Delete.
-      await longBlock.hover();
-      await expect(id(page, `delete-block-${node}-${longIndex}`)).toBeVisible();
-      await expect(page.locator('[data-testid^="split-chapter-"]')).toHaveCount(0);
-      const plain = await railsBesideProse(page);
-      expect(plain.filter((rail) => rail.overlap > 0)).toEqual([]);
-
-      // Split Chapters adds the Scissors and widens the margin to hold it.
-      await openSplitChaptersFromRibbon(page);
       await longBlock.hover();
       await expect(id(page, `split-chapter-${node}-${longIndex}`)).toBeVisible();
       const split = await railsBesideProse(page);

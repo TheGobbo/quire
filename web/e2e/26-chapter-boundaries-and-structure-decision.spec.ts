@@ -108,16 +108,10 @@ test.describe('Chapter Boundaries, Untitled Labels & Structure Decision', () => 
     });
     await page.getByTestId('craft-inspector-close').click();
 
-    // 3. Text view: Split Prologue at its `## Second Movement` heading block, then Undo. Each
-    //    block's Scissors belongs to Split Chapters, so the tool opens first.
+    // 3. Text view: Split Prologue at its `## Second Movement` heading block, then Undo.
     await treeNodes.nth(0).click();
     await page.getByTestId('view-mode-edit').click();
     await expect(page.getByTestId('text-edit-view')).toBeVisible();
-    await expect(page.locator('[data-testid^="split-chapter-"]')).toHaveCount(0);
-    await openTab(page, 'manuscript');
-    await page.getByTestId('ribbon-split-chapters').click();
-    await expect(page.getByTestId('split-chapters-panel')).toBeVisible();
-
     const headingCard = page.locator('[data-testid^="block-card-"]').filter({
       hasText: /Second Movement/,
     }).first();
@@ -136,7 +130,6 @@ test.describe('Chapter Boundaries, Untitled Labels & Structure Decision', () => 
 
     await page.getByTestId('btn-undo').click();
     await expect(treeNodes).toHaveCount(4);
-    await page.getByTestId('btn-edit-review-close').click();
     await expect(page.getByTestId('split-chapters-panel')).toBeHidden();
 
     // 4. The paper's top seam: Merge untitled Chapter 2 up into untitled Chapter 1, verify

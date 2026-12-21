@@ -95,7 +95,9 @@ test.describe('Layout Invariants, Dialog Geometry & Unsaved-Work Guards', () => 
     const [, jumpNode, jumpBlock] = /^diff-card-(\d+)-(\w+)$/.exec(
       (await jumpCard.getAttribute('data-testid'))!,
     )!;
-    await jumpCard.click();
+    await jumpCard.locator('button[data-q-tip]').first().click();
+    await page.getByTestId('proof-open-text').click();
+    await expect(smartPanel).toBeHidden();
     // The jump is over once Text view shows the target paragraph.
     await expect(studio).toHaveAttribute('data-quire-canvas-view', 'edit');
     if (jumpBlock !== 'title') {
@@ -103,18 +105,20 @@ test.describe('Layout Invariants, Dialog Geometry & Unsaved-Work Guards', () => 
     }
     await expectShellPinned(page);
 
-    // 3. Leaving Edit auto-closes Smart Typography right panel cleanly
+    // 3. The inspector is still available after returning to the canvas
     await openTab(page, 'design');
     await expect(smartPanel).toHaveCount(0);
     await page.getByTestId('status-inspector-toggle').click();
 
-    // 4. Pressing Escape with Settings open over Find & Replace closes only Settings; next Escape returns to Quick Find, then closes it.
+    // Escape closes proofing and returns focus to Replace.
     await openTab(page, 'manuscript');
-    await page.getByTestId('ribbon-find-replace').click();
-    await expect(page.getByTestId('quick-find-bar')).toBeVisible();
-    await page.getByTestId('btn-quick-find-review').click();
+    const replace = page.getByTestId('ribbon-find-replace');
+    await replace.click();
     const findPanel = page.getByTestId('find-replace-dialog');
     await expect(findPanel).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(findPanel).toBeHidden();
+    await expect(replace).toBeFocused();
     await page.getByTestId('btn-settings').click();
     const settingsDialog = page.getByTestId('settings-dialog');
     await expect(settingsDialog).toBeVisible();
@@ -128,13 +132,6 @@ test.describe('Layout Invariants, Dialog Geometry & Unsaved-Work Guards', () => 
     await expect(settingsDialog).toBeVisible();
     await page.keyboard.press('Escape');
     await expect(settingsDialog).toBeHidden();
-    await expect(findPanel).toBeVisible();
-    await page.keyboard.press('Escape');
-    await expect(findPanel).toHaveCount(0);
-    await expect(page.getByTestId('quick-find-bar')).toBeVisible();
-    await page.keyboard.press('Escape');
-    await expect(page.getByTestId('quick-find-bar')).toHaveCount(0);
-
     await expect(studio).toHaveAttribute('data-quire-runtime', /browser_wasm|local_native/);
   });
 
@@ -1543,7 +1540,7 @@ test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, C
     await page.getByTestId('craft-inspector-close').click();
     await expect(page.getByTestId('craft-inspector')).toBeHidden();
 
-    // 2. Text view + Smart Typography side panel (diffs & rule counts).
+    // 2. Text view + Smart Typography dialog (diffs & rule counts).
     await page.getByTestId('view-mode-edit').click();
     await expect(page.getByTestId('text-edit-view')).toBeVisible();
     await openTab(page, 'manuscript');
@@ -1554,6 +1551,7 @@ test.describe('Dialog exit rules: numeric commit parity, unsaved-change guard, C
       timeout: 20_000,
     });
     await expectZeroContrast('text view + smart typography');
+    await page.keyboard.press('Escape');
     await openTab(page, 'design');
     await expect(smartPanel).toHaveCount(0);
 

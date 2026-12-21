@@ -382,7 +382,7 @@ test.describe('Mobile & phone UX invariants', () => {
     await expectTutorialStepDone(page, 2);
 
     // quotes, Smart Typography: a phone ribbon command rings its tab until the tab's sheet shows it; the
-    // full-screen review sheet keeps the strip at its foot and Apply above the strip.
+    // proofing dialog keeps Apply above the tutorial strip.
     await expectRingOn(page, 'ribbon-tab-manuscript');
     await openTab(page, 'manuscript');
     await expect(page.getByTestId('phone-ribbon-sheet')).toBeVisible();
@@ -391,7 +391,7 @@ test.describe('Mobile & phone UX invariants', () => {
     await expect(page.getByTestId('smart-typography-dialog')).toBeVisible();
     await expect(strip).toBeVisible();
 
-    // The sheet ends above the strip once the strip publishes its height.
+    // The dialog ends above the strip once the strip publishes its height.
     await expect.poll(async () => (await auditLayout(page)).overlayOverlaps).toEqual([]);
     const applyBtn = page.getByTestId('btn-smart-apply');
     await expectRingOn(page, 'btn-smart-apply');
@@ -876,28 +876,19 @@ test.describe('Mobile & phone UX invariants', () => {
     await expect(guide).toBeVisible();
     await closeTutorialGuide(page);
 
-    // Smart Typography docks side-by-side and stays above status-bar.
-    await page.getByTestId('ribbon-smart-typography').click();
-    await expect(page.getByTestId('smart-typography-dialog')).toBeVisible();
-    const smartBox = (await page.getByTestId('smart-typography-dialog').boundingBox())!;
-    const statusBox = (await page.getByTestId('status-bar').boundingBox())!;
-    expect(smartBox.width).toBeLessThanOrEqual(430);
-    expect(smartBox.y + smartBox.height).toBeLessThanOrEqual(statusBox.y + 1);
-    expect(statusBox.y + statusBox.height).toBeLessThanOrEqual(391);
-    await page.keyboard.press('Escape');
-
-    // Sibling: Find & Replace opens Quick Find first, then Review docks side-by-side above status-bar.
-    await page.getByTestId('ribbon-find-replace').click();
-    await expect(page.getByTestId('quick-find-bar')).toBeVisible();
-    await page.getByTestId('btn-quick-find-review').click();
-    await expect(page.getByTestId('find-replace-dialog')).toBeVisible();
-    const findBox = (await page.getByTestId('find-replace-dialog').boundingBox())!;
-    expect(findBox.width).toBeLessThanOrEqual(430);
-    expect(findBox.y + findBox.height).toBeLessThanOrEqual(statusBox.y + 1);
-    await page.keyboard.press('Escape');
-    await expect(page.getByTestId('quick-find-bar')).toBeVisible();
-    await page.keyboard.press('Escape');
-    await expect(page.getByTestId('quick-find-bar')).toHaveCount(0);
+    // Large dialogs fill the landscape viewport and leave Apply reachable.
+    for (const [command, dialog, apply] of [
+      ['ribbon-smart-typography', 'smart-typography-dialog', 'btn-smart-apply'],
+      ['ribbon-find-replace', 'find-replace-dialog', 'btn-replace-apply'],
+    ]) {
+      await page.getByTestId(command).click();
+      const surface = page.getByTestId(dialog);
+      await expect(surface).toBeVisible();
+      await expect(surface).toHaveCSS('width', '844px');
+      await expect(page.getByTestId(apply)).toBeInViewport({ ratio: 1 });
+      await page.keyboard.press('Escape');
+      await expect(surface).toBeHidden();
+    }
 
     // Craft Inspector clamps cleanly above status-bar.
     await page.getByTestId('status-inspector-toggle').click();
@@ -1281,7 +1272,7 @@ test.describe('Mobile & phone UX invariants', () => {
     await expect(settingsDialog).toBeVisible();
   });
 
-  test('412x667 phone runs the tutorial Smart Typography step (Rules drill-in, Peek/Return bar, reachable Apply) and Split Books cleanly', async ({
+  test('412x667 phone runs the tutorial Smart Typography step (Rules, Hits and Preview, reachable Apply) and Split Books cleanly', async ({
     page,
   }) => {
     test.setTimeout(90_000);
@@ -1319,29 +1310,17 @@ test.describe('Mobile & phone UX invariants', () => {
     expect(smartAudit.overlayOverlaps).toEqual([]);
     expect(smartAudit.occludedControls).toEqual([]);
 
-    // Drill into Rules sub-view and return via header Back without closing the sheet.
     await page.getByTestId('btn-edit-open-rules').click();
     await expect(page.getByTestId('edit-rules-pane')).toBeVisible();
-    await smartSheet.getByRole('button', { name: 'Back' }).click();
-    await expect(smartSheet).toBeVisible();
+    await page.getByTestId('btn-edit-open-rules').click();
     await expect(page.getByTestId('edit-rules-pane')).toHaveCount(0);
 
-    // Peek at a match on the manuscript canvas, then return via real browser Back and button.
     const firstMatchJump = smartSheet.locator('[data-testid^="diff-card-"] button[data-q-tip]').first();
+    await firstMatchJump.click();
+    await expect(page.getByTestId('proofing-paper')).toBeVisible();
+    await expectRingOn(page, 'btn-smart-apply');
+    await page.getByTestId('proofing-hits').click();
     await expect(firstMatchJump).toBeVisible();
-    await firstMatchJump.click();
-    await expect(page.getByTestId('phone-return-bar')).toBeVisible();
-    // Peeking hides the guide and keeps its ring on the way back to the sheet.
-    await expectRingOn(page, 'phone-return-back');
-    await expect(page.locator(TUTORIAL_GUIDE_SURFACES)).toHaveCount(1);
-    await page.goBack();
-    await expect(smartSheet).toBeVisible();
-    await expect(page.getByTestId('phone-return-bar')).toHaveCount(0);
-
-    await firstMatchJump.click();
-    await expect(page.getByTestId('phone-return-bar')).toBeVisible();
-    await page.getByTestId('phone-return-back').click();
-    await expect(smartSheet).toBeVisible();
 
     await applyBtn.click();
     await closeTutorialGuide(page);

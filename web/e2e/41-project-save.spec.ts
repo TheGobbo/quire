@@ -98,12 +98,11 @@ test('only a fresh unmodified Save shortcut in the book may apply text', async (
   );
   expect(prevented).toEqual([true, false, false, false, false]);
   await id('ribbon-tab-manuscript').click();
-  await id('ribbon-find-replace').click();
-  const find = id('input-find-text');
+  const find = id('ribbon-find');
   await find.fill('Still');
   await find.press('Control+s');
   await expect(find).toBeFocused();
-  await id('btn-quick-find-close').click();
+  await find.press('Escape');
   await id('btn-close-book-home').click();
   await expect(id('replace-book-review')).toBeVisible();
   await expect(id('toast-stack')).not.toContainText(confirmation);

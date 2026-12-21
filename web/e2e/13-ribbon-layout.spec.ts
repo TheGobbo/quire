@@ -103,7 +103,7 @@ function measureTab(page: Page, tab: string): Promise<TabMetrics> {
     });
     const groups = [...toolbar.querySelectorAll<HTMLElement>('[data-q-slot="ribbon-group"]')];
     const controlSelector =
-      '[data-q-slot="button"], [data-q-slot="select"], [data-q-slot="number-input"], [data-q-slot="switch"], [data-q-slot="segmented-control"]';
+      '[data-q-slot="input-field"], [data-q-slot="button"], [data-q-slot="select"], [data-q-slot="number-input"], [data-q-slot="switch"], [data-q-slot="segmented-control"]';
     const thinGroups = groups
       .filter((group) => {
         const controls = group.querySelectorAll(controlSelector);
@@ -771,7 +771,10 @@ for (const locale of ALL_LOCALES) {
               [...group.querySelectorAll<HTMLElement>('[data-q-slot="button"][data-testid]')].map((b) => b.dataset.testid),
             ),
           );
-        expect(groups, `${where}: groups and their commands`).toEqual(MANUSCRIPT_GROUPS);
+        expect(groups, `${where}: groups and their commands`).toEqual(
+          MANUSCRIPT_GROUPS.map((group, index) => index === 2 && !phone
+            ? ['ribbon-find-prev', 'ribbon-find-next', ...group] : group),
+        );
         await expectCleanBars(page, where);
         if (phone) {
           await page.keyboard.press('Escape');
@@ -1220,7 +1223,7 @@ function lengthenRibbonLabels(page: Page, tab: string) {
 function inspectRibbon(page: Page, tab: string) {
   return page.getByTestId(`ribbon-panel-${tab}`).evaluate((panel) => {
     const selector =
-      '[data-q-slot="button"], [data-q-slot="select"], [data-q-slot="number-input"], [data-q-slot="switch"], [data-q-slot="segmented-control"]';
+      '[data-q-slot="input-field"], [data-q-slot="button"], [data-q-slot="select"], [data-q-slot="number-input"], [data-q-slot="switch"], [data-q-slot="segmented-control"]';
     const controls = [...panel.querySelectorAll<HTMLElement>(`[data-q-slot="ribbon-group"] :is(${selector})`)]
       .filter((el) => !el.parentElement!.closest(selector) && el.getClientRects().length > 0);
     const name = (el: HTMLElement) =>

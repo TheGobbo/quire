@@ -263,11 +263,11 @@ test.describe('Text View Inline Formatting, Canonical Markup & Block Alignment',
       'Sized with wheat paste.',
     );
 
-    // 3. Opt-in Markup mode: canonical syntax, aria-pressed state, inline error keeps draft, valid save + Undo/Redo.
+    // 3. Opt-in Markup mode: canonical syntax, radio state, inline error keeps draft, valid save + Undo/Redo.
     const markupToggle = page.getByTestId('btn-toggle-markup-mode');
-    await expect(markupToggle).toHaveAttribute('aria-pressed', 'false');
+    await expect(markupToggle).toHaveAttribute('aria-checked', 'false');
     await markupToggle.click();
-    await expect(markupToggle).toHaveAttribute('aria-pressed', 'true');
+    await expect(markupToggle).toHaveAttribute('aria-checked', 'true');
     await firstProse.click();
     await expect(firstEditor).toBeVisible();
     await expect(page.locator('[data-testid^="block-format-markup-"]').first()).toHaveAttribute(
@@ -323,8 +323,8 @@ test.describe('Text View Inline Formatting, Canonical Markup & Block Alignment',
 
     // 4. Alignment controls (Center -> Right -> Auto -> Undo -> Right), draft-safe align Undo,
     //    Escape focus restoration, edit-panel unsaved-draft note, and layout audit in Light & Dark.
-    await markupToggle.click();
-    await expect(markupToggle).toHaveAttribute('aria-pressed', 'false');
+    await page.getByTestId('btn-plain-mode').click();
+    await expect(markupToggle).toHaveAttribute('aria-checked', 'false');
     // After saving ruby + footnote markup in step 3, Plain mode cues both inline kinds on block 0.
     await firstProse.click();
     const richPlainCue = page.locator('[data-testid^="block-plain-inline-cue-"]').first();
@@ -376,7 +376,7 @@ test.describe('Text View Inline Formatting, Canonical Markup & Block Alignment',
     await openTab(page, 'manuscript');
     await page.getByTestId('ribbon-smart-typography').click();
     await expect(page.getByTestId('edit-panel-drafts-note')).toBeVisible();
-    await page.getByTestId('ribbon-smart-typography').click();
+    await page.getByTestId('btn-edit-review-close').click();
 
     await activeEditBar.locator('[data-testid^="block-align-right-"]').click();
     await expect(activeEditBar.locator('[data-testid^="block-align-right-"]')).toHaveAttribute(

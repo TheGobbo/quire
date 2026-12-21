@@ -1,5 +1,6 @@
 import { expect, type Locator, type Page, test } from './test';
 import { buildSampleEpub } from './fixtures';
+import { whilePending } from './pendingOperation';
 import {
   closeTutorialGuide,
   expectBackLayerReleased,
@@ -383,6 +384,40 @@ test('Inspector restores its opener or the Inspector toggle when the opening con
   }
 });
 
+test('ribbon search takes the next keystroke and never reclaims focus after Undo', async ({ page }) => {
+  await openStudio(page);
+  const id = (name: string) => page.getByTestId(name);
+  await id('input-import-file').setInputFiles({
+    name: 'focus.md', mimeType: 'text/markdown', buffer: Buffer.from('# One\n\nFirst\n'),
+  });
+  await id('view-mode-edit').click();
+  const prose = id('block-prose-1-0');
+  await prose.click();
+  const editor = id('block-editor-1-0');
+  await editor.fill('Second');
+  const find = id('ribbon-find');
+  await page.clock.install();
+  await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 60_000);
+  await page.keyboard.press('Control+f');
+  await page.keyboard.type('needle');
+  await expect(find).toHaveValue('needle');
+  await expect(editor).toHaveValue('Second');
+  await find.press('Escape');
+  await page.clock.resume();
+  await editor.press('Control+Enter');
+  await expect(prose).toHaveText('Second');
+
+  const replace = id('ribbon-find-replace');
+  await whilePending(page, 'undo', () => id('btn-undo').click(), async () => {
+    await expect(id('text-edit-view')).toHaveAttribute('inert', '');
+    await page.keyboard.press('Control+f');
+    await expect(find).toBeFocused();
+    await replace.focus();
+  });
+  await expect(prose).toHaveText('First');
+  await expect(replace).toBeFocused();
+});
+
 test('closing a panel leaves focus in a dialog opened before the next frame', async ({ page }) => {
   await openStudio(page);
   await importEpubFromWelcome(page, 'focus.epub', buildSampleEpub(), 'The Bindery Chronicles');
@@ -391,7 +426,7 @@ test('closing a panel leaves focus in a dialog opened before the next frame', as
   await page.clock.install();
   for (const [opener, panel] of [
     ['status-warnings', 'craft-inspector'],
-    ['ribbon-find-replace', 'quick-find-bar'],
+    ['ribbon-find-replace', 'find-replace-dialog'],
     ['ribbon-smart-typography', 'smart-typography-dialog'],
   ]) {
     await id(opener).click();
