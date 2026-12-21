@@ -95,7 +95,7 @@ export interface RuntimeHelpers extends ReturnType<typeof createWriteRecovery> {
   /** `fix` replaces the toast's Details action with the change that makes the refused value fit. */
   reportFieldRefusal: (error: QuireError, onInvalid: FieldRefusal, fix?: ToastNotice['action']) => void;
   syncDirtyFlag: (committedDirty?: boolean) => void;
-  markUnsaved: (opts?: { bumpRevision?: boolean }) => void;
+  markUnsaved: () => void;
   markSaved: (revAtSave: number, undoDepthAtSave: number) => void;
   syncHistoryDirty: (currentUndoDepth: number, historyEvicted?: boolean) => void;
   clearTextDrafts: () => void;
@@ -385,8 +385,8 @@ export function createRuntimeHelpers(
     set({ hasUnsavedChanges: isCommittedDirty || hasDrafts });
   };
 
-  const markUnsaved = (opts?: { bumpRevision?: boolean }) => {
-    if (opts?.bumpRevision !== false) rt.editRevision += 1;
+  const markUnsaved = () => {
+    rt.editRevision += 1;
     const prevDepth = rt.lastUndoDepth;
     const depth = get().structure?.undo_depth;
     const maxUndoDepth = maxUndoDepthOf(get().structure);
@@ -403,7 +403,7 @@ export function createRuntimeHelpers(
     ) {
       rt.savedUndoDepth = null;
     }
-    syncDirtyFlag(opts?.bumpRevision === false ? undefined : true);
+    syncDirtyFlag(true);
   };
 
   const markSaved = (revAtSave: number, undoDepthAtSave: number) => {

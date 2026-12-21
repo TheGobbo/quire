@@ -27,12 +27,22 @@ export function createBookNavigation(
     if (!selection.isVolumePickCurrent(pick)) return get().projectGen === pick.gen;
     const seq = ++rt.imposeSeq;
     const unchanged = h.captureOutput();
-    const current = () => seq === rt.imposeSeq && unchanged();
+    let settingsVersion: number | undefined;
+    const current = () =>
+      seq === rt.imposeSeq &&
+      unchanged() &&
+      (settingsVersion === undefined ||
+        (get().volumeSettings?.volume_id === pick.volumeId &&
+          get().volumeSettings?.state_version === settingsVersion));
     set({ compileState: 'imposing' });
     try {
       await prepare(current);
       if (!current()) return get().projectGen === pick.gen;
       const settings = get().volumeSettings;
+      if (settings) {
+        settingsVersion = settings.state_version;
+        if (!current()) return get().projectGen === pick.gen;
+      }
       const imposed = settings ? renderedSheets(settings, await client.imposePdf(pick.volumeId)) : null;
       if (!current()) return get().projectGen === pick.gen;
       const curState = get();
@@ -75,7 +85,7 @@ export function createBookNavigation(
     } finally {
       const s = get();
       if (!rt.disposed && seq === rt.imposeSeq && h.isStillActive(pick.gen, pick.volumeId) &&
-          s.compileState === 'imposing' && !unchanged()) {
+          s.compileState === 'imposing' && !current()) {
         // Do not wait for the opening task from inside itself. Only retry sheets for
         // an already compiled book, and leave a newer request in charge of its state.
         const settings = s.volumeSettings;

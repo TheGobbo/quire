@@ -3954,4 +3954,664 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
       handle.dispose();
     }
   });
+
+  it('never reuses pre-reset sheets when an imposed export runs during resetSettings inspectAfterWrite', async () => {
+    const sigPlan16 = {
+      ...BASE_SIGNATURE_PLAN,
+      sheets_per_sig: [4],
+      minimum_sheets: 4,
+      total_sheets: 4,
+      logical_pages: 16,
+      padded_pages: 16,
+      pages_per_sheet: 4,
+      blank_pages: 0,
+      leading_blank_pages: 0,
+      trailing_blank_pages: 0,
+      front_flyleaf_pages: 0,
+      back_flyleaf_pages: 0,
+    };
+    const sigPlan9To16 = {
+      ...sigPlan16,
+      sheets_per_sig: [2],
+      minimum_sheets: 2,
+      total_sheets: 2,
+      logical_pages: 8,
+      padded_pages: 8,
+      source_page_indices: [8, 9, 10, 11, 12, 13, 14, 15],
+    };
+    const rangeBytes = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x09]);
+    const fullBytes = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x16]);
+
+    let structureVersion = 1;
+    let volSettings = { ...makeTestVolumeSettings(), state_version: structureVersion };
+    let holdCheckLibrary: { onEntered: () => void; release?: () => void } | null = null;
+    let holdInspectStructure: { onEntered: () => void; release?: () => void } | null = null;
+
+    const report = () => makeEpubReport({ state_version: structureVersion });
+    const triggerDownload = vi.fn();
+    const mockClient = createMockClient({
+      importManuscript: vi.fn(async () => report()),
+      inspectStructure: vi.fn(async () => {
+        if (holdInspectStructure) {
+          const held = holdInspectStructure;
+          holdInspectStructure = null;
+          held.onEntered();
+          await new Promise<void>((resolve) => {
+            held.release = resolve;
+          });
+        }
+        return report();
+      }),
+      checkLibrary: vi.fn(async () => {
+        if (holdCheckLibrary) {
+          const held = holdCheckLibrary;
+          holdCheckLibrary = null;
+          held.onEntered();
+          await new Promise<void>((resolve) => {
+            held.release = resolve;
+          });
+        }
+      }),
+      getVolumeSettings: vi.fn(async () => ({ ...volSettings })),
+      setImposition: vi.fn(async (_volId: number, patch) => {
+        structureVersion += 1;
+        const nextImposition = { ...volSettings.imposition, ...patch };
+        volSettings = {
+          ...volSettings,
+          state_version: structureVersion,
+          imposition: nextImposition,
+          non_default: {
+            ...volSettings.non_default,
+            imposition: nextImposition.page_range ? ['page_range'] : [],
+          },
+        };
+        return volSettings;
+      }),
+      resetSettings: vi.fn(async (_volId: number, fields) => {
+        structureVersion += 1;
+        const nextImposition = { ...volSettings.imposition };
+        if (fields.imposition?.includes('page_range')) nextImposition.page_range = null;
+        volSettings = {
+          ...volSettings,
+          state_version: structureVersion,
+          imposition: nextImposition,
+          non_default: {
+            ...volSettings.non_default,
+            imposition: nextImposition.page_range ? ['page_range'] : [],
+          },
+        };
+        return volSettings;
+      }),
+      compileBook: vi.fn(async () => ({
+        diagnostics: {
+          total_pages: 16,
+          blank_verso_pages: [],
+          estimated_spine_mm: 1.0,
+          chapters: [],
+          short_trailing_pages: [],
+          widows_and_orphans: [],
+          image_warnings: [],
+          signature_plan: sigPlan16,
+          warnings: [],
+          structured_warnings: [],
+        },
+        pdfBytes: new Uint8Array([0x25, 0x50, 0x44, 0x46]),
+      })),
+      imposePdf: vi.fn(async () => {
+        const isRange = volSettings.imposition.page_range === '9-16';
+        const plan = isRange ? sigPlan9To16 : sigPlan16;
+        return {
+          plan,
+          warnings: [],
+          pdfBytes: isRange ? rangeBytes : fullBytes,
+          outputPdfPages: plan.total_sheets * 2,
+        };
+      }),
+    });
+
+    const handle = createStudioStore({
+      createClient: async () => mockClient,
+      localStorage: null,
+      sessionStorage: null,
+      triggerDownload,
+    });
+    const state = handle.store.getState;
+    try {
+      await state().connectClient();
+      await state().importManuscript(makeFile('export-reset.epub', [0x50, 0x4b, 0x03, 0x04]));
+      await state().updateImposition({ page_range: '9-16' });
+      state().setRibbonTab('print');
+      const rangeSheets = await state().imposeActiveVolume();
+      expect(rangeSheets?.plan?.total_sheets).toBe(2);
+      expect(rangeSheets?.pdfBytes).toEqual(rangeBytes);
+
+      // Start an imposed export before resetSettings commits and pause inside checkLibrary.
+      const libHold = { onEntered: () => {}, release: undefined as (() => void) | undefined };
+      const libEntered = new Promise<void>((resolve) => {
+        libHold.onEntered = resolve;
+      });
+      holdCheckLibrary = libHold;
+      const exportPending = state().requestExportPdf('imposed');
+      await libEntered;
+
+      // Commit resetSettings and pause on inspectAfterWrite before reimposeOwed is set.
+      const inspectHold = { onEntered: () => {}, release: undefined as (() => void) | undefined };
+      const inspectEntered = new Promise<void>((resolve) => {
+        inspectHold.onEntered = resolve;
+      });
+      holdInspectStructure = inspectHold;
+      const resetPending = state().resetSettings({ imposition: ['page_range'] });
+      await inspectEntered;
+      expect(state().volumeSettings?.imposition.page_range).toBeNull();
+
+      // Resume export while inspectAfterWrite is still pending: it must render fresh full-book
+      // sheets under the restored settings rather than reusing the pre-reset 9-16 sheets.
+      libHold.release?.();
+      await exportPending;
+      expect(state().exportPreflight?.kind).toBe('imposed');
+      expect(state().exportPreflight?.imposed?.output.plan?.total_sheets).toBe(4);
+      expect(state().exportPreflight?.imposed?.output.pdfBytes).toEqual(fullBytes);
+
+      await state().confirmExportPreflight();
+      expect(triggerDownload).toHaveBeenCalledTimes(1);
+      expect(triggerDownload.mock.calls[0]?.[0]).toEqual(fullBytes);
+
+      inspectHold.release?.();
+      expect(await resetPending).toBe(true);
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  it('does not let a delayed Book 1 resetSettings reply cancel Book 2 debounced auto-imposition', async () => {
+    const base = makeEpubReport();
+    const report = makeEpubReport({
+      total_nodes: 2,
+      chapter_count: 2,
+      volumes: [
+        {
+          ...base.volumes[0]!,
+          volume_id: 1,
+          title: 'Book 1',
+          chapter_count: 1,
+          node_count: 1,
+          first_node: 1,
+          last_node: 1,
+          node_ids: [1],
+        },
+        {
+          ...base.volumes[0]!,
+          volume_id: 2,
+          title: 'Book 2',
+          chapter_count: 1,
+          node_count: 1,
+          first_node: 2,
+          last_node: 2,
+          node_ids: [2],
+        },
+      ],
+    });
+    let structureVersion = 1;
+    const settingsByVol = new Map<number, ReturnType<typeof makeTestVolumeSettings>>([
+      [1, { ...makeTestVolumeSettings(), volume_id: 1, state_version: structureVersion }],
+      [2, { ...makeTestVolumeSettings(), volume_id: 2, state_version: structureVersion }],
+    ]);
+    let holdReset: { onEntered: () => void; release?: () => void } | null = null;
+    let book2ImposeCalls = 0;
+
+    const mockClient = createMockClient({
+      importManuscript: vi.fn(async () => ({ ...report, state_version: structureVersion })),
+      inspectStructure: vi.fn(async () => ({ ...report, state_version: structureVersion })),
+      getVolumeSettings: vi.fn(async (volId: number) => ({
+        ...settingsByVol.get(volId)!,
+        state_version: structureVersion,
+      })),
+      setImposition: vi.fn(async (volId: number, patch) => {
+        structureVersion += 1;
+        const prev = settingsByVol.get(volId)!;
+        const nextImposition = { ...prev.imposition, ...patch };
+        const next = {
+          ...prev,
+          state_version: structureVersion,
+          imposition: nextImposition,
+          non_default: {
+            ...prev.non_default,
+            imposition: nextImposition.page_range ? (['page_range'] as ('page_range')[]) : [],
+          },
+        };
+        settingsByVol.set(volId, next);
+        return next;
+      }),
+      resetSettings: vi.fn(async (volId: number, fields) => {
+        if (holdReset) {
+          const held = holdReset;
+          holdReset = null;
+          held.onEntered();
+          await new Promise<void>((resolve) => {
+            held.release = resolve;
+          });
+        }
+        structureVersion += 1;
+        const prev = settingsByVol.get(volId)!;
+        const nextImposition = { ...prev.imposition };
+        if (fields.imposition?.includes('page_range')) nextImposition.page_range = null;
+        const next = {
+          ...prev,
+          state_version: structureVersion,
+          imposition: nextImposition,
+          non_default: {
+            ...prev.non_default,
+            imposition: nextImposition.page_range ? (['page_range'] as ('page_range')[]) : [],
+          },
+        };
+        settingsByVol.set(volId, next);
+        return next;
+      }),
+      imposePdf: vi.fn(async (volId: number) => {
+        if (volId === 2) book2ImposeCalls += 1;
+        const imp = settingsByVol.get(volId)!.imposition;
+        return {
+          plan: BASE_SIGNATURE_PLAN,
+          warnings: [],
+          pdfBytes: new Uint8Array([0x25, 0x50, 0x44, 0x46]),
+          outputPdfPages: imp.duplex_mode.endsWith('_only')
+            ? BASE_SIGNATURE_PLAN.total_sheets
+            : BASE_SIGNATURE_PLAN.total_sheets * 2,
+        };
+      }),
+    });
+
+    const handle = createStudioStore({
+      createClient: async () => mockClient,
+      localStorage: null,
+      sessionStorage: null,
+      triggerDownload: vi.fn(),
+    });
+    const state = handle.store.getState;
+    try {
+      await state().connectClient();
+      await state().importManuscript(makeFile('two-books-reset.epub', [0x50, 0x4b, 0x03, 0x04]));
+      await state().updateImposition({ page_range: '1-4' });
+
+      // Start resetting Book 1 and hold its reply while switching to Book 2.
+      const resetHold = { onEntered: () => {}, release: undefined as (() => void) | undefined };
+      const resetEntered = new Promise<void>((resolve) => {
+        resetHold.onEntered = resolve;
+      });
+      holdReset = resetHold;
+      const book1Reset = state().resetSettings({ imposition: ['page_range'] });
+      await resetEntered;
+
+      await state().selectVolume(2);
+      state().setRibbonTab('print');
+      await state().imposeActiveVolume();
+      expect(state().activeVolumeId).toBe(2);
+      expect(state().imposedOutput?.imposition.duplex_mode).toBe('duplex');
+
+      // Queue Book 2's debounced auto-imposition, then let Book 1's delayed reset reply settle.
+      const callsBefore = book2ImposeCalls;
+      await state().updateImposition({ duplex_mode: 'fronts_only' });
+      expect(state().reimposeOwed).toBe(true);
+
+      resetHold.release?.();
+      expect(await book1Reset).toBe(true);
+
+      // Book 2's debounced auto-imposition must still run and publish fronts_only sheets.
+      await vi.waitFor(() => expect(state().reimposeOwed).toBe(false));
+      expect(state().activeVolumeId).toBe(2);
+      expect(book2ImposeCalls).toBeGreaterThan(callsBefore);
+      expect(state().imposedOutput?.imposition.duplex_mode).toBe('fronts_only');
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  it('keeps loadInitialSheets imposing when a retired imposePrepared resolves after A -> B -> A and rejects pre-reset initial sheets', async () => {
+    const base = makeEpubReport();
+    const report = makeEpubReport({
+      total_nodes: 2,
+      chapter_count: 2,
+      volumes: [
+        {
+          ...base.volumes[0]!,
+          volume_id: 1,
+          title: 'Book 1',
+          chapter_count: 1,
+          node_count: 1,
+          first_node: 1,
+          last_node: 1,
+          node_ids: [1],
+        },
+        {
+          ...base.volumes[0]!,
+          volume_id: 2,
+          title: 'Book 2',
+          chapter_count: 1,
+          node_count: 1,
+          first_node: 2,
+          last_node: 2,
+          node_ids: [2],
+        },
+      ],
+    });
+    const sigPlanRange = {
+      ...BASE_SIGNATURE_PLAN,
+      sheets_per_sig: [1],
+      minimum_sheets: 1,
+      total_sheets: 1,
+      logical_pages: 4,
+      padded_pages: 4,
+      source_page_indices: [4, 5, 6, 7],
+    };
+    let structureVersion = 1;
+    const settingsByVol = new Map<number, ReturnType<typeof makeTestVolumeSettings>>([
+      [1, { ...makeTestVolumeSettings(), volume_id: 1, state_version: structureVersion }],
+      [2, { ...makeTestVolumeSettings(), volume_id: 2, state_version: structureVersion }],
+    ]);
+    const heldImposesByVol = new Map<number, { onEntered: () => void; release?: () => void }>();
+    let holdInspectStructure: { onEntered: () => void; release?: () => void } | null = null;
+
+    const mockClient = createMockClient({
+      importManuscript: vi.fn(async () => ({ ...report, state_version: structureVersion })),
+      inspectStructure: vi.fn(async () => {
+        if (holdInspectStructure) {
+          const held = holdInspectStructure;
+          holdInspectStructure = null;
+          held.onEntered();
+          await new Promise<void>((resolve) => {
+            held.release = resolve;
+          });
+        }
+        return { ...report, state_version: structureVersion };
+      }),
+      getVolumeSettings: vi.fn(async (volId: number) => ({
+        ...settingsByVol.get(volId)!,
+        state_version: structureVersion,
+      })),
+      setImposition: vi.fn(async (volId: number, patch) => {
+        structureVersion += 1;
+        const prev = settingsByVol.get(volId)!;
+        const nextImposition = { ...prev.imposition, ...patch };
+        const next = {
+          ...prev,
+          state_version: structureVersion,
+          imposition: nextImposition,
+          non_default: {
+            ...prev.non_default,
+            imposition: nextImposition.page_range ? (['page_range'] as ('page_range')[]) : [],
+          },
+        };
+        settingsByVol.set(volId, next);
+        return next;
+      }),
+      resetSettings: vi.fn(async (volId: number, fields) => {
+        structureVersion += 1;
+        const prev = settingsByVol.get(volId)!;
+        const nextImposition = { ...prev.imposition };
+        if (fields.imposition?.includes('page_range')) nextImposition.page_range = null;
+        const next = {
+          ...prev,
+          state_version: structureVersion,
+          imposition: nextImposition,
+          non_default: {
+            ...prev.non_default,
+            imposition: nextImposition.page_range ? (['page_range'] as ('page_range')[]) : [],
+          },
+        };
+        settingsByVol.set(volId, next);
+        return next;
+      }),
+      imposePdf: vi.fn(async (volId: number) => {
+        const isRange = settingsByVol.get(volId)!.imposition.page_range === '5-8';
+        const plan = isRange ? sigPlanRange : BASE_SIGNATURE_PLAN;
+        const held = heldImposesByVol.get(volId);
+        if (held) {
+          heldImposesByVol.delete(volId);
+          held.onEntered();
+          await new Promise<void>((resolve) => {
+            held.release = resolve;
+          });
+        }
+        return {
+          plan,
+          warnings: [],
+          pdfBytes: new Uint8Array([0x25, 0x50, 0x44, 0x46]),
+          outputPdfPages: plan.total_sheets * 2,
+        };
+      }),
+    });
+
+    const handle = createStudioStore({
+      createClient: async () => mockClient,
+      localStorage: null,
+      sessionStorage: null,
+      triggerDownload: vi.fn(),
+    });
+    const state = handle.store.getState;
+    try {
+      await state().connectClient();
+      await state().importManuscript(makeFile('switch-impose.epub', [0x50, 0x4b, 0x03, 0x04]));
+      state().setRibbonTab('print');
+      await state().imposeActiveVolume();
+
+      // Hold an imposePrepared call on Book 1 across A -> B -> A.
+      const oldHold = { onEntered: () => {}, release: undefined as (() => void) | undefined };
+      const oldEntered = new Promise<void>((resolve) => {
+        oldHold.onEntered = resolve;
+      });
+      heldImposesByVol.set(1, oldHold);
+      const oldImpose = state().imposeActiveVolume();
+      await oldEntered;
+
+      // Switch to Book 2 (loads initial sheets cleanly so hadSheets stays true), then back to Book 1.
+      await state().selectVolume(2);
+      expect(state().activeVolumeId).toBe(2);
+      expect(state().imposedOutput).not.toBeNull();
+
+      const initialHold = { onEntered: () => {}, release: undefined as (() => void) | undefined };
+      const initialEntered = new Promise<void>((resolve) => {
+        initialHold.onEntered = resolve;
+      });
+      heldImposesByVol.set(1, initialHold);
+      const returnToBook1 = state().selectVolume(1);
+      await initialEntered;
+      expect(state().activeVolumeId).toBe(1);
+      expect(state().diagnostics).not.toBeNull();
+      expect(state().compileState).toBe('imposing');
+
+      // Releasing the retired Book 1 imposePrepared must NOT clear loadInitialSheets's imposing state.
+      oldHold.release?.();
+      expect(await oldImpose).toBeNull();
+      expect(state().compileState).toBe('imposing');
+
+      initialHold.release?.();
+      await returnToBook1;
+      expect(state().compileState).toBe('ready');
+      expect(state().imposedOutput).not.toBeNull();
+
+      // Symmetric state_version guard in loadInitialSheets: a pre-reset initial impose resolving
+      // during resetSettings's inspectAfterWrite is rejected and triggers a clean re-impose.
+      await state().updateImposition({ page_range: '5-8' });
+      await state().imposeActiveVolume();
+      await state().selectVolume(2);
+
+      const staleInitialHold = { onEntered: () => {}, release: undefined as (() => void) | undefined };
+      const staleInitialEntered = new Promise<void>((resolve) => {
+        staleInitialHold.onEntered = resolve;
+      });
+      heldImposesByVol.set(1, staleInitialHold);
+      const reopenBook1 = state().selectVolume(1);
+      await staleInitialEntered;
+
+      const inspectHold = { onEntered: () => {}, release: undefined as (() => void) | undefined };
+      const inspectEntered = new Promise<void>((resolve) => {
+        inspectHold.onEntered = resolve;
+      });
+      holdInspectStructure = inspectHold;
+      const resetPending = state().resetSettings({ imposition: ['page_range'] });
+      await inspectEntered;
+
+      staleInitialHold.release?.();
+      await reopenBook1;
+      expect(state().imposedOutput).toBeNull();
+
+      inspectHold.release?.();
+      expect(await resetPending).toBe(true);
+      await vi.waitFor(() =>
+        expect(state().imposedOutput?.plan?.total_sheets).toBe(BASE_SIGNATURE_PLAN.total_sheets),
+      );
+      expect(state().compileState).toBe('ready');
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  it('keeps undo dirty when a native save starts while resetSettings inspectAfterWrite is pending', async () => {
+    let undoDepth = 0;
+    let structureVersion = 1;
+    let volSettings = { ...makeTestVolumeSettings(), state_version: structureVersion };
+    let holdInspectStructure: { onEntered: () => void; release?: () => void } | null = null;
+    let holdSave: { onEntered: () => void; release?: () => void } | null = null;
+
+    const currentReport = () =>
+      makeEpubReport({
+        state_version: structureVersion,
+        undo_depth: undoDepth,
+      });
+    const entry = {
+      project_id: 'book',
+      title: 'Bindery Test Book',
+      authors: ['Jane Binder'],
+      volume_count: 1,
+      total_words: 1200,
+      archive_bytes: 2048,
+      saved_at_unix: 1_700_000_000,
+      checkpoints: [],
+    };
+    const mockClient = createShelfClient({
+      importManuscript: vi.fn(async () => currentReport()),
+      inspectStructure: vi.fn(async () => {
+        if (holdInspectStructure) {
+          const held = holdInspectStructure;
+          holdInspectStructure = null;
+          held.onEntered();
+          await new Promise<void>((resolve) => {
+            held.release = resolve;
+          });
+        }
+        return currentReport();
+      }),
+      getVolumeSettings: vi.fn(async () => ({ ...volSettings })),
+      setImposition: vi.fn(async (_volId: number, patch) => {
+        undoDepth += 1;
+        structureVersion += 1;
+        const nextImposition = { ...volSettings.imposition, ...patch };
+        volSettings = {
+          ...volSettings,
+          state_version: structureVersion,
+          imposition: nextImposition,
+          non_default: {
+            ...volSettings.non_default,
+            imposition: nextImposition.page_range ? ['page_range'] : [],
+          },
+        };
+        return volSettings;
+      }),
+      resetSettings: vi.fn(async (_volId: number, fields) => {
+        undoDepth += 1;
+        structureVersion += 1;
+        const nextImposition = { ...volSettings.imposition };
+        if (fields.imposition?.includes('page_range')) nextImposition.page_range = null;
+        volSettings = {
+          ...volSettings,
+          state_version: structureVersion,
+          imposition: nextImposition,
+          non_default: {
+            ...volSettings.non_default,
+            imposition: nextImposition.page_range ? ['page_range'] : [],
+          },
+        };
+        return volSettings;
+      }),
+      saveToBookshelf: vi.fn(async () => {
+        if (holdSave) {
+          const held = holdSave;
+          holdSave = null;
+          held.onEntered();
+          await new Promise<void>((resolve) => {
+            held.release = resolve;
+          });
+        }
+        return entry;
+      }),
+      undo: vi.fn(async () => {
+        undoDepth = Math.max(0, undoDepth - 1);
+        structureVersion += 1;
+        volSettings = {
+          ...volSettings,
+          state_version: structureVersion,
+          imposition: { ...volSettings.imposition, page_range: '9-16' },
+          non_default: { ...volSettings.non_default, imposition: ['page_range'] },
+        };
+        return {
+          reverted_action: 'reset_settings',
+          scope: { affects_text: false },
+          remaining_undo_depth: undoDepth,
+          redo_depth: 1,
+        };
+      }),
+    });
+
+    const handle = createStudioStore({
+      createClient: async () => mockClient,
+      localStorage: null,
+      sessionStorage: null,
+      triggerDownload: vi.fn(),
+    });
+    const state = handle.store.getState;
+    try {
+      await state().connectClient();
+      await state().importManuscript(makeFile('native-save-reset.epub', [0x50, 0x4b, 0x03, 0x04]));
+
+      expect(await state().updateImposition({ page_range: '9-16' })).toBe(true);
+      expect(state().structure?.undo_depth).toBe(1);
+      expect(state().hasUnsavedChanges).toBe(true);
+
+      // Start resetSettings and pause on inspectAfterWrite while structure.undo_depth is still 1.
+      const inspectHold = { onEntered: () => {}, release: undefined as (() => void) | undefined };
+      const inspectEntered = new Promise<void>((resolve) => {
+        inspectHold.onEntered = resolve;
+      });
+      holdInspectStructure = inspectHold;
+      const resetPending = state().resetSettings({ imposition: ['page_range'] });
+      await inspectEntered;
+      expect(state().structure?.undo_depth).toBe(1);
+
+      // Start a native save while inspectAfterWrite is still pending so it reads undo_depth 1.
+      const saveHold = { onEntered: () => {}, release: undefined as (() => void) | undefined };
+      const saveEntered = new Promise<void>((resolve) => {
+        saveHold.onEntered = resolve;
+      });
+      holdSave = saveHold;
+      const savePending = state().saveToBookshelf();
+      await saveEntered;
+
+      // Finish resetSettings (updating structure.undo_depth to 2 and bumping editRevision), then
+      // let saveToBookshelf finish: it must retire the stale save anchor instead of binding depth 1.
+      inspectHold.release?.();
+      expect(await resetPending).toBe(true);
+      expect(state().structure?.undo_depth).toBe(2);
+
+      saveHold.release?.();
+      expect(await savePending).toBe(false);
+      expect(state().hasUnsavedChanges).toBe(true);
+
+      // Undoing back to depth 1 must stay dirty because depth 1 was never the saved revision.
+      await state().undo();
+      expect(state().structure?.undo_depth).toBe(1);
+      expect(state().hasUnsavedChanges).toBe(true);
+    } finally {
+      handle.dispose();
+    }
+  });
 });

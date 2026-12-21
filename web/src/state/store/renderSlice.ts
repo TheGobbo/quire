@@ -571,8 +571,15 @@ export function createRenderSlice(
       rt.imposeTimer = null;
     }
     const impSeq = ++rt.imposeSeq;
+    let settingsVersion =
+      get().volumeSettings?.volume_id === volId ? get().volumeSettings?.state_version : undefined;
     const unchanged = captureOutput();
-    const current = () => unchanged() && impSeq === rt.imposeSeq;
+    const current = () =>
+      unchanged() &&
+      impSeq === rt.imposeSeq &&
+      (settingsVersion === undefined ||
+        (get().volumeSettings?.volume_id === volId &&
+          get().volumeSettings?.state_version === settingsVersion));
     set({ compileState: 'imposing' });
     const result = runOutput(
       current,
@@ -586,6 +593,8 @@ export function createRenderSlice(
         if (!(await compileIfStale(client, volId, current, fetchPdf))) return null;
         const settings = get().volumeSettings;
         if (!settings) return null;
+        if (settingsVersion === undefined) settingsVersion = settings.state_version;
+        if (!current()) return null;
         // Capture prior sheets before the async imposition call and fall back to lightweight
         // `rt.lastImposedMeta` so Low Memory `imposedOutput` release (whether during an auto-impose
         // debounce before `imposePrepared` starts or mid-flight) never drops the Print sheet remap.
@@ -734,17 +743,10 @@ export function createRenderSlice(
     rendering = { current, result };
     try {
       const imposed = await result;
-      if (!imposed && (impSeq === rt.imposeSeq || rendering?.result === result)) {
+      if (!imposed && impSeq === rt.imposeSeq) {
         finishInterrupted(current, gen, volId, 'imposing');
         // A write can interrupt the render and then leave the same book on screen.
-        if (
-          impSeq === rt.imposeSeq &&
-          !current() &&
-          h.isStillActive(gen, volId) &&
-          get().reimposeOwed
-        ) {
-          scheduleAutoImpose(volId, 0);
-        }
+        if (!current() && h.isStillActive(gen, volId) && get().reimposeOwed) scheduleAutoImpose(volId, 0);
       }
       return imposed;
     } finally {
