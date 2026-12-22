@@ -1,18 +1,23 @@
 import { describe, expect, it } from 'vitest';
-import type { ReplaceReport, ReplaceTextOptions, TypographyDiffSample } from '@/client/types';
+import type { NodeSummary, ReplaceReport, ReplaceTextOptions, TypographyDiffSample } from '@/client/types';
 import { DEFAULT_FIND_OPTIONS } from '@/state/store/helpers';
 import {
   buildChapterMarks,
+  buildNodeLabels,
   buildNodeMatchCounts,
   buildOccurrenceList,
   buildReviewGroups,
   chapterOccurrences,
   collectOccurrenceKeys,
+  countChanges,
   editScopeIds,
   extractSampleOccurrences,
   fetchAllSamplePages,
   isGlyphChange,
+  listMatchAt,
+  matchPosition,
   occurrenceKey,
+  occurrencesByNode,
   parseOccurrenceKey,
   pruneSkippedKeysForBlock,
   pruneSkippedKeysForNode,
@@ -22,9 +27,20 @@ import {
   readChapterMatches,
   sameFindOptions,
   sharedCaptionNodes,
-  skippedNodeIds,
   visibleWhitespace,
 } from './editReviewModel';
+
+/** A block of node 5 whose sample lists `listed` of its `count` changes, from the one numbered `first`. */
+const block = (block_index: number, listed: number, count: number, first = 0): TypographyDiffSample => ({
+  node_id: 5,
+  block_index,
+  location_kind: 'paragraph',
+  before: '',
+  after: '',
+  count,
+  occurrence_offset: first,
+  segments: Array.from({ length: listed }, (_, i) => ({ text: 'a', after: 'b', ordinal: first + i })),
+});
 
 describe('editReviewModel', () => {
   it('uses only the requested scope and never treats a missing selection as the manuscript', () => {
@@ -140,21 +156,36 @@ describe('editReviewModel', () => {
     expect(match.marks[0].after).toBeUndefined();
   });
 
-  /** A block whose sample lists the first `listed` of its `count` changes. */
-  const block = (block_index: number, listed: number, count: number): TypographyDiffSample => ({
-    node_id: 5,
-    block_index,
-    location_kind: 'paragraph',
-    before: '',
-    after: '',
-    count,
-    segments: Array.from({ length: listed }, (_, ordinal) => ({ text: 'a', after: 'b', ordinal })),
+  it('counts the changes a long block does not list before and after those it does', () => {
+    const samples = [block(0, 2, 5), block(1, 1, 1), block(2, 2, 6, 3), block(3, 1, 1)];
+    const listed = chapterOccurrences(samples);
+    expect(listed.map(({ key, position }) => [key, position])).toEqual([
+      ['5:0:0', 1], ['5:0:1', 2], ['5:1:0', 6], ['5:2:3', 10], ['5:2:4', 11], ['5:3:0', 13],
+    ]);
+    expect(countChanges(samples)).toBe(13);
+    for (const { key, position } of listed) expect(matchPosition(samples, key), key).toBe(position);
   });
 
-  it('counts the changes a long block does not list before those of the next block', () => {
-    const listed = chapterOccurrences([block(0, 2, 5), block(1, 1, 1), block(2, 2, 2)]);
-    expect(listed.map(({ key, position }) => [key, position])).toEqual([
-      ['5:0:0', 1], ['5:0:1', 2], ['5:1:0', 6], ['5:2:0', 7], ['5:2:1', 8],
+  it('places a match its block does not list, and none that is gone', () => {
+    const samples = [{ ...block(0, 1, 1), block_index: null }, block(0, 2, 5), block(4, 1, 3, 2)];
+    for (const [key, position] of [['5:title:0', 1], ['5:0:4', 6], ['5:4:0', 7]] as const) {
+      expect(matchPosition(samples, key), key).toBe(position);
+    }
+    for (const key of [null, '5:title:1', '5:0:5', '5:4:3', '5:1:0', '6:0:0']) {
+      expect(matchPosition(samples, key), String(key)).toBeUndefined();
+    }
+  });
+
+  it('labels each node with its title and the containers it is in', () => {
+    const node = (id: number, title: string, children: NodeSummary[] = [], display_title?: string): NodeSummary => ({
+      id, title, display_title, children, kind: 'chapter', word_count: 0, block_count: 0, can_merge_with_previous: false,
+    });
+    const tree = [node(1, 'Part I', [node(2, 'Book 1', [node(3, '', [], 'Chapter 3')]), node(4, 'Coda')])];
+    expect([...buildNodeLabels(tree)]).toEqual([
+      [1, { title: 'Part I', path: null }],
+      [2, { title: 'Book 1', path: 'Part I' }],
+      [3, { title: 'Chapter 3', path: 'Part I › Book 1' }],
+      [4, { title: 'Coda', path: 'Part I' }],
     ]);
   });
 
@@ -178,7 +209,7 @@ describe('editReviewModel', () => {
     expect(validForNode5).toEqual(new Set(['5:2:0']));
 
     const skipped = ['5:2:0', '5:2:1', '6:0:0', '7:1:0'];
-    expect(skippedNodeIds(skipped)).toEqual([5, 6, 7]);
+    expect([...occurrencesByNode(skipped).keys()]).toEqual([5, 6, 7]);
 
     const res = pruneSkippedKeysForNodes(
       skipped,
@@ -297,12 +328,13 @@ describe('readChapterMatches', () => {
     }
   });
 
-  it('runs the whole scope once and scopes every later page to the chapter', async () => {
+  it('runs the whole scope once and scopes every later page to the chapter without those below it', async () => {
     for (const scopeNodeIds of [undefined, [1, 7, 9], [7]]) {
       const { calls, replaceText } = core(1000);
       await readChapterMatches(replaceText, { ...query, scopeNodeIds }, 7, 200, () => false);
       expect(calls[0].scopeNodeIds).toEqual(scopeNodeIds);
-      for (const later of calls.slice(1)) expect(later.scopeNodeIds).toEqual([7]);
+      expect(calls[0].ownOnly).toBeUndefined();
+      for (const later of calls.slice(1)) expect(later).toMatchObject({ scopeNodeIds: [7], ownOnly: true });
     }
   });
 
@@ -317,7 +349,10 @@ describe('readChapterMatches', () => {
       const { calls, replaceText } = core(401);
       await readChapterMatches(replaceText, { ...query, scopeNodeIds }, 7, 200, () => false, shared.has(7));
       expect(calls).toHaveLength(3);
-      for (const page of calls) expect(page.scopeNodeIds).toEqual(scopeNodeIds);
+      for (const page of calls) {
+        expect(page.scopeNodeIds).toEqual(scopeNodeIds);
+        expect(page.ownOnly).toBeUndefined();
+      }
     }
   });
 
@@ -354,5 +389,68 @@ describe('readChapterMatches', () => {
     );
     expect(calls.length).toBe(2);
     expect(report?.samples).toHaveLength(200);
+  });
+});
+
+describe('listMatchAt', () => {
+  const query = { find: 'a', caseSensitive: false, includeTitles: false };
+  const COUNTS = [3, 40, 2];
+  const TOTAL = 45;
+
+  /**
+   * A core stand-in for a chapter with `COUNTS` matches in its blocks. A report has room for fewer
+   * matches in some places than in others, and always for one.
+   */
+  const core = (state_version = 1) => {
+    const reads: ReplaceTextOptions[] = [];
+    const part = (index: number, first: number) =>
+      block(index, Math.min(COUNTS[index]! - first, 1 + (first * 7) % 11), COUNTS[index]!, first);
+    const report = (samples: TypographyDiffSample[]) =>
+      ({ state_version, samples_total: COUNTS.length, samples }) as unknown as ReplaceReport;
+    return {
+      reads,
+      /** The chapter with the part of its long block that starts at `first`. */
+      from: (first: number) => report([part(0, 0), part(1, first), part(2, 0)]),
+      replaceText: async (opts: ReplaceTextOptions) => {
+        reads.push(opts);
+        return report([part(opts.samples!.offset!, opts.samples!.occurrence_offset!)]);
+      },
+    };
+  };
+
+  it('finds the match at any position from any part of a long block, and lists it', async () => {
+    for (let first = 0; first < COUNTS[1]!; first += 1) {
+      for (let position = 1; position <= TOTAL; position += 1) {
+        const { from, reads, replaceText } = core();
+        const report = from(first);
+        const listed = chapterOccurrences(report.samples).some((occ) => occ.position === position);
+        const found = await listMatchAt(replaceText, query, 5, report, position);
+        const name = `${position} from ${first}`;
+        expect(found!.match.position, name).toBe(position);
+        expect(matchPosition(found!.report.samples, found!.match.key), name).toBe(position);
+        expect(chapterOccurrences(found!.report.samples).map((occ) => occ.key), name).toContain(found!.match.key);
+        expect(found!.report.samples.map((sample) => sample.count), name).toEqual(COUNTS);
+        // A part that is too short for the match is read once more, from the match on.
+        if (listed) expect(reads, name).toHaveLength(0);
+        else expect([1, 2], name).toContain(reads.length);
+      }
+    }
+  });
+
+  it('reads only that block, in the scope the chapter was read with', async () => {
+    for (const keepScope of [false, true]) {
+      const { from, reads, replaceText } = core();
+      await listMatchAt(replaceText, query, 5, from(0), 43, keepScope);
+      expect(reads[0]).toMatchObject({ dryRun: true, samples: { node_id: 5, offset: 1, limit: 1 } });
+      expect([reads[0]!.scopeNodeIds, reads[0]!.ownOnly]).toEqual(keepScope ? [undefined, undefined] : [[5], true]);
+    }
+  });
+
+  it('gives nothing for a position past the end or a book that has changed since', async () => {
+    const { from, reads, replaceText } = core();
+    expect(await listMatchAt(replaceText, query, 5, from(0), TOTAL + 1)).toBeNull();
+    expect(reads).toHaveLength(0);
+    expect(await listMatchAt(core(2).replaceText, query, 5, from(0), 43)).toBeNull();
+    expect(await listMatchAt(async () => null, query, 5, from(0), 43)).toBeNull();
   });
 });

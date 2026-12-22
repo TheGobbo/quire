@@ -651,7 +651,7 @@ fn fallback_font_bytes_use_the_total_budget_without_forcing_a_preview_snapshot()
                 &mut None,
                 |s| {
                     snapshots.set(snapshots.get() + 1);
-                    s.capture_scoped_text_snapshot("replace_text", None, None)
+                    s.capture_scoped_text_snapshot("replace_text", None, false, None)
                 },
                 |_, preview, _| Ok((preview, false)),
             )

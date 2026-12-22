@@ -1,4 +1,5 @@
 import { assetBatchCommand, packAssetBatch } from './assetBatch';
+import { replaceTextArgs, smartTypographyArgs } from './editArgs';
 import { APP_VERSION } from './version';
 import {
   loadBrowserAssets,
@@ -152,11 +153,6 @@ function patchFontFamilies(patch: TypographyPatch): string[] {
     patch.drop_cap?.mode === 'typographic' ? patch.drop_cap.font_family : undefined,
   ];
   return families.filter((f): f is string => typeof f === 'string' && f.trim() !== '');
-}
-
-/** Scope ids for an edit command; none means the whole book. */
-function scopeIds(ids: number[] | undefined): number[] | undefined {
-  return ids && ids.length > 0 ? ids : undefined;
 }
 
 const FATAL_WASM_ERROR_CODES = new Set(['wasm_panic', 'wasm_oom']);
@@ -1142,46 +1138,11 @@ export class WasmWorkerQuireClient implements QuireClient {
   }
 
   replaceText(opts: ReplaceTextOptions): Promise<ReplaceReport> {
-    return this.command({
-      edit_text: {
-        replace: {
-          scope_node_ids: scopeIds(opts.scopeNodeIds),
-          find: opts.find,
-          replace: opts.replace,
-          options: {
-            case_sensitive: opts.caseSensitive,
-            include_titles: opts.includeTitles,
-            caption_placements: opts.captionPlacements,
-            whole_word: opts.wholeWord,
-            regex: opts.regex,
-            samples: opts.samples,
-            skip: opts.skip,
-            only: opts.only,
-          },
-          dry_run: opts.dryRun,
-          expected_state_version: opts.expectedStateVersion,
-        },
-      },
-    });
+    return this.command({ edit_text: { replace: replaceTextArgs(opts) } });
   }
 
   applySmartTypography(opts: SmartTypographyOptions): Promise<TypographyCleanReport> {
-    return this.command({
-      edit_text: {
-        smart_typography: {
-          scope_node_ids: scopeIds(opts.scopeNodeIds),
-          options: {
-            rules: opts.rules,
-            caption_placements: opts.captionPlacements,
-            samples: opts.samples,
-            skip: opts.skip,
-            only: opts.only,
-          },
-          dry_run: opts.dryRun,
-          expected_state_version: opts.expectedStateVersion,
-        },
-      },
-    });
+    return this.command({ edit_text: { smart_typography: smartTypographyArgs(opts) } });
   }
 
   undo(expectedStateVersion?: number): Promise<UndoReport> {

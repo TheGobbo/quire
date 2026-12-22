@@ -1,21 +1,32 @@
 //! The lowest-resolution use can change when a landscape image becomes a portrait.
 //! Measure both files against the same printed figures, and each against the artwork slots that
-//! print with the files of its side.
+//! print with the files of its side. After the edit those are the selected files, so the slots of
+//! one illustration can depend on whether another one is selected.
 
 use std::cell::LazyCell;
 use std::collections::{BTreeMap, HashMap};
 
 use super::artwork::{ArtworkUse, visit_artwork};
 use super::{
-    AssetBatchRow, AssetBatchRowStatus, ImageDiagnostic, collect_image_occurrences_with_title,
+    AssetBatchDpi, ImageDiagnostic, collect_image_occurrences_with_title,
     inspect_image_with_occurrences, resolve_asset,
 };
 use crate::error::SessionError;
 use crate::model::{Asset, AssetId, ImagePlacement, ImageSpec, Project, Work};
 
+/// An illustration of a batch and the file the batch has for it.
+pub(crate) struct BatchTarget<'a> {
+    pub id: &'a AssetId,
+    /// `None` when that is the very file the book has.
+    pub replacement: Option<&'a Asset>,
+    /// Whether the edit puts the file in place. One that is left out is still measured with it, in
+    /// the uses that print once the selected files are in place.
+    pub selected: bool,
+}
+
 // A printed SVG has no numeric DPI and severity Ok. A failed decode has Critical.
 // Only a side with no printed use leaves both fields empty.
-fn record(row: &mut AssetBatchRow, after: bool, diag: &ImageDiagnostic) {
+fn record(row: &mut AssetBatchDpi, after: bool, diag: &ImageDiagnostic) {
     let (dpi, severity) = if after {
         (&mut row.dpi_after, &mut row.severity_after)
     } else {
@@ -31,27 +42,22 @@ fn record(row: &mut AssetBatchRow, after: bool, diag: &ImageDiagnostic) {
     }
 }
 
+/// Measures every illustration of a batch, in order.
 pub(crate) fn measure_batch_dpi<'a>(
     project: &Project,
-    work: &Work,
-    rows: &mut [AssetBatchRow],
-    replacements: impl Iterator<Item = (&'a AssetId, &'a Asset)>,
-) -> Result<(), SessionError> {
-    let replacements: HashMap<_, _> = replacements.collect();
+    work: &'a Work,
+    batch: impl Iterator<Item = BatchTarget<'a>>,
+) -> Result<Vec<AssetBatchDpi>, SessionError> {
+    let mut rows = Vec::new();
     let mut targets = HashMap::new();
-    for row in rows {
-        if matches!(
-            row.status,
-            AssetBatchRowStatus::Matched | AssetBatchRowStatus::Unchanged
-        ) && let Some(id) = &row.matched_asset_id
-            && let Some((id, original)) = work.assets.items.get_key_value(id)
-        {
-            let replacement = replacements.get(id).copied().unwrap_or(original);
-            targets.insert(id, (original, replacement, row));
-        }
+    for target in batch {
+        let original = (work.assets.get(target.id))
+            .ok_or_else(|| SessionError::AssetNotFound(target.id.0.clone()))?;
+        rows.push(AssetBatchDpi::not_printed(target.id.clone()));
+        targets.insert(target.id, (rows.len() - 1, original, target));
     }
     if targets.is_empty() {
-        return Ok(());
+        return Ok(rows);
     }
     let node_map = work.node_map();
     let ancestors = LazyCell::new(|| work.ancestor_containers_map());
@@ -67,7 +73,7 @@ pub(crate) fn measure_batch_dpi<'a>(
             collect_image_occurrences_with_title(node, "", &project.image_overrides, &mut figures);
         }
         for (id, occurrences) in figures {
-            let Some((original, replacement, row)) = targets.get_mut(&id) else {
+            let Some((row, original, target)) = targets.get(&id) else {
                 continue;
             };
             let spec = project
@@ -80,12 +86,12 @@ pub(crate) fn measure_batch_dpi<'a>(
             let inspect = |asset: &Asset, uses| {
                 inspect_image_with_occurrences(&id, asset, spec, &book.layout, None, uses)
             };
+            let row = &mut rows[*row];
             let before = inspect(original, occurrences);
             record(row, false, &before);
-            if row.status == AssetBatchRowStatus::Unchanged {
-                record(row, true, &before);
-            } else {
-                record(row, true, &inspect(replacement, before.occurrences));
+            match target.replacement {
+                Some(replacement) => record(row, true, &inspect(replacement, before.occurrences)),
+                None => record(row, true, &before),
             }
         }
         if !book
@@ -99,7 +105,10 @@ pub(crate) fn measure_batch_dpi<'a>(
         // Artwork that does not load leaves a divider to its title and ornament, so repairing it can
         // end the only use of an ornament. Each side prints from the files it has.
         for after in [false, true] {
-            let staged = |id: &AssetId| replacements.get(id).copied().filter(|_| after);
+            let staged = |id: &AssetId| {
+                let (_, _, target) = targets.get(id)?;
+                target.replacement.filter(|_| after && target.selected)
+            };
             visit_artwork(
                 book,
                 &nodes,
@@ -114,14 +123,15 @@ pub(crate) fn measure_batch_dpi<'a>(
                 },
                 &|| LazyCell::force(&ancestors),
                 &mut |id, inspect| {
-                    if let Some((original, replacement, row)) = targets.get_mut(id)
-                        && let Some(diag) = inspect(if after { replacement } else { original })
+                    if let Some((row, original, target)) = targets.get(id)
+                        && let Some(diag) =
+                            inspect(target.replacement.filter(|_| after).unwrap_or(original))
                     {
-                        record(row, after, &diag);
+                        record(&mut rows[*row], after, &diag);
                     }
                 },
             );
         }
     }
-    Ok(())
+    Ok(rows)
 }

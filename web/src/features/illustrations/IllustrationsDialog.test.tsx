@@ -125,7 +125,13 @@ describe('IllustrationsDialog edit ownership and recovery', () => {
       };
       const calls = (name: keyof QuireClient) => replies.calls.filter((c) => c.name === name).map((c) => c.args);
       const disabled = () => input('replace-all-apply').getAttribute('aria-disabled') === 'true';
-      return { ...surface, pick, toggle, calls, disabled };
+      const dpiLabels = () => {
+        const columns = document.querySelector('[role="grid"] [role="row"]')!.children;
+        const dpi = [...columns].findIndex((cell) => cell.textContent === 'DPI');
+        const rows = document.querySelectorAll('[data-testid^="images-replace-all-row-"]');
+        return [...rows].map((row) => row.children[dpi]?.textContent);
+      };
+      return { ...surface, pick, toggle, calls, disabled, dpiLabels };
     }
 
     it('pairs the printed readings for raster, vector, and undecodable sources and omits absent uses', async () => {
@@ -140,15 +146,12 @@ describe('IllustrationsDialog edit ownership and recovery', () => {
       Object.assign(begun, { dpi_after: 80, severity_after: 'low', mime: 'image/png' });
       report.matched_count--;
       report.unchanged_count++;
-      const { pick, drain, calls, dispose } = await openReview({ stageBookAssetBatchZip: async () => report });
+      const { pick, drain, calls, dpiLabels, dispose } = await openReview({ stageBookAssetBatchZip: async () => report });
       try {
         await pick(zip());
         await drain();
         const rows = document.querySelectorAll('[data-testid^="images-replace-all-row-"]');
-        const columns = document.querySelector('[role="grid"] [role="row"]')!.children;
-        const dpi = [...columns].findIndex((cell) => cell.textContent === 'DPI');
-        const labels = [...rows].map((row) => row.children[dpi]?.textContent);
-        expect(labels).toEqual([
+        expect(dpiLabels()).toEqual([
           '98 DPI→Vector', 'Vector→205 DPI', 'Unreadable→155 DPI', '', 'Vector',
           '40 DPI→Not printed', 'Not printed→80 DPI',
         ]);
@@ -156,6 +159,66 @@ describe('IllustrationsDialog edit ownership and recovery', () => {
         expect(previews).not.toContain(damaged.matched_asset_id);
         expect(previews).toContain(absent.matched_asset_id);
         expect(rows[damaged.index].querySelector('svg')).not.toBeNull();
+      } finally { dispose(); }
+    });
+
+    it('shows what each row prints at next to the files that are ticked', async () => {
+      const bad = { severity_before: 'critical', dpi_after: 205.3, severity_after: 'ok' } as const;
+      const ornament = { dpi_before: 40, severity_before: 'critical' } as const;
+      const report = stage(1, ['bad', 'ornament']);
+      Object.assign(report.rows[0], bad);
+      Object.assign(report.rows[1], ornament);
+      let refused = false;
+      const { pick, drain, toggle, click, calls, disabled, dpiLabels, dispose } = await openReview({
+        stageBookAssetBatchZip: async () => report,
+        previewBookAssetBatch: async (batch_id, { expectedStateVersion, selectedAssetIds }) => {
+          if (refused) throw new QuireError('', 'stale_preview');
+          return {
+            batch_id, state_version: expectedStateVersion, projected_delta_bytes: 0, over_limit_bytes: 0,
+            // A repaired plate covers its divider, so only a plate that stays broken leaves the ornament on it.
+            dpi: [{ asset_id: 'bad', ...bad }, {
+              asset_id: 'ornament', ...ornament,
+              ...!selectedAssetIds.includes('bad') && { dpi_after: 80, severity_after: 'low' as const },
+            }],
+          };
+        },
+      });
+      const covered = ['Unreadable→205 DPI', '40 DPI→Not printed'];
+      const uncovered = ['Unreadable→205 DPI', '40 DPI→80 DPI'];
+      try {
+        await pick(zip());
+        await drain();
+        expect(dpiLabels()).toEqual(covered);
+        expect(calls('previewBookAssetBatch')).toHaveLength(0);
+
+        await toggle('bad');
+        expect(disabled()).toBe(true);
+        expect(dpiLabels()).toEqual(covered);
+        await drain();
+        expect(disabled()).toBe(false);
+        expect(dpiLabels()).toEqual(uncovered);
+
+        // With nothing ticked there is nothing to apply, but the ornament still has its own answer.
+        await toggle('ornament');
+        await drain();
+        expect(calls('previewBookAssetBatch').at(-1)).toEqual(['batch-1', {
+          selectedAssetIds: [], expectedStateVersion: 1,
+        }]);
+        expect(dpiLabels()).toEqual(uncovered);
+        expect(disabled()).toBe(true);
+
+        await click('replace-all-select-matches');
+        expect(dpiLabels()).toEqual(covered);
+        expect(disabled()).toBe(false);
+
+        await toggle('bad');
+        expect(dpiLabels()).toEqual(covered);
+        await drain();
+        expect(dpiLabels()).toEqual(uncovered);
+        refused = true;
+        await toggle('ornament');
+        await drain();
+        expect(dpiLabels()).toEqual(uncovered);
       } finally { dispose(); }
     });
 
@@ -235,7 +298,7 @@ describe('IllustrationsDialog edit ownership and recovery', () => {
       const { pick, drain, toggle, calls, input, click, disabled, dispose } = await openReview({
         previewBookAssetBatch: async (batch_id, { expectedStateVersion, selectedAssetIds }) => ({
           batch_id, state_version: expectedStateVersion, projected_delta_bytes: 0,
-          over_limit_bytes: selectedAssetIds.length === 1 ? 7 : 0,
+          over_limit_bytes: selectedAssetIds.length === 1 ? 7 : 0, dpi: [],
         }),
       });
       try {
@@ -272,7 +335,7 @@ describe('IllustrationsDialog edit ownership and recovery', () => {
             return {
               batch_id: change === 'identity' ? 'other' : id,
               state_version: selection.expectedStateVersion + (change === 'version' ? 1 : 0),
-              projected_delta_bytes: 0, over_limit_bytes: 0,
+              projected_delta_bytes: 0, over_limit_bytes: 0, dpi: [],
             };
           },
         });
@@ -404,7 +467,7 @@ describe('IllustrationsDialog edit ownership and recovery', () => {
         stageBookAssetBatchFiles: async () => ++version === 1 ? stage(1) : stage(2, ['d', 'a', 'new']),
         previewBookAssetBatch: async (batch_id, { expectedStateVersion }) => {
           if (phase === 'preview' && version === 1) throw new QuireError('', 'stale_preview');
-          return { batch_id, state_version: expectedStateVersion, projected_delta_bytes: 0, over_limit_bytes: 0 };
+          return { batch_id, state_version: expectedStateVersion, projected_delta_bytes: 0, over_limit_bytes: 0, dpi: [] };
         },
         applyBookAssetBatch: async () => {
           if (version === 1) throw new QuireError('superseded', phase === 'discard' ? 'invalid_input' : 'stale_preview');

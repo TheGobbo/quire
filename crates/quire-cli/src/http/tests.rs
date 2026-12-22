@@ -1557,6 +1557,8 @@ fn session_wrapper_drops_panicked_and_poisoned_sessions_on_every_route() {
             "/api/split-at",
             r#"{"points":[{"node_id":1,"block_index":1}]}"#,
         ),
+        ("POST", "/api/replace-text", FIND_WORDS),
+        ("POST", "/api/smart-typography", CLEAN_QUOTES),
     ];
     for (method, target, body) in routes {
         let (sid, srv) = state.create_session().unwrap();
@@ -1599,6 +1601,11 @@ fn session_wrapper_drops_panicked_and_poisoned_sessions_on_every_route() {
 
     let _ = fs::remove_dir_all(&tmp_root);
 }
+
+/// The shortest bodies the review routes of the Studio take.
+const FIND_WORDS: &str =
+    r#"{"find":"words","options":{"case_sensitive":true,"include_titles":false},"dry_run":true}"#;
+const CLEAN_QUOTES: &str = r#"{"options":{},"dry_run":true}"#;
 
 fn post_json(
     state: &Arc<HttpAppState>,
@@ -1800,7 +1807,7 @@ fn chapter_routes_edit_the_session_and_refuse_pdf_projects() {
         assert_eq!(error["code"], code, "{path} {body}: {resp}");
     }
 
-    // Studio searches through `/mcp`. A pattern fails there in the words a chapter-break rule uses.
+    // A pattern fails in a search of the Studio in the words a chapter-break rule uses.
     let fault =
         |path: &str, body: serde_json::Value| post_json(&state, path, &sid, &body.to_string()).1;
     let rule = fault(
@@ -1808,16 +1815,15 @@ fn chapter_routes_edit_the_session_and_refuse_pdf_projects() {
         json!({ "rule": { "regex": { "pattern": "(a" } } }),
     );
     let search = fault(
-        "/mcp",
-        json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
-            "name": "replace_text",
-            "arguments": { "find": "(a", "replace": "", "regex": true, "dry_run": true },
-        } }),
+        "/api/replace-text",
+        json!({
+            "find": "(a",
+            "options": { "case_sensitive": true, "include_titles": false, "regex": true },
+            "dry_run": true,
+        }),
     );
-    let search = &search["result"]["_meta"]["quire_error"];
     assert_eq!(rule["reason"], "invalid_pattern");
-    assert_eq!(rule["error"], search["message"]);
-    for field in ["code", "reason", "causes"] {
+    for field in ["error", "code", "reason", "causes"] {
         assert_eq!(rule[field], search[field], "{field}");
     }
 
@@ -1849,10 +1855,158 @@ fn chapter_routes_edit_the_session_and_refuse_pdf_projects() {
             "/api/split-at",
             r#"{"points":[{"node_id":1,"block_index":1}]}"#,
         ),
+        ("/api/replace-text", FIND_WORDS),
+        ("/api/smart-typography", CLEAN_QUOTES),
     ] {
         let (resp, error) = post_json(&state, path, &pdf_sid, body);
         assert!(resp.starts_with("HTTP/1.1 4"), "{path}: {resp}");
         assert_eq!(error["code"], "unsupported_for_pdf", "{path}: {resp}");
+    }
+    let _ = fs::remove_dir_all(&tmp_root);
+}
+
+/// The Studio asks for more than the tools offer: to page inside a block with thousands of changes,
+/// and to edit a part without its chapters. What both offer has one answer.
+#[test]
+fn review_routes_answer_as_their_tools_do_and_take_the_options_of_the_studio() {
+    use quire_core::edit::parse_inlines_markup;
+    use quire_core::model::Block;
+    use serde_json::{Value, json};
+
+    let (tmp_root, host) = temp_host("review-routes");
+    let state = Arc::new(
+        HttpAppState::new(
+            test_endpoints(),
+            false,
+            Arc::new(AtomicBool::new(false)),
+            host,
+        )
+        .unwrap(),
+    );
+    let chapter = |id: u32, markup: &str| LiteraryNode {
+        id: NodeId(id),
+        kind: NodeKind::Chapter,
+        title: format!("\"Boards\" {id}"),
+        blocks: vec![Block::paragraph(parse_inlines_markup(markup).unwrap())],
+        children: Vec::new(),
+    };
+    let archive = export_project_archive(&Project::from_work(Work {
+        tree: vec![LiteraryNode {
+            kind: NodeKind::Part,
+            blocks: Vec::new(),
+            children: vec![
+                chapter(2, "\"Sewn\" on <i>\"five\"</i> cords."),
+                chapter(3, "\"Glued\" on."),
+            ],
+            ..chapter(1, "")
+        }],
+        ..Default::default()
+    }))
+    .unwrap();
+    let (sid, srv) = state.create_session().unwrap();
+    (srv.lock().unwrap().session)
+        .load_project_archive(&archive)
+        .unwrap();
+    let route = |path: &str, body: &Value| post_json(&state, path, &sid, &body.to_string());
+    let tool = |name: &str, arguments: Value| {
+        let call = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+            "name": name,
+            "arguments": arguments,
+        } });
+        route("/mcp", &call).1["result"].take()
+    };
+    let answer = |name: &str, arguments: &Value| -> Value {
+        let result = tool(name, arguments.clone());
+        serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap()
+    };
+    let samples = json!({ "node_id": 2, "limit": 5 });
+    let skip = json!([{ "node_id": 2, "block_index": 0, "ordinal": 1 }]);
+
+    let mut edit = json!({
+        "scope_node_ids": [2],
+        "find": "\"",
+        "replace": "'",
+        "options": {
+            "case_sensitive": true, "include_titles": true, "samples": samples, "skip": skip,
+        },
+        "dry_run": true,
+    });
+    let mut arguments = json!({
+        "scope_node_ids": [2], "find": "\"", "replace": "'", "case_sensitive": true,
+        "include_titles": true, "samples": samples, "skip": skip, "dry_run": true,
+    });
+    let (resp, dry) = route("/api/replace-text", &edit);
+    assert!(resp.starts_with("HTTP/1.1 200 OK"), "{resp}");
+    assert_eq!(dry["replacements"], 5);
+    assert_eq!(dry, answer("replace_text", &arguments));
+    // Without a replacement both search.
+    for body in [&mut edit, &mut arguments] {
+        body.as_object_mut().unwrap().remove("replace");
+    }
+    let (_, found) = route("/api/replace-text", &edit);
+    assert_eq!(
+        (&found["matches"], &found["replacements"]),
+        (&json!(5), &json!(0))
+    );
+    assert_eq!(found, answer("replace_text", &arguments));
+
+    let clean = json!({
+        "options": { "samples": samples, "skip": skip, "rules": ["double_quotes"] },
+        "dry_run": true,
+    });
+    let arguments_of_clean = json!({
+        "samples": samples, "skip": skip, "rules": ["double_quotes"], "dry_run": true,
+    });
+    let (resp, dry) = route("/api/smart-typography", &clean);
+    assert!(resp.starts_with("HTTP/1.1 200 OK"), "{resp}");
+    assert_eq!(dry["substitutions"], 11);
+    assert_eq!(dry, answer("smart_typography", &arguments_of_clean));
+
+    // The third quotation mark of the block, though a page of the report could begin with it.
+    edit["options"]["samples"] = json!({
+        "node_id": 2, "block_start": 0, "block_end": 1, "occurrence_offset": 1,
+    });
+    let (_, rest) = route("/api/replace-text", &edit);
+    let sample = &rest["samples"][0];
+    assert_eq!(
+        (&sample["occurrence_offset"], &sample["count"]),
+        (&json!(1), &json!(3))
+    );
+    let listed: Vec<&Value> = (sample["segments"].as_array().unwrap().iter())
+        .filter_map(|segment| segment.get("ordinal"))
+        .collect();
+    assert_eq!(listed, [2, 3]);
+    arguments["samples"] = edit["options"]["samples"].clone();
+    let refused = tool("replace_text", arguments);
+    assert_eq!(refused["_meta"]["quire_error"]["code"], "invalid_input");
+
+    // The part and not its chapters, in one undo step each.
+    for (path, mut body) in [
+        ("/api/replace-text", edit),
+        ("/api/smart-typography", clean),
+    ] {
+        body["scope_node_ids"] = json!([1]);
+        body["dry_run"] = json!(false);
+        body["options"]["own_only"] = json!(true);
+        body["options"].as_object_mut().unwrap().remove("skip");
+        if path == "/api/replace-text" {
+            body["replace"] = json!("'");
+        }
+        let version = srv.lock().unwrap().session.state_version();
+        body["expected_state_version"] = json!(version);
+        let (resp, applied) = route(path, &body);
+        assert!(resp.starts_with("HTTP/1.1 200 OK"), "{path}: {resp}");
+        let nodes = applied["by_node"].as_array().unwrap();
+        assert_eq!(
+            (nodes.len(), &nodes[0]["node_id"]),
+            (1, &json!(1)),
+            "{path}"
+        );
+        assert!(applied["state_version"].as_u64() > Some(version), "{path}");
+        let (resp, error) = route(path, &body);
+        assert!(resp.starts_with("HTTP/1.1 400"), "{path}: {resp}");
+        assert_eq!(error["code"], "stale_preview");
+        assert_eq!(tool("undo", json!({}))["isError"], json!(false), "{path}");
     }
     let _ = fs::remove_dir_all(&tmp_root);
 }

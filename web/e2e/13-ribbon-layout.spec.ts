@@ -747,7 +747,10 @@ for (const locale of ALL_LOCALES) {
 
     test('keeps its book-wide groups whole and unobstructed on desktop and the phone sheet', async ({
       page,
+      runtimeErrors,
     }) => {
+      // Local Native answers the bad pattern with HTTP 400, which Chrome logs.
+      runtimeErrors.allow(/status of 400 \(Bad Request\) \(\S+\/api\/replace-text\)$/);
       await openTutorial(page, { width: 1366, height: 768 });
       const sheet = page.getByTestId('phone-ribbon-sheet');
       for (const viewport of [

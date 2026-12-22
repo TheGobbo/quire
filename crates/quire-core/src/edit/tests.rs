@@ -8,6 +8,7 @@ use crate::testkit::run_seeded;
 fn exact() -> ReplaceOptions {
     ReplaceOptions {
         caption_placements: false,
+        own_only: false,
         case_sensitive: true,
         include_titles: false,
         whole_word: false,
@@ -1116,7 +1117,7 @@ fn samples_show_every_change_in_word_aligned_context() {
     let text = format!("{long}\"first\" {long}-- last {long}");
     let mut pass = SmartPass::new(None, RuleMask::ALL);
     pass.write = false;
-    let cursor = SampleCursor::new(SampleWindow::default());
+    let cursor = SampleCursor::new(SampleWindow::default(), &[]);
     pass.begin(NodeId(1), Some(0), cursor.open(NodeId(1), Some(0)));
     let mut leaf = text.clone();
     let n = pass.leaf(&mut leaf);
@@ -1971,6 +1972,7 @@ fn replace_handles_nested_footnotes_and_aligns_blockquote_and_caption_offsets() 
         "bar",
         &ReplaceOptions {
             caption_placements: false,
+            own_only: false,
             case_sensitive: true,
             include_titles: false,
             whole_word: false,
@@ -2011,6 +2013,7 @@ fn replace_handles_nested_footnotes_and_aligns_blockquote_and_caption_offsets() 
         "bar",
         &ReplaceOptions {
             caption_placements: false,
+            own_only: false,
             case_sensitive: true,
             include_titles: false,
             whole_word: false,
@@ -2486,6 +2489,7 @@ fn replace_text_rejects_empty_or_whitespace_only_chapter_titles_on_dry_run_and_a
 
     let opts = ReplaceOptions {
         caption_placements: false,
+        own_only: false,
         case_sensitive: true,
         include_titles: true,
         whole_word: false,
@@ -2541,6 +2545,7 @@ fn replace_text_rejects_empty_or_whitespace_only_chapter_titles_on_dry_run_and_a
     let mut body_only = make_work();
     let body_opts = ReplaceOptions {
         caption_placements: false,
+        own_only: false,
         case_sensitive: true,
         include_titles: false,
         whole_word: false,
@@ -2682,6 +2687,7 @@ fn replace_text_enforces_whole_project_archive_growth_budget() {
     let replacement = "y".repeat(500); // 1,000 * 500 = 500 KiB (< 512 KiB per-block cap)
     let opts = ReplaceOptions {
         caption_placements: false,
+        own_only: false,
         case_sensitive: true,
         include_titles: false,
         whole_word: false,

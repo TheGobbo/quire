@@ -42,9 +42,12 @@ pub(super) fn body_policy_for_route(method: &str, path: &str) -> RouteBodyPolicy
     };
     match (method, path) {
         ("POST", "/api/upload") => required(MAX_FILE_BYTES),
-        // An ornament proposal can include the full reviewed ID list from list_local_assets.
-        // Keep it within the existing JSON envelope; no artwork bytes travel on this route.
-        ("POST", "/mcp" | "/api/ornament-name") => required(MAX_MCP_BODY_BYTES),
+        // An ornament proposal can include the full reviewed ID list from list_local_assets, and
+        // a reviewed edit can list every change it leaves out.
+        // Keep them within the existing JSON envelope; no artwork bytes travel on these routes.
+        ("POST", "/mcp" | "/api/ornament-name" | "/api/replace-text" | "/api/smart-typography") => {
+            required(MAX_MCP_BODY_BYTES)
+        }
         ("POST", "/api/theme.css") => required(MAX_CUSTOM_THEME_CSS_BYTES),
         ("POST", "/api/impose/preview" | "/api/initial-letters") => required(16 * 1024),
         (

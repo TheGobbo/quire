@@ -2449,7 +2449,7 @@ fn randomized_structure_sequences_always_preserve_reloadable_validity() {
 fn contract_bounds_stale_preview_splits_images_and_special_pages() {
     use quire_core::command::{
         CoreCommand, CoreOutput, EditTextCommand, NudgeTrailingPagesArgs, PhysicalSplitsCommand,
-        PreviewChapterArgs,
+        PreviewChapterArgs, ReplaceTextArgs, SmartTypographyArgs,
     };
     use quire_core::edit::{ReplaceOptions, SampleWindow, SmartTypographyOptions};
     use quire_core::error::ErrorCode;
@@ -2665,6 +2665,7 @@ fn contract_bounds_stale_preview_splits_images_and_special_pages() {
             "atelier",
             &ReplaceOptions {
                 caption_placements: false,
+                own_only: false,
                 case_sensitive: true,
                 include_titles: false,
                 whole_word: true,
@@ -2684,34 +2685,39 @@ fn contract_bounds_stale_preview_splits_images_and_special_pages() {
     assert_ne!(session.state_version(), dry_ver);
 
     let stale_rep = session
-        .execute(CoreCommand::EditText(EditTextCommand::Replace {
-            scope_node_ids: None,
-            find: "bindery".into(),
-            replace: Some("atelier".into()),
-            options: ReplaceOptions {
-                caption_placements: false,
-                case_sensitive: true,
-                include_titles: false,
-                whole_word: true,
-                regex: false,
-                samples: SampleWindow::default(),
-                skip: None,
-                only: None,
+        .execute(CoreCommand::EditText(EditTextCommand::Replace(
+            ReplaceTextArgs {
+                scope_node_ids: None,
+                find: "bindery".into(),
+                replace: Some("atelier".into()),
+                options: ReplaceOptions {
+                    caption_placements: false,
+                    own_only: false,
+                    case_sensitive: true,
+                    include_titles: false,
+                    whole_word: true,
+                    regex: false,
+                    samples: SampleWindow::default(),
+                    skip: None,
+                    only: None,
+                },
+                dry_run: false,
+                expected_state_version: Some(dry_ver),
             },
-            dry_run: false,
-            expected_state_version: Some(dry_ver),
-        }))
+        )))
         .err()
         .expect("stale replace must fail with StalePreview");
     assert_eq!(stale_rep.code(), ErrorCode::StalePreview);
 
     let stale_smart = session
-        .execute(CoreCommand::EditText(EditTextCommand::SmartTypography {
-            scope_node_ids: None,
-            options: SmartTypographyOptions::default(),
-            dry_run: false,
-            expected_state_version: Some(dry_ver),
-        }))
+        .execute(CoreCommand::EditText(EditTextCommand::SmartTypography(
+            SmartTypographyArgs {
+                scope_node_ids: None,
+                options: SmartTypographyOptions::default(),
+                dry_run: false,
+                expected_state_version: Some(dry_ver),
+            },
+        )))
         .err()
         .expect("stale smart_typography must fail with StalePreview");
     assert_eq!(stale_smart.code(), ErrorCode::StalePreview);
@@ -3625,6 +3631,7 @@ fn selecting_a_part_title_preserves_its_children_and_round_trips_through_history
                     "…",
                     &ReplaceOptions {
                         caption_placements: false,
+                        own_only: false,
                         case_sensitive: true,
                         include_titles: true,
                         whole_word: false,
@@ -3656,7 +3663,7 @@ fn selecting_a_part_title_preserves_its_children_and_round_trips_through_history
 /// no edit: Redo, the state version and the compiled book survive it.
 #[test]
 fn a_replacement_that_leaves_the_text_as_it_was_keeps_redo_and_the_compiled_book() {
-    use quire_core::command::{CoreOutput, EditTextCommand};
+    use quire_core::command::{CoreOutput, EditTextCommand, ReplaceTextArgs};
     use quire_core::edit::{ReplaceOptions, parse_inlines_markup};
 
     let mut work = make_flat_work(1, 1);
@@ -3694,23 +3701,26 @@ fn a_replacement_that_leaves_the_text_as_it_was_keeps_redo_and_the_compiled_book
         (r"\w+", None, true),
     ] {
         for dry_run in [true, false] {
-            let result = session.execute(CoreCommand::EditText(EditTextCommand::Replace {
-                scope_node_ids: None,
-                find: find.into(),
-                replace: replace.map(Into::into),
-                options: ReplaceOptions {
-                    caption_placements: false,
-                    case_sensitive: true,
-                    include_titles: true,
-                    whole_word: false,
-                    regex,
-                    samples: Default::default(),
-                    skip: None,
-                    only: None,
+            let result = session.execute(CoreCommand::EditText(EditTextCommand::Replace(
+                ReplaceTextArgs {
+                    scope_node_ids: None,
+                    find: find.into(),
+                    replace: replace.map(Into::into),
+                    options: ReplaceOptions {
+                        caption_placements: false,
+                        own_only: false,
+                        case_sensitive: true,
+                        include_titles: true,
+                        whole_word: false,
+                        regex,
+                        samples: Default::default(),
+                        skip: None,
+                        only: None,
+                    },
+                    dry_run,
+                    expected_state_version: Some(before.0),
                 },
-                dry_run,
-                expected_state_version: Some(before.0),
-            }));
+            )));
             match result {
                 Ok(CoreOutput::TextReplaced(report)) => {
                     assert!(report.matches > 0, "{find}");
@@ -3732,6 +3742,130 @@ fn a_replacement_that_leaves_the_text_as_it_was_keeps_redo_and_the_compiled_book
     assert_eq!((report.matches, report.replacements), (1, 1));
     assert_eq!((session.undo_depth(), session.redo_depth()), (1, 0));
     assert!(session.state_version() > before.0 && session.compiled_pdf(1).is_none());
+}
+
+/// A part can have a title, and an introduction with more changes than a review lists. An edit of the
+/// part alone makes all of them but the ones left out, and none in its chapters.
+#[test]
+fn an_edit_of_a_part_alone_makes_all_of_its_changes_and_none_in_its_chapters() {
+    use quire_core::command::{CoreOutput, EditTextCommand, ReplaceTextArgs, SmartTypographyArgs};
+    use quire_core::edit::{ChangeOccurrence, ReplaceOptions, SmartTypographyOptions};
+    use quire_core::policy::MAX_PREVIEW_CHANGES;
+
+    let dashes = MAX_PREVIEW_CHANGES + 1;
+    let text = |text: &str| Block::paragraph(vec![Inline::Text(text.into())]);
+    let part = |id: u32, introduction: Vec<Block>| LiteraryNode {
+        id: NodeId(id),
+        kind: NodeKind::Part,
+        title: "Boards -- one".into(),
+        blocks: introduction,
+        children: vec![LiteraryNode {
+            id: NodeId(id + 1),
+            kind: NodeKind::Chapter,
+            title: "Boards -- two".into(),
+            blocks: vec![text("Glued -- then sewn.")],
+            children: Vec::new(),
+        }],
+    };
+    let mut work = make_flat_work(1, 1);
+    work.tree = vec![
+        part(10, Vec::new()),
+        part(20, vec![text(&"a -- ".repeat(dashes))]),
+    ];
+    let mut session = common::make_session(work, false).unwrap();
+    let texts = |session: &QuireSession| -> Vec<(NodeId, String, Vec<Block>)> {
+        (session.project().unwrap().work().unwrap().tree.iter())
+            .flat_map(|part| std::iter::once(part).chain(&part.children))
+            .map(|node| (node.id, node.title.clone(), node.blocks.clone()))
+            .collect()
+    };
+    let before = texts(&session);
+    let left_out = |id: u32| ChangeOccurrence {
+        node_id: NodeId(id),
+        block_index: Some(0),
+        ordinal: MAX_PREVIEW_CHANGES,
+    };
+    let edit = |scope: Option<u32>, smart: bool, dry_run: bool| {
+        let scope_node_ids = scope.map(|id| vec![NodeId(id)]);
+        let skip = scope.map(|id| vec![left_out(id)]);
+        CoreCommand::EditText(if smart {
+            EditTextCommand::SmartTypography(SmartTypographyArgs {
+                scope_node_ids,
+                options: SmartTypographyOptions {
+                    own_only: true,
+                    skip,
+                    ..Default::default()
+                },
+                dry_run,
+                expected_state_version: None,
+            })
+        } else {
+            EditTextCommand::Replace(ReplaceTextArgs {
+                scope_node_ids,
+                find: "--".into(),
+                replace: Some("—".into()),
+                options: ReplaceOptions {
+                    caption_placements: false,
+                    own_only: true,
+                    case_sensitive: true,
+                    include_titles: true,
+                    whole_word: false,
+                    regex: false,
+                    samples: Default::default(),
+                    skip,
+                    only: None,
+                },
+                dry_run,
+                expected_state_version: None,
+            })
+        })
+    };
+    // The title of the part, and all but the last dash of its introduction.
+    for (id, changes) in [(10, 1), (20, 1 + dashes - 1)] {
+        for smart in [false, true] {
+            for dry_run in [true, false] {
+                let (made, nodes) = match session.execute(edit(Some(id), smart, dry_run)).unwrap() {
+                    CoreOutput::TextReplaced(report) => (
+                        report.replacements,
+                        report
+                            .by_node
+                            .iter()
+                            .map(|n| (n.node_id, n.count))
+                            .collect(),
+                    ),
+                    CoreOutput::SmartTypography(report) => (
+                        report.substitutions,
+                        (report.by_node.iter())
+                            .map(|n| (n.node_id, n.substitutions))
+                            .collect::<Vec<_>>(),
+                    ),
+                    _ => panic!("a text edit reports its changes"),
+                };
+                assert_eq!((made, nodes), (changes, vec![(NodeId(id), changes)]));
+            }
+            for (before, after) in before.iter().zip(texts(&session)) {
+                if after.0 != NodeId(id) {
+                    assert_eq!(after, *before);
+                    continue;
+                }
+                assert_eq!(after.1, "Boards — one");
+                let text: String = after.2.iter().map(Block::plain_text).collect();
+                assert_eq!(text.matches("--").count(), after.2.len());
+            }
+            session.undo().unwrap();
+            assert_eq!(texts(&session), before);
+        }
+    }
+    // It names the nodes to read, so it needs some, and they must be there.
+    for scope in [None, Some(99)] {
+        for smart in [false, true] {
+            let refused = session.execute(edit(scope, smart, false)).err();
+            assert!(
+                matches!(refused, Some(SessionError::InvalidInput(_))),
+                "{refused:?}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -3868,6 +4002,7 @@ fn edit_proofing_skip_only_diff_marks_spans_caps_and_container_sums() {
             "OMEGA",
             &ReplaceOptions {
                 caption_placements: false,
+                own_only: false,
                 case_sensitive: false,
                 include_titles: true,
                 whole_word: true,
@@ -3944,16 +4079,16 @@ fn edit_proofing_skip_only_diff_marks_spans_caps_and_container_sums() {
             "OMEGA",
             &ReplaceOptions {
                 caption_placements: false,
+                own_only: false,
                 case_sensitive: false,
                 include_titles: true,
                 whole_word: true,
                 regex: false,
                 samples: SampleWindow {
                     node_id: Some(NodeId(1)),
-                    offset: 0,
-                    limit: 20,
                     block_start: Some(1),
                     block_end: Some(2),
+                    ..SampleWindow::default()
                 },
                 skip: None,
                 only: None,
@@ -3972,6 +4107,7 @@ fn edit_proofing_skip_only_diff_marks_spans_caps_and_container_sums() {
             "OMEGA",
             &ReplaceOptions {
                 caption_placements: false,
+                own_only: false,
                 case_sensitive: false,
                 include_titles: false,
                 whole_word: true,
@@ -4006,6 +4142,7 @@ fn edit_proofing_skip_only_diff_marks_spans_caps_and_container_sums() {
             &huge_repl,
             &ReplaceOptions {
                 caption_placements: false,
+                own_only: false,
                 case_sensitive: false,
                 include_titles: false,
                 whole_word: false,
@@ -4026,6 +4163,7 @@ fn edit_proofing_skip_only_diff_marks_spans_caps_and_container_sums() {
             "beta",
             &ReplaceOptions {
                 caption_placements: false,
+                own_only: false,
                 case_sensitive: true,
                 include_titles: false,
                 whole_word: false,
@@ -4055,6 +4193,7 @@ fn edit_proofing_skip_only_diff_marks_spans_caps_and_container_sums() {
             true,
             &SmartTypographyOptions {
                 caption_placements: false,
+                own_only: false,
                 rules: None,
                 samples: SampleWindow {
                     limit: 0,
@@ -4090,6 +4229,7 @@ fn edit_proofing_skip_only_diff_marks_spans_caps_and_container_sums() {
             false,
             &SmartTypographyOptions {
                 caption_placements: false,
+                own_only: false,
                 rules: None,
                 samples: SampleWindow::default(),
                 skip: Some(vec![ChangeOccurrence {
@@ -4819,7 +4959,10 @@ fn safety_policy_constants_single_source() {
         "MAX_SPLIT_PATTERN_CHARS",
         "MAX_REGEX_COMPILED_BYTES",
         "MAX_REGEX_DFA_BYTES",
-        "MAX_REFERENCE_EXPANSION_BYTES",
+        "MAX_MARKUP_BYTES",
+        "MAX_PREVIEW_CHANGES",
+        "MAX_PREVIEW_BYTES",
+        "MAX_COUNTED_TITLE_BYTES",
         "DEFAULT_SPLIT_MAX_CHARS",
         "SINGLE_CHAPTER_SPLIT_HINT_MIN_WORDS",
     ];
@@ -4878,7 +5021,10 @@ fn safety_policy_constants_single_source() {
         "MAX_SPLIT_PATTERN_CHARS",
         "MAX_REGEX_COMPILED_BYTES",
         "MAX_REGEX_DFA_BYTES",
-        "MAX_REFERENCE_EXPANSION_BYTES",
+        "MAX_MARKUP_BYTES",
+        "MAX_PREVIEW_CHANGES",
+        "MAX_PREVIEW_BYTES",
+        "MAX_COUNTED_TITLE_BYTES",
         "DEFAULT_SPLIT_MAX_CHARS",
         "SINGLE_CHAPTER_SPLIT_HINT_MIN_WORDS",
     ] {

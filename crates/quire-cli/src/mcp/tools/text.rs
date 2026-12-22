@@ -2,8 +2,9 @@ use serde_json::Value;
 
 use quire_core::command::{
     CoreCommand, CoreOutput, EditTextCommand, GetVolumeSettingsArgs, InspectStructureArgs,
-    OrganizeLiteraryCommand, PhysicalSplitsCommand, ReadChapterArgs,
+    OrganizeLiteraryCommand, PhysicalSplitsCommand, ReadChapterArgs, ReplaceTextArgs,
 };
+use quire_core::error::SessionError;
 use quire_core::typeset::str_contains_cjk;
 
 use crate::mcp::args::{
@@ -23,10 +24,10 @@ fn may_need_cjk_fonts(cmd: &CoreCommand) -> bool {
                 new_text: Some(text),
                 ..
             }
-            | EditTextCommand::Replace {
+            | EditTextCommand::Replace(ReplaceTextArgs {
                 replace: Some(text),
                 ..
-            },
+            }),
         )
         | CoreCommand::OrganizeLiterary(
             OrganizeLiteraryCommand::Group { title: text, .. }
@@ -38,7 +39,7 @@ fn may_need_cjk_fonts(cmd: &CoreCommand) -> bool {
             args.spec.caption_override.is_some() || args.spec.occurrence_caption_overrides.is_some()
         }
         CoreCommand::SetPhysicalSplits(_)
-        | CoreCommand::EditText(EditTextCommand::SmartTypography { .. }) => true,
+        | CoreCommand::EditText(EditTextCommand::SmartTypography(_)) => true,
         _ => false,
     }
 }
@@ -145,6 +146,12 @@ impl McpServer {
     }
 
     pub(super) fn run_json_command(&mut self, cmd: CoreCommand) -> Result<Value, McpToolError> {
+        to_json(self.execute(cmd)?)
+    }
+
+    /// Runs one session command, for a tool or a Studio route, and loads the fonts that an edit
+    /// brings into the book.
+    pub(crate) fn execute(&mut self, cmd: CoreCommand) -> Result<CoreOutput, SessionError> {
         let check_fonts = !self.cjk_fonts_loaded && may_need_cjk_fonts(&cmd);
         let before = self.session.state_version();
         let mut out = self.session.execute(cmd)?;
@@ -165,6 +172,6 @@ impl McpServer {
                 _ => {}
             }
         }
-        to_json(out)
+        Ok(out)
     }
 }

@@ -4,8 +4,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use quire_core::command::{
-    EditTextCommand, OrganizeLiteraryCommand, PhysicalSplitsCommand, default_one_usize,
-    default_preview_max_pages, default_volume_id,
+    EditTextCommand, OrganizeLiteraryCommand, PhysicalSplitsCommand, ReplaceTextArgs,
+    SmartTypographyArgs, default_one_usize, default_preview_max_pages, default_volume_id,
 };
 use quire_core::edit::{
     BlockAlignPatch, ChangeOccurrence, ReplaceOptions, SampleWindow, SmartRule,
@@ -334,11 +334,48 @@ fn default_true() -> bool {
     true
 }
 
+fn default_sample_limit() -> usize {
+    SampleWindow::default().limit
+}
+
+/// The items of a report by their place in it. The Studio also pages inside an item.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[schemars(description = "")]
+#[serde(deny_unknown_fields)]
+pub(super) struct SampleWindowMcpArgs {
+    #[serde(default)]
+    pub(super) node_id: Option<NodeId>,
+    #[serde(default)]
+    pub(super) offset: usize,
+    #[serde(default = "default_sample_limit")]
+    #[schemars(range(min = 0, max = 200))]
+    pub(super) limit: usize,
+    /// Inclusive.
+    #[serde(default)]
+    pub(super) block_start: Option<usize>,
+    /// Exclusive.
+    #[serde(default)]
+    pub(super) block_end: Option<usize>,
+}
+
+impl From<SampleWindowMcpArgs> for SampleWindow {
+    fn from(a: SampleWindowMcpArgs) -> Self {
+        Self {
+            node_id: a.node_id,
+            offset: a.offset,
+            limit: a.limit,
+            block_start: a.block_start,
+            block_end: a.block_end,
+            occurrence_offset: 0,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct ReplaceTextMcpArgs {
     pub(super) find: String,
-    /// Omit to only search (needs `dry_run`).
+    /// Required unless dry_run is true. An empty string deletes matches.
     #[serde(default)]
     pub(super) replace: Option<String>,
     /// Subtrees (default: manuscript).
@@ -357,7 +394,7 @@ pub(super) struct ReplaceTextMcpArgs {
     #[serde(default)]
     pub(super) caption_placements: bool,
     #[serde(default)]
-    pub(super) samples: Option<SampleWindow>,
+    pub(super) samples: Option<SampleWindowMcpArgs>,
     /// Omit these hits. Never with `only`.
     #[serde(default)]
     pub(super) skip: Option<Vec<ChangeOccurrence>>,
@@ -372,7 +409,7 @@ pub(super) struct ReplaceTextMcpArgs {
 
 impl From<ReplaceTextMcpArgs> for EditTextCommand {
     fn from(a: ReplaceTextMcpArgs) -> Self {
-        Self::Replace {
+        Self::Replace(ReplaceTextArgs {
             scope_node_ids: a.scope_node_ids,
             find: a.find,
             replace: a.replace,
@@ -382,13 +419,14 @@ impl From<ReplaceTextMcpArgs> for EditTextCommand {
                 whole_word: a.whole_word,
                 regex: a.regex,
                 caption_placements: a.caption_placements,
-                samples: a.samples.unwrap_or_default(),
+                own_only: false,
+                samples: a.samples.map(Into::into).unwrap_or_default(),
                 skip: a.skip,
                 only: a.only,
             },
             dry_run: a.dry_run,
             expected_state_version: a.expected_state_version,
-        }
+        })
     }
 }
 
@@ -405,7 +443,7 @@ pub(super) struct SmartTypographyMcpArgs {
     #[serde(default)]
     pub(super) caption_placements: bool,
     #[serde(default)]
-    pub(super) samples: Option<SampleWindow>,
+    pub(super) samples: Option<SampleWindowMcpArgs>,
     /// Omit these hits. Never with `only`.
     #[serde(default)]
     pub(super) skip: Option<Vec<ChangeOccurrence>>,
@@ -420,18 +458,19 @@ pub(super) struct SmartTypographyMcpArgs {
 
 impl From<SmartTypographyMcpArgs> for EditTextCommand {
     fn from(a: SmartTypographyMcpArgs) -> Self {
-        Self::SmartTypography {
+        Self::SmartTypography(SmartTypographyArgs {
             scope_node_ids: a.scope_node_ids,
             options: SmartTypographyOptions {
                 rules: a.rules,
                 caption_placements: a.caption_placements,
-                samples: a.samples.unwrap_or_default(),
+                own_only: false,
+                samples: a.samples.map(Into::into).unwrap_or_default(),
                 skip: a.skip,
                 only: a.only,
             },
             dry_run: a.dry_run,
             expected_state_version: a.expected_state_version,
-        }
+        })
     }
 }
 

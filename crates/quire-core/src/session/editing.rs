@@ -19,8 +19,8 @@ use crate::edit::{
 };
 use crate::error::{ErrorReason, RangeUnit, SessionError, SpecError};
 use crate::images::{
-    AssetBatchPayload, AssetBatchRow, AssetBatchRowStatus, AssetBatchStageReport, ImageDiagnostic,
-    ImageIntrinsicDims, MAX_IMAGE_ASSET_BYTES, batch_export_names,
+    AssetBatchPayload, AssetBatchRow, AssetBatchRowStatus, AssetBatchStageReport, BatchTarget,
+    ImageDiagnostic, ImageIntrinsicDims, MAX_IMAGE_ASSET_BYTES, batch_export_names,
     collect_image_occurrences_with_title, collect_image_usages, collect_source_captions,
     compute_book_asset_export_names, inspect_image_with_occurrences_for_volume,
     inspect_layout_artwork, measure_batch_dpi, resolve_asset, validate_and_decode_image_asset,
@@ -1805,6 +1805,7 @@ impl QuireSession {
     ) -> Result<ReplaceReport, SessionError> {
         let opts = ReplaceOptions {
             caption_placements: false,
+            own_only: false,
             case_sensitive,
             include_titles,
             whole_word: false,
@@ -1876,7 +1877,14 @@ impl QuireSession {
             let mut report = self.checked_text_edit(
                 dry_run,
                 &mut snap,
-                |s| s.capture_scoped_text_snapshot("replace_text", scope, opts.only.as_deref()),
+                |s| {
+                    s.capture_scoped_text_snapshot(
+                        "replace_text",
+                        scope,
+                        opts.own_only,
+                        opts.only.as_deref(),
+                    )
+                },
                 |project, preview, capacity| {
                     let ProjectSource::Literary(work) = &mut project.source else {
                         unreachable!("editable work checked")
@@ -1961,6 +1969,7 @@ impl QuireSession {
                     s.capture_scoped_text_snapshot(
                         "apply_smart_typography",
                         scope,
+                        opts.own_only,
                         opts.only.as_deref(),
                     )
                 },
@@ -2543,14 +2552,30 @@ impl QuireSession {
                 row.index = rows.len();
                 rows.push(row);
             }
-            measure_batch_dpi(
-                project,
-                work,
-                &mut rows,
-                staged_replacements
-                    .iter()
-                    .map(|(_, r)| (&r.asset_id, &r.asset)),
-            )?;
+            let staged: HashMap<&AssetId, &Asset> = (staged_replacements.iter())
+                .map(|(_, r)| (&r.asset_id, &r.asset))
+                .collect();
+            let mut matches: Vec<&mut AssetBatchRow> = (rows.iter_mut())
+                .filter(|row| {
+                    matches!(
+                        row.status,
+                        AssetBatchRowStatus::Matched | AssetBatchRowStatus::Unchanged
+                    )
+                })
+                .collect();
+            let targets = matches.iter().map(|row| {
+                let id = row.matched_asset_id.as_ref().expect("a match has one");
+                BatchTarget {
+                    id,
+                    replacement: staged.get(id).copied(),
+                    selected: true,
+                }
+            });
+            let measured = measure_batch_dpi(project, work, targets)?;
+            for (row, dpi) in matches.iter_mut().zip(measured) {
+                (row.dpi_before, row.severity_before) = (dpi.dpi_before, dpi.severity_before);
+                (row.dpi_after, row.severity_after) = (dpi.dpi_after, dpi.severity_after);
+            }
             let unmatched_omitted = unmatched_count.saturating_sub(unmatched_kept);
             let state_version = self.state_version;
             self.next_batch_seq = self.next_batch_seq.wrapping_add(1).max(1);
@@ -2569,7 +2594,6 @@ impl QuireSession {
             }
 
             let impact = self.replacement_impact(staged_replacements.iter().map(|(_, r)| r))?;
-            let selection = impact.report(&batch_id, state_version);
             // Replace any prior staged batch so at most one lives in session memory (L8).
             self.staged_asset_batch = Some(super::StagedAssetBatch {
                 batch_id: batch_id.clone(),
@@ -2592,8 +2616,8 @@ impl QuireSession {
                 unmatched_count,
                 unmatched_omitted,
                 project_headroom_bytes: impact.before.archive_left,
-                projected_delta_bytes: selection.projected_delta_bytes,
-                over_limit_bytes: selection.over_limit_bytes,
+                projected_delta_bytes: impact.projected_delta_bytes(),
+                over_limit_bytes: impact.over_limit_bytes(),
                 rows,
             })
         })();

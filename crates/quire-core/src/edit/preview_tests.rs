@@ -7,13 +7,16 @@ use std::ops::Range;
 use super::replace::search_text;
 use super::*;
 use crate::model::{Project, normalize_inlines};
-use crate::policy::{MAX_PREVIEW_BYTES, MAX_PREVIEW_CHANGES};
+use crate::policy::{
+    MAX_COUNTED_TITLE_BYTES, MAX_IMPORT_NODES, MAX_PREVIEW_BYTES, MAX_PREVIEW_CHANGES,
+};
 use crate::testkit::{SeededRng, run_seeded};
 use crate::typeset::generate_typst_source;
 
 pub(super) fn literal() -> ReplaceOptions {
     ReplaceOptions {
         caption_placements: false,
+        own_only: false,
         case_sensitive: true,
         include_titles: false,
         whole_word: false,
@@ -100,9 +103,11 @@ pub(super) fn markup_of(block: &Block) -> String {
 
 /// Every change a report lists in its first sample.
 fn listed(report: &ReplaceReport) -> impl Iterator<Item = &DiffSegment> {
-    (report.samples.iter().take(1))
-        .flat_map(|sample| &sample.segments)
-        .filter(|segment| segment.ordinal.is_some())
+    (report.samples.iter().take(1)).flat_map(changes_of)
+}
+
+fn changes_of(sample: &TypographyDiffSample) -> impl Iterator<Item = &DiffSegment> {
+    (sample.segments.iter()).filter(|segment| segment.ordinal.is_some())
 }
 
 /// Replaces every match in one block. The dry run must change nothing, and the block rebuilt from
@@ -128,8 +133,8 @@ pub(super) fn replaced(
     assert_eq!(after != *block, dry.replacements > 0, "{case}");
     for sample in &dry.samples {
         assert_eq!(sample.count, dry.replacements);
-        // A long block lists its first changes only.
-        if listed(&dry).count() == sample.count {
+        // A long block lists its first changes only, and a large change its first characters.
+        if listed(&dry).filter(|change| !change.clipped).count() == sample.count {
             assert_eq!(previewed(block, sample), after, "{case}");
         }
         // The text around the changes of a long block is cut too.
@@ -140,22 +145,18 @@ pub(super) fn replaced(
     (done.replacements, after)
 }
 
-/// `block` with the changes that `sample` lists, rebuilt from their marks and runs.
+/// `block` with the changes that `sample` lists, rebuilt from their marks and runs. A reader draws
+/// those as they are, so nothing here lays out the lines of a listing again.
 fn previewed(block: &Block, sample: &TypographyDiffSample) -> Block {
     let mut shown = block.clone();
-    for (path, preformatted, run) in runs_of(&mut shown, &[]) {
+    for (path, _, run) in runs_of(&mut shown, &[]) {
         let changes: Vec<&DiffSegment> = (sample.segments.iter())
             .filter(|s| s.after.is_some() && s.marks[0].leaf.starts_with(&path))
             .collect();
         if changes.is_empty() {
             continue;
         }
-        let edited = in_lists(run, &stretches(run, &path, &changes));
-        *run = if preformatted {
-            normalize_preformatted(edited)
-        } else {
-            normalize_inlines(edited)
-        };
+        *run = normalize_inlines(in_lists(run, &stretches(run, &path, &changes)));
     }
     shown
 }
@@ -198,8 +199,9 @@ struct Stretch {
 }
 
 /// The leaves of `run` cut at the marks of `changes`, with what each change leaves where its first
-/// mark stands.
+/// mark stands. Marked text must read as the change does, but for the brackets of its notes.
 fn stretches(run: &[Inline], prefix: &[usize], changes: &[&DiffSegment]) -> Vec<Stretch> {
+    let mut unread = "";
     let mut marks = (changes.iter())
         .flat_map(|change| {
             (change.marks.iter().enumerate())
@@ -220,6 +222,11 @@ fn stretches(run: &[Inline], prefix: &[usize], changes: &[&DiffSegment]) -> Vec<
             marks.next_if(|(mark, _)| mark.leaf.strip_prefix(prefix) == Some(path))
         {
             assert!(mark.start < mark.end);
+            unread = change.map_or(unread, |change| &change.text);
+            let marked = kept(mark.start..mark.end).text;
+            let (brackets, after) = unread.split_once(&marked).expect("the text of its change");
+            assert!(brackets.chars().all(|ch| " []".contains(ch)), "{unread}");
+            unread = after;
             out.push(kept(at..mark.start));
             out.extend(
                 change
@@ -560,6 +567,11 @@ fn a_changed_listing_is_shown_with_the_lines_it_is_stored_in() {
         ("abcdefg=b<br/>c=d", "=", "\t", "abcdefg b<br/>c       d"),
         ("a=1", "=", "\n\t", "a<br/>        1"),
         ("<i>a</i>=<b>1</b>", "=", "\t|", "<i>a</i>       |<b>1</b>"),
+        // A note goes with its last word, and the blank line it leaves goes with the note.
+        ("<fn>head</fn><br/>body", "head", "", "body"),
+        ("body<br/><fn>head</fn>", "head", "", "body"),
+        ("  <fn>head</fn><br/> <br/>body", "head", "", "body"),
+        ("<i> <fn>head</fn></i><br/>body<br/>", "head", "", "body"),
     ] {
         let block = listing(markup);
         for opts in [literal(), pattern()] {
@@ -582,6 +594,47 @@ fn a_changed_listing_is_shown_with_the_lines_it_is_stored_in() {
     // Nothing is left of a listing that loses all its text.
     let (changes, after) = replaced(&listing("head<br/>body"), "head|body", "", &pattern());
     assert_eq!((changes, markup_of(&after).as_str()), (2, ""));
+    // The line break that goes with a note is marked, though it stands outside the note.
+    let mut work = chapter(vec![listing("<fn>head</fn><br/>body")]);
+    let dry = run(&mut work, "head", "", &literal(), true).unwrap();
+    let [change] = listed(&dry).collect::<Vec<_>>()[..] else {
+        panic!("one change");
+    };
+    let marked: Vec<&[usize]> = change.marks.iter().map(|mark| &mark.leaf[..]).collect();
+    assert_eq!(
+        (change.text.as_str(), marked),
+        (" [head] ", vec![&[0, 0][..], &[1]])
+    );
+}
+
+/// The space a tab fills depends on the text before it. A change left out can then make a change of
+/// a match that stayed as it was, and the dry run without it shows what the edit without it writes.
+#[test]
+fn leaving_out_a_change_can_make_one_of_a_match_that_stayed_as_it_was() {
+    let block = listing("a b       c d");
+    let mut work = chapter(vec![block.clone()]);
+    let without = |ordinal: Option<usize>| ReplaceOptions {
+        skip: ordinal.map(|ordinal| {
+            vec![ChangeOccurrence {
+                node_id: NodeId(1),
+                block_index: Some(0),
+                ordinal,
+            }]
+        }),
+        ..pattern()
+    };
+    for (skipped, changed, want) in [
+        (None, [0, 2], "a       b       c       d"),
+        (Some(0), [1, 2], "a b     c       d"),
+        (Some(1), [0, 2], "a       b       c       d"),
+    ] {
+        let opts = without(skipped);
+        let dry = run(&mut work, r"(\w) +", "$1\t", &opts, true).unwrap();
+        let ordinals = listed(&dry).filter_map(|change| change.ordinal);
+        assert!(ordinals.eq(changed), "without {skipped:?}");
+        let (changes, after) = replaced(&block, r"(\w) +", "$1\t", &opts);
+        assert_eq!((changes, after.plain_text().as_str()), (2, want));
+    }
 }
 
 /// A match can come back exactly as it was. It is found and numbered all the same, and it is no
@@ -771,27 +824,232 @@ fn a_dense_match_lists_a_bounded_part_and_counts_and_changes_all_of_it() {
     }
 }
 
-/// An import can put more text in one block than a report holds. A change that takes all of it in
-/// is counted and made, and its sample lists nothing.
+/// A block can have more changes than a report lists. A window that leaves out the first of them goes
+/// on from there with the numbers the changes have, and what follows the block starts at its first.
 #[test]
-fn a_change_larger_than_a_report_is_counted_and_not_listed() {
+fn a_window_goes_on_inside_a_block_with_more_changes_than_a_report_lists() {
+    let total = MAX_PREVIEW_CHANGES + 1;
+    let blocks = ["a -- ".repeat(total), "b -- c".into()];
+    let mut work = chapter(blocks.map(|text| paragraph(text.trim_end())).into());
+    let skip = |ordinals: &[usize]| {
+        let change = |&ordinal: &usize| ChangeOccurrence {
+            node_id: NodeId(1),
+            block_index: Some(0),
+            ordinal,
+        };
+        Some(ordinals.iter().map(change).collect::<Vec<_>>())
+    };
+    let first_block = |occurrence_offset| SampleWindow {
+        limit: MAX_SAMPLE_LIMIT,
+        occurrence_offset,
+        ..Default::default()
+    };
+    // What a window lists of each block, for an edit, a search and Smart Typography.
+    type Listed = Vec<(Option<usize>, usize, usize, Vec<usize>)>;
+    let listing = |samples: &[TypographyDiffSample]| -> Listed {
+        (samples.iter())
+            .map(|sample| {
+                let ordinals = changes_of(sample).filter_map(|change| change.ordinal);
+                let (offset, count) = (sample.occurrence_offset, sample.count);
+                (sample.block_index, offset, count, ordinals.collect())
+            })
+            .collect()
+    };
+    let mut windows = |samples: SampleWindow, skip: Option<Vec<ChangeOccurrence>>| {
+        let opts = ReplaceOptions {
+            samples,
+            skip: skip.clone(),
+            ..literal()
+        };
+        let smart = SmartTypographyOptions {
+            samples,
+            skip,
+            ..Default::default()
+        };
+        let found = search_text(&work, &BTreeMap::new(), None, "--", &opts).unwrap();
+        let edited = run(&mut work, "--", "-", &opts, true).unwrap();
+        let overrides = &mut BTreeMap::new();
+        let smart = apply_smart_typography(&mut work, overrides, None, true, &smart).unwrap();
+        [found.samples, edited.samples, smart.samples].map(|samples| listing(&samples))
+    };
+
+    let last = total - 1;
+    for listed in windows(first_block(0), None) {
+        assert_eq!(listed, [(Some(0), 0, total, (0..last).collect())]);
+    }
+    let end = (Some(1), 0, 1, vec![0]);
+    for (offset, ordinals) in [
+        (last, vec![last]),
+        (last - 1, vec![last - 1, last]),
+        (total, vec![]),
+    ] {
+        for listed in windows(first_block(offset), None) {
+            assert_eq!(
+                listed,
+                [(Some(0), offset, total, ordinals.clone()), end.clone()]
+            );
+        }
+    }
+    // It leaves out changes, whatever their numbers are.
+    for listed in windows(first_block(last - 3), skip(&[1, last - 1])) {
+        let rest = vec![last - 2, last];
+        assert_eq!(listed, [(Some(0), last - 3, total - 2, rest), end.clone()]);
+    }
+}
+
+/// An import can put more text in one block than a report holds. A change that takes all of it in is
+/// counted and made, and listed by its first characters, so that a reader can still go to it.
+#[test]
+fn a_change_larger_than_a_report_lists_its_first_characters() {
     let long = "a".repeat(MAX_PREVIEW_BYTES / 3);
     let blocks = ["ab", &long, "ab"].map(|text| Block::paragraph(vec![Inline::Text(text.into())]));
     let mut work = chapter(blocks.into());
     let mut opts = pattern();
-    for (block, changes) in [(0, 1), (1, 0), (2, 1)] {
+    // The page before the long block ends there, and the one it starts goes on after it.
+    for (block, chars, blocks) in [(0, 2, 1), (1, long.len(), 2), (2, 2, 1)] {
         opts.samples.offset = block;
         let report = run(&mut work, "(.+).", "$1", &opts, true).unwrap();
         assert_eq!((report.replacements, report.samples_total), (3, 3));
-        let [sample] = report.samples.as_slice() else {
-            panic!("the long block is alone on its page");
-        };
+        assert_eq!(report.samples.len(), blocks);
+        let sample = &report.samples[0];
         assert_eq!((sample.block_index, sample.count), (Some(block), 1));
-        assert_eq!(listed(&report).count(), changes);
+        let [change] = listed(&report).collect::<Vec<_>>()[..] else {
+            panic!("its one change is listed");
+        };
+        assert_eq!((change.ordinal, change.clipped), (Some(0), block == 1));
+        assert_eq!(
+            (change.plain_start, change.plain_end),
+            (Some(0), Some(chars))
+        );
+        let shown = change.text.len();
+        assert!(shown == chars || (100..1_000).contains(&shown), "{shown}");
+        let [mark] = &change.marks[..] else {
+            panic!("one leaf");
+        };
+        assert_eq!((mark.start, mark.end), (0, shown));
+        assert!(
+            change
+                .after
+                .as_ref()
+                .unwrap()
+                .starts_with(&change.text[..1])
+        );
     }
     run(&mut work, "(.+).", "$1", &pattern(), false).unwrap();
     let left = (work.tree[0].blocks.iter()).map(|block| block.plain_text().len());
     assert!(left.eq([1, long.len() - 1, 1]));
+}
+
+/// A report counts the changes of every chapter beside its samples, so its limit holds for the most
+/// chapters with the longest titles too.
+#[test]
+fn the_counts_of_every_chapter_fit_the_limit_of_a_report() {
+    // The samples of the first chapter could fill a report alone.
+    let dense = paragraph("\"Sewn\" on <i>five</i> \"cords\".".repeat(8_000).as_str());
+    let empty = chapter(Vec::new()).tree.remove(0);
+    for (chapters, title) in [
+        (10_000, "装".repeat(300)),
+        (MAX_IMPORT_NODES, "\u{1}".repeat(300)),
+    ] {
+        let mut work = chapter(vec![dense.clone()]);
+        work.tree = (0..chapters)
+            .map(|index| LiteraryNode {
+                id: NodeId(index as u32),
+                title: title.clone(),
+                blocks: vec![match index {
+                    0 => dense.clone(),
+                    _ => paragraph("\"one\""),
+                }],
+                ..empty.clone()
+            })
+            .collect();
+        let changes = 4 * 8_000 + 2 * (chapters - 1);
+        for limit in [0, MAX_SAMPLE_LIMIT] {
+            let samples = SampleWindow {
+                limit,
+                ..Default::default()
+            };
+            let opts = ReplaceOptions {
+                samples,
+                ..literal()
+            };
+            let edit = run(&mut work, "\"", "'", &opts, true).unwrap();
+            assert_eq!(edit.replacements, changes);
+            assert_eq!(
+                (edit.by_node.len(), edit.affected_nodes.len()),
+                (chapters, chapters)
+            );
+            let smart = SmartTypographyOptions {
+                samples,
+                ..Default::default()
+            };
+            let overrides = &mut BTreeMap::new();
+            let smart = apply_smart_typography(&mut work, overrides, None, true, &smart).unwrap();
+            assert_eq!(
+                (smart.substitutions, smart.by_node.len()),
+                (changes, chapters)
+            );
+            for (samples, bytes) in [
+                (&edit.samples, serde_json::to_vec(&edit).unwrap().len()),
+                (&smart.samples, serde_json::to_vec(&smart).unwrap().len()),
+            ] {
+                assert!(bytes <= MAX_PREVIEW_BYTES, "{bytes} bytes");
+                assert_eq!(samples.len(), limit.min(1));
+                assert!((samples.iter()).all(|s| changes_of(s).count() > 1_000));
+            }
+            for counted in [&edit.by_node[1].title, &smart.by_node[1].title] {
+                let start = counted.strip_suffix('…').expect("a cut title says so");
+                assert!(!start.is_empty() && title.starts_with(start));
+                let bytes = serde_json::to_vec(counted).unwrap().len() - 2;
+                assert!(bytes <= MAX_COUNTED_TITLE_BYTES, "{bytes} bytes");
+            }
+        }
+    }
+}
+
+/// JSON writes a quotation mark or a backslash in two bytes and a control character in six, in the
+/// text of a change, in its runs and on both sides of its sample. The limit is for what it writes.
+#[test]
+fn a_report_of_text_that_json_escapes_stays_within_the_limit() {
+    let leaf = |text: &str| Inline::Text(text.into());
+    let plain = vec![leaf(&"\"\\\u{1}\u{1f}a".repeat(20_000))];
+    let formatted = (0..15_000).flat_map(|_| {
+        let emphasis = Inline::Emphasis(vec![leaf("\u{1f}\"a")]);
+        [leaf("\"\\\u{1}"), emphasis]
+    });
+    for block in [plain, formatted.collect()].map(Block::paragraph) {
+        for (find, replace) in [
+            (".", "\u{2}\""),
+            ("(.)(.)", "$2\\$1"),
+            (".{40}", "[$0]"),
+            (".{300}", "[$0]\u{2}"),
+            (".+", "[$0]"),
+        ] {
+            let mut work = chapter(vec![block.clone()]);
+            let edit = run(&mut work, find, replace, &pattern(), true).unwrap();
+            let found = search_text(&work, &BTreeMap::new(), None, find, &pattern()).unwrap();
+            for report in [&edit, &found] {
+                let bytes = serde_json::to_vec(report).unwrap().len();
+                assert!(bytes <= MAX_PREVIEW_BYTES, "{find}: {bytes} bytes");
+                let changes = listed(report).count();
+                let all = changes == report.samples[0].count;
+                // What was left out had no room.
+                let full = changes == MAX_PREVIEW_CHANGES || bytes > MAX_PREVIEW_BYTES * 3 / 4;
+                assert!(
+                    changes > 0 && (all || full),
+                    "{find}: {changes}, {bytes} bytes"
+                );
+            }
+            if edit.replacements == listed(&edit).filter(|change| !change.clipped).count() {
+                replaced(&block, find, replace, &pattern());
+            }
+        }
+        let mut work = chapter(vec![block]);
+        let (options, overrides) = (&SmartTypographyOptions::default(), &mut BTreeMap::new());
+        let smart = apply_smart_typography(&mut work, overrides, None, true, options).unwrap();
+        assert!(smart.substitutions > 10_000 && !smart.samples.is_empty());
+        assert!(serde_json::to_vec(&smart).unwrap().len() <= MAX_PREVIEW_BYTES);
+    }
 }
 
 const WORDS: &[&str] = &[

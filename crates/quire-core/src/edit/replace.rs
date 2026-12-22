@@ -1,3 +1,4 @@
+use std::cell::LazyCell;
 use std::collections::{BTreeMap, HashSet};
 
 use serde::{Deserialize, Serialize};
@@ -11,9 +12,9 @@ use crate::model::{
 use super::EditError;
 use super::capacity::{EditBudget, EditGrowth};
 use super::finder::Finder;
-use super::markup::{check_markup_growth, check_markup_size, markup_bytes};
+use super::markup::{check_markup_growth, markup_bytes};
 use super::run_plan::{RunMatches, RunPlan};
-use super::samples::{CaptionTrim, SampleCursor, SampleText};
+use super::samples::{CaptionTrim, SampleCursor, SampleText, counted_title};
 use super::scoped_captions::CaptionScope;
 use super::smarten::SmartRule;
 use super::{
@@ -21,7 +22,6 @@ use super::{
     image_caption_state, masked_paired_image_at, resolve_editable_image_caption,
 };
 use crate::archive::json_bytes;
-use crate::policy::MAX_REFERENCE_EXPANSION_BYTES;
 
 /// Stable identifier of one change occurrence inside a node's title or block.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -111,6 +111,30 @@ pub(super) fn sample_location_kind_for_block(
             }
         }
         Block::SceneBreak => SampleLocationKind::Paragraph,
+    }
+}
+
+/// The nodes whose title and blocks a text edit reads, or `None` for the whole manuscript: what the
+/// nodes of `scope` hold, or with `own_only` these nodes themselves.
+pub(crate) fn nodes_in_scope(
+    work: &Work,
+    scope: Option<&[NodeId]>,
+    own_only: bool,
+) -> Result<Option<Vec<NodeId>>, String> {
+    let Some(ids) = scope else {
+        return if own_only {
+            Err("own_only needs the nodes to read in scope_node_ids".into())
+        } else {
+            Ok(None)
+        };
+    };
+    if !own_only {
+        return work.expand_node_ids(ids).map(Some);
+    }
+    let nodes = work.node_map();
+    match ids.iter().find(|id| !nodes.contains_key(id)) {
+        Some(id) => Err(format!("unknown node_id {}", id.0)),
+        None => Ok(Some(ids.to_vec())),
     }
 }
 
@@ -222,7 +246,7 @@ pub struct ReplaceReport {
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 pub struct NodeMatchCount {
     pub node_id: NodeId,
-    /// The title as it reads before this run.
+    /// The title as it reads before this run. A very long one ends in `…`.
     pub title: String,
     pub count: usize,
     /// `true` when this entry aggregates a literary container's subtree.
@@ -236,16 +260,15 @@ pub struct NodeMatchCount {
 
 /// Which changed items a report carries as samples: optionally one node's only, optional block
 /// index range `[block_start, block_end)`, skipping `offset` and keeping at most `limit`
-/// (capped at [`MAX_SAMPLE_LIMIT`]).
+/// (capped at [`MAX_SAMPLE_LIMIT`]). `occurrence_offset` goes on inside an item that has more
+/// changes than one report lists.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "schemars", schemars(description = ""))]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS), ts(optional_fields))]
 #[serde(deny_unknown_fields)]
 pub struct SampleWindow {
     /// Only this node's items.
     #[serde(default)]
-    #[cfg_attr(feature = "schemars", schemars(description = ""))]
     pub node_id: Option<NodeId>,
     #[serde(default)]
     #[cfg_attr(feature = "ts-rs", ts(as = "Option<_>", optional))]
@@ -256,20 +279,26 @@ pub struct SampleWindow {
     pub limit: usize,
     /// Optional inclusive starting block index filter.
     #[serde(default)]
-    #[cfg_attr(feature = "schemars", schemars(description = "Inclusive."))]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub block_start: Option<usize>,
     /// Optional exclusive ending block index filter.
     #[serde(default)]
-    #[cfg_attr(feature = "schemars", schemars(description = "Exclusive."))]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub block_end: Option<usize>,
+    /// Changes of the window's first item to leave out before the first one it lists.
+    #[serde(default)]
+    #[cfg_attr(feature = "ts-rs", ts(as = "Option<_>", optional))]
+    pub occurrence_offset: usize,
 }
 
 pub const MAX_SAMPLE_LIMIT: usize = 200;
 
 fn default_sample_limit() -> usize {
     20
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
 }
 
 impl Default for SampleWindow {
@@ -280,11 +309,13 @@ impl Default for SampleWindow {
             limit: default_sample_limit(),
             block_start: None,
             block_end: None,
+            occurrence_offset: 0,
         }
     }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS), ts(optional_fields))]
 #[serde(deny_unknown_fields)]
 pub struct ReplaceOptions {
@@ -306,6 +337,11 @@ pub struct ReplaceOptions {
     #[serde(default)]
     #[cfg_attr(feature = "ts-rs", ts(as = "Option<_>", optional))]
     pub caption_placements: bool,
+    /// Read the title and blocks of the nodes in scope and nothing below them. A container without
+    /// blocks of its own otherwise stands for everything below it.
+    #[serde(default)]
+    #[cfg_attr(feature = "ts-rs", ts(as = "Option<_>", optional))]
+    pub own_only: bool,
     /// Specific change occurrences to exclude from this run.
     #[serde(default)]
     pub skip: Option<Vec<ChangeOccurrence>>,
@@ -346,6 +382,11 @@ pub struct DiffSegment {
     /// Exact inline AST leaf positions touched by this change.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub marks: Vec<DiffMark>,
+    /// The change is too large to list whole. Its text, result, runs and marks stop after the first
+    /// characters, and `plain_end` is still where all of it ends.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "ts-rs", ts(as = "Option<_>", optional))]
+    pub clipped: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -360,9 +401,13 @@ pub struct TypographyDiffSample {
     pub before: String,
     pub after: String,
     /// Changes in the whole item, or matches of a search. `segments` can list fewer of them when a
-    /// report would grow too large, always the first ones.
+    /// report would grow too large, always the next ones after `occurrence_offset`.
     #[serde(default)]
     pub count: usize,
+    /// Changes of the item before the first one listed, which the window asked to leave out.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    #[cfg_attr(feature = "ts-rs", ts(as = "Option<_>", optional))]
+    pub occurrence_offset: usize,
     /// Smart-typography rules that change this block.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rules: Vec<SmartRule>,
@@ -376,7 +421,7 @@ struct Request<'a> {
     finder: Finder<'a>,
     opts: &'a ReplaceOptions,
     filter: SelectionFilter,
-    /// The chosen nodes with everything below them, or `None` for the whole manuscript.
+    /// The nodes it reads, or `None` for the whole manuscript.
     scope: Option<HashSet<NodeId>>,
 }
 
@@ -414,10 +459,7 @@ impl<'a> Request<'a> {
             finder: Finder::new(find, replace, opts)?,
             opts,
             filter: SelectionFilter::new(opts.skip.as_deref(), opts.only.as_deref())?,
-            scope: match scope {
-                Some(ids) => Some(work.expand_node_ids(ids)?.into_iter().collect()),
-                None => None,
-            },
+            scope: nodes_in_scope(work, scope, opts.own_only)?.map(|ids| ids.into_iter().collect()),
         })
     }
 
@@ -563,7 +605,7 @@ fn survey(
         captions,
         newly_handled: Vec::new(),
         growth: EditGrowth::default(),
-        cursor: SampleCursor::new(request.opts.samples),
+        cursor: SampleCursor::new(request.opts.samples, &work.tree),
         report: ReplaceReport {
             dry_run: true,
             matches: 0,
@@ -578,7 +620,6 @@ fn survey(
     };
     survey.nodes(&work.tree)?;
     let mut report = survey.report;
-    report.by_node.retain(|n| n.count > 0);
     report.samples_total = survey.cursor.seen;
     Ok((report, survey.growth))
 }
@@ -623,14 +664,19 @@ impl Survey<'_> {
             let is_container = !node.children.is_empty();
             self.report.by_node.push(NodeMatchCount {
                 node_id: node.id,
-                title: node.title.clone(),
+                title: String::new(),
                 count: own,
                 is_container,
                 own_count: is_container.then_some(own),
             });
-            let below = self.nodes(&node.children)?;
-            self.report.by_node[slot].count += below;
-            total += own + below;
+            let count = own + self.nodes(&node.children)?;
+            if count == 0 {
+                self.report.by_node.pop();
+                continue;
+            }
+            let counted = &mut self.report.by_node[slot];
+            (counted.title, counted.count) = (counted_title(&node.title), count);
+            total += count;
         }
         Ok(total)
     }
@@ -764,27 +810,23 @@ impl Survey<'_> {
         ordinals: &mut Ordinals,
     ) -> Result<usize, EditError> {
         let finder = &self.request.finder;
+        let present = LazyCell::new(|| runs.clone().map(|run| markup_bytes(run)).sum());
         let mut changes = 0;
-        let mut delta = 0i64;
+        let (mut settled, mut delta) = (0i64, 0i64);
         for run in runs.clone() {
             let Some(matches) = RunMatches::find(run, finder, || ordinals.next()) else {
                 continue;
             };
-            // Bound the scratch allocation before expanding repeated matches.
-            let inserted = matches.most_inserted(finder);
-            if inserted - matches.text_bytes() > finder.scratch_limit() {
-                let before: i64 = runs.clone().map(|r| markup_bytes(r)).sum();
-                if inserted > before {
-                    check_markup_size(inserted)?;
-                }
-            }
+            matches.check_size(finder, settled, || *present)?;
             let Some(plan) = matches.plan(finder, preformatted) else {
                 continue;
             };
             changes += plan.len();
             if !finder.is_search() {
                 let edited = plan.result();
-                delta += markup_bytes(&edited) - markup_bytes(run);
+                let size = markup_bytes(&edited);
+                settled += size;
+                delta += size - markup_bytes(run);
                 self.growth.bytes += json_bytes(&edited) - json_bytes(run);
             }
         }
@@ -856,11 +898,9 @@ impl Survey<'_> {
         let Some(matches) = RunMatches::find_in_text(&source, finder, || ordinals.next()) else {
             return Ok((0, None));
         };
-        // No title or caption holds this much, so it is refused before it is built.
-        let inserted = matches.most_inserted(finder);
-        if inserted > MAX_REFERENCE_EXPANSION_BYTES as i64 {
-            check_markup_size(inserted)?;
-        }
+        // Longer markup than this is more characters than the text has, five bytes being the most
+        // that one takes, and more than any title or caption may have.
+        matches.check_size(finder, 0, || 5 * text.chars().count() as i64)?;
         let Some(plan) = matches.plan(finder, false) else {
             return Ok((0, None));
         };

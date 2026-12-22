@@ -441,6 +441,8 @@ describe('WasmWorkerQuireClient', () => {
       );
       await client.setTypography(1, { font_size_pt: 11 });
       await client.replaceText({
+        scopeNodeIds: [2],
+        ownOnly: true,
         find: '(foo)',
         replace: '$1bar',
         caseSensitive: true,
@@ -548,6 +550,7 @@ describe('WasmWorkerQuireClient', () => {
         {
           edit_text: {
             replace: {
+              scope_node_ids: [2],
               find: '(foo)',
               replace: '$1bar',
               options: {
@@ -555,6 +558,7 @@ describe('WasmWorkerQuireClient', () => {
                 regex: true,
                 include_titles: false,
                 caption_placements: true,
+                own_only: true,
                 only: [{ node_id: 2, block_index: 0, ordinal: 1 }],
               },
               dry_run: false,

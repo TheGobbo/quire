@@ -387,6 +387,7 @@ fn pdf_import_guards_reject_all_epub_only_operations() {
         regex: true,
         samples: SampleWindow::default(),
         caption_placements: false,
+        own_only: false,
         skip: None,
         only: None,
     };

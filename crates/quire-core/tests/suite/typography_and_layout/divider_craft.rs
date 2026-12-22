@@ -6,10 +6,11 @@ use std::io::Read;
 
 use quire_core::archive::export_project_archive;
 use quire_core::diagnostics::{SpecialPageKind, StructuredWarning, WarningDetail};
-use quire_core::error::ErrorCode;
+use quire_core::error::{ErrorCode, SessionError};
 use quire_core::export::{ExportManuscriptArgs, ExportManuscriptFormat};
 use quire_core::images::{
-    AssetBatchPayload, DpiSeverity, ImageDiagnostic, ImageRole, StagedBatchFileInput,
+    AssetBatchPayload, AssetBatchRowStatus, AssetBatchSelectionReport, DpiSeverity,
+    ImageDiagnostic, ImageRole, StagedBatchFileInput,
 };
 use quire_core::model::{
     AssetId, AssetStore, ChapterHeadingOrnamentPosition as Position, LayoutSpec, NodeId,
@@ -725,6 +726,17 @@ fn a_repaired_divider_plate_ends_the_use_of_its_ornament_after_the_batch() {
         let review = session
             .stage_book_asset_batch(AssetBatchPayload::Files(files), None)
             .unwrap();
+        // Everything selected, the preview of the selection measures what staging measured.
+        let all = session.preview_book_asset_batch(&review.batch_id, None, None);
+        let staged: Vec<_> = (review.rows.iter())
+            .filter(|row| row.status == AssetBatchRowStatus::Matched)
+            .map(|row| {
+                let before = (row.dpi_before, row.severity_before);
+                let after = (row.dpi_after, row.severity_after);
+                (row.matched_asset_id.clone().unwrap(), before, after)
+            })
+            .collect();
+        assert_eq!(resolutions(all.unwrap()), staged);
         let row = |id: &AssetId| {
             (review.rows.iter()).find(|row| row.matched_asset_id.as_ref() == Some(id))
         };
@@ -752,6 +764,95 @@ fn a_repaired_divider_plate_ends_the_use_of_its_ornament_after_the_batch() {
             .apply_book_asset_batch(&review.batch_id, None, None)
             .unwrap();
         assert_eq!(printed(&mut session), after);
+    }
+}
+
+type Resolution = (Option<f64>, Option<DpiSeverity>);
+
+/// Every illustration of a previewed selection, with the values before and after.
+fn resolutions(preview: AssetBatchSelectionReport) -> Vec<(AssetId, Resolution, Resolution)> {
+    (preview.dpi.into_iter())
+        .map(|row| {
+            let before = (row.dpi_before, row.severity_before);
+            (row.asset_id, before, (row.dpi_after, row.severity_after))
+        })
+        .collect()
+}
+
+/// Whether a repaired plate covers its divider depends on whether it is selected, and so does the
+/// resolution of the ornament there. The review shows what applying its selection prints.
+#[test]
+fn the_after_of_an_ornament_follows_the_plates_selected_with_it() {
+    let stamp = AssetId("stamp.png".into());
+    let mut assets = AssetStore::default();
+    assets.insert(stamp.0.clone(), "image/png", common::make_png(32, 32));
+    let plate = assets.insert("plate.png", "image/png", common::make_png(1200, 1600));
+    let bad = assets.insert("bad.png", "image/png", b"not a picture".to_vec());
+    let Some(mut session) = common::make_session(divided_work(assets), true) else {
+        return;
+    };
+    let settings = TypographyPatch {
+        divider_ornament_asset: Some(Some(stamp.clone())),
+        divider_ornament_height_mm: Some(20.32),
+        divider_page_assets: BTreeMap::from([
+            (NodeId(10), Some(bad.clone())),
+            (NodeId(20), Some(plate)),
+        ]),
+        ..Default::default()
+    };
+    session.set_typography(1, settings).unwrap();
+    let printed = |session: &mut QuireSession| {
+        let compiled = session.compile_and_inspect(1).unwrap();
+        (compiled.image_warnings.into_iter())
+            .find(|d| d.role == ImageRole::DividerOrnament)
+            .map(|d| (d.effective_dpi, Some(d.severity)))
+    };
+    let low = (Some(40.0), Some(DpiSeverity::Critical));
+    let sharper = (Some(80.0), Some(DpiSeverity::Critical));
+    let not_printed = (None, None);
+    let broken = (None, Some(DpiSeverity::Critical));
+    // The files put in place, what the review says of the ornament, and what the book then prints.
+    for (selected, after, prints) in [
+        (vec![&bad, &stamp], not_printed, None),
+        (vec![&stamp], sharper, Some(sharper)),
+        // Left out, the new ornament still shows what ticking it would print.
+        (vec![&bad], not_printed, None),
+        (vec![], sharper, Some(low)),
+    ] {
+        let files = [(&bad, (1200, 1601)), (&stamp, (64, 64))].map(|(id, (width, height))| {
+            StagedBatchFileInput {
+                filename: id.0.clone(),
+                bytes: common::make_png(width, height),
+                mime: None,
+                declared_size_bytes: None,
+            }
+        });
+        let batch = session
+            .stage_book_asset_batch(AssetBatchPayload::Files(files.into()), None)
+            .unwrap();
+        let ids: Vec<AssetId> = selected.into_iter().cloned().collect();
+        let preview = session
+            .preview_book_asset_batch(&batch.batch_id, Some(&ids), None)
+            .unwrap();
+        assert_eq!(preview.projected_delta_bytes == 0, ids.is_empty());
+        let mut rows = resolutions(preview);
+        rows.sort_by_key(|(id, ..)| id != &stamp);
+        let [ornament, repaired] = &rows[..] else {
+            panic!("both illustrations are measured: {rows:?}");
+        };
+        assert_eq!(*ornament, (stamp.clone(), low, after), "{ids:?}");
+        assert_eq!((&repaired.0, repaired.1), (&bad, broken));
+        assert_eq!(repaired.2.1, Some(DpiSeverity::Ok), "{ids:?}");
+
+        assert_eq!(printed(&mut session), Some(low));
+        let applied = session.apply_book_asset_batch(&batch.batch_id, Some(&ids), None);
+        if ids.is_empty() {
+            assert!(matches!(applied, Err(SessionError::InvalidInput(_))));
+        }
+        assert_eq!(printed(&mut session), prints, "{ids:?}");
+        if applied.is_ok() {
+            session.undo().unwrap();
+        }
     }
 }
 

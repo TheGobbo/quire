@@ -3,13 +3,17 @@ import { readFileSync } from 'node:fs';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { beforeAll, expect, it, onTestFinished, vi } from 'vitest';
-import { QuireError } from '@/client/types';
+import { replaceTextArgs, smartTypographyArgs } from '@/client/editArgs';
+import {
+  type Inline, QuireError, type ReplaceTextOptions, type SmartTypographyOptions, type StructurePolicy,
+} from '@/client/types';
 import type { CoreCommand } from '@/client/generated/core';
 import { TextEditView } from '@/features/canvas/TextEditView';
 import { I18nProvider } from '@/i18n';
 import { createStudioStore } from '@/state/store/createStudioStore';
 import { createMockClient, makeFile, makePreview } from '@/state/store/testHarness';
 import { runCore } from '@/state/store/testRealCore';
+import type { EditToolState } from '@/state/store/types';
 import { StudioStoreContext } from '@/state/studioStore';
 import { initSync, WasmQuireSession } from '@/wasm-pkg/quire_wasm.js';
 import { RibbonFind } from '@/features/ribbon/RibbonFind';
@@ -31,8 +35,10 @@ function gate() {
 // of a reply, so the new version can be reviewed while Apply is still refreshing Spread.
 async function mount(
   mode: 'smart' | 'find',
-  hold?: 'initial' | 'sample' | 'chapter' | 'refusal' | 'unchanged' | 'silent' | 'totals' | 'secondChapter' | 'more',
+  hold?: 'initial' | 'sample' | 'chapter' | 'refusal' | 'unchanged' | 'silent' | 'totals' | 'secondChapter' | 'more' |
+    'reread',
   source = '# Chapter\n\nFirst...\n\nSecond... near -- jetty.',
+  structure: StructurePolicy = 'auto',
 ) {
   const engine = new WasmQuireSession();
   const preview = gate();
@@ -41,9 +47,14 @@ async function mount(
   let applied = false;
   const reads: number[] = [];
   const totals: number[] = [];
-  const review = async (cmd: CoreCommand, dryRun: boolean, limit?: number) => {
+  const writes: (ReplaceTextOptions | SmartTypographyOptions)[] = [];
+  const review = async (cmd: CoreCommand, opts: ReplaceTextOptions | SmartTypographyOptions) => {
+    const { dryRun, samples, skip } = opts;
+    const limit = samples?.limit;
+    if (!dryRun) writes.push(opts);
     if (!dryRun && hold === 'refusal') throw new QuireError('Refused', 'invalid_input');
     const result = run(cmd);
+    if (dryRun && skip && hold === 'reread') await reply.wait;
     if (dryRun && limit === 0) {
       totals.push(result.state_version);
       if ((hold === 'totals' && totals.length === 1) || (hold === 'silent' && totals.length === 2)) {
@@ -61,7 +72,8 @@ async function mount(
     return result;
   };
   const client = createMockClient({
-    importManuscript: async (name, bytes) => JSON.parse(engine.import_source_named(name, bytes)),
+    importManuscript: async (name, bytes) =>
+      JSON.parse(engine.import_source_named(name, bytes, JSON.stringify(structure))),
     undo: async (version) => run(version === undefined ? 'undo' : { undo_at: version }),
     inspectStructure: async (tree_offset = 0, tree_limit = 200) =>
       run({ inspect_structure: { tree_offset, tree_limit } }),
@@ -81,23 +93,12 @@ async function mount(
       return makePreview(id ?? 1);
     },
     applySmartTypography: async (opts) => {
-      const { dryRun, samples, skip, only, rules, expectedStateVersion, scopeNodeIds } = opts;
-      if (hold === 'more' && samples?.offset) await reply.wait;
-      return review({ edit_text: { smart_typography: {
-        dry_run: dryRun, expected_state_version: expectedStateVersion, scope_node_ids: scopeNodeIds,
-        options: { samples, skip, only, rules, caption_placements: opts.captionPlacements },
-      } } }, dryRun, samples?.limit);
+      if (hold === 'more' && opts.samples?.offset) await reply.wait;
+      return review({ edit_text: { smart_typography: smartTypographyArgs(opts) } }, opts);
     },
     replaceText: async (opts) => {
-      const { dryRun, samples, skip, only, find, replace, expectedStateVersion, scopeNodeIds } = opts;
-      return review({ edit_text: { replace: {
-        dry_run: dryRun, find: !dryRun && hold === 'unchanged' ? 'absent' : find, replace,
-        expected_state_version: expectedStateVersion, scope_node_ids: scopeNodeIds,
-        options: {
-          samples, skip, only, case_sensitive: opts.caseSensitive, include_titles: opts.includeTitles,
-          whole_word: opts.wholeWord, regex: opts.regex, caption_placements: opts.captionPlacements,
-        },
-      } } }, dryRun, samples?.limit);
+      const find = !opts.dryRun && hold === 'unchanged' ? 'absent' : opts.find;
+      return review({ edit_text: { replace: replaceTextArgs({ ...opts, find }) } }, opts);
     },
   });
   const { store, dispose } = createStudioStore({
@@ -139,13 +140,38 @@ async function mount(
   ));
   await render(true);
   await scan();
-  // The inline proof is the After view; a review opens on Now.
-  await act(async () => {
+  /** The inline proof is the After view. A review opens on Now, and has the switch once a chapter is there. */
+  const showAfter = () => act(async () => {
     Array.from(document.querySelectorAll<HTMLElement>('[data-testid="text-result-view"] [role="radio"]'))
       .find((radio) => radio.textContent === 'After')?.click();
   });
-  return { click, state, scan, proof, preview, reply, reads, onClose, render, totals, store, client };
+  const search = async (find: Partial<EditToolState>) => {
+    await act(async () => state().patchEditTool(find));
+    await scan();
+    await showAfter();
+  };
+  await showAfter();
+  return { click, state, scan, proof, preview, reply, reads, writes, onClose, render, totals, store, client, search, showAfter };
 }
+
+const byId = (id: string) => document.querySelector<HTMLElement>(`[data-testid="${id}"]`)!;
+const disabled = (id: string) => byId(id).matches(':disabled, [aria-disabled="true"]');
+
+/** Every change in the list and whether it is ticked. */
+const listed = () => Array.from(document.querySelectorAll('[data-testid^="edit-occ-check-"]'), (box) =>
+  [box.getAttribute('data-testid')!.slice('edit-occ-check-'.length), box.getAttribute('aria-checked') === 'true']);
+
+/** The text of a block on the paper as it reads once struck text and signs are gone. */
+function paperText(block: number) {
+  const paper = document.querySelector(`[data-proof-block="${block}"]`)!.cloneNode(true) as Element;
+  paper.querySelectorAll('del, [aria-hidden]').forEach((node) => node.remove());
+  paper.querySelectorAll('br').forEach((node) => node.replaceWith('\n'));
+  return paper.textContent;
+}
+
+/** The text of a run of inlines, with its line breaks. */
+const textOf = (inlines: Inline[]) =>
+  inlines.map((inline) => inline.type === 'line_break' ? '\n' : inline.data).join('');
 
 for (const mode of ['smart', 'find'] as const) {
   it.each(['sample first', 'sample pending', 'chapter pending', 'scan after Apply'])(
@@ -274,14 +300,11 @@ it.each(['refusal', 'unchanged'] as const)('rescans once after %s without a new 
 });
 
 it('rescans a new revision when undo restores the same text after Apply', async () => {
-  const { click, state, scan, proof, preview, reply, reads } = await mount('find', 'initial');
+  const { click, state, scan, proof, preview, reply, reads, showAfter } = await mount('find', 'initial');
   const original = state().structure!.state_version;
   expect(proof()).toEqual([]);
   await reply.release();
-  await act(async () => {
-    Array.from(document.querySelectorAll<HTMLElement>('[data-testid="text-result-view"] [role="radio"]'))
-      .find((radio) => radio.textContent === 'After')!.click();
-  });
+  await showAfter();
   await click('edit-occ-apply-1-0-0');
   await preview.release();
   await scan();
@@ -312,7 +335,7 @@ it('a late write cannot close a new project or clear its selections', async () =
 
 for (const mode of ['smart', 'find'] as const) {
   it(`${mode} publishes only accepted totals even if an older chapter page finishes last`, async () => {
-    const { state, store, proof, scan, reply } = await mount(mode, 'initial');
+    const { state, store, proof, scan, reply, showAfter } = await mount(mode, 'initial');
     const initial = state().dryRunSummary;
     expect(initial).toContain(mode === 'smart' ? '2 block(s)' : '2 replacement(s)');
     const changes: (string | null)[] = [];
@@ -328,10 +351,7 @@ for (const mode of ['smart', 'find'] as const) {
     await reply.release();
     stop();
     expect(changes).toEqual([current]);
-    await act(async () => {
-      Array.from(document.querySelectorAll<HTMLElement>('[data-testid="text-result-view"] [role="radio"]'))
-        .find((radio) => radio.textContent === 'After')!.click();
-    });
+    await showAfter();
     expect(proof()).toEqual([['1:1:0', mode === 'smart' ? '—' : 'dock']]);
   });
 }
@@ -442,27 +462,20 @@ it.each(['next', 'prev'])('ribbon %s shares Proofing filters but searches beyond
 
 it('previews what the groups of a pattern put back, run by run, and applies the same text', async () => {
   const source = '# Letters\n\nHe said "keep the *paste* warm" twice.\n\nSmith, John owes $5.';
-  const { click, state, scan, proof, preview } = await mount('find', undefined, source);
-  const search = async (findQuery: string, replaceText: string) => {
-    await act(async () => state().patchEditTool({ findQuery, replaceText }));
-    await scan();
-  };
-  await search('"([^"]+)"', '“$1”');
+  const { click, state, scan, proof, preview, search, showAfter } = await mount('find', undefined, source);
+  await search({ findQuery: '"([^"]+)"', replaceText: '“$1”' });
   expect(proof()).toEqual([]);
   expect(document.querySelector('[data-testid="find-pattern-note"]')).toBeNull();
   await click('find-regex');
   await scan();
-  await act(async () => {
-    Array.from(document.querySelectorAll<HTMLElement>('[data-testid="text-result-view"] [role="radio"]'))
-      .find((radio) => radio.textContent === 'After')!.click();
-  });
+  await showAfter();
   const note = () => document.querySelector('[data-testid="find-pattern-note"]')!;
   expect(note().textContent).toBe('$1 puts back the first group, and $$ writes a dollar sign.');
   expect(document.querySelector('[data-testid="input-replace-text"]')!.getAttribute('aria-describedby')).toBe(note().id);
   // Only the quotes change, so the emphasis keeps its own run of the one change.
   expect(proof()).toEqual([['1:0:0', '“keep the '], ['1:0:0', 'paste'], ['1:0:0', ' warm”']]);
 
-  await search(String.raw`(\w+), (\w+) owes \$(\d+)`, '$2 $1 pays $$$3');
+  await search({ findQuery: String.raw`(\w+), (\w+) owes \$(\d+)`, replaceText: '$2 $1 pays $$$3' });
   expect(proof()).toEqual([['1:1:0', 'John Smith pays $5']]);
   expect(document.querySelector('[data-testid="btn-edit-open-rules"]')!.textContent).toContain('.*');
   await click('btn-replace-apply');
@@ -496,8 +509,7 @@ it('says why a pattern cannot run, in place of its changes and without a notice'
   const dialog = document.querySelector('[data-testid="find-replace-dialog"]')!;
   expect(dialog.textContent).not.toContain('No matching changes.');
   expect(dialog.textContent!.split('Pattern error')).toHaveLength(3);
-  const apply = document.querySelector<HTMLButtonElement>('[data-testid="btn-replace-apply"]')!;
-  expect(apply.matches(':disabled, [aria-disabled="true"]')).toBe(true);
+  expect(disabled('btn-replace-apply')).toBe(true);
   expect(state().toasts).toEqual(toasts);
   expect(state().lastError).toBeNull();
 
@@ -531,18 +543,52 @@ it('says how many changes of a dense block the list and the paper leave out, and
   expect(state().activeChapter!.blocks.map((block) => block.text)).toEqual(['u'.repeat(20_050), 'wuud']);
 }, 30_000);
 
-it('says that a change longer than a report is left out, and applies it', async () => {
-  const { click, state, scan, preview } = await mount('find', undefined, `# Ink\n\n${'o'.repeat(2_200_000)}`);
-  await act(async () => state().patchEditTool({ findQuery: '(o+)o', replaceText: '$1', regex: true }));
-  await scan();
-  const dialog = document.querySelector('[data-testid="find-replace-dialog"]')!;
-  expect(dialog.textContent!.match(/\+1 more/g)).toHaveLength(2);
-  expect(dialog.textContent).not.toContain('No matching changes.');
-  expect(document.querySelectorAll('[data-testid^="edit-occ-check-"]')).toHaveLength(0);
+it('lists the start of a change that is longer than a report, and applies all of it', async () => {
+  const source = `# Ink\n\n${'o'.repeat(2_200_000)}`;
+  const { click, state, proof, preview, search } = await mount('find', undefined, source);
+  await search({ findQuery: '(o+)o', replaceText: '$1', regex: true });
+  const start = 'o'.repeat(250);
+  expect(listed()).toEqual([['1-0-0', true]]);
+  for (const side of ['del', 'ins']) expect(byId('diff-card-1-0').querySelector(side)!.textContent).toBe(`${start}…`);
+  // The start of a result would read as all of it, so the paper keeps the text and says one is missing.
+  expect(proof()).toEqual([['1:0:0', start]]);
+  expect(document.querySelector('mark[data-ed-result]')).toBeNull();
+  expect(document.querySelector('[data-proof-block="0"]')!.textContent!.slice(-9)).toBe('oo+1 more');
+  expect(byId('edit-review-tree').textContent).not.toContain('more');
   await click('btn-replace-apply');
   await preview.release();
   expect(state().activeChapter!.blocks[0]!.text).toHaveLength(2_199_999);
 }, 30_000);
+
+it('applies every change of a part, listed or not, and none in its chapters', async () => {
+  const source = `# Ink\n\n${'o'.repeat(20_001)}\n\n## Wood\n\nroot`;
+  const { click, client, preview, search, writes } = await mount('find', undefined, source, 'h1_parts_h2_chapters');
+  await search({ findQuery: 'o', replaceText: 'u' });
+  expect(document.querySelector('[data-proof-block="0"]')!.textContent).toContain('+1 more');
+  await click('edit-occ-check-1-0-0');
+  expect(byId('edit-group-1').textContent).toBe('Ink20,000/20,001');
+  await click('edit-group-apply-1');
+  await preview.release();
+  expect(writes).toHaveLength(1);
+  expect(writes[0]).toMatchObject({
+    scopeNodeIds: [1], ownOnly: true, skip: [{ node_id: 1, block_index: 0, ordinal: 0 }],
+  });
+  expect(writes[0]!.only).toBeUndefined();
+  const text = async (node: number) => (await client.readChapter(node)).blocks.map((block) => block.text);
+  expect(await text(1)).toEqual([`o${'u'.repeat(20_000)}`]);
+  expect(await text(2)).toEqual(['root']);
+}, 30_000);
+
+it('names a chapter by its whole title, though a report cuts long ones short', async () => {
+  const title = '製本'.repeat(150);
+  const { search, state } = await mount('find', undefined, `# ${title}\n\nink`);
+  await search({ findQuery: 'ink' });
+  const report = await state().replaceText({
+    find: 'ink', caseSensitive: false, includeTitles: true, dryRun: true, samples: { limit: 0 },
+  });
+  expect(report!.by_node[0]!.title.length).toBeLessThan(title.length);
+  expect(byId('edit-group-1').textContent).toBe(`${title}1`);
+});
 
 // Tab stops and blank edge lines follow from every change in a code block, so what a ticked change
 // leaves there depends on the unticked ones.
@@ -553,30 +599,119 @@ for (const [where, quote] of [['code', ''], ['quoted code', '> ']] as const) {
     ['blank text that two changes hold', ['ab', '  cd'], 'ab|cd', '', 0, 'ab'],
     ['a tab after a tab', ['a b c'], String.raw`(\w) `, '$1\t', 0, 'a b     c'],
     ['a change that does nothing alone', ['a b     c'], String.raw`(\w) +`, '$1\t', 0, 'a b     c'],
+    ['a change that another one hides', ['a b       c d'], String.raw`(\w) +`, '$1\t', 0, 'a b     c       d'],
   ])(`shows what the ticked changes leave in ${where}: %s`, async (_, code, findQuery, replaceText, skipped, want) => {
     const block = ['```', ...code, '```'].map((line) => `${quote}${line}`).join('\n');
-    const { click, state, scan, proof, preview } = await mount('find', undefined, `# Ink\n\n${block}`);
-    await act(async () => state().patchEditTool({ findQuery, replaceText, regex: true }));
-    await scan();
-    await act(async () => {
-      Array.from(document.querySelectorAll<HTMLElement>('[data-testid="text-result-view"] [role="radio"]'))
-        .find((radio) => radio.textContent === 'After')!.click();
-    });
+    const { click, state, scan, proof, preview, search } = await mount('find', undefined, `# Ink\n\n${block}`);
+    await search({ findQuery, replaceText, regex: true });
     await click(`edit-occ-check-1-0-${skipped}`);
     await scan();
-    const paper = document.querySelector('[data-proof-block="0"]')!.cloneNode(true) as Element;
-    paper.querySelectorAll('del, [aria-hidden]').forEach((node) => node.remove());
-    paper.querySelectorAll('br').forEach((node) => node.replaceWith('\n'));
-    expect(paper.textContent).toBe(want);
+    expect(paperText(0)).toBe(want);
     // The unticked change keeps its mark, on the text it leaves alone.
     expect(proof().some(([key]) => key === `1:0:${skipped}`)).toBe(true);
     await click('btn-replace-apply');
     await preview.release();
     const stored = state().activeChapter!.blocks[0]!;
-    const inlines = quote ? stored.children![0]!.inlines! : stored.inlines!;
-    expect(inlines.map((inline) => inline.type === 'line_break' ? '\n' : inline.data).join('')).toBe(want);
+    expect(textOf(quote ? stored.children![0]!.inlines! : stored.inlines!)).toBe(want);
   });
 }
+
+// A tab after each letter. The second one already ends at its tab stop, unless the first stays out.
+const TABS = { findQuery: String.raw`(\w) +`, replaceText: '$1\t', regex: true };
+const TABBED = '```\na b       c d\n```';
+
+it.each(['the whole search', 'the part', 'the chapter'])(
+  'lists a change that only shows without another, and writes what the paper shows for %s',
+  async (scope) => {
+    const { click, state, client, preview, search, writes } = await mount(
+      'find', undefined, `# Part\n\n${TABBED}\n\n## Chapter\n\n${TABBED}`, 'h1_parts_h2_chapters',
+    );
+    await search(TABS);
+    const node = scope === 'the chapter' ? 2 : 1;
+    await act(async () => state().patchEditTool({ currentOccurrenceKey: `${node}:0:2` }));
+    const ticks = () => listed().filter(([id]) => String(id).startsWith(`${node}-`)).map(([, ticked]) => ticked);
+    const counts = () => [byId(`edit-group-${node}`), byId('proof-position'), byId('btn-replace-apply')]
+      .map((el) => el.textContent);
+    const name = node === 1 ? 'Part' : 'Chapter';
+    const place = (at: number, total: number) => `${node === 1 ? at : at + 2} / ${total}`;
+    expect(ticks()).toEqual([true, true]);
+    expect(counts()).toEqual([`${name}2`, place(2, 4), 'Apply 4 changes']);
+
+    // Without the first change the second one has something to do, so it is there to leave out too.
+    await click(`edit-occ-check-${node}-0-0`);
+    expect(ticks()).toEqual([false, true, true]);
+    expect(counts()).toEqual([`${name}2/3`, place(3, 5), 'Apply 4 changes']);
+    expect(paperText(0)).toBe('a b     c       d');
+    await click(`edit-occ-check-${node}-0-1`);
+    expect(ticks()).toEqual([false, false, true]);
+    expect(counts()).toEqual([`${name}1/3`, place(3, 5), 'Apply 3 changes']);
+    expect(paperText(0)).toBe('a b       c     d');
+    // With the first change back it has nothing to do again, ticked or not.
+    await click(`edit-occ-check-${node}-0-0`);
+    expect(ticks()).toEqual([true, true]);
+    expect(counts()).toEqual([`${name}2`, place(2, 4), 'Apply 4 changes']);
+    await click(`edit-occ-check-${node}-0-0`);
+    expect(ticks()).toEqual([false, false, true]);
+    await click(`edit-occ-check-${node}-0-1`);
+    const paper = paperText(0);
+    expect(paper).toBe('a b     c       d');
+
+    await click(scope === 'the whole search' ? 'btn-replace-apply' : `edit-group-apply-${node}`);
+    await preview.release();
+    expect(writes).toHaveLength(1);
+    expect(writes[0]!.skip).toEqual([{ node_id: node, block_index: 0, ordinal: 0 }]);
+    const text = async (id: number) => textOf((await client.readChapter(id)).blocks[0]!.inlines!);
+    expect(await text(node)).toBe(paper);
+    expect(await text(3 - node)).toBe(scope === 'the whole search' ? 'a       b       c       d' : 'a b       c d');
+  },
+);
+
+it('holds every Apply until the paper has caught up with the ticks, which stay free', async () => {
+  const { click, reply, search, writes } = await mount('find', 'reread', `# Ink\n\n${TABBED}\n\nx y`);
+  await search(TABS);
+  const applies = ['btn-replace-apply', 'edit-group-apply-1', 'edit-occ-apply-1-0-2'];
+  expect(applies.filter(disabled)).toEqual([]);
+  // A change in plain text does not decide what the others do.
+  await click('edit-occ-check-1-1-0');
+  expect(applies.filter(disabled)).toEqual([]);
+  await click('edit-occ-check-1-0-0');
+  expect(applies.filter(disabled)).toEqual(applies);
+  for (const id of applies) await click(id);
+  expect(writes).toEqual([]);
+  await click('edit-occ-check-1-1-0');
+  expect(listed()).toEqual([['1-0-0', false], ['1-0-2', true], ['1-1-0', true]]);
+  await reply.release();
+  expect(listed()).toEqual([['1-0-0', false], ['1-0-1', true], ['1-0-2', true], ['1-1-0', true]]);
+  expect(applies.filter(disabled)).toEqual([]);
+});
+
+it('keeps Apply out of reach when the paper cannot be read again, until the change is ticked', async () => {
+  const { click, client, search } = await mount('find', undefined, `# Ink\n\n${TABBED}`);
+  await search(TABS);
+  const { replaceText } = client;
+  client.replaceText = (opts) => opts.skip ? Promise.reject(new QuireError('Lost', 'internal')) : replaceText(opts);
+  await click('edit-occ-check-1-0-0');
+  expect(disabled('btn-replace-apply')).toBe(true);
+  await click('edit-occ-check-1-0-0');
+  expect(disabled('btn-replace-apply')).toBe(false);
+});
+
+it('finds an unticked change again that only shows without another', async () => {
+  const { click, state, scan, render, search } = await mount('find', undefined, `# Ink\n\n${TABBED}`);
+  await search(TABS);
+  await click('edit-occ-check-1-0-0');
+  await click('edit-occ-check-1-0-1');
+  const ticks = [['1-0-0', false], ['1-0-1', false], ['1-0-2', true]];
+  expect(listed()).toEqual(ticks);
+  await click('btn-replace-dry-run');
+  await scan();
+  expect(listed()).toEqual(ticks);
+  await render(false);
+  await render(true);
+  await scan();
+  expect(listed()).toEqual(ticks);
+  expect(state().editTool).toMatchObject({ skippedKeys: ['1:0:0', '1:0:1'], skipsResetChapter: null });
+});
 
 function arrow(target: Element, key = 'ArrowRight', modifiers: KeyboardEventInit = {}) {
   const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...modifiers });
@@ -662,8 +797,10 @@ it('leaves arrows on Matches until the compact preview is visible', async () => 
   expect(state().editTool.currentOccurrenceKey).toBe('1:1:0');
 });
 
-it.each(['collapsed', 'more', 'loading'])('starts a fresh range after a %s chapter boundary', async (gap) => {
-  const middle = gap === 'collapsed' ? 'Hidden...' : Array(21).fill('Change...').join('\n\n');
+it.each(['collapsed', 'more', 'loading', 'unlisted'])('starts a fresh range after a gap in the list (%s)', async (gap) => {
+  // One report lists 20,000 changes at most, so a denser block ends in a row for the rest.
+  const middle = gap === 'collapsed' ? 'Hidden...'
+    : gap === 'unlisted' ? 'Change...'.repeat(20_001) : Array(21).fill('Change...').join('\n\n');
   const { click, state, reply } = await mount('smart', gap === 'loading' ? 'more' : undefined,
     `# One\n\nFirst...\n\nSecond...\n\n# Two\n\n${middle}\n\n# Three\n\nA...\n\nB...\n\nC...`);
   await click('edit-occ-check-1-0-0');
@@ -676,4 +813,4 @@ it.each(['collapsed', 'more', 'loading'])('starts a fresh range after a %s chapt
   await click('edit-occ-check-3-0-0', true);
   expect(state().editTool.skippedKeys).toEqual(['1:0:0', '3:2:0', '3:0:0', '3:1:0']);
   await reply.release();
-});
+}, 30_000);

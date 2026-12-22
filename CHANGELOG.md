@@ -28,7 +28,8 @@ into the release tag, which is where the GitHub release notes come from.
   searches.
 - **Find & Replace marks a change that crosses a line break.** It was counted but not marked, and After showed
   the old text. A change across italics or bold now reads as one mark, and After shows a code block with the
-  tabs and blank lines that the edit stores.
+  tabs and blank lines that the edit stores. Leave one change out of a code block, and the list, the count
+  and After follow with what that does to the others.
 - **A replacement that changes nothing is not an edit.** Find & Replace lists only what a replacement
   changes. Applying one that puts back the same text keeps Redo and the typeset book.
 

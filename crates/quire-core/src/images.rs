@@ -30,7 +30,7 @@ mod batch_dpi;
 mod illustration;
 pub use artwork::inspect_layout_artwork;
 pub(crate) use artwork::{PrintedDecorations, inspect_placed_artwork};
-pub(crate) use batch_dpi::measure_batch_dpi;
+pub(crate) use batch_dpi::{BatchTarget, measure_batch_dpi};
 pub(crate) use illustration::inspect_image_with_occurrences_for_volume;
 pub use illustration::{inspect_image, inspect_image_with_caption, inspect_image_with_occurrences};
 
@@ -397,6 +397,40 @@ pub struct AssetBatchSelectionReport {
     pub projected_delta_bytes: i64,
     /// Additional bytes over the project.json or total limit for the selected rows.
     pub over_limit_bytes: usize,
+    /// Every matched illustration of the batch, selected or not, in the order of its rows.
+    pub dpi: Vec<AssetBatchDpi>,
+}
+
+/// Print resolution of an illustration with the file it has, and with the one of its batch once the
+/// selected files are in place. A side that is not printed has neither value.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+pub struct AssetBatchDpi {
+    pub asset_id: AssetId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub dpi_before: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub severity_before: Option<DpiSeverity>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub dpi_after: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub severity_after: Option<DpiSeverity>,
+}
+
+impl AssetBatchDpi {
+    fn not_printed(asset_id: AssetId) -> Self {
+        Self {
+            asset_id,
+            dpi_before: None,
+            severity_before: None,
+            dpi_after: None,
+            severity_after: None,
+        }
+    }
 }
 
 /// Result returned by `apply_book_asset_batch`.

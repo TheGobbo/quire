@@ -3,8 +3,12 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeAll, describe, expect, it, onTestFinished } from 'vitest';
 import type { CoreCommand } from '@/client/generated/core';
-import type { ChapterView, Inline, ReadableBlock, ReplaceReport, TypographyDiffSample } from '@/client/types';
-import { buildChapterMarks, buildOccurrenceList } from '@/features/editReview/editReviewModel';
+import type {
+  ChangeOccurrence, ChapterView, Inline, ReadableBlock, ReplaceReport, TypographyDiffSample,
+} from '@/client/types';
+import {
+  buildChapterMarks, buildOccurrenceList, collectOccurrenceKeys, settleCodeBlocks, untickedInCode,
+} from '@/features/editReview/editReviewModel';
 import { runCore } from '@/state/store/testRealCore';
 import type { EditTextMark } from '@/state/store/types';
 import { initSync, WasmQuireSession } from '@/wasm-pkg/quire_wasm.js';
@@ -360,36 +364,49 @@ function lcg(seed: number) {
   };
 }
 
-describe('review of a search, against the paragraph the core leaves', () => {
+describe('review of a search, against the block the core leaves', () => {
   beforeAll(() => {
     initSync({ module: readFileSync('src/wasm-pkg/quire_wasm_bg.wasm') });
   });
 
   interface Search { find: string; replace: string; regex: boolean }
 
-  /** One paragraph in the real engine, with what a search shows there and what it leaves. */
-  function openParagraph() {
+  const PARAGRAPH = 'x';
+  const CODE = '```\nx\n```';
+
+  /** One block in the real engine, with what a search shows there and what it leaves. */
+  function openBlock(source = PARAGRAPH) {
     const engine = new WasmQuireSession();
     onTestFinished(() => engine.free());
-    engine.import_source_named('a.md', new TextEncoder().encode('# A\n\nx\n'));
+    engine.import_source_named('a.md', new TextEncoder().encode(`# A\n\n${source}\n`));
     const run = <T,>(command: CoreCommand): T => runCore(engine, command);
     const inlines = (): Inline[] => run<ChapterView>({
       read_chapter: { node_id: 1, offset: 0, limit: 1, include_inlines: true },
     }).blocks[0]?.inlines ?? [];
-    return (markup: string, { find, replace, regex }: Search, skips: (key: string) => boolean = () => false) => {
+    return async (markup: string, { find, replace, regex }: Search, skips: (key: string) => boolean = () => false) => {
       run({ edit_text: { edit_block: { node_id: 1, block_index: 0, new_text: markup, format: 'markup' } } });
       const written = inlines();
-      const search = (dry_run: boolean, skipped: string[]) => run<ReplaceReport>({ edit_text: { replace: {
-        find, replace, dry_run,
-        options: { case_sensitive: false, include_titles: false, regex, skip: buildOccurrenceList(skipped) },
+      const search = (dry_run: boolean, skip: ChangeOccurrence[]) => run<ReplaceReport>({ edit_text: { replace: {
+        find, replace, dry_run, options: { case_sensitive: false, include_titles: false, regex, skip },
       } } });
       const { samples } = search(true, []);
-      const keys = [...new Set((buildChapterMarks(samples, 1, null, new Set())[0] ?? []).map((m) => m.key))];
+      let keys = [...collectOccurrenceKeys(samples)];
       const skipped = keys.filter(skips);
-      const marks = buildChapterMarks(samples, 1, null, new Set(skipped))[0] ?? [];
+      const settle = () => settleCodeBlocks(
+        samples, untickedInCode(samples, buildOccurrenceList(skipped)), async (skip) => search(true, skip).samples,
+      );
+      // A reader can also leave out the changes that show up without the first ones.
+      const more = [...collectOccurrenceKeys((await settle())!)].filter((key) => !keys.includes(key));
+      skipped.push(...more.filter(skips));
+      const shown = (await settle())!;
+      keys = [...collectOccurrenceKeys(shown)];
+      const marks = buildChapterMarks(shown, 1, null, new Set(skipped))[0] ?? [];
       const [now, after] = [false, true].map((showAfter) => html(written, '', marks, showAfter));
-      search(false, skipped);
-      return { keys, now: now!, after: after!, written: html(written, '', [], false), left: html(inlines(), '', [], false) };
+      search(false, buildOccurrenceList(skipped));
+      return {
+        keys, skipped, more, now: now!, after: after!,
+        written: html(written, '', [], false), left: html(inlines(), '', [], false),
+      };
     };
   }
 
@@ -397,8 +414,8 @@ describe('review of a search, against the paragraph the core leaves', () => {
   const lines = (markup: string) => visibleText(markup.replaceAll('<br/>', '\n')).split('\n');
   const marked = (markup: string) => markTags(markup).map(visibleText);
 
-  it('marks a line break a search takes in, and ends the line only where the core still does', () => {
-    const review = openParagraph();
+  it('marks a line break a search takes in, and ends the line only where the core still does', async () => {
+    const review = openBlock();
     const verse = 'Roses are red,<br/><i>violets</i> are blue';
     for (const [search, nowMarks, afterMarks, afterLines] of [
       // A pattern that puts the space of the break back keeps the break.
@@ -418,7 +435,7 @@ describe('review of a search, against the paragraph the core leaves', () => {
       [{ find: ', violets', replace: '', regex: false },
         [',', '↵', 'violets'], [',', '↵', 'violets'], ['Roses are red,↵violets are blue']],
     ] as const) {
-      const { now, after } = review(verse, search);
+      const { now, after } = await review(verse, search);
       const name = `${search.find} -> ${search.replace}`;
       expect(marked(now), name).toEqual(nowMarks);
       expect(lines(now), name).toEqual(['Roses are red,↵', 'violets are blue']);
@@ -427,20 +444,20 @@ describe('review of a search, against the paragraph the core leaves', () => {
     }
   });
 
-  it('takes a ruby reading away with the text it is for', () => {
-    const review = openParagraph();
+  it('takes a ruby reading away with the text it is for', async () => {
+    const review = openBlock();
     const markup = 'See <ruby>漢字<rt>かんじ</rt></ruby> here';
     for (const [find, replace, shown] of [
       ['字 here', '学', 'See 漢学(かんじ)'],
       ['See 漢字', 'Read', 'Read here'],
       ['漢字', '', 'See 漢字 here'],
     ] as const) {
-      expect(visibleText(review(markup, { find, replace, regex: false }).after), find).toBe(shown);
+      expect(visibleText((await review(markup, { find, replace, regex: false })).after), find).toBe(shown);
     }
   });
 
-  it('draws text a group puts back with the formatting and the reading it was caught with', () => {
-    const review = openParagraph();
+  it('draws text a group puts back with the formatting and the reading it was caught with', async () => {
+    const review = openBlock();
     const rubies = '<ruby>生<rt>せい</rt></ruby> <ruby>生<rt>なま</rt></ruby>';
     const life = '生(せい)', raw = '生(なま)';
     const person = (base: string) => `<ruby>${base}<rt>ひと</rt></ruby>`;
@@ -455,7 +472,7 @@ describe('review of a search, against the paragraph the core leaves', () => {
       ['word <i>word</i>', '(word) (word)', '$2 $1', '<em>word</em> word'],
       ['<b>Red<br/>ink</b> dry', String.raw`(\w+)(\s)(\w+) (\w+)`, '$4$2$1', 'dry<strong>↵<br/>Red</strong>'],
     ] as const) {
-      const { after, left } = review(markup, { find, replace, regex: true });
+      const { after, left } = await review(markup, { find, replace, regex: true });
       const name = `${replace} in ${markup}`;
       const drawn = after.replace(/<\/?mark[^>]*>/g, '');
       expect(drawn, name).toBe(left);
@@ -464,22 +481,36 @@ describe('review of a search, against the paragraph the core leaves', () => {
     }
   });
 
-  it('takes a note away with the last of its text, and only then', () => {
-    const review = openParagraph();
+  it('takes a note away with the last of its text, and only then', async () => {
+    const review = openBlock();
     const markup = 'Bound<fn>by hand</fn> twice';
     const words: Search = { find: String.raw`by |hand`, replace: '', regex: true };
     const badge = (view: string) => view.match(/<span[^>]*inline-footnote[^>]*>/)![0];
 
-    const gone = review(markup, words);
+    const gone = await review(markup, words);
     expect(gone.keys).toHaveLength(2);
     expect(badge(gone.after)).toContain('data-ed-deleted=""');
     expect(gone.after).toMatch(/<del><span[^>]*>Note<\/span><\/del>/);
     expect(gone.left).toBe('Bound twice');
 
     const [first] = gone.keys;
-    const stays = review(markup, words, (key) => key === first);
+    const stays = await review(markup, words, (key) => key === first);
     expect(badge(stays.after)).not.toContain('data-ed-deleted');
     expect(visibleText(stays.left)).toBe('BoundNoteby  twice');
+  });
+
+  it('takes the line of a note away with it at an edge of code, where no blank line is kept', async () => {
+    const review = openBlock(CODE);
+    for (const [markup, struck, left] of [
+      ['<fn>head</fn><br/>body', ['head', '↵'], 'body'],
+      ['body<br/><fn>head</fn>', ['↵', 'head'], 'body'],
+      ['top<br/><fn>head</fn><br/>body', ['head'], 'top↵\n↵\nbody'],
+    ] as const) {
+      const shown = await review(markup, { find: 'head', replace: '', regex: false });
+      expect(marked(shown.after), markup).toEqual(struck);
+      expect(lines(kept(shown.after)).join('\n'), markup).toBe(left);
+      expect(kept(shown.after), markup).toBe(kept(shown.left));
+    }
   });
 
   it('keeps text that a change moves inside its own item, cell or quote', () => {
@@ -518,7 +549,9 @@ describe('review of a search, against the paragraph the core leaves', () => {
     [String.raw`[^\w\s]+`, true], ['"([^"]*)"', true], [String.raw`(\w+)\s(\w*)`, true], [String.raw`(\w+)(\W*)$`, true],
     [' ', false], ['  ', false], ['a a', false], ['in ', false], [', ', false], ['漢字', false], [' S', false],
   ];
-  const REPLACEMENTS = ['', '$0', '$1', '$2', '$2 $1', '$2$1', '[$0]', '[$2]', 'x', '$1$1', ' ', '  ', 'x y'];
+  const REPLACEMENTS = [
+    '', '$0', '$1', '$2', '$2 $1', '$2$1', '[$0]', '[$2]', 'x', '$1$1', ' ', '  ', 'x y', '$1\t', '\t',
+  ];
 
   /** What stays once struck text and notes are gone, the marks are lifted and equal runs are joined. */
   function kept(markup: string): string {
@@ -532,12 +565,15 @@ describe('review of a search, against the paragraph the core leaves', () => {
     return out;
   }
 
-  it('shows any change in formatted text as applying it leaves the paragraph', () => {
-    const review = openParagraph();
+  it.each([['a paragraph', PARAGRAPH], ['a code block', CODE]])('shows any change in formatted text as applying it leaves %s', async (_, source) => {
+    const review = openBlock(source);
     const rand = lcg(7);
     const below = (n: number) => Math.floor(rand() * n);
     const pick = <T,>(from: readonly T[]) => from[below(from.length)]!;
-    const text = () => Array.from({ length: 1 + below(3) }, () => pick(RUNS)).join('');
+    // A tab in place of the spaces of a column can leave the next one where it is.
+    const inColumns = () => source === CODE && below(2) === 0;
+    const column = () => pick(['a', 'b', 'cd']) + ' '.repeat(1 + below(8));
+    const text = () => Array.from({ length: 1 + below(3) }, inColumns() ? column : () => pick(RUNS)).join('');
     const passage = (depth: number, inNote = false): string => Array.from({ length: 1 + below(5) }, () => {
       switch (below(depth ? 9 : 6)) {
         case 3: return '<br/>';
@@ -550,21 +586,26 @@ describe('review of a search, against the paragraph the core leaves', () => {
       }
     }).join('');
     let compared = 0;
+    let appeared = 0;
     for (let round = 0; round < 500; round += 1) {
       const markup = passage(2);
-      const [find, regex] = pick(SEARCHES);
-      const replace = pick(REPLACEMENTS);
+      const [find, regex, replace] = inColumns()
+        ? [String.raw`(\w) +`, true, '$1\t'] as const : [...pick(SEARCHES), pick(REPLACEMENTS)] as const;
       const some = below(2) === 1;
-      const shown = review(markup, { find, replace, regex }, () => some && below(3) === 0);
+      const shown = await review(markup, { find, replace, regex }, () => some && below(3) === 0);
       const name = `${regex ? 'pattern' : 'text'} "${find}" -> "${replace}" in ${markup}`;
       expect(kept(shown.now), name).toBe(kept(shown.written));
       expect(kept(shown.after), name).toBe(kept(shown.left));
-      for (const key of shown.keys) {
+      // A blank line of code can be all of an unticked change, and go with the ticked one beside it.
+      const drawn = shown.keys.filter((key) => source === PARAGRAPH || !shown.skipped.includes(key));
+      for (const key of drawn) {
         for (const view of [shown.now, shown.after]) expect(view, name).toContain(`data-ed-mark-key="${key}"`);
       }
       compared += Number(shown.keys.length > 0);
+      appeared += Number(shown.more.length > 0);
     }
     expect(compared).toBeGreaterThan(250);
+    expect(appeared > 0).toBe(source === CODE);
   });
 });
 

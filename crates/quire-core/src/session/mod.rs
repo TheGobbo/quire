@@ -19,7 +19,7 @@ use std::sync::Arc;
 
 use crate::command::SessionLimitsReport;
 use crate::diagnostics::StructuredWarning;
-use crate::edit::ChangeOccurrence;
+use crate::edit::{ChangeOccurrence, nodes_in_scope};
 use crate::error::SessionError;
 use crate::images::validate_and_decode_image_asset;
 use crate::impose::{ImpositionSpec, LoadedPdf, SourceRotation};
@@ -1438,6 +1438,7 @@ impl QuireSession {
         &self,
         action: impl Into<String>,
         scope: Option<&[NodeId]>,
+        own_only: bool,
         only: Option<&[ChangeOccurrence]>,
     ) -> Option<ProjectSnapshot> {
         let p = self.project.as_ref()?;
@@ -1446,7 +1447,7 @@ impl QuireSession {
         // capture its children but leave the edited part title out of Undo.
         let targets = match only {
             Some(occurrences) => Some(occurrences.iter().map(|o| o.node_id).collect()),
-            None => scope.and_then(|ids| work.expand_node_ids(ids).ok()),
+            None => nodes_in_scope(work, scope, own_only).ok().flatten(),
         };
         if let Some(ids) = targets {
             let node_map = work.node_map();

@@ -41,8 +41,8 @@ interface PreviewProps {
   busy: boolean;
   excluded: ReadonlySet<string>;
   marks?: EditToolState['activeChapterMarks'];
-  /** How many changes of each block have no marks, by block index. */
-  unlisted?: ReadonlyMap<number | null | undefined, number>;
+  /** How many changes of each block have no result here, by block index. */
+  undrawn?: ReadonlyMap<number | null | undefined, number>;
   candidates?: ChapterBreakCandidate[];
   onPick: (key: string) => void;
   onToggle: (key: string, checked: boolean) => void;
@@ -79,7 +79,7 @@ function usePreviewChapter(hit: Hit | undefined, version: number | undefined) {
 
 export function ProofingPreview({
   dialog, hit, version, pulseToken, position, total, visible, pending, fault, busy,
-  excluded, marks, unlisted, candidates, onPick, onToggle, onStep,
+  excluded, marks, undrawn, candidates, onPick, onToggle, onStep,
 }: PreviewProps) {
   const { t, formatNumber } = useI18n();
   const store = useStudioStoreApi();
@@ -130,14 +130,11 @@ export function ProofingPreview({
   }, [visible, chapter, key, block, view, pulseToken]);
 
   if (!hit || !chapter) {
-    const left = [...unlisted?.values() ?? []].reduce((sum, count) => sum + count, 0);
     return (
       <div ref={stage} className={styles.emptyPreview}>
         {result?.error ? humanizeError(result.error, t).message : hit
           ? <QPendingSpinner pending variant="inline" label={t('common.loading')} />
-          : fault ?? (!pending && (left
-            ? t('replaceSource.moreOmitted', { count: formatNumber(left, 0) })
-            : t('edit.noChanges')))}
+          : fault ?? (!pending && t('edit.noChanges'))}
       </div>
     );
   }
@@ -189,7 +186,7 @@ export function ProofingPreview({
           {chapter.blocks.map((b) => {
             const candidate = breaks.get(b.index);
             const breakKey = candidate && splitCandidateKey(candidate);
-            const unmarked = unlisted?.get(b.index);
+            const missing = undrawn?.get(b.index);
             return (
               <div key={b.index} data-proof-block={b.index} data-active-break={breakKey === hit.key ? '' : undefined}>
                 {candidate && breakKey && (
@@ -214,9 +211,9 @@ export function ProofingPreview({
                     marks={marks?.[b.index]}
                   />
                 </div>
-                {!!unmarked && (
+                {!!missing && (
                   <p className={styles.unlisted}>
-                    {t('replaceSource.moreOmitted', { count: formatNumber(unmarked, 0) })}
+                    {t('replaceSource.moreOmitted', { count: formatNumber(missing, 0) })}
                   </p>
                 )}
               </div>

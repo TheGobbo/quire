@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { replaceTextArgs } from '@/client/editArgs';
 import type { CoreCommand } from '@/client/generated/core';
 import { initSync, WasmQuireSession } from '@/wasm-pkg/quire_wasm.js';
 import { I18nProvider } from '@/i18n';
@@ -32,11 +33,7 @@ describe('RibbonFind', () => {
     const client = createMockClient({
       importManuscript: async (name, bytes) => JSON.parse(engine.import_source_named(name, bytes)),
       readChapter: async (node_id) => run({ read_chapter: { node_id, offset: 0, limit: 80, include_inlines: true } }),
-      replaceText: async ({ find, replace, dryRun, samples, caseSensitive, wholeWord, regex, includeTitles }) =>
-        run({ edit_text: { replace: {
-          dry_run: dryRun, find, replace,
-          options: { samples, case_sensitive: caseSensitive, whole_word: wholeWord, regex, include_titles: includeTitles },
-        } } }),
+      replaceText: async (opts) => run({ edit_text: { replace: replaceTextArgs(opts) } }),
     });
     const handle = createStudioStore({
       createClient: async () => client,
@@ -204,6 +201,77 @@ describe('RibbonFind', () => {
     expect(store.getState().editTool.currentOccurrenceKey).toBe('1:1:1');
     expect(byId('ribbon-find-count').textContent).toBe('20,052 of 20,052');
     expect(store.getState().editTool.activeChapterMarks[0]).toHaveLength(20_000);
+  }, 30_000);
+
+  describe('in a block with more matches than a report lists', () => {
+    // One report lists 20,000 matches at most.
+    const DENSE = `# Ink\n\n${'o'.repeat(20_001)}`;
+    const search = async (source: string, node = 1) => {
+      const view = await mount(source);
+      const { byId, click, client, host, scan, store } = view;
+      await act(async () => {
+        await store.getState().selectNode(node, true);
+        store.getState().patchEditTool({ findQuery: 'o' });
+      });
+      await scan();
+      const reads = vi.spyOn(client, 'replaceText');
+      /** The place, the match and the text it marks after a step. */
+      const at = () => [
+        byId('ribbon-find-count').textContent, store.getState().editTool.currentOccurrenceKey,
+        Array.from(host.querySelectorAll('mark[aria-current=true]'), (mark) => mark.textContent),
+      ];
+      const step = async (button: 'next' | 'prev') => {
+        await click(`ribbon-find-${button}`);
+        return at();
+      };
+      return { ...view, at, step, reads };
+    };
+
+    it('steps back from the first match to the last one, and on to the first', async () => {
+      const { at, step, reads } = await search(DENSE);
+      expect(at()).toEqual(['1 of 20,001', '1:0:0', ['o']]);
+      expect(await step('prev')).toEqual(['20,001 of 20,001', '1:0:20000', ['o']]);
+      // The part that ends in the last match also lists the ones before it.
+      expect(await step('prev')).toEqual(['20,000 of 20,001', '1:0:19999', ['o']]);
+      expect(await step('next')).toEqual(['20,001 of 20,001', '1:0:20000', ['o']]);
+      expect(reads).toHaveBeenCalledTimes(1);
+      expect(await step('next')).toEqual(['1 of 20,001', '1:0:0', ['o']]);
+      expect(reads).toHaveBeenCalledTimes(2);
+    }, 30_000);
+
+    it('steps on from the last listed match to the one behind it, and stays there in a new scan', async () => {
+      const { at, step, scan, store } = await search(DENSE);
+      act(() => store.getState().patchEditTool({ currentOccurrenceKey: '1:0:19999' }));
+      expect(at()).toEqual(['20,000 of 20,001', '1:0:19999', ['o']]);
+      const last = ['20,001 of 20,001', '1:0:20000', ['o']];
+      expect(await step('next')).toEqual(last);
+      act(() => store.getState().triggerEditToolRescan());
+      await scan();
+      expect(at()).toEqual(last);
+    }, 30_000);
+
+    it('enters the chapter at its last match from the one after it', async () => {
+      const { at, step } = await search(`${DENSE}\n\n# Tree\n\nox`, 2);
+      expect(at()).toEqual(['20,002 of 20,002', '2:0:0', ['o']]);
+      expect(await step('prev')).toEqual(['20,001 of 20,002', '1:0:20000', ['o']]);
+      expect(await step('next')).toEqual(['20,002 of 20,002', '2:0:0', ['o']]);
+    }, 30_000);
+  });
+
+  it('steps onto a match that is longer than a whole report, and marks where it starts', async () => {
+    const { byId, click, scan, host, store } = await mount(`# Ink\n\n${'墨'.repeat(2_800_000)}\n\n墨`);
+    act(() => store.getState().patchEditTool({ findQuery: '墨+', regex: true }));
+    await scan();
+    const at = () => [
+      byId('ribbon-find-count').textContent, store.getState().editTool.currentOccurrenceKey,
+      host.querySelector('mark[aria-current=true]')?.textContent,
+    ];
+    const first = ['1 of 2', '1:0:0', '墨'.repeat(250)];
+    expect(at()).toEqual(first);
+    await click('ribbon-find-next');
+    expect(at()).toEqual(['2 of 2', '1:1:0', '墨']);
+    await click('ribbon-find-prev');
+    expect(at()).toEqual(first);
   }, 30_000);
 
   it('explains an unfinished pattern beside the field and raises no notice', async () => {

@@ -8,8 +8,9 @@ use quire_core::command::{
     DiscardBookAssetBatchCommand, DiscardReplaceManuscriptArgs, EditTextCommand, GetTracesArgs,
     GetVolumeSettingsArgs, ImposePdfArgs, InspectImagesArgs, InspectStructureArgs,
     NudgeTrailingPagesArgs, OrganizeLiteraryCommand, PhysicalSplitsCommand, PreviewChapterArgs,
-    PreviewImpositionArgs, ReadChapterArgs, SessionLimitsReport, SetImpositionArgs,
-    SetNodesExcludedArgs, SetSessionLimitsArgs, SetTypographyArgs, SplitAtArgs,
+    PreviewImpositionArgs, ReadChapterArgs, ReplaceTextArgs, SessionLimitsReport,
+    SetImpositionArgs, SetNodesExcludedArgs, SetSessionLimitsArgs, SetTypographyArgs,
+    SmartTypographyArgs, SplitAtArgs,
 };
 use quire_core::diagnostics::{
     BookDiagnostics, BreakIssueKind, ChapterMetrics, ClipSide, FolioMark, ImportSplitRule,
@@ -36,7 +37,7 @@ use quire_core::export::{
     PresetTocConfig,
 };
 use quire_core::images::{
-    AssetBatchApplyReport, AssetBatchFileRange, AssetBatchRow, AssetBatchRowStatus,
+    AssetBatchApplyReport, AssetBatchDpi, AssetBatchFileRange, AssetBatchRow, AssetBatchRowStatus,
     AssetBatchSelectionReport, AssetBatchStageReport, DpiSeverity, ImageDiagnostic, ImageDpiMark,
     ImageHeldBy, ImageLimits, ImageOccurrenceCaption, ImageRole, RasterOverflow,
 };
@@ -278,6 +279,7 @@ fn render_core_ts() -> String {
     export_decl::<AssetBatchRow>(&cfg, &mut out);
     export_decl::<AssetBatchFileRange>(&cfg, &mut out);
     export_decl::<AssetBatchStageReport>(&cfg, &mut out);
+    export_decl::<AssetBatchDpi>(&cfg, &mut out);
     export_decl::<AssetBatchSelectionReport>(&cfg, &mut out);
     export_decl::<AssetBatchApplyReport>(&cfg, &mut out);
 
@@ -389,6 +391,8 @@ fn render_core_ts() -> String {
     export_decl::<quire_core::command::SplitParagraphArgs>(&cfg, &mut out);
     export_decl::<quire_core::command::JoinParagraphArgs>(&cfg, &mut out);
     export_decl::<quire_core::command::MoveFigureArgs>(&cfg, &mut out);
+    export_decl::<ReplaceTextArgs>(&cfg, &mut out);
+    export_decl::<SmartTypographyArgs>(&cfg, &mut out);
     export_decl::<EditTextCommand>(&cfg, &mut out);
     export_decl::<InspectImagesArgs>(&cfg, &mut out);
     export_decl::<ConfigureImageArgs>(&cfg, &mut out);

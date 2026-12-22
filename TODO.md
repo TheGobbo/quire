@@ -151,7 +151,7 @@ record of finished work here. New features go in [docs/IDEAS.md](docs/IDEAS.md).
 - **Low Memory navigation tests.** After Low Memory frees the sheets PDF, `studioStore.editing.test.ts` checks
   that a re-impose keeps the physical sheet, that Design lands on its page, and that Manuscript opens its
   chapter. A re-impose after a page turn, a scroll or a Quick Preview page is still untested.
-- **Studio first-visit bundle.** 1480.3 KiB, past the near-budget mark of 1445 KiB. The gate is 1520 KiB.
+- **Studio first-visit bundle.** 1480.9 KiB, past the near-budget mark of 1445 KiB. The gate is 1520 KiB.
 - **Error codes for a missing node.** `update_node`, `preview_chapter`, and sibling handlers return `invalid_input` instead of `SessionError::NodeNotFound` (`node_not_found`) for a missing node.
 - **Fixed to Fit re-anchor rounding.** Switching the page from Fixed to Fit re-anchors it with a rounding
   step. Pin the round trip in a test.

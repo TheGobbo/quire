@@ -53,13 +53,14 @@ pub const MAX_REGEX_COMPILED_BYTES: usize = 1024 * 1024;
 /// 1 MiB cache, the same as with 2 MiB, and 123 ms with 256 KiB.
 pub const MAX_REGEX_DFA_BYTES: usize = 1024 * 1024;
 
-/// Bytes the `$` references of one run or caption may expand to while an edit is measured. Past it
-/// the edit is refused as too large before the text is built.
+/// Bytes of inline markup one block may hold after an edit. An imported block past it stays editable
+/// while it does not grow. What the matches of a replacement become is counted in the same bytes
+/// before any of it is built.
 ///
-/// Calibration: a block holds at most 512 KiB of markup (`MAX_MARKUP_BYTES`). The estimate counts
-/// every reference as the whole match with its ruby readings, and 8 MiB leaves a pattern that
-/// catches a full block room for 16 of them.
-pub const MAX_REFERENCE_EXPANSION_BYTES: usize = 8 * 1024 * 1024;
+/// Calibration: prose takes about 6 bytes a word, so 512 KiB is a paragraph of 85,000 words, a whole
+/// novel. Every stretch of text a replacement puts back or types takes at least one of those bytes,
+/// so an edit works with at most 524,288 of them, about 30 MB of memory.
+pub const MAX_MARKUP_BYTES: usize = 512 * 1024;
 
 /// Changes that one find-and-replace or smart-typography report lists, over all its samples. Past
 /// it a page ends early, or lists the first changes of a single dense block. Counts stay exact, and
@@ -70,13 +71,22 @@ pub const MAX_REFERENCE_EXPANSION_BYTES: usize = 8 * 1024 * 1024;
 /// so a full report is 2 to 8 MB.
 pub const MAX_PREVIEW_CHANGES: usize = 20_000;
 
-/// JSON bytes the samples of one such report may take. Browser WASM hands a report over as one
-/// string.
+/// JSON bytes one such report may take, the counts of every chapter included. Browser WASM hands a
+/// report over as one string.
 ///
 /// Calibration: a change repeats its text in the segment, its runs and both sides of the sample.
 /// One that takes in a whole formatted block has 6 bytes of JSON for each byte of markup, about
-/// 3 MiB for the largest block (`MAX_MARKUP_BYTES`). 8 MiB lists two of those.
+/// 3 MiB for the largest block (`MAX_MARKUP_BYTES`). 8 MiB lists two of those beside the counts of
+/// 5,000 chapters.
 pub const MAX_PREVIEW_BYTES: usize = 8 * 1024 * 1024;
+
+/// JSON bytes of a chapter title that such a report repeats beside the counts of that chapter. A
+/// longer one ends in `…` there.
+///
+/// Calibration: 200 bytes hold 200 Latin letters or 66 Chinese characters, and real chapter titles
+/// stay under 80 characters. With them the counts of `MAX_IMPORT_NODES` chapters take at most 7.2 MB,
+/// which leaves the samples of a report over 1 MiB.
+pub const MAX_COUNTED_TITLE_BYTES: usize = 200;
 
 /// Longest block text, in characters, that chapter-break rules read as a possible title unless a
 /// request sets `max_chars`. Longer blocks are prose and are skipped without allocating.

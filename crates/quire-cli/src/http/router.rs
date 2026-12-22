@@ -10,8 +10,8 @@ use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use serde_json::json;
 
 use quire_core::command::{
-    CoreCommand, CoreOutput, OrganizeLiteraryCommand, PreviewImpositionArgs, SplitAtArgs,
-    execute_preview_imposition,
+    CoreCommand, CoreOutput, EditTextCommand, OrganizeLiteraryCommand, PreviewImpositionArgs,
+    ReplaceTextArgs, SmartTypographyArgs, SplitAtArgs, execute_preview_imposition,
 };
 use quire_core::error::{ErrorCode, ErrorReason, SessionError};
 use quire_core::library_rules::{
@@ -558,6 +558,25 @@ fn handle_single_request(
             reply,
             |args: SplitAtArgs| {
                 CoreCommand::OrganizeLiterary(OrganizeLiteraryCommand::SplitAt(args))
+            },
+        ),
+        // The review of the Studio also pages inside a block and edits a part without its chapters.
+        ("POST", "/api/replace-text") => handle_session_command(
+            stream,
+            &body,
+            req_session_id,
+            state,
+            reply,
+            |args: ReplaceTextArgs| CoreCommand::EditText(EditTextCommand::Replace(args)),
+        ),
+        ("POST", "/api/smart-typography") => handle_session_command(
+            stream,
+            &body,
+            req_session_id,
+            state,
+            reply,
+            |args: SmartTypographyArgs| {
+                CoreCommand::EditText(EditTextCommand::SmartTypography(args))
             },
         ),
         ("POST", "/api/close") => handle_close(stream, req_session_id, state, reply),
@@ -1490,7 +1509,6 @@ where
             // A font removed or added in another tab must not reach this edit unseen.
             server.sync_library();
             let result = server
-                .session
                 .execute(command(args))
                 .map(|out| serde_json::to_value(&out));
             (result, server.library_updates)

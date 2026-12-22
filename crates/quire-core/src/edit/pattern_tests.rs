@@ -450,27 +450,117 @@ fn references_that_outgrow_a_limit_are_refused_before_any_block_changes() {
     assert_eq!(text_of(&work), before);
 }
 
+/// How far past the limit a refused edit was counted.
+fn counted_past_the_limit(
+    block: &Block,
+    find: &str,
+    replace: &str,
+    opts: &ReplaceOptions,
+) -> usize {
+    let refused = [true, false].map(|dry_run| {
+        let mut work = chapter(vec![block.clone()]);
+        let error = run(&mut work, find, replace, opts, dry_run).unwrap_err();
+        assert_eq!(work.tree[0].blocks[0], *block);
+        match error {
+            EditError::Markup(MarkupParseError::TooLarge { bytes, .. }) => bytes - MAX_MARKUP_BYTES,
+            other => panic!("{other:?}"),
+        }
+    });
+    assert_eq!(refused[0], refused[1]);
+    refused[0]
+}
+
 /// A group puts the reading of a ruby back with its text, so a long reading counts for every group
 /// that repeats it, before any of them is written.
 #[test]
 fn readings_that_groups_repeat_count_against_the_limit() {
-    let block = Block::paragraph(vec![Inline::Ruby {
-        base: "ab".repeat(2_000),
-        annotation: "r".repeat(100_000),
-    }]);
-    for dry_run in [true, false] {
-        let mut work = chapter(vec![block.clone()]);
-        let error = run(&mut work, "(.)(.)", "$2$1", &pattern(), dry_run).unwrap_err();
-        // Two groups in each of 2,000 matches, each at most two letters and the reading.
-        let EditError::Markup(MarkupParseError::TooLarge { bytes, .. }) = error else {
-            panic!("{error:?}");
-        };
-        assert_eq!(bytes, 2 * 2_000 * (2 + 100_000));
-        assert_eq!(work.tree[0].blocks[0], block);
-    }
+    let ruby = |reading: usize| {
+        Block::paragraph(vec![Inline::Ruby {
+            base: "ab".repeat(2_000),
+            annotation: "r".repeat(reading),
+        }])
+    };
+    // All 2,000 matches would write their readings in 400 MB. The sixth of them passes the limit.
+    let block = ruby(100_000);
+    let past = counted_past_the_limit(&block, "(.)(.)", "$2$1", &pattern());
+    assert!(past < 100_100, "{past}");
     // Put back once, the reading fits as it did before.
     let (changes, after) = preview_tests::replaced(&block, "(.+)", "[$1]", &pattern());
     assert_eq!((changes, after.plain_text().len()), (1, 4_002));
+    // So does a short one that every match repeats.
+    let (changes, after) = preview_tests::replaced(&ruby(50), "(.)(.)", "$2$1", &pattern());
+    assert_eq!((changes, after.plain_text()), (2_000, "ba".repeat(2_000)));
+}
+
+/// A group that catches many short leaves multiplies them, though their text is short: 4,096 of them
+/// put back 2,048 times would be eight million pieces. The count stops as soon as they cannot fit.
+#[test]
+fn leaves_that_groups_repeat_count_against_the_limit() {
+    let lines = paragraph(&"a<br/>".repeat(2_048));
+    let marks = Block::paragraph(vec![Inline::Superscript("1".into()); 4_096]);
+    for block in [lines, marks] {
+        let past = counted_past_the_limit(&block, "^(.+)$", &"$1".repeat(2_048), &pattern());
+        // It stops within one copy of the leaves.
+        assert!(past <= 4_096 * "<sup>1</sup>".len(), "{past}");
+        // Put back as they are, or a few times, they fit.
+        for (replace, copies) in [("$1", 1), ("$1$1$1", 3)] {
+            let (changes, after) = preview_tests::replaced(&block, "^(.+)$", replace, &pattern());
+            assert_eq!(changes, usize::from(copies > 1));
+            let length = block.plain_text().len();
+            assert_eq!(after.plain_text().len(), copies * length);
+        }
+    }
+}
+
+/// A match inside a ruby goes on under the reading the ruby has. Put back where it was, it writes no
+/// reading at all, and what is typed beside it adds only itself.
+#[test]
+fn a_long_ruby_writes_its_reading_once_for_all_of_its_matches() {
+    let letters = "a".repeat(200_000);
+    let ruby = |base: &str| {
+        Block::paragraph(vec![Inline::Ruby {
+            base: base.into(),
+            annotation: "r".repeat(50),
+        }])
+    };
+    let block = ruby(&letters);
+    for (find, replace, opts) in [
+        ("(.)", "$1", pattern()),
+        ("(.)(.)", "$1$2", pattern()),
+        (".", "a", pattern()),
+        ("a", "a", literal()),
+    ] {
+        let (changes, after) = preview_tests::replaced(&block, find, replace, &opts);
+        assert_eq!((changes, after), (0, block.clone()), "{find} -> {replace}");
+    }
+    // What is typed after the last letter goes after the ruby.
+    let (changes, after) = preview_tests::replaced(&block, "(.)", "${1}x", &pattern());
+    let Block::Paragraph { mut content, .. } = ruby(&("ax".repeat(199_999) + "a")) else {
+        panic!("a paragraph");
+    };
+    content.push(Inline::Text("x".into()));
+    assert_eq!((changes, after), (200_000, Block::paragraph(content)));
+}
+
+/// Parts of one block share its limit, whichever of them the text grows in. An import past the limit
+/// may still be edited as long as it does not grow.
+#[test]
+fn the_limit_of_a_block_holds_for_all_of_its_parts_together() {
+    let cells = |rows: usize, text: &str| Block::Table {
+        headers: vec![vec![Inline::Text("sewn".into())]],
+        rows: vec![vec![vec![Inline::Text(text.into())]]; rows],
+    };
+    // Every cell fits alone, and the sixth passes the limit with those before it.
+    let table = cells(10, &"a".repeat(50_000));
+    let past = counted_past_the_limit(&table, "(a+)", "$1$1", &pattern());
+    assert!(past <= 100_000, "{past}");
+
+    let long = cells(3, &"a".repeat(MAX_MARKUP_BYTES));
+    for (find, replace) in [("a{40}", "b"), ("(a{40})", "$1"), ("(a{20})(a{20})", "$2")] {
+        let (_, after) = preview_tests::replaced(&long, find, replace, &pattern());
+        assert!(after.plain_text().len() <= long.plain_text().len());
+    }
+    counted_past_the_limit(&long, "(a+)", "${1}b", &pattern());
 }
 
 /// `$$` types one dollar sign, so a replacement that fits is not refused for the length it is

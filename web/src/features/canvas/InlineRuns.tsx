@@ -61,20 +61,28 @@ function leafText(inlines: readonly Inline[], path: readonly number[]): string |
     : null;
 }
 
+/** The space and brackets around a note, which a change that empties the note takes and no leaf holds. */
+const NOTE_EDGE = /^[ [\]]*$/;
+
 /**
  * Whether every change still finds its text at its marks. One stale mark means the block was
  * edited or applied since the scan, so none of its marks is drawn: a half-drawn change or a quote
  * curled the wrong way would read as the result.
  */
 function marksHold(marks: readonly EditTextMark[], inlines: readonly Inline[]): boolean {
-  const found = new Map<string, string>();
+  /** What the marks of a change have yet to find of its text. */
+  const left = new Map<string, string>();
   for (const m of marks) {
     const text = leafText(inlines, m.leaf ?? []);
     if (text === null || text.length < m.end) return false;
-    found.set(m.key, (found.get(m.key) ?? '') + text.slice(m.start, m.end));
+    const expect = left.get(m.key) ?? m.expect;
+    if (expect === undefined) continue;
+    const found = text.slice(m.start, m.end);
+    const at = expect.indexOf(found);
+    if (at < 0 || !NOTE_EDGE.test(expect.slice(0, at))) return false;
+    left.set(m.key, expect.slice(at + found.length));
   }
-  // The text of a change that empties a note includes the note's brackets, which no leaf holds.
-  return marks.every((m) => m.expect === undefined || m.expect.includes(found.get(m.key)!));
+  return [...left.values()].every((rest) => NOTE_EDGE.test(rest));
 }
 
 const plainLeaf = (text: string): Inline[] => [{ type: 'text', data: text }];

@@ -269,21 +269,33 @@ pub enum EditTextCommand {
         block_indices: Vec<usize>,
         expected_state_version: Option<u64>,
     },
-    Replace {
-        scope_node_ids: Option<Vec<NodeId>>,
-        find: String,
-        /// Left out, this is a search: the report lists every match, and `dry_run` must be set.
-        replace: Option<String>,
-        options: ReplaceOptions,
-        dry_run: bool,
-        expected_state_version: Option<u64>,
-    },
-    SmartTypography {
-        scope_node_ids: Option<Vec<NodeId>>,
-        options: SmartTypographyOptions,
-        dry_run: bool,
-        expected_state_version: Option<u64>,
-    },
+    Replace(ReplaceTextArgs),
+    SmartTypography(SmartTypographyArgs),
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS), ts(optional_fields))]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct ReplaceTextArgs {
+    pub scope_node_ids: Option<Vec<NodeId>>,
+    pub find: String,
+    /// Left out, this is a search: the report lists every match, and `dry_run` must be set.
+    pub replace: Option<String>,
+    pub options: ReplaceOptions,
+    pub dry_run: bool,
+    pub expected_state_version: Option<u64>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS), ts(optional_fields))]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct SmartTypographyArgs {
+    pub scope_node_ids: Option<Vec<NodeId>>,
+    pub options: SmartTypographyOptions,
+    pub dry_run: bool,
+    pub expected_state_version: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1016,14 +1028,14 @@ impl QuireSession {
                     )?;
                     Ok(CoreOutput::BlocksDeleted { deleted })
                 }
-                EditTextCommand::Replace {
+                EditTextCommand::Replace(ReplaceTextArgs {
                     scope_node_ids,
                     find,
                     replace,
                     options,
                     dry_run,
                     expected_state_version,
-                } => {
+                }) => {
                     let scope = scope_node_ids.as_deref();
                     let version = expected_state_version;
                     let report = match replace {
@@ -1037,17 +1049,12 @@ impl QuireSession {
                     };
                     Ok(CoreOutput::TextReplaced(report?))
                 }
-                EditTextCommand::SmartTypography {
-                    scope_node_ids,
-                    options,
-                    dry_run,
-                    expected_state_version,
-                } => Ok(CoreOutput::SmartTypography(
+                EditTextCommand::SmartTypography(args) => Ok(CoreOutput::SmartTypography(
                     self.apply_smart_typography_with_version(
-                        scope_node_ids.as_deref(),
-                        dry_run,
-                        &options,
-                        expected_state_version,
+                        args.scope_node_ids.as_deref(),
+                        args.dry_run,
+                        &args.options,
+                        args.expected_state_version,
                     )?,
                 )),
             },

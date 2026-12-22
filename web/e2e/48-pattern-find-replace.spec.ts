@@ -12,6 +12,8 @@ Fold pages 12-14 first, then "keep the *paste* warm" and fold 3-9 for chapter (o
 Sew 41-43 twice.
 `;
 const RANGE = String.raw`(\d+)-(\d+)`;
+/** Local Native answers a bad pattern with HTTP 400, which Chrome logs. */
+const BAD_PATTERN = /status of 400 \(Bad Request\) \(\S+\/api\/replace-text\)$/;
 
 async function openBook(page: Page, viewport = DESKTOP, manuscript = MANUSCRIPT) {
   await openStudio(page, viewport);
@@ -185,6 +187,32 @@ test.describe('Find and Replace by pattern', () => {
     await expect(readings).toHaveText(['なま', 'せい']);
   });
 
+  test('unticking a change in code lists what the others do without it, and Apply writes what After shows', async ({ page }) => {
+    await openBook(page, DESKTOP, '# Tabs\n\n```\na b       c d\n```\n');
+    const id = (name: string) => page.getByTestId(name);
+    const paper = id('proofing-paper');
+    const rows = page.locator('[data-testid^="edit-occ-check-1-0-"]');
+    await id('ribbon-find').fill(String.raw`(\w) +`);
+    await searchByPattern(page);
+    await id('ribbon-find-replace').click();
+    await id('input-replace-text').fill('$1\t');
+    await id('text-result-view').getByRole('radio', { name: 'After', exact: true }).click();
+    // The tab after b fills the seven spaces that are there, so it is no change.
+    await expect(paper).toContainText(/a {7}b {7}c {7}d/);
+    await expect(rows).toHaveCount(2);
+
+    // With the first space left alone, b stands further left and its tab is shorter.
+    await id('edit-occ-check-1-0-0').click();
+    await expect(rows).toHaveCount(3);
+    await expect(id('edit-occ-check-1-0-1')).toBeChecked();
+    await expect(id('btn-replace-apply')).toHaveText('Apply 2 changes');
+    await expect(paper).toContainText(/a b {5}c {7}d/);
+    await id('btn-replace-apply').click();
+    await expect(id('btn-undo')).toBeEnabled();
+    await id('btn-edit-review-close').click();
+    await expect(id('block-card-1-0')).toContainText(/a b {5}c {7}d/);
+  });
+
   // The build must follow the direction of the book, whatever the language of the interface.
   for (const [dir, front, passage] of [
     ['ltr', '', `She read it twice: "Bring the *warm glue, the bone folder and the long needle that hangs behind the door of
@@ -221,7 +249,8 @@ for the mill" and folded the letter.`],
   }
 
   for (const theme of ['light', 'dark']) {
-    test(`an unfinished pattern is explained in place, with no notice and nothing moved, in ${theme}`, async ({ page }) => {
+    test(`an unfinished pattern is explained in place, with no notice and nothing moved, in ${theme}`, async ({ page, runtimeErrors }) => {
+      runtimeErrors.allow(BAD_PATTERN);
       await page.addInitScript((value) => localStorage.setItem('quire.theme', value), theme);
       await openBook(page);
       const id = (name: string) => page.getByTestId(name);
@@ -272,7 +301,8 @@ for the mill" and folded the letter.`],
     });
   }
 
-  test('the phone sheet keeps the whole find form in view', async ({ page }) => {
+  test('the phone sheet keeps the whole find form in view', async ({ page, runtimeErrors }) => {
+    runtimeErrors.allow(BAD_PATTERN);
     await openBook(page, PHONE);
     const id = (name: string) => page.getByTestId(name);
     await id('ribbon-find-replace').click();

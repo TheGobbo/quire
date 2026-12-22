@@ -1,4 +1,5 @@
 import { assetBatchCommand, packAssetBatch } from './assetBatch';
+import { replaceTextArgs, smartTypographyArgs } from './editArgs';
 import {
   BeforeCommandError,
   parseErrorDetail,
@@ -1136,45 +1137,18 @@ export class LocalHttpQuireClient implements QuireClient {
   }
 
   async replaceText(opts: ReplaceTextOptions): Promise<ReplaceReport> {
-    const args: Record<string, unknown> = {
-      find: opts.find,
-      replace: opts.replace,
-      case_sensitive: opts.caseSensitive,
-      dry_run: opts.dryRun,
-      include_titles: opts.includeTitles,
-    };
-    if (opts.scopeNodeIds && opts.scopeNodeIds.length > 0) {
-      args.scope_node_ids = opts.scopeNodeIds;
-    }
-    if (opts.wholeWord) args.whole_word = true;
-    if (opts.regex) args.regex = true;
-    if (opts.samples) args.samples = opts.samples;
-    if (opts.captionPlacements) args.caption_placements = true;
-    if (opts.skip) args.skip = opts.skip;
-    if (opts.only) args.only = opts.only;
-    if (opts.expectedStateVersion !== undefined) {
-      args.expected_state_version = opts.expectedStateVersion;
-    }
-    const report = await this.callTool<ReplaceReport>('replace_text', args);
+    const report = await this.postSessionCommand<ReplaceReport>(
+      'replace-text', replaceTextArgs(opts), 'Find and replace failed',
+    );
     // A replacement that puts back what it found leaves the compiled book as it is.
     if (!opts.dryRun && report.replacements > 0) this.invalidateCompiledUrls();
     return report;
   }
 
   async applySmartTypography(opts: SmartTypographyOptions): Promise<TypographyCleanReport> {
-    const args: Record<string, unknown> = { dry_run: opts.dryRun };
-    if (opts.scopeNodeIds && opts.scopeNodeIds.length > 0) {
-      args.scope_node_ids = opts.scopeNodeIds;
-    }
-    if (opts.rules) args.rules = opts.rules;
-    if (opts.samples) args.samples = opts.samples;
-    if (opts.captionPlacements) args.caption_placements = true;
-    if (opts.skip) args.skip = opts.skip;
-    if (opts.only) args.only = opts.only;
-    if (opts.expectedStateVersion !== undefined) {
-      args.expected_state_version = opts.expectedStateVersion;
-    }
-    const report = await this.callTool<TypographyCleanReport>('smart_typography', args);
+    const report = await this.postSessionCommand<TypographyCleanReport>(
+      'smart-typography', smartTypographyArgs(opts), 'Smart typography failed',
+    );
     if (!opts.dryRun && report.substitutions > 0) this.invalidateCompiledUrls();
     return report;
   }

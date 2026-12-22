@@ -139,20 +139,18 @@ describe('LocalHttpQuireClient', () => {
     }
   });
 
-  it('reports a refused pattern and a PDF refusal of replace_text by code and reason', async () => {
+  it('reports a refused pattern and a PDF refusal of a replace by code and reason', async () => {
     const client = makeClient();
-    const refuse = (failure: object) => jsonResponse({
-      result: { isError: true, _meta: { quire_error: failure } },
-    });
+    const refuse = (failure: object) => jsonResponse(failure, 400);
     vi.stubGlobal('fetch', vi.fn()
       .mockResolvedValueOnce(jsonResponse({ result: {} }, 200, { 'Mcp-Session-Id': 'sid' }))
       .mockResolvedValueOnce(refuse({
-        code: 'invalid_input', message: 'not valid', reason: 'invalid_pattern', causes: ['unclosed group'],
+        code: 'invalid_input', error: 'not valid', reason: 'invalid_pattern', causes: ['unclosed group'],
       }))
       .mockResolvedValueOnce(refuse({
-        code: 'invalid_input', message: 'too complex', reason: 'pattern_too_complex', limit: 1_048_576,
+        code: 'invalid_input', error: 'too complex', reason: 'pattern_too_complex', limit: 1_048_576,
       }))
-      .mockResolvedValueOnce(refuse({ code: 'unsupported_for_pdf', message: 'pages are fixed' }))
+      .mockResolvedValueOnce(refuse({ code: 'unsupported_for_pdf', error: 'pages are fixed' }))
       .mockResolvedValue(new Response(null, { status: 204 })));
     const search = () => client.replaceText({
       find: '(', caseSensitive: false, regex: true, includeTitles: true, dryRun: true,
@@ -160,12 +158,15 @@ describe('LocalHttpQuireClient', () => {
     try {
       await client.init();
       const invalid = await search();
-      const [, request] = vi.mocked(fetch).mock.lastCall!;
-      expect(JSON.parse(String(request!.body)).params).toEqual({
-        name: 'replace_text',
-        arguments: { find: '(', case_sensitive: false, regex: true, include_titles: true, dry_run: true },
+      const [url, request] = vi.mocked(fetch).mock.lastCall!;
+      expect(String(url)).toBe('http://127.0.0.1:7420/api/replace-text');
+      expect(JSON.parse(String(request!.body))).toEqual({
+        find: '(',
+        options: { case_sensitive: false, regex: true, include_titles: true },
+        dry_run: true,
       });
       expect(invalid).toMatchObject({
+        message: 'not valid',
         code: 'invalid_input', detail: { reason: 'invalid_pattern', causes: ['unclosed group'] },
       });
       const complex = await search();
@@ -1002,6 +1003,8 @@ describe('LocalHttpQuireClient', () => {
       if (url.includes('/api/files/')) {
         return new Response(new Uint8Array([37, 80, 68, 70]), { status: 200 });
       }
+      if (url.endsWith('/api/replace-text')) return jsonResponse({ replacements: changes });
+      if (url.endsWith('/api/smart-typography')) return jsonResponse({ substitutions: changes });
       const req = JSON.parse(String(init?.body ?? '{}')) as {
         id: number;
         method: string;
@@ -1017,7 +1020,7 @@ describe('LocalHttpQuireClient', () => {
       if (name === 'compile_book') compiles += 1;
       const payload = name === 'compile_book'
         ? { download_url: `/api/files/pdf-${compiles}` }
-        : { state_version: 1, replacements: changes, substitutions: changes };
+        : { state_version: 1 };
       return jsonResponse({
         jsonrpc: '2.0',
         id: req.id,
@@ -1547,12 +1550,17 @@ describe('LocalHttpQuireClient', () => {
     }
   });
 
-  it('forwards dry-run split previews, page_kind, and expected_state_version over MCP', async () => {
+  it('forwards dry-run split previews, page_kind, and expected_state_version', async () => {
     const calls: Array<{ name: string; args: Record<string, unknown> }> = [];
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       if (url.endsWith('/mcp') && init?.method === 'DELETE') {
         return new Response(null, { status: 204 });
+      }
+      const route = /\/api\/(replace-text|smart-typography)$/.exec(url)?.[1];
+      if (route) {
+        calls.push({ name: route, args: JSON.parse(String(init?.body)) as Record<string, unknown> });
+        return jsonResponse({ state_version: 1 });
       }
       const req = JSON.parse(String(init?.body ?? '{}')) as {
         id: number;
@@ -1644,19 +1652,24 @@ describe('LocalHttpQuireClient', () => {
           },
         },
         {
-          name: 'replace_text',
+          name: 'replace-text',
           args: {
             find: 'a',
             replace: 'b',
-            case_sensitive: false,
-            include_titles: false,
+            options: {
+              case_sensitive: false,
+              include_titles: false,
+              whole_word: false,
+              regex: false,
+            },
             dry_run: false,
             expected_state_version: 8,
           },
         },
         {
-          name: 'smart_typography',
+          name: 'smart-typography',
           args: {
+            options: {},
             dry_run: false,
             expected_state_version: 9,
           },
@@ -1718,6 +1731,12 @@ describe('LocalHttpQuireClient', () => {
         uploadedFilenames.push(parsed.searchParams.get('filename') ?? '');
         return jsonResponse({ upload_id: `up-${uploadSeq++}` });
       }
+      const route = /\/api\/(replace-text|smart-typography)$/.exec(url)?.[1];
+      if (route) {
+        expect(new Headers(init?.headers).get('Mcp-Session-Id')).toBe('sid-w2a');
+        toolCalls.push({ name: route, args: JSON.parse(String(init?.body)) as Record<string, unknown> });
+        return jsonResponse({ state_version: 1 });
+      }
       throw new Error(`Unexpected URL: ${url}`);
     });
     vi.stubGlobal('fetch', fetchMock);
@@ -1761,6 +1780,8 @@ describe('LocalHttpQuireClient', () => {
         expectedStateVersion: 14,
       });
       await client.applySmartTypography({
+        scopeNodeIds: [2],
+        ownOnly: true,
         dryRun: false,
         captionPlacements: true,
         skip: [{ node_id: 2, block_index: 3, ordinal: 0 }],
@@ -1841,25 +1862,31 @@ describe('LocalHttpQuireClient', () => {
           },
         },
         {
-          name: 'replace_text',
+          name: 'replace-text',
           args: {
             find: '(foo)',
             replace: '$1bar',
-            case_sensitive: true,
-            regex: true,
+            options: {
+              case_sensitive: true,
+              regex: true,
+              include_titles: false,
+              caption_placements: true,
+              only: [{ node_id: 2, block_index: 0, ordinal: 1 }],
+            },
             dry_run: false,
-            include_titles: false,
-            caption_placements: true,
-            only: [{ node_id: 2, block_index: 0, ordinal: 1 }],
             expected_state_version: 14,
           },
         },
         {
-          name: 'smart_typography',
+          name: 'smart-typography',
           args: {
+            scope_node_ids: [2],
+            options: {
+              own_only: true,
+              caption_placements: true,
+              skip: [{ node_id: 2, block_index: 3, ordinal: 0 }],
+            },
             dry_run: false,
-            caption_placements: true,
-            skip: [{ node_id: 2, block_index: 3, ordinal: 0 }],
             expected_state_version: 15,
           },
         },

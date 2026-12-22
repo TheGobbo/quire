@@ -4,11 +4,9 @@ use std::ops::Range;
 
 use regex::Regex;
 
-use super::markup::MAX_MARKUP_BYTES;
 use super::{EditError, ReplaceOptions};
 use crate::model::bounds::MAX_FIND_REPLACE_CHARS;
 use crate::pattern;
-use crate::policy::MAX_REFERENCE_EXPANSION_BYTES;
 
 /// Stands in the text of a run where a note hangs. No match takes it in, and `.` stops at it as at
 /// the end of a line.
@@ -223,16 +221,6 @@ impl<'a> Finder<'a> {
         sizes
             .map(|matched| template.typed as i64 + template.references as i64 * matched as i64)
             .sum()
-    }
-
-    /// How many bytes [`Self::most_inserted`] may reach before the edit is refused unbuilt. The
-    /// text that references write is measured once built, so its estimate is held to a looser limit.
-    pub(super) fn scratch_limit(&self) -> i64 {
-        if self.template.as_ref().is_none_or(|t| t.references == 0) {
-            MAX_MARKUP_BYTES as i64
-        } else {
-            MAX_REFERENCE_EXPANSION_BYTES as i64
-        }
     }
 }
 

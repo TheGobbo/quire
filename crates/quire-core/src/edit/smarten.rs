@@ -9,10 +9,10 @@ use crate::model::{
 use super::EditError;
 use super::capacity::{EditBudget, EditGrowth};
 use super::replace::{
-    ChangeOccurrence, DiffMark, DiffSegment, SampleLocationKind, SampleWindow, SelectionFilter,
-    TypographyDiffSample, sample_location_kind_for_block,
+    ChangeOccurrence, DiffMark, SampleLocationKind, SampleWindow, SelectionFilter,
+    TypographyDiffSample, nodes_in_scope, sample_location_kind_for_block,
 };
-use super::samples::{CaptionTrim, SampleCursor, SampleText};
+use super::samples::{CaptionTrim, ListedChange, SampleCursor, SampleText, counted_title};
 use super::scoped_captions::CaptionScope;
 use super::{
     EditableImageCaption, ImageCaptionState, image_caption_state, masked_paired_image_at,
@@ -67,6 +67,7 @@ pub struct RuleSamplePair {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS), ts(optional_fields))]
 #[serde(deny_unknown_fields)]
 pub struct SmartTypographyOptions {
@@ -80,6 +81,11 @@ pub struct SmartTypographyOptions {
     #[serde(default)]
     #[cfg_attr(feature = "ts-rs", ts(as = "Option<_>", optional))]
     pub caption_placements: bool,
+    /// Read the title and blocks of the nodes in scope and nothing below them. A container without
+    /// blocks of its own otherwise stands for everything below it.
+    #[serde(default)]
+    #[cfg_attr(feature = "ts-rs", ts(as = "Option<_>", optional))]
+    pub own_only: bool,
     /// Specific change occurrences to exclude from this run.
     #[serde(default)]
     pub skip: Option<Vec<ChangeOccurrence>>,
@@ -121,7 +127,7 @@ pub struct TypographyCleanReport {
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 pub struct NodeTypographyCount {
     pub node_id: NodeId,
-    /// The title as it reads before this run.
+    /// The title as it reads before this run. A very long one ends in `…`.
     pub title: String,
     /// Blocks changed (the title is not counted here).
     pub blocks: usize,
@@ -199,10 +205,8 @@ fn smart_pass(
     samples: SampleWindow,
 ) -> Result<TypographyCleanReport, EditError> {
     let filter = SelectionFilter::new(opts.skip.as_deref(), opts.only.as_deref())?;
-    let expanded_scope: Option<HashSet<NodeId>> = match scope {
-        Some(ids) => Some(work.expand_node_ids(ids)?.into_iter().collect()),
-        None => None,
-    };
+    let expanded_scope: Option<HashSet<NodeId>> =
+        nodes_in_scope(work, scope, opts.own_only)?.map(|ids| ids.into_iter().collect());
 
     let mut captions = CaptionScope::new(
         work,
@@ -232,7 +236,7 @@ fn smart_pass(
         filter,
     );
     pass.write = !dry_run;
-    let mut cursor = SampleCursor::new(samples);
+    let mut cursor = SampleCursor::new(samples, &work.tree);
 
     #[allow(clippy::too_many_arguments)]
     fn walk(
@@ -250,7 +254,7 @@ fn smart_pass(
         for node in nodes {
             let is_container = !node.children.is_empty();
             let in_scope = scope.map(|s| s.contains(&node.id)).unwrap_or(true);
-            let title_before = node.title.clone();
+            let title_before = counted_title(&node.title);
             let mut node_subs = 0usize;
             let mut node_blocks = 0usize;
 
@@ -342,6 +346,10 @@ fn smart_pass(
             );
             let total_blocks = node_blocks + child_blocks;
             let total_subs = node_subs + child_subs;
+            if total_subs == 0 {
+                report.by_node.pop();
+                continue;
+            }
             report.by_node[slot_idx].blocks = total_blocks;
             report.by_node[slot_idx].substitutions = total_subs;
             subtree_blocks += total_blocks;
@@ -369,7 +377,6 @@ fn smart_pass(
     } else {
         captions.commit(image_overrides);
     }
-    report.by_node.retain(|n| n.substitutions > 0);
     report.samples_total = cursor.seen;
     for rule in SmartRule::ALL {
         let n = pass.by_rule[rule as usize];
@@ -570,20 +577,20 @@ impl SmartPass {
                 after: emitted.to_string(),
             });
         }
-        if let Some(trace) = self.trace.as_mut() {
-            trace.change(src.len() + emitted.len(), || DiffSegment {
-                text: src.to_string(),
-                after: Some(emitted.to_string()),
-                runs: Vec::new(),
+        if let Some(trace) = self.trace.as_mut().filter(|trace| !trace.is_full()) {
+            let mark = DiffMark {
+                leaf: self.leaf_path.clone(),
+                start: leaf_start,
+                end: leaf_end,
+            };
+            trace.change(ListedChange {
+                text: src,
+                after: Some(std::iter::once(emitted)),
+                runs: std::iter::empty(),
+                marks: std::iter::once((0, mark)),
                 rule: Some(rule),
-                ordinal: Some(ordinal),
-                plain_start: Some(plain_start),
-                plain_end: Some(plain_end),
-                marks: vec![DiffMark {
-                    leaf: self.leaf_path.clone(),
-                    start: leaf_start,
-                    end: leaf_end,
-                }],
+                ordinal,
+                plain: plain_start..plain_end,
             });
         }
     }

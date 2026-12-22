@@ -92,7 +92,7 @@ pub use replace::{
     ReplaceOptions, ReplaceReport, SampleLocationKind, SampleWindow, TypographyDiffSample,
     replace_text,
 };
-pub(crate) use replace::{replace_text_with_budget, search_text};
+pub(crate) use replace::{nodes_in_scope, replace_text_with_budget, search_text};
 pub use smarten::{
     NodeTypographyCount, RuleSamplePair, SmartRule, SmartTypographyOptions, TypographyCleanReport,
     apply_smart_typography, smarten_text, smarten_text_for_lang,

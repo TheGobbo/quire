@@ -8,8 +8,8 @@ import { QButton, QCheckbox, QInput, useSingleFlightDryRun } from '@/ui';
 import { QPopover } from '@/ui/QPopover';
 import { ChevronLeft, ChevronRight, Search, X } from '@/ui/icons';
 import {
-  buildChapterMarks, buildNodeMatchCounts, buildReviewGroups, changedFind, chapterOccurrences,
-  extractSampleOccurrences, readChapterMatches, sameFindOptions, sharedCaptionNodes,
+  buildChapterMarks, buildNodeMatchCounts, buildReviewGroups, changedFind, chapterOccurrences, countChanges,
+  listMatchAt, matchPosition, readChapterMatches, sameFindOptions, sharedCaptionNodes,
 } from '@/features/editReview/editReviewModel';
 import { useReviewSummary } from '@/features/editReview/EditScope';
 import styles from './RibbonFind.module.css';
@@ -57,12 +57,15 @@ export function RibbonFind() {
     {
       scan: RibbonFindScan;
       chapterId: number | null;
+      /** Go to the first or the last match of a chapter that is not open. */
       step?: 1 | -1;
+      /** Go to the match at `position` of the open chapter, which `report` does not list. */
+      jump?: { report: ReplaceReport; position: number };
     },
     RibbonFindResult | null
   >({
     generation: projectGen,
-    execute: async ({ scan, chapterId, step }) => {
+    execute: async ({ scan, chapterId, step, jump }) => {
       const { query } = scan;
       // A pattern is unfinished on most keystrokes, so its fault shows here and raises no notice.
       let fault: QuireError | undefined;
@@ -71,32 +74,29 @@ export function RibbonFind() {
         const report = await search({ ...query, dryRun: true, samples: { limit: 0 } });
         return report || fault ? { scan, report, fault, chapterId } : null;
       }
-      // Every match of the open chapter, so Text view marks and stepping reach past one page.
+      // Every block of the open chapter with a match, so marks and stepping reach past one page.
       const run = runTokenRef.current;
-      const report = await readChapterMatches(
-        search,
-        query,
-        chapterId,
-        CHAPTER_PAGE_SIZE,
-        () => run !== runTokenRef.current,
-        sharedCaptionNodes(storeApi.getState().images).has(chapterId),
-      );
-      if (run !== runTokenRef.current) return null;
+      const superseded = () => run !== runTokenRef.current;
+      const keepScope = sharedCaptionNodes(storeApi.getState().images).has(chapterId);
+      const report = jump?.report ??
+        await readChapterMatches(search, query, chapterId, CHAPTER_PAGE_SIZE, superseded, keepScope);
+      if (superseded()) return null;
       if (!report) return fault ? { scan, report, fault, chapterId } : null;
-      if (step) {
-        // The first or last sample identifies the destination block without loading other chapters.
-        const sample = report.samples.at(step === 1 ? 0 : -1);
-        const match = sample && extractSampleOccurrences(sample).at(step === 1 ? 0 : -1);
-        if (match) {
-          const now = storeApi.getState();
-          if (now.projectGen !== projectGen || now.activeModal || now.structure?.state_version !== scan.version ||
-            now.selectedNodeId !== selectedNodeId || now.editTool.findQuery !== query.find ||
-            !sameFindOptions(now.editTool, query)) return null;
-          patchEditTool({ currentOccurrenceKey: match.key });
-          void jumpToBlock(chapterId, match.blockIndex ?? 0);
-        }
+      // The report can hold too many matches to list, so read the part with the one to go to. A new
+      // scan keeps the one it was on.
+      const position = jump?.position ?? (step === 1 ? 1 : step === -1 ? countChanges(report.samples)
+        : matchPosition(report.samples, storeApi.getState().editTool.currentOccurrenceKey));
+      const found = position ? await listMatchAt(search, query, chapterId, report, position, keepScope) : null;
+      if (superseded()) return null;
+      if (position && (step || jump)) {
+        const now = storeApi.getState();
+        if (!found || now.projectGen !== projectGen || now.activeModal ||
+          now.structure?.state_version !== scan.version || now.selectedNodeId !== selectedNodeId ||
+          now.editTool.findQuery !== query.find || !sameFindOptions(now.editTool, query)) return null;
+        patchEditTool({ currentOccurrenceKey: found.match.key });
+        if (step) void jumpToBlock(chapterId, found.match.blockIndex ?? 0);
       }
-      return { scan, report, chapterId };
+      return { scan, report: found?.report ?? report, chapterId };
     },
   });
 
@@ -153,14 +153,12 @@ export function RibbonFind() {
     };
   }, [isShown, structure, findQuery, scan, scanCurrent, activeNodeId, reset, run, cancel, patchEditTool]);
 
-  const occurrences = useMemo(
-    () => chapterOccurrences(dryRun.data?.report?.samples.filter((s) => s.node_id === activeNodeId) ?? []),
+  const samples = useMemo(
+    () => dryRun.data?.report?.samples.filter((s) => s.node_id === activeNodeId) ?? [],
     [dryRun.data, activeNodeId],
   );
-
-  const selected = occurrences.findIndex((occ) => occ.key === editTool.currentOccurrenceKey);
-  const matchIndex = selected >= 0 ? selected : occurrences.length ? 0 : -1;
-  const currentOcc = occurrences[matchIndex];
+  const occurrences = useMemo(() => chapterOccurrences(samples), [samples]);
+  const currentOcc = occurrences.find((occ) => occ.key === editTool.currentOccurrenceKey) ?? occurrences[0];
 
   // Sync counts and active-chapter inline marks into store for LeftPane + TextEditView.
   useEffect(() => {
@@ -199,21 +197,23 @@ export function RibbonFind() {
   const ready = isShown && scanCurrent && !dryRun.pending;
   const canStep = ready && totalMatches > 0;
   const stepMatch = (delta: 1 | -1) => {
-    if (!canStep || !dryRun.data || !groups.length) return;
-    const next = matchIndex < 0 && delta < 0 ? occurrences.length - 1 : matchIndex + delta;
-    if (!occurrences[next] && (groups.length > 1 || groupIndex < 0)) {
-      // The sampled chapter can sit between matches, including outside the loaded tree.
-      const before = report?.preceding_match_nodes ?? 0;
-      const index = groupIndex >= 0 ? groupIndex + delta : delta === 1 ? before : before - 1;
-      const target = groups[(index + groups.length) % groups.length];
-      run({ scan, chapterId: target.nodeId, step: delta });
-      return;
+    if (!canStep || !report || !groups.length) return;
+    const last = countChanges(samples);
+    let position = currentOcc ? currentOcc.position + delta : 0;
+    if (position < 1 || position > last) {
+      if (groups.length > 1 || groupIndex < 0) {
+        // The sampled chapter can sit between matches, including outside the loaded tree.
+        const before = report.preceding_match_nodes ?? 0;
+        const index = groupIndex >= 0 ? groupIndex + delta : delta === 1 ? before : before - 1;
+        const target = groups[(index + groups.length) % groups.length];
+        run({ scan, chapterId: target.nodeId, step: delta });
+        return;
+      }
+      position = delta === 1 ? 1 : last;
     }
-    const count = occurrences.length;
-    const match = occurrences[(next + count) % count];
-    if (match) {
-      patchEditTool({ currentOccurrenceKey: match.key, findStep: editTool.findStep + 1 });
-    }
+    const match = occurrences.find((occ) => occ.position === position);
+    if (match) patchEditTool({ currentOccurrenceKey: match.key, findStep: editTool.findStep + 1 });
+    else run({ scan, chapterId: activeNodeId, jump: { report, position } });
   };
 
   const count = ready && report && findQuery ? t('edit.findOfTotal', {

@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
+import type { StructurePolicy } from '@/client/types';
 import { createStudioStore } from './createStudioStore';
 import { makeFile } from './testHarness';
 import { useInProcessWorker } from './testRealCore';
@@ -13,17 +14,22 @@ describe('Find & Replace on the real engine', () => {
     dispose = null;
   });
 
-  it('keeps Redo, the compiled book and the notices when a replacement puts back what it found', async () => {
+  /** A Studio with `source` as its book. */
+  async function open(source: string, structure?: StructurePolicy) {
     const { WasmWorkerQuireClient } = await import('@/client/wasmClient');
-    const handle = createStudioStore({
-      createClient: async () => new WasmWorkerQuireClient(),
-      localStorage: null,
-      sessionStorage: null,
-    });
+    const client = new WasmWorkerQuireClient();
+    const importManuscript = client.importManuscript.bind(client);
+    client.importManuscript = (name, bytes) => importManuscript(name, bytes, structure);
+    const handle = createStudioStore({ createClient: async () => client, localStorage: null, sessionStorage: null });
     dispose = handle.dispose;
     const state = handle.store.getState;
     await state().connectClient();
-    await state().importManuscript(makeFile('pier.md', '# Pier\n\nThe *tide* turned.\n\nA lamp burned.'));
+    await state().importManuscript(makeFile('pier.md', source));
+    return state;
+  }
+
+  it('keeps Redo, the compiled book and the notices when a replacement puts back what it found', async () => {
+    const state = await open('# Pier\n\nThe *tide* turned.\n\nA lamp burned.');
     await state().editBlock(1, 1, { newText: 'A lamp went out.' });
     await state().undo();
     await state().compileActiveVolume();
@@ -64,5 +70,29 @@ describe('Find & Replace on the real engine', () => {
     expect(await engine()).toMatchObject({ redo_depth: 0 });
     expect(state().toasts.at(-1)).toMatchObject({ tone: 'ok' });
     expect(state().compiledPdfBytes).toBeNull();
+  }, TIMEOUT_MS);
+
+  it('edits the text of a part alone while a chapter below it has an unsaved draft', async () => {
+    const state = await open('# Pier\n\nLow tide...\n\n## Lamp\n\nHigh tide...', 'h1_parts_h2_chapters');
+    await state().selectNode(2, true);
+    const draft = { value: 'High water.', format: 'plain' } as const;
+    state().setTextDraft('2:0', draft);
+    const texts = async () => Promise.all([1, 2].map(async (node) =>
+      (await state().client!.readChapter(node)).blocks.map((block) => block.text)));
+    const scope = { scopeNodeIds: [1], dryRun: false };
+    const edits = [
+      (ownOnly?: boolean) => state().replaceText({
+        ...scope, ownOnly, find: 'tide', replace: 'sea', caseSensitive: false, includeTitles: true,
+      }),
+      (ownOnly?: boolean) => state().applySmartTypography({ ...scope, ownOnly }),
+    ];
+    for (const [i, left] of ['Low sea...', 'Low sea…'].entries()) {
+      // The whole part would write under the draft.
+      expect(await edits[i]!()).toBeNull();
+      expect(state().toasts.at(-1)).toMatchObject({ tone: 'warn' });
+      expect(await edits[i]!(true)).not.toBeNull();
+      expect(await texts()).toEqual([[left], ['High tide...']]);
+      expect(state().textDrafts['2:0']).toMatchObject(draft);
+    }
   }, TIMEOUT_MS);
 });

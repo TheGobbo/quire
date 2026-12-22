@@ -79,6 +79,7 @@ export type {
   ApplyPresetArgs,
   ApplyReplaceManuscriptArgs,
   AssetBatchApplyReport,
+  AssetBatchDpi,
   AssetBatchRow,
   AccentTargets,
   AccentTargetsPatch,
@@ -337,34 +338,33 @@ export interface EditBlockOptions {
   expectedStateVersion?: number;
 }
 
-export interface ReplaceTextOptions {
+/** What a reviewed text edit covers. */
+export interface TextEditScope {
   captionPlacements?: boolean;
   scopeNodeIds?: number[];
+  /** Only the title and text of the nodes in scope, without the chapters below them. */
+  ownOnly?: boolean;
+  samples?: SampleWindow;
+  skip?: ChangeOccurrence[];
+  only?: ChangeOccurrence[];
+  dryRun: boolean;
+  expectedStateVersion?: number;
+}
+
+export interface ReplaceTextOptions extends TextEditScope {
   find: string;
   /** Left out, this is a search: the report lists every match, and `dryRun` must be set. */
   replace?: string;
   caseSensitive: boolean;
-  dryRun: boolean;
   includeTitles: boolean;
   wholeWord?: boolean;
   /** Read `find` as a regular expression, and `$1` and `$$` in `replace` as a group and a dollar sign. */
   regex?: boolean;
-  samples?: SampleWindow;
-  skip?: ChangeOccurrence[];
-  only?: ChangeOccurrence[];
-  expectedStateVersion?: number;
 }
 
-export interface SmartTypographyOptions {
-  captionPlacements?: boolean;
-  scopeNodeIds?: number[];
-  dryRun: boolean;
+export interface SmartTypographyOptions extends TextEditScope {
   /** Rules to run; omitted runs every rule. */
   rules?: SmartRule[];
-  samples?: SampleWindow;
-  skip?: ChangeOccurrence[];
-  only?: ChangeOccurrence[];
-  expectedStateVersion?: number;
 }
 
 export interface StagedBatchFilePayload {

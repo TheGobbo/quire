@@ -1235,7 +1235,11 @@ block_start?: number | null,
 /**
  * Optional exclusive ending block index filter.
  */
-block_end?: number | null, };
+block_end?: number | null, 
+/**
+ * Changes of the window's first item to leave out before the first one it lists.
+ */
+occurrence_offset?: number, };
 
 export type DiffMark = { 
 /**
@@ -1278,7 +1282,12 @@ plain_end?: number | null,
 /**
  * Exact inline AST leaf positions touched by this change.
  */
-marks?: Array<DiffMark>, };
+marks?: Array<DiffMark>, 
+/**
+ * The change is too large to list whole. Its text, result, runs and marks stop after the first
+ * characters, and `plain_end` is still where all of it ends.
+ */
+clipped?: boolean, };
 
 export type SampleLocationKind = "title" | "paragraph" | "heading" | "blockquote" | "list" | "table" | "preformatted" | "caption" | "caption_override";
 
@@ -1293,9 +1302,13 @@ block_index?: number | null,
 location_kind: SampleLocationKind, before: string, after: string, 
 /**
  * Changes in the whole item, or matches of a search. `segments` can list fewer of them when a
- * report would grow too large, always the first ones.
+ * report would grow too large, always the next ones after `occurrence_offset`.
  */
 count: number, 
+/**
+ * Changes of the item before the first one listed, which the window asked to leave out.
+ */
+occurrence_offset?: number, 
 /**
  * Smart-typography rules that change this block.
  */
@@ -1307,7 +1320,7 @@ segments?: Array<DiffSegment>, };
 
 export type NodeMatchCount = { node_id: NodeId, 
 /**
- * The title as it reads before this run.
+ * The title as it reads before this run. A very long one ends in `…`.
  */
 title: string, count: number, 
 /**
@@ -1349,7 +1362,7 @@ export type RuleSamplePair = { before: string, after: string, };
 
 export type NodeTypographyCount = { node_id: NodeId, 
 /**
- * The title as it reads before this run.
+ * The title as it reads before this run. A very long one ends in `…`.
  */
 title: string, 
 /**
@@ -1548,6 +1561,8 @@ projected_delta_bytes: number,
  */
 over_limit_bytes: number, rows: Array<AssetBatchRow>, };
 
+export type AssetBatchDpi = { asset_id: AssetId, dpi_before?: number | null, severity_before?: DpiSeverity | null, dpi_after?: number | null, severity_after?: DpiSeverity | null, };
+
 export type AssetBatchSelectionReport = { batch_id: string, state_version: number, 
 /**
  * Signed change in required uncompressed bytes, including replacement metadata.
@@ -1556,7 +1571,11 @@ projected_delta_bytes: number,
 /**
  * Additional bytes over the project.json or total limit for the selected rows.
  */
-over_limit_bytes: number, };
+over_limit_bytes: number, 
+/**
+ * Every matched illustration of the batch, selected or not, in the order of its rows.
+ */
+dpi: Array<AssetBatchDpi>, };
 
 export type AssetBatchApplyReport = { replaced_count: number, replaced_asset_ids: Array<AssetId>, diagnostics: Array<ImageDiagnostic>, state_version: number, warnings?: Array<string>, structured_warnings?: Array<StructuredWarning>, };
 
@@ -2561,6 +2580,11 @@ regex?: boolean, samples?: SampleWindow,
  */
 caption_placements?: boolean, 
 /**
+ * Read the title and blocks of the nodes in scope and nothing below them. A container without
+ * blocks of its own otherwise stands for everything below it.
+ */
+own_only?: boolean, 
+/**
  * Specific change occurrences to exclude from this run.
  */
 skip?: Array<ChangeOccurrence>, 
@@ -2578,6 +2602,11 @@ rules?: Array<SmartRule>, samples?: SampleWindow,
  * Match each placement of a shared image caption independently.
  */
 caption_placements?: boolean, 
+/**
+ * Read the title and blocks of the nodes in scope and nothing below them. A container without
+ * blocks of its own otherwise stands for everything below it.
+ */
+own_only?: boolean, 
 /**
  * Specific change occurrences to exclude from this run.
  */
@@ -2597,11 +2626,15 @@ export type JoinParagraphArgs = { node_id: NodeId, block_index: number, expected
 
 export type MoveFigureArgs = { node_id: NodeId, block_index: number, direction: MoveDirection, expected_state_version?: number, };
 
-export type EditTextCommand = { "edit_block": { node_id: NodeId, block_index: number, new_text?: string, format?: TextFormat, align?: BlockAlignPatch, expected_state_version?: number, } } | { "delete_blocks": { node_id: NodeId, block_indices: Array<number>, expected_state_version?: number, } } | { "replace": { scope_node_ids?: Array<NodeId>, find: string, 
+export type ReplaceTextArgs = { scope_node_ids?: Array<NodeId>, find: string, 
 /**
  * Left out, this is a search: the report lists every match, and `dry_run` must be set.
  */
-replace?: string, options: ReplaceOptions, dry_run: boolean, expected_state_version?: number, } } | { "smart_typography": { scope_node_ids?: Array<NodeId>, options: SmartTypographyOptions, dry_run: boolean, expected_state_version?: number, } };
+replace?: string, options: ReplaceOptions, dry_run: boolean, expected_state_version?: number, };
+
+export type SmartTypographyArgs = { scope_node_ids?: Array<NodeId>, options: SmartTypographyOptions, dry_run: boolean, expected_state_version?: number, };
+
+export type EditTextCommand = { "edit_block": { node_id: NodeId, block_index: number, new_text?: string, format?: TextFormat, align?: BlockAlignPatch, expected_state_version?: number, } } | { "delete_blocks": { node_id: NodeId, block_indices: Array<number>, expected_state_version?: number, } } | { "replace": ReplaceTextArgs } | { "smart_typography": SmartTypographyArgs };
 
 export type InspectImagesArgs = { volume_id: number, };
 

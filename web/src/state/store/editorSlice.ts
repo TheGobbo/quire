@@ -4,7 +4,6 @@ import {
   QuireError,
   type AssetBatchApplyReport,
   type AssetBatchStageReport,
-  type ChangeOccurrence,
   type ChapterPreview,
   type HistoryScope,
   type ImageDiagnostic,
@@ -15,6 +14,7 @@ import {
   type ReplaceReport,
   type SmartTypographyOptions,
   type StagedBatchFilePayload,
+  type TextEditScope,
   type TextFormat,
 } from '@/client/types';
 import {
@@ -518,10 +518,7 @@ export function createEditorSlice(
     }
   };
 
-  const hasConflictingTextDraftsForScope = (
-    scopeNodeIds?: readonly number[],
-    only?: readonly ChangeOccurrence[],
-  ): boolean => {
+  const hasConflictingTextDraftsForScope = ({ scopeNodeIds, ownOnly, only }: TextEditScope): boolean => {
     const draftKeys = Object.keys(get().textDrafts);
     if (draftKeys.length === 0) return false;
     if (only && only.length > 0) {
@@ -541,7 +538,7 @@ export function createEditorSlice(
     const targetSet = new Set(scopeNodeIds);
     const expanded = new Set<number>(scopeNodeIds);
     const tree = get().structure?.tree;
-    if (tree) {
+    if (tree && !ownOnly) {
       collectSubtreeNodeIds(tree, targetSet, expanded);
     }
     return draftKeys.some((key) => {
@@ -1896,14 +1893,14 @@ export function createEditorSlice(
     deleteBlocks: (nodeId, indices) => removeBlocks(nodeId, indices, true),
 
     replaceText: async (opts, onPatternFault) => {
-      if (!opts.dryRun && hasConflictingTextDraftsForScope(opts.scopeNodeIds, opts.only)) {
+      if (!opts.dryRun && hasConflictingTextDraftsForScope(opts)) {
         h.pushToast('warn', deps.i18n.t('toast.replaceBlockedByDrafts'));
         return null;
       }
       return h.runAction(
         async (client) => {
           const gen = get().projectGen;
-          if (!opts.dryRun && hasConflictingTextDraftsForScope(opts.scopeNodeIds, opts.only)) {
+          if (!opts.dryRun && hasConflictingTextDraftsForScope(opts)) {
             h.pushToast('warn', deps.i18n.t('toast.replaceBlockedByDrafts'));
             return null;
           }
@@ -1941,14 +1938,14 @@ export function createEditorSlice(
     },
 
     applySmartTypography: async (opts: SmartTypographyOptions) => {
-      if (!opts.dryRun && hasConflictingTextDraftsForScope(opts.scopeNodeIds, opts.only)) {
+      if (!opts.dryRun && hasConflictingTextDraftsForScope(opts)) {
         h.pushToast('warn', deps.i18n.t('toast.smartTypographyBlockedByDrafts'));
         return null;
       }
       return h.runAction(
         async (client) => {
           const gen = get().projectGen;
-          if (!opts.dryRun && hasConflictingTextDraftsForScope(opts.scopeNodeIds, opts.only)) {
+          if (!opts.dryRun && hasConflictingTextDraftsForScope(opts)) {
             h.pushToast('warn', deps.i18n.t('toast.smartTypographyBlockedByDrafts'));
             return null;
           }

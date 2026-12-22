@@ -5,9 +5,10 @@
 use std::ops::Range;
 
 use super::finder::{Finder, Hit, NOTE_MARK, Part};
+use super::markup::{MAX_MARKUP_BYTES, MarkupParseError, check_markup_size, leaf_markup_bytes};
 use super::plain_text_of_inlines;
-use super::replace::{DiffMark, DiffRun, DiffSegment};
-use super::samples::SampleText;
+use super::replace::{DiffMark, DiffRun};
+use super::samples::{ListedChange, SampleText};
 use super::splice::compute_diff_hunks;
 use crate::model::{Inline, expand_tabs_from, normalize_inlines, normalize_preformatted};
 
@@ -96,9 +97,17 @@ pub(super) struct RunPlan<'a> {
     scopes: Vec<Scope<'a>>,
     changes: Vec<Change>,
     preformatted: bool,
-    /// Plain text around changes that goes with them, in order: the brackets of a note that loses
-    /// all its text, and a blank edge that such a note leaves in preformatted text.
-    lost: Vec<Range<usize>>,
+    /// Text around changes that goes with them, in order.
+    lost: Vec<Lost>,
+}
+
+/// A bracket of a note that loses all its text, or a blank edge that such a note leaves in
+/// preformatted text.
+struct Lost {
+    /// Where it stands in the plain text of the run.
+    at: Range<usize>,
+    /// Its characters in the prose. The bracket of a note has none.
+    chars: Range<usize>,
 }
 
 /// Fast pre-check so runs without a match skip flattening completely.
@@ -180,31 +189,85 @@ impl<'a> RunMatches<'a> {
         (!matches.is_empty()).then_some(Self { scopes, matches })
     }
 
-    /// Bytes of the text that the matches take in.
-    pub(super) fn text_bytes(&self) -> i64 {
-        (self.matches.iter()).map(|m| m.hit.bytes() as i64).sum()
+    /// Refuses matches that alone become more markup than a block may hold and than it holds now,
+    /// before any of that is built. Runs of the block that are done take `settled` bytes, and
+    /// `present` is what the whole block takes before the edit.
+    pub(super) fn check_size(
+        &self,
+        finder: &Finder,
+        settled: i64,
+        present: impl FnOnce() -> i64,
+    ) -> Result<(), MarkupParseError> {
+        let limit = MAX_MARKUP_BYTES as i64;
+        // The exact size reads the groups of every match, and few edits come near the limit.
+        if settled + self.most_inserted(finder) <= limit {
+            return Ok(());
+        }
+        let limit = present().max(limit);
+        let size = settled + self.written_bytes(finder, limit - settled);
+        if size > limit {
+            check_markup_size(size)?;
+        }
+        Ok(())
     }
 
     /// The most bytes that the matches become. A group puts the readings over its text back with it.
-    pub(super) fn most_inserted(&self, finder: &Finder) -> i64 {
+    fn most_inserted(&self, finder: &Finder) -> i64 {
         finder.most_inserted(self.matches.iter().map(|m| {
             let readings = self.scopes[m.scope].reading_bytes(m.chars.clone());
             m.hit.bytes() + readings
         }))
     }
 
+    /// Bytes of markup that the matches type and put back, counted until they pass `limit`. Lists
+    /// around the text are left out, so the edited run never takes less. Every stretch of a result
+    /// has at least one of these bytes.
+    fn written_bytes(&self, finder: &Finder, limit: i64) -> i64 {
+        let mut bytes = 0;
+        for m in &self.matches {
+            let scope = &self.scopes[m.scope];
+            // Text put back goes on from the text put back before it, or from the text before the
+            // match.
+            let mut end = m.chars.start;
+            for part in finder.replacement(scope.searched(), m.hit) {
+                bytes += match part {
+                    Part::Typed(text) => leaf_markup_bytes(None, text),
+                    Part::Source(source) => {
+                        let chars = scope.chars_at(source);
+                        let kept = scope.kept_bytes(chars.clone(), end);
+                        end = chars.end;
+                        kept
+                    }
+                };
+                if bytes > limit {
+                    return bytes;
+                }
+            }
+        }
+        bytes
+    }
+
     /// Works out what each match becomes. Matches that leave the run as it is are no changes, and
     /// `None` when there is no other.
     pub(super) fn plan(self, finder: &Finder, preformatted: bool) -> Option<RunPlan<'a>> {
         let Self { scopes, matches } = self;
-        let changes = (matches.into_iter())
-            .map(|m| Change {
-                ordinal: m.ordinal,
-                scope: m.scope,
-                result: (!finder.is_search()).then(|| scopes[m.scope].result_of(finder, &m)),
-                chars: m.chars,
+        let changes: Vec<Change> = (matches.into_iter())
+            .filter_map(|m| {
+                let result = match finder.is_search() {
+                    true => None,
+                    false => Some(scopes[m.scope].result_of(finder, &m)?),
+                };
+                Some(Change {
+                    ordinal: m.ordinal,
+                    scope: m.scope,
+                    chars: m.chars,
+                    result,
+                })
             })
             .collect();
+        if changes.is_empty() {
+            return None;
+        }
         let mut plan = RunPlan {
             scopes,
             changes,
@@ -218,12 +281,13 @@ impl<'a> RunMatches<'a> {
             let emptied = plan.emptied_notes();
             for scope in (plan.scopes.iter().zip(&emptied)).filter_map(|(s, e)| e.then_some(s)) {
                 let Range { start, end } = scope.span;
-                plan.lost.extend([start..start + 2, end - 1..end]);
+                let brackets = [start..start + 2, end - 1..end];
+                (plan.lost).extend(brackets.map(|at| Lost { at, chars: 0..0 }));
             }
             if preformatted {
                 plan.trim_blank_edges(&emptied);
             }
-            plan.lost.sort_by_key(|lost| lost.start);
+            plan.lost.sort_by_key(|lost| lost.at.start);
             let scopes = &plan.scopes;
             (plan.changes).retain(|change| scopes[change.scope].is_changed_by(change));
             if plan.cancels_out() {
@@ -353,8 +417,15 @@ impl<'a> Scope<'a> {
         &self.leaves[leaf as usize]
     }
 
+    /// The characters at `bytes` of the text a search reads.
+    fn chars_at(&self, bytes: Range<usize>) -> Range<usize> {
+        let notes = self.leading_notes();
+        let char = |byte| self.chars.partition_point(|c| c.byte < notes + byte);
+        char(bytes.start)..char(bytes.end)
+    }
+
     /// `chars` cut where one leaf ends and the next begins.
-    fn by_leaf(&self, chars: Range<usize>) -> impl Iterator<Item = (u32, Range<usize>)> {
+    fn by_leaf(&self, chars: Range<usize>) -> impl Iterator<Item = (u32, Range<usize>)> + Clone {
         let mut start = chars.start;
         self.chars[chars]
             .chunk_by(|a, b| a.leaf == b.leaf)
@@ -371,6 +442,20 @@ impl<'a> Scope<'a> {
             .map(|(leaf, _)| match self.leaf(leaf).inline {
                 Inline::Ruby { annotation, .. } => annotation.len(),
                 _ => 0,
+            })
+            .sum()
+    }
+
+    /// Bytes of markup that `chars` take where they are put back after the character before `end`.
+    /// They need no tags and no reading as far as they go on from it in its leaf.
+    fn kept_bytes(&self, chars: Range<usize>, end: usize) -> i64 {
+        let again = chars.start < end;
+        let mut before = end.checked_sub(1).map(|last| self.leaf_at(last));
+        (self.by_leaf(chars))
+            .map(|(leaf, chars)| {
+                let goes_on = before.take() == Some(leaf) && self.joins(Place::Leaf(leaf), again);
+                let leaf = (!goes_on).then(|| self.leaf(leaf).inline);
+                leaf_markup_bytes(leaf, self.text_of(chars))
             })
             .sum()
     }
@@ -463,9 +548,8 @@ impl<'a> Scope<'a> {
     }
 
     /// What `m` becomes: the text its groups caught, as it is formatted there, and the text typed
-    /// around it.
-    fn result_of(&self, finder: &Finder, m: &Match) -> Vec<Piece> {
-        let notes = self.leading_notes();
+    /// around it. `None` when that is all of the match and nothing else.
+    fn result_of(&self, finder: &Finder, m: &Match) -> Option<Vec<Piece>> {
         let mut kept: Vec<Range<usize>> = Vec::new();
         let mut typed = vec![String::new()];
         for part in finder.replacement(self.searched(), m.hit) {
@@ -473,8 +557,7 @@ impl<'a> Scope<'a> {
             match part {
                 Part::Typed(text) => last.push_str(text),
                 Part::Source(bytes) => {
-                    let char = |byte| self.chars.partition_point(|c| c.byte < notes + byte);
-                    let chars = char(bytes.start)..char(bytes.end);
+                    let chars = self.chars_at(bytes);
                     match kept.last_mut() {
                         Some(k) if last.is_empty() && k.end == chars.start => k.end = chars.end,
                         _ => {
@@ -484,6 +567,9 @@ impl<'a> Scope<'a> {
                     }
                 }
             }
+        }
+        if typed.iter().all(String::is_empty) && matches!(&kept[..], [all] if *all == m.chars) {
+            return None;
         }
 
         // Text caught in the order it is put back leaves gaps, and what is typed between takes
@@ -525,7 +611,7 @@ impl<'a> Scope<'a> {
                 out.keep(k.clone(), before.is_some_and(|b| k.start < b.end));
             }
         }
-        out.pieces
+        Some(out.pieces)
     }
 
     /// Whether the characters on both sides of `char` belong to one ruby.
@@ -974,7 +1060,10 @@ impl RunPlan<'_> {
             }
             lost.extend(untaken);
             let scope = &self.scopes[0];
-            (self.lost).extend(lost.into_iter().map(|chars| scope.run_offsets(chars)));
+            self.lost.extend(lost.into_iter().map(|chars| Lost {
+                at: scope.run_offsets(chars.clone()),
+                chars,
+            }));
         }
     }
 
@@ -1002,26 +1091,28 @@ impl RunPlan<'_> {
             }
             let scope = &self.scopes[change.scope];
             let Range { mut start, mut end } = scope.run_offsets(change.chars.clone());
-            let mut before = Vec::new();
-            while let Some(lost) = lost.next_if(|lost| lost.start < start) {
+            // A note that goes is next to the changes that empty it, and a blank edge next to that.
+            let (mut before, mut after) = (Vec::new(), Vec::new());
+            while let Some(lost) = lost.next_if(|lost| lost.at.start < start) {
                 before.push(lost);
             }
-            for lost in before.into_iter().rev() {
-                if lost.end == start {
-                    start = lost.start;
-                }
+            start = before.first().map_or(start, |lost| lost.at.start);
+            while let Some(lost) = lost.next_if(|lost| lost.at.start == end) {
+                end = lost.at.end;
+                after.push(lost);
             }
-            while let Some(lost) = lost.next_if(|lost| lost.start == end) {
-                end = lost.end;
-            }
+            let marks_of = |lost: &Lost| self.scopes[0].marks(lost.chars.clone(), start, path);
             sample.same(take(start));
-            let source = take(end);
-            let result: usize = (change.result.iter().flatten()).map(|p| p.text.len()).sum();
-            sample.change(source.len() + result, || DiffSegment {
-                text: source.to_string(),
-                plain_start: Some(offset + start),
-                plain_end: Some(offset + end),
-                ..scope.segment(change, path)
+            sample.change(ListedChange {
+                text: take(end),
+                after: (change.result.as_deref()).map(|r| r.iter().map(|p| p.text.as_str())),
+                runs: scope.runs(change, before.is_empty(), path),
+                marks: (before.iter().copied().flat_map(marks_of))
+                    .chain(scope.marks(change.chars.clone(), start, path))
+                    .chain(after.iter().copied().flat_map(marks_of)),
+                rule: None,
+                ordinal: change.ordinal,
+                plain: offset + start..offset + end,
             });
         }
         sample.same(rest);
@@ -1111,46 +1202,52 @@ impl Scope<'_> {
         self.chars[chars.start].run_offset..self.chars[last].run_offset + width
     }
 
-    /// The marks and the result of `change`, addressed from its block by `path`.
-    fn segment(&self, change: &Change, path: &[usize]) -> DiffSegment {
-        let from_block = |inner: &[usize]| [path, inner].concat();
-        let marks = (self.by_leaf(change.chars.clone()))
-            .map(|(leaf, chars)| {
-                let start = self.chars[chars.start].leaf_offset;
-                DiffMark {
-                    leaf: from_block(&self.leaf(leaf).path),
-                    start,
-                    end: start + self.run_offsets(chars).len(),
-                }
-            })
-            .collect();
-        let result = change.result.as_deref();
-        // The first leaf shows a result that is all in it, or all in the place of a line break.
-        let in_first_leaf = match result {
-            None | Some([]) => true,
-            Some([only]) => only.place == self.place_of(change.chars.start),
-            Some(_) => false,
+    /// The marks of `chars`, addressed from their block by `path`. Each comes with the UTF-16 units
+    /// between it and `from` in the plain text of the run.
+    fn marks(
+        &self,
+        chars: Range<usize>,
+        from: usize,
+        path: &[usize],
+    ) -> impl Iterator<Item = (usize, DiffMark)> + Clone {
+        self.by_leaf(chars).map(move |(leaf, chars)| {
+            let start = self.chars[chars.start].leaf_offset;
+            let at = self.run_offsets(chars);
+            let mark = DiffMark {
+                leaf: [path, &self.leaf(leaf).path].concat(),
+                start,
+                end: start + at.len(),
+            };
+            (at.start - from, mark)
+        })
+    }
+
+    /// Where the result of `change` goes, addressed from its block by `path`. Nothing is listed when
+    /// its first mark is in the leaf that shows all of it, or on the line break it takes the place
+    /// of. `first` tells that the change itself has that mark.
+    fn runs(
+        &self,
+        change: &Change,
+        first: bool,
+        path: &[usize],
+    ) -> impl Iterator<Item = DiffRun> + Clone {
+        let result = change.result.as_deref().unwrap_or_default();
+        let place = self.place_of(change.chars.start);
+        let listed = match result {
+            [only] if first && only.place == place => &[],
+            _ => result,
         };
-        let runs = result.filter(|_| !in_first_leaf).unwrap_or_default();
-        DiffSegment {
-            text: String::new(),
-            after: result.map(|r| r.iter().map(|p| p.text.as_str()).collect()),
-            runs: (runs.iter())
-                .map(|piece| DiffRun {
-                    path: from_block(match piece.place {
-                        Place::Leaf(leaf) => &self.leaf(leaf).path,
-                        Place::List(list) => &self.lists[list as usize].path,
-                        Place::TypedBreak => &self.lists[0].path,
-                    }),
-                    text: piece.text.clone(),
-                    line_break: self.is_break(piece.place),
-                })
-                .collect(),
-            rule: None,
-            ordinal: Some(change.ordinal),
-            plain_start: None,
-            plain_end: None,
-            marks,
-        }
+        listed.iter().map(move |piece| {
+            let inner = match piece.place {
+                Place::Leaf(leaf) => &self.leaf(leaf).path,
+                Place::List(list) => &self.lists[list as usize].path,
+                Place::TypedBreak => &self.lists[0].path,
+            };
+            DiffRun {
+                path: [path, inner].concat(),
+                text: piece.text.clone(),
+                line_break: self.is_break(piece.place),
+            }
+        })
     }
 }

@@ -18,15 +18,13 @@ export async function whilePending(
     if (document.querySelector('[data-quire-runtime="local_native"]')) {
       window.fetch = async (...args) => {
         const [url, init] = args;
-        if (typeof url === 'string' && url.endsWith('/mcp') && typeof init?.body === 'string') {
-          const { params } = JSON.parse(init.body) as {
-            params?: {
-              name: string;
-              arguments: { tree_limit?: number; dry_run?: boolean; include_system_fonts?: boolean; patch?: TypographyPatch };
-            };
-          };
-          const name = params?.name;
-          const fields = params?.arguments;
+        const route = typeof url === 'string' ? /\/(mcp|api\/smart-typography)$/.exec(url)?.[1] : undefined;
+        if (route && typeof init?.body === 'string') {
+          type Fields = { tree_limit?: number; dry_run?: boolean; include_system_fonts?: boolean; patch?: TypographyPatch };
+          const body = JSON.parse(init.body) as Fields & { params?: { name: string; arguments: Fields } };
+          // A route of its own takes the arguments as its whole body.
+          const name = route === 'mcp' ? body.params?.name : route;
+          const fields = route === 'mcp' ? body.params?.arguments : body;
           const hold = {
             chapters: name === 'inspect_structure' && (fields?.tree_limit ?? 0) >= chapterCount,
             undo: name === 'undo',
@@ -42,7 +40,7 @@ export async function whilePending(
             save: name === 'save_to_bookshelf',
             archive: name === 'save_project_archive' && fields?.include_system_fonts,
             split: name === 'set_explicit_splits' && fields?.dry_run,
-            scan: name === 'smart_typography' && fields?.dry_run,
+            scan: name === 'api/smart-typography' && fields?.dry_run,
           }[operation];
           if (hold) await new Promise<void>((resolve) => queued.push(resolve));
         }

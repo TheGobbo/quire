@@ -498,6 +498,7 @@ export function createMockClient(
       state_version: selection.expectedStateVersion,
       projected_delta_bytes: 0,
       over_limit_bytes: 0,
+      dpi: [],
     }),
     applyBookAssetBatch: async () => ({
       replaced_count: 0,

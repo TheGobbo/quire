@@ -307,8 +307,9 @@ export function ReplaceAllDialog({ batch, bounds, onDownloadAll }: ReplaceAllDia
                 const isMatched = entry.status === 'matched' && Boolean(entry.matched_asset_id);
                 const checked = isMatched && selectedIds.has(entry.matched_asset_id!);
                 const hasDecoded = entry.status === 'matched' || entry.status === 'unchanged';
-                const before = hasDecoded ? reviewBadge(entry.dpi_before, entry.severity_before, t) : null;
-                const after = isMatched ? reviewBadge(entry.dpi_after, entry.severity_after, t) : null;
+                const dpi = selection.dpiOf(entry);
+                const before = hasDecoded ? reviewBadge(dpi.dpi_before, dpi.severity_before, t) : null;
+                const after = isMatched ? reviewBadge(dpi.dpi_after, dpi.severity_after, t) : null;
                 // A repaired plate can end the only use of an ornament, or a broken one begin it.
                 const notPrinted = isMatched && (before || after) &&
                   <QBadge tone="neutral">{t('pageDesign.notPrinted')}</QBadge>;
