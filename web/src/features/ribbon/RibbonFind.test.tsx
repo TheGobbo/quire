@@ -204,21 +204,23 @@ describe('RibbonFind', () => {
   }, 30_000);
 
   describe('in a block with more matches than a report lists', () => {
-    // One report lists 20,000 matches at most.
-    const DENSE = `# Ink\n\n${'o'.repeat(20_001)}`;
+    // Ten 300,000-byte matches exceed the 8 MiB report limit, so one report lists nine at most
+    // while keeping DOM rendering fast under happy-dom (the 20,000-match cap is covered above).
+    const CHUNK = 'o'.repeat(300_000);
+    const DENSE = `# Ink\n\n${Array.from({ length: 10 }, () => CHUNK).join(' ')}`;
     const search = async (source: string, node = 1) => {
       const view = await mount(source);
       const { byId, click, client, host, scan, store } = view;
       await act(async () => {
         await store.getState().selectNode(node, true);
-        store.getState().patchEditTool({ findQuery: 'o' });
+        store.getState().patchEditTool({ findQuery: 'o+', regex: true });
       });
       await scan();
       const reads = vi.spyOn(client, 'replaceText');
-      /** The place, the match and the text it marks after a step. */
+      /** The place, the match and the marked length after a step. */
       const at = () => [
         byId('ribbon-find-count').textContent, store.getState().editTool.currentOccurrenceKey,
-        Array.from(host.querySelectorAll('mark[aria-current=true]'), (mark) => mark.textContent),
+        Array.from(host.querySelectorAll('mark[aria-current=true]'), (mark) => mark.textContent?.length ?? 0),
       ];
       const step = async (button: 'next' | 'prev') => {
         await click(`ribbon-find-${button}`);
@@ -229,21 +231,21 @@ describe('RibbonFind', () => {
 
     it('steps back from the first match to the last one, and on to the first', async () => {
       const { at, step, reads } = await search(DENSE);
-      expect(at()).toEqual(['1 of 20,001', '1:0:0', ['o']]);
-      expect(await step('prev')).toEqual(['20,001 of 20,001', '1:0:20000', ['o']]);
+      expect(at()).toEqual(['1 of 10', '1:0:0', [CHUNK.length]]);
+      expect(await step('prev')).toEqual(['10 of 10', '1:0:9', [CHUNK.length]]);
       // The part that ends in the last match also lists the ones before it.
-      expect(await step('prev')).toEqual(['20,000 of 20,001', '1:0:19999', ['o']]);
-      expect(await step('next')).toEqual(['20,001 of 20,001', '1:0:20000', ['o']]);
+      expect(await step('prev')).toEqual(['9 of 10', '1:0:8', [CHUNK.length]]);
+      expect(await step('next')).toEqual(['10 of 10', '1:0:9', [CHUNK.length]]);
       expect(reads).toHaveBeenCalledTimes(1);
-      expect(await step('next')).toEqual(['1 of 20,001', '1:0:0', ['o']]);
+      expect(await step('next')).toEqual(['1 of 10', '1:0:0', [CHUNK.length]]);
       expect(reads).toHaveBeenCalledTimes(2);
     }, 30_000);
 
     it('steps on from the last listed match to the one behind it, and stays there in a new scan', async () => {
       const { at, step, scan, store } = await search(DENSE);
-      act(() => store.getState().patchEditTool({ currentOccurrenceKey: '1:0:19999' }));
-      expect(at()).toEqual(['20,000 of 20,001', '1:0:19999', ['o']]);
-      const last = ['20,001 of 20,001', '1:0:20000', ['o']];
+      act(() => store.getState().patchEditTool({ currentOccurrenceKey: '1:0:8' }));
+      expect(at()).toEqual(['9 of 10', '1:0:8', [CHUNK.length]]);
+      const last = ['10 of 10', '1:0:9', [CHUNK.length]];
       expect(await step('next')).toEqual(last);
       act(() => store.getState().triggerEditToolRescan());
       await scan();
@@ -252,9 +254,9 @@ describe('RibbonFind', () => {
 
     it('enters the chapter at its last match from the one after it', async () => {
       const { at, step } = await search(`${DENSE}\n\n# Tree\n\nox`, 2);
-      expect(at()).toEqual(['20,002 of 20,002', '2:0:0', ['o']]);
-      expect(await step('prev')).toEqual(['20,001 of 20,002', '1:0:20000', ['o']]);
-      expect(await step('next')).toEqual(['20,002 of 20,002', '2:0:0', ['o']]);
+      expect(at()).toEqual(['11 of 11', '2:0:0', [1]]);
+      expect(await step('prev')).toEqual(['10 of 11', '1:0:9', [CHUNK.length]]);
+      expect(await step('next')).toEqual(['11 of 11', '2:0:0', [1]]);
     }, 30_000);
   });
 
