@@ -647,7 +647,8 @@ fn survey(
     report.samples_total = cursor.seen;
     let counts = json_bytes(&report);
     let titles = report.by_node.iter_mut().map(|node| &mut node.title);
-    let mut page = SampleCursor::new(window, room_for_samples(counts, titles)?);
+    let room = room_for_samples(counts, titles, !picked.is_empty())?;
+    let mut page = SampleCursor::new(window, room);
     // The survey has passed over the items before the window.
     page.seen = window.offset;
     let (mut handled, mut taken) = (handled.into_iter(), 0);
@@ -864,7 +865,7 @@ impl<'a> Survey<'a> {
                 continue;
             };
             if !finder.is_search() {
-                matches.check_size(finder, settled, *present)?;
+                matches.check_size(finder, preformatted, settled, *present)?;
             }
             let Some(plan) = matches.plan(finder, preformatted) else {
                 continue;
@@ -948,7 +949,7 @@ impl<'a> Survey<'a> {
         };
         // Longer markup than this is more characters than the text has, five bytes being the most
         // that one takes, and more than any title or caption may have.
-        matches.check_size(finder, 0, 5 * text.chars().count() as i64)?;
+        matches.check_size(finder, false, 0, 5 * text.chars().count() as i64)?;
         let Some(plan) = matches.plan(finder, false) else {
             return Ok((0, None));
         };

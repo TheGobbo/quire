@@ -8,7 +8,7 @@ use super::finder::Finder;
 use super::markup::markup_bytes;
 use super::replace::search_text;
 use super::run_plan::RunMatches;
-use super::samples::counted_title;
+use super::samples::{ListedChange, SampleCursor, counted_title};
 use super::smarten::apply_smart_typography_with_budget;
 use super::*;
 use crate::error::SpecError;
@@ -55,11 +55,19 @@ fn only(ordinal: usize) -> ReplaceOptions {
     }
 }
 
+/// [`pattern`] for every match but one of the first block.
+fn without(ordinal: usize) -> ReplaceOptions {
+    ReplaceOptions {
+        skip: only(ordinal).only,
+        ..pattern()
+    }
+}
+
 pub(super) fn paragraph(markup: &str) -> Block {
     Block::paragraph(parse_inlines_markup(markup).unwrap())
 }
 
-fn listing(markup: &str) -> Block {
+pub(super) fn listing(markup: &str) -> Block {
     Block::Preformatted {
         content: normalize_preformatted(parse_inlines_markup(markup).unwrap()),
         language: None,
@@ -632,27 +640,43 @@ fn a_changed_listing_is_shown_with_the_lines_it_is_stored_in() {
 fn leaving_out_a_change_can_make_one_of_a_match_that_stayed_as_it_was() {
     let block = listing("a b       c d");
     let mut work = chapter(vec![block.clone()]);
-    let without = |ordinal: Option<usize>| ReplaceOptions {
-        skip: ordinal.map(|ordinal| {
-            vec![ChangeOccurrence {
-                node_id: NodeId(1),
-                block_index: Some(0),
-                ordinal,
-            }]
-        }),
-        ..pattern()
-    };
-    for (skipped, changed, want) in [
-        (None, [0, 2], "a       b       c       d"),
-        (Some(0), [1, 2], "a b     c       d"),
-        (Some(1), [0, 2], "a       b       c       d"),
+    for (opts, changed, want) in [
+        (pattern(), [0, 2], "a       b       c       d"),
+        (without(0), [1, 2], "a b     c       d"),
+        (without(1), [0, 2], "a       b       c       d"),
     ] {
-        let opts = without(skipped);
         let dry = run(&mut work, r"(\w) +", "$1\t", &opts, true).unwrap();
         let ordinals = listed(&dry).filter_map(|change| change.ordinal);
-        assert!(ordinals.eq(changed), "without {skipped:?}");
+        assert!(ordinals.eq(changed), "without {:?}", opts.skip);
         let (changes, after) = replaced(&block, r"(\w) +", "$1\t", &opts);
         assert_eq!((changes, after.plain_text().as_str()), (2, want));
+    }
+}
+
+/// What one change loses, the next one can repeat. Without the only change that takes no part in
+/// that, the others leave the block as it was, so nothing is listed and nothing is written.
+#[test]
+fn leaving_out_a_change_can_leave_the_others_to_undo_each_other() {
+    let letters = "aaa.".repeat(10_000);
+    let block = paragraph(&format!("Z{letters}"));
+    for (opts, changes, written) in [
+        (pattern(), 20_001, letters),
+        (without(0), 0, block.plain_text()),
+    ] {
+        for dry_run in [true, false] {
+            let mut work = chapter(vec![block.clone()]);
+            let report = run(&mut work, "a(a)?|Z", "$1$1$1", &opts, dry_run).unwrap();
+            assert_eq!(report.replacements, changes);
+            assert_eq!(report.samples.len(), changes.min(1));
+            let text = work.tree[0].blocks[0].plain_text();
+            assert!(
+                text == if dry_run {
+                    block.plain_text()
+                } else {
+                    written.clone()
+                }
+            );
+        }
     }
 }
 
@@ -1039,27 +1063,153 @@ fn the_counts_of_every_chapter_fit_the_limit_of_a_report() {
     }
 }
 
-/// The numbers of enough chapters outgrow a report without any title. An edit of all of them is
-/// refused before it writes, and one of a part of them is not.
+/// The numbers of its chapters decide whether a report can count them. Titles make way for them, and
+/// samples take only what is left. An edit of one chapter too many is refused before it writes, and
+/// one of a part of them is not.
 #[test]
-fn an_edit_of_more_chapters_than_a_report_can_count_is_refused_whole() {
-    let mut work = long_book(120_000, |index| index.to_string());
-    let before = serde_json::to_string(&work.tree).unwrap();
-    let smart = SmartTypographyOptions::default();
+fn a_report_counts_as_many_chapters_as_its_limit_holds() {
+    #[derive(Debug)]
+    struct Counted {
+        chapters: usize,
+        changes: usize,
+        samples: usize,
+        titles: usize,
+        bytes: usize,
+    }
+    type Edit = fn(&mut Work, SampleWindow, bool) -> Result<Counted, EditError>;
+    // A session adds its version to the finished report.
+    let replace: Edit = |work, samples, dry_run| {
+        let opts = ReplaceOptions {
+            samples,
+            ..literal()
+        };
+        let mut report = run(work, "\"", "'", &opts, dry_run)?;
+        report.state_version = u64::MAX;
+        Ok(Counted {
+            chapters: report.by_node.len(),
+            changes: report.replacements,
+            samples: report.samples.len(),
+            titles: report.by_node.iter().map(|node| node.title.len()).sum(),
+            bytes: serde_json::to_vec(&report).unwrap().len(),
+        })
+    };
+    let smart: Edit = |work, samples, dry_run| {
+        let opts = SmartTypographyOptions {
+            samples,
+            ..Default::default()
+        };
+        let mut report = smarten(work, &opts, dry_run)?;
+        report.state_version = u64::MAX;
+        Ok(Counted {
+            chapters: report.by_node.len(),
+            changes: report.substitutions,
+            samples: report.samples.len(),
+            titles: report.by_node.iter().map(|node| node.title.len()).sum(),
+            bytes: serde_json::to_vec(&report).unwrap().len(),
+        })
+    };
+    let first = |limit| SampleWindow {
+        limit,
+        ..Default::default()
+    };
+    let runs = [(first(0), true), (first(MAX_SAMPLE_LIMIT), false)];
+    let book = |chapters| long_book(chapters, |_| "a".into());
+
+    for (edit, chapters) in [(replace, 115_000), (smart, 100_000)] {
+        let counted = edit(&mut book(chapters), first(0), false).unwrap();
+        assert_eq!((counted.chapters, counted.titles), (chapters, chapters));
+        assert!(counted.bytes <= MAX_PREVIEW_BYTES);
+        let listed = edit(&mut book(chapters), first(MAX_SAMPLE_LIMIT), true).unwrap();
+        assert_eq!((listed.chapters, listed.samples), (chapters, 1));
+        assert!(listed.bytes <= MAX_PREVIEW_BYTES);
+
+        // Every further chapter takes the same bytes, so the last one that fits follows from these.
+        let next = edit(&mut book(chapters + 1), first(0), false).unwrap();
+        let numbers = counted.bytes - counted.titles;
+        let chapter_bytes = next.bytes - next.titles - numbers;
+        let most = chapters + (MAX_PREVIEW_BYTES - numbers) / chapter_bytes;
+        let full = book(most);
+        for (samples, dry_run) in runs {
+            let mut work = full.clone();
+            let report = edit(&mut work, samples, dry_run).unwrap();
+            assert_eq!(report.changes, 4 * 8_000 + 2 * (most - 1));
+            assert_eq!(
+                (report.chapters, report.samples, report.titles),
+                (most, 0, 0)
+            );
+            let left = MAX_PREVIEW_BYTES.checked_sub(report.bytes);
+            assert!(left.is_some_and(|left| left <= chapter_bytes), "{left:?}");
+            assert_eq!(
+                work.tree[most - 1].blocks == full.tree[most - 1].blocks,
+                dry_run
+            );
+        }
+        let mut work = book(most + 1);
+        let before = serde_json::to_string(&work.tree).unwrap();
+        for (samples, dry_run) in runs {
+            let message = (edit(&mut work, samples, dry_run).unwrap_err()).into_message();
+            assert!(
+                message.contains(&format!("{} chapters", most + 1)),
+                "{message}"
+            );
+        }
+        assert!(serde_json::to_string(&work.tree).unwrap() == before);
+    }
+
+    let mut work = book(130_000);
     let no_captions = &mut BTreeMap::new();
-    let mut refused = vec![search_text(&work, no_captions, None, "\"", &literal()).err()];
-    for dry_run in [true, false] {
-        refused.push(run(&mut work, "\"", "'", &literal(), dry_run).err());
-        refused.push(smarten(&mut work, &smart, dry_run).err());
-    }
-    for error in refused {
-        let message = error.expect("a refusal").into_message();
-        assert!(message.contains("120000 chapters"), "{message}");
-    }
-    assert!(serde_json::to_string(&work.tree).unwrap() == before);
-    let part = Some(&[NodeId(2), NodeId(120_000)][..]);
-    let done = apply_smart_typography(&mut work, no_captions, part, false, &smart).unwrap();
+    let error = search_text(&work, no_captions, None, "\"", &literal()).unwrap_err();
+    assert!(error.into_message().contains("130000 chapters"));
+    let part = Some(&[NodeId(2), NodeId(130_000)][..]);
+    let opts = SmartTypographyOptions::default();
+    let done = apply_smart_typography(&mut work, no_captions, part, false, &opts).unwrap();
     assert_eq!((done.substitutions, done.by_node.len()), (4, 2));
+}
+
+/// The first sample of a page is listed as soon as the start of it fits in the room there is, and it
+/// takes no more than that.
+#[test]
+fn a_page_lists_its_first_sample_only_where_it_fits() {
+    let page = |room| {
+        let mut page = SampleCursor::new(SampleWindow::default(), room);
+        let mut text = page.open(NodeId(1), Some(0)).expect("the first item");
+        text.same("It was ");
+        text.change(ListedChange {
+            text: "sewn",
+            after: Some(std::iter::once("\"bound\"")),
+            runs: std::iter::empty(),
+            marks: std::iter::empty(),
+            rule: None,
+            ordinal: 0,
+            plain: 7..11,
+        });
+        let kind = SampleLocationKind::Paragraph;
+        let sample = text.into_sample(NodeId(1), Some(0), kind, 1, Vec::new());
+        let mut samples = Vec::new();
+        page.add(&mut samples, sample);
+        assert_eq!(page.is_done(), samples.is_empty());
+        let bytes = serde_json::to_vec(&samples).unwrap().len() - "[]".len();
+        (samples, bytes)
+    };
+    let (_, least) = page(1_024);
+    assert!(least > 100);
+    for room in 0..4_096 {
+        let (samples, bytes) = page(room);
+        assert!(bytes <= room, "{bytes} bytes in {room}");
+        assert_eq!(samples.len(), usize::from(room >= least), "{room}");
+    }
+    let (samples, _) = page(4_096);
+    assert!(changes_of(&samples[0]).eq([&DiffSegment {
+        text: "sewn".into(),
+        after: Some("\"bound\"".into()),
+        runs: Vec::new(),
+        rule: None,
+        ordinal: Some(0),
+        plain_start: Some(7),
+        plain_end: Some(11),
+        marks: Vec::new(),
+        clipped: false,
+    }]));
 }
 
 /// A window past the most samples a report lists is refused for every edit and search alike, and
@@ -1340,7 +1490,11 @@ fn a_dry_run_an_apply_and_the_engine_agree_on_any_formatted_block() {
             assert_eq!(*after, stored, "{case}");
             if !preformatted && let Some(matches) = RunMatches::find(before, &finder, || Some(0)) {
                 let around = MAX_MARKUP_BYTES as i64 - markup_bytes(after);
-                assert_eq!(matches.check_size(&finder, around, 0), Ok(()), "{case}");
+                assert_eq!(
+                    matches.check_size(&finder, false, around, 0),
+                    Ok(()),
+                    "{case}"
+                );
             }
             if !preformatted && !holds_note(before) {
                 check_against_engine(find, template, before, after);
@@ -1399,5 +1553,64 @@ fn a_dry_run_and_an_apply_agree_on_the_lines_of_any_listing() {
         for ordinal in 0..dry.matches {
             replaced(&block, find, replace, &only(ordinal));
         }
+    });
+}
+
+/// An edit has a size before it is built. Where no character is left out of a match, that is the very
+/// size of the edited block, with its tags, its readings and the lines and columns it is laid out in.
+#[test]
+fn the_size_counted_before_an_edit_is_built_is_the_one_it_has() {
+    /// Each with whether it leaves out no character.
+    const FINDS: &[(&str, bool)] = &[
+        (".+", true),
+        (".", true),
+        (r"(\w+)|(\W+)", true),
+        ("(.)(.)?", true),
+        (r"(\w)(\W)", false),
+        (r"\s+", false),
+        ("(漢)(字)?", false),
+    ];
+    // Results with text at both ends leave no blank line at an edge of a listing, which would go.
+    const REPLACES: &[&str] = &[
+        "x",
+        "x\n\ty",
+        "<\t&\r\n\r>",
+        "[$1\n$2]",
+        "[$0\t$0]",
+        "($2\t\t$1)",
+        "[\n$0\n]",
+        "[$0]",
+    ];
+    run_seeded("counted_size", 1_200, |_, rng| {
+        let content = random_run(rng, 1);
+        if holds_note(&content) {
+            return;
+        }
+        let preformatted = rng.bool_pct(60);
+        let mut block = match preformatted {
+            true => Block::Preformatted {
+                content: normalize_preformatted(content),
+                language: None,
+            },
+            false => Block::paragraph(content),
+        };
+        let &(find, whole) = rng.choose(FINDS);
+        let replace = *rng.choose(REPLACES);
+        let case = format!("{find:?} -> {replace:?} in {block:?}");
+        let (changes, mut after) = replaced(&block, find, replace, &pattern());
+        let [(.., before)] = &runs_of(&mut block, &[])[..] else {
+            panic!("one run of inlines");
+        };
+        let [(.., after)] = &runs_of(&mut after, &[])[..] else {
+            panic!("one run of inlines");
+        };
+        let finder = Finder::new(find, Some(replace), &pattern()).unwrap();
+        let Some(matches) = RunMatches::find(before, &finder, || Some(0)) else {
+            return assert_eq!(changes, 0, "{case}");
+        };
+        let around = MAX_MARKUP_BYTES as i64 - markup_bytes(after);
+        let fits = |around| matches.check_size(&finder, preformatted, around, 0).is_ok();
+        assert!(fits(around), "{case}");
+        assert!(!whole || !fits(around + 1), "{case}");
     });
 }

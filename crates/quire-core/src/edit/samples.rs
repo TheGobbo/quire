@@ -34,9 +34,9 @@ const SAMPLE_SHELL_BYTES: usize = 2 * 1024;
 /// run for each character, 256 quotes deep.
 const CLIPPED_CHANGE_BYTES: usize = 1024 * 1024;
 
-/// JSON bytes a report can still grow by once its counts are measured, when it is told the state
-/// version and whether the run was dry.
-const LATE_BYTES: usize = 32;
+/// JSON bytes a report can still grow by once its counts are measured: its state version is `0` until
+/// then, and it calls every run dry.
+const LATE_BYTES: usize = "18446744073709551615false".len() - "0true".len();
 
 /// JSON bytes of `text` between its quotes, escapes included.
 fn text_bytes(text: &str) -> usize {
@@ -63,25 +63,27 @@ pub(super) fn counted_title(title: &str, most: usize) -> String {
 }
 
 /// JSON bytes a report has for samples beside its counts, which take `counts` with `titles` among
-/// them. A project file can hold so many chapters that their titles would leave no room for a change.
-/// Each title is then cut to an equal share of what the numbers and one change leave, and chapters
-/// whose numbers alone do not fit are refused.
+/// them. A project file can hold so many chapters that their titles would take that room. Each title
+/// is then cut to an equal share of what the numbers leave, less one change if the report `lists`
+/// any. Only chapters whose numbers alone do not fit are refused.
 pub(super) fn room_for_samples<'t>(
     counts: i64,
     titles: impl Iterator<Item = &'t mut String>,
+    lists: bool,
 ) -> Result<usize, EditError> {
     const ROOM: usize = MAX_PREVIEW_BYTES - LATE_BYTES;
+    let first_change = if lists { CLIPPED_CHANGE_BYTES } else { 0 };
     let mut counts = counts as usize;
-    if counts > ROOM - CLIPPED_CHANGE_BYTES {
+    if counts + first_change > ROOM {
         let titles: Vec<&mut String> = titles.collect();
         counts -= titles.iter().map(|title| text_bytes(title)).sum::<usize>();
-        let Some(room) = (ROOM - CLIPPED_CHANGE_BYTES).checked_sub(counts) else {
+        let Some(room) = ROOM.checked_sub(counts) else {
             let chapters = titles.len();
             return Err(EditError::InvalidInput(format!(
                 "one report cannot count changes in {chapters} chapters; narrow scope_node_ids"
             )));
         };
-        let share = room / titles.len();
+        let share = room.saturating_sub(first_change) / titles.len();
         for title in titles {
             *title = counted_title(title, share);
             counts += text_bytes(title);
@@ -188,6 +190,7 @@ impl SampleCursor {
 
     /// Adds a sample to the page. An item that did not fit whole waits for the next page, unless
     /// this one starts with it: it then lists as many changes of that item as fit and nothing else.
+    /// The counts of a report can leave no room even for the first of them, and it lists none then.
     pub(super) fn add(
         &mut self,
         samples: &mut Vec<TypographyDiffSample>,
@@ -196,12 +199,17 @@ impl SampleCursor {
         let listed = (sample.segments.iter())
             .filter(|s| s.ordinal.is_some())
             .count();
-        self.full = sample.occurrence_offset + listed < sample.count;
-        if self.full && !samples.is_empty() {
+        let whole = sample.occurrence_offset + listed >= sample.count;
+        let comma = usize::from(!samples.is_empty());
+        let left = (self.room.bytes).checked_sub(json_bytes(&sample) as usize + comma);
+        self.full = !whole || left.is_none();
+        let Some(bytes) = left.filter(|_| whole || samples.is_empty()) else {
             return;
-        }
-        self.room.changes -= listed;
-        self.room.bytes = (self.room.bytes).saturating_sub(json_bytes(&sample) as usize + 1);
+        };
+        self.room = Room {
+            changes: self.room.changes - listed,
+            bytes,
+        };
         samples.push(sample);
     }
 }

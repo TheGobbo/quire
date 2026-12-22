@@ -207,6 +207,25 @@ export function occurrencesByNode(keys: readonly string[]): Map<number, ChangeOc
   return out;
 }
 
+/** Names the title or block that an occurrence or a sample is in. */
+export function blockKeyOf({ node_id, block_index }: Pick<ChangeOccurrence, 'node_id' | 'block_index'>): string {
+  return `${node_id}:${block_index ?? 'title'}`;
+}
+
+/** `occurrences` by the title or block they are in, each list in reading order. */
+export function occurrencesByBlock(
+  occurrences: readonly ChangeOccurrence[],
+): Map<string, ChangeOccurrence[]> {
+  const out = new Map<string, ChangeOccurrence[]>();
+  for (const occ of [...occurrences].sort((a, b) => a.ordinal - b.ordinal)) {
+    const key = blockKeyOf(occ);
+    const list = out.get(key);
+    if (list) list.push(occ);
+    else out.set(key, [occ]);
+  }
+  return out;
+}
+
 /** Shows whitespace in change chips where a bare space or empty replacement would read as nothing. */
 export function visibleWhitespace(text: string): string {
   if (text.length === 0) return '∅';
@@ -413,44 +432,10 @@ export function buildChapterMarks(
   return out;
 }
 
-/** Blocks that hold code, which the core lays out in lines: on its own or in a quote. */
-const CODE_BLOCKS: ReadonlySet<SampleLocationKind> = new Set(['preformatted', 'blockquote']);
-
-/** The number of the last of the `unticked` occurrences in each block. */
-function lastUnticked(unticked: readonly ChangeOccurrence[]): Map<number | null | undefined, number> {
-  const last = new Map<number | null | undefined, number>();
-  for (const { block_index, ordinal } of unticked) {
-    last.set(block_index, Math.max(ordinal, last.get(block_index) ?? 0));
-  }
-  return last;
-}
-
 /** Whether `sample` leaves out changes of its block up to the one numbered `ordinal`. */
 function endsBefore(sample: TypographyDiffSample, ordinal: number): boolean {
   const listed = (sample.segments ?? []).filter((seg) => !isContext(seg));
   return listed.length < sample.count && (listed.at(-1)?.ordinal ?? -1) < ordinal;
-}
-
-/**
- * Those of a chapter's `unticked` occurrences in blocks that have to be read again, in reading order.
- * In a code block a change moves the tab stops after it, and blank lines at an edge are not stored,
- * so without some changes there others look different, do nothing, or do something at last. A block
- * with more changes than one report lists can have an unticked one among those left out.
- */
-export function untickedToSettle(
-  samples: readonly TypographyDiffSample[],
-  unticked: readonly ChangeOccurrence[],
-): ChangeOccurrence[] {
-  const last = lastUnticked(unticked);
-  const blocks = new Set(samples
-    .filter((sample) => {
-      const end = last.get(sample.block_index);
-      return end !== undefined && (CODE_BLOCKS.has(sample.location_kind) || endsBefore(sample, end));
-    })
-    .map((sample) => sample.block_index));
-  return unticked
-    .filter((occ) => blocks.has(occ.block_index))
-    .sort((a, b) => a.block_index! - b.block_index! || a.ordinal - b.ordinal);
 }
 
 /** Each change `sample` lists, between the text on both sides of it. */
@@ -461,26 +446,31 @@ function changesInContext(sample: TypographyDiffSample): [DiffSegment, DiffSegme
     isContext(seg) ? [] : [[context(segments[i - 1]), seg, context(segments[i + 1])]]);
 }
 
-/** Reads the blocks of a chapter in `window` as they are without the changes in `skip`. */
+/** Reads the title and blocks of a chapter in `window` as they are without the changes in `skip`. */
 type ReadBlocks = (
   window: SampleWindow,
   skip?: ChangeOccurrence[],
 ) => Promise<readonly TypographyDiffSample[] | null>;
 
+/** The window of `blocks`. One that names blocks takes in no title, so with a title it is the chapter. */
+function windowOf(blocks: readonly TypographyDiffSample[]): SampleWindow {
+  const first = blocks[0]!.block_index;
+  return first == null ? {} : { block_start: first, block_end: blocks.at(-1)!.block_index! + 1 };
+}
+
 /** `samples` with every change up to the `last` one of each block, however many reports list them. */
 async function readOn(
   samples: readonly TypographyDiffSample[],
-  last: ReadonlyMap<number | null | undefined, number>,
+  last: ReadonlyMap<string, number>,
   read: ReadBlocks,
   skip?: ChangeOccurrence[],
 ): Promise<TypographyDiffSample[] | null> {
   const out: TypographyDiffSample[] = [];
   for (let sample of samples) {
-    const { block_index } = sample;
-    const end = last.get(block_index);
+    const end = last.get(blockKeyOf(sample));
     while (end !== undefined && endsBefore(sample, end)) {
       const occurrence_offset = sample.count - unlistedChanges(sample);
-      const part = await read({ block_start: block_index, block_end: block_index! + 1, occurrence_offset }, skip);
+      const part = await read({ ...windowOf([sample]), occurrence_offset }, skip);
       const next = part?.[0] && changesInContext(part[0]);
       if (!next?.length) return null;
       const wanted = next.filter(([, seg]) => seg.ordinal! <= end);
@@ -498,15 +488,14 @@ function mergeReread(
   reread: readonly TypographyDiffSample[],
   unticked: readonly ChangeOccurrence[],
 ): TypographyDiffSample[] {
-  const now = new Map(reread.map((sample) => [sample.block_index, sample]));
+  const now = new Map(reread.map((sample) => [blockKeyOf(sample), sample]));
   const left = new Set(unticked.map(keyOf));
-  const changed = new Set(unticked.map((occ) => occ.block_index));
+  const changed = new Set(unticked.map(blockKeyOf));
   return blocks.map((block) => {
-    const { node_id, block_index } = block;
-    if (!changed.has(block_index)) return block;
-    const ticked = now.get(block_index);
+    if (!changed.has(blockKeyOf(block))) return block;
+    const ticked = now.get(blockKeyOf(block));
     const kept = changesInContext(block)
-      .filter(([, seg]) => left.has(occurrenceKey(node_id, block_index, seg.ordinal!)));
+      .filter(([, seg]) => left.has(occurrenceKey(block.node_id, block.block_index, seg.ordinal!)));
     const segments = [...ticked ? changesInContext(ticked) : [], ...kept]
       .sort(([, a], [, b]) => a.ordinal! - b.ordinal!)
       .flat();
@@ -515,7 +504,9 @@ function mergeReread(
 }
 
 /**
- * `blocks` as the edit leaves them without the `unticked` changes, which stay listed. Leaving out
+ * `blocks` as the edit leaves them without the `unticked` changes, which stay listed. Only the core
+ * can say what the others do then, in plain text as in code: those of a pattern can undo each other,
+ * a tab in code fills to another stop, and a report has room for more of a long block. Leaving out
  * some can turn another one from a match that does nothing into a change, so it goes on until none
  * is left to find. `null` when a read fails.
  */
@@ -524,7 +515,7 @@ export async function settleBlocks(
   unticked: readonly ChangeOccurrence[],
   read: ReadBlocks,
 ): Promise<readonly TypographyDiffSample[] | null> {
-  const last = lastUnticked(unticked);
+  const last = new Map(Array.from(occurrencesByBlock(unticked), ([key, occs]) => [key, occs.at(-1)!.ordinal]));
   let settled = await readOn(blocks, last, read);
   let skip: ChangeOccurrence[] = [];
   while (settled) {
@@ -532,7 +523,7 @@ export async function settleBlocks(
     const found = unticked.filter((occ) => listed.has(keyOf(occ)));
     if (found.length === skip.length) return settled;
     skip = found;
-    const first = await read({ block_start: skip[0]!.block_index, block_end: skip.at(-1)!.block_index! + 1 }, skip);
+    const first = await read(windowOf(blocks), skip);
     const reread = first && await readOn(first, last, read, skip);
     settled = reread && mergeReread(settled, reread, skip);
   }
@@ -607,12 +598,12 @@ export function affectedReviewTargets(
 ) {
   const nodes = scope?.node_ids && new Set(scope.node_ids);
   const blocks = scope?.blocks && nodes?.size === 1 ? new Set(scope.blocks) : null;
-  const selected = only && new Set(only.map((o) => `${o.node_id}:${o.block_index ?? 'title'}`));
+  const selected = only && new Set(only.map(blockKeyOf));
   return (key: string): number | null => {
     const occ = parseOccurrenceKey(key);
     if (!occ || (nodes && !nodes.has(occ.node_id))) return null;
     if (blocks && (occ.block_index == null || !blocks.has(occ.block_index))) return null;
-    if (selected && !selected.has(`${occ.node_id}:${occ.block_index ?? 'title'}`)) return null;
+    if (selected && !selected.has(blockKeyOf(occ))) return null;
     return occ.node_id;
   };
 }

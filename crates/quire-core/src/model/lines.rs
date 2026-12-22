@@ -213,14 +213,25 @@ fn is_blank_line(line: &[Inline]) -> bool {
     })
 }
 
+/// The lines of `text`, which CR LF, CR and LF end alike.
+pub(crate) fn split_newlines(text: &str) -> impl Iterator<Item = &str> {
+    let mut rest = Some(text);
+    std::iter::from_fn(move || {
+        let text = rest?;
+        let line = text.split(['\r', '\n']).next().unwrap_or(text);
+        let end = &text[line.len()..];
+        rest = end.strip_prefix("\r\n").or_else(|| end.get(1..));
+        Some(line)
+    })
+}
+
 /// Every newline inside text, at any depth, as an `Inline::LineBreak` beside the text.
 fn newlines_as_breaks(content: Vec<Inline>) -> Vec<Inline> {
     let mut out = Vec::with_capacity(content.len());
     for inline in content {
         match inline {
             Inline::Text(text) if text.contains(['\n', '\r']) => {
-                let text = text.replace("\r\n", "\n").replace('\r', "\n");
-                for (idx, piece) in text.split('\n').enumerate() {
+                for (idx, piece) in split_newlines(&text).enumerate() {
                     if idx > 0 {
                         out.push(Inline::LineBreak);
                     }

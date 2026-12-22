@@ -177,13 +177,13 @@ pub(crate) fn apply_smart_typography_with_budget(
     // The first pass counts every change and checks what they leave. The second one lists changes in
     // the room that the counts leave, and is the one that writes.
     let mut report = smart_pass(work, image_overrides, scope, true, opts, budget, None)?;
-    let counts = json_bytes(&report);
-    let titles = report.by_node.iter_mut().map(|node| &mut node.title);
-    let bytes = room_for_samples(counts, titles)?;
     let mut window = opts.samples;
     window.limit = (window.limit).min(report.samples_total.saturating_sub(window.offset));
+    let counts = json_bytes(&report);
+    let titles = report.by_node.iter_mut().map(|node| &mut node.title);
+    let room = room_for_samples(counts, titles, window.limit > 0)?;
     if !dry_run || window.limit > 0 {
-        let page = SampleCursor::new(window, bytes);
+        let page = SampleCursor::new(window, room);
         let pass = smart_pass(
             work,
             image_overrides,

@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { ChangeOccurrence, SampleWindow, TypographyDiffSample } from '@/client/types';
 import {
-  buildOccurrenceList, collectOccurrenceKeys, countChanges, fetchAllSamplePages, keyOf, occurrencesByNode,
-  type ReviewGroupRow, type SamplePage, settleBlocks, untickedToSettle,
+  blockKeyOf, buildOccurrenceList, collectOccurrenceKeys, countChanges, fetchAllSamplePages, keyOf,
+  occurrencesByBlock, occurrencesByNode, type ReviewGroupRow, type SamplePage, settleBlocks,
 } from './editReviewModel';
 
 const GROUP_PAGE_SIZE = 20;
@@ -18,12 +18,13 @@ interface LoadedPage {
   loading: boolean;
 }
 
-/** The blocks of a chapter that were read again without the changes `unticked` names. */
-interface SettledBlocks {
-  scanKey: string;
+/** A title or block that was read again without the changes `unticked` names, which it still lists. */
+interface SettledBlock {
   unticked: string;
-  blocks: ReadonlyMap<number | null | undefined, TypographyDiffSample>;
+  sample: TypographyDiffSample;
 }
+
+const namesOf = (occurrences: readonly ChangeOccurrence[]) => occurrences.map(keyOf).join(' ');
 
 /** One chapter of a review as Apply would write it now, with its unticked changes still listed. */
 export interface ReviewChapter extends ReviewGroupRow {
@@ -53,16 +54,15 @@ interface ReviewSamplesOptions {
 }
 
 /**
- * Reads the changes a review lists, and keeps them the ones Apply would write as the reader ticks.
- * That only takes counting, except in blocks that `untickedToSettle` names, which are read again
- * without their unticked changes. `settled` is false until the list, the counts and the paper agree
- * with the ticks.
+ * Reads the changes a review lists, and keeps them the ones Apply would write as the reader ticks: a
+ * title or block is read again each time other changes in it are unticked. `settled` is false until
+ * the list, the counts and the paper agree with the ticks.
  */
 export function useReviewSamples({
   scanKey, groups, openNodes, previewId, skippedKeys, read,
 }: ReviewSamplesOptions) {
   const [pages, setPages] = useState<Record<number, LoadedPage>>({});
-  const [replies, setReplies] = useState<Record<number, SettledBlocks>>({});
+  const [replies, setReplies] = useState<{ scanKey: string; blocks: ReadonlyMap<string, SettledBlock> }>();
   const unticked = useMemo(() => occurrencesByNode(skippedKeys), [skippedKeys]);
 
   const views = useMemo(() => groups.map((group) => {
@@ -70,18 +70,21 @@ export function useReviewSamples({
     const left = unticked.get(nodeId) ?? [];
     const page = pages[nodeId]?.scanKey === scanKey ? pages[nodeId] : undefined;
     const partial = !page || page.samples.length < page.total;
+    const byBlock = occurrencesByBlock(left);
     // An unticked change from before this scan can be anywhere in its chapter, or gone.
-    const lost = partial && left.some((occ) =>
-      !page?.samples.some((sample) => (sample.block_index ?? null) === (occ.block_index ?? null)));
+    const lost = partial && [...byBlock.keys()].some((key) =>
+      !page?.samples.some((sample) => blockKeyOf(sample) === key));
 
-    const toSettle = page ? untickedToSettle(page.samples, left) : [];
-    const keys = toSettle.map(keyOf).join(' ');
-    const reply = replies[nodeId]?.scanKey === scanKey ? replies[nodeId] : undefined;
-    // The last answer stays in place until the next one is here.
-    const held = new Set(toSettle.map((occ) => occ.block_index));
-    const samples = page && reply && held.size
-      ? page.samples.map((sample) => (held.has(sample.block_index) && reply.blocks.get(sample.block_index)) || sample)
-      : page?.samples;
+    const toSettle: string[] = [];
+    const samples = left.length ? page?.samples.map((sample) => {
+      const here = byBlock.get(blockKeyOf(sample));
+      if (!here) return sample;
+      const reply = replies?.scanKey === scanKey ? replies.blocks.get(blockKeyOf(sample)) : undefined;
+      const names = namesOf(here);
+      if (reply?.unticked !== names) toSettle.push(names);
+      // The last answer stays in place until the next one is here.
+      return reply?.sample ?? sample;
+    }) : page?.samples;
     const listed = !lost && left.length ? collectOccurrenceKeys(samples ?? []) : undefined;
 
     const chapter: ReviewChapter = {
@@ -92,7 +95,7 @@ export function useReviewSamples({
       loading: page?.loading ?? false,
       skipped: listed ? left.filter((occ) => listed.has(keyOf(occ))).length : left.length,
     };
-    return { chapter, page, partial, lost, toSettle: reply?.unticked === keys ? '' : keys };
+    return { chapter, page, partial, lost, toSettle: toSettle.join(' ') };
   }), [groups, unticked, pages, replies, scanKey]);
 
   // One read at a time, the chapter on the paper first. A chapter that is only open needs one page.
@@ -126,17 +129,23 @@ export function useReviewSamples({
     let cancelled = false;
     const left = buildOccurrenceList(toSettle.split(' '));
     const nodeId = left[0]!.node_id;
-    const held = new Set(left.map((occ) => occ.block_index));
+    const byBlock = occurrencesByBlock(left);
     void settleBlocks(
-      listed.filter((sample) => held.has(sample.block_index)),
+      listed.filter((sample) => byBlock.has(blockKeyOf(sample))),
       left,
       (window, skip) => fetchAllSamplePages(
         (offset) => read(nodeId, { ...window, offset, limit: CHAPTER_PAGE_SIZE }, skip), () => cancelled,
       ),
     ).then((settled) => {
       if (cancelled || !settled) return;
-      const blocks = new Map(settled.map((sample) => [sample.block_index, sample]));
-      setReplies((prev) => ({ ...prev, [nodeId]: { scanKey, unticked: toSettle, blocks } }));
+      setReplies((prev) => {
+        const blocks = new Map(prev?.scanKey === scanKey ? prev.blocks : undefined);
+        for (const sample of settled) {
+          const key = blockKeyOf(sample);
+          blocks.set(key, { unticked: namesOf(byBlock.get(key)!), sample });
+        }
+        return { scanKey, blocks };
+      });
     });
     return () => { cancelled = true; };
   }, [toSettle, listed, scanKey, read]);

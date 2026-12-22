@@ -47,13 +47,13 @@ pub use layout::{
     format_f64_compact, initial_asset_letter, normalize_hex_color, validate_text_field,
 };
 pub(crate) use layout::{TitleOrnament, checked_language_tag, deserialize_double_option};
-pub(crate) use lines::expand_tabs_from;
 pub use lines::{
     LastLineMeasure, TAB_STOP_COLUMNS, code_language_hint, display_columns, expand_tabs,
     expanded_tabs_len, is_verse_paragraph, last_line_columns, next_tab_stop, normalize_inlines,
     normalize_preformatted, plain_lines, preformatted_inlines, preformatted_plain_text,
     split_inline_lines, trim_blank_edge_lines,
 };
+pub(crate) use lines::{expand_tabs_from, split_newlines};
 pub(crate) use page_range::{ParsedPageRange, RangeLimit, select_page_range};
 pub use work::{
     Asset, AssetId, AssetStore, Block, Caption, ChapterLabelWord, ChapterNumbers, Inline,

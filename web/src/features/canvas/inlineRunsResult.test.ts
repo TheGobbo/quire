@@ -7,7 +7,7 @@ import type {
   ChangeOccurrence, ChapterView, Inline, ReadableBlock, ReplaceReport, TypographyDiffSample,
 } from '@/client/types';
 import {
-  buildChapterMarks, buildOccurrenceList, collectOccurrenceKeys, settleBlocks, untickedToSettle,
+  buildChapterMarks, buildOccurrenceList, collectOccurrenceKeys, countChanges, settleBlocks,
 } from '@/features/editReview/editReviewModel';
 import { runCore } from '@/state/store/testRealCore';
 import type { EditTextMark } from '@/state/store/types';
@@ -38,6 +38,12 @@ function render(inlines: Inline[], fallbackText: string, marks: EditTextMark[], 
 /** Every `<mark>` element of the markup, opening tag and content. */
 function markTags(markup: string): string[] {
   return markup.match(/<mark[^>]*>.*?<\/mark>/g) ?? [];
+}
+
+/** The sides on which each mark has an edge. */
+function edges(markup: string): string[] {
+  return markTags(markup).map((tag) =>
+    [tag.includes(styles.edHitOpenStart!) ? '' : 'start', tag.includes(styles.edHitOpenEnd!) ? '' : 'end'].join(' ').trim());
 }
 
 // A paragraph with straight quotes, a -- dash, and a quote inside an emphasis.
@@ -138,8 +144,6 @@ describe('Text view result of Smart Typography marks', () => {
       { type: 'text', data: ' now" twice' },
     ];
     const marks = buildChapterMarks([kept], 1, null, new Set())[0];
-    const edges = (markup: string) => markTags(markup).map((tag) =>
-      [tag.includes(styles.edHitOpenStart!) ? '' : 'start', tag.includes(styles.edHitOpenEnd!) ? '' : 'end'].join(' ').trim());
 
     const after = html(runs, kept.before, marks, true);
     expect(visibleText(after)).toBe(kept.after);
@@ -153,6 +157,28 @@ describe('Text view result of Smart Typography marks', () => {
 
     // A caption has no runs, so its fallback draws the whole replacement once.
     expect(render([], kept.before, marks, true)).toBe(kept.after);
+  });
+
+  it('gives the current mark an edge on each side but where a letter or another mark touches it', () => {
+    /** Every text of up to four characters: a match, a letter, a space or a line break. */
+    const texts = ['a', 'b', ' ', '|'];
+    for (const text of texts) if (text.length < 4) texts.push(...['a', 'b', ' ', '|'].map((char) => text + char));
+    for (const text of texts) {
+      // Formatting between two characters does not keep them apart.
+      const runs = Array.from(text, (data, i): Inline => data === '|' ? { type: 'line_break' }
+        : i % 2 ? { type: 'emphasis', data: [{ type: 'text', data }] } : { type: 'text', data });
+      const found = [...text.matchAll(/a/g)].map((match) => match.index);
+      for (const current of found) {
+        const marks = found.map((i): EditTextMark => ({
+          key: `1:0:${i}`, nodeId: 1, blockIndex: 0, ordinal: i, leaf: i % 2 ? [i, 0] : [i], start: 0, end: 1,
+          skipped: false, current: i === current,
+        }));
+        const touched = (i: number, beside: number) =>
+          i === current ? /[ab]/.test(text[beside] ?? '') : beside === current;
+        expect(edges(html(runs, '', marks, false)), `"${text}" at ${current}`).toEqual(found.map((i) =>
+          [touched(i, i - 1) ? '' : 'start', touched(i, i + 1) ? '' : 'end'].join(' ').trim()));
+      }
+    }
   });
 
   it('reads as the core result on the plain-text fallback too', () => {
@@ -396,8 +422,7 @@ describe('review of a search, against the block the core leaves', () => {
       let keys = [...collectOccurrenceKeys(samples)];
       const skipped = keys.filter(skips);
       const settle = () => settleBlocks(
-        samples, untickedToSettle(samples, buildOccurrenceList(skipped)),
-        async (_, skip = []) => search(true, skip).samples,
+        samples, buildOccurrenceList(skipped), async (_, skip = []) => search(true, skip).samples,
       );
       // A reader can also leave out the changes that show up without the first ones.
       const more = [...collectOccurrenceKeys((await settle())!)].filter((key) => !keys.includes(key));
@@ -406,9 +431,10 @@ describe('review of a search, against the block the core leaves', () => {
       keys = [...collectOccurrenceKeys(shown)];
       const marks = buildChapterMarks(shown, 1, current, new Set(skipped))[0] ?? [];
       const [now, after] = [false, true].map((showAfter) => html(written, '', marks, showAfter));
-      search(false, buildOccurrenceList(skipped));
+      const { replacements } = search(false, buildOccurrenceList(skipped));
+      const counted = countChanges(shown) - skipped.filter((key) => keys.includes(key)).length;
       return {
-        keys, skipped, more, now: now!, after: after!,
+        found: countChanges(samples), keys, skipped, more, counted, replacements, now: now!, after: after!,
         written: html(written, '', [], false), left: html(inlines(), '', [], false),
       };
     };
@@ -552,6 +578,48 @@ describe('review of a search, against the block the core leaves', () => {
     }
   });
 
+  it('opens the current mark beside results and struck text too, and keeps it whole at both ends of a note', async () => {
+    const [paragraph, code] = [openBlock(), openBlock(CODE)];
+    for (const [review, markup, find, replace, current, inNow, inAfter = inNow] of [
+      [paragraph, 'The colour of colours', 'our', 'or', 0, ['end', 'start end']],
+      [paragraph, 'mama', 'm|a', 'w', 1, ['start', '', 'end', 'start end']],
+      // The badge and the padding of a note leave room for a ring.
+      [paragraph, 'glue<fn>hide</fn>, then', 'glue|hide', 'x', 0, ['start end', 'start end']],
+      [paragraph, 'glue<fn>hide</fn>, then', 'glue|hide', 'x', 1, ['start end', 'start end']],
+      // A break ends its line, until it goes with the letter before it.
+      [code, 'a<br/>body', 'a| ', '', 1, ['start', 'end'], ['start', '']],
+    ] as const) {
+      const { now, after } = await review(markup, { find, replace, regex: true }, undefined, `1:0:${current}`);
+      expect(edges(now), `${find} in ${markup}`).toEqual(inNow);
+      expect(edges(after), `${find} in ${markup}`).toEqual(inAfter);
+    }
+  });
+
+  it('counts and draws what applying any choice of matches leaves, where some undo each other', async () => {
+    const review = openBlock();
+    // "aaa" is two matches: one puts in the letter that the other takes out.
+    const search: Search = { find: 'a(a)?|Z', replace: '$1$1$1', regex: true };
+    const ordinal = (key: string) => Number(key.split(':')[2]);
+    const nothingLeft: string[] = [];
+    for (const markup of ['Zaaa', 'aaa.Zaaa', 'Z<fn>aaa</fn>', 'Z<i>aaa</i>', 'Zaa<i>a</i>']) {
+      const { found } = await review(markup, search);
+      for (let left = 0; left < 2 ** found; left += 1) {
+        const shown = await review(markup, search, (key) => Boolean(left & (1 << ordinal(key))));
+        const name = `${markup} without ${shown.skipped.map(ordinal)}`;
+        expect(shown.counted, name).toBe(shown.replacements);
+        expect(kept(shown.after), name).toBe(kept(shown.left));
+        // An unticked match stays in the list, to be ticked again.
+        expect(shown.keys, name).toEqual(expect.arrayContaining(shown.skipped));
+        if (!shown.counted && shown.skipped.length < found) nothingLeft.push(name);
+      }
+    }
+    // In the last text the letters differ in their formatting, so there the pair is a change.
+    expect(nothingLeft).toEqual([
+      'Zaaa without 0', 'aaa.Zaaa without 2', 'aaa.Zaaa without 0,1,2', 'aaa.Zaaa without 2,3,4',
+      'Z<fn>aaa</fn> without 0', 'Z<i>aaa</i> without 0',
+    ]);
+  });
+
   it('keeps text that a change moves inside its own item, cell or quote', () => {
     const engine = new WasmQuireSession();
     onTestFinished(() => engine.free());
@@ -638,6 +706,7 @@ describe('review of a search, against the block the core leaves', () => {
       const name = `${regex ? 'pattern' : 'text'} "${find}" -> "${replace}" in ${markup}`;
       expect(kept(shown.now), name).toBe(kept(shown.written));
       expect(kept(shown.after), name).toBe(kept(shown.left));
+      expect(shown.counted, name).toBe(shown.replacements);
       for (const key of shown.keys) {
         for (const view of [shown.now, shown.after]) expect(view, name).toContain(`data-ed-mark-key="${key}"`);
       }

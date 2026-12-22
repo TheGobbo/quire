@@ -29,7 +29,9 @@ interface Piece {
   mark?: EditTextMark;
   /** In After: text that a ticked change puts here, or text that one takes away. */
   shows?: 'result' | 'deleted';
-  /** The change goes on in the piece before or after this one, so its mark has no edge there. */
+  /** The note it is in. */
+  note?: Inline;
+  /** The mark has no edge on this side, see `openBetween`. */
   openStart?: boolean;
   openEnd?: boolean;
 }
@@ -115,6 +117,16 @@ function ownerFirst(a: EditTextMark, b: EditTextMark): number {
   return Number(b.skipped) - Number(a.skipped) || (a.expect ?? '').length - (b.expect ?? '').length;
 }
 
+/** Whether the marks of two pieces in a row have no edge between them. */
+function openBetween(piece: Piece, next: Piece): boolean {
+  if (piece.mark && piece.mark.key === next.mark?.key) return true;
+  // The ring of the current change is wide enough to cover a letter that touches it. A space, the end
+  // of a line, or the badge or padding of a note leaves room for it.
+  if (!piece.mark?.current && !next.mark?.current) return false;
+  if (piece.note !== next.note || (piece.lineBreak && piece.shows !== 'deleted')) return false;
+  return (!!piece.mark || /\S$/.test(piece.text)) && (!!next.mark || /^\S/.test(next.text));
+}
+
 /**
  * The text of `inlines` cut where marks begin and end. In After, a change's result stands where
  * the change begins, and the rest of the text it takes the place of is left out. A deletion keeps
@@ -133,9 +145,11 @@ function cutAtMarks(
     else byLeaf.set(leaf, [m]);
   }
   const pieces: Piece[] = [];
+  let note: Inline | undefined;
   const add = (piece: Piece) => {
+    piece.note = note;
     const before = pieces.at(-1);
-    if (piece.mark && before?.mark?.key === piece.mark.key) before.openEnd = piece.openStart = true;
+    if (before && openBetween(before, piece)) before.openEnd = piece.openStart = true;
     pieces.push(piece);
   };
   const applies = (mark: EditTextMark) => showAfter && mark.after !== undefined && !mark.skipped;
@@ -180,7 +194,10 @@ function cutAtMarks(
     for (const [index, node] of list.entries()) {
       const path = [...parent, index];
       if ((node.type === 'strong' || node.type === 'emphasis' || node.type === 'footnote') && node.data.length) {
+        const outer = note;
+        if (node.type === 'footnote') note = node;
         cutList(node.data, path);
+        note = outer;
       } else {
         cutLeaf(node, path, parent);
       }

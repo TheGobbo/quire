@@ -213,6 +213,57 @@ test.describe('Find and Replace by pattern', () => {
     await expect(id('block-card-1-0')).toContainText(/a b {5}c {7}d/);
   });
 
+  test('there is nothing to apply while the ticked changes undo each other, until the one left out is ticked again', async ({ page }) => {
+    await openBook(page, DESKTOP, '# Glue\n\nZaaa\n');
+    const id = (name: string) => page.getByTestId(name);
+    const rows = page.locator('[data-testid^="edit-occ-check-1-0-"]');
+    await id('ribbon-find').fill('a(a)?|Z');
+    await searchByPattern(page);
+    await id('ribbon-find-replace').click();
+    await id('input-replace-text').fill('$1$1$1');
+    await expect(rows).toHaveCount(3);
+
+    // Of the other two, one puts in the letter that the next takes out.
+    await rows.first().click();
+    await expect(rows).toHaveCount(1);
+    await expect(rows).not.toBeChecked();
+    await expect(id('btn-replace-apply')).toBeDisabled();
+
+    await rows.click();
+    await expect(rows).toHaveCount(3);
+    await expect(id('btn-replace-apply')).toHaveText('Apply 3 changes');
+    await id('btn-replace-apply').click();
+    await expect(id('block-card-1-0')).toHaveText('aaa');
+  });
+
+  test('the current mark leaves the letters that touch it in view, and unticking it moves no text', async ({ page }) => {
+    await openBook(page, DESKTOP, '# Glue\n\nThe colour of paste.\n');
+    const id = (name: string) => page.getByTestId(name);
+    const inWord = [{ lines: 1, hidden: '', left: false, right: true }];
+    await id('ribbon-find').fill('our');
+    await expect(id('ribbon-find-count')).toHaveText('1 of 1');
+    expect(await readMarks(id('text-edit-view').locator('mark'))).toEqual(inWord);
+
+    await id('ribbon-find-replace').click();
+    await id('input-replace-text').fill('or');
+    const mark = id('proofing-paper').locator('mark');
+    for (const view of ['After', 'Now']) {
+      await id('text-result-view').getByRole('radio', { name: view, exact: true }).click();
+      await expect(mark).toHaveText(view === 'Now' ? 'our' : 'or');
+      expect(await readMarks(mark)).toEqual(inWord);
+    }
+    const place = () => mark.evaluate((el) => {
+      const text = document.createRange();
+      text.selectNodeContents(el);
+      return JSON.stringify(text.getBoundingClientRect());
+    });
+    const ticked = await place();
+    await id('edit-occ-check-1-0-0').click();
+    await expect(mark).toHaveCSS('border-top-style', 'dashed');
+    expect(await place()).toBe(ticked);
+    expect(await readMarks(mark)).toEqual(inWord);
+  });
+
   // The build must follow the direction of the book, whatever the language of the interface.
   for (const [dir, front, passage] of [
     ['ltr', '', `She read it twice: "Bring the *warm glue, the bone folder and the long needle that hangs behind the door of

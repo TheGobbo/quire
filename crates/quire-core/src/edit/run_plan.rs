@@ -1,7 +1,8 @@
 //! What a search does to one run of inlines: the matches it finds, what each becomes, and the run
 //! that leaves. Counting, previewing and applying a replacement all read the same plan, so a
-//! review shows exactly what the edit writes.
+//! review shows exactly what the edit writes. One [`Layout`] measures that plan and builds it.
 
+use std::borrow::Cow;
 use std::ops::Range;
 
 use super::finder::{Finder, Hit, NOTE_MARK, Part};
@@ -10,7 +11,9 @@ use super::plain_text_of_inlines;
 use super::replace::{DiffMark, DiffRun};
 use super::samples::{ListedChange, SampleText};
 use super::splice::compute_diff_hunks;
-use crate::model::{Inline, expand_tabs_from, normalize_inlines, normalize_preformatted};
+use crate::model::{
+    Inline, expand_tabs_from, normalize_inlines, normalize_preformatted, split_newlines,
+};
 
 /// The prose of a run, or the text of one note in it. A note reads as [`NOTE_MARK`] in the text
 /// around it, so no match takes one in or reaches over it.
@@ -85,6 +88,13 @@ enum Place {
 struct Piece {
     place: Place,
     text: String,
+}
+
+impl Piece {
+    fn new(place: Place, text: &str) -> Self {
+        let text = text.to_string();
+        Self { place, text }
+    }
 }
 
 /// A selected match: the characters it takes in and its number among all matches of the block.
@@ -213,60 +223,40 @@ impl<'a> RunMatches<'a> {
 
     /// Refuses matches that alone become more markup than a block may hold and than it holds now,
     /// before any of that is built. Runs of the block that are done take `settled` bytes, and
-    /// `present` is what the whole block takes before the edit.
+    /// `present` is what the whole block takes before the edit. The edited run takes no less than
+    /// this counts, until a preformatted one drops the blank lines at its edges.
     pub(super) fn check_size(
         &self,
         finder: &Finder,
+        preformatted: bool,
         settled: i64,
         present: i64,
     ) -> Result<(), MarkupParseError> {
         let limit = present.max(MAX_MARKUP_BYTES as i64);
-        let size = settled + self.written_bytes(finder, limit - settled);
-        if size > limit {
-            check_markup_size(size)?;
-        }
-        Ok(())
-    }
-
-    /// Bytes of markup that the matches type and put back, counted until they pass `limit`. Every
-    /// stretch of a result has at least one. Tags of strong and emphasized text count where one
-    /// match starts them, not where it goes on from the text before it, so the edited run takes no
-    /// less until a listing drops the blank lines at its edges.
-    fn written_bytes(&self, finder: &Finder, limit: i64) -> i64 {
-        let mut bytes = 0;
+        let mut room = limit - settled;
+        let mut layouts = Layout::of_each(&self.scopes, preformatted);
         for m in &self.matches {
-            let scope = &self.scopes[m.scope];
-            // Text put back goes on from the text put back before it, or from the text before the
-            // match.
-            let mut end = m.chars.start;
-            let mut style = None;
-            for part in finder.replacement(scope.searched(), m.hit) {
-                bytes += match part {
-                    Part::Typed(text) => leaf_markup_bytes(None, text),
-                    Part::Source(source) => {
-                        let chars = scope.chars_at(source);
-                        let kept = scope.kept_bytes(chars.clone(), end, &mut style);
-                        end = chars.end;
-                        kept
-                    }
-                };
-                if bytes > limit {
-                    return bytes;
-                }
+            let layout = &mut layouts[m.scope];
+            layout.room = room;
+            layout.scope.lay_out(finder, m, layout);
+            room = layout.room;
+            if room < 0 {
+                return check_markup_size(limit - room);
             }
         }
-        bytes
+        Ok(())
     }
 
     /// Works out what each match becomes. Matches that leave the run as it is are no changes, and
     /// `None` when there is no other.
     pub(super) fn plan(self, finder: &Finder, preformatted: bool) -> Option<RunPlan<'a>> {
         let Self { scopes, matches } = self;
+        let mut layouts = Layout::of_each(&scopes, preformatted);
         let changes: Vec<Change> = (matches.into_iter())
             .filter_map(|m| {
                 let result = match finder.is_search() {
                     true => None,
-                    false => Some(scopes[m.scope].result_of(finder, &m)?),
+                    false => Some(layouts[m.scope].build(finder, &m)?),
                 };
                 Some(Change {
                     ordinal: m.ordinal,
@@ -286,9 +276,6 @@ impl<'a> RunMatches<'a> {
             lost: Vec::new(),
         };
         if !finder.is_search() {
-            if preformatted {
-                plan.lay_out_lines();
-            }
             let emptied = plan.emptied_notes();
             for scope in (plan.scopes.iter().zip(&emptied)).filter_map(|(s, e)| e.then_some(s)) {
                 let Range { start, end } = scope.span;
@@ -453,21 +440,13 @@ impl<'a> Scope<'a> {
             })
     }
 
-    /// Bytes of markup that `chars` take where they are put back after the character before `end`.
-    /// They need no tags and no reading as far as they go on from it in its leaf. `style` is the
-    /// style of the text that their match put back before them.
-    fn kept_bytes(&self, chars: Range<usize>, end: usize, style: &mut Option<Style>) -> i64 {
-        let again = chars.start < end;
-        let mut before = end.checked_sub(1).map(|last| self.leaf_at(last));
-        (self.by_leaf(chars))
-            .map(|(id, chars)| {
-                let goes_on = before.take() == Some(id) && self.joins(Place::Leaf(id), again);
-                let leaf = self.leaf(id);
-                let now = self.lists[leaf.list as usize].style;
-                let opened = style.replace(now).map_or(0, |last| now.opened_bytes(last));
-                opened + leaf_markup_bytes((!goes_on).then_some(leaf.inline), self.text_of(chars))
-            })
-            .sum()
+    /// The list that holds text at `place`.
+    fn list_of(&self, place: Place) -> u32 {
+        match place {
+            Place::Leaf(leaf) => self.leaf(leaf).list,
+            Place::List(list) => list,
+            Place::TypedBreak => 0,
+        }
     }
 
     fn is_break(&self, place: Place) -> bool {
@@ -557,30 +536,31 @@ impl<'a> Scope<'a> {
         }
     }
 
-    /// What `m` becomes: the text its groups caught, as it is formatted there, and the text typed
-    /// around it. `None` when that is all of the match and nothing else.
-    fn result_of(&self, finder: &Finder, m: &Match) -> Option<Vec<Piece>> {
+    /// Adds what `m` becomes to `out`: the text its groups caught, as it is formatted there, and the
+    /// text typed around it. `false` when that is all of the match and nothing else.
+    fn lay_out(&self, finder: &Finder, m: &Match, out: &mut Layout) -> bool {
         let mut kept: Vec<Range<usize>> = Vec::new();
-        let mut typed = vec![String::new()];
+        let mut typed = vec![Cow::Borrowed("")];
         for part in finder.replacement(self.searched(), m.hit) {
             let last = typed.last_mut().expect("one before every kept stretch");
             match part {
-                Part::Typed(text) => last.push_str(text),
+                Part::Typed(text) => *last += text,
                 Part::Source(bytes) => {
                     let chars = self.chars_at(bytes);
                     match kept.last_mut() {
                         Some(k) if last.is_empty() && k.end == chars.start => k.end = chars.end,
                         _ => {
                             kept.push(chars);
-                            typed.push(String::new());
+                            typed.push(Cow::Borrowed(""));
                         }
                     }
                 }
             }
         }
-        if typed.iter().all(String::is_empty) && matches!(&kept[..], [all] if *all == m.chars) {
-            return None;
+        if typed.iter().all(|t| t.is_empty()) && matches!(&kept[..], [all] if *all == m.chars) {
+            return false;
         }
+        out.go_to(m.chars.start);
 
         // Text caught in the order it is put back leaves gaps, and what is typed between takes
         // the place of a gap. Text that is moved or repeated leaves none where it is used.
@@ -589,8 +569,10 @@ impl<'a> Scope<'a> {
         for k in kept.iter().filter(|_| moved) {
             used[k.start - m.chars.start..k.end - m.chars.start].fill(true);
         }
-        let mut out = Pieces::new(self);
         for (index, typed) in typed.iter().enumerate() {
+            if out.room < 0 {
+                break;
+            }
             let before = index.checked_sub(1).map(|i| &kept[i]);
             let after = kept.get(index);
             let gap =
@@ -602,7 +584,7 @@ impl<'a> Scope<'a> {
                 // Nothing takes the place of the gap.
             } else if !gap.is_empty() && !in_use(&gap) {
                 let around = (before.map(|k| k.end - 1), after.map(|k| k.start));
-                self.type_over(&mut out, gap, around, typed, finder.is_pattern());
+                self.type_over(out, gap, around, typed, finder.is_pattern());
             } else {
                 // The base of a ruby that the match cuts goes on outside the match.
                 let place = match (before, after) {
@@ -621,7 +603,8 @@ impl<'a> Scope<'a> {
                 out.keep(k.clone(), before.is_some_and(|b| k.start < b.end));
             }
         }
-        Some(out.pieces)
+        out.at = m.chars.end;
+        true
     }
 
     /// Whether the characters on both sides of `char` belong to one ruby.
@@ -636,7 +619,7 @@ impl<'a> Scope<'a> {
     /// formatted, line breaks included. `around` holds the kept characters on either side.
     fn type_over(
         &self,
-        out: &mut Pieces,
+        out: &mut Layout,
         gap: Range<usize>,
         around: (Option<usize>, Option<usize>),
         typed: &str,
@@ -695,9 +678,10 @@ impl<'a> Scope<'a> {
             return true;
         }
         // The same text can still differ in its formatting, its readings or its line breaks.
-        let mut kept = Pieces::new(self);
-        kept.keep(change.chars.clone(), false);
-        if *result == kept.pieces {
+        let kept: Vec<Piece> = (self.by_leaf(change.chars.clone()))
+            .map(|(leaf, chars)| Piece::new(Place::Leaf(leaf), self.text_of(chars)))
+            .collect();
+        if *result == kept {
             return false;
         }
         // A ruby that the change cuts stays whole only when its own text is next to the cut.
@@ -707,35 +691,72 @@ impl<'a> Scope<'a> {
         };
         splits_ruby(change.chars.start, result.first())
             || splits_ruby(change.chars.end, result.last())
-            || self.write(result) != self.write(&kept.pieces)
+            || self.write(result) != self.write(&kept)
     }
 }
 
-/// Stretches of a result in order, neighbors of one place joined.
-struct Pieces<'s, 'a> {
+/// Takes in what the matches of a scope become, stretch by stretch in reading order, as its block
+/// stores it: a newline typed into a preformatted one is a line break there, and a tab fills to its
+/// stop. It counts the markup that [`Writer`] makes of the stretches, so a result has a size before
+/// it is built.
+struct Layout<'s, 'a> {
     scope: &'s Scope<'a>,
-    pieces: Vec<Piece>,
+    preformatted: bool,
+    /// The characters before this one are done.
+    at: usize,
+    /// The column of its line that the next stretch starts in.
+    column: usize,
+    /// Where the last stretch is, and the style it has there.
+    last: Option<Place>,
+    style: Style,
+    /// Bytes of markup there is room for. Below zero there is more than fits.
+    room: i64,
+    /// The stretches of a result that is built, neighbors of one place joined.
+    pieces: Option<Vec<Piece>>,
 }
 
-impl<'s, 'a> Pieces<'s, 'a> {
-    fn new(scope: &'s Scope<'a>) -> Self {
-        Self {
+impl<'s, 'a> Layout<'s, 'a> {
+    fn of_each(scopes: &'s [Scope<'a>], preformatted: bool) -> Vec<Self> {
+        let layout = |scope| Self {
             scope,
-            pieces: Vec::new(),
-        }
+            preformatted,
+            at: 0,
+            column: 0,
+            last: None,
+            style: Style::default(),
+            room: i64::MAX,
+            pieces: None,
+        };
+        scopes.iter().map(layout).collect()
     }
 
-    fn push(&mut self, place: Place, text: &str, again: bool) {
-        match self.pieces.last_mut() {
-            _ if text.is_empty() => {}
-            Some(last) if last.place == place && self.scope.joins(place, again) => {
-                last.text.push_str(text);
+    /// The stretches that `m` becomes, or `None` when it stays as it is.
+    fn build(&mut self, finder: &Finder, m: &Match) -> Option<Vec<Piece>> {
+        self.pieces = Some(Vec::new());
+        let changes = self.scope.lay_out(finder, m, self);
+        self.pieces.take().filter(|_| changes)
+    }
+
+    /// Goes past the text before `char`, which stays as it is. Only tags around strong and emphasized
+    /// text count there, since a result can make it open them again. A note may go with its text, so
+    /// it counts as if it was not there.
+    fn go_to(&mut self, char: usize) {
+        let scope = self.scope;
+        for (leaf, chars) in scope.by_leaf(self.at..char) {
+            let inline = scope.leaf(leaf).inline;
+            if matches!(inline, Inline::Footnote(_)) {
+                continue;
             }
-            _ => self.pieces.push(Piece {
-                place,
-                text: text.to_string(),
-            }),
+            self.enter(Place::Leaf(leaf), false);
+            match inline {
+                Inline::LineBreak => self.column = 0,
+                Inline::Text(_) => {
+                    expand_tabs_from(scope.text_of(chars), &mut self.column);
+                }
+                _ => self.column += chars.len(),
+            }
         }
+        self.at = char;
     }
 
     /// Puts `chars` back as they are. With `again`, their first leaf was put back before.
@@ -745,6 +766,56 @@ impl<'s, 'a> Pieces<'s, 'a> {
             self.push(Place::Leaf(leaf), self.scope.text_of(chars), again);
             again = false;
         }
+    }
+
+    /// Adds `text` at `place` in the lines of its block.
+    fn push(&mut self, place: Place, text: &str, again: bool) {
+        if !self.preformatted || !self.scope.is_plain(place) {
+            if self.scope.is_break(place) {
+                self.column = 0;
+            } else {
+                self.column += text.chars().count();
+            }
+            return self.add(place, text, again);
+        }
+        for (index, line) in split_newlines(text).enumerate() {
+            if index > 0 {
+                self.add(Place::TypedBreak, " ", false);
+                self.column = 0;
+            }
+            let line = expand_tabs_from(line, &mut self.column);
+            self.add(place, &line, again);
+        }
+    }
+
+    fn add(&mut self, place: Place, text: &str, again: bool) {
+        if text.is_empty() {
+            return;
+        }
+        let goes_on = self.enter(place, again);
+        let leaf = match place {
+            _ if goes_on => None,
+            Place::Leaf(leaf) => Some(self.scope.leaf(leaf).inline),
+            Place::List(_) => None,
+            Place::TypedBreak => Some(&Inline::LineBreak),
+        };
+        self.room -= leaf_markup_bytes(leaf, text);
+        let Some(pieces) = &mut self.pieces else {
+            return;
+        };
+        match pieces.last_mut() {
+            Some(last) if goes_on => last.text.push_str(text),
+            _ => pieces.push(Piece::new(place, text)),
+        }
+    }
+
+    /// Moves on to `place` and counts the tags of strong and emphasized text that open there. Tells
+    /// whether a stretch at `place` is one with the last.
+    fn enter(&mut self, place: Place, again: bool) -> bool {
+        let style = self.scope.lists[self.scope.list_of(place) as usize].style;
+        self.room -= style.opened_bytes(self.style);
+        self.style = style;
+        self.last.replace(place) == Some(place) && self.scope.joins(place, again)
     }
 }
 
@@ -805,11 +876,7 @@ impl<'s, 'a, 'n> Writer<'s, 'a, 'n> {
         if note.as_ref().is_some_and(Vec::is_empty) {
             return;
         }
-        self.enter(match place {
-            Place::Leaf(_) => leaf.map_or(0, |l| l.list),
-            Place::List(list) => list,
-            Place::TypedBreak => 0,
-        });
+        self.enter(self.scope.list_of(place));
         let text = || text.to_string();
         let inline = match (place, leaf.map(|l| l.inline)) {
             (Place::TypedBreak, _) | (_, Some(Inline::LineBreak)) => Inline::LineBreak,
@@ -940,21 +1007,6 @@ impl RunPlan<'_> {
             emptied[index] = !scope.chars.is_empty() && left[index] == emptied_inside;
         }
         emptied
-    }
-
-    /// Gives every result the lines a preformatted block stores, as [`normalize_preformatted`]
-    /// does: a newline becomes a line break and a tab fills to its stop.
-    fn lay_out_lines(&mut self) {
-        let mut at = vec![(0, 0); self.scopes.len()];
-        for change in &mut self.changes {
-            let scope = &self.scopes[change.scope];
-            let (from, column) = &mut at[change.scope];
-            scope.advance(*from..change.chars.start, column);
-            *from = change.chars.end;
-            if let Some(result) = &mut change.result {
-                *result = scope.lay_out(std::mem::take(result), column);
-            }
-        }
     }
 
     /// Takes the blank lines at either end of the run, which a preformatted block does not store,
@@ -1160,52 +1212,6 @@ impl Scope<'_> {
             Place::Leaf(leaf) => matches!(self.leaf(leaf).inline, Inline::Text(_)),
             Place::TypedBreak => false,
         }
-    }
-
-    /// Moves `column` past `chars` of a preformatted line. A note takes no column.
-    fn advance(&self, chars: Range<usize>, column: &mut usize) {
-        for (leaf, chars) in self.by_leaf(chars) {
-            match self.leaf(leaf).inline {
-                Inline::LineBreak => *column = 0,
-                Inline::Footnote(_) => {}
-                Inline::Text(_) => {
-                    expand_tabs_from(self.text_of(chars), column);
-                }
-                _ => *column += chars.len(),
-            }
-        }
-    }
-
-    /// `result` with its newlines as line breaks and its tabs as spaces, from `column` on.
-    fn lay_out(&self, result: Vec<Piece>, column: &mut usize) -> Vec<Piece> {
-        let mut out = Vec::with_capacity(result.len());
-        for piece in result {
-            if self.is_break(piece.place) {
-                *column = 0;
-                out.push(piece);
-            } else if self.is_plain(piece.place) {
-                let text = piece.text.replace("\r\n", "\n").replace('\r', "\n");
-                for (index, line) in text.split('\n').enumerate() {
-                    if index > 0 {
-                        *column = 0;
-                        out.push(Piece {
-                            place: Place::TypedBreak,
-                            text: " ".into(),
-                        });
-                    }
-                    if !line.is_empty() {
-                        out.push(Piece {
-                            place: piece.place,
-                            text: expand_tabs_from(line, column).into_owned(),
-                        });
-                    }
-                }
-            } else {
-                *column += piece.text.chars().count();
-                out.push(piece);
-            }
-        }
-        out
     }
 
     /// Where `chars` stand in the plain text of the run.

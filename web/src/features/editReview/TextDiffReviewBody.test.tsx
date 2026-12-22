@@ -62,8 +62,8 @@ async function mount(
       }
     }
     if (!dryRun) applied = true;
-    // The full chapter window is distinct from totals and the review list's short page.
-    if (dryRun && limit === 200) {
+    // The full chapter window is distinct from totals, the review list's short page and a reread.
+    if (dryRun && limit === 200 && !skip) {
       reads.push(result.state_version);
       if ((hold === 'initial' && reads.length === 1) || (hold === 'sample' && reads.length === 2)) {
         await reply.wait;
@@ -666,24 +666,88 @@ it.each(['the whole search', 'the part', 'the chapter'])(
   },
 );
 
-it('holds every Apply until the paper has caught up with the ticks, which stay free', async () => {
-  const { click, reply, search, writes } = await mount('find', 'reread', `# Ink\n\n${TABBED}\n\nx y`);
-  await search(TABS);
-  const applies = ['btn-replace-apply', 'edit-group-apply-1', 'edit-occ-apply-1-0-2'];
-  expect(applies.filter(disabled)).toEqual([]);
-  // A change in plain text does not decide what the others do.
-  await click('edit-occ-check-1-1-0');
-  expect(applies.filter(disabled)).toEqual([]);
-  await click('edit-occ-check-1-0-0');
-  expect(applies.filter(disabled)).toEqual(applies);
-  for (const id of applies) await click(id);
-  expect(writes).toEqual([]);
-  await click('edit-occ-check-1-1-0');
-  expect(listed()).toEqual([['1-0-0', false], ['1-0-2', true], ['1-1-0', true]]);
-  await reply.release();
-  expect(listed()).toEqual([['1-0-0', false], ['1-0-1', true], ['1-0-2', true], ['1-1-0', true]]);
-  expect(applies.filter(disabled)).toEqual([]);
+it.each([['code', '1-0-0', '1-1-0'], ['plain text', '1-1-0', '1-0-0']])(
+  'holds every Apply until the paper has caught up with the ticks, which stay free, from one in %s on',
+  async (_, first, second) => {
+    const { click, reply, search, writes } = await mount('find', 'reread', `# Ink\n\n${TABBED}\n\nx y`);
+    await search(TABS);
+    const applies = ['btn-replace-apply', 'edit-group-apply-1', 'edit-occ-apply-1-0-2'];
+    expect(applies.filter(disabled)).toEqual([]);
+    await click(`edit-occ-check-${first}`);
+    expect(applies.filter(disabled)).toEqual(applies);
+    for (const id of applies) await click(id);
+    expect(writes).toEqual([]);
+    await click(`edit-occ-check-${second}`);
+    expect(listed()).toEqual([['1-0-0', false], ['1-0-2', true], ['1-1-0', false]]);
+    await reply.release();
+    expect(listed()).toEqual([['1-0-0', false], ['1-0-1', true], ['1-0-2', true], ['1-1-0', false]]);
+    expect(applies.filter(disabled)).toEqual([]);
+  },
+);
+
+it('reads again only the title or block whose ticks changed', async () => {
+  const { click, client, search } = await mount(
+    'find', undefined, '# Ink on ink\n\nink, ink\n\nwood\n\nink, ink',
+  );
+  await search({ findQuery: 'ink', replaceText: 'glue', includeTitles: true });
+  const windows: unknown[] = [];
+  const { replaceText } = client;
+  client.replaceText = (opts) => {
+    windows.push([opts.samples?.block_start, opts.samples?.block_end]);
+    return replaceText(opts);
+  };
+  for (const [change, window, ticked] of [
+    ['1-2-0', [2, 3], 5],
+    ['1-0-1', [0, 1], 4],
+    // No window that names blocks takes in a title.
+    ['1-title-1', [undefined, undefined], 3],
+    ['1-2-0', null, 4],
+  ] as const) {
+    await click(`edit-occ-check-${change}`);
+    expect(windows.splice(0), change).toEqual(window ? [window] : []);
+    expect(byId('btn-replace-apply').textContent, change).toBe(`Apply ${ticked} changes`);
+  }
 });
+
+// `a(a)?` takes "aaa" in two matches. One puts in the letter that the other takes out, so on their own
+// they change nothing.
+it.each([
+  ['a long paragraph', `# Ink\n\nZ${'aaa.'.repeat(10_000)}`, '1-0', 20_001],
+  ['a title', '# Zaaa\n\nInk', '1-title', 3],
+])('has nothing to apply while the ticked changes undo each other, in %s', async (_, source, place, all) => {
+  const { click, client, preview, search, writes } = await mount('find', undefined, source);
+  const query = { regex: true, includeTitles: true };
+  await search({ ...query, findQuery: 'a(a)?|Z', replaceText: '$1$1$1' });
+  const applies = ['btn-replace-apply', 'edit-group-apply-1'];
+  const text = async () => {
+    const { title, blocks } = await client.readChapter(1);
+    return place === '1-title' ? title : blocks[0]!.text;
+  };
+  const before = await text();
+  expect(byId('btn-replace-apply').textContent).toBe(`Apply ${all} changes`);
+
+  await click(`edit-occ-check-${place}-0`);
+  expect(listed()).toEqual([[`${place}-0`, false]]);
+  expect(byId('edit-group-1').textContent).toMatch(/0\/1$/);
+  expect(applies.filter(disabled)).toEqual(applies);
+  // The core has nothing to write either.
+  const skip = [{ node_id: 1, block_index: place === '1-title' ? null : 0, ordinal: 0 }];
+  const { replacements } = await client.replaceText({
+    ...query, find: 'a(a)?|Z', replace: '$1$1$1', caseSensitive: false, skip, dryRun: false,
+  });
+  expect(replacements).toBe(0);
+  expect(await text()).toBe(before);
+
+  // The change left out is still there to tick, and the others come back with it.
+  await click(`edit-occ-check-${place}-0`);
+  expect(listed()[1]).toEqual([`${place}-1`, true]);
+  expect(applies.filter(disabled)).toEqual([]);
+  expect(byId('btn-replace-apply').textContent).toBe(`Apply ${all} changes`);
+  await click('btn-replace-apply');
+  await preview.release();
+  expect(writes.at(-1)!.skip).toBeUndefined();
+  expect(await text()).toBe(before.slice(1));
+}, 60_000);
 
 it('keeps Apply out of reach when the paper cannot be read again, until the change is ticked', async () => {
   const { click, client, search } = await mount('find', undefined, `# Ink\n\n${TABBED}`);
@@ -722,29 +786,31 @@ it.each([['code', '```'], ['plain text', '']])(
     );
     await search({ findQuery: 'a', replaceText: 'b' });
     const apply = () => byId('btn-replace-apply').textContent;
+    const leavesOneOut = () => document.querySelector('[data-proof-block="0"]')!.textContent!.includes('+1 more');
+    /** Steps back from the first change to the last one, which is there once the first is unticked. */
+    const untickTheLast = async () => {
+      expect(leavesOneOut()).toBe(true);
+      await click('edit-occ-check-1-0-0');
+      expect(leavesOneOut()).toBe(false);
+      await click('proof-prev');
+      await click('edit-occ-check-1-0-20000');
+      expect(apply()).toBe('Apply 19999 changes');
+      await click('proof-next');
+      await click('edit-occ-check-1-0-0');
+    };
     const onlyTheLastIsUnticked = async () => {
       expect(apply()).toBe('Apply 20000 changes');
       expect(byId('edit-skipped-badge').textContent).toBe('1 skipped');
       expect(state().editTool).toMatchObject({ skippedKeys: ['1:0:20000'], skipsResetChapter: null });
-      expect(byId('edit-review-tree').textContent).not.toContain('more');
-      await act(async () => state().patchEditTool({ currentOccurrenceKey: '1:0:20000' }));
+      expect(leavesOneOut()).toBe(false);
+      await click('proof-prev');
       expect(byId('proof-position').textContent).toBe('20,001 / 20,001');
       expect(listed().at(-1)).toEqual(['1-0-20000', false]);
       await click('proof-next');
       expect(listed()[0]).toEqual(['1-0-0', true]);
       expect(byId('edit-group-1').textContent).toBe('Ink20,000/20,001');
     };
-    if (fence) {
-      // Without the first change the report has room for the last one.
-      await click('edit-occ-check-1-0-0');
-      await click('proof-prev');
-      await click('edit-occ-check-1-0-20000');
-      expect(apply()).toBe('Apply 19999 changes');
-      await click('proof-next');
-      await click('edit-occ-check-1-0-0');
-    } else {
-      await act(async () => state().patchEditTool({ skippedKeys: ['1:0:20000'] }));
-    }
+    await untickTheLast();
     await onlyTheLastIsUnticked();
     await click('btn-replace-dry-run');
     await scan();
@@ -757,7 +823,7 @@ it.each([['code', '```'], ['plain text', '']])(
     expect(apply()).toBe('Apply 20001 changes');
     expect(state().editTool.skippedKeys).toEqual([]);
 
-    await act(async () => state().patchEditTool({ skippedKeys: ['1:0:20000'] }));
+    await untickTheLast();
     await click('btn-replace-apply');
     await preview.release();
     expect(writes).toHaveLength(1);

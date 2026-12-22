@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use super::finder::{Finder, Part};
-use super::preview_tests::{chapter, literal, markup_of, paragraph, pattern, run};
+use super::preview_tests::{chapter, listing, literal, markup_of, paragraph, pattern, run};
 use super::*;
 use crate::pattern::PatternError;
 use crate::policy::MAX_ARCHIVE_TOTAL_BYTES;
@@ -557,6 +557,37 @@ fn a_long_ruby_writes_its_reading_once_for_all_of_its_matches() {
     };
     content.push(Inline::Text("x".into()));
     assert_eq!((changes, after), (200_000, Block::paragraph(content)));
+}
+
+/// A listing stores a typed newline as a line break, which is longer in markup and splits the text
+/// around it, and a typed tab as the spaces up to its stop. Both count as what it stores.
+#[test]
+fn lines_and_tabs_typed_into_a_listing_count_as_it_stores_them() {
+    // 128 matches type 512 KiB, which 262,144 line breaks make 1.5 MiB. The 43rd passes the limit.
+    let letters = listing(&("a".repeat(128) + "z"));
+    let lines = "x\n".repeat(2_048);
+    for opts in [literal(), pattern()] {
+        let past = counted_past_the_limit(&letters, "a", &lines, &opts);
+        assert_eq!(past, 43 * lines.len() * 3 - MAX_MARKUP_BYTES);
+    }
+    // A newline in a superscript is a character of it, and prose has no lines of its own.
+    let raised = listing(&format!("<sup>{}</sup>", "a".repeat(100)));
+    for block in [raised, paragraph(&"a".repeat(100))] {
+        let (changes, after) = preview_tests::replaced(&block, "a", &lines, &literal());
+        assert_eq!((changes, after.plain_text()), (100, lines.repeat(100)));
+    }
+
+    // Each match fills eight columns, so these take the limit to the byte and one more passes it.
+    let columns = |matches: usize| listing(&"a".repeat(matches));
+    let (_, after) = preview_tests::replaced(&columns(65_536), "a", "x\t", &literal());
+    assert_eq!(after, listing(&"x       ".repeat(65_536)));
+    let past = counted_past_the_limit(&columns(65_537), "a", "x\t", &literal());
+    assert_eq!(past, 8);
+
+    // The text after a line break needs the tags again that were open before it.
+    let formatted = listing(&format!("<b><i>{}</i></b>", "ab".repeat(52_000)));
+    let past = counted_past_the_limit(&formatted, "a", "\n", &literal());
+    assert!(past <= "<br/><b><i></i></b>".len(), "{past}");
 }
 
 /// Parts of one block share its limit, whichever of them the text grows in. An import past the limit
