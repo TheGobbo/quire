@@ -131,7 +131,9 @@ test.describe('narrow touch dialogs', () => {
       await openTool('file', 'replace-source');
       await expectWholeLabels('replace-source-dialog', '[data-slot="select-value"]');
       await page.keyboard.press('Escape');
-      await openTool('manuscript', 'group-nodes');
+      await openTool('manuscript', 'organize');
+      await page.getByTestId('organize-check-1').tap();
+      await page.getByTestId('organize-group').tap();
       await expectWholeLabels('group-node-picker', '[data-q-slot="checkbox"] > span');
       const members = page.locator('[data-testid^="group-member-"]');
       await members.nth(1).tap();

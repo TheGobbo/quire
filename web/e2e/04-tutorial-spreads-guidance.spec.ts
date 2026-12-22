@@ -43,6 +43,26 @@ async function expectInside(inner: Locator, outer: Locator) {
   expect(a!.y + a!.height).toBeLessThanOrEqual(b!.y + b!.height + 1);
 }
 
+/**
+ * Waits until `locator` keeps one box for three animation frames, however long they take: a slow
+ * machine waits longer instead of measuring a layout that is still moving.
+ */
+async function settleBox(locator: Locator) {
+  await locator.evaluate((el) => new Promise<void>((resolve) => {
+    let last = '';
+    let still = 0;
+    const frame = () => {
+      const { x, y, width, height } = el.getBoundingClientRect();
+      const box = [x, y, width, height].join(' ');
+      still = box === last ? still + 1 : 0;
+      last = box;
+      if (still === 3) resolve();
+      else requestAnimationFrame(frame);
+    };
+    requestAnimationFrame(frame);
+  }));
+}
+
 async function bootStudio(page: Page) {
   await page.goto('/studio');
   await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
@@ -1463,10 +1483,12 @@ test.describe('Tutorial on the real engine, fitted spreads, command palette & UX
     const footBox = (await strip.boundingBox())!;
     expect(footBox.y + footBox.height).toBeGreaterThanOrEqual(843);
     expect(sheetBox.y + sheetBox.height).toBeLessThanOrEqual(footBox.y + 1);
-    // A resize re-reveals the selected opener, but the guide still owns the next tab to press.
+    // A resize re-reveals the selected opener, but the guide still owns the next tab to press: it
+    // scrolls that tab back a frame later, so the layout has to rest before it is measured.
     const heads = page.getByTestId('options-section-heads');
     for (const width of [390, 340, 390]) {
       await page.setViewportSize({ width, height: 844 });
+      await settleBox(heads);
       await expectRingOn(page, 'options-section-heads');
       await expectInside(heads, bookOptions.getByRole('tablist'));
     }

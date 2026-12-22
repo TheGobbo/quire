@@ -1941,7 +1941,8 @@ test('proofing pings each explicit arrival, including repeats, and respects redu
   await expect(id('proof-position')).toHaveText('2 / 4');
   expect(await glyphs()).toEqual(before);
   await id('proof-skip').click();
-  await expect(current).toHaveCSS('outline-style', 'dashed');
+  // The mark touches the word after it, so its dashes are above and below, not around it.
+  await expect(current).toHaveCSS('border-top-style', 'dashed');
   await id('proof-skip').click();
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await id('proof-next').press('ArrowLeft');

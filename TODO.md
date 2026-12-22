@@ -14,16 +14,10 @@ record of finished work here. New features go in [docs/IDEAS.md](docs/IDEAS.md).
   `useBackDismiss.ts` adds the history entry back without a tap, which Chrome may skip.
 - **Chapter spacing test under load.** `spacingPractice.test.tsx` passed its 15-second limit while other
   builds ran. Profile it, and keep the same limit and coverage.
-- **E2E tests that name removed controls.** On both runtimes, `33-shared-controls.spec.ts:102` and
-  `36-loading-feedback.spec.ts:253` fail on Rename and Group buttons that left the Manuscript ribbon. Open
-  those dialogs from the chapter menu or the Command Palette. `23-manuscript-importers-and-welcome.spec.ts:228`
-  expects the earlier plain text notice.
 - **E2E tests that measure during a resize.** `21-manuscript-bridges.spec.ts:558` and `:730`, and
   `25-export-manuscript.spec.ts:323`, now and then measure the File tab in the frame that resizes it to
   1024 px, and report a cut label that is whole two frames later. Wait first, as `settleRibbon` does in
-  `13-ribbon-layout.spec.ts`. `04-tutorial-spreads-guidance.spec.ts:1425` fails about one run in six: it
-  measures the Heads tab once after the phone sheet narrows, before the tab scrolls back into view. Retry
-  that measurement until it holds.
+  `13-ribbon-layout.spec.ts`.
 
 ## After release
 

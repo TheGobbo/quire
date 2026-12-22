@@ -1,6 +1,8 @@
 import type { Locator } from '@playwright/test';
 import { buildSampleEpub, buildZip, extractZipEntries } from './fixtures';
-import { chooseExport, importEpubFromWelcome, openStudio, openTab, readDownloadBuffer, waitForDraftSaved } from './helpers';
+import {
+  chooseExport, chooseSectionAction, importEpubFromWelcome, openStudio, openTab, readDownloadBuffer, waitForDraftSaved,
+} from './helpers';
 import { whilePending } from './pendingOperation';
 import { expect, test } from './test';
 
@@ -252,9 +254,14 @@ for (const [action, dialogId, fieldId, submitId] of [
 for (const action of ['rename-node', 'group-nodes']) {
   test(`${action} accepts no further edits or dismissals during a save`, async ({ page }) => {
     const id = (name: string) => page.getByTestId(name);
-    await id('tree-node-2').click();
-    await id('ribbon-tab-manuscript').click();
-    await id(`ribbon-${action}`).click();
+    if (action === 'rename-node') {
+      await chooseSectionAction(page, 2, 'edit');
+    } else {
+      await openTab(page, 'manuscript');
+      await id('ribbon-organize').click();
+      await id('organize-check-2').click();
+      await id('organize-group').click();
+    }
     const dialog = id(`${action}-dialog`);
     const title = dialog.getByRole('textbox', { name: 'Section title' });
     const tooLong = 'Spring '.repeat(120);

@@ -1,6 +1,11 @@
+import { readFileSync } from 'node:fs';
 import { expect, type Page, test } from './test';
 import { buildBrokenEpub, buildSamplePdf } from './fixtures';
 import { importPdfFromWelcome, openStudio, openTab } from './helpers';
+
+const en = JSON.parse(
+  readFileSync(new URL('../src/i18n/locales/en.json', import.meta.url), 'utf8'),
+) as Record<string, string>;
 
 interface AuditReport {
   clippedControls: Array<{ testId: string | null; reason: string; text: string }>;
@@ -243,11 +248,15 @@ test.describe('Dual-door Welcome & manuscript importers (Markdown, Plain Text, H
     await importManuscript(page, 'field-notes.txt', 'text/plain', noHashTxt, 'field-notes');
     await expect(page.getByTestId('preview-svg-page-1')).toBeVisible({ timeout: 30_000 });
 
-    // Must be 1 chapter with actionable # heading notice in Craft Inspector.
+    // Must be 1 chapter, with a notice in Craft Inspector that says why and where to split it.
+    const chapters = page.getByTestId('literary-tree').locator('[data-testid^="tree-node-"]');
+    await expect(chapters).toHaveCount(1);
     await page.getByTestId('status-inspector-toggle').click();
     const warningsSection = page.getByTestId('inspector-section-warnings');
     await expect(warningsSection).toBeVisible();
-    await expect(warningsSection).toContainText('# Chapter Title');
+    await expect(warningsSection).toContainText(
+      en['warn.importNoHeadingsSingleChapter'].replace('{format}', en['import.format.plain_text']),
+    );
 
     // Close and import a .txt with explicit `# ` headings -> 2 chapters.
     await openTab(page, 'file');
@@ -266,8 +275,7 @@ test.describe('Dual-door Welcome & manuscript importers (Markdown, Plain Text, H
 
     await importManuscript(page, 'river-log.txt', 'text/plain', hashTxt, 'river-log');
     await expect(page.getByTestId('preview-svg-page-1')).toBeVisible({ timeout: 30_000 });
-    await expect(page.getByTestId('left-pane')).toContainText('Dawn on the River');
-    await expect(page.getByTestId('left-pane')).toContainText('Dusk in the Harbour');
+    await expect(chapters).toHaveText([/Dawn on the River/, /Dusk in the Harbour/]);
   });
 
   test('imports clean AO3-style HTML and fails loud on legacy .doc and broken HTML5 tag soup', async ({
