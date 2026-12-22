@@ -11,7 +11,7 @@ use crate::model::{
     PageDirection, PhysicalBook, SourceWritingMode, TextCase, TextDirection, Work,
     is_cjk_traditionally_vertical_language, is_rtl_language,
 };
-use crate::structure::VolumeDivider;
+use crate::structure::{VolumeDivider, VolumeOpenings};
 
 use super::fonts::FontRegistry;
 use super::markup::{
@@ -182,17 +182,17 @@ pub(super) fn push_ornament_warning(
     }
 }
 
-/// Reports every ornament that a volume with these `dividers` prints other than as set.
+/// Reports every ornament that a volume with these `openings` prints other than as set.
 pub(crate) fn push_volume_ornament_warnings(
     layout: &LayoutSpec,
-    dividers: &[VolumeDivider],
+    openings: &VolumeOpenings,
     prepared_assets: &HashMap<AssetId, PreparedAsset>,
     bad_assets: &HashMap<AssetId, String>,
     out: &mut Vec<StructuredWarning>,
 ) {
     let loads = |id: &AssetId| prepared_assets.contains_key(id);
     for ornament in layout.title_ornaments() {
-        if prints_ornament(layout, ornament.role, dividers, &loads) {
+        if prints_ornament(layout, ornament.role, openings, &loads) {
             push_ornament_warning(ornament.role, layout, prepared_assets, bad_assets, out);
         }
     }
@@ -301,7 +301,7 @@ pub(super) fn collect_content_warnings(
         super::SceneArtwork::Prepared(prepared_assets),
         chapter_numbers,
     );
-    let dividers = text.volume_dividers(nodes, continued_containers);
+    let openings = text.volume_openings(nodes, continued_containers);
     // Filter out any legacy static CJK LTR-default hint saved inside older `.quire` archives
     // once the user has switched the volume to right-bound or RTL layout.
     let is_rtl =
@@ -318,8 +318,8 @@ pub(super) fn collect_content_warnings(
         .cloned()
         .collect();
 
-    if emit_dividers {
-        push_volume_ornament_warnings(layout, &dividers, prepared_assets, bad_assets, &mut out);
+    if let Some(openings) = &openings {
+        push_volume_ornament_warnings(layout, openings, prepared_assets, bad_assets, &mut out);
     } else {
         // The preview of a chapter prints none of the pages around it.
         push_ornament_warning(
@@ -365,7 +365,9 @@ pub(super) fn collect_content_warnings(
             reason,
         ));
     }
-    push_divider_artwork_warnings(layout, &dividers, bad_assets, &mut out);
+    if let Some(openings) = &openings {
+        push_divider_artwork_warnings(layout, &openings.dividers, bad_assets, &mut out);
+    }
     if let DropCapStyle::WoodcutImages {
         ref assets_by_letter,
         ..
@@ -625,12 +627,12 @@ pub(super) fn collect_content_warnings(
             hg.scan_str(fonts, toc_title);
         }
     }
-    if emit_dividers {
+    if let Some(openings) = &openings {
         // A container continued from an earlier volume has no divider here, so its title prints in
         // the Contents and running heads but never in the heading font.
+        let printed_dividers = openings.divider_ids();
         let shows_title = |id| {
-            (dividers.iter()).any(|divider| divider.id == id)
-                && divider_artwork(layout, id, prepared_assets).is_none()
+            printed_dividers.contains(&id) && divider_artwork(layout, id, prepared_assets).is_none()
         };
         let mut seen_dividers = HashSet::new();
         for node in nodes {

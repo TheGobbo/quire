@@ -1033,18 +1033,21 @@ fn top_outer_first_folio_on_a_chapter_opening_is_the_centred_footer() {
     assert!((b.left + b.width / 2.0 - 0.5).abs() < 0.05, "{b:?}");
 }
 
+/// A title page whose words take three small pages.
+pub(super) fn three_page_title(b: &mut PhysicalBook) {
+    b.toc.enabled = false;
+    b.layout.include_title_page = true;
+    b.layout.trim_width_mm = 74.0;
+    b.layout.trim_height_mm = 105.0;
+    b.title = "A distant shore ".repeat(16);
+    b.subtitle = Some("Along the coast ".repeat(16));
+    b.author_line = Some("A travelling author ".repeat(12));
+}
+
 #[test]
 fn first_folio_follows_a_title_that_spans_several_pages() {
     let work = work_of(vec![chapter(1, "Dawn", 1)], AssetStore::default());
-    let Some((doc, diag, layout)) = compile_with_diagnostics(&work, |b| {
-        b.toc.enabled = false;
-        b.layout.include_title_page = true;
-        b.layout.trim_width_mm = 74.0;
-        b.layout.trim_height_mm = 105.0;
-        b.title = "A distant shore ".repeat(16);
-        b.subtitle = Some("Along the coast ".repeat(16));
-        b.author_line = Some("A travelling author ".repeat(12));
-    }) else {
+    let Some((doc, diag, layout)) = compile_with_diagnostics(&work, three_page_title) else {
         return;
     };
     let opening = printed(&doc)

@@ -1225,28 +1225,27 @@ impl QuireSession {
                     let raw_node = work
                         .find_node(cid)
                         .ok_or(SessionError::NodeNotFound(cid.0))?;
-                    if raw_node.children.is_empty() || !raw_node.blocks.is_empty() {
+                    if raw_node.children.is_empty() {
                         return Err(SessionError::InvalidInput(format!(
                             "node {} is not a container with a divider page",
                             cid.0
                         )));
                     }
-                    if project.containers_continued_in(volume_id).contains(&cid) {
+                    let continued = project.containers_continued_in(volume_id);
+                    if continued.contains(&cid) {
                         return Err(SessionError::InvalidInput(format!(
                             "node {} is continued from an earlier physical volume and has no divider page in volume {volume_id}",
                             cid.0
                         )));
                     }
-                    let vol_expanded = work
-                        .expand_node_ids(&vol.node_ids)
-                        .map_err(SessionError::InvalidInput)?;
-                    let expanded = work
-                        .expand_node_ids(&[cid])
-                        .map_err(SessionError::InvalidInput)?;
-                    if !allow_unassigned && !expanded.iter().any(|leaf| vol_expanded.contains(leaf))
-                    {
+                    let prints_here = || {
+                        let ancestors = work.ancestor_containers_map();
+                        volume_divider_ids(vol, &work.node_map(), &ancestors, &continued)
+                            .contains(&cid)
+                    };
+                    if !allow_unassigned && !prints_here() {
                         return Err(SessionError::InvalidInput(format!(
-                            "node {} is not assigned to physical volume {volume_id}",
+                            "node {} has no divider page in physical volume {volume_id}",
                             cid.0
                         )));
                     }

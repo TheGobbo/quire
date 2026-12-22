@@ -121,11 +121,12 @@ pub(super) fn title_stack(
     };
     let (room, print) = match position {
         // Centered behind the whole stack in a box as tall as the taller of the two, so it never
-        // reaches the running head above or the text below.
+        // reaches the running head above or the text below. Words that take several pages break
+        // between them, with the ornament on the first.
         Behind => (
             "region.height".to_string(),
             format!(
-                "block(width: 100%, height: calc.max(words, height))[\n          #if height > 0pt {{ place(center + horizon)[{markup}] }}\n          #align(horizon, stack(none))\n        ]"
+                "block(width: 100%, height: if words > region.height {{ auto }} else {{ calc.max(words, height) }})[\n          #if height > 0pt {{ place(center + horizon)[{markup}] }}\n          #align(horizon, stack(none))\n        ]"
             ),
         ),
         Above => (
@@ -285,17 +286,18 @@ fn paragraph_gap_mm(layout: &LayoutSpec, gap_mm: Option<f64>) -> f64 {
 /// height, or less on a page without room for it. `None` when the page has no room at all. Any
 /// further line leaves an ornament above or below the title less than this, which only the
 /// laid-out page can tell. `divider_level` is the level of the divider an ornament of dividers
-/// prints on.
+/// prints on, and `heading_after_text` tells whether a heading can follow text on its page.
 pub(crate) fn unwrapped_ornament_height_mm(
     work: &Work,
     book: &PhysicalBook,
     ornament: &TitleOrnament<'_>,
     divider_level: impl FnOnce() -> usize,
+    heading_after_text: impl FnOnce() -> bool,
 ) -> Option<f64> {
     let layout = &book.layout;
     let mut room = body_height_mm(layout);
     if ornament.role == ImageRole::ChapterHeadingOrnament
-        && layout.chapter_start != ChapterStart::SamePage
+        && !(layout.chapter_start == ChapterStart::SamePage && heading_after_text())
     {
         room -= layout.chapter_top_space_mm.max(0.0);
     }

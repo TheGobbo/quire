@@ -14,7 +14,7 @@ use quire_core::images::{
 };
 use quire_core::model::{
     AddedPage, AddedPageKind, AddedPagePosition, AddedPageStart, AssetId, AssetStore,
-    ChapterHeadingOrnamentPosition as Position, ChapterLabelMode, LayoutSpec, NodeId,
+    ChapterHeadingOrnamentPosition as Position, ChapterLabelMode, ChapterStart, LayoutSpec, NodeId,
     PageOrnamentPatch, PageOrnamentSpec, PageSizeMode, PhysicalBook, Project, Work,
 };
 use quire_core::session::{QuireSession, TypographyPatch};
@@ -27,7 +27,7 @@ use typst::visualize::ImageKind;
 
 use super::chapter_craft::{
     MM, Picture, Printed, Rule, Run, chapter, compile, compile_with_diagnostics, first_book, part,
-    printed, work_of,
+    printed, three_page_title, work_of,
 };
 use crate::common;
 
@@ -514,8 +514,8 @@ fn laid_out(session: &QuireSession) -> typst_layout::PagedDocument {
 }
 
 /// A title of several lines takes the room of its ornament line by line, and a title that needs
-/// the whole page prints without one. The compiled book reports what is left. The settings do not
-/// know where a title wraps, so they can only report less than the printed resolution.
+/// more than the page prints without one, on two pages. The compiled book reports what is left. The
+/// settings do not know where a title wraps, so they can only report less than the printed resolution.
 #[test]
 fn a_wrapped_title_leaves_its_ornament_the_rest_of_the_page() {
     let stamp = AssetId("stamp.png".into());
@@ -550,7 +550,8 @@ fn a_wrapped_title_leaves_its_ornament_the_rest_of_the_page() {
             let role = ImageRole::TitlePageOrnament;
             let measured = role_dpi(&compiled.image_warnings, role);
             let set = role_dpi(&settings.artwork_diagnostics, role).unwrap();
-            let words = p.runs.iter().filter(|run| run.page == 0);
+            let title_pages = if lines == 4 { 0..=1 } else { 0..=0 };
+            let words = p.runs.iter().filter(|run| title_pages.contains(&run.page));
             assert_eq!(words.count(), lines, "{case}");
             let room = 29.0 - lines as f64 * 20.0 / MM - (lines - 1) as f64 * paragraph_mm(&layout);
             assert_eq!(room > 0.0, lines < 4, "{case}");
@@ -571,6 +572,67 @@ fn a_wrapped_title_leaves_its_ornament_the_rest_of_the_page() {
                 "{case}: {set} DPI in the settings, {dpi} printed"
             );
             assert_eq!(set == dpi, lines == 1, "{case}");
+        }
+    }
+}
+
+/// A title that takes several pages breaks between them whatever its ornament and rule are set to.
+/// Every word prints inside the page, so the PDF can be printed, and the page numbers start after the
+/// chapter opening as they do without an ornament. The words leave no room above or below them, so
+/// the ornament only prints behind them, on their first page.
+#[test]
+fn a_title_of_several_pages_keeps_its_words_and_pages_with_any_ornament_and_rule() {
+    let mut assets = AssetStore::default();
+    let art = assets.insert("art.png", "image/png", common::make_png(400, 400));
+    let work = work_of(vec![chapter(1, "Dawn", 1)], assets);
+    let mut plain = None;
+    for position in [
+        None,
+        Some(Position::Above),
+        Some(Position::Below),
+        Some(Position::Behind),
+    ] {
+        for show_rule in [false, true] {
+            let case = format!("{position:?}, rule {show_rule}");
+            let mut project = Project::from_work(work.clone());
+            project.volumes[0] = first_book(&project, |b| {
+                three_page_title(b);
+                b.layout.page_size = PageSizeMode::Fixed;
+                b.layout.margin_anchor = None;
+                let spec = Page::Title.spec(&mut b.layout);
+                spec.asset = position.map(|_| art.clone());
+                spec.position = position.unwrap_or(Position::Above);
+                spec.show_rule = show_rule;
+            });
+            let mut session = QuireSession::new();
+            let Some(font) = common::load_test_font_bytes() else {
+                return;
+            };
+            session.add_font_bytes(font);
+            session
+                .load_project_archive(&export_project_archive(&project).unwrap())
+                .unwrap();
+            let compiled = session.compile_and_inspect(1).unwrap();
+            session.ensure_print_ready(1).expect(&case);
+            let p = printed(&laid_out(&session));
+            let title_size = session.project().unwrap().volumes[0]
+                .layout
+                .chapter_title_size_pt;
+            let opening = p.find("Dawn", title_size).page;
+            assert!(opening >= 3, "{case}");
+            assert_eq!(compiled.first_folio.unwrap().page, opening + 1, "{case}");
+            let words = p.runs.iter().filter(|run| run.page < opening);
+            let printed: (String, usize) = (words.map(|run| run.text.trim()).collect(), opening);
+            assert_eq!(
+                *plain.get_or_insert_with(|| printed.clone()),
+                printed,
+                "{case}"
+            );
+            let rules = p.rules.iter().filter(|rule| rule.page < opening);
+            assert_eq!(rules.count(), usize::from(show_rule), "{case}");
+            let art: Vec<_> = p.pictures.iter().map(|picture| picture.page).collect();
+            let behind = position == Some(Position::Behind);
+            assert_eq!(art, Vec::from_iter(behind.then_some(0)), "{case}");
         }
     }
 }
@@ -618,6 +680,60 @@ fn a_heading_ornament_prints_inside_a_page_too_small_for_its_set_height() {
         let dpi = Some((64.0 * 25.4 / (art.height / MM) * 10.0).round() / 10.0);
         let role = ImageRole::ChapterHeadingOrnament;
         assert_eq!(role_dpi(&compiled.image_warnings, role), dpi, "{case}");
+        assert_eq!(role_dpi(&settings.artwork_diagnostics, role), dpi, "{case}");
+        assert_eq!(batch_resolution(&mut session, &stamp).0, dpi, "{case}");
+    }
+}
+
+/// With chapters that follow each other on the page, only a heading under the text of another
+/// chapter prints without the space above it. The settings and a batch measure the ornament with that
+/// space where every heading opens a page: one chapter alone, or each chapter after a divider.
+#[test]
+fn a_heading_ornament_is_measured_without_the_top_space_only_where_a_heading_follows_text() {
+    let stamp = AssetId("stamp.png".into());
+    let mut assets = AssetStore::default();
+    assets.insert(stamp.0.clone(), "image/png", common::make_png(88, 176));
+    let opening = |id: u32| chapter(id, "Opening", 1);
+    let mut introduced = part(30, "Part Three", vec![opening(3)]);
+    introduced.blocks = opening(4).blocks;
+    for (tree, dpi) in [
+        (vec![opening(1)], 203.2),
+        (
+            vec![
+                part(10, "Part One", vec![opening(1)]),
+                part(20, "Part Two", vec![opening(2)]),
+            ],
+            203.2,
+        ),
+        (vec![opening(1), opening(2)], 149.0),
+        // The words of a part have no heading, but the chapter under them does.
+        (vec![introduced], 149.0),
+    ] {
+        let case = format!("{} chapters and parts, {dpi} DPI", tree.len());
+        let Some(mut session) = common::make_session(work_of(tree, assets.clone()), true) else {
+            return;
+        };
+        let settings = session
+            .set_typography(
+                1,
+                TypographyPatch {
+                    include_title_page: Some(false),
+                    chapter_start: Some(ChapterStart::SamePage),
+                    chapter_top_space_mm: Some(8.0),
+                    chapter_heading_ornament_asset: Some(Some(stamp.clone())),
+                    chapter_heading_ornament_position: Some(Position::Behind),
+                    chapter_heading_ornament_height_mm: Some(35.0),
+                    chapter_heading_ornament_opacity: Some(1.0),
+                    ..small_page()
+                },
+            )
+            .unwrap();
+        let p = printed(&laid_out(&session));
+        let tallest = p.pictures.iter().map(|art| art.height).fold(0.0, f64::max);
+        let printed_dpi = (176.0 * 25.4 / (tallest / MM) * 10.0).round() / 10.0;
+        assert_eq!(printed_dpi, dpi, "{case}");
+        let dpi = Some(dpi);
+        let role = ImageRole::ChapterHeadingOrnament;
         assert_eq!(role_dpi(&settings.artwork_diagnostics, role), dpi, "{case}");
         assert_eq!(batch_resolution(&mut session, &stamp).0, dpi, "{case}");
     }
@@ -1046,6 +1162,81 @@ fn a_page_whose_artwork_does_not_load_prints_its_words_and_ornament() {
     }
 }
 
+/// A part with an introduction prints its divider before it. The preview of that divider is the
+/// printed page with its artwork, with artwork that does not load, and without any, also when the
+/// introduction is left out of the book.
+#[test]
+fn the_divider_of_a_part_with_an_introduction_previews_as_the_page_the_book_prints() {
+    let mut assets = AssetStore::default();
+    let plate = assets.insert("plate.png", "image/png", common::make_png(300, 400));
+    let bad = assets.insert("bad.png", "image/png", b"not a picture".to_vec());
+    let mut introduced = part(10, "Volume One", vec![chapter(1, "Opening", 1)]);
+    introduced.blocks = chapter(2, "", 1).blocks;
+    let tree = vec![
+        introduced,
+        part(20, "Volume Two", vec![chapter(3, "Closing", 1)]),
+    ];
+    let Some(mut session) = common::make_session(work_of(tree, assets), true) else {
+        return;
+    };
+    let preview = |session: &mut QuireSession, volume: u32, node: u32| {
+        session.preview_chapter_with_page_kind(
+            volume,
+            Some(NodeId(node)),
+            1,
+            0,
+            false,
+            PreviewFormat::Svg,
+            Some(PreviewPageKind::DividerPage),
+        )
+    };
+    for left_out in [false, true] {
+        session
+            .update_node(NodeId(10), None, None, Some(left_out))
+            .unwrap();
+        for artwork in [None, Some(&plate), Some(&bad)] {
+            let case = format!("{artwork:?}, introduction left out: {left_out}");
+            let patch = TypographyPatch {
+                divider_page_assets: BTreeMap::from([(NodeId(10), artwork.cloned())]),
+                ..Default::default()
+            };
+            session.set_typography(1, patch).unwrap();
+            let compiled = session.compile_and_inspect(1).unwrap();
+            let marker = (compiled.special_pages.iter())
+                .find(|p| p.kind == SpecialPageKind::DividerPage && p.node_id == Some(NodeId(10)))
+                .expect(&case);
+            let doc = laid_out(&session);
+            let page = &doc.pages()[marker.page - 1];
+            let shown = preview(&mut session, 1, 10).expect(&case);
+            assert!(
+                shown.svgs == [typst_svg::svg(page, &typst_svg::SvgOptions::default())],
+                "{case}"
+            );
+            let damaged = artwork == Some(&bad);
+            let reported = unreadable(&shown.structured_warnings, &bad);
+            let expected = Vec::from_iter(damaged.then_some(ImageRole::DividerPage));
+            assert_eq!(reported, expected, "{case}");
+        }
+    }
+
+    // Neither a chapter nor the container of another volume has a divider to preview.
+    let split = |ids: &[u32]| PhysicalSplitSpec {
+        title: "Book".into(),
+        subtitle: None,
+        author_line: None,
+        node_ids: ids.iter().copied().map(NodeId).collect(),
+        include_toc: None,
+        toc: None,
+    };
+    session
+        .set_physical_splits(vec![split(&[1]), split(&[3])])
+        .unwrap();
+    for (volume, node, previews) in [(1, 10, true), (2, 20, true), (1, 20, false), (1, 1, false)] {
+        let shown = preview(&mut session, volume, node);
+        assert_eq!(shown.is_ok(), previews, "volume {volume}, node {node}");
+    }
+}
+
 /// The rows of a book's pages tell assigned artwork that gives way to the words of its page from
 /// artwork that prints, also for a page that is switched off.
 #[test]
@@ -1183,6 +1374,51 @@ fn an_ornament_that_cannot_be_faded_is_reported_for_its_own_slot() {
             let preview = preview(&work, page, edit).unwrap();
             let expected = Vec::from_iter((faded && set.contains(&page)).then(|| page.role()));
             assert_eq!(roles(&preview.structured_warnings), expected, "{page:?}");
+        }
+    }
+}
+
+/// A volume that holds only the introduction of a part prints no chapter heading. An ornament of
+/// headings is then reported neither by the compiled book nor by its Typst source.
+#[test]
+fn a_volume_without_a_chapter_heading_reports_no_heading_ornament() {
+    let blank = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 40"/>"#;
+    let mut assets = AssetStore::default();
+    let blank = assets.insert("blank.svg", "image/svg+xml", blank.to_vec());
+    let bad = assets.insert("bad.png", "image/png", b"not a picture".to_vec());
+    let mut introduced = part(10, "Part One", vec![chapter(1, "Opening", 1)]);
+    introduced.blocks = chapter(2, "", 1).blocks;
+    let Some(mut session) = common::make_session(work_of(vec![introduced], assets), true) else {
+        return;
+    };
+    let split = |id: u32| PhysicalSplitSpec {
+        title: format!("Book {id}"),
+        subtitle: None,
+        author_line: None,
+        node_ids: vec![NodeId(id)],
+        include_toc: None,
+        toc: None,
+    };
+    session
+        .set_physical_splits(vec![split(10), split(1)])
+        .unwrap();
+    for asset in [&blank, &bad] {
+        for (volume, reported) in [(1, 0), (2, 1)] {
+            let patch = TypographyPatch {
+                chapter_heading_ornament_asset: Some(Some(asset.clone())),
+                chapter_heading_ornament_position: Some(Position::Behind),
+                chapter_heading_ornament_opacity: Some(0.5),
+                ..Default::default()
+            };
+            session.set_typography(volume, patch).unwrap();
+            let compiled = session.compile_and_inspect(volume).unwrap();
+            let (source, exported) = typst_bundle(&mut session, volume);
+            let headings = source.matches("] <quire-chapter-heading>").count();
+            assert_eq!(headings, reported, "volume {volume}");
+            for warnings in [&compiled.structured_warnings, &exported] {
+                let warnings = ornament_warnings(warnings);
+                assert_eq!(warnings.len(), reported, "volume {volume}: {warnings:?}");
+            }
         }
     }
 }

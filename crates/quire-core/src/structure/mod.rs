@@ -1325,55 +1325,90 @@ fn volume_nodes_with_index<'a>(
         .collect()
 }
 
+/// The content nodes of `vol` in reading order.
+fn volume_nodes<'a>(
+    vol: &PhysicalBook,
+    node_map: &HashMap<NodeId, &'a LiteraryNode>,
+) -> Vec<&'a LiteraryNode> {
+    Work::expand_node_ids_with_map(&vol.node_ids, node_map)
+        .unwrap_or_else(|_| vol.node_ids.clone())
+        .iter()
+        .filter_map(|id| node_map.get(id).copied())
+        .collect()
+}
+
 /// The page that opens a container in a volume.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct VolumeDivider {
     pub(crate) id: NodeId,
     /// `1` for an outermost container, `2` for one inside it.
     pub(crate) level: usize,
+    /// Index of the node it prints before, among the nodes of the volume.
+    pub(crate) before: usize,
 }
 
-/// The dividers a volume of `nodes` prints, in print order. A node opens the outer two containers
-/// of its trail in `ancestors_map`, or its own divider when it holds others and is one of those
-/// two. `continued_containers` opened theirs in an earlier volume.
-pub(crate) fn volume_dividers(
+/// What opens the nodes of a volume: a divider, a chapter heading, or both.
+#[derive(Debug, Default)]
+pub(crate) struct VolumeOpenings {
+    /// In print order.
+    pub(crate) dividers: Vec<VolumeDivider>,
+    pub(crate) has_heading: bool,
+    /// Whether a heading follows a node with no divider between them. `ChapterStart::SamePage`
+    /// prints it under the text of that node.
+    pub(crate) has_heading_after_text: bool,
+}
+
+impl VolumeOpenings {
+    pub(crate) fn divider_ids(&self) -> HashSet<NodeId> {
+        self.dividers.iter().map(|divider| divider.id).collect()
+    }
+}
+
+/// Whether a node inside `depth` containers opens a divider of its own. Its words are the
+/// introduction of that container and print without a chapter heading.
+pub(crate) fn opens_own_divider(node: &LiteraryNode, depth: usize) -> bool {
+    !node.children.is_empty() && depth < 2
+}
+
+/// The openings of a volume of `nodes`. A node opens the outer two containers of its trail in
+/// `ancestors_map`, or its own divider when it holds others and is one of those two.
+/// `continued_containers` opened theirs in an earlier volume.
+pub(crate) fn volume_openings(
     nodes: &[&LiteraryNode],
     ancestors_map: &HashMap<NodeId, Vec<(NodeId, &str)>>,
     continued_containers: &BTreeSet<NodeId>,
-) -> Vec<VolumeDivider> {
+) -> VolumeOpenings {
     let mut seen = HashSet::new();
-    let mut dividers = Vec::new();
-    for node in nodes {
+    let mut openings = VolumeOpenings::default();
+    for (before, node) in nodes.iter().enumerate() {
         let trail = ancestors_map.get(&node.id).map_or(&[][..], Vec::as_slice);
+        let own = opens_own_divider(node, trail.len());
         let opened = trail
             .iter()
             .map(|(id, _)| *id)
-            .chain((!node.children.is_empty()).then_some(node.id));
+            .chain(own.then_some(node.id));
+        let mut after_text = before > 0;
         for (id, level) in opened.zip(1..=2) {
             if !continued_containers.contains(&id) && seen.insert(id) {
-                dividers.push(VolumeDivider { id, level });
+                openings.dividers.push(VolumeDivider { id, level, before });
+                after_text = false;
             }
         }
+        openings.has_heading |= !own;
+        openings.has_heading_after_text |= !own && after_text;
     }
-    dividers
+    openings
 }
 
-/// `volume_dividers` of `vol`, by the IDs of their containers.
+/// The containers whose dividers `vol` prints.
 pub(crate) fn volume_divider_ids(
     vol: &PhysicalBook,
     node_map: &HashMap<NodeId, &LiteraryNode>,
     ancestors_map: &HashMap<NodeId, Vec<(NodeId, &str)>>,
     continued_containers: &BTreeSet<NodeId>,
 ) -> HashSet<NodeId> {
-    let nodes: Vec<&LiteraryNode> = Work::expand_node_ids_with_map(&vol.node_ids, node_map)
-        .unwrap_or_else(|_| vol.node_ids.clone())
-        .iter()
-        .filter_map(|id| node_map.get(id).copied())
-        .collect();
-    volume_dividers(&nodes, ancestors_map, continued_containers)
-        .into_iter()
-        .map(|divider| divider.id)
-        .collect()
+    let nodes = volume_nodes(vol, node_map);
+    volume_openings(&nodes, ancestors_map, continued_containers).divider_ids()
 }
 
 /// Walks a volume's divider pages, listed added pages, and chapters with the ancestor, depth, and
@@ -2168,48 +2203,30 @@ pub fn build_book_pages_sequence(
 
     push_added_slot(&mut out, AddedPagePosition::AfterContents, 0);
 
-    // Walk the volume's chapters in reading order to emit printing container dividers (depth <= 2,
-    // skipping continued containers), their `AfterDivider` inserts, and chapter-gap counts.
+    // The printing dividers with their `AfterDivider` inserts, and the chapters between them.
     let node_map = work.node_map();
     let resolved_titles = work.resolved_titles_for(&vol.layout, chapter_numbers);
-    let ancestors_map = work.resolved_ancestor_containers_map(&resolved_titles);
-    let expanded = Work::expand_node_ids_with_map(&vol.node_ids, &node_map)
-        .unwrap_or_else(|_| vol.node_ids.clone());
-    let nodes = volume_nodes_with_index(&expanded, &node_map, &ancestors_map);
-    let max_container_depth = nodes
-        .iter()
-        .map(|(_, trail)| trail.len())
-        .max()
-        .unwrap_or(0)
-        .min(2);
-
-    let mut active: &[(NodeId, &str)] = &[];
-    let mut emitted_dividers: HashSet<NodeId> = HashSet::new();
-    for (_node, trail) in &nodes {
-        let anc = &trail[..trail.len().min(max_container_depth)];
-        let common = active
-            .iter()
-            .zip(anc)
-            .take_while(|(a, b)| a.0 == b.0)
-            .count();
-        for (lvl_idx, (anc_id, title)) in anc.iter().enumerate().skip(common) {
-            if continued_containers.contains(anc_id) {
-                continue;
-            }
-            emitted_dividers.insert(*anc_id);
-            let level = (lvl_idx + 1) as u8;
-            let div_page = divider_page_nums.get(anc_id).copied();
-            let subkind = node_map
-                .get(anc_id)
-                .map(|n| node_kind_str(n.kind).to_string());
+    let nodes = volume_nodes(vol, &node_map);
+    let openings = volume_openings(
+        &nodes,
+        &work.ancestor_containers_map(),
+        continued_containers,
+    );
+    let printed_dividers = openings.divider_ids();
+    let mut dividers = openings.dividers.iter().peekable();
+    for index in 0..nodes.len() {
+        while let Some(divider) = dividers.next_if(|divider| divider.before == index) {
+            let id = divider.id;
+            let level = divider.level as u8;
+            let div_page = divider_page_nums.get(&id).copied();
             out.push(BookPageEntry {
-                key: BookPageKey::DividerPage { node_id: *anc_id },
-                title: (*title).to_string(),
-                subkind,
+                key: BookPageKey::DividerPage { node_id: id },
+                title: resolved_titles.get(&id).cloned().unwrap_or_default(),
+                subkind: node_map.get(&id).map(|n| node_kind_str(n.kind).to_string()),
                 level,
                 enabled: true,
-                has_artwork: layout.divider_page_assets.contains_key(anc_id),
-                artwork_fallback: falls_back(layout.divider_page_assets.get(anc_id)),
+                has_artwork: layout.divider_page_assets.contains_key(&id),
+                artwork_fallback: falls_back(layout.divider_page_assets.get(&id)),
                 page: div_page,
                 blank_pages: None,
                 flyleaves: None,
@@ -2220,11 +2237,10 @@ pub fn build_book_pages_sequence(
             });
             push_added_slot(
                 &mut out,
-                AddedPagePosition::AfterDivider { node_id: *anc_id },
+                AddedPagePosition::AfterDivider { node_id: id },
                 level,
             );
         }
-        active = anc;
         if let Some(last) = out.last_mut() {
             last.chapters_after = last.chapters_after.saturating_add(1);
         }
@@ -2234,7 +2250,7 @@ pub fn build_book_pages_sequence(
     // visible as explicitly inactive entries so they are never silently hidden from callers.
     for page in &layout.added_pages {
         if let AddedPagePosition::AfterDivider { node_id } = page.position
-            && !emitted_dividers.contains(&node_id)
+            && !printed_dividers.contains(&node_id)
         {
             let reason = if continued_containers.contains(&node_id) {
                 BookPageInactiveReason::DividerContinued
@@ -3199,13 +3215,22 @@ mod tests {
         let printed = |continued: &[u32]| {
             let continued = continued.iter().copied().map(NodeId).collect();
             Vec::from_iter(
-                (volume_dividers(&nodes, &trails, &continued).into_iter())
+                (volume_openings(&nodes, &trails, &continued).dividers.iter())
                     .map(|divider| (divider.id.0, divider.level)),
             )
         };
         assert_eq!(printed(&[]), [(1, 1), (2, 2)]);
         assert_eq!(printed(&[1]), [(2, 2)]);
         assert_eq!(printed(&[1, 2]), []);
+
+        // Nodes 1 and 2 open their own dividers. Node 3 is too deep for one, so it has a heading.
+        let headings = |ids: std::ops::Range<usize>| {
+            let openings = volume_openings(&nodes[ids], &trails, &BTreeSet::new());
+            (openings.has_heading, openings.has_heading_after_text)
+        };
+        assert_eq!(headings(0..2), (false, false));
+        assert_eq!(headings(0..3), (true, true));
+        assert_eq!(headings(2..3), (true, false));
     }
 
     #[test]

@@ -15,7 +15,7 @@ use crate::model::{
 };
 use crate::session::TypographyPatch;
 use crate::structure::seams::{HostSeams, SeamDelta};
-use crate::structure::{VolumeDivider, volume_dividers};
+use crate::structure::{VolumeOpenings, opens_own_divider, volume_openings};
 
 use super::fonts::FontRegistry;
 use super::markup::{chapter_label, escape_typst_string, resolve_end_page_lines_for_work};
@@ -707,19 +707,18 @@ impl<'a> FontScanText<'a> {
             .map_or(&[], |path| &path[..path.len().min(2)])
     }
 
-    /// The dividers a volume of `nodes` prints, in print order. None without divider pages.
-    pub(super) fn volume_dividers(
+    /// The openings of a volume of `nodes`. `None` without divider pages.
+    pub(super) fn volume_openings(
         &self,
         nodes: &[&LiteraryNode],
         continued_containers: &BTreeSet<NodeId>,
-    ) -> Vec<VolumeDivider> {
-        (self.ancestors.as_ref()).map_or_else(Vec::new, |ancestors| {
-            volume_dividers(nodes, ancestors, continued_containers)
-        })
+    ) -> Option<VolumeOpenings> {
+        let ancestors = self.ancestors.as_ref()?;
+        Some(volume_openings(nodes, ancestors, continued_containers))
     }
 
     pub(super) fn opens_divider(&self, node: &LiteraryNode) -> bool {
-        self.ancestors.is_some() && !node.children.is_empty() && self.dividers(node.id).len() < 2
+        self.ancestors.is_some() && opens_own_divider(node, self.dividers(node.id).len())
     }
 
     pub(super) fn chapter_label(&self, layout: &LayoutSpec, node: &LiteraryNode) -> Option<String> {

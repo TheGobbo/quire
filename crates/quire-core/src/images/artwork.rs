@@ -16,7 +16,7 @@ use crate::model::{
     ImagePlacement, ImageRotation, ImageSpec, LayoutSpec, LiteraryNode, NodeId, PageArtworkFit,
     PageArtworkFraming, PhysicalBook, Work,
 };
-use crate::structure::{VolumeDivider, volume_dividers};
+use crate::structure::{VolumeDivider, VolumeOpenings, volume_openings};
 use crate::typeset::unwrapped_ornament_height_mm;
 
 /// The `quire-marker` kind each title ornament prints with, which records the page it is on.
@@ -95,17 +95,19 @@ impl PrintedDecorations {
     }
 }
 
-/// Whether the ornament of `role` prints in a volume that prints these `dividers`. Full-page
-/// artwork takes the place of the words it would print with, but only when it `loads`. Every volume
-/// counts as having a chapter heading.
+/// Whether the ornament of `role` prints in a volume with these `openings`. Full-page artwork takes
+/// the place of the words it would print with, but only when it `loads`.
 pub(crate) fn prints_ornament(
     layout: &LayoutSpec,
     role: ImageRole,
-    dividers: &[VolumeDivider],
+    openings: &VolumeOpenings,
     loads: &dyn Fn(&AssetId) -> bool,
 ) -> bool {
     match role {
-        ImageRole::DividerOrnament => titled_dividers(layout, dividers, loads).next().is_some(),
+        ImageRole::ChapterHeadingOrnament => openings.has_heading,
+        ImageRole::DividerOrnament => titled_dividers(layout, &openings.dividers, loads)
+            .next()
+            .is_some(),
         _ => {
             let artwork = layout.ornament_page_artwork(role);
             layout.includes_ornament_page(role) && !artwork.is_some_and(loads)
@@ -266,10 +268,10 @@ pub(super) fn visit_artwork<'a>(
         );
     }
 
-    let dividers = LazyCell::new(|| volume_dividers(nodes, ancestors(), continued_containers));
+    let openings = LazyCell::new(|| volume_openings(nodes, ancestors(), continued_containers));
     if !layout.divider_page_assets.is_empty() {
         let default_framing = PageArtworkFraming::default();
-        for divider in dividers.iter() {
+        for divider in &openings.dividers {
             if let Some(aid) = layout.divider_page_assets.get(&divider.id) {
                 let framing = layout
                     .divider_page_framings
@@ -297,7 +299,7 @@ pub(super) fn visit_artwork<'a>(
             && let Some(aid) = &page.asset_id
         {
             if let AddedPagePosition::AfterDivider { node_id } = page.position
-                && !dividers.iter().any(|divider| divider.id == node_id)
+                && !(openings.dividers.iter()).any(|divider| divider.id == node_id)
             {
                 continue;
             }
@@ -342,12 +344,10 @@ pub(super) fn visit_artwork<'a>(
     // The settings report the ornaments of headings and dividers even while the manuscript has no
     // place for them.
     let prints = |role: ImageRole| match role {
-        ImageRole::DividerOrnament | ImageRole::ChapterHeadingOrnament if in_settings => true,
-        ImageRole::ChapterHeadingOrnament => nodes.iter().any(|n| {
-            n.children.is_empty() || ancestors().get(&n.id).is_some_and(|trail| trail.len() >= 2)
-        }),
-        ImageRole::DividerOrnament => prints_ornament(layout, role, &dividers, readable),
-        _ => prints_ornament(layout, role, &[], readable),
+        ImageRole::DividerOrnament | ImageRole::ChapterHeadingOrnament => {
+            in_settings || prints_ornament(layout, role, &openings, readable)
+        }
+        _ => prints_ornament(layout, role, &VolumeOpenings::default(), readable),
     };
     for ornament in layout.title_ornaments() {
         if !prints(ornament.role) {
@@ -356,13 +356,20 @@ pub(super) fn visit_artwork<'a>(
         let print = placed.and_then(|p| p.ornaments.get(&ornament.role));
         let height_mm = match placed {
             Some(_) => print.map(|p| p.height_mm),
-            // Of two divider titles, the smaller one leaves the ornament more room.
-            None => unwrapped_ornament_height_mm(work, book, &ornament, || {
-                titled_dividers(layout, &dividers, readable)
-                    .map(|divider| divider.level)
-                    .max()
-                    .unwrap_or(1)
-            }),
+            // Of several titles, the one that leaves its ornament the most room: of two dividers
+            // the one with the smaller title, of headings one printed under text.
+            None => unwrapped_ornament_height_mm(
+                work,
+                book,
+                &ornament,
+                || {
+                    titled_dividers(layout, &openings.dividers, readable)
+                        .map(|divider| divider.level)
+                        .max()
+                        .unwrap_or(1)
+                },
+                || openings.has_heading_after_text,
+            ),
         };
         inspect(
             ornament.role,

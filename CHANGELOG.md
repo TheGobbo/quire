@@ -21,6 +21,8 @@ into the release tag, which is where the GitHub release notes come from.
   full-page artwork.
 - **The rule under a divider title now prints 4 mm below it,** about 6 mm closer than before. The gap in
   that section moves it.
+- **Book Pages lists the divider of a part with its own introduction before that introduction,** also in a
+  book that holds only the introduction, and shows a preview of it.
 - **Find and replace with a regular expression.** Turn it on under `Aa.*` beside the search field in
   Manuscript, or with the find options in Find & Replace. `$1` in the replacement puts back the first group,
   and `$$` writes a dollar sign. Words a pattern puts back keep their italics, bold, ruby readings and line

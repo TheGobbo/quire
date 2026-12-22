@@ -953,10 +953,9 @@ pub(crate) fn generate_typst_source_with_options(
         &mut emitted_any_body,
     );
 
-    let printed_dividers: HashSet<NodeId> = (text.volume_dividers(nodes, continued_containers))
-        .iter()
-        .map(|divider| divider.id)
-        .collect();
+    let printed_dividers = text
+        .volume_openings(nodes, continued_containers)
+        .map_or_else(HashSet::new, |openings| openings.divider_ids());
     let mut active_ancestors: Vec<(NodeId, &str)> = Vec::new();
     let mut prev_ended_with_plate = false;
     let mut printed_blocks = PrintedBlocks::default();
@@ -1111,18 +1110,11 @@ pub(super) fn emit_title_page(
         l,
         prepared_assets,
     );
-    // Words alone can run on to a second page. An ornament or a rule keeps them on one.
-    let ornament = &l.title_page_ornament;
-    let loads = |id| prepared_assets.contains_key(id);
-    let decorated = ornament.show_rule || ornament.asset.as_ref().is_some_and(loads);
-    let page = if decorated {
-        centered_page(&stack)
-    } else {
-        centered(&stack)
-    };
+    // The words of a long title run on to further pages.
     let _ = writeln!(
         out,
-        "#metadata(true) <quire-title-start>\n#{page}\n#metadata(true) <quire-title-end>\n",
+        "#metadata(true) <quire-title-start>\n#{}\n#metadata(true) <quire-title-end>\n",
+        centered(&stack),
     );
 }
 

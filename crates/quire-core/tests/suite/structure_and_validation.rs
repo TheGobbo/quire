@@ -4475,6 +4475,98 @@ fn after_divider_added_page_stays_visible_when_divider_continued_or_absent_and_v
     );
 }
 
+/// The rows of Book Pages are the dividers and inserts the book prints, in print order and on their
+/// pages, wherever a part with an introduction is split. No chapter is counted before its divider.
+#[test]
+fn book_pages_list_the_dividers_and_inserts_of_an_introduced_part_as_they_print() {
+    use quire_core::diagnostics::SpecialPageKind;
+    use quire_core::model::{AddedPageKind, AddedPagePosition};
+    use quire_core::structure::{BookPageInactiveReason, BookPageKey};
+
+    let part = NodeId(10);
+    let mut work = make_flat_work(2, 120);
+    let children = std::mem::take(&mut work.tree);
+    work.tree.push(LiteraryNode {
+        id: part,
+        kind: NodeKind::Part,
+        title: "Part I".into(),
+        blocks: vec![Block::paragraph(vec![Inline::Text("An opening.".into())])],
+        children,
+    });
+    work.next_node_id = Some(11);
+    let mut note = make_test_added_page(
+        "note",
+        AddedPageKind::Dedication,
+        AddedPagePosition::AfterDivider { node_id: part },
+        "Note",
+    );
+    note.text = Some("After the divider.".into());
+    for books in [
+        vec![vec![10, 1, 2]],
+        vec![vec![10], vec![1, 2]],
+        vec![vec![10, 1], vec![2]],
+    ] {
+        let Some(mut session) = common::make_session(work.clone(), true) else {
+            return;
+        };
+        let patch = TypographyPatch {
+            added_pages: Some(vec![note.clone()]),
+            ..Default::default()
+        };
+        session.set_typography(1, patch).unwrap();
+        let splits = books.iter().map(|ids| PhysicalSplitSpec {
+            title: "Book".into(),
+            subtitle: None,
+            author_line: None,
+            node_ids: ids.iter().copied().map(NodeId).collect(),
+            include_toc: None,
+            toc: None,
+        });
+        session.set_physical_splits(splits.collect()).unwrap();
+        for (volume, ids) in (1..).zip(&books) {
+            let compiled = session.compile_and_inspect(volume).unwrap();
+            let printed: Vec<_> = (compiled.special_pages.into_iter())
+                .filter_map(|marker| {
+                    let key = match marker.kind {
+                        SpecialPageKind::DividerPage => BookPageKey::DividerPage {
+                            node_id: marker.node_id?,
+                        },
+                        SpecialPageKind::AddedPage => BookPageKey::AddedPage {
+                            id: marker.added_page_id?,
+                        },
+                        _ => return None,
+                    };
+                    Some((key, Some(marker.page)))
+                })
+                .collect();
+            assert_eq!(printed.len(), if volume == 1 { 2 } else { 0 }, "{books:?}");
+
+            let rows = session.get_volume_settings(volume).unwrap().book_pages;
+            let is_listed = |key: &BookPageKey| {
+                matches!(
+                    key,
+                    BookPageKey::DividerPage { .. } | BookPageKey::AddedPage { .. }
+                )
+            };
+            let (active, inactive): (Vec<_>, Vec<_>) = (rows.iter())
+                .filter(|row| is_listed(&row.key))
+                .partition(|row| row.enabled && row.inactive_reason.is_none());
+            let active: Vec<_> = active.iter().map(|r| (r.key.clone(), r.page)).collect();
+            assert_eq!(active, printed, "volume {volume} of {books:?}");
+            let reasons: Vec<_> = inactive.iter().map(|row| row.inactive_reason).collect();
+            let continued = Some(BookPageInactiveReason::DividerContinued);
+            let expected = if volume == 1 { vec![] } else { vec![continued] };
+            assert_eq!(reasons, expected, "volume {volume} of {books:?}");
+
+            let followed: Vec<_> = (rows.iter())
+                .filter(|row| row.chapters_after > 0)
+                .map(|row| (is_listed(&row.key), row.chapters_after))
+                .collect();
+            assert_eq!(followed, [(volume == 1, ids.len())], "{books:?}");
+        }
+    }
+}
+
 #[test]
 fn toc_preview_image_diagnostics_and_missing_glyphs_cover_added_pages() {
     use quire_core::model::{AddedPageKind, AddedPagePosition, AssetId};

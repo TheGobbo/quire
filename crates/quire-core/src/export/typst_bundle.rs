@@ -11,7 +11,7 @@ use crate::model::{
     AssetId, AssetStore, Block, ChapterNumbers, DropCapStyle, ImagePlacement, LiteraryNode, NodeId,
     PhysicalBook, Project, QUIRE_VERSION, Work,
 };
-use crate::structure::{VolumeDivider, volume_dividers};
+use crate::structure::{VolumeOpenings, volume_openings};
 use crate::typeset::{
     FontRegistry, PreparedAsset, collect_book_needed_assets, font_family_names,
     generate_typst_source_with_options, prepare_virtual_assets_with_prefix,
@@ -206,14 +206,14 @@ fn collect_bundle_asset_warnings(
     project: &Project,
     book: &PhysicalBook,
     nodes: &[&LiteraryNode],
-    dividers: &[VolumeDivider],
+    openings: &VolumeOpenings,
     prepared_assets: &HashMap<AssetId, PreparedAsset>,
     bad_assets: &HashMap<AssetId, String>,
     chapter_numbers: &ChapterNumbers,
 ) -> Vec<StructuredWarning> {
     let layout = &book.layout;
     let mut out = Vec::new();
-    push_volume_ornament_warnings(layout, dividers, prepared_assets, bad_assets, &mut out);
+    push_volume_ornament_warnings(layout, openings, prepared_assets, bad_assets, &mut out);
     if let Some(ref sb_id) = layout.scene_break_asset
         && let Some(reason) = bad_assets.get(sb_id)
     {
@@ -249,7 +249,7 @@ fn collect_bundle_asset_warnings(
             reason,
         ));
     }
-    push_divider_artwork_warnings(layout, dividers, bad_assets, &mut out);
+    push_divider_artwork_warnings(layout, &openings.dividers, bad_assets, &mut out);
     for page in &layout.added_pages {
         if let Some(ref aid) = page.asset_id
             && let Some(reason) = bad_assets.get(aid)
@@ -393,7 +393,7 @@ pub(crate) fn prepare_typst_volume(
         project,
         book,
         &nodes,
-        &volume_dividers(
+        &volume_openings(
             &nodes,
             &work.ancestor_containers_map(),
             &continued_containers,
