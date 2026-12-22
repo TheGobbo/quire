@@ -4822,6 +4822,44 @@ fn docx_form_whose_paragraph_is_held_back_or_joined_is_taken_once() {
     }
 }
 
+/// A paragraph of spaces whose mark was deleted gives the book nothing of its own, so a form that
+/// has no more than that leaves the picture to the next one. The space still parts the words on
+/// either side of it.
+#[test]
+fn docx_form_of_spaces_with_a_deleted_mark_gives_way_to_the_next_form() {
+    let deleted_mark = "<w:pPr><w:rPr><w:del/></w:rPr></w:pPr>";
+    let gone = in_run(&picture(r#"r:embed="rGone""#));
+    let good = in_paragraph(&in_run(&picture(r#"r:embed="rGood""#)));
+    let held_back = in_paragraph(&format!("{deleted_mark}<w:r><w:t>Before.</w:t></w:r>"));
+    let after = in_paragraph("<w:r><w:t>After.</w:t></w:r>");
+    let text = |work: &Work| -> Vec<String> {
+        let blocks = work.tree[0].blocks.iter().map(Block::plain_text);
+        let texts = blocks.map(|text| text.trim().to_string());
+        texts.filter(|text| !text.is_empty()).collect()
+    };
+    for spaces in [
+        "<w:r><w:tab/></w:r>",
+        r#"<w:r><w:t xml:space="preserve">  </w:t></w:r>"#,
+        r#"<w:r><w:rPr><w:i/></w:rPr><w:tab/></w:r><w:r><w:br/></w:r>"#,
+    ] {
+        let blank = format!("{deleted_mark}{spaces}");
+        let forms = alternate(&[in_paragraph(&format!("{blank}{gone}")), good.clone()]);
+        for before in ["", &held_back] {
+            let work = import_with_pictures(&format!("{before}{forms}"));
+            assert_eq!(count_pictures(&work), 1, "{before}{forms}");
+            assert!(lost_pictures(&work).is_empty(), "{before}{forms}");
+        }
+        // With any words of its own, the first form stands.
+        let words = in_paragraph(&format!("{blank}<w:r><w:t>Map</w:t></w:r>{gone}"));
+        let work = import_with_pictures(&alternate(&[words, good.clone()]));
+        assert_eq!(text(&work), ["Map"], "{spaces}");
+        assert_eq!(count_pictures(&work), 0, "{spaces}");
+    }
+    let tab = in_paragraph(&format!("{deleted_mark}<w:r><w:tab/></w:r>"));
+    let work = import_with_pictures(&format!("{held_back}{tab}{after}"));
+    assert_eq!(text(&work), ["Before. After."]);
+}
+
 /// An `mc:AlternateContent` inside another one ends only itself, also where the import reads
 /// properties or nothing at all. The outer one still takes one form.
 #[test]

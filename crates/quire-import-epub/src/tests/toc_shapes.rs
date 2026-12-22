@@ -2108,6 +2108,37 @@ fn a_first_paragraph_is_removed_only_when_it_repeats_the_title_exactly_and_is_re
     });
 }
 
+/// The chapter title is plain text, so a heading that repeats it with a reading over its words
+/// stays, also after an ornament.
+#[test]
+fn a_heading_that_repeats_the_title_keeps_its_reading() {
+    let heading = Block::heading(
+        1,
+        vec![Inline::Ruby {
+            base: "東京".into(),
+            annotation: "とうきょう".into(),
+        }],
+    );
+    let prose = Block::paragraph(vec![Inline::Text("Body".into())]);
+    for (ornament, expected) in [
+        ("", vec![heading.clone(), prose.clone()]),
+        ("<p>❦</p>", vec![Block::SceneBreak, heading, prose]),
+    ] {
+        let opening = format!("{ornament}<h1><ruby>東京<rt>とうきょう</rt></ruby></h1><p>Body</p>");
+        let book = Book::new(
+            &[
+                ("c1.xhtml", &body(&opening)),
+                ("c2.xhtml", &body("<h1>Two</h1><p>Second.</p>")),
+            ],
+            vec![e(1, "東京", "c1.xhtml"), e(1, "Two", "c2.xhtml")],
+            TocDoc::Nav,
+        );
+        let work = import(&book, StructurePolicy::Auto);
+        assert_eq!(work.tree[0].title, "東京");
+        assert_eq!(work.tree[0].blocks, expected, "{opening}");
+    }
+}
+
 /// A line of ornaments, with a reading or as a scene break, stays on either side of the heading
 /// that repeats the title, and only the heading goes. A title set on two lines goes whole.
 #[test]

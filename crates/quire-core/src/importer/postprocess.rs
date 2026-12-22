@@ -76,7 +76,8 @@ pub fn looks_like_section_heading(title: &str) -> bool {
 /// A heading matches the title after folding case and punctuation, or by a chapter label. A
 /// paragraph with no heading beside it matches only when its text equals the title once spaces
 /// are collapsed: the first line of a poem or of prose may share the title's words, and folding
-/// would delete it. Callers report a removed paragraph ([`title_repeat_has_paragraph`]).
+/// would delete it. Callers report a removed paragraph ([`title_repeat_has_paragraph`]). A heading
+/// with a ruby always stays, since the title is plain text and would lose its reading.
 pub fn duplicate_leading_heading_range(
     blocks: &[Block],
     title: &str,
@@ -117,6 +118,7 @@ pub fn duplicate_leading_heading_range(
     //    TOC `"1. What Are Microservices?"` vs `<h1>Chapter 1. What Are Microservices?</h1>`,
     //    its inverse, or TOC `"Chapter 1: Loomings"` vs `<h1>Loomings</h1>`).
     if let Some(first_block) = blocks.first()
+        && !is_heading_with_ruby(first_block)
         && let Some(first) = block_heading_plain_text(first_block, 200)
     {
         let norm_first = normalize_heading_compare(&first);
@@ -136,7 +138,9 @@ pub fn duplicate_leading_heading_range(
             && (heading_matches_numbered_title_suffix(&norm_first, title)
                 || heading_matches_numbered_title_suffix(&norm_title, &first));
         if is_exact || is_label_variant || is_heading_suffix {
-            if let Some(Block::Heading { content, .. }) = blocks.get(1) {
+            if let Some(next @ Block::Heading { content, .. }) = blocks.get(1)
+                && !is_heading_with_ruby(next)
+            {
                 let h = heading_title_text(content);
                 let norm_next = normalize_heading_compare(&h);
                 if !norm_next.is_empty()
@@ -167,6 +171,7 @@ pub fn duplicate_leading_heading_range(
     });
     if let Some(idx) = first_non_opener
         && idx > 0
+        && !is_heading_with_ruby(&blocks[idx])
         && let Block::Heading { content, .. } = &blocks[idx]
     {
         let h = heading_title_text(content);
@@ -185,13 +190,17 @@ pub fn duplicate_leading_heading_range(
 
 /// Whether `block`, which reads `text`, can be one of the two lines that `title` is split over.
 /// A line that folds to nothing, such as one of ornaments, gives the title no word, so it is text
-/// of its own. No title keeps the reading of a ruby, so a paragraph with one also has to stand in
-/// the title word for word.
+/// of its own. No title keeps the reading of a ruby, so a heading with one is never such a line,
+/// and a paragraph with one also has to stand in the title word for word.
 fn is_title_line(block: &Block, text: &str, title: &str) -> bool {
-    let has_reading = matches!(block, Block::Paragraph { content, .. }
-        if any_inline(content, |i| matches!(i, Inline::Ruby { .. })));
-    !normalize_heading_compare(text).is_empty()
+    let has_reading = matches!(block, Block::Paragraph { content, .. } if has_ruby(content));
+    !is_heading_with_ruby(block)
+        && !normalize_heading_compare(text).is_empty()
         && (!has_reading || collapse_ws(title).contains(&collapse_ws(text)))
+}
+
+fn is_heading_with_ruby(block: &Block) -> bool {
+    matches!(block, Block::Heading { content, .. } if has_ruby(content))
 }
 
 /// Whether paragraph text repeats `title` exactly, spaces collapsed.
@@ -398,6 +407,11 @@ pub fn has_ruby_or_footnote(inlines: &[Inline]) -> bool {
     any_inline(inlines, |i| {
         matches!(i, Inline::Ruby { .. } | Inline::Footnote(_))
     })
+}
+
+/// Whether `inlines` hold a ruby at any depth.
+fn has_ruby(inlines: &[Inline]) -> bool {
+    any_inline(inlines, |i| matches!(i, Inline::Ruby { .. }))
 }
 
 /// Whether `test` holds for one of `inlines`, at any depth of styles.
@@ -879,6 +893,46 @@ mod tests {
                 Some(1..2),
                 "{title}"
             );
+        }
+    }
+
+    /// A title is plain text, so a heading with a ruby has a reading that the title cannot keep.
+    /// It stays wherever a repeat of the title would go, and a plain repeat beside it still goes.
+    #[test]
+    fn a_heading_with_a_reading_is_never_a_repeat_of_the_title() {
+        use super::duplicate_leading_heading_range;
+        use crate::model::{Block, Inline};
+
+        let h1 = |s: &str| Block::heading(1, vec![Inline::Text(s.into())]);
+        let p = |s: &str| Block::paragraph(vec![Inline::Text(s.into())]);
+        let ruby = |s: &str| Inline::Ruby {
+            base: s.into(),
+            annotation: "reading".into(),
+        };
+        let styles: [fn(Inline) -> Inline; 2] = [
+            |inline| inline,
+            |inline| Inline::Strong(vec![Inline::Emphasis(vec![inline])]),
+        ];
+        let split = "Chapter 1: The Arrival";
+        for styled in styles {
+            let read = |s: &str| Block::heading(1, vec![styled(ruby(s))]);
+            for (blocks, title, removed) in [
+                (vec![read("東京")], "東京", None),
+                (vec![p("❦"), read("東京")], "東京", None),
+                (vec![Block::SceneBreak, read("東京")], "東京", None),
+                (vec![read("The Arrival")], split, None),
+                (vec![h1("Chapter 1"), read("The Arrival")], split, None),
+                (vec![read("Chapter 1"), h1("The Arrival")], split, None),
+                (vec![h1("東京"), read("東京")], "東京", Some(0..1)),
+                (vec![read("❦"), h1("東京")], "東京", Some(1..2)),
+            ] {
+                let blocks = [blocks, vec![p("Body.")]].concat();
+                assert_eq!(
+                    duplicate_leading_heading_range(&blocks, title),
+                    removed,
+                    "{blocks:?}"
+                );
+            }
         }
     }
 

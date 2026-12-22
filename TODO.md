@@ -110,6 +110,16 @@ record of finished work here. New features go in [docs/IDEAS.md](docs/IDEAS.md).
   `mc:AlternateContent` (`parser/alternate.rs`). Table rows, table cells and notes read them all, so text
   whose forms stand there comes in twice. In the body, a chart or shape that is left out still counts as the
   form to take, so a picture of it in the next form is lost.
+- **Word pictures whose file comes in several forms.** An `mc:AlternateContent` inside `pic:blipFill` or a VML
+  drawing is not read as one. The import keeps the first relationship it finds there, so a picture whose first
+  file is missing is lost, even when the next form names a good one (`parser/media.rs`). Try each form in turn.
+- **A layout table that lost its only picture.** In the body, a form of an `mc:AlternateContent` that is a
+  one-cell table around a picture leaves an empty grid when the picture fails. The grid counts as content, so
+  the picture in the next form is lost (`parse_table` in `parser/tables.rs`).
+- **A waiting paragraph beside a form that gives way.** A Word paragraph whose mark was deleted waits for the
+  next one (`pending_deleted_mark_para`). A form of an `mc:AlternateContent` with only spaces can end that
+  wait, which counts as its content and hides the picture in the next form. If the wait goes on, its space
+  stays in the paragraph. Put the waiting paragraph back as it was when a form gives way.
 - **Combining files that are bound on the right.** A combined import takes such a file for right-to-left
   text, so two English books bound on the right, or two vertical Japanese ones, become one book with
   horizontal right-to-left text (`work_is_rtl` in `importer/combine.rs`). Count the binding apart from how
@@ -122,6 +132,9 @@ record of finished work here. New features go in [docs/IDEAS.md](docs/IDEAS.md).
   gives eight chapters. Comparing how many sections each split starts is not enough: it still fails with one
   subheading in each chapter. A title page, ten level 2 chapters, and a level 1 afterword must keep the ten
   (`split_lone_chapter_at_headings`).
+- **EPUB chapters titled with separators.** A title such as `· · ·` or `— — —` has no text left once its
+  punctuation is folded, so the heading that repeats it stays under the title
+  (`duplicate_leading_heading_range` in `importer/postprocess.rs`). `❦` and `* * *` work.
 - **A contents page hides the text after it.** When headings split a one-file EPUB, a contents section takes
   a following level 1 heading with its text, and is then left out of print. Seen only in a book merged by
   hand. The split that follows a contents list already avoids this.

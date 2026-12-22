@@ -74,6 +74,13 @@ pub(super) struct ParsedParaRaw {
     pub(super) images: Vec<Block>,
 }
 
+impl ParsedParaRaw {
+    /// Whether the paragraph holds anything but spaces and line breaks.
+    fn has_content(&self) -> bool {
+        !self.images.is_empty() || !inlines_plain_text(&self.inlines).trim().is_empty()
+    }
+}
+
 /// The list (`w:num`) that a paragraph is in and its level there, or `None` when it is in none.
 pub(super) fn list_level<R: Read + std::io::Seek>(
     ctx: &DocxParseContext<'_, R>,
@@ -98,7 +105,8 @@ pub(super) fn list_level<R: Read + std::io::Seek>(
 
 /// Adds the paragraph to `items` and returns whether it gave the book anything. The length of
 /// `items` cannot tell: the paragraph may wait for the next one, join the one before it, or caption
-/// a picture, and an empty paragraph can release one that waited.
+/// a picture, and an empty paragraph can release one that waited. A paragraph of spaces that waits
+/// gives nothing: its space only parts the words on either side.
 pub(super) fn parse_body_paragraph<R: Read + std::io::Seek>(
     reader: &mut Reader<&[u8]>,
     depth: &mut usize,
@@ -231,11 +239,12 @@ pub(super) fn parse_body_paragraph<R: Read + std::io::Seek>(
 
     if is_mergeable_plain_para {
         if let Some(mut pending) = ctx.pending_deleted_mark_para.take() {
+            let has_content = raw.has_content();
             pending.inlines.extend(std::mem::take(&mut raw.inlines));
             pending.images.extend(std::mem::take(&mut raw.images));
             if raw.para_mark_deleted {
                 ctx.pending_deleted_mark_para = Some(pending);
-                return Ok(true);
+                return Ok(has_content);
             }
             raw.inlines = pending.inlines;
             raw.images = pending.images;
@@ -248,6 +257,7 @@ pub(super) fn parse_body_paragraph<R: Read + std::io::Seek>(
             }
             effective_is_quote = effective_is_quote || pending.is_quote;
         } else if raw.para_mark_deleted {
+            let has_content = raw.has_content();
             // Merge any held drop-cap into raw inlines before deferring for paragraph join.
             if let Some(mut dc) = ctx.pending_drop_cap.take() {
                 ctx.stats.drop_caps_flattened = ctx.stats.drop_caps_flattened.saturating_add(1);
@@ -262,7 +272,7 @@ pub(super) fn parse_body_paragraph<R: Read + std::io::Seek>(
                 quire_style: effective_quire_style,
                 is_quote: effective_is_quote,
             });
-            return Ok(true);
+            return Ok(has_content);
         }
     } else if !(raw.inlines.is_empty() && raw.images.is_empty() && raw.para_mark_deleted) {
         flush_pending_deleted_mark_para(ctx, items)?;
