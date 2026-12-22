@@ -1224,7 +1224,11 @@ export interface StoreInternals {
   ensureBookSelection: () => boolean | Promise<boolean>;
   ensureLayoutSettings: () => Promise<boolean>;
   refreshLoadedChapter: (client: QuireClient) => Promise<void>;
-  syncReadingPosition: (fromView: CanvasViewMode, toView: CanvasViewMode) => void;
+  /** Prepare a single commit for the view and its reading position, if there is a position to sync. */
+  syncReadingPosition: (
+    fromView: CanvasViewMode,
+    toView: CanvasViewMode,
+  ) => ((view: SliceStatePatch) => void) | undefined;
   openChapterForPage: (
     nodeId: number,
     page: number,

@@ -271,6 +271,12 @@ export function createUiSlice(
     });
   };
 
+  const changeView = (view: CanvasViewMode, patch: SliceStatePatch, sync = true) => {
+    const from = get().canvasView;
+    const commit = sync && from !== view ? internals.syncReadingPosition(from, view) : undefined;
+    (commit ?? set)({ ...patch, canvasView: view });
+  };
+
   /**
    * Selects `tab` and the view it pairs with. Only a tab the user chose unfolds a folded ribbon:
    * a view switch (Text, Spread, Sheets) changes the tab but leaves the ribbon as the user set it.
@@ -292,21 +298,16 @@ export function createUiSlice(
       get().setImposeOptionsOpen(false);
     }
 
-    const prevCanvasView = state.canvasView;
-    const nextCanvasView = tab === 'file' ? prevCanvasView : TAB_VIEW[tab];
+    const nextCanvasView = tab === 'file' ? state.canvasView : TAB_VIEW[tab];
 
     if (unfold) writeRibbonCollapsed(deps.localStorage, false);
     // Leave the proofing dialog and clear ribbon highlights when leaving Manuscript.
     const leavingEdit = tab !== 'manuscript';
-    set({
+    changeView(nextCanvasView, {
       ribbonTab: tab,
-      ...(unfold && { ribbonCollapsed: false }),
+      ...(unfold ? { ribbonCollapsed: false } : { ribbonSheetOpen: false }),
       ...(leavingEdit ? closeProofing(state) : {}),
-      canvasView: nextCanvasView,
-    });
-    if (opts?.syncPosition !== false && prevCanvasView !== nextCanvasView) {
-      internals.syncReadingPosition(prevCanvasView, nextCanvasView);
-    }
+    }, opts?.syncPosition);
   };
 
   return {
@@ -361,25 +362,17 @@ export function createUiSlice(
 
     setCanvasView: (view: CanvasViewMode, opts?: { syncPosition?: boolean }) => {
       const state = get();
-      const prev = state.canvasView;
       if (view === 'edit' && !state.capabilities.can_edit_text) return;
       if (view === 'imposed' && !state.capabilities.can_impose) return;
-      const leavingEdit = view !== 'edit';
-      set({
-        canvasView: view,
-        ...(leavingEdit ? closeProofing(state) : {}),
-      });
-      if (opts?.syncPosition !== false && prev !== view) {
-        internals.syncReadingPosition(prev, view);
-      }
+      changeView(view, view !== 'edit' ? closeProofing(state) : {}, opts?.syncPosition);
     },
 
     switchCanvasView: (view: CanvasViewMode, opts?: { syncPosition?: boolean }) => {
-      set({ ribbonSheetOpen: false });
       // For imported PDFs, Design is disabled, so Spread keeps the current tab.
       if (ribbonTabEnabled(VIEW_TAB[view], get())) {
         selectRibbonTab(VIEW_TAB[view], false, opts);
       } else {
+        if (get().ribbonSheetOpen) set({ ribbonSheetOpen: false });
         get().setCanvasView(view, opts);
       }
     },
@@ -735,16 +728,14 @@ export function createUiSlice(
       }
       if (!state.structure || !state.capabilities.can_edit_text) return;
       if (tool === 'chapters' && !state.capabilities.can_typeset) return;
-      set({
+      changeView('edit', {
         ...closeProofing(state),
         activeModal: { kind: 'proofing', tool },
         ribbonTab: 'manuscript',
         ribbonSheetOpen: false,
-        canvasView: 'edit',
         inspectorPeek: null,
         ...(state.leftPaneBeforeNarrowing !== null && { leftPaneOpen: false }),
       });
-      if (state.canvasView !== 'edit') internals.syncReadingPosition(state.canvasView, 'edit');
     },
 
     patchEditTool: (patch) =>

@@ -3,6 +3,7 @@ import ts from 'typescript';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ChapterView, StructureReport } from '@/client/types';
 import { createStudioStore } from './createStudioStore';
+import { renderedSheets } from './renderedSheets';
 import { BASE_SIGNATURE_PLAN, makeTestImageDiagnostic } from './testFixtures';
 import {
   answerPrintCheck,
@@ -758,6 +759,83 @@ describe('a pick made while earlier work is pending keeps what the screen shows'
   afterEach(() => {
     vi.useRealTimers();
   });
+
+  it.each(['ribbon', 'canvas', 'switch'] as const)(
+    'publishes the destination with the view on every %s switch',
+    async (via) => {
+      const { handle, store, queue } = await openFixtureBook();
+      const s = store.getState;
+      const change = (view: StudioStore['canvasView']) => {
+        const seen: Partial<StudioStore>[] = [];
+        const stop = store.subscribe(({
+          canvasView, activeSpreadPage, activeSheetIndex, selectedNodeId, activeChapter, pendingTextScrollBlock,
+        }) => seen.push({
+          canvasView, activeSpreadPage, activeSheetIndex, selectedNodeId, activeChapter, pendingTextScrollBlock,
+        }));
+        if (via === 'ribbon') {
+          s().setRibbonTab(({ spread: 'design', imposed: 'print', edit: 'manuscript' } as const)[view]);
+        } else if (via === 'canvas') s().setCanvasView(view);
+        else s().switchCanvasView(view);
+        stop();
+        return seen;
+      };
+      try {
+        void s().compileActiveVolume();
+        await queue.drain();
+        const third = s().diagnostics!.chapters[2]!;
+        expect(third).toMatchObject({ node_id: 3, start_page: 9 });
+        void s().selectNode(3, true);
+        await queue.drain();
+        s().setTextReadingBlock(s().projectGen, 3, 0);
+        store.setState({ activeSpreadPage: 1 });
+        expect(change('spread')).toMatchObject([{ canvasView: 'spread', activeSpreadPage: 9 }]);
+
+        // In a twelve-page folio page 9 is on the back of the second sheet.
+        const plan = { ...BASE_SIGNATURE_PLAN, logical_pages: 12, padded_pages: 12,
+          total_sheets: 3, minimum_sheets: 3, sheets_per_sig: [3] };
+        store.setState({
+          activeSheetIndex: 0,
+          imposedOutput: renderedSheets(s().volumeSettings!, {
+            plan, outputPdfPages: 6, pdfBytes: new Uint8Array(), warnings: [],
+          }),
+        });
+        expect(change('imposed')).toMatchObject([{ canvasView: 'imposed', activeSheetIndex: 3 }]);
+
+        // A manual sheet turn can also change the chapter Text must fetch.
+        s().setActiveSheetIndex(0);
+        expect(change('edit')[0]).toMatchObject({ canvasView: 'edit', selectedNodeId: 1, activeChapter: null });
+        await queue.drain();
+        expect(s().activeChapter?.node_id).toBe(1);
+
+        // The loaded chapter needs its block before Text mounts.
+        void s().selectNode(3, true);
+        await queue.drain();
+        change('spread');
+        s().setActiveSpreadPage(10);
+        expect(change('edit')).toMatchObject([{
+          canvasView: 'edit', activeChapter: { node_id: 3 }, pendingTextScrollBlock: { nodeId: 3, blockIndex: 1 },
+        }]);
+
+        // A different chapter must never appear under the new selection, even during a held read.
+        void s().selectNode(1, true);
+        await queue.drain();
+        change('spread');
+        s().setActiveSpreadPage(third.start_page);
+        expect(s().activeChapter?.node_id).toBe(1);
+        const loading = change('edit');
+        expect(loading[0]).toMatchObject({
+          canvasView: 'edit', selectedNodeId: 3, activeChapter: null, pendingTextScrollBlock: null,
+        });
+        expect(loading.every((state) => state.activeChapter === null)).toBe(true);
+        await queue.drain();
+        expect(s()).toMatchObject({
+          activeChapter: { node_id: 3 }, pendingTextScrollBlock: { nodeId: 3, blockIndex: 0 },
+        });
+      } finally {
+        handle.dispose();
+      }
+    },
+  );
 
   it.each(WORKS)('$name: a pick made while it runs decides what is shown', async (work) => {
     const steps = await countSteps(work);
