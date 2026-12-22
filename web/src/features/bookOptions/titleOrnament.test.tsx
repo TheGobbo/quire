@@ -3,7 +3,9 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, onTestFinished } from 'vitest';
-import type { ChapterHeadingOrnamentPosition, LayoutSpec } from '@/client/types';
+import type {
+  ChapterHeadingOrnamentPosition, LayoutSpec, NumericBound, PageOrnamentSpec,
+} from '@/client/types';
 import { createTranslator } from '@/i18n';
 import {
   makeTestImageDiagnostic,
@@ -17,12 +19,41 @@ import {
   ornamentPositionPatch,
   titleOrnamentField,
   type TitleOrnamentContext,
+  type TitleOrnamentRole,
 } from './titleOrnament';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const { t } = createTranslator('en', null);
-const bounds = TEST_CONTRACT_BOUNDS.layout;
+const { layout: layoutBounds, page_ornament } = TEST_CONTRACT_BOUNDS;
+
+/** The ranges of a role's rows, and the names its dialog keeps them under. */
+const BOUNDS = {
+  chapter_heading_ornament: {
+    own: {
+      height_mm: layoutBounds.chapter_heading_ornament_height_mm,
+      opacity: layoutBounds.chapter_heading_ornament_opacity,
+    },
+    keyed: (own: { height_mm: NumericBound; opacity: NumericBound }) => ({
+      chapter_heading_ornament_height_mm: own.height_mm,
+      chapter_heading_ornament_opacity: own.opacity,
+    }),
+  },
+  divider_ornament: {
+    own: page_ornament,
+    keyed: (own: { height_mm: NumericBound; opacity: NumericBound }) => own,
+  },
+};
+
+type Settings = Partial<Pick<PageOrnamentSpec, 'asset' | 'position' | 'height_mm' | 'opacity'>>;
+
+/** The change of `layout` that gives `role` these ornament settings. */
+function settingsChange(role: TitleOrnamentRole, settings: Settings, layout: LayoutSpec): Partial<LayoutSpec> {
+  if (role === 'chapter_heading_ornament') {
+    return Object.fromEntries(Object.entries(settings).map(([key, value]) => [`${role}_${key}`, value]));
+  }
+  return { [role]: { ...layout[role], ...settings } };
+}
 
 const IDS = {
   chapter_heading_ornament: {
@@ -45,16 +76,16 @@ const IDS = {
 
 describe.each(['chapter_heading_ornament', 'divider_ornament'] as const)('%s rows', (role) => {
   const ids = IDS[role];
+  const { own: bounds, keyed } = BOUNDS[role];
+  const change = (settings: Settings, values: LayoutSpec) => settingsChange(role, settings, values);
   const layout = (
     asset: string | null = 'vine',
     position: ChapterHeadingOrnamentPosition = 'below',
     opacity = 1,
-  ): LayoutSpec => ({
-    ...makeTestVolumeSettings().layout,
-    [`${role}_asset`]: asset,
-    [`${role}_position`]: position,
-    [`${role}_opacity`]: opacity,
-  });
+  ): LayoutSpec => {
+    const base = makeTestVolumeSettings().layout;
+    return { ...base, ...change({ asset, position, opacity }, base) };
+  };
 
   const fieldFor = (context: Partial<TitleOrnamentContext<never>> = {}) =>
     titleOrnamentField({
@@ -66,44 +97,43 @@ describe.each(['chapter_heading_ornament', 'divider_ornament'] as const)('%s row
   function draw(values: LayoutSpec, context?: Partial<TitleOrnamentContext<never>>) {
     const host = document.createElement('div');
     host.innerHTML = renderToStaticMarkup(
-      <QOptionsField field={fieldFor(context)} values={values} bounds={bounds} onChange={() => {}} />,
+      <QOptionsField field={fieldFor(context)} values={values} bounds={keyed(bounds)} onChange={() => {}} />,
     );
     return find(host);
   }
 
   it('fades full-strength art when it first moves behind the title', () => {
-    expect(ornamentPositionPatch(role, 'behind', layout(), bounds)).toEqual({
-      [`${role}_position`]: 'behind',
-      [`${role}_opacity`]: BEHIND_START_OPACITY,
-    });
+    const values = layout();
+    expect(ornamentPositionPatch(role, 'behind', values, bounds.opacity))
+      .toEqual(change({ position: 'behind', opacity: BEHIND_START_OPACITY }, values));
   });
 
   it('keeps a chosen opacity and never touches it for above or below', () => {
-    expect(ornamentPositionPatch(role, 'behind', layout('vine', 'below', 0.55), bounds)).toEqual({
-      [`${role}_position`]: 'behind',
-    });
+    const faded = layout('vine', 'below', 0.55);
+    expect(ornamentPositionPatch(role, 'behind', faded, bounds.opacity))
+      .toEqual(change({ position: 'behind' }, faded));
     for (const position of ['above', 'below'] as const) {
       for (const opacity of [0.3, 1]) {
-        expect(
-          ornamentPositionPatch(role, position, layout('vine', 'behind', opacity), bounds),
-        ).toEqual({ [`${role}_position`]: position });
+        const values = layout('vine', 'behind', opacity);
+        expect(ornamentPositionPatch(role, position, values, bounds.opacity))
+          .toEqual(change({ position }, values));
       }
     }
   });
 
   it('starts inside the core opacity bounds', () => {
-    const { min, max } = bounds[`${role}_opacity`];
+    const { min, max } = bounds.opacity;
     expect(BEHIND_START_OPACITY).toBeGreaterThanOrEqual(min);
     expect(BEHIND_START_OPACITY).toBeLessThanOrEqual(max);
   });
 
   it('shows its own height and opacity and keeps each in its own core range', () => {
     const own = {
-      ...bounds,
-      [`${role}_height_mm`]: { min: 5, max: 41, default: 9 },
-      [`${role}_opacity`]: { min: 0.2, max: 0.9, default: 0.9 },
+      height_mm: { min: 5, max: 41, default: 9 },
+      opacity: { min: 0.2, max: 0.9, default: 0.9 },
     };
-    const values = { ...layout('vine', 'behind', 0.45), [`${role}_height_mm`]: 17 };
+    const behind = layout('vine', 'behind', 0.45);
+    const values = { ...behind, ...change({ height_mm: 17 }, behind) };
     const changes: Partial<LayoutSpec>[] = [];
     const host = document.body.appendChild(document.createElement('div'));
     const root = createRoot(host);
@@ -115,8 +145,8 @@ describe.each(['chapter_heading_ornament', 'divider_ornament'] as const)('%s row
       <QOptionsField
         field={fieldFor({ bounds: own })}
         values={values}
-        bounds={own}
-        onChange={(change) => changes.push(change)}
+        bounds={keyed(own)}
+        onChange={(next) => changes.push(next)}
       />,
     ));
     const input = (name: string) => find(host)(`input-${ids.row}-${name}`)!;
@@ -131,10 +161,10 @@ describe.each(['chapter_heading_ornament', 'divider_ornament'] as const)('%s row
     type('opacity', '1');
     type('opacity', '500');
     expect(changes).toEqual([
-      { [`${role}_height_mm`]: 5 },
-      { [`${role}_height_mm`]: 41 },
-      { [`${role}_opacity`]: 0.2 },
-      { [`${role}_opacity`]: 0.9 },
+      change({ height_mm: 5 }, values),
+      change({ height_mm: 41 }, values),
+      change({ opacity: 0.2 }, values),
+      change({ opacity: 0.9 }, values),
     ]);
   });
 
@@ -192,9 +222,9 @@ describe.each(['chapter_heading_ornament', 'divider_ornament'] as const)('%s row
 });
 
 describe('the way to the ornament library', () => {
-  const shows = (role: 'chapter_heading_ornament' | 'divider_ornament', ornaments: string[]) => {
+  const shows = (role: TitleOrnamentRole, ornaments: string[]) => {
     const field = titleOrnamentField({
-      role, bounds, ornaments, artworkDiagnostics: [], t, onOpenAssets: () => {},
+      role, bounds: BOUNDS[role].own, ornaments, artworkDiagnostics: [], t, onOpenAssets: () => {},
     });
     const html = renderToStaticMarkup(
       <QOptionsField field={field} values={makeTestVolumeSettings().layout} onChange={() => {}} />,

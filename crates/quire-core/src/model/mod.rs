@@ -20,7 +20,7 @@ pub use bounds::{
     ChapterOverrideBounds, ChapterSplitBounds, CompileBounds, CompileLimits, ContractBounds,
     EditBounds, ImageBounds, ImportBounds, ImpositionBounds, IntBound, LayoutBounds,
     MAX_COMBINE_FILES, MAX_COMBINE_INPUT_BYTES, NudgeBounds, NumericBound, PageArtworkBounds,
-    PageDesignBounds,
+    PageDesignBounds, PageOrnamentBounds,
 };
 
 pub(crate) use imposition::parse_page_range_segments;
@@ -42,11 +42,14 @@ pub use layout::{
     ChapterStart, DropCapStyle, ImageAlignment, ImagePlacement, ImageRotation, ImageSpec,
     ImageSpecPatch, LayoutSpec, MAX_IMAGE_CAPTION_CHARS, MAX_OCCURRENCE_CAPTION_OVERRIDES,
     MarginAnchor, OpeningLeadIn, OpeningLeadInStyle, PageArtworkFit, PageArtworkFraming,
-    PageArtworkFramingPatch, PageDirection, PageNumberPosition, PageSizeMode, RunningHeadRecto,
-    SourceWritingMode, TextCase, TextDirection, TocConfig, TocStyle, TrimPreset,
-    format_f64_compact, initial_asset_letter, normalize_hex_color, validate_text_field,
+    PageArtworkFramingPatch, PageDirection, PageNumberPosition, PageOrnamentPatch,
+    PageOrnamentSpec, PageSizeMode, RunningHeadRecto, SourceWritingMode, TextCase, TextDirection,
+    TocConfig, TocStyle, TrimPreset, format_f64_compact, initial_asset_letter, normalize_hex_color,
+    validate_text_field,
 };
-pub(crate) use layout::{TitleOrnament, checked_language_tag, deserialize_double_option};
+pub(crate) use layout::{
+    TitleOrnament, checked_language_tag, deserialize_double_option, ornament_id,
+};
 pub use lines::{
     LastLineMeasure, TAB_STOP_COLUMNS, code_language_hint, display_columns, expand_tabs,
     expanded_tabs_len, is_verse_paragraph, last_line_columns, next_tab_stop, normalize_inlines,

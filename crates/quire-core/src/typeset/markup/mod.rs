@@ -13,10 +13,11 @@ use typst::text::{Glyph, TextItem};
 
 use crate::diagnostics::{SourceBlock, StructuredWarning};
 use crate::images::{
-    body_width_mm, compute_framed_geometry, effective_inline_box_f64, plate_frame_mm_with_caption,
+    ImageRole, body_width_mm, compute_framed_geometry, effective_inline_box_f64,
+    plate_frame_mm_with_caption,
 };
 use crate::model::bounds::{
-    BOUNDS, CHAPTER_AFTER_SPACE_MAX_MM, CHAPTER_AFTER_SPACE_MIN_MM, CHAPTER_ORNAMENT_GAP_MAX_MM,
+    CHAPTER_AFTER_SPACE_MAX_MM, CHAPTER_AFTER_SPACE_MIN_MM, CHAPTER_ORNAMENT_GAP_MAX_MM,
     CHAPTER_ORNAMENT_GAP_MIN_MM, CHAPTER_TITLE_SIZE_MAX_PT, CHAPTER_TITLE_SIZE_MIN_PT,
     CHAPTER_TITLE_TRACKING_MAX_EM, CHAPTER_TITLE_TRACKING_MIN_EM, RUNNING_HEAD_SIZE_MAX_PT,
     RUNNING_HEAD_SIZE_MIN_PT, RUNNING_HEAD_TRACKING_MAX_EM, RUNNING_HEAD_TRACKING_MIN_EM,
@@ -42,7 +43,7 @@ pub(crate) use assets::{
     PreparedAssetCache, collect_book_needed_assets, prepare_virtual_assets_bytes,
     prepare_virtual_assets_with_prefix,
 };
-pub(super) use assets::{collect_divider_needed_assets, collect_needed_assets};
+pub(super) use assets::{collect_needed_assets, collect_page_needed_assets};
 use assets::{format_framed_image_box, format_page_art_content};
 pub(super) use craft::chapter_label;
 use craft::{
@@ -51,7 +52,7 @@ use craft::{
 pub use drop_cap::chapter_opening_letter;
 use drop_cap::render_opening;
 pub(crate) use drop_cap::{opening_letter, printed_initial};
-use title_stack::{PrintedOrnament, TitleParts, title_stack};
+use title_stack::{PrintedOrnament, TitleParts, centered, centered_page, page_stack, title_stack};
 
 /// Label of the metadata that records the innermost container a recto running head names.
 const PART_TITLE_LABEL: &str = "quire-part-title";
@@ -1085,63 +1086,85 @@ pub(super) fn emit_title_page(
 ) {
     let l = &book.layout;
     out.push_str("#metadata((kind: \"title-page\")) <quire-marker>\n");
-    if let Some(ref tp_id) = l.title_page_asset
-        && let Some(pa) = prepared_assets.get(tp_id)
-    {
+    if let Some(pa) = page_artwork(l.title_page_asset.as_ref(), prepared_assets) {
         let (content, bleed) = format_page_art_content(pa, l, &l.title_page_framing);
         let _ = writeln!(
             out,
             "#metadata(true) <quire-plate>\n#quire-full-page-art([{content}], bleed: {bleed})\n",
         );
+        return;
+    }
+    let lines = resolve_title_page_lines(work, book);
+    let line = |style: &str, text: &str| format!("#text({style})[{}]", escape_typst_markup(text));
+    let printed = |text: &Option<String>| {
+        let text = text.as_deref().map(str::trim)?;
+        (!text.is_empty()).then(|| text.to_string())
+    };
+    let title = line("size: 20pt", &lines.title);
+    let subtitle = printed(&lines.subtitle).map(|s| line("size: 12pt", &s));
+    let stack = page_stack(
+        ImageRole::TitlePageOrnament,
+        &l.title_page_ornament,
+        format!("#line(length: 34mm, stroke: {})", rule_stroke(l, 0.5)),
+        TitleParts {
+            title: page_lines(l, title, subtitle),
+            after: printed(&lines.author).map(|author| {
+                let author = line("size: 11pt, style: \"italic\"", &author);
+                format!("{}\n        {author}", page_line_gap(l, 12.0))
+            }),
+            ..TitleParts::default()
+        },
+        l,
+        prepared_assets,
+    );
+    // Words alone can run on to a second page. An ornament or a rule keeps them on one.
+    let ornament = &l.title_page_ornament;
+    let loads = |id| prepared_assets.contains_key(id);
+    let decorated = ornament.show_rule || ornament.asset.as_ref().is_some_and(loads);
+    let page = if decorated {
+        centered_page(&stack)
     } else {
-        let lines = resolve_title_page_lines(work, book);
-        let subtitle = lines
-            .subtitle
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(|s| {
-                format!(
-                    "\n  #v(4mm)\n  #text(size: 12pt)[{}]",
-                    escape_typst_markup(s)
-                )
-            })
-            .unwrap_or_default();
-        let author = lines
-            .author
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(|a| {
-                format!(
-                    "\n  #v(12mm)\n  #text(size: 11pt, style: \"italic\")[{}]",
-                    escape_typst_markup(a)
-                )
-            })
-            .unwrap_or_default();
-        let _ = writeln!(
-            out,
-            r#"#metadata(true) <quire-title-start>
-#align(center + horizon)[
-  #set text(hyphenate: false)
-  #set par(justify: false, first-line-indent: 0pt)
-  #text(size: 20pt)[{title}]{subtitle}{author}
-]
-#metadata(true) <quire-title-end>
-"#,
-            title = escape_typst_markup(&lines.title),
-        );
+        centered(&stack)
+    };
+    let _ = writeln!(
+        out,
+        "#metadata(true) <quire-title-start>\n#{page}\n#metadata(true) <quire-title-end>\n",
+    );
+}
+
+/// Typst markup for a gap of `mm` between the lines of a title or end page. It comes on top of the
+/// space the body sets between two paragraphs, because the page itself sets none.
+fn page_line_gap(layout: &LayoutSpec, mm: f64) -> String {
+    format!("#v({mm}mm + {:.3}pt)", body_leading_gap_pt(layout))
+}
+
+/// The title of a title or end page over its subtitle.
+fn page_lines(layout: &LayoutSpec, title: String, subtitle: Option<String>) -> String {
+    match subtitle {
+        Some(subtitle) => format!(
+            "{title}\n        {}\n        {subtitle}",
+            page_line_gap(layout, 4.0)
+        ),
+        None => title,
     }
 }
 
-/// The full-page artwork a divider page prints in place of its title. `None` also when the
-/// assigned artwork did not load, because that divider falls back to its title.
+/// The full-page artwork `asset` prints on a page of its own. `None` also when it did not load,
+/// because the page then falls back to its words.
+pub(super) fn page_artwork<'a>(
+    asset: Option<&AssetId>,
+    prepared_assets: &'a HashMap<AssetId, PreparedAsset>,
+) -> Option<&'a PreparedAsset> {
+    prepared_assets.get(asset?)
+}
+
+/// The full-page artwork a divider page prints in place of its title.
 pub(super) fn divider_artwork<'a>(
     layout: &LayoutSpec,
     node_id: NodeId,
     prepared_assets: &'a HashMap<AssetId, PreparedAsset>,
 ) -> Option<&'a PreparedAsset> {
-    prepared_assets.get(layout.divider_page_assets.get(&node_id)?)
+    page_artwork(layout.divider_page_assets.get(&node_id), prepared_assets)
 }
 
 /// `page_prelude` is out-of-flow markup placed on the divider page (outline entries of
@@ -1403,34 +1426,35 @@ pub(super) fn emit_end_page(
         "#metadata((kind: \"end-page\", title: \"{}\")) <quire-marker>",
         escape_typst_string(&end_title),
     );
-    if let Some(ref aid) = book.layout.end_page_asset
-        && let Some(pa) = prepared_assets.get(aid)
-    {
-        let (content, bleed) =
-            format_page_art_content(pa, &book.layout, &book.layout.end_page_framing);
+    let l = &book.layout;
+    if let Some(pa) = page_artwork(l.end_page_asset.as_ref(), prepared_assets) {
+        let (content, bleed) = format_page_art_content(pa, l, &l.end_page_framing);
         let _ = writeln!(out, "#quire-full-page-art([{content}], bleed: {bleed})\n",);
-    } else {
-        let sub_markup = end_sub
-            .as_deref()
-            .map(|s| format!("#v(4mm)\n    #text(size: 11pt)[{}]", escape_typst_markup(s)))
-            .unwrap_or_default();
-        let _ = writeln!(
-            out,
-            r#"#block(width: 100%, height: 100%, breakable: false)[
-  #align(center + horizon)[
-    #set text(hyphenate: false)
-    #set par(justify: false, first-line-indent: 0pt)
-    #text(size: 16pt, style: "italic", tracking: 0.04em)[{title}]
-    {sub_markup}
-    #v(5mm)
-    #line(length: 28mm, stroke: {stroke})
-  ]
-]
-"#,
-            title = escape_typst_markup(&end_title),
-            stroke = rule_stroke(&book.layout, 0.45),
-        );
+        return;
     }
+    let title = format!(
+        "#text(size: 16pt, style: \"italic\", tracking: 0.04em)[{}]",
+        escape_typst_markup(&end_title)
+    );
+    let subtitle = end_sub.map(|s| format!("#text(size: 11pt)[{}]", escape_typst_markup(&s)));
+    let stack = page_stack(
+        ImageRole::EndPageOrnament,
+        &l.end_page_ornament,
+        // The rule keeps the space of a paragraph above it, so an end page nobody styled prints as
+        // it did before its rule could be set.
+        format!(
+            "{}\n        #line(length: 28mm, stroke: {})",
+            page_line_gap(l, 0.0),
+            rule_stroke(l, 0.45)
+        ),
+        TitleParts {
+            title: page_lines(l, title, subtitle),
+            ..TitleParts::default()
+        },
+        l,
+        prepared_assets,
+    );
+    let _ = writeln!(out, "#{}\n", centered_page(&stack));
 }
 
 fn emit_recto_break(out: &mut String) {
@@ -1641,7 +1665,7 @@ fn build_heading_rules(
         .unwrap_or_default();
     let ornament = l
         .heading_ornament()
-        .and_then(|orn| PrintedOrnament::new(orn, "heading-ornament", l, prepared_assets));
+        .and_then(|orn| PrintedOrnament::new(orn, l, prepared_assets));
 
     let align_kw = match l.chapter_heading_style {
         ChapterHeadingStyle::Left => "start",
@@ -1707,6 +1731,7 @@ fn build_heading_rules(
             title: title_elem,
             rule: show_ornamental_rule
                 .then(|| format!("#line(length: 28mm, stroke: {})", rule_stroke(l, 0.45))),
+            after: None,
         },
     );
 
@@ -1728,26 +1753,19 @@ fn build_heading_rules(
     };
     let chapter_fresh = chapter_inner(false);
     let chapter_flow = chapter_inner(true);
-    let divider_ornament = l
-        .divider_ornament()
-        .and_then(|orn| PrintedOrnament::new(orn, "divider-ornament", l, prepared_assets));
-    let divider_stack = title_stack(
-        "center",
-        BOUNDS
-            .layout
-            .divider_ornament_gap_mm
-            .clamp(l.divider_ornament_gap_mm),
-        divider_ornament.as_ref(),
+    let divider_page = centered_page(&page_stack(
+        ImageRole::DividerOrnament,
+        &l.divider_ornament,
+        format!("#line(length: 34mm, stroke: {})", rule_stroke(l, 0.5)),
         TitleParts {
-            label: None,
             title: format!(
                 "#text({font_arg}size: sz, weight: \"regular\", tracking: {part_tracking}{heading_fill})[#it.body]"
             ),
-            rule: l
-                .divider_show_rule
-                .then(|| format!("#line(length: 34mm, stroke: {})", rule_stroke(l, 0.5))),
+            ..TitleParts::default()
         },
-    );
+        l,
+        prepared_assets,
+    ));
 
     let mut rules = format!(
         r#"#show heading.where(outlined: true): it => {{
@@ -1755,13 +1773,7 @@ fn build_heading_rules(
     box(width: 0pt, height: 0pt)[]
   }} else if it.has("label") and it.label == <quire-part-heading> {{
     let sz = if it.level == 1 {{ 18pt }} else {{ 16pt }}
-    block(width: 100%, height: 100%, breakable: false)[
-      #align(center + horizon)[
-        #set text(hyphenate: false)
-        #set par(justify: false, first-line-indent: 0pt)
-        {divider_stack}
-      ]
-    ]
+    {divider_page}
   }} else if it.has("label") and it.label == <quire-chapter-heading-flow> {{
     {chapter_flow}
   }} else {{

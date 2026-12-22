@@ -7,9 +7,9 @@ use typst::layout::{Frame, FrameItem, Point, Transform};
 use typst_layout::PagedDocument;
 
 use crate::images::{
-    DpiSeverity, ImageDiagnostic, PrintedDecorations, collect_image_occurrences_with_title,
-    collect_image_usages, collect_source_captions, inspect_image_with_occurrences,
-    inspect_placed_artwork,
+    DpiSeverity, ImageDiagnostic, ImageRole, PrintedDecorations,
+    collect_image_occurrences_with_title, collect_image_usages, collect_source_captions,
+    inspect_image_with_occurrences, inspect_placed_artwork,
 };
 use crate::impose::{
     ImpositionSpec, PageSource, SignaturePlan, book_print_warnings, plan_signatures_for_document,
@@ -494,12 +494,6 @@ pub(crate) fn analyze_document_with_sources(
                     title: title_opt.unwrap_or_else(|| "End of Volume".to_string()),
                 });
             }
-            Some("heading-ornament") => {
-                decorations.heading.get_or_insert(pos.page.get());
-            }
-            Some("divider-ornament") => {
-                decorations.divider.get_or_insert(pos.page.get());
-            }
             Some("scene-ornament") => {
                 decorations.scene.get_or_insert(pos.page.get());
             }
@@ -529,7 +523,11 @@ pub(crate) fn analyze_document_with_sources(
                     image_first_page.entry(asset).or_insert(pos.page.get());
                 }
             }
-            _ => {}
+            kind => {
+                if let Some(role) = kind.and_then(ImageRole::from_ornament_marker) {
+                    decorations.ornaments.entry(role).or_insert(pos.page.get());
+                }
+            }
         }
     });
     special_pages.sort_by_key(|m| m.page);
@@ -747,20 +745,22 @@ pub(crate) fn analyze_document_with_sources(
             .into_iter()
             .map(|mut diag| {
                 diag.page = match diag.role {
-                    crate::images::ImageRole::TitlePage => title_page_num,
-                    crate::images::ImageRole::EndPage => end_page_num,
-                    crate::images::ImageRole::DividerPage => diag
+                    ImageRole::TitlePage => title_page_num,
+                    ImageRole::EndPage => end_page_num,
+                    ImageRole::DividerPage => diag
                         .node_id
                         .and_then(|nid| divider_page_nums.get(&nid).copied()),
-                    crate::images::ImageRole::AddedPage => diag
+                    ImageRole::AddedPage => diag
                         .added_page_id
                         .as_deref()
                         .and_then(|id| added_page_nums.get(id).copied()),
-                    crate::images::ImageRole::ChapterHeadingOrnament
-                    | crate::images::ImageRole::DividerOrnament
-                    | crate::images::ImageRole::SceneBreak
-                    | crate::images::ImageRole::DropCap
-                    | crate::images::ImageRole::Illustration => diag.page,
+                    ImageRole::ChapterHeadingOrnament
+                    | ImageRole::TitlePageOrnament
+                    | ImageRole::DividerOrnament
+                    | ImageRole::EndPageOrnament
+                    | ImageRole::SceneBreak
+                    | ImageRole::DropCap
+                    | ImageRole::Illustration => diag.page,
                 };
                 diag
             }),

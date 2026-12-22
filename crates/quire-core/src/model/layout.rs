@@ -7,13 +7,13 @@ use super::bounds::{
     BOUNDS, CHAPTER_AFTER_SPACE_DEFAULT_MM, CHAPTER_BREAK_SPACE_DEFAULT_MM,
     CHAPTER_HEADING_ORNAMENT_HEIGHT_DEFAULT_MM, CHAPTER_ORNAMENT_GAP_DEFAULT_MM,
     CHAPTER_TITLE_SIZE_DEFAULT_PT, CHAPTER_TITLE_TRACKING_DEFAULT_EM, CHAPTER_TOP_SPACE_DEFAULT_MM,
-    DIVIDER_ORNAMENT_GAP_DEFAULT_MM, DIVIDER_ORNAMENT_HEIGHT_DEFAULT_MM,
-    DIVIDER_ORNAMENT_OPACITY_DEFAULT, DROP_CAP_GAP_DEFAULT_MM, DROP_CAP_LINES_DEFAULT,
+    DROP_CAP_GAP_DEFAULT_MM, DROP_CAP_LINES_DEFAULT, END_PAGE_ORNAMENT_GAP_DEFAULT_MM,
     FONT_SIZE_DEFAULT_PT, IMAGE_WIDTH_DEFAULT_PCT, INDENT_DEFAULT_EM, IntBound, LEADING_DEFAULT_PT,
     MARGIN_BOTTOM_DEFAULT_MM, MARGIN_INNER_DEFAULT_MM, MARGIN_OUTER_DEFAULT_MM,
     MARGIN_TOP_DEFAULT_MM, MAX_ADDED_PAGE_NAME_CHARS, MAX_ADDED_PAGE_SOURCE_CHARS,
     MAX_ADDED_PAGE_TEXT_CHARS, MAX_ADDED_PAGES, MAX_PAGE_SUBTITLE_CHARS, MAX_PAGE_TITLE_CHARS,
-    NumericBound, OPENING_LEAD_IN_WORDS_DEFAULT, RUNNING_HEAD_SIZE_DEFAULT_PT,
+    NumericBound, OPENING_LEAD_IN_WORDS_DEFAULT, PAGE_ORNAMENT_GAP_DEFAULT_MM,
+    PAGE_ORNAMENT_HEIGHT_DEFAULT_MM, PAGE_ORNAMENT_OPACITY_DEFAULT, RUNNING_HEAD_SIZE_DEFAULT_PT,
     SCENE_BREAK_HEIGHT_DEFAULT_MM, TEXT_BLOCK_MIN_MM, TOC_DEPTH_DEFAULT, TRIM_HEIGHT_DEFAULT_MM,
     TRIM_WIDTH_DEFAULT_MM,
 };
@@ -21,6 +21,7 @@ use super::imposition::ImpositionSpec;
 use super::language::{normalize_language_tag, primary_lang_subtag};
 use super::work::{AssetId, AssetStore, Block, Caption, NodeId, image_source_caption};
 use crate::error::{MarginAxis, RangeUnit, RoomShortfall, SpecError};
+use crate::images::ImageRole;
 
 /// Default bundled serif family name shipped with Quire.
 pub const BUNDLED_DEFAULT_FONT: &str = "Liberation Serif";
@@ -104,7 +105,8 @@ pub enum ChapterHeadingStyle {
     Ornamental,
 }
 
-/// Placement of a custom ornament relative to the chapter or divider title it prints with.
+/// Placement of a custom ornament relative to the chapter heading, or the words of a title, divider
+/// or end page, that it prints with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "schemars", schemars(description = ""))]
@@ -143,8 +145,8 @@ pub struct AccentTargets {
     /// Typographic drop caps. Woodcut images keep their own ink.
     #[serde(default = "default_true")]
     pub drop_cap: bool,
-    /// Heading and end-page hairlines and the text scene-break glyph. Image ornaments keep their
-    /// own ink.
+    /// Hairlines under chapter headings and the words of title, divider and end pages, and the text
+    /// scene-break glyph. Image ornaments keep their own ink.
     #[serde(default = "default_true")]
     pub rules: bool,
     /// Running-head text (page numbers stay black).
@@ -786,6 +788,130 @@ impl PageArtworkFraming {
     }
 }
 
+/// The ornament and hairline rule printed with the words of a title, divider or end page. Full-page
+/// artwork that prints on the page replaces them with the words.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schemars", schemars(description = ""))]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+#[serde(deny_unknown_fields)]
+pub struct PageOrnamentSpec {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+    pub asset: Option<AssetId>,
+    /// Placement of `asset` relative to the page's words.
+    #[serde(default)]
+    pub position: ChapterHeadingOrnamentPosition,
+    /// Target height in mm (default `14.0`).
+    #[serde(default = "default_page_ornament_height_mm")]
+    #[cfg_attr(feature = "schemars", schemars(range(min = 3, max = 60)))]
+    pub height_mm: f64,
+    /// Opacity of the ornament when it prints `behind` the words (default `1.0`).
+    #[serde(default = "default_page_ornament_opacity")]
+    #[cfg_attr(feature = "schemars", schemars(range(min = 0.1, max = 1)))]
+    pub opacity: f64,
+    /// Space in mm between the stacked words, ornament and rule. Like `show_rule`, it starts at a
+    /// value of its own on each page, so a stored ornament always names it.
+    #[cfg_attr(feature = "schemars", schemars(range(min = 0, max = 20)))]
+    pub gap_mm: f64,
+    /// Print a hairline rule below the words.
+    pub show_rule: bool,
+}
+
+/// Partial patch for `PageOrnamentSpec`; omitted fields keep their value.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schemars", schemars(description = ""))]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS), ts(optional_fields))]
+#[serde(deny_unknown_fields)]
+pub struct PageOrnamentPatch {
+    /// Ornament image (`null` clears).
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    #[cfg_attr(
+        feature = "schemars",
+        schemars(with = "Option<AssetId>", description = "")
+    )]
+    #[cfg_attr(feature = "ts-rs", ts(optional = nullable, type = "AssetId | null"))]
+    pub asset: Option<Option<AssetId>>,
+    pub position: Option<ChapterHeadingOrnamentPosition>,
+    #[cfg_attr(feature = "schemars", schemars(range(min = 3, max = 60)))]
+    pub height_mm: Option<f64>,
+    #[cfg_attr(feature = "schemars", schemars(range(min = 0.1, max = 1)))]
+    pub opacity: Option<f64>,
+    #[cfg_attr(feature = "schemars", schemars(range(min = 0, max = 20)))]
+    pub gap_mm: Option<f64>,
+    pub show_rule: Option<bool>,
+}
+
+impl PageOrnamentSpec {
+    fn page_default(gap_mm: f64, show_rule: bool) -> Self {
+        Self {
+            asset: None,
+            position: ChapterHeadingOrnamentPosition::default(),
+            height_mm: PAGE_ORNAMENT_HEIGHT_DEFAULT_MM,
+            opacity: PAGE_ORNAMENT_OPACITY_DEFAULT,
+            gap_mm,
+            show_rule,
+        }
+    }
+
+    /// A title page prints no rule until one is asked for.
+    pub fn title_page_default() -> Self {
+        Self::page_default(PAGE_ORNAMENT_GAP_DEFAULT_MM, false)
+    }
+
+    pub fn divider_default() -> Self {
+        Self::page_default(PAGE_ORNAMENT_GAP_DEFAULT_MM, true)
+    }
+
+    pub fn end_page_default() -> Self {
+        Self::page_default(END_PAGE_ORNAMENT_GAP_DEFAULT_MM, true)
+    }
+
+    pub fn apply_patch(&mut self, patch: PageOrnamentPatch) {
+        if let Some(v) = patch.asset {
+            self.asset = v.and_then(ornament_id);
+        }
+        if let Some(v) = patch.position {
+            self.position = v;
+        }
+        if let Some(v) = patch.height_mm {
+            self.height_mm = v;
+        }
+        if let Some(v) = patch.opacity {
+            self.opacity = v;
+        }
+        if let Some(v) = patch.gap_mm {
+            self.gap_mm = v;
+        }
+        if let Some(v) = patch.show_rule {
+            self.show_rule = v;
+        }
+    }
+
+    pub fn validate(&self, prefix: &str) -> Result<(), SpecError> {
+        let b = BOUNDS.page_ornament;
+        let mm = Some(RangeUnit::Mm);
+        b.height_mm
+            .check(&format!("{prefix}.height_mm"), self.height_mm, mm)?;
+        b.opacity
+            .check(&format!("{prefix}.opacity"), self.opacity, None)?;
+        b.gap_mm.check(&format!("{prefix}.gap_mm"), self.gap_mm, mm)
+    }
+
+    /// The ornament as it prints, when one is set.
+    pub(crate) fn ornament(&self, role: ImageRole) -> Option<TitleOrnament<'_>> {
+        let b = BOUNDS.page_ornament;
+        Some(TitleOrnament {
+            role,
+            asset: self.asset.as_ref()?,
+            position: self.position,
+            height_mm: b.height_mm.clamp(self.height_mm),
+            opacity: b.opacity.clamp(self.opacity),
+        })
+    }
+}
+
 /// Maximum character length for edited or overridden image captions.
 pub const MAX_IMAGE_CAPTION_CHARS: usize = 500;
 
@@ -923,16 +1049,18 @@ fn default_running_head_size_pt() -> f64 {
     RUNNING_HEAD_SIZE_DEFAULT_PT
 }
 
-fn default_divider_ornament_height_mm() -> f64 {
-    DIVIDER_ORNAMENT_HEIGHT_DEFAULT_MM
+fn default_page_ornament_height_mm() -> f64 {
+    PAGE_ORNAMENT_HEIGHT_DEFAULT_MM
 }
 
-fn default_divider_ornament_opacity() -> f64 {
-    DIVIDER_ORNAMENT_OPACITY_DEFAULT
+fn default_page_ornament_opacity() -> f64 {
+    PAGE_ORNAMENT_OPACITY_DEFAULT
 }
 
-fn default_divider_ornament_gap_mm() -> f64 {
-    DIVIDER_ORNAMENT_GAP_DEFAULT_MM
+/// A blank ornament ID clears the ornament.
+pub(crate) fn ornament_id(id: AssetId) -> Option<AssetId> {
+    let trimmed = id.0.trim();
+    (!trimmed.is_empty()).then(|| AssetId(trimmed.to_string()))
 }
 
 /// Deserializes an explicit JSON `null` as `Some(None)` while omitted keys remain `None`,
@@ -951,7 +1079,7 @@ where
 /// preserves unrelated fields (e.g. `grayscale`, `width_percent`).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "schemars", schemars(description = "Partial patch."))]
+#[cfg_attr(feature = "schemars", schemars(description = ""))]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS), ts(optional_fields))]
 #[serde(deny_unknown_fields)]
 pub struct ImageSpecPatch {
@@ -1788,6 +1916,9 @@ pub struct LayoutSpec {
     /// Framing (fit, rotation, zoom, focal offset) for `title_page_asset`.
     #[serde(default)]
     pub title_page_framing: PageArtworkFraming,
+    /// Ornament and rule of the typographic Title page.
+    #[serde(default = "PageOrnamentSpec::title_page_default")]
+    pub title_page_ornament: PageOrnamentSpec,
     /// Optional external full-page artwork replacing specific Book/Part/Volume half-title divider pages.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     #[cfg_attr(feature = "ts-rs", ts(type = "Record<string, AssetId>"))]
@@ -1796,29 +1927,9 @@ pub struct LayoutSpec {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     #[cfg_attr(feature = "ts-rs", ts(type = "Record<string, PageArtworkFraming>"))]
     pub divider_page_framings: BTreeMap<NodeId, PageArtworkFraming>,
-    /// Optional ornament image asset printed with the title of every divider page that has no
-    /// full-page artwork of its own.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
-    pub divider_ornament_asset: Option<AssetId>,
-    /// Placement of `divider_ornament_asset` relative to divider titles.
-    #[serde(default)]
-    pub divider_ornament_position: ChapterHeadingOrnamentPosition,
-    /// Target height in mm for the divider ornament (default `14.0`).
-    #[serde(default = "default_divider_ornament_height_mm")]
-    #[cfg_attr(feature = "schemars", schemars(range(min = 3.0, max = 60.0)))]
-    pub divider_ornament_height_mm: f64,
-    /// Opacity of the ornament when it prints `behind` the divider title (default `1.0`).
-    #[serde(default = "default_divider_ornament_opacity")]
-    #[cfg_attr(feature = "schemars", schemars(range(min = 0.1, max = 1.0)))]
-    pub divider_ornament_opacity: f64,
-    /// Space in mm between the stacked title, ornament and rule of a divider page.
-    #[serde(default = "default_divider_ornament_gap_mm")]
-    #[cfg_attr(feature = "schemars", schemars(range(min = 0.0, max = 20.0)))]
-    pub divider_ornament_gap_mm: f64,
-    /// Print the hairline rule below divider titles (default `true`).
-    #[serde(default = "default_true")]
-    pub divider_show_rule: bool,
+    /// Ornament and rule of every divider page that has no full-page artwork of its own.
+    #[serde(default = "PageOrnamentSpec::divider_default")]
+    pub divider_ornament: PageOrnamentSpec,
     /// Append a closing / End-of-Volume page after the final chapter (default `false`).
     #[serde(default)]
     pub include_end_page: bool,
@@ -1837,6 +1948,9 @@ pub struct LayoutSpec {
     /// Framing (fit, rotation, zoom, focal offset) for `end_page_asset`.
     #[serde(default)]
     pub end_page_framing: PageArtworkFraming,
+    /// Ornament and rule of the typographic End-of-Volume page.
+    #[serde(default = "PageOrnamentSpec::end_page_default")]
+    pub end_page_ornament: PageOrnamentSpec,
     /// User-added single-page binder inserts (half-title, credits/verso, dedication, epigraph, blank leaf).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub added_pages: Vec<AddedPage>,
@@ -1901,7 +2015,7 @@ impl LayoutSpec {
             .chain(self.added_pages.iter().filter_map(|p| p.asset_id.as_ref()))
     }
 
-    /// All assets assigned to layout chrome roles (full-page artwork, heading, divider and
+    /// All assets assigned to layout chrome roles (full-page artwork, heading, book-page and
     /// scene-break ornaments, woodcut drop-cap sets, and per-chapter drop-cap overrides). Hiding a
     /// book image inline must never suppress its use in any of these layout roles.
     pub fn layout_artwork_assets(&self) -> Vec<&AssetId> {
@@ -1929,6 +2043,7 @@ impl LayoutSpec {
     pub(crate) fn heading_ornament(&self) -> Option<TitleOrnament<'_>> {
         let bounds = BOUNDS.layout;
         Some(TitleOrnament {
+            role: ImageRole::ChapterHeadingOrnament,
             asset: self.chapter_heading_ornament_asset.as_ref()?,
             position: self.chapter_heading_ornament_position,
             height_mm: bounds
@@ -1940,25 +2055,38 @@ impl LayoutSpec {
         })
     }
 
-    /// The ornament every divider page without full-page artwork prints with, when one is set.
-    pub(crate) fn divider_ornament(&self) -> Option<TitleOrnament<'_>> {
-        let bounds = BOUNDS.layout;
-        Some(TitleOrnament {
-            asset: self.divider_ornament_asset.as_ref()?,
-            position: self.divider_ornament_position,
-            height_mm: bounds
-                .divider_ornament_height_mm
-                .clamp(self.divider_ornament_height_mm),
-            opacity: bounds
-                .divider_ornament_opacity
-                .clamp(self.divider_ornament_opacity),
-        })
+    /// The ornaments set for chapter headings and for the words of title, divider and end pages.
+    pub(crate) fn title_ornaments(&self) -> impl Iterator<Item = TitleOrnament<'_>> {
+        let pages = [
+            (ImageRole::TitlePageOrnament, &self.title_page_ornament),
+            (ImageRole::DividerOrnament, &self.divider_ornament),
+            (ImageRole::EndPageOrnament, &self.end_page_ornament),
+        ];
+        self.heading_ornament().into_iter().chain(
+            pages
+                .into_iter()
+                .filter_map(|(role, spec)| spec.ornament(role)),
+        )
     }
 
-    pub(crate) fn title_ornaments(&self) -> impl Iterator<Item = TitleOrnament<'_>> {
-        self.heading_ornament()
-            .into_iter()
-            .chain(self.divider_ornament())
+    /// Whether the book includes the page an ornament of `role` prints on. Headings and dividers
+    /// follow the manuscript and have no switch of their own.
+    pub(crate) fn includes_ornament_page(&self, role: ImageRole) -> bool {
+        match role {
+            ImageRole::TitlePageOrnament => self.include_title_page,
+            ImageRole::EndPageOrnament => self.include_end_page,
+            _ => true,
+        }
+    }
+
+    /// The full-page artwork that prints in place of the words an ornament of `role` prints with.
+    /// Each divider has its own, in `divider_page_assets`.
+    pub(crate) fn ornament_page_artwork(&self, role: ImageRole) -> Option<&AssetId> {
+        match role {
+            ImageRole::TitlePageOrnament => self.title_page_asset.as_ref(),
+            ImageRole::EndPageOrnament => self.end_page_asset.as_ref(),
+            _ => None,
+        }
     }
 
     /// The current margins on the current trim.
@@ -2217,21 +2345,6 @@ impl LayoutSpec {
         validate_text_field(&self.scene_break_glyph, "scene_break_glyph", 64)?;
         b.scene_break_height_mm
             .check("scene_break_height_mm", self.scene_break_height_mm, mm)?;
-        b.divider_ornament_height_mm.check(
-            "divider_ornament_height_mm",
-            self.divider_ornament_height_mm,
-            mm,
-        )?;
-        b.divider_ornament_opacity.check(
-            "divider_ornament_opacity",
-            self.divider_ornament_opacity,
-            None,
-        )?;
-        b.divider_ornament_gap_mm.check(
-            "divider_ornament_gap_mm",
-            self.divider_ornament_gap_mm,
-            mm,
-        )?;
         if let Some(ref end_t) = self.end_page_title {
             validate_text_field(end_t, "end_page_title", MAX_PAGE_TITLE_CHARS)?;
         }
@@ -2272,15 +2385,6 @@ impl LayoutSpec {
                 aid.0
             )));
         }
-        if let Some(ref aid) = self.divider_ornament_asset
-            && check_assets
-            && !asset_exists(aid)
-        {
-            return Err(SpecError::MissingAsset(format!(
-                "divider_ornament_asset '{}' not found in project",
-                aid.0
-            )));
-        }
         if let Some(ref aid) = self.scene_break_asset
             && check_assets
             && !asset_exists(aid)
@@ -2316,6 +2420,22 @@ impl LayoutSpec {
                         nid.0, aid.0
                     )));
                 }
+            }
+        }
+        for (field, ornament) in [
+            ("title_page_ornament", &self.title_page_ornament),
+            ("divider_ornament", &self.divider_ornament),
+            ("end_page_ornament", &self.end_page_ornament),
+        ] {
+            ornament.validate(field)?;
+            if let Some(ref aid) = ornament.asset
+                && check_assets
+                && !asset_exists(aid)
+            {
+                return Err(SpecError::MissingAsset(format!(
+                    "{field}.asset '{}' not found in project",
+                    aid.0
+                )));
             }
         }
         self.title_page_framing.validate("title_page_framing")?;
@@ -2389,9 +2509,12 @@ impl LayoutSpec {
     }
 }
 
-/// A custom ornament printed with a title: on every chapter heading, or on every divider page.
+/// A custom ornament printed with a title: on every chapter heading, or with the words of the
+/// title page, every divider page or the end page.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct TitleOrnament<'a> {
+    /// The place it prints in, as diagnostics name it.
+    pub(crate) role: ImageRole,
     pub(crate) asset: &'a AssetId,
     pub(crate) position: ChapterHeadingOrnamentPosition,
     /// Height of the box the artwork is contained in, within its bounds. The box is as wide as
@@ -2538,19 +2661,16 @@ impl Default for LayoutSpec {
             scene_break_height_mm: default_scene_break_height_mm(),
             title_page_asset: None,
             title_page_framing: PageArtworkFraming::default(),
+            title_page_ornament: PageOrnamentSpec::title_page_default(),
             divider_page_assets: BTreeMap::new(),
             divider_page_framings: BTreeMap::new(),
-            divider_ornament_asset: None,
-            divider_ornament_position: ChapterHeadingOrnamentPosition::Below,
-            divider_ornament_height_mm: default_divider_ornament_height_mm(),
-            divider_ornament_opacity: default_divider_ornament_opacity(),
-            divider_ornament_gap_mm: default_divider_ornament_gap_mm(),
-            divider_show_rule: true,
+            divider_ornament: PageOrnamentSpec::divider_default(),
             include_end_page: false,
             end_page_title: None,
             end_page_subtitle: None,
             end_page_asset: None,
             end_page_framing: PageArtworkFraming::default(),
+            end_page_ornament: PageOrnamentSpec::end_page_default(),
             added_pages: Vec::new(),
             drop_cap: DropCapStyle::None,
             chapter_overrides: BTreeMap::new(),

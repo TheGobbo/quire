@@ -29,20 +29,57 @@ import {
   QuarantinedFontRemoveConfirm,
 } from './FontQuarantine';
 import { woodcutAlphabet } from './assetNames';
-import { activeMissingGlyphWarning, dpiSeverityLabel, imageWarningHint } from './inspectorWarnings';
+import {
+  activeMissingGlyphWarning, dpiSeverityLabel, imageRoleLabel, imageWarningHint,
+} from './inspectorWarnings';
 
 const INITIAL_LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('');
 
 /** The settings that print an image of the ornament library, by its role in core's diagnostics. */
 const ORNAMENT_USES = [
-  { role: 'scene_break', asset: 'scene_break_asset', usage: 'assets.usageSceneBreak' },
+  {
+    role: 'scene_break',
+    assetOf: (layout) => layout.scene_break_asset,
+    unlink: { scene_break_asset: null },
+    usage: 'assets.usageSceneBreak',
+  },
   {
     role: 'chapter_heading_ornament',
-    asset: 'chapter_heading_ornament_asset',
+    assetOf: (layout) => layout.chapter_heading_ornament_asset,
+    unlink: { chapter_heading_ornament_asset: null },
     usage: 'assets.usageHeadingOrnament',
+    badge: 'heading',
   },
-  { role: 'divider_ornament', asset: 'divider_ornament_asset', usage: 'assets.usageDividerOrnament' },
-] as const satisfies readonly { role: ImageRole; asset: keyof LayoutSpec; usage: MessageKey }[];
+  {
+    role: 'title_page_ornament',
+    assetOf: (layout) => layout.title_page_ornament.asset,
+    unlink: { title_page_ornament: { asset: null } },
+    usage: 'images.roleTitlePageOrnament',
+    badge: 'title-page',
+  },
+  {
+    role: 'divider_ornament',
+    assetOf: (layout) => layout.divider_ornament.asset,
+    unlink: { divider_ornament: { asset: null } },
+    usage: 'assets.usageDividerOrnament',
+    badge: 'divider',
+  },
+  {
+    role: 'end_page_ornament',
+    assetOf: (layout) => layout.end_page_ornament.asset,
+    unlink: { end_page_ornament: { asset: null } },
+    usage: 'images.roleEndPageOrnament',
+    badge: 'end-page',
+  },
+] as const satisfies readonly {
+  role: ImageRole;
+  assetOf: (layout: LayoutSpec) => string | null | undefined;
+  /** Takes the image out of this place only. */
+  unlink: TypographyPatch;
+  usage: MessageKey;
+  /** Names the role's badge on the image's row. A scene break shows its own controls there. */
+  badge?: string;
+}[];
 
 type OrnamentUse = (typeof ORNAMENT_USES)[number];
 
@@ -69,11 +106,12 @@ export interface OrnamentRowUsage {
 /** Summarizes how an ornament library asset is used in the active volume layout. */
 export function describeOrnamentUsage(
   id: string,
-  layout: Pick<LayoutSpec, OrnamentUse['asset']> | null | undefined,
+  layout: LayoutSpec | null | undefined,
   artworkDiagnostics: ImageDiagnostic[] | null | undefined,
   canTypeset: boolean,
 ): OrnamentRowUsage {
-  const uses = canTypeset ? ORNAMENT_USES.filter(({ asset }) => layout?.[asset] === id) : [];
+  const uses =
+    canTypeset && layout ? ORNAMENT_USES.filter(({ assetOf }) => assetOf(layout) === id) : [];
   const roles = uses.map(({ role }) => role);
   return { roles, dpiWarning: artworkWarning(artworkDiagnostics, roles, id) };
 }
@@ -204,9 +242,9 @@ export function buildUnlinkPatch(
     }
   }
   if (category === 'ornaments') {
-    for (const { asset } of ORNAMENT_USES) {
-      const id = layout[asset];
-      if (id && assetIds.includes(id)) patch[asset] = null;
+    for (const { assetOf, unlink } of ORNAMENT_USES) {
+      const id = assetOf(layout);
+      if (id && assetIds.includes(id)) Object.assign(patch, unlink);
     }
   }
   if (category === 'initials') {
@@ -434,8 +472,8 @@ export function AssetsDialog() {
       }
     }
     if (category === 'ornaments') {
-      for (const { asset, usage } of ORNAMENT_USES) {
-        const id = layout[asset];
+      for (const { assetOf, usage } of ORNAMENT_USES) {
+        const id = assetOf(layout);
         if (id && assetIds.includes(id)) uses.push(t(usage));
       }
     }
@@ -1060,15 +1098,16 @@ export function AssetsDialog() {
                           <AssetThumb category="ornaments" assetId={id} rev={thumbRev} />
                           <code><QFilename name={id} edges={labels.ornaments} focusable={!canRemove && !canTypeset} /></code>
                         </span>
-                        {roles.includes('chapter_heading_ornament') && (
-                          <QBadge tone="accent" testId={`assets-ornament-heading-badge-${id}`}>
-                            {t('images.roleChapterHeadingOrnament')}
-                          </QBadge>
-                        )}
-                        {roles.includes('divider_ornament') && (
-                          <QBadge tone="accent" testId={`assets-ornament-divider-badge-${id}`}>
-                            {t('images.roleDividerOrnament')}
-                          </QBadge>
+                        {ORNAMENT_USES.map((use) =>
+                          'badge' in use && roles.includes(use.role) ? (
+                            <QBadge
+                              key={use.role}
+                              tone="accent"
+                              testId={`assets-ornament-${use.badge}-badge-${id}`}
+                            >
+                              {imageRoleLabel(use.role, t)}
+                            </QBadge>
+                          ) : null,
                         )}
                         {dpiWarning && <ArtworkDpiBadge diagnostic={dpiWarning} />}
                       </div>

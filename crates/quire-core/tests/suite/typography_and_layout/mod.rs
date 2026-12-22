@@ -1,7 +1,6 @@
 mod artwork;
 mod book_assets;
 mod chapter_craft;
-mod divider_craft;
 mod dpi_caps;
 mod drop_caps_alignment;
 mod figure_placement;
@@ -9,6 +8,7 @@ mod font_safety;
 mod images;
 mod nudge;
 mod override_scope;
+mod page_ornaments;
 mod preview_pagination;
 mod printed_code;
 mod scripts_bidi;

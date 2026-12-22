@@ -13,7 +13,7 @@ pub use preset::{
     ApplyPresetArgs, CraftPreset, ExportPresetArgs, InspectPresetArgs, MAX_PRESET_JSON_BYTES,
     PRESET_SCHEMA_VERSION, PresetAccentTargets, PresetApplied, PresetAssetRef, PresetDirectionSpec,
     PresetDropCapSpec, PresetExported, PresetImpositionSpec, PresetInspection, PresetKeptSettings,
-    PresetLayoutSpec, PresetPageArtworkFraming, PresetTocConfig,
+    PresetLayoutSpec, PresetPageArtworkFraming, PresetPageOrnament, PresetTocConfig,
 };
 
 use std::collections::{BTreeMap, HashSet};

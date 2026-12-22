@@ -1144,8 +1144,16 @@ mod tests {
         project.volumes[0].layout.title_page_asset = Some(AssetId("OEBPS/kept-cover.svg".into()));
         project.volumes[0].layout.scene_break_asset =
             Some(AssetId("OEBPS/old-ornament.svg".into()));
-        project.volumes[0].layout.divider_ornament_asset =
-            Some(AssetId("OEBPS/old-ornament.svg".into()));
+        {
+            let l = &mut project.volumes[0].layout;
+            for ornament in [
+                &mut l.title_page_ornament,
+                &mut l.divider_ornament,
+                &mut l.end_page_ornament,
+            ] {
+                ornament.asset = Some(AssetId("OEBPS/old-ornament.svg".into()));
+            }
+        }
 
         let mut session = QuireSession::new();
         session.replace_project(project, AssetStore::default());
@@ -1208,12 +1216,14 @@ mod tests {
             let l = &project.volumes[0].layout;
             [
                 l.scene_break_asset.clone(),
-                l.divider_ornament_asset.clone(),
+                l.title_page_ornament.asset.clone(),
+                l.divider_ornament.asset.clone(),
+                l.end_page_ornament.asset.clone(),
             ]
         };
         assert_eq!(
             ornaments(proj_after),
-            [Some(promoted_id.clone()), Some(promoted_id.clone())]
+            std::array::from_fn(|_| Some(promoted_id.clone()))
         );
         assert_eq!(
             proj_after.custom_assets.get(&promoted_id).unwrap().bytes,
@@ -1225,7 +1235,10 @@ mod tests {
         let proj_undone = session.project().unwrap();
         assert!(proj_undone.custom_assets.get(&promoted_id).is_none());
         let original = Some(AssetId("OEBPS/old-ornament.svg".into()));
-        assert_eq!(ornaments(proj_undone), [original.clone(), original]);
+        assert_eq!(
+            ornaments(proj_undone),
+            std::array::from_fn(|_| original.clone())
+        );
 
         // 2. `ClearUnmatched`: old-ornament -> Cleared (`None`), custom_assets untouched!
         let stage_clear = session
@@ -1251,7 +1264,7 @@ mod tests {
                 source_digest: stage_clear.source_digest,
             })
             .expect("apply clear chrome");
-        assert_eq!(ornaments(session.project().unwrap()), [None, None]);
+        assert_eq!(ornaments(session.project().unwrap()), [const { None }; 4]);
         assert!(session.project().unwrap().custom_assets.is_empty());
     }
 

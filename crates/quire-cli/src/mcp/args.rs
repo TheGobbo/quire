@@ -252,7 +252,7 @@ pub(super) struct AutoSplitBooksMcpArgs {
     /// Fills `{n}`/`{total}`/`{volume}`.
     #[serde(default)]
     pub(super) subtitle_pattern: Option<String>,
-    /// Keep top-level Part/Volume containers whole.
+    /// Keep top-level containers whole.
     #[serde(default)]
     pub(super) respect_containers: bool,
     #[serde(default)]
@@ -679,7 +679,7 @@ pub(super) struct ExportTestPrintMcpArgs {
     #[serde(default = "default_volume_id")]
     #[schemars(range(min = 1))]
     pub(super) volume_id: u32,
-    /// Chapter for a fast single-chapter sample.
+    /// Samples this chapter alone.
     #[serde(default)]
     pub(super) node_id: Option<NodeId>,
     /// 1-based.

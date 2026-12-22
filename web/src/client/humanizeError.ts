@@ -216,9 +216,15 @@ const FIELD_LABELS: Record<string, MessageKey> = {
   monospace_font: 'bookOpt.monospaceFont',
   chapter_heading_ornament_height_mm: 'bookOpt.headingOrnamentHeight',
   chapter_heading_ornament_opacity: 'errors.field.ornamentOpacity',
-  divider_ornament_height_mm: 'bookOpt.headingOrnamentHeight',
-  divider_ornament_opacity: 'errors.field.dividerOrnamentOpacity',
-  divider_ornament_gap_mm: 'errors.field.dividerGap',
+  'title_page_ornament.height_mm': 'bookOpt.headingOrnamentHeight',
+  'title_page_ornament.opacity': 'errors.field.pageOrnamentOpacity',
+  'title_page_ornament.gap_mm': 'errors.field.pageOrnamentGap',
+  'divider_ornament.height_mm': 'bookOpt.headingOrnamentHeight',
+  'divider_ornament.opacity': 'errors.field.pageOrnamentOpacity',
+  'divider_ornament.gap_mm': 'errors.field.pageOrnamentGap',
+  'end_page_ornament.height_mm': 'bookOpt.headingOrnamentHeight',
+  'end_page_ornament.opacity': 'errors.field.pageOrnamentOpacity',
+  'end_page_ornament.gap_mm': 'errors.field.pageOrnamentGap',
   chapter_title_size_pt: 'errors.field.chapterTitleSize',
   chapter_title_tracking_em: 'errors.field.chapterTitleTracking',
   chapter_label_text: 'bookOpt.labelText',
@@ -512,8 +518,12 @@ function layoutAssetRoleLabel(role: ImageRole, t: Translate): string {
       return t('images.roleAddedPage');
     case 'chapter_heading_ornament':
       return t('images.roleChapterHeadingOrnament');
+    case 'title_page_ornament':
+      return t('images.roleTitlePageOrnament');
     case 'divider_ornament':
       return t('images.roleDividerOrnament');
+    case 'end_page_ornament':
+      return t('images.roleEndPageOrnament');
     case 'scene_break':
       return t('images.roleSceneBreak');
     case 'drop_cap':

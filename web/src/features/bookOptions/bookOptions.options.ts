@@ -11,6 +11,7 @@ import type {
   TocConfig,
   TypographyPatch,
 } from '@/client/types';
+import { changedMembers } from '@/features/changedMembers';
 import type { MessageKey, useI18n } from '@/i18n';
 import { languageName } from '@/i18n/languageName';
 import {
@@ -98,14 +99,6 @@ export const BOOK_OPTIONS_RESET_FIELDS: Readonly<Record<string, SettingResetFiel
   pre: { typography: ['monospace_font'] },
   pages: { typography: ['language', 'include_title_page', 'toc', 'include_end_page'] },
 };
-
-function changedMembers<T extends object>(before: T, after: T): Partial<T> | null {
-  const changed: Partial<T> = {};
-  for (const key in after) {
-    if (after[key] !== before[key]) changed[key] = after[key];
-  }
-  return Object.keys(changed).length ? changed : null;
-}
 
 // QOptionsDialog shallow-merges complete groups for its preview. Only send the
 // members changed from that same render, so a pending heading cannot travel with a style edit.
@@ -562,7 +555,10 @@ export function buildBookOptionsSections(
         },
         titleOrnamentField<BookPreviewLink, BookPreviewTab>({
           role: 'chapter_heading_ornament',
-          bounds,
+          bounds: {
+            height_mm: bounds.chapter_heading_ornament_height_mm,
+            opacity: bounds.chapter_heading_ornament_opacity,
+          },
           ornaments,
           artworkDiagnostics,
           t,

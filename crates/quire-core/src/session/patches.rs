@@ -16,9 +16,9 @@ use crate::model::{
     AccentTargetsPatch, AddedPage, AssetId, BookLanguage, ChapterHeadingOrnamentPosition,
     ChapterHeadingStyle, ChapterLabelMode, ChapterLabelWord, ChapterStart, ContractBounds,
     DropCapStyle, LayoutSpec, NodeId, NodeKind, OpeningLeadIn, OpeningLeadInStyle,
-    PageArtworkFramingPatch, PageDirection, PageNumberPosition, PageSizeMode, PdfSourceInfo,
-    ProjectCapabilities, RunningHeadRecto, SourceFormat, SourceKind, SourceWritingMode, TextCase,
-    TextDirection, TocConfig, TrimPreset,
+    PageArtworkFramingPatch, PageDirection, PageNumberPosition, PageOrnamentPatch, PageSizeMode,
+    PdfSourceInfo, ProjectCapabilities, RunningHeadRecto, SourceFormat, SourceKind,
+    SourceWritingMode, TextCase, TextDirection, TocConfig, TrimPreset,
 };
 use crate::structure::{BookPageEntry, TocPreviewEntry, VolumeEstimate};
 use crate::typeset::{EndPageLines, TitlePageLines};
@@ -644,12 +644,12 @@ pub struct TypographyPatch {
     /// Partial framing patch (`fit`, `rotation`, `zoom`, `offset_x`, `offset_y`) for `title_page_asset`.
     #[cfg_attr(feature = "schemars", schemars(description = ""))]
     pub title_page_framing: Option<PageArtworkFramingPatch>,
+    /// Ornament and rule printed with the words of the Title page.
+    #[cfg_attr(feature = "schemars", schemars(description = ""))]
+    pub title_page_ornament: Option<PageOrnamentPatch>,
     /// Map of container `NodeId` -> full-page custom divider artwork (`null` clears that divider).
     #[serde(default)]
-    #[cfg_attr(
-        feature = "schemars",
-        schemars(description = "NodeId -> asset (null clears).")
-    )]
+    #[cfg_attr(feature = "schemars", schemars(description = "NodeId -> asset."))]
     #[cfg_attr(
         feature = "ts-rs",
         ts(optional, type = "Record<string, AssetId | null>")
@@ -666,39 +666,9 @@ pub struct TypographyPatch {
         ts(optional, type = "Record<string, PageArtworkFramingPatch | null>")
     )]
     pub divider_page_framings: BTreeMap<NodeId, Option<PageArtworkFramingPatch>>,
-    /// Optional ornament image asset printed with every divider title that has no full-page
-    /// artwork (`null` clears).
-    #[serde(default, deserialize_with = "crate::model::deserialize_double_option")]
-    #[cfg_attr(
-        feature = "schemars",
-        schemars(with = "Option<AssetId>", description = "")
-    )]
-    #[cfg_attr(feature = "ts-rs", ts(optional = nullable, type = "AssetId | null"))]
-    pub divider_ornament_asset: Option<Option<AssetId>>,
-    /// Placement of `divider_ornament_asset` relative to divider titles.
+    /// Ornament and rule printed with every divider title that has no full-page artwork.
     #[cfg_attr(feature = "schemars", schemars(description = ""))]
-    pub divider_ornament_position: Option<ChapterHeadingOrnamentPosition>,
-    /// Height in mm of the divider ornament image (default `14`).
-    #[cfg_attr(
-        feature = "schemars",
-        schemars(range(min = 3, max = 60), description = "")
-    )]
-    pub divider_ornament_height_mm: Option<f64>,
-    /// Ornament opacity when its position is `behind`.
-    #[cfg_attr(
-        feature = "schemars",
-        schemars(range(min = 0.1, max = 1), description = "")
-    )]
-    pub divider_ornament_opacity: Option<f64>,
-    /// Space in mm between the title, ornament and rule of a divider page (default `4`).
-    #[cfg_attr(
-        feature = "schemars",
-        schemars(range(min = 0, max = 20), description = "")
-    )]
-    pub divider_ornament_gap_mm: Option<f64>,
-    /// Print the hairline rule below divider titles (default `true`).
-    #[cfg_attr(feature = "schemars", schemars(description = ""))]
-    pub divider_show_rule: Option<bool>,
+    pub divider_ornament: Option<PageOrnamentPatch>,
     /// Toggle optional End-of-Volume / Colophon closing page.
     #[cfg_attr(feature = "schemars", schemars(description = ""))]
     pub include_end_page: Option<bool>,
@@ -717,6 +687,9 @@ pub struct TypographyPatch {
     /// Partial framing patch (`fit`, `rotation`, `zoom`, `offset_x`, `offset_y`) for `end_page_asset`.
     #[cfg_attr(feature = "schemars", schemars(description = ""))]
     pub end_page_framing: Option<PageArtworkFramingPatch>,
+    /// Ornament and rule printed with the words of the End-of-Volume page.
+    #[cfg_attr(feature = "schemars", schemars(description = ""))]
+    pub end_page_ornament: Option<PageOrnamentPatch>,
     /// Replaces the volume's ordered list of user-added single-page binder inserts.
     #[cfg_attr(
         feature = "schemars",

@@ -1,7 +1,7 @@
 use std::fs;
 use std::sync::Arc;
 
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use crate::files::FileStore;
 use crate::mcp::{HttpContext, McpServer};
@@ -906,21 +906,21 @@ fn mcp_set_typography_chapter_heading_hooks_schema_and_execution() {
     let _ = fs::remove_dir_all(&tmp);
 }
 
-/// The divider settings reach the printed divider through MCP: the preview draws the ornament
-/// and drops the rule, a patch keeps what it omits, `null` clears the ornament, a value outside
-/// its range is refused, and a reset restores the rule in one step.
+/// The ornament settings of title, divider and end pages reach the printed page through MCP: its
+/// preview draws the ornament and the rule, a patch keeps what it omits, `null` clears the
+/// ornament, a value outside its range is refused, and a reset restores the page in one step.
 #[test]
-fn mcp_set_typography_styles_divider_pages_and_reset_settings_restores_them() {
+fn mcp_set_typography_styles_title_divider_and_end_pages_and_reset_settings_restores_them() {
     use quire_core::archive::export_project_archive;
     use quire_core::model::{
         AssetStore, Block, Inline, LiteraryNode, NodeId, NodeKind, Project, Work, WorkMetadata,
     };
 
-    let (tmp, host) = temp_mcp_host("divider-ornament");
+    let (tmp, host) = temp_mcp_host("page-ornaments");
     let mut srv = McpServer::with_host(host, false);
     let work = Work {
         metadata: WorkMetadata {
-            title: "Divider MCP".into(),
+            title: "Ornament MCP".into(),
             ..Default::default()
         },
         tree: vec![LiteraryNode {
@@ -947,94 +947,71 @@ fn mcp_set_typography_styles_divider_pages_and_reset_settings_restores_them() {
         .add_custom_asset("mcp-fleuron", "image/svg+xml", svg.to_vec())
         .unwrap();
 
-    let patch = |srv: &mut McpServer, patch: Value| {
-        srv.dispatch_tool(
-            "set_typography",
-            &json!({ "volume_id": 1, "patch": patch }),
-            None,
-        )
-    };
-    // The images and stroked lines drawn on the divider page.
-    let drawn = |srv: &mut McpServer| {
-        let preview = srv
-            .dispatch_tool(
-                "preview_chapter",
-                &json!({ "volume_id": 1, "node_id": 10, "page_kind": "divider_page" }),
+    // A new book prints a rule on its dividers and its end page.
+    for (page, field, node, default_rule) in [
+        ("title_page", "title_page_ornament", None, false),
+        ("divider_page", "divider_ornament", Some(10), true),
+        ("end_page", "end_page_ornament", None, true),
+    ] {
+        let patch = |srv: &mut McpServer, change: Value| {
+            let patch = Map::from_iter([(field.to_string(), change)]);
+            srv.dispatch_tool(
+                "set_typography",
+                &json!({ "volume_id": 1, "patch": patch }),
                 None,
             )
-            .expect("divider preview");
-        let svg = preview["svgs"][0].as_str().expect("divider SVG").to_owned();
-        (
-            svg.matches("<image ").count(),
-            svg.matches("stroke=").count(),
+        };
+        // The images and stroked lines drawn on the page.
+        let drawn = |srv: &mut McpServer| {
+            let preview = srv
+                .dispatch_tool(
+                    "preview_chapter",
+                    &json!({ "volume_id": 1, "node_id": node, "page_kind": page }),
+                    None,
+                )
+                .expect("page preview");
+            let svg = preview["svgs"][0].as_str().expect("page SVG").to_owned();
+            (
+                svg.matches("<image ").count(),
+                svg.matches("stroke=").count(),
+            )
+        };
+        let plain = (0, usize::from(default_rule));
+        assert_eq!(drawn(&mut srv), plain, "{page}");
+
+        let settings = json!({
+            "asset": "mcp-fleuron", "position": "behind", "height_mm": 32.5, "opacity": 0.4,
+            "gap_mm": 0.0, "show_rule": !default_rule
+        });
+        let styled = patch(&mut srv, settings.clone()).expect("ornament patch");
+        assert_eq!(styled["layout"][field], settings);
+        assert_eq!(drawn(&mut srv), (1, usize::from(!default_rule)), "{page}");
+
+        let refused = patch(&mut srv, json!({ "gap_mm": 20.5 })).expect_err("a gap past its range");
+        let range = refused.structured.range.expect("typed range");
+        assert_eq!((range.min, range.max), (0.0, 20.0));
+        let unknown = patch(&mut srv, json!({ "width_mm": 5 })).expect_err("an unknown setting");
+        assert_eq!(unknown.structured.code, "invalid_input");
+
+        let cleared = patch(&mut srv, json!({ "asset": null })).expect("clear");
+        let left = &cleared["layout"][field];
+        assert!(left.get("asset").is_none_or(Value::is_null));
+        assert_eq!(left["height_mm"], 32.5);
+        assert_eq!(drawn(&mut srv), (0, usize::from(!default_rule)), "{page}");
+
+        let settings = srv
+            .dispatch_tool("get_volume_settings", &json!({ "volume_id": 1 }), None)
+            .unwrap();
+        let changed = settings["non_default"]["typography"].clone();
+        assert_eq!(changed, json!([field]));
+        srv.dispatch_tool(
+            "reset_settings",
+            &json!({ "volume_id": 1, "typography": changed }),
+            None,
         )
-    };
-    let (images, rules) = drawn(&mut srv);
-    assert_eq!(
-        (images, rules),
-        (0, 1),
-        "a new book prints the title and rule"
-    );
-
-    let styled = patch(
-        &mut srv,
-        json!({
-            "divider_ornament_asset": "mcp-fleuron",
-            "divider_ornament_position": "behind",
-            "divider_ornament_height_mm": 32.5,
-            "divider_ornament_opacity": 0.4,
-            "divider_ornament_gap_mm": 0,
-            "divider_show_rule": false
-        }),
-    )
-    .expect("divider patch");
-    for (field, want) in [
-        ("divider_ornament_asset", json!("mcp-fleuron")),
-        ("divider_ornament_position", json!("behind")),
-        ("divider_ornament_height_mm", json!(32.5)),
-        ("divider_ornament_opacity", json!(0.4)),
-        ("divider_ornament_gap_mm", json!(0.0)),
-        ("divider_show_rule", json!(false)),
-    ] {
-        assert_eq!(styled["layout"][field], want, "{field}");
+        .expect("reset the page's settings");
+        assert_eq!(drawn(&mut srv), plain, "{page}");
     }
-    assert_eq!(drawn(&mut srv), (1, 0));
-
-    let refused = patch(&mut srv, json!({ "divider_ornament_gap_mm": 20.5 }))
-        .expect_err("a gap past its range");
-    let range = refused.structured.range.expect("typed range");
-    assert_eq!((range.min, range.max), (0.0, 20.0));
-
-    let cleared = patch(&mut srv, json!({ "divider_ornament_asset": null })).expect("clear");
-    assert!(
-        cleared["layout"]
-            .get("divider_ornament_asset")
-            .is_none_or(Value::is_null)
-    );
-    assert_eq!(cleared["layout"]["divider_ornament_height_mm"], 32.5);
-    assert_eq!(drawn(&mut srv), (0, 0));
-
-    let settings = srv
-        .dispatch_tool("get_volume_settings", &json!({ "volume_id": 1 }), None)
-        .unwrap();
-    let changed = settings["non_default"]["typography"].clone();
-    assert_eq!(
-        changed,
-        json!([
-            "divider_ornament_position",
-            "divider_ornament_height_mm",
-            "divider_ornament_opacity",
-            "divider_ornament_gap_mm",
-            "divider_show_rule"
-        ])
-    );
-    srv.dispatch_tool(
-        "reset_settings",
-        &json!({ "volume_id": 1, "typography": changed }),
-        None,
-    )
-    .expect("reset the divider settings");
-    assert_eq!(drawn(&mut srv), (0, 1));
 
     let _ = fs::remove_dir_all(&tmp);
 }

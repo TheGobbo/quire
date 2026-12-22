@@ -5,8 +5,9 @@ use serde_json::{Value, json};
 
 use crate::files::FileStore;
 use crate::mcp::io::slug_download_name;
+use crate::mcp::schema::tool_definitions;
 use crate::mcp::validate::sanitize_serde_error;
-use crate::mcp::{HttpContext, McpServer, McpToolError};
+use crate::mcp::{HttpContext, McpServer, McpToolError, McpTransport};
 
 use super::temp_mcp_host;
 
@@ -719,6 +720,22 @@ fn schema_range_rejections_carry_the_same_typed_range_as_core_validation() {
         .dispatch_tool("get_volume_settings", &json!({ "volume_id": 0 }), None)
         .unwrap_err();
     assert!(vol0.structured.range.is_none());
+
+    // The advertised schema leaves out the zero floor that every unsigned integer has. A negative
+    // value is refused all the same.
+    let tools = tool_definitions(McpTransport::Stdio).as_array().unwrap();
+    let read_chapter = tools.iter().find(|t| t["name"] == "read_chapter").unwrap();
+    let node_id = &read_chapter["inputSchema"]["properties"]["node_id"];
+    assert_eq!(*node_id, json!({ "type": "integer" }));
+    let negative = srv
+        .dispatch_tool("read_chapter", &json!({ "node_id": -1 }), None)
+        .unwrap_err();
+    assert_eq!(negative.structured.code, "invalid_input");
+    assert!(
+        negative.structured.message.contains("node_id"),
+        "{}",
+        negative.structured.message
+    );
 
     let _ = fs::remove_dir_all(&tmp);
 }

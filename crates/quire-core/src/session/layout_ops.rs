@@ -10,9 +10,9 @@ use crate::impose::{
 };
 use crate::model::bounds::{BOUNDS, IntBound, MAX_PAGE_SUBTITLE_CHARS, MAX_PAGE_TITLE_CHARS};
 use crate::model::{
-    AddedPagePosition, AssetId, Block, CreepMode, DropCapStyle, LayoutSpec, NodeId,
-    PageArtworkFraming, PageSizeMode, PhysicalBook, ProjectSource, Work, checked_language_tag,
-    format_f64_compact, normalize_hex_color, validate_text_field,
+    AddedPagePosition, Block, CreepMode, DropCapStyle, LayoutSpec, NodeId, PageArtworkFraming,
+    PageSizeMode, PhysicalBook, ProjectSource, Work, checked_language_tag, format_f64_compact,
+    normalize_hex_color, ornament_id, validate_text_field,
 };
 use crate::structure::{
     build_book_pages_sequence, estimate_volume_pagination, subtitles,
@@ -99,12 +99,6 @@ fn shape_distance((w, h): (f64, f64), (page_w, page_h): (f64, f64)) -> (bool, f6
         orientation(w, h) != orientation(page_w, page_h),
         ((h / w).ln() - (page_h / page_w).ln()).abs(),
     )
-}
-
-/// A blank ornament ID clears the ornament.
-fn ornament_id(id: AssetId) -> Option<AssetId> {
-    let trimmed = id.0.trim();
-    (!trimmed.is_empty()).then(|| AssetId(trimmed.to_string()))
 }
 
 /// Applies `patch` to a cloned candidate of `vol` and validates every constraint before
@@ -386,23 +380,17 @@ pub(super) fn apply_typography_patch(
             }
         }
     }
-    if let Some(v) = patch.divider_ornament_asset {
-        next.layout.divider_ornament_asset = v.and_then(ornament_id);
-    }
-    if let Some(v) = patch.divider_ornament_position {
-        next.layout.divider_ornament_position = v;
-    }
-    if let Some(v) = patch.divider_ornament_height_mm {
-        next.layout.divider_ornament_height_mm = v;
-    }
-    if let Some(v) = patch.divider_ornament_opacity {
-        next.layout.divider_ornament_opacity = v;
-    }
-    if let Some(v) = patch.divider_ornament_gap_mm {
-        next.layout.divider_ornament_gap_mm = v;
-    }
-    if let Some(v) = patch.divider_show_rule {
-        next.layout.divider_show_rule = v;
+    for (ornament, change) in [
+        (
+            &mut next.layout.title_page_ornament,
+            patch.title_page_ornament,
+        ),
+        (&mut next.layout.divider_ornament, patch.divider_ornament),
+        (&mut next.layout.end_page_ornament, patch.end_page_ornament),
+    ] {
+        if let Some(change) = change {
+            ornament.apply_patch(change);
+        }
     }
     if let Some(v) = patch.include_end_page {
         next.layout.include_end_page = v;

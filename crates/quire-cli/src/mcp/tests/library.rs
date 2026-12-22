@@ -411,7 +411,7 @@ fn a_sibling_overwrite_of_a_divider_ornament_reprints_the_open_books_dividers() 
     binder
         .dispatch_tool(
             "set_typography",
-            &json!({ "volume_id": 1, "patch": { "divider_ornament_asset": "fleuron" } }),
+            &json!({ "volume_id": 1, "patch": { "divider_ornament": { "asset": "fleuron" } } }),
             None,
         )
         .unwrap();

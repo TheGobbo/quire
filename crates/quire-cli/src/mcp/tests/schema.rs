@@ -338,9 +338,6 @@ fn mcp_schema_parity_nullable_enums_enforced_required_fields_and_numeric_bounds(
         ("chapter_top_space_mm", 0.0, 120.0),
         ("chapter_heading_ornament_height_mm", 3.0, 60.0),
         ("chapter_heading_ornament_opacity", 0.1, 1.0),
-        ("divider_ornament_height_mm", 3.0, 60.0),
-        ("divider_ornament_opacity", 0.1, 1.0),
-        ("divider_ornament_gap_mm", 0.0, 20.0),
         ("scene_break_height_mm", 4.0, 35.0),
         ("chapter_title_size_pt", 10.0, 36.0),
         ("chapter_title_tracking_em", 0.0, 0.4),
@@ -442,6 +439,22 @@ fn mcp_schema_parity_nullable_enums_enforced_required_fields_and_numeric_bounds(
         1.0,
     );
 
+    for page in [
+        "title_page_ornament",
+        "divider_ornament",
+        "end_page_ornament",
+    ] {
+        let ornament = &typo_patch[page]["properties"];
+        for (field, lo, hi) in [
+            ("height_mm", 3.0, 60.0),
+            ("opacity", 0.1, 1.0),
+            ("gap_mm", 0.0, 20.0),
+        ] {
+            let label = format!("set_typography.patch.{page}.{field}");
+            assert_bounds(&ornament[field], &label, lo, hi);
+        }
+    }
+
     let imp_patch = &by_name["set_imposition"]["properties"]["patch"]["properties"];
     let creep_mode_enum = imp_patch["creep_mode"]["enum"]
         .as_array()
@@ -499,7 +512,8 @@ fn mcp_schema_parity_nullable_enums_enforced_required_fields_and_numeric_bounds(
 #[test]
 fn mcp_schema_bounds_match_core_runtime_validation_at_edges() {
     use quire_core::model::{
-        ChapterOverride, ImageSpec, ImpositionSpec, LayoutSpec, NodeId, SewingMarksSpec,
+        ChapterOverride, ImageSpec, ImpositionSpec, LayoutSpec, NodeId, PageOrnamentSpec,
+        SewingMarksSpec,
     };
 
     let tools = tool_definitions(McpTransport::Stdio);
@@ -560,15 +574,6 @@ fn mcp_schema_bounds_match_core_runtime_validation_at_edges() {
         }),
         ("chapter_heading_ornament_opacity", 0.01, |l, v| {
             l.chapter_heading_ornament_opacity = v
-        }),
-        ("divider_ornament_height_mm", 0.5, |l, v| {
-            l.divider_ornament_height_mm = v
-        }),
-        ("divider_ornament_opacity", 0.01, |l, v| {
-            l.divider_ornament_opacity = v
-        }),
-        ("divider_ornament_gap_mm", 0.5, |l, v| {
-            l.divider_ornament_gap_mm = v
         }),
         ("chapter_title_size_pt", 0.5, |l, v| {
             l.chapter_title_size_pt = v
@@ -731,6 +736,33 @@ fn mcp_schema_bounds_match_core_runtime_validation_at_edges() {
         }
     }
 
+    // 3c. PageOrnamentPatch bounds match PageOrnamentSpec::validate() on every page that has one.
+    type Ornament = fn(&mut LayoutSpec) -> &mut PageOrnamentSpec;
+    let pages: [(&str, Ornament); 3] = [
+        ("title_page_ornament", |l| &mut l.title_page_ornament),
+        ("divider_ornament", |l| &mut l.divider_ornament),
+        ("end_page_ornament", |l| &mut l.end_page_ornament),
+    ];
+    let ornament_cases: Vec<BoundCase<PageOrnamentSpec>> = vec![
+        ("height_mm", 0.5, |o, v| o.height_mm = v),
+        ("opacity", 0.01, |o, v| o.opacity = v),
+        ("gap_mm", 0.5, |o, v| o.gap_mm = v),
+    ];
+    for (page, ornament) in pages {
+        for (field, eps, set) in &ornament_cases {
+            let (lo, hi) = bounds(&typo[page]["properties"][field]);
+            for (val, want_ok) in [(lo, true), (hi, true), (lo - eps, false), (hi + eps, false)] {
+                let mut spec = LayoutSpec::default();
+                set(ornament(&mut spec), val);
+                assert_eq!(
+                    spec.validate(None, None).is_ok(),
+                    want_ok,
+                    "PageOrnamentSpec bound drift for {page}.{field} ({val})"
+                );
+            }
+        }
+    }
+
     // 4. ImpositionPatch & SewingMarksPatch bounds match ImpositionSpec::validate() / SewingMarksSpec::validate().
     let imp = tool_props("set_imposition")["patch"]["properties"]
         .as_object()
@@ -806,9 +838,10 @@ fn mcp_schema_bounds_match_core_runtime_validation_at_edges() {
 
 #[test]
 fn mcp_tools_list_is_transport_clean_within_byte_budget_and_free_of_ticket_refs() {
-    // Ceiling for compact `tools/list` JSON: 41,800 B. The 59 tools measure 41,578 B over stdio and
-    // 41,406 B over HTTP, which leaves room for a few short fields; anything larger has to shorten
-    // wording elsewhere. The ceiling was 41,600 B until `reset_settings` (402 B) arrived and rose
+    // Ceiling for compact `tools/list` JSON: 41,800 B. The 59 tools measure 41,536 B over stdio and
+    // 41,340 B over HTTP, which leaves room for a few short fields; anything larger has to shorten
+    // wording elsewhere. Each page ornament of `set_typography` takes about 430 B, because schemas are
+    // inlined on the wire. The ceiling was 41,600 B until `reset_settings` (402 B) arrived and rose
     // to 41,950 B for `split_chapter` block lists, until redundant schema prose was trimmed.
     // Never raise it past `HARD_CEILING_BYTES`.
     const MAX_TOOLS_LIST_BYTES: usize = 41_800;

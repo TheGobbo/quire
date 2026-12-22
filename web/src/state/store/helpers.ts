@@ -596,6 +596,9 @@ export function sniffDroppedFileKind(
   return 'manuscript';
 }
 
+/** The layout fields that hold the ornament of a title, divider or end page. */
+const PAGE_ORNAMENTS = ['title_page_ornament', 'divider_ornament', 'end_page_ornament'] as const;
+
 export function mergeTypographyPatch(
   base: TypographyPatch,
   incoming: TypographyPatch,
@@ -618,6 +621,9 @@ export function mergeTypographyPatch(
   }
   if (base.accent_targets || incoming.accent_targets) {
     merged.accent_targets = { ...(base.accent_targets ?? {}), ...(incoming.accent_targets ?? {}) };
+  }
+  for (const page of PAGE_ORNAMENTS) {
+    if (base[page] || incoming[page]) merged[page] = { ...base[page], ...incoming[page] };
   }
   // The engine clears before applying overrides: a later clear wipes earlier queued overrides,
   // while overrides queued after a clear still apply on top of it.
@@ -766,22 +772,9 @@ export function applyOptimisticTypography(
   if (patch.chapter_heading_ornament_opacity !== undefined) {
     nextLayout.chapter_heading_ornament_opacity = patch.chapter_heading_ornament_opacity;
   }
-  if (patch.divider_ornament_asset !== undefined) {
-    nextLayout.divider_ornament_asset = patch.divider_ornament_asset;
+  for (const page of PAGE_ORNAMENTS) {
+    if (patch[page]) nextLayout[page] = { ...nextLayout[page], ...patch[page] };
   }
-  if (patch.divider_ornament_position !== undefined) {
-    nextLayout.divider_ornament_position = patch.divider_ornament_position;
-  }
-  if (patch.divider_ornament_height_mm !== undefined) {
-    nextLayout.divider_ornament_height_mm = patch.divider_ornament_height_mm;
-  }
-  if (patch.divider_ornament_opacity !== undefined) {
-    nextLayout.divider_ornament_opacity = patch.divider_ornament_opacity;
-  }
-  if (patch.divider_ornament_gap_mm !== undefined) {
-    nextLayout.divider_ornament_gap_mm = patch.divider_ornament_gap_mm;
-  }
-  if (patch.divider_show_rule !== undefined) nextLayout.divider_show_rule = patch.divider_show_rule;
   if (patch.chapter_title_size_pt !== undefined) {
     nextLayout.chapter_title_size_pt = patch.chapter_title_size_pt;
   }

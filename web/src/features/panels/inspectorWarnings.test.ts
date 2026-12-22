@@ -421,7 +421,9 @@ describe('inspectorWarnings', () => {
       'divider_page',
       'end_page',
       'chapter_heading_ornament',
+      'title_page_ornament',
       'divider_ornament',
+      'end_page_ornament',
       'scene_break',
       'drop_cap',
     ] as const) {
@@ -431,10 +433,12 @@ describe('inspectorWarnings', () => {
     }
   });
 
-  it('tells the ornament of divider pages from their artwork and from chapter headings, in every language', () => {
+  it('tells the ornament of each page from its artwork and from the other ornaments, in every language', () => {
     for (const { locale, i18n } of testCatalogs) {
-      const labels = (['divider_ornament', 'divider_page', 'chapter_heading_ornament', 'scene_break'] as const)
-        .map((role) => imageRoleLabel(role, i18n.t));
+      const labels = ([
+        'title_page_ornament', 'title_page', 'divider_ornament', 'divider_page', 'end_page_ornament',
+        'end_page', 'chapter_heading_ornament', 'scene_break',
+      ] as const).map((role) => imageRoleLabel(role, i18n.t));
       expect(new Set(labels).size, `${locale}: ${labels.join(', ')}`).toBe(labels.length);
     }
   });
@@ -554,8 +558,10 @@ describe('inspectorWarnings', () => {
     expect(distinctIndexes).toHaveLength(2);
   });
 
-  it('keeps one warning for each title whose ornament could not be faded, when both use the same picture', () => {
-    const unfaded = (['chapter_heading_ornament', 'divider_ornament'] as const).map((role) => ({
+  it('keeps one warning for each title whose ornament could not be faded, when all use the same picture', () => {
+    const unfaded = ([
+      'chapter_heading_ornament', 'title_page_ornament', 'divider_ornament', 'end_page_ornament',
+    ] as const).map((role) => ({
       code: 'general' as const,
       message: 'Behind-title ornament could not be faded',
       informational: false,
@@ -811,17 +817,17 @@ describe('inspectorWarnings', () => {
         expect200: true,
         expectKey: (tr) => tr('assets.ornamentDpiTip', { dpi: 84 }),
       },
-      {
-        name: 'divider ornament',
+      ...(['title_page_ornament', 'divider_ornament', 'end_page_ornament'] as const).map((role) => ({
+        name: role,
         diag: makeTestImageDiagnostic({
-          role: 'divider_ornament',
+          role,
           placement: 'inline',
           severity: 'low',
           effective_dpi: 171.8,
         }),
         expect200: true,
-        expectKey: (tr) => tr('assets.ornamentDpiTip', { dpi: 171 }),
-      },
+        expectKey: (tr: typeof t) => tr('assets.ornamentDpiTip', { dpi: 171 }),
+      })),
       {
         name: 'scene-break ornament',
         diag: makeTestImageDiagnostic({

@@ -1,9 +1,10 @@
 import type {
   ChapterHeadingOrnamentPosition,
-  ContractBounds,
   ImageDiagnostic,
   LayoutSpec,
   NumericBound,
+  PageOrnamentBounds,
+  PageOrnamentSpec,
 } from '@/client/types';
 import { dpiSeverityLabel, imageWarningHint } from '@/features/panels/inspectorWarnings';
 import type { Translate } from '@/i18n';
@@ -20,15 +21,11 @@ import styles from './TitleOrnament.module.css';
 
 /**
  * What differs between the ornament of a chapter heading and of a divider page, by the role of its
- * image in core's diagnostics. Each holds the same four settings under its own names, so both
- * dialogs build their rows with `titleOrnamentField`.
+ * image in core's diagnostics. Both have the same four settings, so both dialogs build their rows
+ * with `titleOrnamentField`.
  */
 const TITLE_ORNAMENTS = {
   chapter_heading_ornament: {
-    asset: 'chapter_heading_ornament_asset',
-    position: 'chapter_heading_ornament_position',
-    height: 'chapter_heading_ornament_height_mm',
-    opacity: 'chapter_heading_ornament_opacity',
     label: 'bookOpt.groupArt',
     hint: 'bookOpt.headingOrnamentHint',
     positionAria: 'bookOpt.headingOrnamentPositionAria',
@@ -45,10 +42,6 @@ const TITLE_ORNAMENTS = {
     },
   },
   divider_ornament: {
-    asset: 'divider_ornament_asset',
-    position: 'divider_ornament_position',
-    height: 'divider_ornament_height_mm',
-    opacity: 'divider_ornament_opacity',
     label: 'pageDesign.tabOrnament',
     hint: 'pageDesign.ornamentHint',
     positionAria: 'pageDesign.ornamentPositionAria',
@@ -67,6 +60,39 @@ const TITLE_ORNAMENTS = {
 
 export type TitleOrnamentRole = keyof typeof TITLE_ORNAMENTS;
 
+type OrnamentSettings = Pick<PageOrnamentSpec, 'asset' | 'position' | 'height_mm' | 'opacity'>;
+type OrnamentBounds = Pick<PageOrnamentBounds, 'height_mm' | 'opacity'>;
+
+/**
+ * Where the layout keeps a setting: a page holds its ornament as one object under its role, and a
+ * chapter heading as fields that start with it. Also the id of the setting's row.
+ */
+const settingId = (role: TitleOrnamentRole, setting: keyof OrnamentSettings) =>
+  role === 'chapter_heading_ornament' ? (`${role}_${setting}` as const) : (`${role}.${setting}` as const);
+
+function ornamentOf(role: TitleOrnamentRole, layout: LayoutSpec): OrnamentSettings {
+  if (role !== 'chapter_heading_ornament') return layout[role];
+  return {
+    asset: layout.chapter_heading_ornament_asset,
+    position: layout.chapter_heading_ornament_position,
+    height_mm: layout.chapter_heading_ornament_height_mm,
+    opacity: layout.chapter_heading_ornament_opacity,
+  };
+}
+
+function ornamentChange(
+  role: TitleOrnamentRole,
+  layout: LayoutSpec,
+  change: Partial<OrnamentSettings>,
+): Partial<LayoutSpec> {
+  if (role !== 'chapter_heading_ornament') return { [role]: { ...layout[role], ...change } };
+  return Object.fromEntries(
+    Object.entries(change).map(([setting, value]) => [
+      settingId(role, setting as keyof OrnamentSettings), value,
+    ]),
+  );
+}
+
 /**
  * Opacity art starts at when it first moves behind the title while still printing at full
  * strength, so a dark ornament does not bury the title. A UI starting point, not a core default.
@@ -78,12 +104,13 @@ export function ornamentPositionPatch(
   role: TitleOrnamentRole,
   next: ChapterHeadingOrnamentPosition,
   layout: LayoutSpec,
-  bounds: ContractBounds['layout'],
+  { min, max }: NumericBound,
 ): Partial<LayoutSpec> {
-  const { position, opacity } = TITLE_ORNAMENTS[role];
-  const { min, max } = bounds[opacity];
-  if (next !== 'behind' || layout[opacity] < max) return { [position]: next };
-  return { [position]: next, [opacity]: Math.min(max, Math.max(min, BEHIND_START_OPACITY)) };
+  const faded = next === 'behind' && ornamentOf(role, layout).opacity >= max;
+  return ornamentChange(role, layout, {
+    position: next,
+    ...(faded && { opacity: Math.min(max, Math.max(min, BEHIND_START_OPACITY)) }),
+  });
 }
 
 export interface OpacityPercentInputProps {
@@ -179,7 +206,7 @@ function OrnamentAccessory({
 
 export interface TitleOrnamentContext<TPart extends string> {
   role: TitleOrnamentRole;
-  bounds: ContractBounds['layout'];
+  bounds: OrnamentBounds;
   /** The ornament library's ids. */
   ornaments: readonly string[];
   artworkDiagnostics: readonly ImageDiagnostic[];
@@ -204,11 +231,20 @@ export function titleOrnamentField<TPart extends string = never, TView extends s
   off,
   note,
 }: TitleOrnamentContext<TPart>): OptionsFieldDef<LayoutSpec, TPart, TView> {
-  const { asset, position, height, opacity, library, testId, dialogTestId, ...copy } =
-    TITLE_ORNAMENTS[role];
-  const artOf = (v: LayoutSpec) => v[asset] ?? null;
+  const { library, testId, dialogTestId, ...copy } = TITLE_ORNAMENTS[role];
+  const artOf = (v: LayoutSpec) => ornamentOf(role, v).asset ?? null;
+  // A heading's ranges sit beside the rest of the layout's; a page's go by the setting alone.
+  const row = (setting: keyof OrnamentSettings) => ({
+    id: settingId(role, setting),
+    boundKey: role === 'chapter_heading_ornament' ? settingId(role, setting) : setting,
+    get: (v: LayoutSpec) => ornamentOf(role, v)[setting],
+    set: (next: unknown, v: LayoutSpec) => ornamentChange(role, v, { [setting]: next }),
+  });
+  const { id, get, set } = row('asset');
   return {
-    id: asset,
+    id,
+    get,
+    set,
     label: t(copy.label),
     title: t(copy.hint),
     control: 'select',
@@ -264,7 +300,8 @@ export function titleOrnamentField<TPart extends string = never, TView extends s
     },
     sub: [
       {
-        id: position,
+        id: settingId(role, 'position'),
+        get: (v) => ornamentOf(role, v).position,
         label: t('bookOpt.position'),
         ariaLabel: t(copy.positionAria),
         title: t(copy.positionHint),
@@ -289,12 +326,12 @@ export function titleOrnamentField<TPart extends string = never, TView extends s
           },
         ],
         set: (next, v) =>
-          ornamentPositionPatch(role, next as ChapterHeadingOrnamentPosition, v, bounds),
+          ornamentPositionPatch(role, next as ChapterHeadingOrnamentPosition, v, bounds.opacity),
       },
       {
-        id: height,
+        ...row('height_mm'),
         label: t('bookOpt.height'),
-        title: t(copy.heightHint, { min: bounds[height].min, max: bounds[height].max }),
+        title: t(copy.heightHint, { min: bounds.height_mm.min, max: bounds.height_mm.max }),
         control: 'number',
         step: 1,
         unit: t('unit.mm'),
@@ -302,30 +339,29 @@ export function titleOrnamentField<TPart extends string = never, TView extends s
         testId: `input-${testId}-height`,
       },
       {
-        id: opacity,
+        ...row('opacity'),
         label: t('bookOpt.opacity'),
         ariaLabel: t('bookOpt.opacity'),
         control: 'custom',
-        boundKey: opacity,
         part,
         testId: `input-${testId}-opacity`,
         off: (v) =>
           artOf(v) !== null &&
-          v[position] !== 'behind' && {
+          ornamentOf(role, v).position !== 'behind' && {
             text: t('bookOpt.opacityBehindOnly'),
             tip: t('bookOpt.opacityBehindOnlyTip'),
             testId: `${dialogTestId}-reason-ornament-opacity`,
           },
         render: ({ values, disabled, onChange }) => (
           <OpacityPercentInput
-            opacity={values[opacity]}
-            bound={bounds[opacity]}
+            opacity={ornamentOf(role, values).opacity}
+            bound={bounds.opacity}
             disabled={disabled}
             ariaLabel={t('bookOpt.opacity')}
             title={t('bookOpt.opacityHint')}
             unit={t('unit.percent')}
             testId={`input-${testId}-opacity`}
-            onChange={(next) => onChange({ [opacity]: next })}
+            onChange={(next) => onChange(ornamentChange(role, values, { opacity: next }))}
           />
         ),
       },

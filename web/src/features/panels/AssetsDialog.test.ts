@@ -68,7 +68,9 @@ describe('buildUnlinkPatch', () => {
       drop_cap: { mode: 'typographic' as const, lines: 3, gap_mm: 1.5, font_family: 'EB Garamond' },
       scene_break_asset: 'fleuron',
       chapter_heading_ornament_asset: 'fleuron',
-      divider_ornament_asset: 'fleuron',
+      title_page_ornament: { ...base.title_page_ornament, asset: 'fleuron' },
+      divider_ornament: { ...base.divider_ornament, asset: 'fleuron' },
+      end_page_ornament: { ...base.end_page_ornament, asset: 'fleuron' },
     };
     const unsets = (_ids: readonly string[], fam: string | null | undefined) =>
       fam === 'EB Garamond';
@@ -81,13 +83,17 @@ describe('buildUnlinkPatch', () => {
     expect(buildUnlinkPatch('ornaments', ['fleuron'], book2, unsets)).toEqual({
       scene_break_asset: null,
       chapter_heading_ornament_asset: null,
-      divider_ornament_asset: null,
+      title_page_ornament: { asset: null },
+      divider_ornament: { asset: null },
+      end_page_ornament: { asset: null },
     });
     expect(buildUnlinkPatch('ornaments', ['other'], book2, unsets)).toBeNull();
     // An ornament printed in one place is only cleared there.
-    expect(
-      buildUnlinkPatch('ornaments', ['flourish'], { ...book2, divider_ornament_asset: 'flourish' }, unsets),
-    ).toEqual({ divider_ornament_asset: null });
+    for (const page of ['title_page_ornament', 'divider_ornament', 'end_page_ornament'] as const) {
+      const one = { ...book2, [page]: { ...base[page], asset: 'flourish' } };
+      expect(buildUnlinkPatch('ornaments', ['flourish'], one, unsets), page)
+        .toEqual({ [page]: { asset: null } });
+    }
   });
 });
 
@@ -101,15 +107,22 @@ describe('describeOrnamentUsage', () => {
   it('names every place an ornament prints and warns with the lowest DPI among them', () => {
     const scene = warning('scene_break', 150);
     const heading = warning('chapter_heading_ornament', 80);
+    const title = warning('title_page_ornament', 70);
     const divider = warning('divider_ornament', 60);
-    const all = [scene, heading, divider];
+    const end = warning('end_page_ornament', 50);
+    const all = [scene, heading, title, divider, end];
+    const on = (page: 'title_page_ornament' | 'divider_ornament' | 'end_page_ornament') => ({
+      [page]: { ...base[page], asset: 'flourish' },
+    });
     for (const [layout, expected] of [
       [{ scene_break_asset: 'flourish' }, { roles: ['scene_break'], dpiWarning: scene }],
       [
         { chapter_heading_ornament_asset: 'flourish' },
         { roles: ['chapter_heading_ornament'], dpiWarning: heading },
       ],
-      [{ divider_ornament_asset: 'flourish' }, { roles: ['divider_ornament'], dpiWarning: divider }],
+      [on('title_page_ornament'), { roles: ['title_page_ornament'], dpiWarning: title }],
+      [on('divider_ornament'), { roles: ['divider_ornament'], dpiWarning: divider }],
+      [on('end_page_ornament'), { roles: ['end_page_ornament'], dpiWarning: end }],
       [
         { scene_break_asset: 'flourish', chapter_heading_ornament_asset: 'flourish' },
         { roles: ['scene_break', 'chapter_heading_ornament'], dpiWarning: heading },
@@ -118,11 +131,16 @@ describe('describeOrnamentUsage', () => {
         {
           scene_break_asset: 'flourish',
           chapter_heading_ornament_asset: 'flourish',
-          divider_ornament_asset: 'flourish',
+          ...on('title_page_ornament'),
+          ...on('divider_ornament'),
+          ...on('end_page_ornament'),
         },
         {
-          roles: ['scene_break', 'chapter_heading_ornament', 'divider_ornament'],
-          dpiWarning: divider,
+          roles: [
+            'scene_break', 'chapter_heading_ornament', 'title_page_ornament', 'divider_ornament',
+            'end_page_ornament',
+          ],
+          dpiWarning: end,
         },
       ],
     ] as const) {
@@ -131,7 +149,7 @@ describe('describeOrnamentUsage', () => {
   });
 
   it('leaves an unused ornament and every ornament of an imposed PDF unmarked', () => {
-    const used = { ...base, divider_ornament_asset: 'flourish' };
+    const used = { ...base, divider_ornament: { ...base.divider_ornament, asset: 'flourish' } };
     const unmarked = { roles: [], dpiWarning: null };
     const warnings = [warning('divider_ornament', 60)];
     expect(describeOrnamentUsage('other', used, warnings, true)).toEqual(unmarked);

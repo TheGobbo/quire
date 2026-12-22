@@ -42,7 +42,7 @@ pub enum ChapterBreakRule {
     /// A chapter label (`Chapter 3`, `Capítulo IV`, `第三章`) or a standalone `Prologue`,
     /// `Epilogue`, or `Interlude`.
     ChapterLabel,
-    /// A standalone numeral (`7`, `VII.`, `七`).
+    /// A numeral alone (`7`, `VII.`, `七`) or numbering a title (`1. Name`, `II: Name`, `一、序`).
     Numeral,
     /// Text starting with `prefix`.
     StartsWith {
@@ -286,7 +286,7 @@ impl Matcher {
         match self {
             Self::Headings(_) | Self::SceneBreaks => true,
             Self::ChapterLabel => is_chapter_label(title),
-            Self::Numeral => is_standalone_numeral(title),
+            Self::Numeral => is_numeral_heading(title),
             Self::StartsWith {
                 prefix,
                 case_sensitive: true,
@@ -714,11 +714,95 @@ fn is_numeral_token(token: &str) -> bool {
     is_cjk_numeral(token) || is_word_numeral(&token.to_lowercase())
 }
 
-/// Whether `title` is only a numeral, optionally closed by `.` or `)`.
-fn is_standalone_numeral(title: &str) -> bool {
+/// Whether `title` is a numeral, alone or numbering the title text after it. A spelled-out number
+/// is prose in both forms.
+fn is_numeral_heading(title: &str) -> bool {
     let norm: String = title.trim().chars().map(normalize_chapter_char).collect();
-    let core = norm.strip_suffix(['.', ')']).unwrap_or(&norm).trim_end();
-    is_numeral_token(core) && !is_word_numeral(&core.to_lowercase())
+    let alone = norm.strip_suffix(['.', ')']).unwrap_or(&norm).trim_end();
+    is_figure(alone) || is_numbered_title(&norm)
+}
+
+/// A numeral token written in digits, Roman letters or CJK numerals.
+fn is_figure(token: &str) -> bool {
+    is_numeral_token(token) && !is_word_numeral(&token.to_lowercase())
+}
+
+fn is_dash(c: char) -> bool {
+    matches!(c, '-' | '\u{2013}' | '\u{2014}')
+}
+
+/// Whether `title` is a numeral, a delimiter and then text: `1. Name`, `II - Name`, `一、序`. The
+/// delimiter is what tells it from prose such as `1928 was a cold year`, so one that also joins
+/// words or figures (`3.14`, `12:30`, `20-year-old`) needs a space beside it.
+fn is_numbered_title(title: &str) -> bool {
+    let is_wide = |c| {
+        matches!(
+            c,
+            '\u{3001}' | '\u{FF0E}' | '\u{FF1A}' | '\u{FF1B}' | '\u{FF09}'
+        )
+    };
+    let is_mark = |c| matches!(c, '.' | ')' | ':' | ';') || is_dash(c) || is_wide(c);
+    let Some(end) = title.find(|c: char| c.is_whitespace() || is_mark(c)) else {
+        return false;
+    };
+    let (numeral, rest) = title.split_at(end);
+    let marked = rest.trim_start();
+    let Some(mark) = marked.chars().next().filter(|&c| is_mark(c)) else {
+        return false;
+    };
+    let tail = &marked[mark.len_utf8()..];
+    let spaced = tail.starts_with(char::is_whitespace);
+    let separates = match mark {
+        // An older setting prints a dash after the period.
+        '.' => spaced || tail.starts_with(is_dash),
+        ')' | ':' | ';' => spaced,
+        '-' | '\u{2013}' => spaced || rest.len() > marked.len(),
+        _ => true,
+    };
+    let text = tail.trim_start_matches(|c: char| c.is_whitespace() || (mark == '.' && is_dash(c)));
+    separates
+        && is_figure(numeral)
+        && text.chars().any(char::is_alphanumeric)
+        && !reads_as_prose(numeral, mark, text)
+}
+
+/// Whether `numeral`, `mark` and `text` are ordinary words that only look like a numbered title.
+fn reads_as_prose(numeral: &str, mark: char, text: &str) -> bool {
+    let first_word = || text.split(|c: char| !c.is_alphanumeric()).next();
+    if numeral.bytes().all(|b| b.is_ascii_digit()) {
+        // A dash between two numbers of one length is a range (`1914 – 1918`).
+        return is_dash(mark)
+            && first_word().is_some_and(|word| {
+                word.len() == numeral.len() && word.bytes().all(|b| b.is_ascii_digit())
+            });
+    }
+    if !numeral.is_ascii() {
+        // Two neighbouring numerals are an estimate (`二、三日後`, "a few days later").
+        let mut from_numeral = "一二三四五六七八九"
+            .chars()
+            .skip_while(|c| !numeral.starts_with(*c));
+        return mark == '\u{3001}'
+            && numeral.chars().count() == 1
+            && from_numeral
+                .nth(1)
+                .is_some_and(|next| text.starts_with(next));
+    }
+    // Lowercase letters are abbreviations and words (`c. 1850`, `mix: flour`). A lone `D` or `M`
+    // is a title (`D. Maria`, `M. Dupont`), and a letter before another one is a set of initials.
+    let mut letters = text.chars();
+    let initials = numeral.len() == 1
+        && mark == '.'
+        && letters.next().is_some_and(char::is_uppercase)
+        && letters.next() == Some('.');
+    if numeral.bytes().any(|b| b.is_ascii_lowercase()) || matches!(numeral, "D" | "M") || initials {
+        return true;
+    }
+    if matches!(mark, '.' | ')') {
+        return false;
+    }
+    // Any other delimiter can follow the pronoun `I`, which goes on in lowercase or stammers.
+    text.starts_with(char::is_lowercase)
+        || (numeral == "I" && (mark == ';' || first_word() == Some("I")))
 }
 
 /// Whether `title` is a chapter label: a chapter word or abbreviation and a numeral, optionally
@@ -958,12 +1042,162 @@ mod tests {
 
     #[test]
     fn standalone_numerals_match_in_every_script_and_words_do_not() {
-        for numeral in ["7", "VII.", "iv", "12)", "七", "١٢", "３"] {
-            assert!(is_standalone_numeral(numeral), "{numeral}");
+        for numeral in ["7", "VII.", "iv", "1)", "12)", "七", "١٢", "３"] {
+            assert!(is_numeral_heading(numeral), "{numeral}");
         }
-        for other in ["Seven", "1984 was a year", "12345", "I am here", ""] {
-            assert!(!is_standalone_numeral(other), "{other}");
+        for other in [
+            "Seven",
+            "One",
+            "One.",
+            "1984 was a year",
+            "12345",
+            "I am here",
+            "",
+        ] {
+            assert!(!is_numeral_heading(other), "{other}");
         }
+    }
+
+    #[test]
+    fn a_numeral_and_a_delimiter_before_text_number_a_title_in_every_script() {
+        for title in [
+            "1. Name",
+            "2. different name",
+            "1 . Name",
+            "2: different name",
+            "3: Title",
+            "3; Name",
+            "4) Title",
+            "5 - Title",
+            "5 - different name",
+            "6 \u{2013} Title",
+            "7 \u{2014} Title",
+            "8\u{2014}Title",
+            "9 : Titre",
+            "10\u{a0}: Titre",
+            "3 - 20 Years Later",
+            "4. 1928",
+            "I. The Horror in Clay",
+            "I. different name",
+            "I - Title",
+            "I: Title",
+            "I) Title",
+            "I.\u{2014}The Horror in Clay",
+            "I.- Del t\u{ed}tulo",
+            "II. The Tale of Inspector Legrasse",
+            "II; Title",
+            "III \u{2014} The Madness from the Sea",
+            "L. Um meio-termo",
+            "CXLVIII. E bem, e o resto?",
+            "一、序",
+            "三、十年後",
+            "二：三人の男",
+            "十二．終章",
+            "１．序章",
+            "２：旅立ち",
+            "١. العنوان",
+            "٢ - العنوان",
+        ] {
+            assert!(is_numeral_heading(title), "{title} should number a title");
+        }
+    }
+
+    #[test]
+    fn prose_that_starts_with_a_number_or_a_roman_letter_is_not_a_numbered_title() {
+        for prose in [
+            "1928 was a cold year",
+            "100 miles away",
+            "10 years later",
+            "One day in autumn",
+            "One. The first of many",
+            "3.14 is pi",
+            "3.14",
+            "12:30 is when the train leaves",
+            "1.2 Scope",
+            "1,000 soldiers marched",
+            "20-year-old whisky",
+            "5th Avenue",
+            "1914-1918",
+            "1914 \u{2013} 1918 were the war years",
+            "10 - 12 people came",
+            "12345. Too long to be a chapter",
+            "7 - ",
+            "7. * * *",
+            "I went home",
+            "I, however, went home",
+            "I; however, he stayed",
+            "I; Claudius stayed",
+            "I - well, I never knew",
+            "I\u{2014}I never knew",
+            "I: that is, all of us",
+            "I-beams held the roof",
+            "V. S. Naipaul wrote",
+            "C. S. Lewis wrote",
+            "M. Dupont arriva",
+            "D. Maria sorriu",
+            "c. 1850 the mill burned",
+            "Mix: flour and eggs",
+            "Vi. She said it twice",
+            "e.g. this one",
+            "二、三日後",
+            "四、五人の男",
+        ] {
+            assert!(
+                !is_numeral_heading(prose),
+                "{prose} should not number a title"
+            );
+        }
+    }
+
+    /// Numbered titles pass the same length limit and headings switch as bare numerals, and
+    /// splitting at them names the chapters after the whole line.
+    #[test]
+    fn numbered_titles_split_a_book_into_its_named_chapters() {
+        let long = format!("4. {}", "word ".repeat(DEFAULT_SPLIT_MAX_CHARS));
+        let work = work_of(vec![
+            para("1. The Horror in Clay"),
+            para("The most merciful thing in the world."),
+            Block::heading(2, text("II. The Tale of Inspector Legrasse")),
+            para("1908 was the year it began."),
+            para(&long),
+            para("3) the madness from the sea"),
+            para("If heaven ever wishes to grant me a boon."),
+        ]);
+        let scan = |max_chars, include_headings| {
+            find_chapter_breaks(
+                &work,
+                &FindChapterBreaksArgs {
+                    scope_node_ids: None,
+                    rule: ChapterBreakRule::Numeral,
+                    max_chars,
+                    include_headings,
+                },
+            )
+            .expect("scan")
+            .candidates
+        };
+        let at = |found: &[ChapterBreakCandidate]| -> Vec<usize> {
+            found.iter().map(|c| c.block_index).collect()
+        };
+        let found = scan(None, None);
+        assert_eq!(at(&found), [0, 2, 5]);
+        assert_eq!(at(&scan(None, Some(false))), [0, 5]);
+        assert_eq!(at(&scan(Some(21), None)), [0]);
+
+        let mut split = work.clone();
+        let points: Vec<_> = (found.iter())
+            .map(|c| crate::structure::SplitPoint::title(c.node_id, c.block_index))
+            .collect();
+        crate::structure::split_literary_at(&mut split, &points).expect("split");
+        let titles: Vec<_> = split.tree.iter().map(|n| n.title.as_str()).collect();
+        assert_eq!(
+            titles,
+            [
+                "1. The Horror in Clay",
+                "II. The Tale of Inspector Legrasse",
+                "3) the madness from the sea"
+            ]
+        );
     }
 
     #[test]

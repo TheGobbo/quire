@@ -14,6 +14,7 @@ import type {
   ChapterView,
   DuplexMode,
   ImpositionPreviewResult,
+  PageOrnamentPatch,
   ReplaceReport,
   SettingFields,
   SettingResetFields,
@@ -21,7 +22,6 @@ import type {
   SplitLiteraryResult,
   StructuredWarning,
   StructureReport,
-  TypographyPatch,
   VolumeSettingsView,
 } from '@/client/types';
 import {
@@ -39,7 +39,7 @@ import { BOOK_OPTIONS_RESET_FIELDS } from '@/features/bookOptions/bookOptions.op
 import { accentPresetFor, customInkInput, usesDefaultTocTitle } from '@/features/bookOptions/bookOptionsModel';
 import { chapterLabelText, labelLineType, labelWordFor } from '@/features/bookOptions/previewType';
 import { BOOK_PAGES_RESET_FIELDS } from '@/features/bookPages/bookPages.options';
-import { dividerStackHasGap } from '@/features/bookPages/bookPagesModel';
+import { pageStackHasGap } from '@/features/bookPages/bookPagesModel';
 import { makeTestVolumeSettings } from '@/state/store/testFixtures';
 import { getOptionsBound, walkSectionFields } from '@/ui';
 import { buildDefaultSewing, buildImposeOptionsSections } from '@/features/imposeOptions';
@@ -689,9 +689,11 @@ describe('quire-core mirror parity', () => {
     for (const side of ['typography', 'imposition'] as const) {
       expect([...named[side]].filter((key) => !core[side].includes(key)), side).toEqual([]);
     }
-    // What no dialog resets: the body type, which the Design ribbon sets inline.
+    // What no dialog resets: the body type, which the Design ribbon sets inline, and the ornaments
+    // of the title and end pages, which no dialog shows.
     expect(core.typography.filter((key) => !named.typography.has(key)).sort()).toEqual([
-      'font_family', 'font_size_pt', 'hyphenate', 'indent_em', 'justify', 'leading_pt', 'widow_orphan_control',
+      'end_page_ornament', 'font_family', 'font_size_pt', 'hyphenate', 'indent_em', 'justify', 'leading_pt',
+      'title_page_ornament', 'widow_orphan_control',
     ]);
     expect(core.imposition.filter((key) => !named.imposition.has(key))).toEqual([]);
     // Each setting has one home, so one section resets it.
@@ -704,38 +706,46 @@ describe('quire-core mirror parity', () => {
     expect(twice('imposition')).toEqual([]);
   });
 
-  it('offers the divider gap exactly when it moves what core prints on a divider page', () => {
+  it('offers the gap of a page ornament exactly when it moves what core prints on that page', () => {
     initSync({ module: readFileSync(path.join(REPO_ROOT, 'web/src/wasm-pkg/quire_wasm_bg.wasm')) });
     const s = new WasmQuireSession();
     try {
       s.add_font_bytes(readFileSync(path.join(REPO_ROOT, 'web/public/fonts/LiberationSerif-Regular.ttf')));
       s.import_source_named('book.md', new TextEncoder().encode('# One\n\nPlain prose.\n'));
       const run = <T,>(cmd: CoreCommand) => JSON.parse(s.execute_command(JSON.stringify(cmd))) as T;
-      const { created_node_id: node_id } = run<{ created_node_id: number }>({
+      const { created_node_id: divider } = run<{ created_node_id: number }>({
         organize_literary: { group: { kind: 'part', title: 'Part I', member_ids: [1] } },
       });
       const art = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 10"><path d="M0 0h40v10H0z"/></svg>';
       s.add_custom_asset('vine', 'image/svg+xml', new TextEncoder().encode(art));
-      const print = (patch: TypographyPatch) => {
-        const { layout } = run<VolumeSettingsView>({
-          set_typography: { volume_id: 1, patch, dry_run: false },
-        });
-        const { svgs } = run<ChapterPreview>({
-          preview_chapter: {
-            volume_id: 1, node_id, max_pages: 1, page_offset: 0, allow_unassigned: true,
-            format: 'svg', page_kind: 'divider_page',
-          },
-        });
-        expect(svgs).toHaveLength(1);
-        return { layout, page: svgs![0] };
-      };
-      for (const divider_ornament_asset of [null, 'vine']) {
-        for (const divider_ornament_position of ['above', 'below', 'behind'] as const) {
-          for (const divider_show_rule of [true, false]) {
-            const look = { divider_ornament_asset, divider_ornament_position, divider_show_rule };
-            const near = print({ ...look, divider_ornament_gap_mm: 2 });
-            const far = print({ divider_ornament_gap_mm: 12 });
-            expect(dividerStackHasGap(far.layout), JSON.stringify(look)).toBe(near.page !== far.page);
+      const pages = [
+        ['title_page', 'title_page_ornament', undefined],
+        ['divider_page', 'divider_ornament', divider],
+        ['end_page', 'end_page_ornament', undefined],
+      ] as const;
+      for (const [page_kind, field, node_id] of pages) {
+        const print = (ornament: PageOrnamentPatch) => {
+          const { layout } = run<VolumeSettingsView>({
+            set_typography: { volume_id: 1, patch: { [field]: ornament }, dry_run: false },
+          });
+          const { svgs } = run<ChapterPreview>({
+            preview_chapter: {
+              volume_id: 1, node_id, max_pages: 1, page_offset: 0, allow_unassigned: true,
+              format: 'svg', page_kind,
+            },
+          });
+          expect(svgs).toHaveLength(1);
+          return { ornament: layout[field], page: svgs![0] };
+        };
+        for (const asset of [null, 'vine']) {
+          for (const position of ['above', 'below', 'behind'] as const) {
+            for (const show_rule of [true, false]) {
+              const look = { asset, position, show_rule };
+              const near = print({ ...look, gap_mm: 2 });
+              const far = print({ gap_mm: 12 });
+              expect(pageStackHasGap(far.ornament), `${page_kind}: ${JSON.stringify(look)}`)
+                .toBe(near.page !== far.page);
+            }
           }
         }
       }
@@ -1177,7 +1187,7 @@ describe('quire-core mirror parity', () => {
     expect(optionsFieldSrc).toContain('min={bound?.min}');
     expect(optionsFieldSrc).toContain('max={bound?.max}');
     const titleOrnamentSrc = readRust('web/src/features/bookOptions/titleOrnament.tsx');
-    expect(titleOrnamentSrc).toContain('bound={bounds[opacity]}');
+    expect(titleOrnamentSrc).toContain('bound={bounds.opacity}');
     expect(titleOrnamentSrc).toContain('min={Math.round(bound.min * 100)}');
     expect(titleOrnamentSrc).toContain('max={Math.round(bound.max * 100)}');
     const noopTextField = { draft: null, error: null, setDraft: () => {}, commit: async () => {}, cancel: () => {} };

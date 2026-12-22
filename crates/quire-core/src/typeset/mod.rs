@@ -28,6 +28,7 @@ use crate::diagnostics::{
     BookDiagnostics, StructuredWarning, WarningCode, WarningDetail, analyze_document_with_sources,
     detect_preview_warnings, edge_art_pages,
 };
+use crate::images::ImageRole;
 use crate::impose::ImpositionSpec;
 use crate::model::{
     AddedPage, AssetId, AssetStore, ChapterNumbers, ImageSpec, LayoutSpec, LiteraryNode, MM_TO_PT,
@@ -53,15 +54,15 @@ pub use markup::{
     resolve_title_page_lines,
 };
 use markup::{
-    GlyphSources, collect_divider_needed_assets, collect_needed_assets, emit_added_page,
-    emit_divider_page, emit_end_page, emit_title_page,
+    GlyphSources, collect_needed_assets, collect_page_needed_assets, emit_added_page,
+    emit_divider_page, emit_end_page, emit_title_page, page_artwork,
 };
 pub(crate) use markup::{
     PreparedAssetCache, collect_book_needed_assets, generate_typst_source_with_options,
     prepare_virtual_assets_bytes, prepare_virtual_assets_with_prefix, volume_zero_heading_tracking,
 };
 pub(crate) use preflight::MissingGlyphTracker;
-use preflight::{collect_content_warnings, collect_divider_warnings};
+use preflight::{collect_content_warnings, collect_divider_warnings, push_ornament_warning};
 pub use quarantine::{
     ActiveFontRef, FontDecision, FontQuarantineState, QuarantinedFontEntry, font_bytes_digest,
 };
@@ -1096,7 +1097,10 @@ pub(crate) fn preview_divider_page_with_cache(
         paper_caliper_mm: book.paper_caliper_mm,
     };
 
-    let needed = collect_divider_needed_assets(container.id, &preview_book.layout);
+    let needed = collect_page_needed_assets(
+        preview_book.layout.divider_page_assets.get(&container.id),
+        &preview_book.layout.divider_ornament,
+    );
     let (virtual_files, prepared_assets, bad_assets) = prepare_virtual_assets_bytes(
         &work.assets,
         extra_assets,
@@ -1236,24 +1240,27 @@ pub(crate) fn preview_special_page_with_cache(
         paper_caliper_mm: book.paper_caliper_mm,
     };
 
-    let mut needed = HashSet::new();
-    match kind {
-        PreviewPageKind::TitlePage => {
-            if let Some(ref aid) = preview_book.layout.title_page_asset {
-                needed.insert(aid.clone());
-            }
-        }
-        PreviewPageKind::EndPage => {
-            if let Some(ref aid) = preview_book.layout.end_page_asset {
-                needed.insert(aid.clone());
-            }
-        }
+    let layout = &preview_book.layout;
+    let (artwork, artwork_role, ornament, ornament_role) = match kind {
+        PreviewPageKind::TitlePage => (
+            layout.title_page_asset.as_ref(),
+            ImageRole::TitlePage,
+            &layout.title_page_ornament,
+            ImageRole::TitlePageOrnament,
+        ),
+        PreviewPageKind::EndPage => (
+            layout.end_page_asset.as_ref(),
+            ImageRole::EndPage,
+            &layout.end_page_ornament,
+            ImageRole::EndPageOrnament,
+        ),
         PreviewPageKind::DividerPage | PreviewPageKind::AddedPage => {
             return Err(TypesetError::Compile(
                 "preview_special_page requires title_page or end_page".into(),
             ));
         }
-    }
+    };
+    let needed = collect_page_needed_assets(artwork, ornament);
     let (virtual_files, prepared_assets, bad_assets) = prepare_virtual_assets_bytes(
         &work.assets,
         extra_assets,
@@ -1292,24 +1299,25 @@ pub(crate) fn preview_special_page_with_cache(
     let world = QuireWorld::new_with_bytes(library, markup, fonts, virtual_files);
     let warned = typst::compile::<PagedDocument>(&world);
     let mut structured_warnings: Vec<StructuredWarning> = Vec::new();
-    if let Some(aid) = match kind {
-        PreviewPageKind::TitlePage => preview_book.layout.title_page_asset.as_ref(),
-        PreviewPageKind::EndPage => preview_book.layout.end_page_asset.as_ref(),
-        PreviewPageKind::DividerPage | PreviewPageKind::AddedPage => None,
-    } && let Some(reason) = bad_assets.get(aid)
+    if let Some(aid) = artwork
+        && let Some(reason) = bad_assets.get(aid)
     {
-        let role = match kind {
-            PreviewPageKind::TitlePage => crate::images::ImageRole::TitlePage,
-            PreviewPageKind::EndPage => crate::images::ImageRole::EndPage,
-            PreviewPageKind::DividerPage | PreviewPageKind::AddedPage => unreachable!(),
-        };
         structured_warnings.push(StructuredWarning::unreadable_layout_asset(
-            role,
+            artwork_role,
             aid.0.clone(),
             None,
             None,
             reason,
         ));
+    }
+    if page_artwork(artwork, &prepared_assets).is_none() {
+        push_ornament_warning(
+            ornament_role,
+            layout,
+            &prepared_assets,
+            &bad_assets,
+            &mut structured_warnings,
+        );
     }
     push_typst_warnings(&mut structured_warnings, &warned.warnings, fonts);
     let document = match warned.output {
@@ -1443,7 +1451,7 @@ pub(crate) fn preview_added_page_with_cache(
         && let Some(reason) = bad_assets.get(aid)
     {
         structured_warnings.push(StructuredWarning::unreadable_layout_asset(
-            crate::images::ImageRole::AddedPage,
+            ImageRole::AddedPage,
             aid.0.clone(),
             None,
             None,

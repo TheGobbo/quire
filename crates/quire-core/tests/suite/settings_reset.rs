@@ -123,10 +123,14 @@ fn scramble(session: &mut QuireSession) {
                     "running_head_recto": "book",
                     "toc": { "enabled": true, "title": "Index", "style": "compact", "depth": 3 },
                     "scene_break_glyph": "~", "scene_break_asset": "fleuron",
-                    "scene_break_height_mm": 9, "divider_ornament_asset": "fleuron",
-                    "divider_ornament_position": "above", "divider_ornament_height_mm": 20,
-                    "divider_ornament_opacity": 0.5, "divider_ornament_gap_mm": 9,
-                    "divider_show_rule": false, "include_end_page": true,
+                    "scene_break_height_mm": 9,
+                    "title_page_ornament": { "asset": "fleuron", "show_rule": true },
+                    "divider_ornament": {
+                        "asset": "fleuron", "position": "above", "height_mm": 20,
+                        "opacity": 0.5, "gap_mm": 9, "show_rule": false
+                    },
+                    "end_page_ornament": { "position": "behind", "gap_mm": 4 },
+                    "include_end_page": true,
                     "drop_cap": { "mode": "typographic", "lines": 3, "gap_mm": 1 }
                 }"##,
                 )

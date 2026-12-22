@@ -84,7 +84,7 @@ export type NumericBound = { min: number, max: number, default: number, };
 
 export type IntBound = { min: number, max: number, default: number, };
 
-export type LayoutBounds = { trim_width_mm: NumericBound, trim_height_mm: NumericBound, margin_inner_mm: NumericBound, margin_outer_mm: NumericBound, margin_top_mm: NumericBound, margin_bottom_mm: NumericBound, font_size_pt: NumericBound, leading_pt: NumericBound, leading_ratio: NumericBound, indent_em: NumericBound, chapter_top_space_mm: NumericBound, chapter_break_space_mm: NumericBound, chapter_heading_ornament_height_mm: NumericBound, chapter_heading_ornament_opacity: NumericBound, chapter_title_size_pt: NumericBound, chapter_title_tracking_em: NumericBound, chapter_label_max_chars: number, chapter_ornament_gap_mm: NumericBound, chapter_after_space_mm: NumericBound, opening_lead_in_words: IntBound, running_head_size_pt: NumericBound, running_head_tracking_em: NumericBound, scene_break_height_mm: NumericBound, divider_ornament_height_mm: NumericBound, divider_ornament_opacity: NumericBound, divider_ornament_gap_mm: NumericBound, drop_cap_lines: IntBound, drop_cap_gap_mm: NumericBound, toc_depth: IntBound, };
+export type LayoutBounds = { trim_width_mm: NumericBound, trim_height_mm: NumericBound, margin_inner_mm: NumericBound, margin_outer_mm: NumericBound, margin_top_mm: NumericBound, margin_bottom_mm: NumericBound, font_size_pt: NumericBound, leading_pt: NumericBound, leading_ratio: NumericBound, indent_em: NumericBound, chapter_top_space_mm: NumericBound, chapter_break_space_mm: NumericBound, chapter_heading_ornament_height_mm: NumericBound, chapter_heading_ornament_opacity: NumericBound, chapter_title_size_pt: NumericBound, chapter_title_tracking_em: NumericBound, chapter_label_max_chars: number, chapter_ornament_gap_mm: NumericBound, chapter_after_space_mm: NumericBound, opening_lead_in_words: IntBound, running_head_size_pt: NumericBound, running_head_tracking_em: NumericBound, scene_break_height_mm: NumericBound, drop_cap_lines: IntBound, drop_cap_gap_mm: NumericBound, toc_depth: IntBound, };
 
 export type NudgeBounds = { max_leading_delta_pt: NumericBound, max_tracking_em: NumericBound, };
 
@@ -93,6 +93,8 @@ export type ChapterOverrideBounds = { leading_delta_pt: NumericBound, tracking_e
 export type ImageBounds = { width_percent: NumericBound, zoom: NumericBound, offset_x: NumericBound, offset_y: NumericBound, contrast: NumericBound, brightness: NumericBound, max_caption_chars: number, max_asset_bytes: number, max_batch_files: number, max_batch_input_bytes: number, max_batch_zip_entries: number, };
 
 export type PageArtworkBounds = { zoom: NumericBound, cover_zoom_min: number, offset_x: NumericBound, offset_y: NumericBound, };
+
+export type PageOrnamentBounds = { height_mm: NumericBound, opacity: NumericBound, gap_mm: NumericBound, };
 
 export type PageDesignBounds = { max_added_pages: number, max_title_chars: number, max_subtitle_chars: number, max_added_page_name_chars: number, max_added_page_text_chars: number, max_added_page_source_chars: number, };
 
@@ -134,7 +136,7 @@ export type CompileLimits = { max_words: number, max_pages: number, };
 
 export type CompileBounds = { low_memory: CompileLimits, balanced: CompileLimits, fast: CompileLimits, words_per_override_page: number, };
 
-export type ContractBounds = { layout: LayoutBounds, nudge: NudgeBounds, chapter_override: ChapterOverrideBounds, image: ImageBounds, page_artwork: PageArtworkBounds, page_design: PageDesignBounds, edit: EditBounds, import: ImportBounds, chapter_split: ChapterSplitBounds, split_target_pages: IntBound, 
+export type ContractBounds = { layout: LayoutBounds, nudge: NudgeBounds, chapter_override: ChapterOverrideBounds, image: ImageBounds, page_artwork: PageArtworkBounds, page_ornament: PageOrnamentBounds, page_design: PageDesignBounds, edit: EditBounds, import: ImportBounds, chapter_split: ChapterSplitBounds, split_target_pages: IntBound, 
 /**
  * Pages one chapter preview renders.
  */
@@ -203,8 +205,8 @@ headings: boolean,
  */
 drop_cap: boolean, 
 /**
- * Heading and end-page hairlines and the text scene-break glyph. Image ornaments keep their
- * own ink.
+ * Hairlines under chapter headings and the words of title, divider and end pages, and the text
+ * scene-break glyph. Image ornaments keep their own ink.
  */
 rules: boolean, 
 /**
@@ -266,6 +268,35 @@ offset_x?: number,
  * Vertical focal position (`-1.0..=1.0`; `0.0` = center).
  */
 offset_y?: number, };
+
+export type PageOrnamentSpec = { asset?: AssetId | null, 
+/**
+ * Placement of `asset` relative to the page's words.
+ */
+position: ChapterHeadingOrnamentPosition, 
+/**
+ * Target height in mm (default `14.0`).
+ */
+height_mm: number, 
+/**
+ * Opacity of the ornament when it prints `behind` the words (default `1.0`).
+ */
+opacity: number, 
+/**
+ * Space in mm between the stacked words, ornament and rule. Like `show_rule`, it starts at a
+ * value of its own on each page, so a stored ornament always names it.
+ */
+gap_mm: number, 
+/**
+ * Print a hairline rule below the words.
+ */
+show_rule: boolean, };
+
+export type PageOrnamentPatch = { 
+/**
+ * Ornament image (`null` clears).
+ */
+asset?: AssetId | null, position?: ChapterHeadingOrnamentPosition, height_mm?: number, opacity?: number, gap_mm?: number, show_rule?: boolean, };
 
 export type ImageSpec = { placement: ImagePlacement, 
 /**
@@ -490,6 +521,10 @@ title_page_asset?: AssetId | null,
  */
 title_page_framing: PageArtworkFraming, 
 /**
+ * Ornament and rule of the typographic Title page.
+ */
+title_page_ornament: PageOrnamentSpec, 
+/**
  * Optional external full-page artwork replacing specific Book/Part/Volume half-title divider pages.
  */
 divider_page_assets?: Record<string, AssetId>, 
@@ -498,30 +533,9 @@ divider_page_assets?: Record<string, AssetId>,
  */
 divider_page_framings?: Record<string, PageArtworkFraming>, 
 /**
- * Optional ornament image asset printed with the title of every divider page that has no
- * full-page artwork of its own.
+ * Ornament and rule of every divider page that has no full-page artwork of its own.
  */
-divider_ornament_asset?: AssetId | null, 
-/**
- * Placement of `divider_ornament_asset` relative to divider titles.
- */
-divider_ornament_position: ChapterHeadingOrnamentPosition, 
-/**
- * Target height in mm for the divider ornament (default `14.0`).
- */
-divider_ornament_height_mm: number, 
-/**
- * Opacity of the ornament when it prints `behind` the divider title (default `1.0`).
- */
-divider_ornament_opacity: number, 
-/**
- * Space in mm between the stacked title, ornament and rule of a divider page.
- */
-divider_ornament_gap_mm: number, 
-/**
- * Print the hairline rule below divider titles (default `true`).
- */
-divider_show_rule: boolean, 
+divider_ornament: PageOrnamentSpec, 
 /**
  * Append a closing / End-of-Volume page after the final chapter (default `false`).
  */
@@ -542,6 +556,10 @@ end_page_asset?: AssetId | null,
  * Framing (fit, rotation, zoom, focal offset) for `end_page_asset`.
  */
 end_page_framing: PageArtworkFraming, 
+/**
+ * Ornament and rule of the typographic End-of-Volume page.
+ */
+end_page_ornament: PageOrnamentSpec, 
 /**
  * User-added single-page binder inserts (half-title, credits/verso, dedication, epigraph, blank leaf).
  */
@@ -1427,7 +1445,7 @@ export type RedoReport = { reapplied_action: string, scope: HistoryScope, undo_d
 
 export type DpiSeverity = "ok" | "low" | "critical";
 
-export type ImageRole = "illustration" | "title_page" | "divider_page" | "end_page" | "added_page" | "chapter_heading_ornament" | "divider_ornament" | "scene_break" | "drop_cap";
+export type ImageRole = "illustration" | "title_page" | "divider_page" | "end_page" | "added_page" | "chapter_heading_ornament" | "title_page_ornament" | "divider_ornament" | "end_page_ornament" | "scene_break" | "drop_cap";
 
 export type ImageHeldBy = "none" | "natural_dpi" | "page_height" | "minimum_size";
 
@@ -1704,6 +1722,10 @@ title_page_asset?: AssetId | null,
  */
 title_page_framing?: PageArtworkFramingPatch, 
 /**
+ * Ornament and rule printed with the words of the Title page.
+ */
+title_page_ornament?: PageOrnamentPatch, 
+/**
  * Map of container `NodeId` -> full-page custom divider artwork (`null` clears that divider).
  */
 divider_page_assets?: Record<string, AssetId | null>, 
@@ -1712,30 +1734,9 @@ divider_page_assets?: Record<string, AssetId | null>,
  */
 divider_page_framings?: Record<string, PageArtworkFramingPatch | null>, 
 /**
- * Optional ornament image asset printed with every divider title that has no full-page
- * artwork (`null` clears).
+ * Ornament and rule printed with every divider title that has no full-page artwork.
  */
-divider_ornament_asset?: AssetId | null, 
-/**
- * Placement of `divider_ornament_asset` relative to divider titles.
- */
-divider_ornament_position?: ChapterHeadingOrnamentPosition, 
-/**
- * Height in mm of the divider ornament image (default `14`).
- */
-divider_ornament_height_mm?: number, 
-/**
- * Ornament opacity when its position is `behind`.
- */
-divider_ornament_opacity?: number, 
-/**
- * Space in mm between the title, ornament and rule of a divider page (default `4`).
- */
-divider_ornament_gap_mm?: number, 
-/**
- * Print the hairline rule below divider titles (default `true`).
- */
-divider_show_rule?: boolean, 
+divider_ornament?: PageOrnamentPatch, 
 /**
  * Toggle optional End-of-Volume / Colophon closing page.
  */
@@ -1744,6 +1745,10 @@ include_end_page?: boolean, end_page_title?: string | null, end_page_subtitle?: 
  * Partial framing patch (`fit`, `rotation`, `zoom`, `offset_x`, `offset_y`) for `end_page_asset`.
  */
 end_page_framing?: PageArtworkFramingPatch, 
+/**
+ * Ornament and rule printed with the words of the End-of-Volume page.
+ */
+end_page_ornament?: PageOrnamentPatch, 
 /**
  * Replaces the volume's ordered list of user-added single-page binder inserts.
  */
@@ -2190,6 +2195,8 @@ export type PresetAccentTargets = { headings: boolean, drop_cap: boolean, rules:
 
 export type PresetPageArtworkFraming = { fit: PageArtworkFit, rotation: ImageRotation, zoom: number, offset_x: number, offset_y: number, };
 
+export type PresetPageOrnament = { asset?: PresetAssetRef | null, position: ChapterHeadingOrnamentPosition, height_mm: number, opacity: number, gap_mm: number, show_rule: boolean, };
+
 export type PresetDropCapSpec = { "mode": "none" } | { "mode": "typographic", font_family?: string | null, lines: number, gap_mm: number, } | { "mode": "woodcut_images", assets_by_letter: Record<string, PresetAssetRef>, lines: number, gap_mm: number, };
 
 export type PresetLayoutSpec = { trim_width_mm: number, trim_height_mm: number, margin_inner_mm: number, margin_outer_mm: number, margin_top_mm: number, margin_bottom_mm: number, 
@@ -2197,7 +2204,7 @@ export type PresetLayoutSpec = { trim_width_mm: number, trim_height_mm: number, 
  * `fit_sheet` fits the page to the preset's sheet and fold, keeping these margins'
  * proportions to this trim.
  */
-page_size: PageSizeMode, font_family: string, font_size_pt: number, leading_pt: number, indent_em: number, chapter_start: ChapterStart, chapter_break_space_mm: number, chapter_top_space_mm: number, chapter_heading_style: ChapterHeadingStyle, chapter_heading_font?: string | null, monospace_font?: string | null, chapter_title_size_pt: number, chapter_title_case: TextCase, chapter_title_tracking_em: number, accent_color?: string | null, accent_targets: PresetAccentTargets, chapter_label_mode: ChapterLabelMode, chapter_label_text?: string | null, opening_lead_in: OpeningLeadIn, opening_lead_in_words: number, opening_lead_in_style: OpeningLeadInStyle, chapter_ornament_gap_mm: number, chapter_after_space_mm: number, chapter_heading_ornament_asset?: PresetAssetRef | null, chapter_heading_ornament_position: ChapterHeadingOrnamentPosition, chapter_heading_ornament_height_mm: number, chapter_heading_ornament_opacity: number, divider_ornament_asset?: PresetAssetRef | null, divider_ornament_position: ChapterHeadingOrnamentPosition, divider_ornament_height_mm: number, divider_ornament_opacity: number, divider_ornament_gap_mm: number, divider_show_rule: boolean, include_title_page: boolean, include_end_page: boolean, justify: boolean, hyphenate: boolean, widow_orphan_control: boolean, running_headers: boolean, page_number_position: PageNumberPosition, running_head_size_pt: number, running_head_case: TextCase, running_head_italic: boolean, running_head_tracking_em: number, running_head_recto: RunningHeadRecto, scene_break_glyph: string, scene_break_asset?: PresetAssetRef | null, scene_break_height_mm: number, drop_cap: PresetDropCapSpec, title_page_framing?: PresetPageArtworkFraming | null, end_page_framing?: PresetPageArtworkFraming | null, };
+page_size: PageSizeMode, font_family: string, font_size_pt: number, leading_pt: number, indent_em: number, chapter_start: ChapterStart, chapter_break_space_mm: number, chapter_top_space_mm: number, chapter_heading_style: ChapterHeadingStyle, chapter_heading_font?: string | null, monospace_font?: string | null, chapter_title_size_pt: number, chapter_title_case: TextCase, chapter_title_tracking_em: number, accent_color?: string | null, accent_targets: PresetAccentTargets, chapter_label_mode: ChapterLabelMode, chapter_label_text?: string | null, opening_lead_in: OpeningLeadIn, opening_lead_in_words: number, opening_lead_in_style: OpeningLeadInStyle, chapter_ornament_gap_mm: number, chapter_after_space_mm: number, chapter_heading_ornament_asset?: PresetAssetRef | null, chapter_heading_ornament_position: ChapterHeadingOrnamentPosition, chapter_heading_ornament_height_mm: number, chapter_heading_ornament_opacity: number, title_page_ornament: PresetPageOrnament, divider_ornament: PresetPageOrnament, end_page_ornament: PresetPageOrnament, include_title_page: boolean, include_end_page: boolean, justify: boolean, hyphenate: boolean, widow_orphan_control: boolean, running_headers: boolean, page_number_position: PageNumberPosition, running_head_size_pt: number, running_head_case: TextCase, running_head_italic: boolean, running_head_tracking_em: number, running_head_recto: RunningHeadRecto, scene_break_glyph: string, scene_break_asset?: PresetAssetRef | null, scene_break_height_mm: number, drop_cap: PresetDropCapSpec, title_page_framing?: PresetPageArtworkFraming | null, end_page_framing?: PresetPageArtworkFraming | null, };
 
 export type PresetImpositionSpec = { sheet_width_mm: number, sheet_height_mm: number, format: ImpositionFormat, sheets_per_signature: number, balance_signatures: boolean, uniform_signatures: boolean, flip_edge: FlipEdge, duplex_mode: DuplexMode, reverse_manual_backs: boolean, creep_mm: number, creep_mode: CreepMode, 
 /**

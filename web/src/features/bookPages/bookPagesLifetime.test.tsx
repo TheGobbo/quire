@@ -2,7 +2,10 @@
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
-import { type BookPageEntry, type LayoutSpec, QuireError, type TypographyPatch } from '@/client/types';
+import {
+  type BookPageEntry, type LayoutSpec, type PageOrnamentPatch, QuireError, type TypographyPatch,
+} from '@/client/types';
+import { changedMembers } from '@/features/changedMembers';
 import { I18nProvider } from '@/i18n';
 import { createStudioStore } from '@/state/store/createStudioStore';
 import { applyOptimisticTypography } from '@/state/store/helpers';
@@ -49,14 +52,14 @@ async function open(
   target: PageDesignTarget,
   refuse: boolean | QuireError = false,
   compiled = false,
-  layout: Partial<LayoutSpec> = {},
+  layout: TypographyPatch = {},
 ) {
   const defaults = makeTestVolumeSettings().layout;
   let settings = makeTestVolumeSettings();
   const save = (patch: TypographyPatch) => {
     const next = applyOptimisticTypography(settings, patch);
     const typography = BOOK_PAGES_RESET_FIELDS.ornament.typography
-      .filter((key) => next.layout[key] !== defaults[key]);
+      .filter((key) => changedMembers(defaults[key], next.layout[key]));
     settings = {
       ...next,
       state_version: next.state_version + 1,
@@ -362,10 +365,8 @@ describe('Book Pages saves and navigation', () => {
 });
 
 describe('the Ornament section', () => {
-  const ornament: Partial<LayoutSpec> = {
-    divider_ornament_asset: 'vine', divider_ornament_position: 'behind', divider_ornament_opacity: 0.3,
-  };
-  const openOrnament = (layout: Partial<LayoutSpec> = ornament) =>
+  const ornament: PageOrnamentPatch = { asset: 'vine', position: 'behind', opacity: 0.3 };
+  const openOrnament = (layout: TypographyPatch = { divider_ornament: ornament }) =>
     open({ ...divider, openTab: 'ornament' }, false, false, layout);
   const image = () =>
     document.querySelector<HTMLImageElement>('[data-testid="book-pages-stage-paper"] img')!.src;
@@ -382,18 +383,18 @@ describe('the Ornament section', () => {
   };
 
   it.each([
-    [() => choose('select-divider-ornament', 'rose'), { divider_ornament_asset: 'rose' }],
-    [() => click('divider-ornament-position-above'), { divider_ornament_position: 'above' }],
-    [() => type('input-divider-ornament-height', '21'), { divider_ornament_height_mm: 21 }],
-    [() => type('input-divider-ornament-opacity', '55'), { divider_ornament_opacity: 0.55 }],
-    [() => type('input-divider-ornament-gap', '6.5'), { divider_ornament_gap_mm: 6.5 }],
-    [() => click('switch-divider-rule'), { divider_show_rule: false }],
+    [() => choose('select-divider-ornament', 'rose'), { asset: 'rose' }],
+    [() => click('divider-ornament-position-above'), { position: 'above' }],
+    [() => type('input-divider-ornament-height', '21'), { height_mm: 21 }],
+    [() => type('input-divider-ornament-opacity', '55'), { opacity: 0.55 }],
+    [() => type('input-divider-ornament-gap', '6.5'), { gap_mm: 6.5 }],
+    [() => click('switch-divider-rule'), { show_rule: false }],
   ] as const)('redraws the page once for a change and keeps its last image until then (%#)', async (change, patch) => {
     const { calls, release, releaseTo } = await openOrnament();
     const before = image();
     expect(before).toMatch(/^blob:/);
     await change();
-    expect(calls('setTypography').map((c) => c.args)).toEqual([[1, patch]]);
+    expect(calls('setTypography').map((c) => c.args)).toEqual([[1, { divider_ornament: patch }]]);
     // The engine draws saved settings, so the page asks for its new image after the save.
     expect(calls('previewChapterSvg')).toHaveLength(0);
     expect(image()).toBe(before);
@@ -431,24 +432,20 @@ describe('the Ornament section', () => {
 
   it('resets the ornament and the rule together and leaves the rest of the book', async () => {
     const { store, release, calls } = await openOrnament({
-      ...ornament, divider_show_rule: false, margin_inner_mm: 21,
+      divider_ornament: { ...ornament, show_rule: false }, margin_inner_mm: 21,
     });
     const resetDone = () => control('book-pages-reset').matches(':disabled, [aria-disabled="true"]');
     expect(resetDone()).toBe(false);
     await click('book-pages-reset');
     await release();
     expect(calls('resetSettings').map((c) => c.args)).toEqual([[1, {
-      typography: [
-        'divider_ornament_asset', 'divider_ornament_position', 'divider_ornament_opacity',
-        'divider_show_rule',
-      ],
+      typography: ['divider_ornament'],
       imposition: [],
     }]]);
     expect(resetDone()).toBe(true);
     const { layout } = store.getState().volumeSettings!;
-    expect(layout).toMatchObject({
-      divider_ornament_asset: null, divider_show_rule: true, margin_inner_mm: 21,
-    });
+    expect(layout.divider_ornament).toEqual(makeTestVolumeSettings().layout.divider_ornament);
+    expect(layout.margin_inner_mm).toBe(21);
     await click('book-pages-tab-text');
     expect(document.querySelector('[data-testid="book-pages-reset"]')).toBeNull();
   });

@@ -9,7 +9,7 @@ use crate::images::{
 };
 use crate::model::{
     AssetId, AssetStore, Block, DropCapStyle, ImagePlacement, ImageRotation, ImageSpec, LayoutSpec,
-    LiteraryNode, NodeId, PageArtworkFit, PageArtworkFraming, PhysicalBook,
+    LiteraryNode, PageArtworkFit, PageArtworkFraming, PageOrnamentSpec, PhysicalBook,
 };
 
 use super::inlines::escape_typst_string;
@@ -427,7 +427,12 @@ pub(crate) fn collect_book_needed_assets(
             ids.insert(aid.clone());
         }
     }
-    ids.extend(layout.title_ornaments().map(|orn| orn.asset.clone()));
+    ids.extend(
+        layout
+            .title_ornaments()
+            .filter(|orn| layout.includes_ornament_page(orn.role))
+            .map(|orn| orn.asset.clone()),
+    );
     if let Some(ref orn) = layout.scene_break_asset {
         ids.insert(orn.clone());
     }
@@ -450,17 +455,15 @@ pub(crate) fn collect_book_needed_assets(
     ids
 }
 
-/// The pictures one divider page can print. Its ornament is included beside its own full-page
-/// artwork, because artwork that does not load falls back to the title and the ornament.
-pub(in crate::typeset) fn collect_divider_needed_assets(
-    container: NodeId,
-    layout: &LayoutSpec,
+/// The pictures a title, divider or end page can print. Its ornament is included beside its own
+/// full-page artwork, because artwork that does not load falls back to the words and the ornament.
+pub(in crate::typeset) fn collect_page_needed_assets(
+    artwork: Option<&AssetId>,
+    ornament: &PageOrnamentSpec,
 ) -> HashSet<AssetId> {
-    layout
-        .divider_page_assets
-        .get(&container)
+    artwork
         .into_iter()
-        .chain(layout.divider_ornament_asset.as_ref())
+        .chain(ornament.asset.as_ref())
         .cloned()
         .collect()
 }

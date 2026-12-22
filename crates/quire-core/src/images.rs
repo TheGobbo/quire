@@ -143,9 +143,9 @@ pub enum DpiSeverity {
 }
 
 /// Where an inspected image prints: a chapter illustration, or one of the book's layout artwork
-/// slots (custom title, divider and end pages, chapter-heading, divider or scene-break ornament,
-/// woodcut drop-cap initial).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// slots (custom title, divider and end pages, the ornaments of chapter headings, of those pages
+/// and of scene breaks, woodcut drop-cap initial).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum ImageRole {
@@ -156,7 +156,9 @@ pub enum ImageRole {
     EndPage,
     AddedPage,
     ChapterHeadingOrnament,
+    TitlePageOrnament,
     DividerOrnament,
+    EndPageOrnament,
     SceneBreak,
     DropCap,
 }

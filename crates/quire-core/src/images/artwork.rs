@@ -17,10 +17,34 @@ use crate::model::{
     PageArtworkFraming, PhysicalBook, Work,
 };
 
+/// The `quire-marker` kind each title ornament prints with, which records the page it is on.
+const ORNAMENT_MARKERS: [(ImageRole, &str); 4] = [
+    (ImageRole::ChapterHeadingOrnament, "heading-ornament"),
+    (ImageRole::TitlePageOrnament, "title-page-ornament"),
+    (ImageRole::DividerOrnament, "divider-ornament"),
+    (ImageRole::EndPageOrnament, "end-page-ornament"),
+];
+
+impl ImageRole {
+    pub(crate) fn ornament_marker(self) -> Option<&'static str> {
+        let mut markers = ORNAMENT_MARKERS.iter();
+        markers
+            .find(|(role, _)| *role == self)
+            .map(|(_, kind)| *kind)
+    }
+
+    pub(crate) fn from_ornament_marker(kind: &str) -> Option<Self> {
+        let mut markers = ORNAMENT_MARKERS.iter();
+        markers
+            .find(|(_, marker)| *marker == kind)
+            .map(|(role, _)| *role)
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct PrintedDecorations {
-    pub(crate) heading: Option<usize>,
-    pub(crate) divider: Option<usize>,
+    /// The first page each title ornament printed on.
+    pub(crate) ornaments: BTreeMap<ImageRole, usize>,
     pub(crate) scene: Option<usize>,
     initials: BTreeMap<(Option<NodeId>, AssetId), Initial>,
 }
@@ -54,10 +78,10 @@ impl PrintedDecorations {
 }
 
 /// Inspects the book's layout artwork at the exact boxes the typesetter prints it in: custom
-/// title, divider and end pages (contained in the trim box), the chapter-heading, divider and
-/// scene-break ornaments (contained in the body width by the ornament height) and woodcut drop-cap
-/// initials (scaled to the cap height). `nodes` are the book's expanded nodes in reading order; a
-/// divider prints only for containers not in `continued_containers`.
+/// title, divider and end pages (contained in the trim box), the ornaments of chapter headings, of
+/// those pages and of scene breaks (contained in the body width by the ornament height) and
+/// woodcut drop-cap initials (scaled to the cap height). `nodes` are the book's expanded nodes in
+/// reading order; a divider prints only for containers not in `continued_containers`.
 pub fn inspect_layout_artwork(
     work: &Work,
     extra_assets: &AssetStore,
@@ -85,6 +109,10 @@ pub(crate) fn inspect_placed_artwork(
         nodes,
         continued_containers,
         placed.map_or(ArtworkUse::Settings, ArtworkUse::Printed),
+        &|id| {
+            resolve_asset(id, &work.assets, extra_assets)
+                .is_some_and(|asset| asset.cached_intrinsic_dims().is_ok())
+        },
         &|| LazyCell::force(&ancestors),
         &mut |id, inspect| {
             if let Some(diag) = resolve_asset(id, &work.assets, extra_assets).and_then(inspect) {
@@ -98,11 +126,7 @@ pub(crate) fn inspect_placed_artwork(
 pub(super) enum ArtworkUse<'a> {
     Settings,
     Printed(&'a PrintedDecorations),
-    Review {
-        overrides: &'a BTreeMap<AssetId, ImageSpec>,
-        /// Whether the typesetter can print the file with this ID.
-        readable: &'a dyn Fn(&AssetId) -> bool,
-    },
+    Review(&'a BTreeMap<AssetId, ImageSpec>),
 }
 
 fn has_scene_break(blocks: &[Block]) -> bool {
@@ -118,11 +142,14 @@ type Ancestors<'a> = HashMap<NodeId, Vec<(NodeId, &'a str)>>;
 type InspectSlot<'a> = dyn Fn(&Asset) -> Option<ImageDiagnostic> + 'a;
 
 /// Visits each slot once, so a batch measures its files against the slots that print them.
+/// `readable` tells whether the typesetter can print the file with an ID.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn visit_artwork<'a>(
     book: &PhysicalBook,
     nodes: &[&LiteraryNode],
     continued_containers: &BTreeSet<NodeId>,
     usage: ArtworkUse<'_>,
+    readable: &dyn Fn(&AssetId) -> bool,
     ancestors: &dyn Fn() -> &'a Ancestors<'a>,
     visit: &mut dyn FnMut(&AssetId, &InspectSlot<'_>),
 ) {
@@ -130,7 +157,8 @@ pub(super) fn visit_artwork<'a>(
         ArtworkUse::Printed(d) => Some(d),
         _ => None,
     };
-    let reviewing = matches!(usage, ArtworkUse::Review { .. });
+    let reviewing = matches!(usage, ArtworkUse::Review(_));
+    let in_settings = matches!(usage, ArtworkUse::Settings);
     let layout = &book.layout;
     let mut inspect_page = |role: ImageRole,
                             node_id: Option<NodeId>,
@@ -192,7 +220,7 @@ pub(super) fn visit_artwork<'a>(
     }
 
     let need_dividers = !layout.divider_page_assets.is_empty()
-        || (reviewing && layout.divider_ornament_asset.is_some())
+        || (!in_settings && layout.divider_ornament.asset.is_some())
         || layout.added_pages.iter().any(|p| {
             p.enabled
                 && p.asset_id.is_some()
@@ -228,9 +256,7 @@ pub(super) fn visit_artwork<'a>(
                 inspect_page(ImageRole::DividerPage, Some(cid), None, aid, framing);
             }
             // Artwork that is missing or does not load leaves the title with its ornament.
-            if let ArtworkUse::Review { readable, .. } = usage {
-                prints_title_divider |= !artwork.is_some_and(readable);
-            }
+            prints_title_divider |= !artwork.is_some_and(readable);
         }
     }
 
@@ -292,32 +318,32 @@ pub(super) fn visit_artwork<'a>(
     };
 
     let box_w = body_width_mm(layout);
-    if let Some(ornament) = layout.heading_ornament()
-        && (!reviewing
-            || nodes.iter().any(|n| {
-                n.children.is_empty()
-                    || ancestors().get(&n.id).is_some_and(|trail| trail.len() >= 2)
-            }))
-    {
-        inspect(
-            ImageRole::ChapterHeadingOrnament,
-            None,
-            ornament.asset,
-            placed.and_then(|p| p.heading),
-            &|w_px, h_px| fit_contain_mm(w_px, h_px, box_w, ornament.height_mm),
-        );
-    }
-
-    if let Some(ornament) = layout.divider_ornament()
-        && (!reviewing || prints_title_divider)
-    {
-        inspect(
-            ImageRole::DividerOrnament,
-            None,
-            ornament.asset,
-            placed.and_then(|p| p.divider),
-            &|w_px, h_px| fit_contain_mm(w_px, h_px, box_w, ornament.height_mm),
-        );
+    // Full-page artwork leaves no words for an ornament to print with. The settings report the ones
+    // of headings and dividers even while the manuscript has no place for them.
+    let prints = |role: ImageRole| match role {
+        ImageRole::DividerOrnament => in_settings || prints_title_divider,
+        ImageRole::ChapterHeadingOrnament => {
+            in_settings
+                || nodes.iter().any(|n| {
+                    n.children.is_empty()
+                        || ancestors().get(&n.id).is_some_and(|trail| trail.len() >= 2)
+                })
+        }
+        _ => {
+            let artwork = layout.ornament_page_artwork(role);
+            layout.includes_ornament_page(role) && !artwork.is_some_and(readable)
+        }
+    };
+    for ornament in layout.title_ornaments() {
+        if prints(ornament.role) {
+            inspect(
+                ornament.role,
+                None,
+                ornament.asset,
+                placed.and_then(|p| p.ornaments.get(&ornament.role).copied()),
+                &|w_px, h_px| fit_contain_mm(w_px, h_px, box_w, ornament.height_mm),
+            );
+        }
     }
 
     if let Some(aid) = &layout.scene_break_asset
@@ -348,7 +374,7 @@ pub(super) fn visit_artwork<'a>(
             &|w, h| (height * f64::from(w.max(1)) / f64::from(h.max(1)), height),
         );
     };
-    if let ArtworkUse::Review { overrides, .. } = usage {
+    if let ArtworkUse::Review(overrides) = usage {
         let mut largest = BTreeMap::new();
         for node in nodes {
             if let Some((aid, lines)) =
@@ -473,7 +499,9 @@ fn inspect_artwork(
             ),
             ImageRole::SceneBreak
             | ImageRole::ChapterHeadingOrnament
-            | ImageRole::DividerOrnament => format!(
+            | ImageRole::TitlePageOrnament
+            | ImageRole::DividerOrnament
+            | ImageRole::EndPageOrnament => format!(
                 "ornament prints {target_h_mm:.1} mm tall ({DPI_OK_THRESHOLD}+ DPI recommended); lower the ornament height or use a higher-res source"
             ),
             ImageRole::DropCap if node_id.is_none() => format!(

@@ -22,9 +22,6 @@ export const TEST_CONTRACT_BOUNDS: ContractBounds = {
     chapter_break_space_mm: { min: 0, max: 100, default: 12 },
     chapter_heading_ornament_height_mm: { min: 3, max: 60, default: 8 },
     chapter_heading_ornament_opacity: { min: 0.1, max: 1, default: 1 },
-    divider_ornament_height_mm: { min: 3, max: 60, default: 14 },
-    divider_ornament_opacity: { min: 0.1, max: 1, default: 1 },
-    divider_ornament_gap_mm: { min: 0, max: 20, default: 4 },
     chapter_title_size_pt: { min: 10, max: 36, default: 15 },
     chapter_title_tracking_em: { min: 0, max: 0.4, default: 0.04 },
     chapter_label_max_chars: 40,
@@ -64,6 +61,11 @@ export const TEST_CONTRACT_BOUNDS: ContractBounds = {
     cover_zoom_min: 1,
     offset_x: { min: -1, max: 1, default: 0 },
     offset_y: { min: -1, max: 1, default: 0 },
+  },
+  page_ornament: {
+    height_mm: { min: 3, max: 60, default: 14 },
+    opacity: { min: 0.1, max: 1, default: 1 },
+    gap_mm: { min: 0, max: 20, default: 4 },
   },
   page_design: {
     max_added_pages: 32,
@@ -231,12 +233,15 @@ export function makeTestVolumeSettings(): VolumeSettingsView {
       chapter_heading_ornament_position: 'below',
       chapter_heading_ornament_height_mm: 8,
       chapter_heading_ornament_opacity: 1,
-      divider_ornament_asset: null,
-      divider_ornament_position: 'below',
-      divider_ornament_height_mm: 14,
-      divider_ornament_opacity: 1,
-      divider_ornament_gap_mm: 4,
-      divider_show_rule: true,
+      title_page_ornament: {
+        asset: null, position: 'below', height_mm: 14, opacity: 1, gap_mm: 4, show_rule: false,
+      },
+      divider_ornament: {
+        asset: null, position: 'below', height_mm: 14, opacity: 1, gap_mm: 4, show_rule: true,
+      },
+      end_page_ornament: {
+        asset: null, position: 'below', height_mm: 14, opacity: 1, gap_mm: 5, show_rule: true,
+      },
       chapter_title_size_pt: 15,
       chapter_title_case: 'as_written',
       chapter_title_tracking_em: 0.04,

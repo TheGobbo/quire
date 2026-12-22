@@ -2675,8 +2675,14 @@ impl StructuredWarning {
             ImageRole::ChapterHeadingOrnament => format!(
                 "unreadable chapter_heading_ornament_asset '{asset_id}' ({reason}); fell back to plain chapter heading"
             ),
+            ImageRole::TitlePageOrnament => format!(
+                "unreadable title_page_ornament.asset '{asset_id}' ({reason}); fell back to plain title page"
+            ),
             ImageRole::DividerOrnament => format!(
-                "unreadable divider_ornament_asset '{asset_id}' ({reason}); fell back to plain divider title"
+                "unreadable divider_ornament.asset '{asset_id}' ({reason}); fell back to plain divider title"
+            ),
+            ImageRole::EndPageOrnament => format!(
+                "unreadable end_page_ornament.asset '{asset_id}' ({reason}); fell back to plain end page"
             ),
             ImageRole::SceneBreak => format!(
                 "unreadable scene_break_asset '{asset_id}' ({reason}); fell back to text scene break"

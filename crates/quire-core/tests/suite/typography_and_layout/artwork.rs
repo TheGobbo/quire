@@ -157,6 +157,7 @@ fn unprinted_page_vectors_keep_their_viewport_without_print_diagnostics() {
 #[test]
 fn layout_artwork_dpi_warnings_cover_every_role_before_and_after_compile() {
     use quire_core::images::ImageRole;
+    use quire_core::model::PageOrnamentPatch;
     use quire_core::session::ChapterOverridePatch;
     use quire_core::structure::PhysicalSplitSpec;
 
@@ -239,7 +240,10 @@ fn layout_artwork_dpi_warnings_cover_every_role_before_and_after_compile() {
                 divider_page_assets: BTreeMap::from([(NodeId(10), Some(aid("divider-lowres")))]),
                 chapter_heading_ornament_asset: Some(Some(aid("ch-orn-lowres"))),
                 chapter_heading_ornament_height_mm: Some(12.0),
-                divider_ornament_asset: Some(Some(aid("div-orn-lowres"))),
+                divider_ornament: Some(PageOrnamentPatch {
+                    asset: Some(Some(aid("div-orn-lowres"))),
+                    ..Default::default()
+                }),
                 scene_break_asset: Some(Some(aid("orn-lowres"))),
                 drop_cap: Some(DropCapStyle::WoodcutImages {
                     assets_by_letter: BTreeMap::from([
@@ -329,7 +333,11 @@ fn layout_artwork_dpi_warnings_cover_every_role_before_and_after_compile() {
     assert_eq!(vector.effective_dpi, None);
 
     // Part B starts in Book 1, so Book 2 prints no divider for it; a disabled title page and
-    // end page print no artwork either.
+    // end page print no artwork and no ornament either.
+    let ornament = Some(PageOrnamentPatch {
+        asset: Some(Some(aid("orn-lowres"))),
+        ..Default::default()
+    });
     session
         .set_typography(
             2,
@@ -339,6 +347,8 @@ fn layout_artwork_dpi_warnings_cover_every_role_before_and_after_compile() {
                 include_end_page: Some(false),
                 end_page_asset: Some(Some(aid("end-lowres"))),
                 divider_page_assets: BTreeMap::from([(NodeId(20), Some(aid("divider-lowres")))]),
+                title_page_ornament: ornament.clone(),
+                end_page_ornament: ornament,
                 ..Default::default()
             },
         )

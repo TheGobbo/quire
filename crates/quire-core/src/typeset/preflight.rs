@@ -8,12 +8,14 @@ use crate::images::{ImageRole, plate_frame_mm_with_caption};
 use crate::model::{
     AddedPageKind, AssetId, Block, Caption, ChapterNumbers, DropCapStyle, ImagePlacement,
     ImageSpec, Inline, LayoutSpec, LiteraryNode, NodeId, OpeningLeadIn, OpeningLeadInStyle,
-    PageDirection, PhysicalBook, SourceWritingMode, TextCase, TextDirection, TitleOrnament, Work,
+    PageDirection, PhysicalBook, SourceWritingMode, TextCase, TextDirection, Work,
     is_cjk_traditionally_vertical_language, is_rtl_language,
 };
 
 use super::fonts::FontRegistry;
-use super::markup::{PreparedAsset, divider_artwork, resolve_end_page_lines_for_work};
+use super::markup::{
+    PreparedAsset, divider_artwork, page_artwork, resolve_end_page_lines_for_work,
+};
 use super::script_fonts::{
     FontScanText, is_cursive_joining_char, is_ignorable_glyph_char, is_rtl_script_char,
 };
@@ -151,16 +153,16 @@ fn push_missing_body_font_warning(
     has_body_family
 }
 
-/// Reports an ornament that cannot print as set: the picture does not load, or it prints behind
-/// the title at full strength because it could not be faded.
-fn push_ornament_warning(
+/// Reports the ornament set for `role` when it cannot print as set: the picture does not load, or
+/// it prints behind the title at full strength because it could not be faded.
+pub(super) fn push_ornament_warning(
     role: ImageRole,
-    ornament: Option<TitleOrnament<'_>>,
+    layout: &LayoutSpec,
     prepared_assets: &HashMap<AssetId, PreparedAsset>,
     bad_assets: &HashMap<AssetId, String>,
     out: &mut Vec<StructuredWarning>,
 ) {
-    let Some(ornament) = ornament else {
+    let Some(ornament) = layout.title_ornaments().find(|o| o.role == role) else {
         return;
     };
     let asset_id = ornament.asset.0.clone();
@@ -203,7 +205,7 @@ pub(super) fn collect_divider_warnings(
     if prints_title {
         push_ornament_warning(
             ImageRole::DividerOrnament,
-            layout.divider_ornament(),
+            layout,
             prepared_assets,
             bad_assets,
             &mut out,
@@ -268,11 +270,22 @@ pub(super) fn collect_content_warnings(
 
     push_ornament_warning(
         ImageRole::ChapterHeadingOrnament,
-        layout.heading_ornament(),
+        layout,
         prepared_assets,
         bad_assets,
         &mut out,
     );
+    if layout.include_title_page
+        && page_artwork(layout.title_page_asset.as_ref(), prepared_assets).is_none()
+    {
+        push_ornament_warning(
+            ImageRole::TitlePageOrnament,
+            layout,
+            prepared_assets,
+            bad_assets,
+            &mut out,
+        );
+    }
     if let Some(ref sb_id) = layout.scene_break_asset
         && let Some(reason) = bad_assets.get(sb_id)
     {
@@ -610,13 +623,22 @@ pub(super) fn collect_content_warnings(
         if any_title_divider {
             push_ornament_warning(
                 ImageRole::DividerOrnament,
-                layout.divider_ornament(),
+                layout,
                 prepared_assets,
                 bad_assets,
                 &mut scan.warnings,
             );
         }
-        if layout.include_end_page && layout.end_page_asset.is_none() {
+        if layout.include_end_page
+            && page_artwork(layout.end_page_asset.as_ref(), prepared_assets).is_none()
+        {
+            push_ornament_warning(
+                ImageRole::EndPageOrnament,
+                layout,
+                prepared_assets,
+                bad_assets,
+                &mut scan.warnings,
+            );
             let end_lines = resolve_end_page_lines_for_work(work, book);
             scan.scan_str(&end_lines.title, false);
             if let Some(ref sub) = end_lines.subtitle {

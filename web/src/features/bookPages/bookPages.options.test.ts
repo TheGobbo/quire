@@ -2,7 +2,7 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import type { AddedPage, LayoutSpec, VolumeSettingsView } from '@/client/types';
+import type { AddedPage, LayoutSpec, PageOrnamentSpec, VolumeSettingsView } from '@/client/types';
 import { DEFAULT_PAGE_FRAMING } from '@/features/panels/artworkFraming';
 import { createTranslator, type Translate } from '@/i18n';
 import { testCatalogs } from '@/i18n/testCatalogs';
@@ -19,6 +19,7 @@ import {
   bookPagesBounds,
   type BookPagesFormValues,
   buildBookPagesSections,
+  ornamentPatch,
 } from './bookPages.options';
 import type { BookPagesView } from './bookPagesModel';
 
@@ -159,16 +160,25 @@ describe('Book Pages options definition contracts', () => {
       const boundsCheck = verifyOptionsBounds(sections, SAMPLE_BOUNDS);
       expect(boundsCheck.violations).toEqual([]);
       expect(boundsCheck.boundKeys).toEqual([
-        'divider_ornament_height_mm', 'divider_ornament_opacity', 'divider_ornament_gap_mm',
-        'zoom', 'offset_x', 'offset_y',
+        'height_mm', 'opacity', 'gap_mm', 'zoom', 'offset_x', 'offset_y',
       ]);
     }
   });
 
-  it('keeps every range of the book layout and of the page artwork in one map', () => {
-    const { layout, page_artwork } = TEST_CONTRACT_BOUNDS;
-    expect(SAMPLE_BOUNDS).toMatchObject(layout);
-    expect(SAMPLE_BOUNDS).toMatchObject(page_artwork);
+  it('keeps every range of the page artwork and of the page ornament in one map', () => {
+    const { page_artwork, page_ornament } = TEST_CONTRACT_BOUNDS;
+    expect(SAMPLE_BOUNDS).toEqual({ ...page_artwork, ...page_ornament });
+    expect(Object.keys(SAMPLE_BOUNDS))
+      .toHaveLength(Object.keys(page_artwork).length + Object.keys(page_ornament).length);
+  });
+
+  it('sends only the ornament settings that a row changed', () => {
+    const { values } = makeSections(DIVIDER);
+    const { divider_ornament: before } = values;
+    expect(ornamentPatch(values, {})).toBeNull();
+    expect(ornamentPatch(values, { divider_ornament: { ...before } })).toBeNull();
+    expect(ornamentPatch(values, { divider_ornament: { ...before, gap_mm: 9, show_rule: false } }))
+      .toEqual({ divider_ornament: { gap_mm: 9, show_rule: false } });
   });
 
   it.each(testCatalogs)('explains every control, naming no select option, in $locale', ({ i18n }) => {
@@ -197,7 +207,8 @@ describe('Book Pages options definition contracts', () => {
     const edited: Record<string, Set<string>> = {};
     walkSectionFields(makeSections(DIVIDER).sections, ({ field, section }) => {
       if (!section.reset || field.control === 'info') return;
-      (edited[section.id] ??= new Set()).add(field.id);
+      // A page holds its ornament as one setting, and each row edits a member of it.
+      (edited[section.id] ??= new Set()).add(field.id.split('.')[0]);
     });
     const reset = Object.entries(BOOK_PAGES_RESET_FIELDS)
       .map(([id, fields]) => [id, new Set(fields.typography)]);
@@ -234,7 +245,9 @@ describe('Book Pages options definition contracts', () => {
 });
 
 describe('the Ornament section of a divider page', () => {
-  const vine = { divider_ornament_asset: 'vine' } as const;
+  const ornament = (settings: Partial<PageOrnamentSpec>): Partial<LayoutSpec> => ({
+    divider_ornament: { ...makeTestVolumeSettings().layout.divider_ornament, ...settings },
+  });
 
   it('says that it styles every typographic divider, whatever the page shows', () => {
     for (const hasArtwork of [false, true]) {
@@ -246,9 +259,9 @@ describe('the Ornament section of a divider page', () => {
   it('turns every row off under one reason while full-page artwork replaces the divider', () => {
     for (const layout of [
       {},
-      { ...vine, divider_ornament_position: 'above' },
-      { ...vine, divider_ornament_position: 'behind', divider_show_rule: false },
-    ] as const) {
+      ornament({ asset: 'vine', position: 'above' }),
+      ornament({ asset: 'vine', position: 'behind', show_rule: false }),
+    ]) {
       const { section, byId, enabled } = drawOrnament({ hasArtwork: true, layout });
       expect(enabled()).toEqual([]);
       expect(byId('page-design-ornament-reason')!.textContent)
@@ -277,9 +290,9 @@ describe('the Ornament section of a divider page', () => {
 
   it('says why the gap changes nothing when the title prints alone', () => {
     for (const layout of [
-      { divider_show_rule: false },
-      { ...vine, divider_ornament_position: 'behind', divider_show_rule: false },
-    ] as const) {
+      ornament({ show_rule: false }),
+      ornament({ asset: 'vine', position: 'behind', show_rule: false }),
+    ]) {
       const { byId } = drawOrnament({ layout });
       expect(byId('input-divider-ornament-gap')!.matches(':disabled')).toBe(true);
       expect(byId('page-design-gap-reason')!.textContent).toBe('Title only');

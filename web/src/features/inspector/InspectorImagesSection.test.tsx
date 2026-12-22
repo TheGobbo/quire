@@ -51,6 +51,8 @@ async function mount(image: Partial<ImageDiagnostic>, bookPages?: BookPageEntry[
 it.each<[string, Partial<ImageDiagnostic>, string]>([
   ['scene break ornament', { role: 'scene_break' }, 'bookOptions'],
   ['heading ornament', { role: 'chapter_heading_ornament' }, 'bookOptions'],
+  ['title page ornament', { role: 'title_page_ornament' }, 'pageDesign'],
+  ['end page ornament', { role: 'end_page_ornament' }, 'pageDesign'],
   ['drop cap without a chapter', { role: 'drop_cap' }, 'bookOptions'],
   ['title page artwork', { role: 'title_page' }, 'pageDesign'],
   ['divider artwork', { role: 'divider_page', node_id: 1 }, 'pageDesign'],

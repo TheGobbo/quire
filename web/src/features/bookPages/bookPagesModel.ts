@@ -11,6 +11,7 @@ import type {
   PageArtworkFit,
   PageArtworkFraming,
   PageArtworkFramingPatch,
+  PageOrnamentSpec,
   PreviewPageKind,
   TypographyPatch,
 } from '@/client/types';
@@ -511,20 +512,12 @@ export function halfTitlePrintedText(
 }
 
 /**
- * Whether a divider page stacks a second part with its title (the rule, or an ornament above or
- * below), so `divider_ornament_gap_mm` has space to set.
+ * Whether a title, divider or end page stacks a second part with its title (the rule, or an
+ * ornament above or below), so the gap of its ornament has space to set.
  * // mirrors crates/quire-core/src/typeset/markup/title_stack.rs (title_stack)
  */
-export function dividerStackHasGap(
-  layout: Pick<
-    LayoutSpec,
-    'divider_show_rule' | 'divider_ornament_asset' | 'divider_ornament_position'
-  >,
-): boolean {
-  return (
-    layout.divider_show_rule ||
-    (Boolean(layout.divider_ornament_asset) && layout.divider_ornament_position !== 'behind')
-  );
+export function pageStackHasGap({ show_rule, asset, position }: PageOrnamentSpec): boolean {
+  return show_rule || (Boolean(asset) && position !== 'behind');
 }
 
 export function uploadedArtworkAssetId(filename: string, target: PageDesignTarget): string {

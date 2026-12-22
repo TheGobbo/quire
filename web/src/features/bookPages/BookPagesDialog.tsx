@@ -34,6 +34,7 @@ import {
   type BookPagesOptionsContext,
   type BookPagesTextDrafts,
   buildBookPagesSections,
+  ornamentPatch,
 } from './bookPages.options';
 import {
   BookPagesFooterEnd,
@@ -906,9 +907,10 @@ export function BookPagesDialog() {
         bounds={bookPagesBounds(bounds)}
         onChange={(change) => {
           // Only the Ornament rows report a change; every other row saves through its own callback.
-          if (Object.keys(change).length === 0) return;
+          const patch = ornamentPatch(formValues, change);
+          if (!patch) return;
           invalidate();
-          void updateTypography(change);
+          void updateTypography(patch);
         }}
         sectionId={activeTab}
         onSectionChange={(id) => {

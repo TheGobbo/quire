@@ -11,9 +11,11 @@ import type {
   PageArtworkFit,
   PageArtworkFraming,
   SettingResetFields,
+  TypographyPatch,
   VolumeSettingsView,
 } from '@/client/types';
 import { titleOrnamentField } from '@/features/bookOptions/titleOrnament';
+import { changedMembers } from '@/features/changedMembers';
 import {
   isDefaultPageFraming,
   rotationDegrees,
@@ -40,10 +42,10 @@ import {
   type BookPagesView,
   buildAddedPagePositionOptions,
   canMoveAddedPage,
-  dividerStackHasGap,
   halfTitleFallbackText,
   optionValueToPosition,
   pageArtworkMinZoom,
+  pageStackHasGap,
 } from './bookPagesModel';
 import styles from './BookPages.module.css';
 
@@ -64,20 +66,25 @@ export interface BookPagesTextDrafts {
 /** What each section's reset puts back, by section id: the settings its fields edit. */
 export const BOOK_PAGES_RESET_FIELDS = {
   ornament: {
-    typography: [
-      'divider_ornament_asset',
-      'divider_ornament_position',
-      'divider_ornament_height_mm',
-      'divider_ornament_opacity',
-      'divider_ornament_gap_mm',
-      'divider_show_rule',
-    ],
+    typography: ['divider_ornament'],
   },
 } as const satisfies Record<string, SettingResetFields>;
 
-/** The ranges of the numeric rows: the book's layout, and the page's own artwork framing. */
-export function bookPagesBounds({ layout, page_artwork }: ContractBounds) {
-  return { ...layout, ...page_artwork };
+/** The ranges of the numeric rows: the page's own artwork framing, and its ornament. */
+export function bookPagesBounds({ page_artwork, page_ornament }: ContractBounds) {
+  return { ...page_artwork, ...page_ornament };
+}
+
+/**
+ * What an Ornament row changed, or `null` when nothing did. The form edits the ornament as a whole,
+ * so only the settings changed from this render are sent, and a pending edit of another row stays.
+ */
+export function ornamentPatch(
+  { divider_ornament: before }: BookPagesFormValues,
+  { divider_ornament: after }: Partial<BookPagesFormValues>,
+): TypographyPatch | null {
+  const divider_ornament = after && changedMembers(before, after);
+  return divider_ornament ? { divider_ornament } : null;
 }
 
 /** The page's own state beside the book's layout, which the Ornament section edits. */
@@ -136,7 +143,7 @@ export type BookPagesSection = OptionsSectionDef<BookPagesFormValues, never, Boo
 /**
  * Pure Book Pages sections definition (`Text`, `Ornament`, `Artwork`, `Placement`) for
  * `QOptionsDialog`. Every numeric framing input binds `ContractBounds.page_artwork`, and every
- * ornament input `ContractBounds.layout`, without hardcoded bounds.
+ * ornament input `ContractBounds.page_ornament`, without hardcoded bounds.
  */
 export function buildBookPagesSections(ctx: BookPagesOptionsContext): readonly BookPagesSection[] {
   const {
@@ -514,7 +521,7 @@ export function buildBookPagesSections(ctx: BookPagesOptionsContext): readonly B
       },
       titleOrnamentField<never, BookPagesView>({
         role: 'divider_ornament',
-        bounds: bounds.layout,
+        bounds: bounds.page_ornament,
         ornaments,
         artworkDiagnostics: volumeSettings.artwork_diagnostics ?? [],
         t,
@@ -527,7 +534,11 @@ export function buildBookPagesSections(ctx: BookPagesOptionsContext): readonly B
           },
       }),
       {
-        id: 'divider_show_rule',
+        id: 'divider_ornament.show_rule',
+        get: (v) => v.divider_ornament.show_rule,
+        set: (next, v) => ({
+          divider_ornament: { ...v.divider_ornament, show_rule: Boolean(next) },
+        }),
         label: t('pageDesign.dividerRule'),
         title: t('pageDesign.dividerRuleHint'),
         control: 'switch',
@@ -535,7 +546,12 @@ export function buildBookPagesSections(ctx: BookPagesOptionsContext): readonly B
         off: (v) => v.hasArtwork,
       },
       {
-        id: 'divider_ornament_gap_mm',
+        id: 'divider_ornament.gap_mm',
+        boundKey: 'gap_mm',
+        get: (v) => v.divider_ornament.gap_mm,
+        set: (next, v) => ({
+          divider_ornament: { ...v.divider_ornament, gap_mm: Number(next) },
+        }),
         label: t('bookOpt.gap'),
         title: t('pageDesign.ornamentGapHint'),
         control: 'number',
@@ -544,7 +560,7 @@ export function buildBookPagesSections(ctx: BookPagesOptionsContext): readonly B
         testId: 'input-divider-ornament-gap',
         off: (v) =>
           v.hasArtwork ||
-          (!dividerStackHasGap(v) && {
+          (!pageStackHasGap(v.divider_ornament) && {
             text: t('bookOpt.gapStackOnly'),
             tip: t('pageDesign.ornamentGapTip'),
             testId: 'page-design-gap-reason',

@@ -84,6 +84,11 @@ export function InspectorImagesSection({
       label: `${t('pageDesign.dialogTitle')} · ${t('pageDesign.tabArtwork')}`,
       run: () => openBookPages({ ...target, openTab: 'artwork' }),
     });
+    const pageOf = (target: PageDesignTarget) => ({
+      icon: <Fleuron size={13} />,
+      label: t('pageDesign.dialogTitle'),
+      run: () => openBookPages(target),
+    });
     // Every divider without artwork of its own carries the ornament: the first one shows it.
     const dividerOrnament = () => {
       for (const { key, title, enabled, inactive_reason, has_artwork } of pages ?? []) {
@@ -112,8 +117,12 @@ export function InspectorImagesSection({
         return id ? artwork({ kind: role, id }) : null;
       case 'chapter_heading_ornament':
         return option('select-heading-ornament');
+      case 'title_page_ornament':
+        return pageOf({ kind: 'title_page' });
       case 'divider_ornament':
         return dividerOrnament();
+      case 'end_page_ornament':
+        return pageOf({ kind: 'end_page' });
       case 'scene_break':
         return option('select-scene-break-ornament');
       case 'drop_cap':

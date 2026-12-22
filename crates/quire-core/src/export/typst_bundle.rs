@@ -12,7 +12,7 @@ use crate::model::{
     PhysicalBook, Project, QUIRE_VERSION, Work,
 };
 use crate::typeset::{
-    FontRegistry, collect_book_needed_assets, font_family_names,
+    FontRegistry, PreparedAsset, collect_book_needed_assets, font_family_names,
     generate_typst_source_with_options, prepare_virtual_assets_with_prefix,
     resolve_volume_font_stack, volume_zero_heading_tracking,
 };
@@ -203,22 +203,25 @@ fn collect_bundle_asset_warnings(
     project: &Project,
     book: &PhysicalBook,
     nodes: &[&LiteraryNode],
+    prepared_assets: &HashMap<AssetId, PreparedAsset>,
     bad_assets: &HashMap<AssetId, String>,
     chapter_numbers: &ChapterNumbers,
 ) -> Vec<StructuredWarning> {
     let layout = &book.layout;
     let mut out = Vec::new();
-    for (role, asset_id) in [
-        (
-            ImageRole::ChapterHeadingOrnament,
-            &layout.chapter_heading_ornament_asset,
-        ),
-        (ImageRole::DividerOrnament, &layout.divider_ornament_asset),
-        (ImageRole::SceneBreak, &layout.scene_break_asset),
-    ] {
-        if let Some(asset_id) = asset_id
-            && let Some(reason) = bad_assets.get(asset_id)
-        {
+    // Page artwork that loads leaves no words for the ornament of its page to print with.
+    let loads = |id: &AssetId| prepared_assets.contains_key(id);
+    let ornaments = layout.title_ornaments().filter(|ornament| {
+        layout.includes_ornament_page(ornament.role)
+            && !layout
+                .ornament_page_artwork(ornament.role)
+                .is_some_and(loads)
+    });
+    for (role, asset_id) in ornaments
+        .map(|ornament| (ornament.role, ornament.asset))
+        .chain((layout.scene_break_asset.iter()).map(|id| (ImageRole::SceneBreak, id)))
+    {
+        if let Some(reason) = bad_assets.get(asset_id) {
             out.push(StructuredWarning::unreadable_layout_asset(
                 role,
                 asset_id.0.clone(),
@@ -397,8 +400,15 @@ pub(crate) fn prepare_typst_volume(
         "assets/",
     );
     let chapter_numbers = project.chapter_numbers();
-    let mut warnings =
-        collect_bundle_asset_warnings(work, project, book, &nodes, &bad_assets, &chapter_numbers);
+    let mut warnings = collect_bundle_asset_warnings(
+        work,
+        project,
+        book,
+        &nodes,
+        &prepared_assets,
+        &bad_assets,
+        &chapter_numbers,
+    );
 
     let continued_containers = project
         .containers_continued_all()

@@ -102,7 +102,7 @@ pub(crate) fn measure_batch_dpi<'a>(
         {
             continue;
         }
-        // Artwork that does not load leaves a divider to its title and ornament, so repairing it can
+        // Artwork that does not load leaves a page to its words and ornament, so repairing it can
         // end the only use of an ornament. Each side prints from the files it has.
         for after in [false, true] {
             let staged = |id: &AssetId| {
@@ -113,13 +113,11 @@ pub(crate) fn measure_batch_dpi<'a>(
                 book,
                 &nodes,
                 continued.get(&book.id).unwrap_or(&Default::default()),
-                ArtworkUse::Review {
-                    overrides: &project.image_overrides,
-                    readable: &|id| {
-                        staged(id)
-                            .or_else(|| resolve_asset(id, &work.assets, &project.custom_assets))
-                            .is_some_and(|asset| asset.cached_intrinsic_dims().is_ok())
-                    },
+                ArtworkUse::Review(&project.image_overrides),
+                &|id| {
+                    staged(id)
+                        .or_else(|| resolve_asset(id, &work.assets, &project.custom_assets))
+                        .is_some_and(|asset| asset.cached_intrinsic_dims().is_ok())
                 },
                 &|| LazyCell::force(&ancestors),
                 &mut |id, inspect| {
