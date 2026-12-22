@@ -18,7 +18,7 @@ use super::fields::{
     field_in_instruction, field_suppresses_output, flush_unterminated_fields, handle_fld_char,
 };
 use super::media::{parse_drawing, parse_pict};
-use super::{AltContentFrame, DocxParseContext, DocxStats, RunParserEnv, handled_alt_counter};
+use super::{DocxParseContext, DocxStats, RunParserEnv};
 use crate::opc::{
     RelTarget, attr_id, attr_value, decode_xml_ref, local_name, rel_id, skip_subtree,
 };
@@ -43,7 +43,6 @@ pub(super) fn parse_run<R: Read + std::io::Seek>(
     let mut in_text = false;
     let mut in_instr_text = false;
     let mut raw_pieces: Vec<RunPiece> = Vec::new();
-    let mut alt_stack: Vec<AltContentFrame> = Vec::new();
 
     enum RunPiece {
         Text(String),
@@ -129,25 +128,12 @@ pub(super) fn parse_run<R: Read + std::io::Seek>(
                             skip_subtree(reader, depth, ctx.part_path, ctx.content_budget)?;
                         }
                     }
-                    b"AlternateContent" => {
-                        alt_stack.push(AltContentFrame {
-                            in_choice: false,
-                            choice_start_images: out_images.len(),
-                            choice_start_inlines: raw_pieces.len(),
-                            choice_start_handled: handled_alt_counter(ctx.stats),
-                            choice_yielded: false,
-                        });
-                    }
-                    b"Choice" => {
-                        if let Some(frame) = alt_stack.last_mut() {
-                            frame.in_choice = true;
-                            frame.choice_start_images = out_images.len();
-                            frame.choice_start_inlines = raw_pieces.len();
-                            frame.choice_start_handled = handled_alt_counter(ctx.stats);
-                        }
-                    }
-                    b"Fallback" if alt_stack.last().is_some_and(|f| f.choice_yielded) => {
+                    b"AlternateContent" => ctx.open_alternate(),
+                    b"Choice" | b"Fallback" if ctx.alternate_is_settled() => {
                         skip_subtree(reader, depth, ctx.part_path, ctx.content_budget)?;
+                    }
+                    b"Choice" | b"Fallback" => {
+                        ctx.open_branch(out_images.len() + raw_pieces.len());
                     }
                     b"footnoteReference" => {
                         if !field_suppresses_output(&ctx.field_stack)
@@ -291,20 +277,10 @@ pub(super) fn parse_run<R: Read + std::io::Seek>(
                     match loc {
                         b"t" => in_text = false,
                         b"instrText" => in_instr_text = false,
-                        b"Choice" => {
-                            if let Some(frame) = alt_stack.last_mut() {
-                                frame.in_choice = false;
-                                if out_images.len() > frame.choice_start_images
-                                    || raw_pieces.len() > frame.choice_start_inlines
-                                    || handled_alt_counter(ctx.stats) > frame.choice_start_handled
-                                {
-                                    frame.choice_yielded = true;
-                                }
-                            }
+                        b"Choice" | b"Fallback" => {
+                            ctx.close_branch(out_images.len() + raw_pieces.len());
                         }
-                        b"AlternateContent" => {
-                            alt_stack.pop();
-                        }
+                        b"AlternateContent" => ctx.close_alternate(),
                         _ => {}
                     }
                 }

@@ -20,9 +20,8 @@ use super::runs::{
     inlines_plain_text_without_footnotes, parse_run,
 };
 use super::{
-    AltContentFrame, DocxListInfo, DocxParseContext, ParsedItem, ParsedParagraph,
-    PendingDeletedMarkPara, flush_pending_deleted_mark_para, flush_pending_drop_cap,
-    handled_alt_counter, parse_sect_pr,
+    DocxListInfo, DocxParseContext, ParsedItem, ParsedParagraph, PendingDeletedMarkPara,
+    flush_pending_deleted_mark_para, flush_pending_drop_cap, parse_sect_pr,
 };
 use crate::opc::{RelTarget, attr_id, attr_value, local_name, rel_id, skip_subtree};
 use crate::styles::{
@@ -500,7 +499,6 @@ pub(super) fn parse_raw_paragraph<R: Read + std::io::Seek>(
     let mut in_p_pr_r_pr = false;
     let mut in_num_pr = false;
     let mut in_p_bdr = false;
-    let mut alt_stack: Vec<AltContentFrame> = Vec::new();
     let styles = ctx.styles;
     let mut cached_para_run_ctx: Option<(Cow<'_, RawRunProps>, bool)> = None;
 
@@ -669,25 +667,12 @@ pub(super) fn parse_raw_paragraph<R: Read + std::io::Seek>(
                             skip_subtree(reader, depth, ctx.part_path, ctx.content_budget)?;
                         }
                     }
-                    b"AlternateContent" => {
-                        alt_stack.push(AltContentFrame {
-                            in_choice: false,
-                            choice_start_images: out.images.len(),
-                            choice_start_inlines: out.inlines.len(),
-                            choice_start_handled: handled_alt_counter(ctx.stats),
-                            choice_yielded: false,
-                        });
-                    }
-                    b"Choice" => {
-                        if let Some(frame) = alt_stack.last_mut() {
-                            frame.in_choice = true;
-                            frame.choice_start_images = out.images.len();
-                            frame.choice_start_inlines = out.inlines.len();
-                            frame.choice_start_handled = handled_alt_counter(ctx.stats);
-                        }
-                    }
-                    b"Fallback" if alt_stack.last().is_some_and(|f| f.choice_yielded) => {
+                    b"AlternateContent" => ctx.open_alternate(),
+                    b"Choice" | b"Fallback" if ctx.alternate_is_settled() => {
                         skip_subtree(reader, depth, ctx.part_path, ctx.content_budget)?;
+                    }
+                    b"Choice" | b"Fallback" => {
+                        ctx.open_branch(out.images.len() + out.inlines.len());
                     }
                     // Transparent wrappers (`w:sdt`, `w:sdtContent`, `w:smartTag`, `w:customXml`, etc.)
                     _ => {}
@@ -732,20 +717,10 @@ pub(super) fn parse_raw_paragraph<R: Read + std::io::Seek>(
                     }
                 } else {
                     match loc {
-                        b"Choice" => {
-                            if let Some(frame) = alt_stack.last_mut() {
-                                frame.in_choice = false;
-                                if out.images.len() > frame.choice_start_images
-                                    || out.inlines.len() > frame.choice_start_inlines
-                                    || handled_alt_counter(ctx.stats) > frame.choice_start_handled
-                                {
-                                    frame.choice_yielded = true;
-                                }
-                            }
+                        b"Choice" | b"Fallback" => {
+                            ctx.close_branch(out.images.len() + out.inlines.len());
                         }
-                        b"AlternateContent" => {
-                            alt_stack.pop();
-                        }
+                        b"AlternateContent" => ctx.close_alternate(),
                         _ => {}
                     }
                 }

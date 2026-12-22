@@ -20,8 +20,8 @@ use crate::opc::{RelTarget, attr_value, local_name, rel_id, skip_subtree};
 pub(super) enum CachedMedia {
     Loaded(AssetId),
     Unsupported(String),
-    Corrupt,
-    Missing,
+    /// The file is missing or no picture. Every picture that names it gets the warning.
+    Failed(StructuredWarning),
 }
 
 impl<R: Read + std::io::Seek> DocxParseContext<'_, R> {
@@ -30,9 +30,26 @@ impl<R: Read + std::io::Seek> DocxParseContext<'_, R> {
         let alt = collapse_ws(alt);
         let name = if alt.is_empty() { tag } else { &alt };
         let (path_s, name_s) = (short_path(self.part_path), short_path(name));
-        self.warnings.push_structured_with(|| {
+        self.picture_warnings().push_structured_with(|| {
             StructuredWarning::import_missing_image(path_s.into_owned(), name_s.into_owned(), false)
         });
+    }
+
+    /// Keeps `warning` for every picture that names the file at `target_path`, and gives it for
+    /// this one if `emit_warnings` is set.
+    fn fail_media(
+        &mut self,
+        target_path: String,
+        warning: StructuredWarning,
+        emit_warnings: bool,
+    ) -> Option<Block> {
+        if emit_warnings {
+            self.picture_warnings()
+                .push_structured_with(|| warning.clone());
+        }
+        self.media_cache
+            .insert(target_path, CachedMedia::Failed(warning));
+        None
     }
 
     fn resolve_image_rel(
@@ -55,7 +72,7 @@ impl<R: Read + std::io::Seek> DocxParseContext<'_, R> {
             if emit_warnings {
                 let path_s = short_path(self.part_path).into_owned();
                 let id_s = short_path(rel_id).into_owned();
-                self.warnings.push_structured_with(|| {
+                self.picture_warnings().push_structured_with(|| {
                     StructuredWarning::import_missing_image(path_s, id_s, false)
                 });
             }
@@ -66,7 +83,7 @@ impl<R: Read + std::io::Seek> DocxParseContext<'_, R> {
                 if emit_warnings {
                     let path_s = short_path(self.part_path).into_owned();
                     let url_s = short_path(url).into_owned();
-                    self.warnings.push_structured_with(|| {
+                    self.picture_warnings().push_structured_with(|| {
                         StructuredWarning::import_remote_image_omitted(path_s, url_s)
                     });
                 }
@@ -86,11 +103,11 @@ impl<R: Read + std::io::Seek> DocxParseContext<'_, R> {
                         };
                         let low = raw_s.to_ascii_lowercase();
                         if low.starts_with("http://") || low.starts_with("https://") {
-                            self.warnings.push_structured_with(|| {
+                            self.picture_warnings().push_structured_with(|| {
                                 StructuredWarning::import_remote_image_omitted(path_s, raw_s)
                             });
                         } else {
-                            self.warnings.push_structured_with(|| {
+                            self.picture_warnings().push_structured_with(|| {
                                 StructuredWarning::import_missing_image(path_s, raw_s, false)
                             });
                         }
@@ -121,22 +138,21 @@ impl<R: Read + std::io::Seek> DocxParseContext<'_, R> {
                     }
                     Ok(None)
                 }
-                CachedMedia::Corrupt => Ok(None),
-                CachedMedia::Missing => Ok(None),
+                CachedMedia::Failed(warning) => {
+                    if emit_warnings {
+                        let warning = warning.clone();
+                        self.picture_warnings().push_structured_with(|| warning);
+                    }
+                    Ok(None)
+                }
             };
         }
 
+        let path_s = short_path(self.part_path).into_owned();
+        let img_s = short_path(&target_path).into_owned();
         if self.zip_index.resolve(&target_path).is_none() {
-            self.media_cache
-                .insert(target_path.clone(), CachedMedia::Missing);
-            if emit_warnings {
-                let path_s = short_path(self.part_path).into_owned();
-                let img_s = short_path(&target_path).into_owned();
-                self.warnings.push_structured_with(|| {
-                    StructuredWarning::import_missing_image(path_s, img_s, false)
-                });
-            }
-            return Ok(None);
+            let warning = StructuredWarning::import_missing_image(path_s, img_s, false);
+            return Ok(self.fail_media(target_path, warning, emit_warnings));
         }
 
         let mut raw = Vec::new();
@@ -165,28 +181,19 @@ impl<R: Read + std::io::Seek> DocxParseContext<'_, R> {
 
         if raw.len() > MAX_IMAGE_ASSET_BYTES {
             if has_supported_hint {
-                if emit_warnings {
-                    let path_s = short_path(self.part_path).into_owned();
-                    let img_s = short_path(&target_path).into_owned();
-                    self.warnings.push_structured_with(|| {
-                        StructuredWarning::general(format!(
-                            "{path_s}: unreadable image '{img_s}' exceeds maximum size of {MAX_IMAGE_ASSET_BYTES} bytes and was omitted"
-                        ))
-                    });
-                    self.stats.corrupt_media_count =
-                        self.stats.corrupt_media_count.saturating_add(1);
-                }
-                self.media_cache.insert(target_path, CachedMedia::Corrupt);
-            } else {
-                let fmt = unsupported_format_label(&target_path, Some(hint));
-                if emit_warnings {
-                    self.stats.unsupported_media_formats.insert(fmt.clone());
-                    self.stats.unsupported_media_count =
-                        self.stats.unsupported_media_count.saturating_add(1);
-                }
-                self.media_cache
-                    .insert(target_path, CachedMedia::Unsupported(fmt));
+                let warning = StructuredWarning::general(format!(
+                    "{path_s}: unreadable image '{img_s}' exceeds maximum size of {MAX_IMAGE_ASSET_BYTES} bytes and was omitted"
+                ));
+                return Ok(self.fail_media(target_path, warning, emit_warnings));
             }
+            let fmt = unsupported_format_label(&target_path, Some(hint));
+            if emit_warnings {
+                self.stats.unsupported_media_formats.insert(fmt.clone());
+                self.stats.unsupported_media_count =
+                    self.stats.unsupported_media_count.saturating_add(1);
+            }
+            self.media_cache
+                .insert(target_path, CachedMedia::Unsupported(fmt));
             return Ok(None);
         }
 
@@ -218,36 +225,19 @@ impl<R: Read + std::io::Seek> DocxParseContext<'_, R> {
                     }));
                 }
                 Err(reason) => {
-                    if emit_warnings {
-                        let path_s = short_path(self.part_path).into_owned();
-                        let img_s = short_path(&target_path).into_owned();
-                        self.warnings.push_structured_with(|| {
-                            StructuredWarning::general(format!(
-                                "{path_s}: corrupt or unreadable image '{img_s}' ({reason}) was omitted"
-                            ))
-                        });
-                        self.stats.corrupt_media_count =
-                            self.stats.corrupt_media_count.saturating_add(1);
-                    }
-                    self.media_cache.insert(target_path, CachedMedia::Corrupt);
-                    return Ok(None);
+                    let warning = StructuredWarning::general(format!(
+                        "{path_s}: corrupt or unreadable image '{img_s}' ({reason}) was omitted"
+                    ));
+                    return Ok(self.fail_media(target_path, warning, emit_warnings));
                 }
             }
         }
 
         if has_supported_hint {
-            if emit_warnings {
-                let path_s = short_path(self.part_path).into_owned();
-                let img_s = short_path(&target_path).into_owned();
-                self.warnings.push_structured_with(|| {
-                    StructuredWarning::general(format!(
-                        "{path_s}: corrupt or unreadable image '{img_s}' was omitted"
-                    ))
-                });
-                self.stats.corrupt_media_count = self.stats.corrupt_media_count.saturating_add(1);
-            }
-            self.media_cache.insert(target_path, CachedMedia::Corrupt);
-            return Ok(None);
+            let warning = StructuredWarning::general(format!(
+                "{path_s}: corrupt or unreadable image '{img_s}' was omitted"
+            ));
+            return Ok(self.fail_media(target_path, warning, emit_warnings));
         }
 
         let fmt = unsupported_format_label(&target_path, Some(hint));
@@ -380,7 +370,7 @@ pub(super) fn parse_drawing<R: Read + std::io::Seek>(
                     .unwrap_or_else(|| svg_rel_id.clone());
                 let path_s = short_path(ctx.part_path).into_owned();
                 let url_s = short_path(&url).into_owned();
-                ctx.warnings.push_structured_with(|| {
+                ctx.picture_warnings().push_structured_with(|| {
                     StructuredWarning::import_remote_image_omitted(path_s, url_s)
                 });
             }
@@ -408,13 +398,13 @@ pub(super) fn parse_drawing<R: Read + std::io::Seek>(
                     .unwrap_or_else(|| rel_id.clone());
                 let path_s = short_path(ctx.part_path).into_owned();
                 let url_s = short_path(&url).into_owned();
-                ctx.warnings.push_structured_with(|| {
+                ctx.picture_warnings().push_structured_with(|| {
                     StructuredWarning::import_remote_image_omitted(path_s, url_s)
                 });
             } else if let Some(img) = ctx.resolve_image_rel(&rel_id, alt_text, is_floating)? {
                 out_images.push(img);
             }
-        } else if has_shape_or_chart {
+        } else if has_shape_or_chart && !has_picture {
             ctx.stats.shapes_omitted = ctx.stats.shapes_omitted.saturating_add(1);
         }
     }

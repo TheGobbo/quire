@@ -48,14 +48,17 @@ into the release tag, which is where the GitHub release notes come from.
 - **Word import no longer makes up "Chapter 1".** An empty heading whose list has no number to show stays
   untitled, and the book shows its own label for it.
 - **Word import warns about every picture that it cannot find.** One with a broken link inside the file, or
-  with no link at all, was left out in silence.
+  with no link at all, was left out in silence. One that the file keeps in two forms is reported only when
+  neither form has it. The warning about a missing footnote or endnote now comes in your language.
 - **A line of ornaments that you typed as text stays text.** With wide gaps between the ornaments, it came
   back from a Word or EPUB export as a scene break. In any Word or EPUB file, one with a ruby reading or a
-  footnote now stays in the book with both.
+  footnote now stays in the book with both, also beside the heading that names its chapter.
 - **A book bound on the right can read from left to right in exports.** The Word, EPUB and Markdown files of
   a translated manga had their text set from right to left.
 - **Exports keep the side that your book is bound on.** A book with vertical text and its spine on the left
   was exported with the spine on the right. So was a right-bound book that you had set to the left.
+- **Every import says when it moves the spine to the right.** Text that runs from right to left starts bound
+  on the right, also when the file binds it on the left. Only EPUB import said so.
 
 ## 2026.12.20
 

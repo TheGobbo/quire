@@ -4520,16 +4520,19 @@ fn docx_pictures_without_a_usable_id_are_reported_once() {
 #[test]
 fn docx_note_references_without_a_usable_id_are_reported_once() {
     let long = format!("1&#{}50;", "0".repeat(4_096));
-    for (kind, rel, id, expected) in [
-        ("footnote", TRANS_FOOTNOTES_REL, "1", None),
-        ("footnote", TRANS_FOOTNOTES_REL, "", Some("footnote")),
-        ("footnote", TRANS_FOOTNOTES_REL, &long, Some("footnote")),
-        ("endnote", TRANS_ENDNOTES_REL, "1", None),
-        ("endnote", TRANS_ENDNOTES_REL, "", Some("endnote")),
-        ("endnote", TRANS_ENDNOTES_REL, &long, Some("endnote")),
+    let (found, plain) = ("Text[Another note.]", "Text");
+    for (kind, rel, id, text, reported) in [
+        ("footnote", TRANS_FOOTNOTES_REL, "1", found, None),
+        ("footnote", TRANS_FOOTNOTES_REL, "2", plain, Some(Some("2"))),
+        ("footnote", TRANS_FOOTNOTES_REL, "", plain, Some(None)),
+        ("footnote", TRANS_FOOTNOTES_REL, &long, plain, Some(None)),
+        ("endnote", TRANS_ENDNOTES_REL, "1", found, None),
+        ("endnote", TRANS_ENDNOTES_REL, "2", plain, Some(Some("2"))),
+        ("endnote", TRANS_ENDNOTES_REL, "", plain, Some(None)),
+        ("endnote", TRANS_ENDNOTES_REL, &long, plain, Some(None)),
         // The separators that Word adds are no notes.
-        ("footnote", TRANS_FOOTNOTES_REL, "0", Some("")),
-        ("endnote", TRANS_ENDNOTES_REL, "-1", Some("")),
+        ("footnote", TRANS_FOOTNOTES_REL, "0", plain, None),
+        ("endnote", TRANS_ENDNOTES_REL, "-1", plain, None),
     ] {
         let mut builder = DocxBuilder::new();
         builder.add_entry(
@@ -4543,27 +4546,149 @@ fn docx_note_references_without_a_usable_id_are_reported_once() {
             r#"<w:p><w:r><w:t>Text</w:t></w:r><w:r><w:{kind}Reference w:id="{id}"/></w:r></w:p>"#
         ));
         let work = DocxImporter.import(&docx).expect("import docx");
-        let plain = if expected.is_none() {
-            "Text[Another note.]"
-        } else {
-            "Text"
-        };
         let Block::Paragraph { content, .. } = &work.tree[0].blocks[0] else {
             panic!("expected a paragraph: {:?}", work.tree);
         };
-        assert_eq!(collect_plain(content), plain, "{kind} {id:.40}");
-        let unresolved: Vec<&String> = work
-            .import_warnings
-            .iter()
-            .filter(|w| w.contains("unresolved"))
+        assert_eq!(collect_plain(content), text, "{kind} {id:.40}");
+        let unresolved: Vec<WarningDetail> = work
+            .structured_import_warnings
+            .into_iter()
+            .filter_map(|w| w.detail)
+            .filter(|d| matches!(d, WarningDetail::DocxUnresolvedNote { .. }))
             .collect();
-        match expected {
-            Some(kind) if !kind.is_empty() => {
-                let message = format!("unresolved {kind} reference was omitted");
-                assert_eq!(unresolved.len(), 1, "{unresolved:?}");
-                assert!(unresolved[0].ends_with(&message), "{unresolved:?}");
+        let expected = reported.map(|id| WarningDetail::DocxUnresolvedNote {
+            endnote: kind == "endnote",
+            id: id.map(String::from),
+        });
+        assert_eq!(unresolved, Vec::from_iter(expected), "{kind} {id:.40}");
+    }
+}
+
+/// What the import says about the pictures that it left out.
+fn lost_pictures(work: &Work) -> Vec<&str> {
+    work.structured_import_warnings
+        .iter()
+        .filter_map(|w| match &w.detail {
+            Some(WarningDetail::ImportMissingImage { image_path, .. }) => Some(image_path.as_str()),
+            Some(WarningDetail::ImportRemoteImageOmitted { url, .. }) => Some(url.as_str()),
+            _ => w
+                .message
+                .contains("unreadable image")
+                .then_some("unreadable"),
+        })
+        .collect()
+}
+
+fn count_pictures(work: &Work) -> usize {
+    let blocks = work.tree.iter().flat_map(|n| &n.blocks);
+    blocks.filter(|b| matches!(b, Block::Image { .. })).count()
+}
+
+/// Word writes one picture in several forms for older readers. It is lost only when no form gives
+/// it, and is then reported once, wherever in the paragraph the forms stand.
+#[test]
+fn docx_picture_in_several_forms_is_reported_once_when_every_form_fails() {
+    const GONE: &str = "word/media/gone.png";
+    const REMOTE: &str = "https://example.com/map.png";
+    let drawing = |uri: &str, blip: &str| {
+        format!(
+            r#"<w:drawing><wp:inline><wp:docPr id="1" descr="A map"/><a:graphic><a:graphicData uri="{uri}"><pic:pic><pic:blipFill><a:blip {blip}/></pic:blipFill></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing>"#
+        )
+    };
+    let picture = |blip: &str| drawing("picture", blip);
+    let vml = |id: &str| format!(r#"<w:pict><v:shape><v:imagedata {id}/></v:shape></w:pict>"#);
+    let forms = |choice: &str, fallback: &str| {
+        format!(
+            r#"<mc:AlternateContent><mc:Choice Requires="wps">{choice}</mc:Choice><mc:Fallback>{fallback}</mc:Fallback></mc:AlternateContent>"#
+        )
+    };
+    let good = r#"r:embed="rGood""#;
+    let gone = r#"r:embed="rGone""#;
+    let good_vml = vml(r#"r:id="rGood""#);
+    for (choice, fallback, pictures, lost) in [
+        // The second form gives the picture that the first one lacks.
+        (picture(""), good_vml.clone(), 1, vec![]),
+        (picture(gone), good_vml.clone(), 1, vec![]),
+        (picture(r#"r:embed="rBad""#), good_vml.clone(), 1, vec![]),
+        (picture(r#"r:link="rRemote""#), good_vml.clone(), 1, vec![]),
+        (
+            drawing("wordprocessingGroup", ""),
+            good_vml.clone(),
+            1,
+            vec![],
+        ),
+        (forms(&picture(""), &vml("")), good_vml.clone(), 1, vec![]),
+        // None gives it.
+        (picture(""), vml(""), 0, vec!["A map"]),
+        (picture(gone), vml(r#"r:id="rGone""#), 0, vec![GONE]),
+        (picture(r#"r:embed="rBad""#), vml(""), 0, vec!["unreadable"]),
+        (picture(r#"r:link="rRemote""#), vml(""), 0, vec![REMOTE]),
+        (String::new(), vml(""), 0, vec!["v:imagedata"]),
+        (picture(""), String::new(), 0, vec!["A map"]),
+        (forms(&picture(""), &vml("")), vml(""), 0, vec!["A map"]),
+        // The first form stands, also with one of its pictures missing.
+        (picture(good), vml(""), 1, vec![]),
+        (picture(good) + &picture(gone), good_vml, 1, vec![GONE]),
+    ] {
+        let in_run = |content: &str| format!("<w:r>{content}</w:r>");
+        let in_paragraph = |content: &str| format!("<w:p>{content}</w:p>");
+        for body in [
+            in_paragraph(&in_run(&forms(&choice, &fallback))),
+            in_paragraph(&forms(&in_run(&choice), &in_run(&fallback))),
+            forms(
+                &in_paragraph(&in_run(&choice)),
+                &in_paragraph(&in_run(&fallback)),
+            ),
+        ] {
+            let mut builder = DocxBuilder::new();
+            builder.add_entry("word/media/good.png", tiny_png());
+            builder.add_entry("word/media/bad.png", b"no picture".to_vec());
+            builder.add_doc_rel("rGood", TRANS_IMAGE_REL, "media/good.png", false);
+            builder.add_doc_rel("rBad", TRANS_IMAGE_REL, "media/bad.png", false);
+            builder.add_doc_rel("rGone", TRANS_IMAGE_REL, "media/gone.png", false);
+            builder.add_doc_rel("rRemote", TRANS_IMAGE_REL, REMOTE, true);
+            let docx =
+                builder.build_with_body(&format!("<w:p><w:r><w:t>Before.</w:t></w:r></w:p>{body}"));
+            let work = DocxImporter.import(&docx).expect("import docx");
+            assert_eq!(count_pictures(&work), pictures, "{body}");
+            assert_eq!(lost_pictures(&work), lost, "{body}");
+        }
+    }
+}
+
+/// A file that a picture could do without is reported for the first picture that needs it, and
+/// only once.
+#[test]
+fn docx_lost_file_is_reported_for_the_first_picture_that_needs_it() {
+    let picture = |raster: &str| {
+        format!(
+            r#"<w:p><w:r><w:drawing><wp:inline><a:graphic><a:graphicData><pic:pic><pic:blipFill><a:blip r:embed="{raster}"><a:extLst><a:ext><asvg:svgBlip r:embed="rSvg"/></a:ext></a:extLst></a:blip></pic:blipFill></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"#
+        )
+    };
+    for (svg, lost) in [
+        (None, "word/media/map.svg"),
+        (Some("no picture"), "unreadable"),
+    ] {
+        for (rasters, pictures, reported) in [
+            (&["rPng"][..], 1, vec![]),
+            (&["rPng", "rPng"], 2, vec![]),
+            (&["rPng", ""], 1, vec![lost]),
+            (&["", "rPng"], 1, vec![lost]),
+            (&["rPng", "", ""], 1, vec![lost]),
+        ] {
+            let mut builder = DocxBuilder::new();
+            builder.add_entry("word/media/map.png", tiny_png());
+            if let Some(svg) = svg {
+                builder.add_entry("word/media/map.svg", svg.as_bytes().to_vec());
             }
-            _ => assert!(unresolved.is_empty(), "{unresolved:?}"),
+            builder.add_doc_rel("rPng", TRANS_IMAGE_REL, "media/map.png", false);
+            builder.add_doc_rel("rSvg", TRANS_IMAGE_REL, "media/map.svg", false);
+            let body: String = rasters.iter().map(|raster| picture(raster)).collect();
+            let docx =
+                builder.build_with_body(&format!("<w:p><w:r><w:t>Before.</w:t></w:r></w:p>{body}"));
+            let work = DocxImporter.import(&docx).expect("import docx");
+            assert_eq!(count_pictures(&work), pictures, "{rasters:?}");
+            assert_eq!(lost_pictures(&work), reported, "{svg:?} {rasters:?}");
         }
     }
 }

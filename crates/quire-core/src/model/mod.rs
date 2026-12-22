@@ -261,8 +261,7 @@ impl ProjectSource {
     pub fn book_defaults(&self) -> BookDefaults {
         let (text_direction, page_direction, toc_depth) = match self {
             Self::Literary(work) => {
-                let rtl_text = work.source_writing_mode == Some(SourceWritingMode::HorizontalRtl)
-                    || is_rtl_language(work.effective_language().unwrap_or(""));
+                let rtl_text = work.starts_right_to_left();
                 let page_direction = if rtl_text {
                     PageDirection::Rtl
                 } else {

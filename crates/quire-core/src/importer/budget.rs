@@ -174,6 +174,10 @@ impl ImportWarningLog {
         }
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty() && self.omitted_count == 0
+    }
+
     /// Merges another file's warning log into `self`, attributing `source_file` while preserving
     /// summary warnings via `push_structured_summary` so later files' summaries are never crowded
     /// out by per-item warnings.

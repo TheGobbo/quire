@@ -1,3 +1,4 @@
+mod alternate;
 mod fields;
 mod media;
 mod paragraph;
@@ -27,6 +28,7 @@ use crate::numbering::{NumberingTable, NumberingTracker};
 use crate::opc::{ContentTypes, RelMap, attr_id, attr_value, local_name, skip_subtree};
 use crate::styles::{QuireStyle, StyleSheet, parse_ooxml_bool};
 
+use alternate::AltContentFrame;
 use fields::{ActiveField, flush_unterminated_fields};
 use media::CachedMedia;
 use paragraph::parse_body_paragraph;
@@ -57,7 +59,6 @@ pub(crate) struct DocxStats {
     pub(crate) floating_images_inlined: usize,
     pub(crate) unsupported_media_formats: BTreeSet<String>,
     pub(crate) unsupported_media_count: usize,
-    pub(crate) corrupt_media_count: usize,
     pub(crate) complex_tables_simplified: usize,
     pub(crate) nested_lists_flattened: usize,
     pub(crate) strikethrough_flattened: usize,
@@ -171,6 +172,7 @@ pub(crate) struct DocxParseContext<'a, R: Read + std::io::Seek> {
     pub(crate) assets: &'a mut AssetStore,
     pub(crate) stats: &'a mut DocxStats,
     media_cache: HashMap<String, CachedMedia>,
+    alt_stack: Vec<AltContentFrame>,
     numbering_tracker: NumberingTracker,
     field_stack: Vec<ActiveField>,
     pending_drop_cap: Option<Vec<Inline>>,
@@ -211,6 +213,7 @@ impl<'a, R: Read + std::io::Seek> DocxParseContext<'a, R> {
             assets,
             stats,
             media_cache: HashMap::new(),
+            alt_stack: Vec::new(),
             numbering_tracker: NumberingTracker::default(),
             field_stack: Vec::new(),
             pending_drop_cap: None,
@@ -241,17 +244,10 @@ impl<'a, R: Read + std::io::Seek> DocxParseContext<'a, R> {
             self.content_budget.add_text_bytes(note.text_bytes)?;
             Ok(Some(note.inlines.clone()))
         } else {
-            let path_s = short_path(self.part_path).into_owned();
-            let kind = if is_endnote { "endnote" } else { "footnote" };
-            let name = if id.is_empty() {
-                id
-            } else {
-                format!(" '{id}'")
-            };
+            let path = short_path(self.part_path);
+            let id = (!id.is_empty()).then_some(id);
             self.warnings.push_structured_with(|| {
-                StructuredWarning::general(format!(
-                    "{path_s}: unresolved {kind} reference{name} was omitted"
-                ))
+                StructuredWarning::docx_unresolved_note(&path, is_endnote, id)
             });
             Ok(None)
         }
@@ -268,7 +264,6 @@ pub(crate) fn parse_document_body<R: Read + std::io::Seek>(
     let mut items: Vec<ParsedItem> = Vec::new();
     let mut depth = 0usize;
     let mut in_body = false;
-    let mut alt_stack: Vec<AltContentFrame> = Vec::new();
 
     loop {
         match reader.read_event() {
@@ -309,26 +304,11 @@ pub(crate) fn parse_document_body<R: Read + std::io::Seek>(
                             items.push(ParsedItem::Image(img));
                         }
                     }
-                    b"AlternateContent" => {
-                        alt_stack.push(AltContentFrame {
-                            in_choice: false,
-                            choice_start_images: items.len(),
-                            choice_start_inlines: items.len(),
-                            choice_start_handled: handled_alt_counter(ctx.stats),
-                            choice_yielded: false,
-                        });
-                    }
-                    b"Choice" => {
-                        if let Some(frame) = alt_stack.last_mut() {
-                            frame.in_choice = true;
-                            frame.choice_start_images = items.len();
-                            frame.choice_start_inlines = items.len();
-                            frame.choice_start_handled = handled_alt_counter(ctx.stats);
-                        }
-                    }
-                    b"Fallback" if alt_stack.last().is_some_and(|f| f.choice_yielded) => {
+                    b"AlternateContent" => ctx.open_alternate(),
+                    b"Choice" | b"Fallback" if ctx.alternate_is_settled() => {
                         skip_subtree(&mut reader, &mut depth, ctx.part_path, ctx.content_budget)?;
                     }
+                    b"Choice" | b"Fallback" => ctx.open_branch(items.len()),
                     b"del" | b"moveFrom" => {
                         ctx.stats.track_deletions = ctx.stats.track_deletions.saturating_add(1);
                         skip_subtree(&mut reader, &mut depth, ctx.part_path, ctx.content_budget)?;
@@ -372,19 +352,8 @@ pub(crate) fn parse_document_body<R: Read + std::io::Seek>(
                 if in_body {
                     match local_name(e.name().into_inner()) {
                         b"body" => in_body = false,
-                        b"Choice" => {
-                            if let Some(frame) = alt_stack.last_mut() {
-                                frame.in_choice = false;
-                                if items.len() > frame.choice_start_inlines
-                                    || handled_alt_counter(ctx.stats) > frame.choice_start_handled
-                                {
-                                    frame.choice_yielded = true;
-                                }
-                            }
-                        }
-                        b"AlternateContent" => {
-                            alt_stack.pop();
-                        }
+                        b"Choice" | b"Fallback" => ctx.close_branch(items.len()),
+                        b"AlternateContent" => ctx.close_alternate(),
                         _ => {}
                     }
                 }
@@ -549,21 +518,4 @@ fn parse_sect_pr(
         }
     }
     Ok(())
-}
-
-struct AltContentFrame {
-    in_choice: bool,
-    choice_start_images: usize,
-    choice_start_inlines: usize,
-    choice_start_handled: usize,
-    choice_yielded: bool,
-}
-
-fn handled_alt_counter(stats: &DocxStats) -> usize {
-    stats
-        .text_boxes_dropped
-        .saturating_add(stats.shapes_omitted)
-        .saturating_add(stats.unsupported_media_count)
-        .saturating_add(stats.corrupt_media_count)
-        .saturating_add(stats.equations_flattened)
 }

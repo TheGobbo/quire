@@ -671,6 +671,14 @@ pub enum WarningDetail {
         original_columns: usize,
         max_columns: usize,
     },
+    /// A footnote or endnote reference whose note the document lacks, or that names none (`id` is
+    /// `None`).
+    DocxUnresolvedNote {
+        endnote: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
+        id: Option<String>,
+    },
     DocxTrackChangesResolved {
         insertions: usize,
         deletions: usize,
@@ -1047,6 +1055,7 @@ impl WarningDetail {
             | Self::MarkdownUnresolvedFootnote { .. }
             | Self::MarkdownMalformedFrontmatter
             | Self::MarkdownComplexTableTruncated { .. }
+            | Self::DocxUnresolvedNote { .. }
             | Self::DocxTrackChangesResolved { .. }
             | Self::DocxCommentsOmitted { .. }
             | Self::DocxHeadersFootersOmitted { .. }
@@ -1570,10 +1579,10 @@ impl StructuredWarning {
         )
     }
 
-    pub fn epub_rtl_direction_conflict() -> Self {
+    pub fn import_rtl_direction_conflict() -> Self {
         Self::new(
             WarningCode::General,
-            "EPUB OPF spine declares page-progression-direction='ltr', conflicting with RTL content; Quire defaults to RTL text and right-bound pages".into(),
+            "the source binds its pages on the left, but its text runs from right to left; the book starts with right-to-left text and right-bound pages".into(),
             Some(WarningDetail::EpubRtlDirectionConflict),
         )
     }
@@ -1710,6 +1719,16 @@ impl StructuredWarning {
                 original_columns,
                 max_columns,
             }),
+        )
+    }
+
+    pub fn docx_unresolved_note(path: &str, endnote: bool, id: Option<String>) -> Self {
+        let kind = if endnote { "endnote" } else { "footnote" };
+        let name = id.as_ref().map(|id| format!(" '{id}'")).unwrap_or_default();
+        Self::new(
+            WarningCode::General,
+            format!("{path}: unresolved {kind} reference{name} was omitted"),
+            Some(WarningDetail::DocxUnresolvedNote { endnote, id }),
         )
     }
 
@@ -3833,6 +3852,7 @@ mod tests {
             ("docx_symbols_omitted", false),
             ("docx_text_boxes_dropped", false),
             ("docx_text_casing_flattened", false),
+            ("docx_unresolved_note", false),
             ("docx_track_changes_resolved", false),
             ("docx_unsupported_media", false),
             ("drawn_small_caps", true),
@@ -4261,6 +4281,14 @@ mod tests {
             WarningDetail::MarkdownComplexTableTruncated {
                 original_columns: 100,
                 max_columns: 64,
+            },
+            WarningDetail::DocxUnresolvedNote {
+                endnote: true,
+                id: Some("7".into()),
+            },
+            WarningDetail::DocxUnresolvedNote {
+                endnote: false,
+                id: None,
             },
             WarningDetail::DocxTrackChangesResolved {
                 insertions: 3,

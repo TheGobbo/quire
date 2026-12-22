@@ -1077,6 +1077,13 @@ function formatWarningDetail(detail: WarningDetail, i18n: WarningI18n): string {
         original: fi(detail.original_columns),
         max: fi(detail.max_columns),
       });
+    case 'docx_unresolved_note':
+      if (detail.id == null) {
+        return t(detail.endnote ? 'warn.docxUnresolvedEndnoteNoId' : 'warn.docxUnresolvedFootnoteNoId');
+      }
+      return t(detail.endnote ? 'warn.docxUnresolvedEndnote' : 'warn.docxUnresolvedFootnote', {
+        id: detail.id,
+      });
     case 'docx_track_changes_resolved':
       return t('warn.docxTrackChangesResolved', {
         insertions: fi(detail.insertions),

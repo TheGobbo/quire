@@ -92,6 +92,8 @@ pub fn duplicate_leading_heading_range(
     if blocks.len() >= 2
         && let Some(first) = block_heading_plain_text(&blocks[0], 120)
         && let Some(second) = block_heading_plain_text(&blocks[1], 140)
+        && is_title_line(&blocks[0], &first, title)
+        && is_title_line(&blocks[1], &second, title)
     {
         let has_heading = matches!(
             (&blocks[0], &blocks[1]),
@@ -99,9 +101,8 @@ pub fn duplicate_leading_heading_range(
         );
         let repeats_title = if has_heading {
             let combined = normalize_heading_compare(&format!("{first} {second}"));
-            !combined.is_empty()
-                && (combined == norm_title
-                    || headings_differ_only_by_chapter_label(&combined, &norm_title, true))
+            combined == norm_title
+                || headings_differ_only_by_chapter_label(&combined, &norm_title, true)
         } else {
             paragraph_repeats_title(&format!("{first} {second}"), title)
         };
@@ -152,10 +153,13 @@ pub fn duplicate_leading_heading_range(
     }
 
     // 3. Also strip a duplicate `Block::Heading` appearing immediately after chapter-opening
-    //    epigraphs or illustrations (e.g. `<blockquote class="epigraph">...</blockquote><h1 id="h1">Chapter 1</h1>`).
-    let first_non_opener = blocks
-        .iter()
-        .position(|b| !matches!(b, Block::BlockQuote(_) | Block::Image { .. }));
+    //    epigraphs, illustrations, or lines of ornaments
+    //    (e.g. `<blockquote class="epigraph">...</blockquote><h1 id="h1">Chapter 1</h1>`).
+    let first_non_opener = blocks.iter().position(|b| {
+        !matches!(b, Block::BlockQuote(_) | Block::Image { .. })
+            && block_heading_plain_text(b, 200)
+                .is_none_or(|text| !normalize_heading_compare(&text).is_empty())
+    });
     if let Some(idx) = first_non_opener
         && idx > 0
         && let Block::Heading { content, .. } = &blocks[idx]
@@ -172,6 +176,17 @@ pub fn duplicate_leading_heading_range(
         }
     }
     None
+}
+
+/// Whether `block`, which reads `text`, can be one of the two lines that `title` is split over.
+/// A line that folds to nothing, such as one of ornaments, gives the title no word, so it is text
+/// of its own. No title keeps the reading of a ruby, so a paragraph with one also has to stand in
+/// the title word for word.
+fn is_title_line(block: &Block, text: &str, title: &str) -> bool {
+    let has_reading = matches!(block, Block::Paragraph { content, .. }
+        if any_inline(content, |i| matches!(i, Inline::Ruby { .. })));
+    !normalize_heading_compare(text).is_empty()
+        && (!has_reading || collapse_ws(title).contains(&collapse_ws(text)))
 }
 
 /// Whether paragraph text repeats `title` exactly, spaces collapsed.
@@ -375,12 +390,17 @@ pub fn is_text_scene_break(plain: &str) -> bool {
 /// Whether `inlines` hold a ruby or a footnote at any depth. A line of ornaments that does is never
 /// a scene break, which could keep neither.
 pub fn has_ruby_or_footnote(inlines: &[Inline]) -> bool {
-    inlines.iter().any(|inline| match inline {
-        Inline::Ruby { .. } | Inline::Footnote(_) => true,
-        Inline::Emphasis(children) | Inline::Strong(children) => has_ruby_or_footnote(children),
-        Inline::Text(_) | Inline::Superscript(_) | Inline::Subscript(_) | Inline::LineBreak => {
-            false
-        }
+    any_inline(inlines, |i| {
+        matches!(i, Inline::Ruby { .. } | Inline::Footnote(_))
+    })
+}
+
+/// Whether `test` holds for one of `inlines`, at any depth of styles.
+fn any_inline(inlines: &[Inline], test: fn(&Inline) -> bool) -> bool {
+    inlines.iter().any(|inline| {
+        test(inline)
+            || matches!(inline, Inline::Emphasis(children) | Inline::Strong(children)
+                if any_inline(children, test))
     })
 }
 
@@ -801,5 +821,45 @@ mod tests {
             duplicate_leading_heading_range(&split_exact, "Chapter 1: Loomings"),
             Some(0..2)
         );
+    }
+
+    /// Two lines are removed as one title only when both give it words. A line of ornaments beside
+    /// a heading stays, and so does a reading over words that the title spells another way.
+    #[test]
+    fn a_split_title_takes_only_the_lines_that_it_spells_out() {
+        use super::duplicate_leading_heading_range;
+        use crate::model::{Block, Inline};
+
+        let h1 = |s: &str| Block::heading(1, vec![Inline::Text(s.into())]);
+        let p = |s: &str| Block::paragraph(vec![Inline::Text(s.into())]);
+        let ruby = |s: &str| {
+            Block::paragraph(vec![Inline::Strong(vec![Inline::Ruby {
+                base: s.into(),
+                annotation: "pause".into(),
+            }])])
+        };
+        let split = "Chapter 1: The Arrival";
+        for (lines, title, removed) in [
+            ([h1("First"), ruby("· · ·")], "First", Some(0..1)),
+            ([ruby("· · ·"), h1("First")], "First", Some(1..2)),
+            ([h1("First"), p("— — —")], "First", Some(0..1)),
+            ([p("— — —"), h1("First")], "First", Some(1..2)),
+            ([h1("First"), h1("...")], "First", Some(0..1)),
+            ([h1("..."), h1("First")], "First", Some(1..2)),
+            ([h1("Chapter 1"), h1("The Arrival")], split, Some(0..2)),
+            ([h1("Chapter 1."), p("The arrival")], split, Some(0..2)),
+            ([p("Chapter 1"), h1("THE ARRIVAL")], split, Some(0..2)),
+            ([h1("Chapter 1"), ruby("The Arrival")], split, Some(0..2)),
+            ([h1("Chapter 1"), ruby("The arrival!")], split, None),
+            ([ruby("CHAPTER 1"), h1("The Arrival")], split, None),
+        ] {
+            let mut blocks = lines.to_vec();
+            blocks.push(p("Body."));
+            assert_eq!(
+                duplicate_leading_heading_range(&blocks, title),
+                removed,
+                "{lines:?}"
+            );
+        }
     }
 }

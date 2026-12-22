@@ -70,7 +70,7 @@ record of finished work here. New features go in [docs/IDEAS.md](docs/IDEAS.md).
   imported fonts.
 - **Fuzz the importers.** Use `cargo-fuzz` (needs nightly) on `.quire`, EPUB, and fonts first, then DOCX and
   PDF. Confirm each crash in a release build (`DA-11`).
-- **Text that stays English or reads badly.** 18 warnings built with `StructuredWarning::general`, the Typst
+- **Text that stays English or reads badly.** 17 warnings built with `StructuredWarning::general`, the Typst
   text inside the dropped content message, four strings with "(s)", field names without a label (image
   framing, `drop_cap.gap_mm`, `front_flyleaves`, `chapter_overrides`), and "entered" in the caption
   length message.

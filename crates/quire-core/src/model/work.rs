@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use crate::warning_classify::StructuredWarning;
 
 use super::PhysicalBook;
-use super::language::{names_no_language, primary_lang_subtag};
+use super::language::{is_rtl_language, names_no_language, primary_lang_subtag};
 use super::layout::{LayoutSpec, PageDirection, SourceWritingMode};
 
 /// Maximum literary tree nesting depth permitted across all importers and `.quire` archives
@@ -1116,6 +1116,15 @@ impl Work {
         .into_iter()
         .flatten()
         .find(|lang| !names_no_language(lang))
+    }
+
+    /// Whether a new book of this work starts with right-to-left text and its spine on the right:
+    /// the source runs its lines that way, or its language does. A side that the source names
+    /// changes neither, so an importer reports one that differs
+    /// ([`crate::importer::report_binding_conflict`]).
+    pub fn starts_right_to_left(&self) -> bool {
+        self.source_writing_mode == Some(SourceWritingMode::HorizontalRtl)
+            || self.effective_language().is_some_and(is_rtl_language)
     }
 
     /// The language a volume is set in: the binder's override, else the manuscript's own.

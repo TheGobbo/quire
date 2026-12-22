@@ -2107,3 +2107,51 @@ fn a_first_paragraph_is_removed_only_when_it_repeats_the_title_exactly_and_is_re
         }
     });
 }
+
+/// A line of ornaments with a reading is text on either side of the heading that repeats the
+/// title, so only the heading goes. A title set on two lines goes whole.
+#[test]
+fn ornaments_with_a_reading_stay_beside_the_heading_that_repeats_the_title() {
+    let ornaments = "<p><ruby>· · ·<rt>pause</rt></ruby></p>";
+    let pause = Block::paragraph(vec![Inline::Ruby {
+        base: "· · ·".into(),
+        annotation: "pause".into(),
+    }]);
+    let prose = Block::paragraph(vec![Inline::Text("Body".into())]);
+    for (title, opening, expected) in [
+        (
+            "First",
+            format!("<h1>First</h1>{ornaments}"),
+            vec![pause.clone(), prose.clone()],
+        ),
+        (
+            "First",
+            format!("{ornaments}<h1>First</h1>"),
+            vec![pause, prose.clone()],
+        ),
+        (
+            "Chapter 1: The Arrival",
+            "<h1>Chapter 1</h1><h2>The Arrival</h2>".into(),
+            vec![prose],
+        ),
+    ] {
+        let book = Book::new(
+            &[
+                ("c1.xhtml", &body(&format!("{opening}<p>Body</p>"))),
+                ("c2.xhtml", &body("<h1>Two</h1><p>Second.</p>")),
+            ],
+            vec![e(1, title, "c1.xhtml"), e(1, "Two", "c2.xhtml")],
+            TocDoc::Nav,
+        );
+        let work = import(&book, StructurePolicy::Auto);
+        assert_eq!(work.tree[0].title, title);
+        assert_eq!(work.tree[0].blocks, expected, "{opening}");
+        assert!(
+            !work.structured_import_warnings.iter().any(|w| matches!(
+                w.detail,
+                Some(WarningDetail::ImportTitleParagraphRemoved { .. })
+            )),
+            "{opening}"
+        );
+    }
+}

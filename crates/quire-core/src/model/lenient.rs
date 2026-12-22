@@ -387,6 +387,8 @@ impl Compound for WarningDetail {
             words: usize,
             policy: StructurePolicy,
             present_levels: Vec<u8>,
+            endnote: bool,
+            id: String,
         );
         Ok(match kind.as_deref() {
             Some("epub_drm_detected") => Some(WarningDetail::EpubDrmDetected),
@@ -492,6 +494,9 @@ impl Compound for WarningDetail {
                             max_columns,
                         }
                     })
+            }
+            Some("docx_unresolved_note") => {
+                endnote.map(|endnote| WarningDetail::DocxUnresolvedNote { endnote, id })
             }
             Some("docx_track_changes_resolved") => {
                 insertions.zip(deletions).map(|(insertions, deletions)| {

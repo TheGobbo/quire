@@ -24,7 +24,9 @@ use quire_core::importer::zip_io::{
     ZipBudget, ZipIndex, decode_xml_bytes, is_xhtml_media_type, parent_dir, read_zip_into,
     read_zip_string,
 };
-use quire_core::importer::{ImportContext, ImportError, Importer, TocResolution};
+use quire_core::importer::{
+    ImportContext, ImportError, Importer, TocResolution, report_binding_conflict,
+};
 use quire_core::model::{
     AssetId, Block, LiteraryNode, NodeId, NodeKind, PageDirection, SourceFormat, SourceWritingMode,
     TextDirection, Work, is_rtl_language, names_no_language, primary_lang_subtag,
@@ -713,16 +715,13 @@ impl Importer for EpubImporter {
             || is_rtl_language(&eff_lang)
         {
             work.source_writing_mode = Some(SourceWritingMode::HorizontalRtl);
-            if opf.page_progression_direction == Some(PageDirection::Ltr) {
-                import_warnings
-                    .push_structured_summary(StructuredWarning::epub_rtl_direction_conflict());
-            }
         } else if ltr_files > 0
             || opf.primary_writing_mode == Some(SourceWritingMode::HorizontalLtr)
             || opf.page_progression_direction == Some(PageDirection::Ltr)
         {
             work.source_writing_mode = Some(SourceWritingMode::HorizontalLtr);
         }
+        report_binding_conflict(&work, import_warnings);
 
         if untitled_chapter_count > 0 || untitled_part_count > 0 {
             import_warnings.push_structured_summary(StructuredWarning::import_untitled_headings(

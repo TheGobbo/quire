@@ -17,6 +17,8 @@ mod trip;
 use std::sync::OnceLock;
 
 use audit::Audit;
+use quire_core::diagnostics::WarningDetail;
+use quire_core::model::{PageDirection, SourceWritingMode};
 use quire_core::testkit::book_diff::assert_same_book;
 use trip::{Chapters, Format};
 
@@ -77,6 +79,41 @@ fn a_paragraph_of_ornaments_stays_text_beside_the_scene_breaks() {
                 book.work().expect("literary"),
                 trip.project.work().expect("literary"),
             );
+        }
+    }
+}
+
+/// Right-to-left text starts bound on the right in every format, also when the file binds it on
+/// the left. The import says so, and the next file names the side that the book now has. Text that
+/// runs another way keeps its side without a warning.
+#[test]
+fn a_left_binding_against_right_to_left_text_is_reported_by_every_import() {
+    use PageDirection::{Ltr, Rtl};
+
+    for (language, writing_mode, side) in [
+        ("ar", SourceWritingMode::HorizontalRtl, Rtl),
+        ("ja", SourceWritingMode::VerticalRl, Ltr),
+        ("en", SourceWritingMode::HorizontalLtr, Ltr),
+    ] {
+        let mut book = books::bound_on(Ltr, language, writing_mode);
+        book.volumes[0].layout.page_direction = Ltr;
+        book.volumes[0].imposition.page_direction = Ltr;
+        for format in Format::MANUSCRIPT {
+            let mut project = book.clone();
+            for conflicts in [usize::from(side == Rtl), 0] {
+                project = trip::chain(&project, &[format], Chapters::Printed).project;
+                let reported = project
+                    .work()
+                    .expect("literary")
+                    .structured_import_warnings
+                    .iter()
+                    .filter(|w| w.detail == Some(WarningDetail::EpubRtlDirectionConflict))
+                    .count();
+                assert_eq!(reported, conflicts, "{language} {}", format.name());
+                let volume = &project.volumes[0];
+                assert_eq!(volume.layout.page_direction, side, "{language}");
+                assert_eq!(volume.imposition.page_direction, side, "{language}");
+            }
         }
     }
 }

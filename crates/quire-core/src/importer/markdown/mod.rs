@@ -13,7 +13,9 @@ use crate::importer::zip_io::{
     ZipIndex, decode_text_bytes, has_zip_magic, is_decodable_text_bytes, read_zip_into,
     sanitized_filename_stem,
 };
-use crate::importer::{ImportContext, ImportError, ImportStructureReason, Importer};
+use crate::importer::{
+    ImportContext, ImportError, ImportStructureReason, Importer, report_binding_conflict,
+};
 use crate::model::{
     AssetId, AssetStore, Inline, PageDirection, SourceFormat, SourceWritingMode, Work,
     WorkMetadata, is_rtl_language,
@@ -299,6 +301,7 @@ fn import_markdown_bytes(
         structure_decision: Some(Box::new(built.decision)),
         ..Work::default()
     };
+    report_binding_conflict(&work, ctx.warnings);
     Ok(work)
 }
 
@@ -838,6 +841,13 @@ Third body paragraph.
             assert_eq!(work.tree.len(), 1, "{keys}");
             assert_eq!(work.source_page_direction, binding, "{keys}");
             assert_eq!(work.source_writing_mode, writing_mode, "{keys}");
+            let reported = work
+                .structured_import_warnings
+                .iter()
+                .filter(|w| w.detail == Some(WarningDetail::EpubRtlDirectionConflict))
+                .count();
+            let conflict = writing_mode == Some(HorizontalRtl) && binding == Some(Ltr);
+            assert_eq!(reported, usize::from(conflict), "{keys}");
         }
     }
 

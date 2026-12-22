@@ -14,7 +14,9 @@ use quire_core::importer::outline::emit_structure_decision_warnings;
 use quire_core::importer::zip_io::{
     ZipIndex, has_zip_magic, read_zip_string, sanitized_filename_stem,
 };
-use quire_core::importer::{ImportContext, ImportError, ImportStructureReason, Importer};
+use quire_core::importer::{
+    ImportContext, ImportError, ImportStructureReason, Importer, report_binding_conflict,
+};
 use quire_core::model::{
     AssetStore, PageDirection, SourceFormat, SourceWritingMode, Work, WorkMetadata, is_rtl_language,
 };
@@ -490,6 +492,7 @@ impl Importer for DocxImporter {
             structure_decision: Some(Box::new(built.decision)),
             ..Work::default()
         };
+        report_binding_conflict(&work, ctx.warnings);
         Ok(work)
     }
 }
