@@ -278,6 +278,37 @@ describe('createStudioStore (lifecycle & capabilities)', () => {
     handle.dispose();
   });
 
+  it.each(['navigation', 'history'])('closes the Format Guide when %s leaves Studio', (via) => {
+    const handle = createStudioStore();
+    const state = handle.store.getState;
+    try {
+      state().setFormatGuideOpen(true);
+      state().syncRouteFromLocation('/studio');
+      expect(state().formatGuideOpen).toBe(true);
+      if (via === 'history') state().syncRouteFromLocation('/download');
+      else state().setRoute('download');
+      expect(state().formatGuideOpen).toBe(false);
+      state().setRoute('studio');
+      expect(state().formatGuideOpen).toBe(false);
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  it.each(['diagnostics', 'memory'] as const)('lets Settings reopen the Format Guide after a jump to %s', (focus) => {
+    const handle = createStudioStore();
+    const state = handle.store.getState;
+    try {
+      state().setFormatGuideOpen(true);
+      state().openSettingsAt(focus);
+      expect(state()).toMatchObject({ settingsOpen: true, settingsFocus: focus, formatGuideOpen: false });
+      state().setFormatGuideOpen(true);
+      expect(state()).toMatchObject({ settingsOpen: true, formatGuideOpen: true });
+    } finally {
+      handle.dispose();
+    }
+  });
+
   it('tracks downloadOpenedFromStudio across direct /download visits and in-app Studio navigation', () => {
     const direct = createStudioStore({
       getPathname: () => '/download',

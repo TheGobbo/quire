@@ -191,6 +191,27 @@ describe('en.json', () => {
 });
 
 describe('translated Studio catalogs', () => {
+  it('scopes the Format Guide import summary to rich manuscript formats', () => {
+    for (const [code, raw] of studio) {
+      const summary = (raw as Record<string, string>)['canvas.formatGuideSummary'];
+      for (const format of ['EPUB', 'Word', 'Markdown', 'HTML']) {
+        expect(summary, code).toContain(format);
+      }
+    }
+  });
+
+  it('names front and back matter consistently in the Format Guide and Word export note', () => {
+    for (const [code, raw] of studio) {
+      const catalog = raw as Record<string, string>;
+      const section = code === 'en'
+        ? 'front and back matter'
+        : catalog['bookOpt.sectionBookPages'].toLocaleLowerCase(code);
+      for (const key of ['canvas.formatGuideLayoutDetails', 'exportManuscript.note.docx']) {
+        expect(catalog[key].toLocaleLowerCase(code), `${code} ${key}`).toContain(section);
+      }
+    }
+  });
+
   it('names the paragraph actions in accessible labels, tips, conflicts and guided edits', () => {
     for (const [code, raw] of studio) {
       const catalog = raw as Record<string, string>;

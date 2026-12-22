@@ -2527,7 +2527,7 @@
   "canvas.formatGuideToggle": "Guide des formats",
   "canvas.formatGuideTitle": "Formats d’importation et d’exportation",
   "canvas.formatGuideImport": "Importer un manuscrit",
-  "canvas.formatGuideSummary": "Quire conserve le texte, les parties, les chapitres, les sous-titres, le gras, l’italique, les notes de bas de page, les listes simples, les tableaux et les images. L’onglet Mise en page règle l’impression. Les polices, corps, couleurs, espacements, en-têtes et folios d’origine sont ignorés.",
+  "canvas.formatGuideSummary": "Pour les fichiers EPUB, Word, Markdown et HTML, Quire conserve le texte, les parties, les chapitres, les sous-titres, le gras, l’italique, les notes de bas de page, les listes simples, les tableaux et les images. L’onglet Mise en page règle l’impression. Les polices, corps, couleurs, espacements, en-têtes et folios d’origine sont ignorés.",
   "canvas.formatGuideEpub": "Importe chapitres, notes de bas de page et images intégrées.",
   "canvas.formatGuidePdf": "Garde les pages en l’état pour l’imposition. Aplatissez d’abord les formulaires et les annotations.",
   "canvas.formatGuideDocx": "Utilisez Titre 1 pour les chapitres, ou Titre 1 pour les parties et Titre 2 pour les chapitres. Utilisez les puces, la numérotation et l’alignement de paragraphe de Word. Les listes passent à un seul niveau. Les commentaires et zones de texte sont ignorés. Enregistrez d’abord les fichiers .doc, .docm ou .odt en .docx.",

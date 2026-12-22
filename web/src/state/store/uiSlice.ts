@@ -261,6 +261,16 @@ export function createUiSlice(
     return tracked;
   };
 
+  const changeRoute = (route: AppRoute) => {
+    const previous = get().route;
+    if (previous === route) return;
+    set({
+      route,
+      downloadOpenedFromStudio: previous === 'studio' && route === 'download',
+      formatGuideOpen: false,
+    });
+  };
+
   /**
    * Selects `tab` and the view it pairs with. Only a tab the user chose unfolds a folded ribbon:
    * a view switch (Text, Spread, Sheets) changes the tab but leaves the ribbon as the user set it.
@@ -309,11 +319,7 @@ export function createUiSlice(
     },
 
     setRoute: (next: AppRoute) => {
-      set((s) => ({
-        route: next,
-        downloadOpenedFromStudio:
-          next === 'download' ? s.route === 'studio' || s.downloadOpenedFromStudio : false,
-      }));
+      changeRoute(next);
       const studioPath = get().client?.info.mode === 'local_native' ? '/' : '/studio';
       const targetPath = next === 'download' ? '/download' : studioPath;
       if (deps.getPathname() !== targetPath) {
@@ -322,12 +328,7 @@ export function createUiSlice(
     },
 
     syncRouteFromLocation: (pathname: string) => {
-      const next: AppRoute = isDownloadPathname(pathname) ? 'download' : 'studio';
-      set((s) => ({
-        route: next,
-        downloadOpenedFromStudio:
-          next === 'download' ? s.route === 'studio' || s.downloadOpenedFromStudio : false,
-      }));
+      changeRoute(isDownloadPathname(pathname) ? 'download' : 'studio');
     },
 
     setRibbonCollapsed: (collapsed: boolean) => {
@@ -892,7 +893,8 @@ export function createUiSlice(
     dismissToast: h.dismissToast,
     setToastsPaused: h.setToastsPaused,
 
-    openSettingsAt: (focus) => set({ settingsFocus: focus, settingsOpen: true, ribbonSheetOpen: false }),
+    openSettingsAt: (focus) =>
+      set({ settingsFocus: focus, settingsOpen: true, ribbonSheetOpen: false, formatGuideOpen: false }),
     openDiagnostics: () => get().openSettingsAt('diagnostics'),
     setSettingsFocus: (focus) => set({ settingsFocus: focus }),
     clearProblemLog: () => {

@@ -87,20 +87,18 @@ export function StudioLanding({ fileDragActive }: { fileDragActive: boolean }) {
               {usageLine}
             </p>
             <div className={styles.actions}>
-              {model.head.formatGuide && (
-                <QButton
-                  variant={firstVisit ? 'secondary' : 'ghost'}
-                  size="sm"
-                  icon={<FileText size={16} />}
-                  className={firstVisit ? undefined : styles.quiet}
-                  ariaLabel={t('canvas.formatGuideToggle')}
-                  title={t('canvas.formatGuideTitle')}
-                  testId="welcome-format-guide-toggle"
-                  onClick={() => setFormatGuideOpen(true)}
-                >
-                  <span className={firstVisit ? undefined : styles.actionLabel}>{t('canvas.formatGuideToggle')}</span>
-                </QButton>
-              )}
+              <QButton
+                variant={firstVisit ? 'secondary' : 'ghost'}
+                size="sm"
+                icon={<FileText size={16} />}
+                className={firstVisit ? undefined : styles.quiet}
+                ariaLabel={t('canvas.formatGuideToggle')}
+                title={t('canvas.formatGuideTitle')}
+                testId="welcome-format-guide-toggle"
+                onClick={() => setFormatGuideOpen(true)}
+              >
+                <span className={firstVisit ? undefined : styles.actionLabel}>{t('canvas.formatGuideToggle')}</span>
+              </QButton>
               {model.head.tutorial && (
                 <QButton
                   variant="ghost"

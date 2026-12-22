@@ -41,7 +41,7 @@ describe('deriveLanding mode', () => {
     expect(m.mode).toBe('first-visit');
     expect(m.tutorial).toBe('start');
     expect(m.trailing).toBe('import');
-    expect(m.head).toEqual({ formatGuide: true, tutorial: false, manage: false });
+    expect(m.head).toEqual({ tutorial: false, manage: false });
     expect(deriveLanding(input({ entries: entries(1) })).mode).toBe('shelf');
     for (const bookId of ['', 'deleted-elsewhere']) {
       expect(deriveLanding(input({ progress: progress('done', bookId) }))).toEqual(m);
@@ -74,7 +74,7 @@ describe('deriveLanding tutorial', () => {
     const m = deriveLanding(input({ entries: entries(3), progress: progress('active', 'b2') }));
     expect(m.tutorial).toBe('active');
     expect(ids(m)).toEqual(['b1', 'b3']);
-    expect(m.head).toEqual({ formatGuide: true, tutorial: false, manage: true });
+    expect(m.head).toEqual({ tutorial: false, manage: true });
     const alone = deriveLanding(input({ entries: entries(1), progress: progress('active', 'b1') }));
     expect(alone.head.manage).toBe(false);
   });
@@ -89,7 +89,7 @@ describe('deriveLanding tutorial', () => {
     const m = deriveLanding(input({ entries: entries(3), progress: progress('done', 'b2') }));
     expect(m.tutorial).toBeNull();
     expect(m.books.map((b) => b.cover)).toEqual(['leaf', 'tutorial', 'leaf']);
-    expect(m.head).toEqual({ formatGuide: true, tutorial: true, manage: true });
+    expect(m.head).toEqual({ tutorial: true, manage: true });
   });
 
   it('gives every book a leaf when the tutorial is active', () => {
@@ -189,7 +189,6 @@ describe('deriveLanding grid budget', () => {
                 recoveredDraft: draftEntry ? { ...draftEntry, afterOom } : null,
               }),
             );
-            expect(m.head.formatGuide).toBe(true);
             const cells =
               m.books.length + (m.viewAll ? 1 : 0) + (m.tutorial === 'active' ? 1 : 0) + 1;
             if (m.mode === 'shelf') expect(cells).toBeLessThanOrEqual(SHELF_CELLS);
@@ -218,7 +217,7 @@ describe('deriveLanding trailing cell and head actions', () => {
 
   it('offers Manage but no Tutorial when the browser shelf is full', () => {
     const m = deriveLanding(input({ entries: entries(12), usage: { atCapacity: true } }));
-    expect(m.head).toEqual({ formatGuide: true, tutorial: false, manage: true });
+    expect(m.head).toEqual({ tutorial: false, manage: true });
   });
 
   it('keeps Tutorial on a full native library', () => {
@@ -236,7 +235,7 @@ describe('deriveLanding trailing cell and head actions', () => {
         usage: { atCapacity: true },
       }),
     );
-    expect(m.head).toEqual({ formatGuide: true, tutorial: false, manage: true });
+    expect(m.head).toEqual({ tutorial: false, manage: true });
   });
 
   it('offers no Manage without entries', () => {
