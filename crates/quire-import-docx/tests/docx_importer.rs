@@ -4584,26 +4584,91 @@ fn count_pictures(work: &Work) -> usize {
     blocks.filter(|b| matches!(b, Block::Image { .. })).count()
 }
 
+/// The formats of the pictures that the import could not show, and how many there are.
+fn unsupported_pictures(work: &Work) -> Option<(&str, usize)> {
+    work.structured_import_warnings
+        .iter()
+        .find_map(|w| match &w.detail {
+            Some(WarningDetail::DocxUnsupportedMedia { formats, count }) => {
+                Some((formats.as_str(), *count))
+            }
+            _ => None,
+        })
+}
+
+const REMOTE_PICTURE: &str = "https://example.com/map.png";
+
+fn drawing(uri: &str, blip: &str) -> String {
+    format!(
+        r#"<w:drawing><wp:inline><wp:docPr id="1" descr="A map"/><a:graphic><a:graphicData uri="{uri}"><pic:pic><pic:blipFill><a:blip {blip}/></pic:blipFill></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing>"#
+    )
+}
+
+fn picture(blip: &str) -> String {
+    drawing("picture", blip)
+}
+
+fn vml_picture(id: &str) -> String {
+    format!(r#"<w:pict><v:shape><v:imagedata {id}/></v:shape></w:pict>"#)
+}
+
+/// One `mc:AlternateContent` that holds `forms`, the last of them as its `mc:Fallback`.
+fn alternate(forms: &[String]) -> String {
+    let (fallback, choices) = forms.split_last().expect("a fallback");
+    let choices: String = choices
+        .iter()
+        .map(|form| format!(r#"<mc:Choice Requires="wps">{form}</mc:Choice>"#))
+        .collect();
+    format!(
+        "<mc:AlternateContent>{choices}<mc:Fallback>{fallback}</mc:Fallback></mc:AlternateContent>"
+    )
+}
+
+fn in_run(content: &str) -> String {
+    format!("<w:r>{content}</w:r>")
+}
+
+fn in_paragraph(content: &str) -> String {
+    format!("<w:p>{content}</w:p>")
+}
+
+/// One body for each place where `forms`, each the content of a run, can stand as the forms of one
+/// thing: inside a run, between runs, and between paragraphs.
+fn alternate_at_every_level(forms: &[String]) -> [String; 3] {
+    let runs: Vec<String> = forms.iter().map(|form| in_run(form)).collect();
+    let paragraphs: Vec<String> = runs.iter().map(|run| in_paragraph(run)).collect();
+    [
+        in_paragraph(&in_run(&alternate(forms))),
+        in_paragraph(&alternate(&runs)),
+        alternate(&paragraphs),
+    ]
+}
+
+/// Imports `body` with one relationship for each way that a picture can turn out.
+fn import_with_pictures(body: &str) -> Work {
+    let mut builder = DocxBuilder::new();
+    builder.add_entry("word/media/good.png", tiny_png());
+    builder.add_entry("word/media/bad.png", b"no picture".to_vec());
+    builder.add_entry("word/media/map.emf", b"EMF_BYTES".to_vec());
+    builder.add_doc_rel("rGood", TRANS_IMAGE_REL, "media/good.png", false);
+    builder.add_doc_rel("rBad", TRANS_IMAGE_REL, "media/bad.png", false);
+    builder.add_doc_rel("rEmf", TRANS_IMAGE_REL, "media/map.emf", false);
+    builder.add_doc_rel("rGone", TRANS_IMAGE_REL, "media/gone.png", false);
+    builder.add_doc_rel("rRemote", TRANS_IMAGE_REL, REMOTE_PICTURE, true);
+    DocxImporter
+        .import(&builder.build_with_body(body))
+        .expect("import docx")
+}
+
 /// Word writes one picture in several forms for older readers. It is lost only when no form gives
 /// it, and is then reported once, wherever in the paragraph the forms stand.
 #[test]
 fn docx_picture_in_several_forms_is_reported_once_when_every_form_fails() {
     const GONE: &str = "word/media/gone.png";
-    const REMOTE: &str = "https://example.com/map.png";
-    let drawing = |uri: &str, blip: &str| {
-        format!(
-            r#"<w:drawing><wp:inline><wp:docPr id="1" descr="A map"/><a:graphic><a:graphicData uri="{uri}"><pic:pic><pic:blipFill><a:blip {blip}/></pic:blipFill></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing>"#
-        )
-    };
-    let picture = |blip: &str| drawing("picture", blip);
-    let vml = |id: &str| format!(r#"<w:pict><v:shape><v:imagedata {id}/></v:shape></w:pict>"#);
-    let forms = |choice: &str, fallback: &str| {
-        format!(
-            r#"<mc:AlternateContent><mc:Choice Requires="wps">{choice}</mc:Choice><mc:Fallback>{fallback}</mc:Fallback></mc:AlternateContent>"#
-        )
-    };
+    let forms = |choice: &str, fallback: &str| alternate(&[choice.into(), fallback.into()]);
     let good = r#"r:embed="rGood""#;
     let gone = r#"r:embed="rGone""#;
+    let vml = vml_picture;
     let good_vml = vml(r#"r:id="rGood""#);
     for (choice, fallback, pictures, lost) in [
         // The second form gives the picture that the first one lacks.
@@ -4622,7 +4687,12 @@ fn docx_picture_in_several_forms_is_reported_once_when_every_form_fails() {
         (picture(""), vml(""), 0, vec!["A map"]),
         (picture(gone), vml(r#"r:id="rGone""#), 0, vec![GONE]),
         (picture(r#"r:embed="rBad""#), vml(""), 0, vec!["unreadable"]),
-        (picture(r#"r:link="rRemote""#), vml(""), 0, vec![REMOTE]),
+        (
+            picture(r#"r:link="rRemote""#),
+            vml(""),
+            0,
+            vec![REMOTE_PICTURE],
+        ),
         (String::new(), vml(""), 0, vec!["v:imagedata"]),
         (picture(""), String::new(), 0, vec!["A map"]),
         (forms(&picture(""), &vml("")), vml(""), 0, vec!["A map"]),
@@ -4630,29 +4700,177 @@ fn docx_picture_in_several_forms_is_reported_once_when_every_form_fails() {
         (picture(good), vml(""), 1, vec![]),
         (picture(good) + &picture(gone), good_vml, 1, vec![GONE]),
     ] {
-        let in_run = |content: &str| format!("<w:r>{content}</w:r>");
-        let in_paragraph = |content: &str| format!("<w:p>{content}</w:p>");
-        for body in [
-            in_paragraph(&in_run(&forms(&choice, &fallback))),
-            in_paragraph(&forms(&in_run(&choice), &in_run(&fallback))),
-            forms(
-                &in_paragraph(&in_run(&choice)),
-                &in_paragraph(&in_run(&fallback)),
-            ),
-        ] {
-            let mut builder = DocxBuilder::new();
-            builder.add_entry("word/media/good.png", tiny_png());
-            builder.add_entry("word/media/bad.png", b"no picture".to_vec());
-            builder.add_doc_rel("rGood", TRANS_IMAGE_REL, "media/good.png", false);
-            builder.add_doc_rel("rBad", TRANS_IMAGE_REL, "media/bad.png", false);
-            builder.add_doc_rel("rGone", TRANS_IMAGE_REL, "media/gone.png", false);
-            builder.add_doc_rel("rRemote", TRANS_IMAGE_REL, REMOTE, true);
-            let docx =
-                builder.build_with_body(&format!("<w:p><w:r><w:t>Before.</w:t></w:r></w:p>{body}"));
-            let work = DocxImporter.import(&docx).expect("import docx");
+        for body in alternate_at_every_level(&[choice, fallback]) {
+            let work =
+                import_with_pictures(&format!("<w:p><w:r><w:t>Before.</w:t></w:r></w:p>{body}"));
             assert_eq!(count_pictures(&work), pictures, "{body}");
             assert_eq!(lost_pictures(&work), lost, "{body}");
         }
+    }
+}
+
+/// A picture in a format that the book cannot show is a lost picture like any other: the next form
+/// gets its turn, and the format is reported only for the form that stands, or when none does.
+#[test]
+fn docx_picture_in_an_unsupported_format_gives_way_to_the_next_form() {
+    const GONE: &str = "word/media/gone.png";
+    const EMF: Option<(&str, usize)> = Some(("EMF", 1));
+    let good = picture(r#"r:embed="rGood""#);
+    let good_vml = vml_picture(r#"r:id="rGood""#);
+    let gone = picture(r#"r:embed="rGone""#);
+    let emf = picture(r#"r:embed="rEmf""#);
+    let emf_vml = vml_picture(r#"r:id="rEmf""#);
+    let none = String::new;
+    for (forms, pictures, lost, unsupported) in [
+        // A later form gives the picture.
+        (
+            vec![emf.clone(), good.clone(), good_vml.clone()],
+            1,
+            vec![],
+            None,
+        ),
+        (vec![emf.clone(), none(), good_vml.clone()], 1, vec![], None),
+        (
+            vec![alternate(&[emf.clone(), emf_vml.clone()]), good_vml.clone()],
+            1,
+            vec![],
+            None,
+        ),
+        // None gives it, and the first loss stands for them all.
+        (vec![emf.clone(), none()], 0, vec![], EMF),
+        (vec![none(), emf_vml.clone()], 0, vec![], EMF),
+        (vec![emf.clone(), emf_vml.clone()], 0, vec![], EMF),
+        (vec![emf.clone(), gone.clone()], 0, vec![], EMF),
+        (vec![gone, emf.clone()], 0, vec![GONE], None),
+        (
+            vec![alternate(&[emf.clone(), emf_vml]), none()],
+            0,
+            vec![],
+            EMF,
+        ),
+        // The first form stands with what it has, and says which picture it lacks.
+        (vec![good.clone() + &emf, good_vml], 1, vec![], EMF),
+        (
+            vec![format!("<w:t>Map</w:t>{emf}"), "<w:t>Map</w:t>".into()],
+            0,
+            vec![],
+            EMF,
+        ),
+    ] {
+        for body in alternate_at_every_level(&forms) {
+            // The outcome is the same whether or not the import has met the file before, and
+            // whatever paragraph comes before the forms.
+            for (before, met) in [
+                (in_paragraph("<w:r><w:t>Before.</w:t></w:r>"), 0),
+                (
+                    in_paragraph(&in_run(&format!("<w:t>Before.</w:t>{emf}"))),
+                    1,
+                ),
+                (
+                    in_paragraph(
+                        "<w:pPr><w:rPr><w:del/></w:rPr></w:pPr><w:r><w:t>Joined.</w:t></w:r>",
+                    ),
+                    0,
+                ),
+            ] {
+                let work = import_with_pictures(&format!("{before}{body}"));
+                assert_eq!(count_pictures(&work), pictures, "{before}{body}");
+                assert_eq!(lost_pictures(&work), lost, "{before}{body}");
+                let count = met + unsupported.map_or(0, |(_, count)| count);
+                assert_eq!(
+                    unsupported_pictures(&work),
+                    (count > 0).then_some(("EMF", count)),
+                    "{before}{body}"
+                );
+                let text: String = work.tree[0].blocks.iter().map(Block::plain_text).collect();
+                let has_text = body.contains("Map");
+                assert_eq!(
+                    text.matches("Map").count(),
+                    usize::from(has_text),
+                    "{before}{body}"
+                );
+            }
+        }
+    }
+}
+
+/// A paragraph that the import holds back, or joins to what comes before it, is content all the
+/// same, so the form that has it stands.
+#[test]
+fn docx_form_whose_paragraph_is_held_back_or_joined_is_taken_once() {
+    let deleted_mark = "<w:pPr><w:rPr><w:del/></w:rPr></w:pPr>";
+    let drop_cap = r#"<w:pPr><w:framePr w:dropCap="drop"/></w:pPr>"#;
+    let caption = r#"<w:pPr><w:pStyle w:val="Caption"/></w:pPr>"#;
+    let map = in_run("<w:t>Map</w:t>");
+    let before = "<w:r><w:t>Before.</w:t></w:r>";
+    let good = in_run(&picture(r#"r:embed="rGood""#));
+    for (first, form) in [
+        (before.to_string(), format!("{deleted_mark}{map}")),
+        (before.to_string(), format!("{drop_cap}{map}")),
+        (format!("{deleted_mark}{before}"), map.clone()),
+        (
+            format!("{deleted_mark}{before}"),
+            format!("{deleted_mark}{map}"),
+        ),
+        (good, format!("{caption}{map}")),
+    ] {
+        let form = in_paragraph(&form);
+        let body = in_paragraph(&first) + &alternate(&[form.clone(), form.clone(), form]);
+        let work = import_with_pictures(&body);
+        let text: String = work.tree[0].blocks.iter().map(Block::plain_text).collect();
+        assert_eq!(text.matches("Map").count(), 1, "{body}: {text}");
+    }
+}
+
+/// An `mc:AlternateContent` inside another one ends only itself, also where the import reads
+/// properties or nothing at all. The outer one still takes one form.
+#[test]
+fn docx_alternate_content_nested_anywhere_leaves_the_outer_one_open() {
+    let nested = alternate(&["<w:color/>".into(), "<w:color/>".into(), "<w:shd/>".into()]);
+    let content = format!("<w:t>Map</w:t>{}", picture(r#"r:embed="rGood""#));
+    let run = in_run(&content);
+    let runs = [
+        format!("<w:r><w:rPr>{nested}</w:rPr>{content}</w:r>"),
+        format!("<w:r><w:rPr><w:rPrChange>{nested}</w:rPrChange></w:rPr>{content}</w:r>"),
+        format!("<w:r>{nested}{content}</w:r>"),
+        format!("{nested}{run}"),
+        format!("<w:sdt><w:sdtPr>{nested}</w:sdtPr><w:sdtContent>{run}</w:sdtContent></w:sdt>"),
+        format!("<w:del>{nested}</w:del>{run}"),
+        format!("<m:oMath>{nested}</m:oMath>{run}"),
+        format!(
+            "<w:r><w:pict><v:textbox><w:txbxContent>{nested}</w:txbxContent></v:textbox></w:pict></w:r>{run}"
+        ),
+        format!("<w:r><w:drawing>{nested}</w:drawing></w:r>{run}"),
+    ];
+    let paragraph = in_paragraph(&run);
+    let table = |tbl: &str, row: &str, cell: &str| {
+        format!("<w:tbl>{tbl}<w:tr>{row}<w:tc>{cell}{paragraph}</w:tc></w:tr></w:tbl>")
+    };
+    let paragraphs = [
+        format!("<w:p><w:pPr>{nested}</w:pPr>{run}</w:p>"),
+        format!("<w:p><w:pPr><w:rPr>{nested}</w:rPr></w:pPr>{run}</w:p>"),
+        format!("<w:p><w:pPr><w:sectPr>{nested}</w:sectPr></w:pPr>{run}</w:p>"),
+        format!("<w:sectPr>{nested}</w:sectPr>{paragraph}"),
+        format!("{nested}{paragraph}"),
+        table(&format!("<w:tblPr>{nested}</w:tblPr>"), "", ""),
+        table("", &format!("<w:trPr>{nested}</w:trPr>"), ""),
+        table("", "", &format!("<w:tcPr>{nested}</w:tcPr>")),
+    ];
+    let in_every_form = |form: &String| alternate(&[form.clone(), form.clone(), form.clone()]);
+    let bodies = runs
+        .iter()
+        .flat_map(|run| {
+            [
+                in_paragraph(&in_every_form(run)),
+                in_every_form(&in_paragraph(run)),
+            ]
+        })
+        .chain(paragraphs.iter().map(in_every_form));
+    for body in bodies {
+        let work = import_with_pictures(&body);
+        let text: String = work.tree[0].blocks.iter().map(Block::plain_text).collect();
+        assert_eq!(text.matches("Map").count(), 1, "{body}");
+        assert_eq!(count_pictures(&work), 1, "{body}");
     }
 }
 

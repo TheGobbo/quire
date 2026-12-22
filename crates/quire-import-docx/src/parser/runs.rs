@@ -128,12 +128,12 @@ pub(super) fn parse_run<R: Read + std::io::Seek>(
                             skip_subtree(reader, depth, ctx.part_path, ctx.content_budget)?;
                         }
                     }
-                    b"AlternateContent" => ctx.open_alternate(),
-                    b"Choice" | b"Fallback" if ctx.alternate_is_settled() => {
+                    b"AlternateContent" => ctx.open_alternate(*depth),
+                    b"Choice" | b"Fallback" if ctx.branch_is_superseded(*depth) => {
                         skip_subtree(reader, depth, ctx.part_path, ctx.content_budget)?;
                     }
                     b"Choice" | b"Fallback" => {
-                        ctx.open_branch(out_images.len() + raw_pieces.len());
+                        ctx.open_branch(*depth, out_images.len() + raw_pieces.len());
                     }
                     b"footnoteReference" => {
                         if !field_suppresses_output(&ctx.field_stack)
@@ -271,16 +271,16 @@ pub(super) fn parse_run<R: Read + std::io::Seek>(
             Ok(Event::End(e)) => {
                 *depth = depth.saturating_sub(1);
                 let loc = local_name(e.name().into_inner());
-                if in_r_pr && loc == b"rPr" && *depth == run_depth {
-                    in_r_pr = false;
+                if in_r_pr {
+                    in_r_pr = !(loc == b"rPr" && *depth == run_depth);
                 } else {
                     match loc {
                         b"t" => in_text = false,
                         b"instrText" => in_instr_text = false,
                         b"Choice" | b"Fallback" => {
-                            ctx.close_branch(out_images.len() + raw_pieces.len());
+                            ctx.close_branch(*depth + 1, out_images.len() + raw_pieces.len());
                         }
-                        b"AlternateContent" => ctx.close_alternate(),
+                        b"AlternateContent" => ctx.close_alternate(*depth + 1),
                         _ => {}
                     }
                 }

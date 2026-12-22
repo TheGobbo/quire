@@ -5,7 +5,7 @@ mod paragraph;
 mod runs;
 mod tables;
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 use std::io::Read;
 
 use quick_xml::Reader;
@@ -30,7 +30,7 @@ use crate::styles::{QuireStyle, StyleSheet, parse_ooxml_bool};
 
 use alternate::AltContentFrame;
 use fields::{ActiveField, flush_unterminated_fields};
-use media::CachedMedia;
+use media::{CachedMedia, UnsupportedMedia};
 use paragraph::parse_body_paragraph;
 pub(crate) use runs::parse_paragraph_inlines_in_note;
 use runs::{
@@ -57,8 +57,7 @@ pub(crate) struct DocxStats {
     pub(crate) shapes_omitted: usize,
     pub(crate) equations_flattened: usize,
     pub(crate) floating_images_inlined: usize,
-    pub(crate) unsupported_media_formats: BTreeSet<String>,
-    pub(crate) unsupported_media_count: usize,
+    pub(crate) unsupported_media: UnsupportedMedia,
     pub(crate) complex_tables_simplified: usize,
     pub(crate) nested_lists_flattened: usize,
     pub(crate) strikethrough_flattened: usize,
@@ -264,6 +263,8 @@ pub(crate) fn parse_document_body<R: Read + std::io::Seek>(
     let mut items: Vec<ParsedItem> = Vec::new();
     let mut depth = 0usize;
     let mut in_body = false;
+    // The paragraphs, tables and images that gave the book anything so far.
+    let mut parsed = 0usize;
 
     loop {
         match reader.read_event() {
@@ -288,7 +289,9 @@ pub(crate) fn parse_document_body<R: Read + std::io::Seek>(
                 }
                 match loc {
                     b"p" => {
-                        parse_body_paragraph(&mut reader, &mut depth, ctx, &mut items)?;
+                        if parse_body_paragraph(&mut reader, &mut depth, ctx, &mut items)? {
+                            parsed += 1;
+                        }
                     }
                     b"tbl" => {
                         flush_pending_deleted_mark_para(ctx, &mut items)?;
@@ -298,17 +301,19 @@ pub(crate) fn parse_document_body<R: Read + std::io::Seek>(
                             parse_table(&mut reader, &mut depth, ctx, &mut tbl_images)?
                         {
                             items.push(ParsedItem::Table(tbl));
+                            parsed += 1;
                         }
+                        parsed += tbl_images.len();
                         for img in tbl_images {
                             ctx.content_budget.add_blocks(1)?;
                             items.push(ParsedItem::Image(img));
                         }
                     }
-                    b"AlternateContent" => ctx.open_alternate(),
-                    b"Choice" | b"Fallback" if ctx.alternate_is_settled() => {
+                    b"AlternateContent" => ctx.open_alternate(depth),
+                    b"Choice" | b"Fallback" if ctx.branch_is_superseded(depth) => {
                         skip_subtree(&mut reader, &mut depth, ctx.part_path, ctx.content_budget)?;
                     }
-                    b"Choice" | b"Fallback" => ctx.open_branch(items.len()),
+                    b"Choice" | b"Fallback" => ctx.open_branch(depth, parsed),
                     b"del" | b"moveFrom" => {
                         ctx.stats.track_deletions = ctx.stats.track_deletions.saturating_add(1);
                         skip_subtree(&mut reader, &mut depth, ctx.part_path, ctx.content_budget)?;
@@ -352,8 +357,8 @@ pub(crate) fn parse_document_body<R: Read + std::io::Seek>(
                 if in_body {
                     match local_name(e.name().into_inner()) {
                         b"body" => in_body = false,
-                        b"Choice" | b"Fallback" => ctx.close_branch(items.len()),
-                        b"AlternateContent" => ctx.close_alternate(),
+                        b"Choice" | b"Fallback" => ctx.close_branch(depth + 1, parsed),
+                        b"AlternateContent" => ctx.close_alternate(depth + 1),
                         _ => {}
                     }
                 }

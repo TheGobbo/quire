@@ -428,16 +428,17 @@ impl Importer for DocxImporter {
                     stats.floating_images_inlined,
                 ));
         }
-        if stats.unsupported_media_count > 0 {
+        if stats.unsupported_media.count > 0 {
             let formats = stats
-                .unsupported_media_formats
+                .unsupported_media
+                .formats
                 .into_iter()
                 .collect::<Vec<_>>()
                 .join(", ");
             ctx.warnings
                 .push_structured_summary(StructuredWarning::docx_unsupported_media(
                     formats,
-                    stats.unsupported_media_count,
+                    stats.unsupported_media.count,
                 ));
         }
         if stats.complex_tables_simplified > 0 {

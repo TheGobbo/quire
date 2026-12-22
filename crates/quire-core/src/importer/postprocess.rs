@@ -154,11 +154,16 @@ pub fn duplicate_leading_heading_range(
 
     // 3. Also strip a duplicate `Block::Heading` appearing immediately after chapter-opening
     //    epigraphs, illustrations, or lines of ornaments
-    //    (e.g. `<blockquote class="epigraph">...</blockquote><h1 id="h1">Chapter 1</h1>`).
+    //    (e.g. `<blockquote class="epigraph">...</blockquote><h1 id="h1">Chapter 1</h1>`). An
+    //    ornament that is the title itself is the heading to strip.
     let first_non_opener = blocks.iter().position(|b| {
-        !matches!(b, Block::BlockQuote(_) | Block::Image { .. })
-            && block_heading_plain_text(b, 200)
-                .is_none_or(|text| !normalize_heading_compare(&text).is_empty())
+        !matches!(
+            b,
+            Block::BlockQuote(_) | Block::Image { .. } | Block::SceneBreak
+        ) && block_heading_plain_text(b, 200).is_none_or(|text| {
+            let norm = normalize_heading_compare(&text);
+            !norm.is_empty() && (norm == norm_title || !is_text_scene_break(&text))
+        })
     });
     if let Some(idx) = first_non_opener
         && idx > 0
@@ -821,6 +826,60 @@ mod tests {
             duplicate_leading_heading_range(&split_exact, "Chapter 1: Loomings"),
             Some(0..2)
         );
+    }
+
+    /// Ornaments beside a heading that repeats the title stay, whichever they are and on either
+    /// side, and only the heading goes. A title that is an ornament itself still counts as one.
+    #[test]
+    fn ornaments_never_hide_or_join_the_heading_that_repeats_the_title() {
+        use super::duplicate_leading_heading_range;
+        use crate::model::{AssetId, Block, Inline};
+
+        let h1 = |s: &str| Block::heading(1, vec![Inline::Text(s.into())]);
+        let p = |s: &str| Block::paragraph(vec![Inline::Text(s.into())]);
+        let image = Block::Image {
+            asset_id: AssetId("map.png".into()),
+            alt: String::new(),
+            caption: None,
+        };
+        for glyphs in ["· · ·", "❦", "* * *", "⁂", "— — —", "§", "~~~"] {
+            let ruby = Block::paragraph(vec![Inline::Ruby {
+                base: glyphs.into(),
+                annotation: "pause".into(),
+            }]);
+            for ornament in [ruby, p(glyphs), h1(glyphs), Block::SceneBreak] {
+                for (blocks, removed) in [
+                    (vec![h1("First"), ornament.clone()], Some(0..1)),
+                    (vec![ornament.clone(), h1("First")], Some(1..2)),
+                    (
+                        vec![
+                            image.clone(),
+                            ornament.clone(),
+                            ornament.clone(),
+                            h1("FIRST."),
+                        ],
+                        Some(3..4),
+                    ),
+                    (vec![ornament.clone(), h1("Second")], None),
+                    (vec![ornament.clone(), p("Body."), h1("First")], None),
+                ] {
+                    let blocks = [blocks, vec![p("Body.")]].concat();
+                    assert_eq!(
+                        duplicate_leading_heading_range(&blocks, "First"),
+                        removed,
+                        "{blocks:?}"
+                    );
+                }
+            }
+        }
+        for title in ["❦", "* * *", "⁂"] {
+            let blocks = [image.clone(), h1(title), p("Body.")];
+            assert_eq!(
+                duplicate_leading_heading_range(&blocks, title),
+                Some(1..2),
+                "{title}"
+            );
+        }
     }
 
     /// Two lines are removed as one title only when both give it words. A line of ornaments beside

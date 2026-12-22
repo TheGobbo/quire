@@ -2108,33 +2108,34 @@ fn a_first_paragraph_is_removed_only_when_it_repeats_the_title_exactly_and_is_re
     });
 }
 
-/// A line of ornaments with a reading is text on either side of the heading that repeats the
-/// title, so only the heading goes. A title set on two lines goes whole.
+/// A line of ornaments, with a reading or as a scene break, stays on either side of the heading
+/// that repeats the title, and only the heading goes. A title set on two lines goes whole.
 #[test]
-fn ornaments_with_a_reading_stay_beside_the_heading_that_repeats_the_title() {
-    let ornaments = "<p><ruby>· · ·<rt>pause</rt></ruby></p>";
-    let pause = Block::paragraph(vec![Inline::Ruby {
-        base: "· · ·".into(),
-        annotation: "pause".into(),
-    }]);
+fn ornaments_stay_beside_the_heading_that_repeats_the_title() {
     let prose = Block::paragraph(vec![Inline::Text("Body".into())]);
-    for (title, opening, expected) in [
-        (
-            "First",
-            format!("<h1>First</h1>{ornaments}"),
-            vec![pause.clone(), prose.clone()],
-        ),
-        (
-            "First",
-            format!("{ornaments}<h1>First</h1>"),
-            vec![pause, prose.clone()],
-        ),
-        (
-            "Chapter 1: The Arrival",
-            "<h1>Chapter 1</h1><h2>The Arrival</h2>".into(),
-            vec![prose],
-        ),
-    ] {
+    let mut cases = vec![(
+        "Chapter 1: The Arrival",
+        "<h1>Chapter 1</h1><h2>The Arrival</h2>".to_string(),
+        vec![prose.clone()],
+    )];
+    for glyphs in ["· · ·", "❦", "* * *", "⁂"] {
+        let pause = Block::paragraph(vec![Inline::Ruby {
+            base: glyphs.into(),
+            annotation: "pause".into(),
+        }]);
+        for (ornaments, block) in [
+            (format!("<p><ruby>{glyphs}<rt>pause</rt></ruby></p>"), pause),
+            (format!("<p>{glyphs}</p>"), Block::SceneBreak),
+        ] {
+            for opening in [
+                format!("<h1>First</h1>{ornaments}"),
+                format!("{ornaments}<h1>First</h1>"),
+            ] {
+                cases.push(("First", opening, vec![block.clone(), prose.clone()]));
+            }
+        }
+    }
+    for (title, opening, expected) in cases {
         let book = Book::new(
             &[
                 ("c1.xhtml", &body(&format!("{opening}<p>Body</p>"))),

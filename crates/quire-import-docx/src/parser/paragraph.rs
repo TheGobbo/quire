@@ -96,19 +96,22 @@ pub(super) fn list_level<R: Read + std::io::Seek>(
     Some((num_id.clone(), ilvl))
 }
 
+/// Adds the paragraph to `items` and returns whether it gave the book anything. The length of
+/// `items` cannot tell: the paragraph may wait for the next one, join the one before it, or caption
+/// a picture, and an empty paragraph can release one that waited.
 pub(super) fn parse_body_paragraph<R: Read + std::io::Seek>(
     reader: &mut Reader<&[u8]>,
     depth: &mut usize,
     ctx: &mut DocxParseContext<'_, R>,
     items: &mut Vec<ParsedItem>,
-) -> Result<(), ImportError> {
+) -> Result<bool, ImportError> {
     let started_suppressed = field_suppresses_output(&ctx.field_stack);
     let mut raw = parse_raw_paragraph(reader, depth, ctx)?;
     if (started_suppressed || field_suppresses_output(&ctx.field_stack))
         && raw.inlines.is_empty()
         && raw.images.is_empty()
     {
-        return Ok(());
+        return Ok(false);
     }
 
     let resolved = ctx.styles.resolve_paragraph(raw.style_id.as_deref());
@@ -135,7 +138,7 @@ pub(super) fn parse_body_paragraph<R: Read + std::io::Seek>(
         flush_pending_drop_cap(ctx, items);
         ctx.content_budget.add_blocks(1)?;
         items.push(ParsedItem::SceneBreak);
-        return Ok(());
+        return Ok(true);
     }
     let direct_outline_lvl = raw.direct_p_pr.outline_lvl.filter(|&v| v <= 8);
 
@@ -232,7 +235,7 @@ pub(super) fn parse_body_paragraph<R: Read + std::io::Seek>(
             pending.images.extend(std::mem::take(&mut raw.images));
             if raw.para_mark_deleted {
                 ctx.pending_deleted_mark_para = Some(pending);
-                return Ok(());
+                return Ok(true);
             }
             raw.inlines = pending.inlines;
             raw.images = pending.images;
@@ -259,7 +262,7 @@ pub(super) fn parse_body_paragraph<R: Read + std::io::Seek>(
                 quire_style: effective_quire_style,
                 is_quote: effective_is_quote,
             });
-            return Ok(());
+            return Ok(true);
         }
     } else if !(raw.inlines.is_empty() && raw.images.is_empty() && raw.para_mark_deleted) {
         flush_pending_deleted_mark_para(ctx, items)?;
@@ -312,7 +315,7 @@ pub(super) fn parse_body_paragraph<R: Read + std::io::Seek>(
     if raw.is_drop_cap && !inlines.is_empty() && raw.images.is_empty() && !is_structural_heading {
         flush_pending_drop_cap(ctx, items);
         ctx.pending_drop_cap = Some(inlines);
-        return Ok(());
+        return Ok(true);
     }
 
     // Horizontal-rule scene break (`w:pBdr/w:bottom` or `w:pBdr/w:top` or `<v:rect o:hr="t"/>`) on empty paragraph.
@@ -322,7 +325,7 @@ pub(super) fn parse_body_paragraph<R: Read + std::io::Seek>(
             flush_pending_drop_cap(ctx, items);
             ctx.content_budget.add_blocks(1)?;
             items.push(ParsedItem::SceneBreak);
-            return Ok(());
+            return Ok(true);
         }
         // Keep non-deleted empty headings (`Heading 1..6` and `Quire*` container/leaf styles)
         // so the shared Outline IR enforces pure local chapter/subheading rules and preserves
@@ -334,7 +337,7 @@ pub(super) fn parse_body_paragraph<R: Read + std::io::Seek>(
             );
         // An empty code paragraph is a blank line of the code block it sits in.
         if !(keep_empty_heading || is_code) || raw.para_mark_deleted {
-            return Ok(());
+            return Ok(false);
         }
     }
 
@@ -357,7 +360,7 @@ pub(super) fn parse_body_paragraph<R: Read + std::io::Seek>(
             ctx.content_budget.add_blocks(1)?;
             items.push(ParsedItem::Image(img));
         }
-        return Ok(());
+        return Ok(true);
     }
 
     // Non-empty text paragraph: check Caption attachment to an immediately preceding uncaptioned Image.
@@ -374,7 +377,7 @@ pub(super) fn parse_body_paragraph<R: Read + std::io::Seek>(
             && caption.is_none()
         {
             *caption = Some(collapse_title_ws(&inlines_plain_text(&inlines)));
-            return Ok(());
+            return Ok(true);
         }
     }
 
@@ -408,7 +411,7 @@ pub(super) fn parse_body_paragraph<R: Read + std::io::Seek>(
     {
         ctx.content_budget.add_blocks(1)?;
         items.push(ParsedItem::SceneBreak);
-        return Ok(());
+        return Ok(true);
     }
 
     // Track paragraph bidi counts on body prose for RTL document detection.
@@ -464,7 +467,7 @@ pub(super) fn parse_body_paragraph<R: Read + std::io::Seek>(
         ctx.content_budget.add_blocks(1)?;
         items.push(ParsedItem::Image(img));
     }
-    Ok(())
+    Ok(true)
 }
 
 /// Counts tab characters stored in non-footnote inline text so code-paragraph tab expansion
@@ -667,12 +670,12 @@ pub(super) fn parse_raw_paragraph<R: Read + std::io::Seek>(
                             skip_subtree(reader, depth, ctx.part_path, ctx.content_budget)?;
                         }
                     }
-                    b"AlternateContent" => ctx.open_alternate(),
-                    b"Choice" | b"Fallback" if ctx.alternate_is_settled() => {
+                    b"AlternateContent" => ctx.open_alternate(*depth),
+                    b"Choice" | b"Fallback" if ctx.branch_is_superseded(*depth) => {
                         skip_subtree(reader, depth, ctx.part_path, ctx.content_budget)?;
                     }
                     b"Choice" | b"Fallback" => {
-                        ctx.open_branch(out.images.len() + out.inlines.len());
+                        ctx.open_branch(*depth, out.images.len() + out.inlines.len());
                     }
                     // Transparent wrappers (`w:sdt`, `w:sdtContent`, `w:smartTag`, `w:customXml`, etc.)
                     _ => {}
@@ -718,9 +721,9 @@ pub(super) fn parse_raw_paragraph<R: Read + std::io::Seek>(
                 } else {
                     match loc {
                         b"Choice" | b"Fallback" => {
-                            ctx.close_branch(out.images.len() + out.inlines.len());
+                            ctx.close_branch(*depth + 1, out.images.len() + out.inlines.len());
                         }
-                        b"AlternateContent" => ctx.close_alternate(),
+                        b"AlternateContent" => ctx.close_alternate(*depth + 1),
                         _ => {}
                     }
                 }

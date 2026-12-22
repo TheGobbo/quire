@@ -106,6 +106,10 @@ record of finished work here. New features go in [docs/IDEAS.md](docs/IDEAS.md).
 - **Word lists that share a definition.** Two `w:num`s over one `w:abstractNum` count on from each other in
   LibreOffice. Quire counts each on its own, so the heading after Chapter 1 can be Chapter 1 again
   (`NumberingTracker`).
+- **Word content in several forms, outside the body text.** The body takes one form of an
+  `mc:AlternateContent` (`parser/alternate.rs`). Table rows, table cells and notes read them all, so text
+  whose forms stand there comes in twice. In the body, a chart or shape that is left out still counts as the
+  form to take, so a picture of it in the next form is lost.
 - **Combining files that are bound on the right.** A combined import takes such a file for right-to-left
   text, so two English books bound on the right, or two vertical Japanese ones, become one book with
   horizontal right-to-left text (`work_is_rtl` in `importer/combine.rs`). Count the binding apart from how

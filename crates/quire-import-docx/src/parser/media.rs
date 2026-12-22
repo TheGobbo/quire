@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::io::Read;
 
 use quick_xml::Reader;
@@ -22,6 +23,25 @@ pub(super) enum CachedMedia {
     Unsupported(String),
     /// The file is missing or no picture. Every picture that names it gets the warning.
     Failed(StructuredWarning),
+}
+
+/// The pictures left out because the book cannot show their formats.
+#[derive(Debug, Default)]
+pub(crate) struct UnsupportedMedia {
+    pub(crate) count: usize,
+    pub(crate) formats: BTreeSet<String>,
+}
+
+impl UnsupportedMedia {
+    fn record(&mut self, format: String) {
+        self.count = self.count.saturating_add(1);
+        self.formats.insert(format);
+    }
+
+    pub(super) fn merge_from(&mut self, other: Self) {
+        self.count = self.count.saturating_add(other.count);
+        self.formats.extend(other.formats);
+    }
 }
 
 impl<R: Read + std::io::Seek> DocxParseContext<'_, R> {
@@ -132,9 +152,8 @@ impl<R: Read + std::io::Seek> DocxParseContext<'_, R> {
                 }
                 CachedMedia::Unsupported(fmt) => {
                     if emit_warnings {
-                        self.stats.unsupported_media_formats.insert(fmt.clone());
-                        self.stats.unsupported_media_count =
-                            self.stats.unsupported_media_count.saturating_add(1);
+                        let fmt = fmt.clone();
+                        self.unsupported_media().record(fmt);
                     }
                     Ok(None)
                 }
@@ -188,9 +207,7 @@ impl<R: Read + std::io::Seek> DocxParseContext<'_, R> {
             }
             let fmt = unsupported_format_label(&target_path, Some(hint));
             if emit_warnings {
-                self.stats.unsupported_media_formats.insert(fmt.clone());
-                self.stats.unsupported_media_count =
-                    self.stats.unsupported_media_count.saturating_add(1);
+                self.unsupported_media().record(fmt.clone());
             }
             self.media_cache
                 .insert(target_path, CachedMedia::Unsupported(fmt));
@@ -242,9 +259,7 @@ impl<R: Read + std::io::Seek> DocxParseContext<'_, R> {
 
         let fmt = unsupported_format_label(&target_path, Some(hint));
         if emit_warnings {
-            self.stats.unsupported_media_formats.insert(fmt.clone());
-            self.stats.unsupported_media_count =
-                self.stats.unsupported_media_count.saturating_add(1);
+            self.unsupported_media().record(fmt.clone());
         }
         self.media_cache
             .insert(target_path, CachedMedia::Unsupported(fmt));
