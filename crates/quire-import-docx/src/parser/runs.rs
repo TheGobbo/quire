@@ -18,8 +18,7 @@ use super::fields::{
 use super::media::{parse_drawing, parse_pict};
 use super::{AltContentFrame, DocxParseContext, DocxStats, RunParserEnv, handled_alt_counter};
 use crate::opc::{
-    RelTarget, attr_value, attr_value_capped, attr_value_qualified, decode_xml_ref, local_name,
-    skip_subtree,
+    RelTarget, attr_id, attr_value, attr_value_qualified, decode_xml_ref, local_name, skip_subtree,
 };
 use crate::styles::{MAX_STYLE_ID_BYTES, RawRunProps, VertAlign};
 
@@ -70,7 +69,7 @@ pub(super) fn parse_run<R: Read + std::io::Seek>(
                     if loc == b"rPrChange" {
                         skip_subtree(reader, depth, ctx.part_path, ctx.content_budget)?;
                     } else if loc == b"rStyle" {
-                        char_style_id = attr_value_capped(&e, b"val", MAX_STYLE_ID_BYTES)?;
+                        char_style_id = attr_id(&e, b"val", MAX_STYLE_ID_BYTES)?;
                     } else {
                         direct_r_pr.apply_child_tag(&e)?;
                     }
@@ -150,7 +149,7 @@ pub(super) fn parse_run<R: Read + std::io::Seek>(
                     }
                     b"footnoteReference" => {
                         if !field_suppresses_output(&ctx.field_stack)
-                            && let Some(id) = attr_value_capped(&e, b"id", 64)?
+                            && let Some(id) = attr_value(&e, b"id")?
                             && let Some(inls) = ctx.resolve_note_ref(false, &id)?
                         {
                             raw_pieces.push(RunPiece::Footnote(inls));
@@ -158,7 +157,7 @@ pub(super) fn parse_run<R: Read + std::io::Seek>(
                     }
                     b"endnoteReference" => {
                         if !field_suppresses_output(&ctx.field_stack)
-                            && let Some(id) = attr_value_capped(&e, b"id", 64)?
+                            && let Some(id) = attr_value(&e, b"id")?
                             && let Some(inls) = ctx.resolve_note_ref(true, &id)?
                         {
                             raw_pieces.push(RunPiece::Footnote(inls));
@@ -184,7 +183,7 @@ pub(super) fn parse_run<R: Read + std::io::Seek>(
                 let loc = local_name(e.name().into_inner());
                 if in_r_pr {
                     if loc == b"rStyle" {
-                        char_style_id = attr_value_capped(&e, b"val", MAX_STYLE_ID_BYTES)?;
+                        char_style_id = attr_id(&e, b"val", MAX_STYLE_ID_BYTES)?;
                     } else {
                         direct_r_pr.apply_child_tag(&e)?;
                     }
@@ -236,7 +235,7 @@ pub(super) fn parse_run<R: Read + std::io::Seek>(
                     }
                     b"footnoteReference" => {
                         if !field_suppresses_output(&ctx.field_stack)
-                            && let Some(id) = attr_value_capped(&e, b"id", 64)?
+                            && let Some(id) = attr_value(&e, b"id")?
                             && let Some(inls) = ctx.resolve_note_ref(false, &id)?
                         {
                             raw_pieces.push(RunPiece::Footnote(inls));
@@ -244,7 +243,7 @@ pub(super) fn parse_run<R: Read + std::io::Seek>(
                     }
                     b"endnoteReference" => {
                         if !field_suppresses_output(&ctx.field_stack)
-                            && let Some(id) = attr_value_capped(&e, b"id", 64)?
+                            && let Some(id) = attr_value(&e, b"id")?
                             && let Some(inls) = ctx.resolve_note_ref(true, &id)?
                         {
                             raw_pieces.push(RunPiece::Footnote(inls));
@@ -626,7 +625,7 @@ pub(crate) fn parse_paragraph_inlines_in_note(
                     if matches!(loc, b"pPrChange" | b"rPrChange" | b"sectPrChange") {
                         skip_subtree(reader, depth, part_path, content_budget)?;
                     } else if loc == b"pStyle" {
-                        style_id = attr_value_capped(&e, b"val", MAX_STYLE_ID_BYTES)?;
+                        style_id = attr_id(&e, b"val", MAX_STYLE_ID_BYTES)?;
                     }
                     continue;
                 }
@@ -634,7 +633,7 @@ pub(crate) fn parse_paragraph_inlines_in_note(
                     if loc == b"rPrChange" {
                         skip_subtree(reader, depth, part_path, content_budget)?;
                     } else if loc == b"rStyle" {
-                        char_style_id = attr_value_capped(&e, b"val", MAX_STYLE_ID_BYTES)?;
+                        char_style_id = attr_id(&e, b"val", MAX_STYLE_ID_BYTES)?;
                     } else {
                         direct_r_pr.apply_child_tag(&e)?;
                     }
@@ -721,11 +720,11 @@ pub(crate) fn parse_paragraph_inlines_in_note(
                 let loc = local_name(e.name().into_inner());
                 if in_p_pr {
                     if loc == b"pStyle" {
-                        style_id = attr_value_capped(&e, b"val", MAX_STYLE_ID_BYTES)?;
+                        style_id = attr_id(&e, b"val", MAX_STYLE_ID_BYTES)?;
                     }
                 } else if in_r_pr {
                     if loc == b"rStyle" {
-                        char_style_id = attr_value_capped(&e, b"val", MAX_STYLE_ID_BYTES)?;
+                        char_style_id = attr_id(&e, b"val", MAX_STYLE_ID_BYTES)?;
                     } else {
                         direct_r_pr.apply_child_tag(&e)?;
                     }

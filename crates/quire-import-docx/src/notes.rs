@@ -17,9 +17,12 @@ use quire_core::importer::{ImportError, ImportStructureReason};
 use quire_core::model::Inline;
 use quire_core::policy::{MAX_FOOTNOTE_DEFS, MAX_NESTING_DEPTH};
 
-use crate::opc::{RelMap, attr_value_capped, local_name, skip_subtree};
+use crate::opc::{RelMap, attr_id, attr_value_capped, local_name, skip_subtree};
 use crate::parser::{DocxStats, RunParserEnv, parse_paragraph_inlines_in_note};
 use crate::styles::StyleSheet;
+
+/// Longest footnote or endnote ID kept, in UTF-8 bytes (`L5`/`L8`).
+const MAX_NOTE_ID_BYTES: usize = 64;
 
 /// Pre-parsed footnote or endnote definition with precomputed budget metrics so repeated
 /// `w:footnoteReference` / `w:endnoteReference` occurrences can charge `ImportContentBudget`
@@ -98,7 +101,7 @@ fn parse_notes_xml(
                 }
                 content_budget.add_xml_element()?;
                 if local_name(e.name().as_ref()) == note_tag {
-                    let note_id = attr_value_capped(&e, b"id", 64)?.unwrap_or_default();
+                    let note_id = attr_id(&e, b"id", MAX_NOTE_ID_BYTES)?.unwrap_or_default();
                     let note_type = attr_value_capped(&e, b"type", 32)?.unwrap_or_default();
                     let is_separator = matches!(note_id.as_str(), "" | "-1" | "0")
                         || matches!(

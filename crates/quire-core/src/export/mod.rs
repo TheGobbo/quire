@@ -26,10 +26,11 @@ use zip::{CompressionMethod, DateTime, ZipWriter};
 use crate::archive::MAX_ARCHIVE_TOTAL_BYTES;
 use crate::diagnostics::StructuredWarning;
 use crate::error::SessionError;
+use crate::importer::postprocess::{collapse_title_ws, is_text_scene_break};
 use crate::model::{
     AssetId, Block, Caption, ImagePlacement, ImageSpec, Inline, LayoutSpec, LiteraryNode, NodeId,
-    NodeKind, PageDirection, Project, QUIRE_VERSION, SourceWritingMode, TextDirection, Work,
-    image_source_caption, is_rtl_language,
+    NodeKind, Project, QUIRE_VERSION, SourceWritingMode, TextDirection, Work, image_source_caption,
+    is_rtl_language,
 };
 use crate::policy::MAX_SAFE_FILENAME_LEN;
 
@@ -618,13 +619,22 @@ pub(crate) fn escape_xml_attr(raw: &str) -> String {
     out
 }
 
-/// Computes plain text of an inline slice (without footnotes).
+/// Computes plain text of an inline slice, with each footnote in brackets.
 pub(crate) fn inlines_plain_text(inlines: &[Inline]) -> String {
     let mut s = String::new();
     for inl in inlines {
         inl.plain_text(&mut s);
     }
     s
+}
+
+/// Whether an importer would take a paragraph with this text for a scene break. Importers collapse
+/// its spaces first, so a line too long to be a break here can be short enough there.
+pub(crate) fn reads_back_as_scene_break(inlines: &[Inline]) -> bool {
+    let mut plain = inlines_plain_text(inlines);
+    // The XML writers leave these characters out.
+    plain.retain(is_valid_xml_char);
+    is_text_scene_break(&collapse_title_ws(&plain))
 }
 
 /// Returns `true` when the first visible text run of a list item starts with a bullet glyph
@@ -649,9 +659,11 @@ pub(crate) fn fnv1a_64_update(mut hash: u64, bytes: &[u8]) -> u64 {
 
 pub(crate) const FNV1A_64_OFFSET: u64 = 0xCBF2_9CE4_8422_2325;
 
-/// Resolves whether exported horizontal text flows right-to-left (shared across EPUB and DOCX).
-/// Vertical-rl CJK books progress pages right-to-left (`page-progression-direction="rtl"`) while
-/// keeping inline text progression top-to-bottom (`dir="ltr"` unless `layout.text_direction` is RTL).
+/// Resolves whether exported horizontal text flows right-to-left (shared across EPUB, DOCX and
+/// Markdown). The side of the spine does not say so: a translated manga is bound on the right and
+/// reads left-to-right. Vertical-rl CJK books progress pages right-to-left
+/// (`page-progression-direction="rtl"`) while keeping inline text progression top-to-bottom
+/// (`dir="ltr"` unless `layout.text_direction` is RTL).
 pub(crate) fn is_export_horizontal_rtl(
     work: &Work,
     layout: &LayoutSpec,
@@ -660,10 +672,7 @@ pub(crate) fn is_export_horizontal_rtl(
     let is_vertical_rl = work.source_writing_mode == Some(SourceWritingMode::VerticalRl);
     work.source_writing_mode == Some(SourceWritingMode::HorizontalRtl)
         || layout.text_direction == TextDirection::Rtl
-        || (!is_vertical_rl
-            && (work.source_page_direction == Some(PageDirection::Rtl)
-                || layout.page_direction == PageDirection::Rtl
-                || lang.is_some_and(is_rtl_language)))
+        || (!is_vertical_rl && lang.is_some_and(is_rtl_language))
 }
 
 /// Charges `len` uncompressed bytes against a running export budget, aborting with
@@ -888,6 +897,36 @@ mod tests {
             .write_stored("overflow.bin", &[1u8; 40])
             .expect_err("must reject bytes exceeding limit");
         assert!(matches!(err, SessionError::ProjectArchiveFull { .. }));
+    }
+
+    /// An importer sees the text that the XML writer wrote, after it collapses the spaces.
+    #[test]
+    fn a_paragraph_reads_back_as_a_scene_break_when_its_written_text_does() {
+        let mut only_once_collapsed = 0;
+        for glyph in ["*", "§", "❦", "—", "a"] {
+            for count in 0..=15 {
+                for gap in [
+                    "", " ", "  ", "\t \t", "\u{a0}", "\u{3000}", "\u{b}", "\0", "\u{feff}",
+                ] {
+                    let typed = vec![glyph; count].join(gap);
+                    let read = collapse_title_ws(&escape_xml_text(&typed));
+                    let is_break = is_text_scene_break(&read);
+                    only_once_collapsed += usize::from(is_break && !is_text_scene_break(&typed));
+                    let text = Inline::Text(typed.clone());
+                    for inlines in [vec![text.clone()], vec![Inline::Emphasis(vec![text])]] {
+                        assert_eq!(reads_back_as_scene_break(&inlines), is_break, "{typed:?}");
+                    }
+                }
+            }
+        }
+        assert!(only_once_collapsed > 20, "{only_once_collapsed}");
+
+        // A note keeps the line in the book, on both sides.
+        let note = Inline::Footnote(vec![Inline::Text("*".into())]);
+        assert!(!reads_back_as_scene_break(&[
+            Inline::Text("* * *".into()),
+            note
+        ]));
     }
 
     #[test]

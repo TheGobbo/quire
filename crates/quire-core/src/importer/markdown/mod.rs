@@ -294,7 +294,7 @@ fn import_markdown_bytes(
         tree: built.tree,
         assets: state.assets,
         source_format: Some(SourceFormat::Markdown),
-        source_page_direction,
+        source_page_direction: frontmatter.page_direction.or(source_page_direction),
         source_writing_mode,
         structure_decision: Some(Box::new(built.decision)),
         ..Work::default()
@@ -798,6 +798,47 @@ Third body paragraph.
             w_vrl.source_writing_mode,
             Some(SourceWritingMode::VerticalRl)
         );
+    }
+
+    #[test]
+    fn frontmatter_page_progression_direction_sets_the_binding_and_nothing_else() {
+        use PageDirection::{Ltr, Rtl};
+        use SourceWritingMode::{HorizontalLtr, HorizontalRtl, VerticalRl};
+
+        for (keys, binding, writing_mode) in [
+            ("lang: en", None, None),
+            ("page-progression-direction: rtl", Some(Rtl), None),
+            ("page-progression-direction: \"RTL\"", Some(Rtl), None),
+            ("page-progression-direction: ltr", Some(Ltr), None),
+            ("page-progression-direction: default", None, None),
+            ("page-progression-direction: vertical-rl", None, None),
+            (
+                "dir: ltr\npage-progression-direction: rtl",
+                Some(Rtl),
+                Some(HorizontalLtr),
+            ),
+            (
+                "page-progression-direction: ltr\ndir: rtl",
+                Some(Ltr),
+                Some(HorizontalRtl),
+            ),
+            (
+                "dir: vertical-rl\npage-progression-direction: ltr",
+                Some(Ltr),
+                Some(VerticalRl),
+            ),
+            (
+                "lang: ar\npage-progression-direction: default",
+                Some(Rtl),
+                Some(HorizontalRtl),
+            ),
+        ] {
+            let md = format!("---\n{keys}\n---\n\n# One\n\nText.\n");
+            let work = MarkdownImporter.import(md.as_bytes()).expect("import");
+            assert_eq!(work.tree.len(), 1, "{keys}");
+            assert_eq!(work.source_page_direction, binding, "{keys}");
+            assert_eq!(work.source_writing_mode, writing_mode, "{keys}");
+        }
     }
 
     #[test]

@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::io::Read;
 
@@ -21,6 +22,8 @@ use quire_core::policy::MAX_NESTING_DEPTH;
 pub(crate) const MAX_ATTR_VALUE_BYTES: usize = 4_096;
 /// Maximum relationships parsed per OPC `.rels` part (`L8`).
 const MAX_RELS: usize = 16_384;
+/// Longest relationship ID kept, in UTF-8 bytes (`L5`/`L8`).
+const MAX_REL_ID_BYTES: usize = 256;
 /// Maximum `[Content_Types].xml` entries retained (`L8`).
 const MAX_CONTENT_TYPES: usize = 4_096;
 /// Maximum `dc:creator` entries parsed from `docProps/core.xml` (`L8`).
@@ -131,8 +134,32 @@ fn decode_bounded_attr(raw: &str, max_bytes: usize, trim: bool) -> String {
     }
 }
 
-/// Reads an attribute value by local name from a `quick-xml` start/empty tag (bounded to
-/// `MAX_ATTR_VALUE_BYTES`).
+/// Decodes an identifier whole. One that is empty or longer than `max_bytes` is no identifier: a
+/// part of it could name something else.
+fn decode_id(raw: &str, max_bytes: usize, trim: bool) -> Option<String> {
+    let raw = if trim { raw.trim() } else { raw };
+    if raw.len() > MAX_ATTR_VALUE_BYTES {
+        return None;
+    }
+    let id = decode_bounded_attr(raw, MAX_ATTR_VALUE_BYTES, trim);
+    (!id.is_empty() && id.len() <= max_bytes).then_some(id)
+}
+
+/// Finds an attribute by local name on a `quick-xml` start/empty tag, as written in the file.
+fn raw_attr<'a>(
+    e: &'a BytesStart<'_>,
+    wanted_local: &[u8],
+) -> Result<Option<Cow<'a, str>>, ImportError> {
+    for attr in e.attributes().with_checks(false) {
+        let attr = attr.map_err(|err| ImportError::Parse(format!("XML attribute error: {err}")))?;
+        if local_name(attr.key.as_ref()) == wanted_local {
+            return Ok(Some(attr.value));
+        }
+    }
+    Ok(None)
+}
+
+/// Reads an attribute value by local name (bounded to `MAX_ATTR_VALUE_BYTES`).
 pub(crate) fn attr_value(
     e: &BytesStart<'_>,
     wanted_local: &[u8],
@@ -146,17 +173,8 @@ pub(crate) fn attr_value_capped(
     wanted_local: &[u8],
     max_bytes: usize,
 ) -> Result<Option<String>, ImportError> {
-    for attr in e.attributes().with_checks(false) {
-        let attr = attr.map_err(|err| ImportError::Parse(format!("XML attribute error: {err}")))?;
-        if local_name(attr.key.as_ref()) == wanted_local {
-            return Ok(Some(decode_bounded_attr(
-                attr.value.as_ref(),
-                max_bytes,
-                false,
-            )));
-        }
-    }
-    Ok(None)
+    let raw = raw_attr(e, wanted_local)?;
+    Ok(raw.map(|raw| decode_bounded_attr(&raw, max_bytes, false)))
 }
 
 /// Reads an attribute value by local name, trimmed and truncated to at most `max_bytes` UTF-8 bytes.
@@ -165,17 +183,28 @@ pub(crate) fn attr_value_trimmed_capped(
     wanted_local: &[u8],
     max_bytes: usize,
 ) -> Result<Option<String>, ImportError> {
-    for attr in e.attributes().with_checks(false) {
-        let attr = attr.map_err(|err| ImportError::Parse(format!("XML attribute error: {err}")))?;
-        if local_name(attr.key.as_ref()) == wanted_local {
-            return Ok(Some(decode_bounded_attr(
-                attr.value.as_ref(),
-                max_bytes,
-                true,
-            )));
-        }
-    }
-    Ok(None)
+    let raw = raw_attr(e, wanted_local)?;
+    Ok(raw.map(|raw| decode_bounded_attr(&raw, max_bytes, true)))
+}
+
+/// Reads an identifier by local name, or `None` when it is empty or longer than `max_bytes`.
+pub(crate) fn attr_id(
+    e: &BytesStart<'_>,
+    wanted_local: &[u8],
+    max_bytes: usize,
+) -> Result<Option<String>, ImportError> {
+    let raw = raw_attr(e, wanted_local)?;
+    Ok(raw.and_then(|raw| decode_id(&raw, max_bytes, false)))
+}
+
+/// Reads an identifier that is a number, which may have spaces around it, as [`attr_id`] does.
+pub(crate) fn attr_id_trimmed(
+    e: &BytesStart<'_>,
+    wanted_local: &[u8],
+    max_bytes: usize,
+) -> Result<Option<String>, ImportError> {
+    let raw = raw_attr(e, wanted_local)?;
+    Ok(raw.and_then(|raw| decode_id(&raw, max_bytes, true)))
 }
 
 /// Reads an attribute matching an exact `prefix:local` or `local` name (for `r:id` vs `w:id`).
@@ -462,7 +491,7 @@ pub(crate) fn parse_rels_xml(
 }
 
 fn record_relationship(e: &BytesStart<'_>, map: &mut RelMap) -> Result<(), ImportError> {
-    let Some(id) = attr_value_capped(e, b"Id", 256)? else {
+    let Some(id) = attr_id(e, b"Id", MAX_REL_ID_BYTES)? else {
         return Ok(());
     };
     if !map.by_id.contains_key(&id) && map.by_id.len() >= MAX_RELS {
@@ -872,4 +901,41 @@ pub(crate) fn load_optional_rels<R: Read + std::io::Seek>(
     let xml = read_zip_string(archive, zip_index, &rels_path, zip_budget, warnings)?;
     let part_dir = parent_dir(part_path);
     parse_rels_xml(&xml, &part_dir, &rels_path, content_budget)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Two long identifiers can differ only at their end, so a cut one would name either.
+    #[test]
+    fn an_identifier_is_read_whole_or_not_at_all() {
+        for max_bytes in [16, 64, 256] {
+            for (written, glyph) in [
+                ("a", "a"),
+                ("é", "é"),
+                ("章", "章"),
+                ("𝒜", "𝒜"),
+                ("&amp;", "&"),
+                ("&#x7AE0;", "章"),
+            ] {
+                for count in 0..=max_bytes + 1 {
+                    let raw = written.repeat(count);
+                    let whole = glyph.repeat(count);
+                    let expected = (1..=max_bytes).contains(&whole.len()).then_some(whole);
+
+                    let exact = format!("w:style w:type=\"paragraph\" w:styleId=\"{raw}\"");
+                    let exact = BytesStart::from_content(exact, "w:style".len());
+                    let id = attr_id(&exact, b"styleId", max_bytes).expect("attribute");
+                    assert_eq!(id, expected, "{count} of {written} in {max_bytes} bytes");
+
+                    let spaced = format!("w:numId w:val=\" {raw}  \"");
+                    let spaced = BytesStart::from_content(spaced, "w:numId".len());
+                    let id = attr_id_trimmed(&spaced, b"val", max_bytes).expect("attribute");
+                    assert_eq!(id, expected, "{count} of {written} in {max_bytes} bytes");
+                    assert_eq!(attr_id(&spaced, b"id", max_bytes).expect("attribute"), None);
+                }
+            }
+        }
+    }
 }

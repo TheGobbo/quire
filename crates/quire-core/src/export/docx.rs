@@ -15,19 +15,18 @@ use crate::archive::MAX_ARCHIVE_TOTAL_BYTES;
 use crate::diagnostics::StructuredWarning;
 use crate::error::SessionError;
 use crate::images::{ImageIntrinsicDims, MAX_IMAGE_PIXELS, fit_contain_f64};
-use crate::importer::postprocess::is_text_scene_break;
 use crate::model::bounds::BOUNDS;
 use crate::model::{
     AssetId, Inline, LayoutSpec, NodeKind, OrderedListStyle, PageDirection, Project,
-    SourceWritingMode, TextAlign, Work, is_cjk_traditionally_vertical_language,
+    SourceWritingMode, TextAlign, Work,
 };
 
 use super::{
     BoundedZipWriter, ExportBlock, ExportManuscriptArgs, ExportManuscriptFormat, ExportNode,
     ManuscriptExportResult, canonical_export_image_mime_ext, charge_export_bytes, escape_xml_attr,
-    escape_xml_text, inlines_plain_text, is_already_compressed_mime, is_export_horizontal_rtl,
-    list_item_starts_with_literal_bullet, push_xml_text, resolve_export_blocks,
-    resolve_export_selection, resolve_modified_utc,
+    escape_xml_text, is_already_compressed_mime, is_export_horizontal_rtl,
+    list_item_starts_with_literal_bullet, push_xml_text, reads_back_as_scene_break,
+    resolve_export_blocks, resolve_export_selection, resolve_modified_utc,
 };
 
 const MM_TO_TWIPS: f64 = 56.6929133858;
@@ -358,8 +357,7 @@ impl<'a> DocxBuildCtx<'a> {
     ) -> Result<(), SessionError> {
         match blk {
             ExportBlock::Paragraph { content, align } => {
-                let plain = inlines_plain_text(content);
-                let is_literal_sb = !in_quote && is_text_scene_break(&plain);
+                let is_literal_sb = !in_quote && reads_back_as_scene_break(content);
                 let style_id = if in_quote {
                     "Quote"
                 } else if is_literal_sb {
@@ -1463,11 +1461,7 @@ fn export_docx_with_budget(
         .map(str::trim)
         .filter(|s| !s.is_empty());
     let is_rtl = is_export_horizontal_rtl(work, selection.layout, lang);
-    let is_vertical_rl = work.source_writing_mode == Some(SourceWritingMode::VerticalRl)
-        || ((work.source_page_direction == Some(PageDirection::Rtl)
-            || selection.layout.page_direction == PageDirection::Rtl)
-            && !is_rtl
-            && lang.is_some_and(is_cjk_traditionally_vertical_language));
+    let is_vertical_rl = work.source_writing_mode == Some(SourceWritingMode::VerticalRl);
     let is_rtl_page_dir = is_rtl
         || is_vertical_rl
         || work.source_page_direction == Some(PageDirection::Rtl)
@@ -2545,6 +2539,51 @@ mod tests {
                 None,
                 "present without a value is on"
             );
+        }
+    }
+
+    /// The page direction says on which side the spine is. How the text runs is its own setting.
+    #[test]
+    fn docx_binding_changes_the_section_and_not_how_the_text_runs() {
+        /// The parts of the file without the section properties, and those.
+        fn export(project: &Project) -> (BTreeMap<String, Vec<u8>>, String) {
+            const SECTION: &[u8] = b"<w:sectPr>";
+            let mut parts = export_parts(project);
+            let document = parts.get_mut("word/document.xml").expect("document");
+            let start = document.windows(SECTION.len()).position(|w| w == SECTION);
+            let section = document.split_off(start.expect("section"));
+            (parts, String::from_utf8(section).expect("UTF-8"))
+        }
+        for mut left_bound in flat_and_nested_books() {
+            for language in [None, Some("en"), Some("ja")] {
+                for text_direction in [TextDirection::Ltr, TextDirection::Rtl] {
+                    let from_the_right = text_direction == TextDirection::Rtl;
+                    let context = format!("{language:?} {text_direction:?}");
+                    let work = left_bound.work_mut().expect("manuscript");
+                    work.metadata.language = language.map(str::to_string);
+                    left_bound.volumes[0].layout.text_direction = text_direction;
+                    let (left_parts, left_section) = export(&left_bound);
+                    let document = String::from_utf8_lossy(&left_parts["word/document.xml"]);
+                    for mark in ["<w:bidi/>", "<w:rtl/>"] {
+                        assert_eq!(document.contains(mark), from_the_right, "{context} {mark}");
+                    }
+
+                    // The file that the book came from says where the spine is, or its layout does.
+                    let [mut by_source, mut by_layout] = [left_bound.clone(), left_bound.clone()];
+                    let work = by_source.work_mut().expect("manuscript");
+                    work.source_page_direction = Some(PageDirection::Rtl);
+                    by_layout.volumes[0].layout.page_direction = PageDirection::Rtl;
+                    for right_bound in [by_source, by_layout] {
+                        let (right_parts, right_section) = export(&right_bound);
+                        assert!(right_parts == left_parts, "{context}");
+                        for section in [&left_section, &right_section] {
+                            assert_eq!(section.contains("<w:bidi/>"), from_the_right, "{context}");
+                            assert!(!section.contains("<w:textDirection"), "{context}");
+                        }
+                        assert!(right_section.contains("<w:rtlGutter/>"), "{context}");
+                    }
+                }
+            }
         }
     }
 

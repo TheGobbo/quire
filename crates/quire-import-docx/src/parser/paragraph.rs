@@ -24,11 +24,10 @@ use super::{
     PendingDeletedMarkPara, flush_pending_deleted_mark_para, flush_pending_drop_cap,
     handled_alt_counter, parse_sect_pr,
 };
-use crate::opc::{
-    RelTarget, attr_value, attr_value_capped, attr_value_qualified, local_name, skip_subtree,
-};
+use crate::opc::{RelTarget, attr_id, attr_value, attr_value_qualified, local_name, skip_subtree};
 use crate::styles::{
-    MAX_STYLE_ID_BYTES, QuireStyle, RawParagraphProps, RawRunProps, apply_p_pr_tag,
+    MAX_STYLE_ID_BYTES, QuireStyle, RawParagraphProps, RawRunProps, ResolvedParagraphStyle,
+    apply_p_pr_tag,
 };
 
 fn heading_already_has_prefix(plain: &str, prefix: &str) -> bool {
@@ -66,7 +65,7 @@ fn heading_already_has_prefix(plain: &str, prefix: &str) -> bool {
 
 #[derive(Default)]
 pub(super) struct ParsedParaRaw {
-    style_id: Option<String>,
+    pub(super) style_id: Option<String>,
     direct_p_pr: RawParagraphProps,
     is_drop_cap: bool,
     has_vml_hr: bool,
@@ -74,6 +73,28 @@ pub(super) struct ParsedParaRaw {
     para_mark_deleted: bool,
     pub(super) inlines: Vec<Inline>,
     pub(super) images: Vec<Block>,
+}
+
+/// The list (`w:num`) that a paragraph is in and its level there, or `None` when it is in none.
+pub(super) fn list_level<R: Read + std::io::Seek>(
+    ctx: &DocxParseContext<'_, R>,
+    raw: &ParsedParaRaw,
+    style: &ResolvedParagraphStyle,
+) -> Option<(String, u8)> {
+    let direct = &raw.direct_p_pr;
+    let num_id = direct.num_id.as_ref().or(style.p_pr.num_id.as_ref())?;
+    if num_id == "0" {
+        return None;
+    }
+    let ilvl = direct
+        .ilvl
+        .or_else(|| {
+            ctx.numbering
+                .style_level(num_id, raw.style_id.as_deref(), ctx.styles)
+        })
+        .or(style.p_pr.ilvl)
+        .unwrap_or(0);
+    Some((num_id.clone(), ilvl))
 }
 
 pub(super) fn parse_body_paragraph<R: Read + std::io::Seek>(
@@ -177,12 +198,8 @@ pub(super) fn parse_body_paragraph<R: Read + std::io::Seek>(
         }
     };
 
-    let active_num_id = eff_p_pr
-        .num_id
-        .as_deref()
-        .filter(|id| !id.is_empty() && *id != "0");
-    let ilvl = eff_p_pr.ilvl.unwrap_or(0);
-    let is_list = !is_structural_heading && active_num_id.is_some();
+    let list_level = list_level(ctx, &raw, &resolved);
+    let is_list = !is_structural_heading && list_level.is_some();
     let is_code = resolved.is_code && !is_structural_heading && !is_list;
     let is_quote = !is_structural_heading
         && !is_list
@@ -263,11 +280,14 @@ pub(super) fn parse_body_paragraph<R: Read + std::io::Seek>(
     let mut plain = collapse_title_ws(&inlines_plain_text_without_footnotes(&inlines));
 
     // Handle auto-numbered headings (`w:numPr` on heading paragraph or inherited from heading style).
+    // A heading deleted together with its mark is gone, and has no number.
+    let is_deleted = raw.para_mark_deleted && inlines.is_empty() && raw.images.is_empty();
     if is_structural_heading
-        && let Some(num_id) = active_num_id
-        && let Some(prefix) =
-            ctx.heading_tracker
-                .next_prefix(ctx.numbering, num_id, ilvl, plain.is_empty())
+        && !is_deleted
+        && let Some((num_id, ilvl)) = &list_level
+        && let Some(prefix) = ctx
+            .numbering_tracker
+            .heading_prefix(ctx.numbering, num_id, *ilvl)
     {
         if plain.is_empty() {
             if inlines.is_empty() {
@@ -315,6 +335,18 @@ pub(super) fn parse_body_paragraph<R: Read + std::io::Seek>(
             return Ok(());
         }
     }
+
+    // The book keeps the paragraph from here on, so one in a list has its number, also as a picture
+    // or a caption, which do not show it.
+    let list_info = list_level
+        .filter(|_| is_list)
+        .map(|(num_id, ilvl)| DocxListInfo {
+            number: ctx
+                .numbering_tracker
+                .list_number(ctx.numbering, &num_id, ilvl),
+            num_id,
+            ilvl,
+        });
 
     // Images-only paragraph (no text): emit `Block::Image`s cleanly so following `Caption` attaches.
     if inlines.is_empty() && !raw.images.is_empty() {
@@ -386,28 +418,15 @@ pub(super) fn parse_body_paragraph<R: Read + std::io::Seek>(
         }
     }
 
-    let list_info = if is_list {
-        let num_id = active_num_id.unwrap().to_string();
-        if ilvl > 0 {
+    if let Some(info) = &list_info {
+        if info.ilvl > 0 {
             ctx.stats.nested_lists_flattened = ctx.stats.nested_lists_flattened.saturating_add(1);
         }
         if !matches!(effective_quire_style, Some(QuireStyle::LiteralListItem)) {
             strip_leading_list_bullet(&mut inlines);
         }
         plain = collapse_ws(&inlines_plain_text_without_footnotes(&inlines));
-        let (ordered, initial_start, list_style, restart_threshold) =
-            ctx.numbering.list_level_spec(&num_id, ilvl);
-        Some(DocxListInfo {
-            num_id,
-            ilvl,
-            ordered,
-            initial_start,
-            list_style,
-            restart_threshold,
-        })
-    } else {
-        None
-    };
+    }
 
     ctx.content_budget.add_blocks(1)?;
     // Footnote references are already billed pre-clone in `parse_run`; bill only
@@ -752,9 +771,7 @@ fn apply_para_prop_tag(
 ) -> Result<(), ImportError> {
     match local_name(e.name().into_inner()) {
         b"pStyle" => {
-            if let Some(v) = attr_value_capped(e, b"val", MAX_STYLE_ID_BYTES)?
-                && !v.is_empty()
-            {
+            if let Some(v) = attr_id(e, b"val", MAX_STYLE_ID_BYTES)? {
                 out.style_id = Some(v);
             }
         }

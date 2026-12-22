@@ -9,7 +9,7 @@ use crate::error::SessionError;
 use crate::importer::postprocess::classify_node;
 use crate::model::{
     AssetId, Inline, NodeKind, OrderedListStyle, PageDirection, Project, SourceWritingMode, Work,
-    is_cjk_traditionally_vertical_language, normalize_inlines, split_inline_lines,
+    normalize_inlines, split_inline_lines,
 };
 
 use super::{
@@ -744,7 +744,7 @@ fn build_frontmatter(
     title: &str,
     authors: &[String],
     language: Option<&str>,
-    dir: Option<&str>,
+    direction: Option<&str>,
     containerized: bool,
 ) -> String {
     let mut out = String::from("---\n");
@@ -764,8 +764,8 @@ fn build_frontmatter(
     if let Some(lang) = language.map(str::trim).filter(|s| !s.is_empty()) {
         let _ = writeln!(out, "language: {}", quote_yaml_scalar(lang));
     }
-    if let Some(dir_val) = dir {
-        let _ = writeln!(out, "dir: {dir_val}");
+    if let Some(line) = direction {
+        let _ = writeln!(out, "{line}");
     }
     let structure = if containerized { "parts" } else { "flat" };
     let _ = writeln!(out, "quire_structure: {structure}");
@@ -801,18 +801,16 @@ fn export_markdown_with_budget(
         .map(str::trim)
         .filter(|s| !s.is_empty());
     let containerized = has_containers(&selection.nodes);
-    let frontmatter_dir = if work.source_writing_mode == Some(SourceWritingMode::VerticalRl) {
-        Some("vertical-rl")
+    // `dir` says how the text runs, and the binding follows it. A book that is only bound on the
+    // right says so with the key that Pandoc reads for EPUB.
+    let direction = if work.source_writing_mode == Some(SourceWritingMode::VerticalRl) {
+        Some("dir: vertical-rl")
     } else if is_export_horizontal_rtl(work, selection.layout, lang) {
-        Some("rtl")
+        Some("dir: rtl")
     } else if work.source_page_direction == Some(PageDirection::Rtl)
         || selection.layout.page_direction == PageDirection::Rtl
     {
-        if lang.is_some_and(is_cjk_traditionally_vertical_language) {
-            Some("vertical-rl")
-        } else {
-            Some("rtl")
-        }
+        Some("page-progression-direction: rtl")
     } else {
         None
     };
@@ -822,7 +820,7 @@ fn export_markdown_with_budget(
         &title,
         &work.metadata.authors,
         lang,
-        frontmatter_dir,
+        direction,
         containerized,
     ));
     let mut initial_bytes = 0usize;
@@ -1695,6 +1693,73 @@ mod tests {
             reimported.source_writing_mode,
             Some(SourceWritingMode::VerticalRl)
         );
+    }
+
+    /// A book can be bound on the right and read left-to-right, as a translated manga does.
+    #[test]
+    fn markdown_keeps_the_binding_apart_from_how_the_text_runs() {
+        const BOUND_RIGHT: &str = "page-progression-direction: rtl";
+        for (language, binding, writing_mode, line) in [
+            ("en", PageDirection::Ltr, None, None),
+            (
+                "en",
+                PageDirection::Rtl,
+                Some(SourceWritingMode::HorizontalLtr),
+                Some(BOUND_RIGHT),
+            ),
+            ("ja", PageDirection::Rtl, None, Some(BOUND_RIGHT)),
+            (
+                "ja",
+                PageDirection::Rtl,
+                Some(SourceWritingMode::VerticalRl),
+                Some("dir: vertical-rl"),
+            ),
+            (
+                "ar",
+                PageDirection::Rtl,
+                Some(SourceWritingMode::HorizontalRtl),
+                Some("dir: rtl"),
+            ),
+        ] {
+            let mut work = Work {
+                tree: vec![LiteraryNode {
+                    id: NodeId(1),
+                    kind: NodeKind::Chapter,
+                    title: "One".into(),
+                    blocks: vec![Block::paragraph(vec![Inline::Text("Prose.".into())])],
+                    children: Vec::new(),
+                }],
+                source_page_direction: Some(binding),
+                source_writing_mode: writing_mode,
+                next_node_id: Some(2),
+                ..Work::default()
+            };
+            work.metadata.title = "Bound".into();
+            work.metadata.language = Some(language.into());
+
+            // The file that the book came from says where the spine is, or its layout does.
+            let by_source = Project::from_work(work.clone());
+            let mut by_layout = Project::from_work(Work {
+                source_page_direction: None,
+                ..work.clone()
+            });
+            by_layout.volumes[0].layout.page_direction = binding;
+            for project in [by_source, by_layout] {
+                let exported = export_markdown(
+                    &project,
+                    &ExportManuscriptArgs::new(ExportManuscriptFormat::Markdown),
+                )
+                .expect("export markdown");
+                let text = std::str::from_utf8(&exported.bytes).expect("utf-8");
+                let found: Vec<&str> = text
+                    .lines()
+                    .filter(|l| l.starts_with("dir:") || l.starts_with("page-progression"))
+                    .collect();
+                assert_eq!(found, Vec::from_iter(line), "{language} {binding:?}");
+                let reimported = MarkdownImporter.import(&exported.bytes).expect("reimport");
+                crate::testkit::book_diff::assert_same_book(&work, &reimported);
+            }
+        }
     }
 
     #[test]

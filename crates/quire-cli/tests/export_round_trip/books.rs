@@ -388,6 +388,76 @@ pub fn right_to_left() -> Project {
     Project::from_work(work)
 }
 
+/// A book bound on the right whose text does not run from right to left: a translated manga, or a
+/// Japanese novel set in columns.
+pub fn bound_on_the_right(language: &str, writing_mode: SourceWritingMode) -> Project {
+    let work = Work {
+        metadata: WorkMetadata {
+            title: "The Spine on the Right".into(),
+            authors: vec!["Ada Lovelace".into()],
+            language: Some(language.into()),
+            identifier: None,
+        },
+        tree: vec![
+            node(
+                1,
+                NodeKind::Chapter,
+                "Opening",
+                vec![
+                    para(vec![
+                        text("A line with a note"),
+                        Inline::Footnote(vec![text("The note.")]),
+                        text(" in it."),
+                    ]),
+                    Block::list(true, vec![vec![text("First")], vec![text("Second")]]),
+                ],
+            ),
+            node(
+                2,
+                NodeKind::Chapter,
+                "Closing",
+                vec![para(vec![text("The last line.")])],
+            ),
+        ],
+        source_page_direction: Some(PageDirection::Rtl),
+        source_writing_mode: Some(writing_mode),
+        next_node_id: Some(3),
+        ..Work::default()
+    };
+    Project::from_work(work)
+}
+
+/// Paragraphs of ornaments between scene breaks, with every spacing that an importer evens out.
+/// Some of them are short enough for a scene break only after that.
+pub fn ornament_paragraphs() -> Project {
+    let mut blocks = vec![para(vec![text("Before.")])];
+    for glyph in ["*", "§", "❦", "—"] {
+        for count in 1..=14 {
+            for gap in ["", " ", "  ", "    ", "\t", " \u{a0} ", "\u{3000}"] {
+                let line = text(&vec![glyph; count].join(gap));
+                blocks.extend([Block::SceneBreak, para(vec![line])]);
+            }
+            let mut lines = vec![text(glyph)];
+            for _ in 1..count {
+                lines.extend([Inline::LineBreak, text(glyph)]);
+            }
+            blocks.extend([Block::SceneBreak, para(lines)]);
+        }
+    }
+    let work = Work {
+        metadata: WorkMetadata {
+            title: "Ornaments".into(),
+            authors: vec!["Ada Lovelace".into()],
+            language: Some("en".into()),
+            identifier: None,
+        },
+        tree: vec![node(1, NodeKind::Chapter, "Only", blocks)],
+        next_node_id: Some(2),
+        ..Work::default()
+    };
+    Project::from_work(work)
+}
+
 /// A book that names no language, with an untitled chapter.
 pub fn no_language() -> Project {
     let work = Work {
@@ -476,6 +546,18 @@ pub fn all() -> Vec<(&'static str, Project)> {
     vec![
         (EVERY_FEATURE, every_feature()),
         ("right-to-left", right_to_left()),
+        (
+            "right-bound",
+            bound_on_the_right("en", SourceWritingMode::HorizontalLtr),
+        ),
+        (
+            "right-bound-japanese",
+            bound_on_the_right("ja", SourceWritingMode::HorizontalLtr),
+        ),
+        (
+            "vertical",
+            bound_on_the_right("ja", SourceWritingMode::VerticalRl),
+        ),
         ("no-language", no_language()),
         ("untitled-picture-chapter", untitled_picture_chapter()),
     ]

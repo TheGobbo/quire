@@ -41,6 +41,13 @@ impl<R: Read + std::io::Seek> DocxParseContext<'_, R> {
         emit_warnings: bool,
     ) -> Result<Option<Block>, ImportError> {
         let Some(rel) = self.rels.by_id.get(rel_id) else {
+            if emit_warnings {
+                let path_s = short_path(self.part_path).into_owned();
+                let id_s = short_path(rel_id).into_owned();
+                self.warnings.push_structured_with(|| {
+                    StructuredWarning::import_missing_image(path_s, id_s, false)
+                });
+            }
             return Ok(None);
         };
         let target_path = match &rel.target {

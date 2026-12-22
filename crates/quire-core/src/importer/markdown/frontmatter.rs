@@ -1,5 +1,6 @@
 use crate::importer::ImportContext;
 use crate::importer::postprocess::collapse_title_ws;
+use crate::model::PageDirection;
 use crate::warning_classify::StructuredWarning;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -22,6 +23,8 @@ pub(super) struct Frontmatter {
     pub(super) language: Option<String>,
     pub(super) structure_hint: Option<MdStructureHint>,
     pub(super) dir: Option<MdDirection>,
+    /// The side of the spine alone, as Pandoc writes it for EPUB (`page-progression-direction`).
+    pub(super) page_direction: Option<PageDirection>,
 }
 
 fn parse_md_direction(raw: &str) -> Option<MdDirection> {
@@ -218,6 +221,7 @@ pub(super) fn parse_frontmatter(
                 | "direction"
                 | "writing-mode"
                 | "writing_mode"
+                | "page-progression-direction"
         ) {
             saw_known_meta_key = true;
         }
@@ -283,6 +287,13 @@ pub(super) fn parse_frontmatter(
                 if parse_md_direction(&s) == Some(MdDirection::VerticalRl) {
                     fm.dir = Some(MdDirection::VerticalRl);
                 }
+            }
+            "page-progression-direction" => {
+                fm.page_direction = match parse_md_direction(&unquote_yaml_scalar(val_trim)) {
+                    Some(MdDirection::Rtl) => Some(PageDirection::Rtl),
+                    Some(MdDirection::Ltr) => Some(PageDirection::Ltr),
+                    _ => None,
+                };
             }
             _ => {}
         }

@@ -11,7 +11,7 @@ use quire_core::model::{Block, Inline};
 use quire_core::policy::{MAX_NESTING_DEPTH, MAX_TABLE_COLUMNS};
 
 use super::DocxParseContext;
-use super::paragraph::parse_raw_paragraph;
+use super::paragraph::{list_level, parse_raw_paragraph};
 use super::runs::{count_non_footnote_inline_nodes, inlines_plain_text_without_footnotes};
 use crate::opc::{attr_value, local_name, skip_subtree};
 use crate::styles::parse_ooxml_bool;
@@ -276,9 +276,7 @@ fn parse_table_cell<R: Read + std::io::Seek>(
                 match loc {
                     b"tcPr" if *depth == tc_depth + 1 => in_tc_pr = true,
                     b"p" => {
-                        let raw = parse_raw_paragraph(reader, depth, ctx)?;
-                        out_images.extend(raw.images);
-                        let cleaned = trim_inlines(merge_inlines(raw.inlines));
+                        let cleaned = parse_table_paragraph(reader, depth, ctx, out_images)?;
                         if !cleaned.is_empty() {
                             cell_paragraphs.push(cleaned);
                         }
@@ -352,6 +350,27 @@ fn parse_table_cell<R: Read + std::io::Seek>(
     Ok((cleaned, cell_complex))
 }
 
+/// Reads the text of a paragraph in a cell, and its images into `out_images`. A paragraph in a list
+/// has its number there, so that the ones after the table count on from it.
+fn parse_table_paragraph<R: Read + std::io::Seek>(
+    reader: &mut Reader<&[u8]>,
+    depth: &mut usize,
+    ctx: &mut DocxParseContext<'_, R>,
+    out_images: &mut Vec<Block>,
+) -> Result<Vec<Inline>, ImportError> {
+    let raw = parse_raw_paragraph(reader, depth, ctx)?;
+    let style = ctx.styles.resolve_paragraph(raw.style_id.as_deref());
+    let list_level = list_level(ctx, &raw, &style);
+    let cleaned = trim_inlines(merge_inlines(raw.inlines));
+    if let Some((num_id, ilvl)) = list_level
+        && !(cleaned.is_empty() && raw.images.is_empty())
+    {
+        ctx.numbering_tracker.advance(ctx.numbering, &num_id, ilvl);
+    }
+    out_images.extend(raw.images);
+    Ok(cleaned)
+}
+
 fn inspect_tc_pr_tag(e: &BytesStart<'_>, cell_complex: &mut bool) -> Result<(), ImportError> {
     match local_name(e.name().into_inner()) {
         b"gridSpan" => {
@@ -393,9 +412,7 @@ fn extract_nested_table_content<R: Read + std::io::Seek>(
                 ctx.content_budget.add_xml_element()?;
                 match local_name(e.name().into_inner()) {
                     b"p" => {
-                        let raw = parse_raw_paragraph(reader, depth, ctx)?;
-                        out_images.extend(raw.images);
-                        let cleaned = trim_inlines(merge_inlines(raw.inlines));
+                        let cleaned = parse_table_paragraph(reader, depth, ctx, out_images)?;
                         if !cleaned.is_empty() {
                             if !out.is_empty() {
                                 out.push(Inline::Text(" ".to_string()));

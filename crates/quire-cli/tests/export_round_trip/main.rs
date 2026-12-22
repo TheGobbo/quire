@@ -17,6 +17,8 @@ mod trip;
 use std::sync::OnceLock;
 
 use audit::Audit;
+use quire_core::testkit::book_diff::assert_same_book;
+use trip::{Chapters, Format};
 
 /// Audits run once and are shared, because each one exports and imports a book many times.
 fn audits() -> &'static [(&'static str, Audit)] {
@@ -61,6 +63,22 @@ fn chains_lose_no_more_than_their_weakest_hop() {
 #[test]
 fn replacing_with_own_export_keeps_the_book() {
     assert_none(invariants::replacing_with_own_export_keeps_the_book);
+}
+
+/// What the writer typed as text is never read as a scene break. Markdown has no mark that tells
+/// the two apart.
+#[test]
+fn a_paragraph_of_ornaments_stays_text_beside_the_scene_breaks() {
+    let book = books::ornament_paragraphs();
+    for format in Format::ALL {
+        if format != Format::Markdown {
+            let trip = trip::chain(&book, &[format], Chapters::Printed);
+            assert_same_book(
+                book.work().expect("literary"),
+                trip.project.work().expect("literary"),
+            );
+        }
+    }
 }
 
 #[test]

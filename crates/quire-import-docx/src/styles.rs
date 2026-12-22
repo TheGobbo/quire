@@ -9,14 +9,17 @@ use quire_core::importer::{ImportError, ImportStructureReason};
 use quire_core::model::{NodeKind, TextAlign};
 use quire_core::policy::MAX_NESTING_DEPTH;
 
-use crate::numbering::MAX_NUM_ID_BYTES;
-use crate::opc::{attr_value_capped, attr_value_trimmed_capped, local_name, skip_subtree};
+use crate::numbering::{MAX_ILVL, MAX_NUM_ID_BYTES};
+use crate::opc::{
+    attr_id, attr_id_trimmed, attr_value_capped, attr_value_trimmed_capped, local_name,
+    skip_subtree,
+};
 
 /// Maximum `w:basedOn` style inheritance hops followed before breaking cleanly (`L5`).
 const MAX_BASED_ON_DEPTH: usize = 16;
 /// Maximum style definitions retained from `word/styles.xml` (`L8`).
 const MAX_STYLES: usize = 4_096;
-/// Maximum UTF-8 bytes retained for a style ID (`w:styleId` / `w:basedOn` / `w:pStyle` / `w:rStyle`).
+/// Longest style ID kept, in UTF-8 bytes (`w:styleId` / `w:basedOn` / `w:pStyle` / `w:rStyle`).
 pub(crate) const MAX_STYLE_ID_BYTES: usize = 256;
 /// Maximum UTF-8 bytes retained for a style display name (`w:name`).
 const MAX_STYLE_NAME_BYTES: usize = 256;
@@ -491,7 +494,7 @@ impl StyleSheet {
     }
 
     /// Collects ancestor styles from root-most base down to `target_id` with cycle + depth-16 guard.
-    fn collect_chain<'a>(&'a self, target_id: &str) -> Vec<&'a RawStyle> {
+    pub(crate) fn collect_chain<'a>(&'a self, target_id: &str) -> Vec<&'a RawStyle> {
         let mut chain: Vec<&'a RawStyle> = Vec::new();
         let mut visited: Vec<&'a str> = Vec::with_capacity(MAX_BASED_ON_DEPTH);
         let mut cur_id = Some(target_id);
@@ -580,7 +583,7 @@ pub(crate) fn apply_p_pr_tag(
     if in_num_pr {
         match loc {
             b"numId" => {
-                if let Some(v) = attr_value_trimmed_capped(e, b"val", MAX_NUM_ID_BYTES)? {
+                if let Some(v) = attr_id_trimmed(e, b"val", MAX_NUM_ID_BYTES)? {
                     p_pr.num_id = Some(v);
                 }
             }
@@ -588,7 +591,7 @@ pub(crate) fn apply_p_pr_tag(
                 if let Some(v) = attr_value_trimmed_capped(e, b"val", 16)?
                     && let Ok(lvl) = v.parse::<u8>()
                 {
-                    p_pr.ilvl = Some(lvl.min(8));
+                    p_pr.ilvl = Some(lvl.min(MAX_ILVL));
                 }
             }
             _ => {}
@@ -698,8 +701,7 @@ pub(crate) fn parse_styles_xml(
                     b"rPrDefault" if in_doc_defaults => in_r_pr_default = true,
                     b"pPrDefault" if in_doc_defaults => in_p_pr_default = true,
                     b"style" => {
-                        let style_id = attr_value_capped(&e, b"styleId", MAX_STYLE_ID_BYTES)?
-                            .unwrap_or_default();
+                        let style_id = attr_id(&e, b"styleId", MAX_STYLE_ID_BYTES)?;
                         let st_type = match attr_value_trimmed_capped(&e, b"type", 32)?.as_deref() {
                             Some("paragraph") => StyleType::Paragraph,
                             Some("character") => StyleType::Character,
@@ -709,15 +711,13 @@ pub(crate) fn parse_styles_xml(
                         current_style_is_default = attr_value_trimmed_capped(&e, b"default", 16)?
                             .as_deref()
                             .is_some_and(|v| parse_ooxml_bool(Some(v)));
-                        if !style_id.is_empty() {
-                            current_style = Some(RawStyle {
-                                style_id,
-                                name: String::new(),
-                                style_type: st_type,
-                                based_on: None,
-                                p_pr: RawParagraphProps::default(),
-                            });
-                        }
+                        current_style = style_id.map(|style_id| RawStyle {
+                            style_id,
+                            name: String::new(),
+                            style_type: st_type,
+                            based_on: None,
+                            p_pr: RawParagraphProps::default(),
+                        });
                     }
                     b"pPr" if current_style.is_some() || in_p_pr_default => {
                         in_p_pr = true;
@@ -838,9 +838,7 @@ fn handle_style_leaf(
                     }
                 }
                 b"basedOn" => {
-                    if let Some(v) = attr_value_capped(e, b"val", MAX_STYLE_ID_BYTES)?
-                        && !v.is_empty()
-                    {
+                    if let Some(v) = attr_id(e, b"val", MAX_STYLE_ID_BYTES)? {
                         st.based_on = Some(v);
                     }
                 }

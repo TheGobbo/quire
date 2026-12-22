@@ -76,14 +76,16 @@ record of finished work here. New features go in [docs/IDEAS.md](docs/IDEAS.md).
   length message.
 - **Markdown gaps.** `**bold *italic***` and `***a** b*` print stray asterisks, a two-space break after the
   second line of a list item is lost, and an unindented line after a list item becomes its own paragraph.
+  A paragraph of ornaments typed as text (`* * *`, `❦`) comes back from an export as a scene break: Word and
+  EPUB files mark such a paragraph, and Markdown has no mark for it.
 - **Losses on export and re-import.** Word and Markdown body text is compared by count, not by value, so NBSP
   to space or é to e passes, and ruby readings are counted, not compared. Neighbouring lists, quotes and code
   blocks merge in Word and Markdown (7 books). ";" splits an author in Word (2). Word drops a code block's
   language (1). A broken 1×1 cover GIF gets the wrong warning (1). Picture-only WebP chapters are decoded
-  twice on Replace (time only, R2). The every-feature test book lacks a part with a left-out intro and a
+  twice on Replace (time only). The every-feature test book lacks a part with a left-out intro and a
   picture-only WebP chapter. Smaller:
-  - A7, A8, C3, C6 and C7 from the loss table. An RTL book gains a page direction, and a page-images book
-    gains a language.
+  - A right-to-left book that names no page direction comes back with one. A book whose language was only
+    read from its pages, such as a book of page images, comes back with it in the metadata.
   - The Tempest NBSP opening line (lean: a whitespace-only opening line), and the circle book's C1 control
     characters.
   - Stem buckets, a resolver comment, an NBSP edge run, and the Hebrew language code.
@@ -99,7 +101,11 @@ record of finished work here. New features go in [docs/IDEAS.md](docs/IDEAS.md).
   `export/docx.rs`) and the import (`RawJc::to_text_align`) together, and keep reading files exported before.
 - **Word lists that share a definition.** Two `w:num`s over one `w:abstractNum` count on from each other in
   LibreOffice. Quire counts each on its own, so the heading after Chapter 1 can be Chapter 1 again
-  (`HeadingNumberingTracker`).
+  (`NumberingTracker`).
+- **Combining files that are bound on the right.** A combined import takes such a file for right-to-left
+  text, so two English books bound on the right, or two vertical Japanese ones, become one book with
+  horizontal right-to-left text (`work_is_rtl` in `importer/combine.rs`). Count the binding apart from how
+  the text runs, and decide what a mixed set gets.
 - **Automatic split misses some books.** In Markdown, Word, and HTML files, a cover image or a byline around
   a lone level 1 title keeps all the level 2 chapters in one. Images should not count as prose there, as they
   already do not for Parts (`leading_h1_allows_h2_split`). EPUB already falls back to its level 2 headings.

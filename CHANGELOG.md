@@ -42,6 +42,17 @@ into the release tag, which is where the GitHub release notes come from.
   lost that alignment when most of the document had it.
 - **Word import numbers lists and headings that use a named list style.** Those lists came in with bullets,
   and those headings without their numbers.
+- **Word import counts the way Word does.** Headings and list items of one list count on from each other, a
+  heading style gets the level that the list gives it (1, 1.1, 2, where it was 1, 2, 3), and a level that
+  never starts again keeps counting in headings too.
+- **Word import no longer makes up "Chapter 1".** An empty heading whose list has no number to show stays
+  untitled, and the book shows its own label for it.
+- **Word import warns about every picture that it cannot find.** One with a broken link inside the file was
+  left out in silence.
+- **A line of ornaments that you typed as text stays text.** With wide gaps between the ornaments, it came
+  back from a Word or EPUB export as a scene break.
+- **A book bound on the right can read from left to right in exports.** The Word, EPUB and Markdown files of
+  a translated manga had their text set from right to left.
 
 ## 2026.12.20
 

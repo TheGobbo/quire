@@ -19,11 +19,11 @@ use quire_core::importer::budget::{
 use quire_core::importer::postprocess::{collapse_title_ws, normalize_inlines as trim_inlines};
 use quire_core::importer::zip_io::{ZipBudget, ZipIndex};
 use quire_core::importer::{ImportError, ImportStructureReason};
-use quire_core::model::{AssetStore, Block, Inline, TextAlign};
+use quire_core::model::{AssetStore, Block, Inline, OrderedListStyle, TextAlign};
 use quire_core::policy::MAX_NESTING_DEPTH;
 
 use crate::notes::NoteMap;
-use crate::numbering::{HeadingNumberingTracker, NumberingTable};
+use crate::numbering::{NumberingTable, NumberingTracker};
 use crate::opc::{ContentTypes, RelMap, attr_value, local_name, skip_subtree};
 use crate::styles::{QuireStyle, StyleSheet, parse_ooxml_bool};
 
@@ -115,15 +115,12 @@ pub(crate) enum ParsedItem {
     SceneBreak,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub(crate) struct DocxListInfo {
     pub(crate) num_id: String,
     pub(crate) ilvl: u8,
-    pub(crate) ordered: bool,
-    pub(crate) initial_start: u32,
-    pub(crate) list_style: Option<quire_core::model::OrderedListStyle>,
-    /// Exclusive upper bound on ancestor `ilvl` values that restart this level (`0` = never).
-    pub(crate) restart_threshold: u8,
+    /// The number of the paragraph and how it is written, or `None` for a bullet.
+    pub(crate) number: Option<(u32, OrderedListStyle)>,
 }
 
 #[derive(Debug)]
@@ -168,7 +165,7 @@ pub(crate) struct DocxParseContext<'a, R: Read + std::io::Seek> {
     pub(crate) assets: &'a mut AssetStore,
     pub(crate) stats: &'a mut DocxStats,
     media_cache: HashMap<String, CachedMedia>,
-    heading_tracker: HeadingNumberingTracker,
+    numbering_tracker: NumberingTracker,
     field_stack: Vec<ActiveField>,
     pending_drop_cap: Option<Vec<Inline>>,
     pending_deleted_mark_para: Option<PendingDeletedMarkPara>,
@@ -208,7 +205,7 @@ impl<'a, R: Read + std::io::Seek> DocxParseContext<'a, R> {
             assets,
             stats,
             media_cache: HashMap::new(),
-            heading_tracker: HeadingNumberingTracker::default(),
+            numbering_tracker: NumberingTracker::default(),
             field_stack: Vec::new(),
             pending_drop_cap: None,
             pending_deleted_mark_para: None,

@@ -2,7 +2,9 @@ use std::io::{Cursor, Write};
 
 use quire_core::diagnostics::{ImportSplitRule, WarningDetail};
 use quire_core::importer::{Importer, ImporterRegistry, StructurePolicy};
-use quire_core::model::{AssetId, Block, Inline, NodeKind, PageDirection, SourceFormat, TextAlign};
+use quire_core::model::{
+    AssetId, Block, Inline, LiteraryNode, NodeKind, PageDirection, SourceFormat, TextAlign, Work,
+};
 use quire_import_docx::DocxImporter;
 use zip::write::SimpleFileOptions;
 
@@ -3036,6 +3038,89 @@ fn docx_roundtrip_preserves_vertical_rl_and_rtl_page_direction() {
     }
 }
 
+/// A book bound on the right can read from left to right, as a translated manga does. The side of
+/// the spine sets the margins and leaves the text as it is.
+#[test]
+fn docx_right_bound_book_keeps_its_left_to_right_text() {
+    use quire_core::export::docx::export_docx;
+    use quire_core::export::{ExportManuscriptArgs, ExportManuscriptFormat};
+    use quire_core::model::{NodeId, Project, SourceWritingMode, TextDirection};
+    use quire_core::testkit::book_diff::assert_same_book;
+    use std::io::Read;
+
+    let export = |project: &Project| {
+        let args = ExportManuscriptArgs::new(ExportManuscriptFormat::Docx);
+        export_docx(project, &args).expect("export docx").bytes
+    };
+    let part = |docx: &[u8], name: &str| {
+        let mut zip = zip::ZipArchive::new(Cursor::new(docx)).expect("open docx");
+        let mut xml = String::new();
+        let mut file = zip.by_name(name).expect("part");
+        file.read_to_string(&mut xml).expect("UTF-8");
+        xml
+    };
+    /// The left and right margin of page 1, which `w:mirrorMargins` swaps on even pages.
+    fn margins(document: &str) -> [&str; 2] {
+        let (_, page) = document.split_once("<w:pgMar ").expect("margins");
+        ["w:left=\"", "w:right=\""].map(|side| {
+            let (_, value) = page.split_once(side).expect("side");
+            value.split('"').next().expect("value")
+        })
+    }
+
+    for language in ["en", "ja"] {
+        let mut work = Work {
+            tree: vec![LiteraryNode {
+                id: NodeId(1),
+                kind: NodeKind::Chapter,
+                title: "One".into(),
+                blocks: vec![
+                    Block::paragraph(vec![Inline::Text("Read me from the left.".into())]),
+                    Block::list(true, vec![vec![Inline::Text("Then me.".into())]]),
+                ],
+                children: Vec::new(),
+            }],
+            source_writing_mode: Some(SourceWritingMode::HorizontalLtr),
+            next_node_id: Some(2),
+            ..Work::default()
+        };
+        work.metadata.title = "Bound on the right".into();
+        work.metadata.language = Some(language.into());
+
+        // The layout or the file that the book came from can put the spine on the right.
+        let left_bound = Project::from_work(work.clone());
+        let mut by_layout = left_bound.clone();
+        by_layout.volumes[0].layout.page_direction = PageDirection::Rtl;
+        work.source_page_direction = Some(PageDirection::Rtl);
+        let by_source = Project::from_work(work.clone());
+
+        let left_document = part(&export(&left_bound), "word/document.xml");
+        let [inner, outer] = margins(&left_document);
+        assert_ne!(inner, outer);
+        for right_bound in [by_source, by_layout] {
+            let docx = export(&right_bound);
+            let document = part(&docx, "word/document.xml");
+            assert_eq!(margins(&document), [outer, inner], "{language}");
+            assert!(document.contains("<w:rtlGutter/>"), "{language}");
+            assert!(part(&docx, "word/settings.xml").contains("<w:mirrorMargins/>"));
+            for name in ["word/document.xml", "word/styles.xml"] {
+                for mark in ["<w:bidi/>", "<w:rtl/>", "<w:textDirection"] {
+                    assert!(
+                        !part(&docx, name).contains(mark),
+                        "{language} {name} {mark}"
+                    );
+                }
+            }
+
+            let reimported = DocxImporter.import(&docx).expect("reimport docx");
+            assert_same_book(&work, &reimported);
+            let layout = &Project::from_work(reimported).volumes[0].layout;
+            assert_eq!(layout.page_direction, PageDirection::Rtl, "{language}");
+            assert_eq!(layout.text_direction, TextDirection::Ltr, "{language}");
+        }
+    }
+}
+
 #[test]
 fn docx_empty_headings_ordered_list_starts_and_page_breaks() {
     use quire_core::model::OrderedListStyle;
@@ -3429,6 +3514,75 @@ fn list_paragraph(num_id: usize, ilvl: usize, text: &str) -> String {
     )
 }
 
+/// A chapter title that is in a list too.
+fn list_heading(num_id: usize, ilvl: usize, title: &str) -> String {
+    list_paragraph(num_id, ilvl, title).replace("<w:pPr>", r#"<w:pPr><w:pStyle w:val="Heading1"/>"#)
+}
+
+/// The paragraph with its mark deleted under Track Changes.
+fn with_deleted_mark(paragraph: &str) -> String {
+    paragraph.replace(
+        "</w:pPr>",
+        r#"<w:rPr><w:del w:id="1" w:author="ed"/></w:rPr></w:pPr>"#,
+    )
+}
+
+/// A level that counts from 1. `extra` goes between its number format and its text.
+fn numbering_level(ilvl: usize, format: &str, extra: &str, text: &str) -> String {
+    format!(
+        r#"<w:lvl w:ilvl="{ilvl}"><w:start w:val="1"/><w:numFmt w:val="{format}"/>{extra}<w:lvlText w:val="{text}"/></w:lvl>"#
+    )
+}
+
+/// `w:num` 1, whose definition holds `levels`.
+fn numbering_list(levels: &str) -> String {
+    format!(
+        r#"<w:abstractNum w:abstractNumId="1">{levels}</w:abstractNum>
+        <w:num w:numId="1"><w:abstractNumId w:val="1"/></w:num>"#
+    )
+}
+
+fn import_with_numbering(numbering: &str, body: &str) -> Work {
+    let mut builder = DocxBuilder::new();
+    builder.set_styles(standard_styles_xml());
+    builder.set_numbering(numbering);
+    DocxImporter
+        .import(&builder.build_with_body(body))
+        .expect("import a numbered document")
+}
+
+/// The titles, headings and list items of a book in reading order, with the numbers they show.
+fn numbered_lines(nodes: &[LiteraryNode]) -> Vec<String> {
+    let mut lines = Vec::new();
+    for node in nodes {
+        lines.push(node.title.clone());
+        for block in &node.blocks {
+            match block {
+                Block::Heading { content, .. } => lines.push(collect_plain(content)),
+                Block::List {
+                    ordered,
+                    items,
+                    start,
+                    list_style,
+                } => lines.extend(items.iter().enumerate().map(|(n, item)| {
+                    let number = Block::list_item_prefix(*ordered, *start, *list_style, n);
+                    number + &collect_plain(item)
+                })),
+                _ => {}
+            }
+        }
+        lines.extend(numbered_lines(&node.children));
+    }
+    lines
+}
+
+/// A run that holds the picture of the relationship `rel_id`.
+fn picture_run(rel_id: &str) -> String {
+    format!(
+        r#"<w:r><w:drawing><wp:inline><wp:docPr id="1" name="Plate"/><a:graphic><a:graphicData><pic:pic><pic:blipFill><a:blip r:embed="{rel_id}"/></pic:blipFill></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>"#
+    )
+}
+
 #[test]
 fn docx_named_list_styles_give_their_levels_to_lists_and_headings() {
     use quire_core::model::OrderedListStyle;
@@ -3553,8 +3707,7 @@ fn docx_lists_read_the_same_through_list_styles_as_from_their_own_definitions() 
                 let (num_id, ilvl) = (1 + rng.range(lists.len()), rng.range(LEVELS));
                 match rng.range(5) {
                     0 => format!("<w:p><w:r><w:t>Between {n}.</w:t></w:r></w:p>"),
-                    1 => list_paragraph(num_id, ilvl, &format!("Title {n}"))
-                        .replace("<w:pPr>", "<w:pPr><w:pStyle w:val=\"Heading1\"/>"),
+                    1 => list_heading(num_id, ilvl, &format!("Title {n}")),
                     _ => list_paragraph(num_id, ilvl, &format!("Item {n}")),
                 }
             })
@@ -3627,8 +3780,7 @@ fn docx_list_styles_that_link_in_a_circle_keep_the_list() {
         let body = [
             list_paragraph(1, 0, "One"),
             list_paragraph(1, 0, "Two"),
-            list_paragraph(1, 0, "Title")
-                .replace("<w:pPr>", "<w:pPr><w:pStyle w:val=\"Heading1\"/>"),
+            list_heading(1, 0, "Title"),
             "<w:p><w:r><w:t>Text.</w:t></w:r></w:p>".to_string(),
         ];
         let work = DocxImporter
@@ -3645,6 +3797,596 @@ fn docx_list_styles_that_link_in_a_circle_keep_the_list() {
             )]
         );
         assert_eq!(work.tree[1].title, "Title");
+    }
+}
+
+/// Word keeps the level of a heading style in the list, so that the style names only the list.
+#[test]
+fn docx_headings_are_on_the_level_that_names_their_style() {
+    const LIST: &str = r#"<w:numPr><w:numId w:val="1"/></w:numPr>"#;
+    let levels = [
+        numbering_level(0, "decimal", r#"<w:pStyle w:val="Heading1"/>"#, "%1"),
+        numbering_level(1, "decimal", r#"<w:pStyle w:val="Heading2"/>"#, "%1.%2"),
+    ]
+    .concat();
+    let through_a_list_style = format!(
+        r#"{}
+        <w:abstractNum w:abstractNumId="2"><w:styleLink w:val="Outline"/>{levels}</w:abstractNum>
+        <w:num w:numId="2"><w:abstractNumId w:val="2"/></w:num>"#,
+        numbering_list(r#"<w:numStyleLink w:val="Outline"/>"#)
+    );
+    // Only the last paragraph sets a level of its own, which goes before the one of its style.
+    let own_level = LIST.replace("<w:numPr>", r#"<w:numPr><w:ilvl w:val="1"/>"#);
+    let titles = [
+        ("Heading1", "One", None),
+        ("Heading2", "Two", None),
+        ("Heading1", "Three", None),
+        ("Scene", "Four", None),
+        ("Scene", "Five", None),
+        ("Heading2", "Six", None),
+        ("Heading1", "Seven", None),
+        ("Heading1", "Eight", Some(own_level.as_str())),
+    ];
+    for numbering in [numbering_list(&levels), through_a_list_style] {
+        for (in_style, in_paragraph) in [(LIST, ""), ("", LIST)] {
+            let heading_style = |n: usize| {
+                format!(
+                    r#"<w:style w:type="paragraph" w:styleId="Heading{n}">
+                      <w:name w:val="heading {n}"/>
+                      <w:pPr>{in_style}<w:outlineLvl w:val="{}"/></w:pPr>
+                    </w:style>"#,
+                    n - 1
+                )
+            };
+            let styles = [
+                heading_style(1),
+                heading_style(2),
+                r#"<w:style w:type="paragraph" w:customStyle="1" w:styleId="Scene">
+                  <w:name w:val="Scene"/><w:basedOn w:val="Heading2"/>
+                </w:style>"#
+                    .to_string(),
+                numbering_style("Outline", 2),
+            ];
+            let body: String = titles
+                .iter()
+                .map(|(style, title, own_level)| {
+                    let list = own_level.unwrap_or(in_paragraph);
+                    format!(
+                        r#"<w:p><w:pPr><w:pStyle w:val="{style}"/>{list}</w:pPr><w:r><w:t>{title}</w:t></w:r></w:p>
+                        <w:p><w:r><w:t>Text.</w:t></w:r></w:p>"#
+                    )
+                })
+                .collect();
+            let mut builder = DocxBuilder::new();
+            builder.set_styles(&styles.concat());
+            builder.set_numbering(&numbering);
+            let work = DocxImporter
+                .import(&builder.build_with_body(&body))
+                .expect("import numbered headings");
+            assert_eq!(
+                numbered_lines(&work.tree),
+                [
+                    "1 One",
+                    "1.1 Two",
+                    "2 Three",
+                    "2.1 Four",
+                    "2.2 Five",
+                    "2.3 Six",
+                    "3 Seven",
+                    "3.1 Eight"
+                ]
+            );
+        }
+    }
+}
+
+#[test]
+fn docx_headings_and_list_paragraphs_of_one_list_count_together() {
+    let numbering = numbering_list(&numbering_level(0, "decimal", "", "%1"));
+    let title = |text: &str| list_heading(1, 0, text);
+    let item = |text: &str| list_paragraph(1, 0, text);
+
+    let body = [title("First"), item("Step"), title("Second")].concat();
+    assert_eq!(
+        numbered_lines(&import_with_numbering(&numbering, &body).tree),
+        ["1 First", "2. Step", "3 Second"]
+    );
+
+    // The list goes on after a title that took one of its numbers.
+    let body = [
+        r#"<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Start</w:t></w:r></w:p>"#
+            .to_string(),
+        item("a"),
+        item("b"),
+        title("Middle"),
+        item("c"),
+        item("d"),
+    ]
+    .concat();
+    assert_eq!(
+        numbered_lines(&import_with_numbering(&numbering, &body).tree),
+        ["Start", "1. a", "2. b", "3 Middle", "4. c", "5. d"]
+    );
+}
+
+/// `w:lvlRestart` holds the last level, counted from 1, that makes a deeper one start again.
+#[test]
+fn docx_heading_levels_start_again_only_after_the_levels_the_list_names() {
+    let restart = |level: usize| format!(r#"<w:lvlRestart w:val="{level}"/>"#);
+    let two = [0, 1, 0, 1].as_slice();
+    let three = [0, 1, 2, 1, 2, 0, 1, 2].as_slice();
+    for (outline, of_the_deepest, expected) in [
+        (two, String::new(), "1 1.1 2 2.1"),
+        (two, restart(0), "1 1.1 2 2.2"),
+        (three, String::new(), "1 1.1 1.1.1 1.2 1.2.1 2 2.1 2.1.1"),
+        (three, restart(2), "1 1.1 1.1.1 1.2 1.2.1 2 2.1 2.1.1"),
+        (three, restart(1), "1 1.1 1.1.1 1.2 1.2.2 2 2.1 2.1.1"),
+        (three, restart(0), "1 1.1 1.1.1 1.2 1.2.2 2 2.1 2.1.3"),
+    ] {
+        let deepest = *outline.iter().max().expect("levels");
+        let levels: String = (0..=deepest)
+            .map(|ilvl| {
+                let extra = if ilvl == deepest {
+                    &*of_the_deepest
+                } else {
+                    ""
+                };
+                let text: Vec<String> = (1..=ilvl + 1).map(|n| format!("%{n}")).collect();
+                numbering_level(ilvl, "decimal", extra, &text.join("."))
+            })
+            .collect();
+        let body: String = outline
+            .iter()
+            .map(|&ilvl| list_heading(1, ilvl, ""))
+            .collect();
+        let work = import_with_numbering(&numbering_list(&levels), &body);
+        assert_eq!(
+            numbered_lines(&work.tree).join(" "),
+            expected,
+            "{of_the_deepest}"
+        );
+    }
+}
+
+/// The number of a paragraph follows from the ones before it in the same list, whatever they hold:
+/// it is one more for each on its level since the last that made the level start again.
+#[test]
+fn docx_every_paragraph_that_the_book_keeps_counts_in_its_list() {
+    use quire_core::testkit::run_seeded;
+
+    #[derive(Clone, Copy, PartialEq)]
+    enum Kind {
+        Title,
+        Item,
+        Cell,
+        Picture,
+        Caption,
+        Prose,
+        EmptyItem,
+        DeletedTitle,
+    }
+    struct Level {
+        start: usize,
+        /// The list sets `start` in place of its definition.
+        overridden: bool,
+        is_bullet: bool,
+        restart: Option<usize>,
+    }
+    const LEVELS: usize = 4;
+
+    /// A table with the paragraph in its first cell, or in a table inside that cell.
+    fn in_a_cell(paragraph: String, nested: bool) -> String {
+        let table = |cell: &str| {
+            let side = "<w:p><w:r><w:t>Side</w:t></w:r></w:p>";
+            format!("<w:tbl><w:tr><w:tc>{cell}</w:tc><w:tc>{side}</w:tc></w:tr></w:tbl>")
+        };
+        if nested {
+            table(&format!("{}<w:p/>", table(&paragraph)))
+        } else {
+            table(&paragraph)
+        }
+    }
+
+    run_seeded("docx_numbers_of_a_shared_list", 160, |_seed, rng| {
+        let lists: Vec<Vec<Level>> = (0..2)
+            .map(|_| {
+                (0..LEVELS)
+                    .map(|_| Level {
+                        start: 1 + rng.range(5),
+                        overridden: rng.bool_pct(30),
+                        is_bullet: rng.bool_pct(20),
+                        restart: rng.bool_pct(50).then(|| rng.range(LEVELS + 1)),
+                    })
+                    .collect()
+            })
+            .collect();
+        let (mut definitions, mut nums) = (String::new(), String::new());
+        for (list, levels) in lists.iter().enumerate() {
+            let id = list + 1;
+            let (mut inner, mut overrides) = (String::new(), String::new());
+            for (ilvl, level) in levels.iter().enumerate() {
+                let format = if level.is_bullet { "bullet" } else { "decimal" };
+                let restart = level
+                    .restart
+                    .map_or(String::new(), |k| format!(r#"<w:lvlRestart w:val="{k}"/>"#));
+                let start = if level.overridden {
+                    overrides.push_str(&format!(
+                        r#"<w:lvlOverride w:ilvl="{ilvl}"><w:startOverride w:val="{}"/></w:lvlOverride>"#,
+                        level.start
+                    ));
+                    90
+                } else {
+                    level.start
+                };
+                inner.push_str(
+                    &numbering_level(ilvl, format, &restart, &format!("%{}", ilvl + 1)).replace(
+                        r#"<w:start w:val="1"/>"#,
+                        &format!(r#"<w:start w:val="{start}"/>"#),
+                    ),
+                );
+            }
+            definitions.push_str(&format!(
+                r#"<w:abstractNum w:abstractNumId="{id}">{inner}</w:abstractNum>"#
+            ));
+            nums.push_str(&format!(
+                r#"<w:num w:numId="{id}"><w:abstractNumId w:val="{id}"/>{overrides}</w:num>"#
+            ));
+        }
+
+        // The number of the last of `counted`, or `None` for a bullet.
+        let number = |counted: &[(usize, usize)]| {
+            let &(list, ilvl) = counted.last().expect("a counted paragraph");
+            let level = &lists[list][ilvl];
+            let starts_again = |shallower: usize| level.restart.is_none_or(|k| shallower < k);
+            let on_this_level = counted
+                .iter()
+                .rev()
+                .filter(|(other, _)| *other == list)
+                .take_while(|(_, other)| *other >= ilvl || !starts_again(*other))
+                .filter(|(_, other)| *other == ilvl)
+                .count();
+            (!level.is_bullet).then(|| level.start + on_this_level - 1)
+        };
+
+        let mut body = String::from(
+            r#"<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Start</w:t></w:r></w:p>"#,
+        );
+        let mut expected = vec!["Start".to_string()];
+        let mut counted: Vec<(usize, usize)> = Vec::new();
+        for n in 0..16 + rng.range(24) {
+            let kind = *rng.choose(&[
+                Kind::Title,
+                Kind::Title,
+                Kind::Item,
+                Kind::Item,
+                Kind::Item,
+                Kind::Cell,
+                Kind::Picture,
+                Kind::Caption,
+                Kind::Prose,
+                Kind::EmptyItem,
+                Kind::DeletedTitle,
+            ]);
+            let (list, ilvl) = (rng.range(lists.len()), rng.range(LEVELS));
+            let paragraph = |text: &str| list_paragraph(list + 1, ilvl, text);
+            let picture = picture_run("rPlate");
+            body.push_str(&match kind {
+                Kind::Title => list_heading(list + 1, ilvl, &format!("Title {n}")),
+                Kind::Item => paragraph(&format!("Item {n}")),
+                Kind::Cell => in_a_cell(paragraph("Cell"), rng.bool_pct(40)),
+                Kind::Picture => paragraph("").replace("<w:r><w:t></w:t></w:r>", &picture),
+                Kind::Caption => {
+                    let caption = paragraph("Caption")
+                        .replace("<w:pPr>", r#"<w:pPr><w:pStyle w:val="Caption"/>"#);
+                    format!("<w:p>{picture}</w:p>{caption}")
+                }
+                Kind::Prose => format!("<w:p><w:r><w:t>Between {n}.</w:t></w:r></w:p>"),
+                Kind::EmptyItem => match rng.range(3) {
+                    0 => paragraph(""),
+                    tables => in_a_cell(paragraph(""), tables == 2),
+                },
+                Kind::DeletedTitle => with_deleted_mark(&list_heading(list + 1, ilvl, "")),
+            });
+            if !matches!(kind, Kind::Prose | Kind::EmptyItem | Kind::DeletedTitle) {
+                counted.push((list, ilvl));
+            }
+            if matches!(kind, Kind::Title | Kind::Item) {
+                expected.push(match (kind, number(&counted)) {
+                    (Kind::Title, Some(number)) => format!("{number} Title {n}"),
+                    (Kind::Title, None) => format!("Title {n}"),
+                    (_, Some(number)) => format!("{number}. Item {n}"),
+                    (_, None) => format!("• Item {n}"),
+                });
+            }
+        }
+
+        let mut builder = DocxBuilder::new();
+        builder.set_styles(standard_styles_xml());
+        builder.set_numbering(&format!("{definitions}{nums}"));
+        builder.add_entry("word/media/plate.png", tiny_png());
+        builder.add_doc_rel("rPlate", TRANS_IMAGE_REL, "media/plate.png", false);
+        let work = DocxImporter
+            .import(&builder.build_with_body(&body))
+            .expect("import a shared list");
+        assert_eq!(numbered_lines(&work.tree), expected);
+    });
+}
+
+/// Only a number that the list writes gives an empty heading its title. Without one the heading
+/// stays untitled, and the book shows a label in its own language.
+#[test]
+fn docx_empty_headings_without_a_number_to_show_stay_untitled() {
+    const TEXT: &str = "<w:p><w:r><w:t>Text.</w:t></w:r></w:p>";
+    let level = |format: &str, text: &str| numbering_list(&numbering_level(0, format, "", text));
+    let heading = list_heading(1, 0, "");
+    let import = |numbering: Option<&str>, headings: &[&str]| {
+        let mut builder = DocxBuilder::new();
+        builder.set_core_props(Some("Livro"), None, Some("pt-BR"));
+        builder.set_styles(&format!(
+            "{}{}",
+            standard_styles_xml(),
+            numbering_style("Circle", 1)
+        ));
+        if let Some(numbering) = numbering {
+            builder.set_numbering(numbering);
+        }
+        let body: String = headings.iter().flat_map(|h| [*h, TEXT]).collect();
+        DocxImporter
+            .import(&builder.build_with_body(&body))
+            .expect("import empty headings")
+    };
+    let untitled = |work: &Work| {
+        let decision = work.structure_decision.as_ref().expect("structure");
+        let warned = work.import_warnings.iter().any(|w| w.contains("untitled"));
+        assert_eq!(warned, decision.untitled_chapters > 0);
+        decision.untitled_chapters
+    };
+
+    for (why, numbering) in [
+        ("no numbering part", None),
+        (
+            "no such list",
+            Some(level("decimal", "%1").replace("<w:num w:numId=\"1\"", "<w:num w:numId=\"2\"")),
+        ),
+        (
+            "a list without a definition",
+            Some(r#"<w:num w:numId="1"><w:abstractNumId w:val="9"/></w:num>"#.to_string()),
+        ),
+        ("a definition without levels", Some(numbering_list(""))),
+        (
+            "a definition without this level",
+            Some(numbering_list(&numbering_level(1, "decimal", "", "%2"))),
+        ),
+        (
+            "a list style that links to itself",
+            Some(numbering_list(r#"<w:numStyleLink w:val="Circle"/>"#)),
+        ),
+        ("a level that shows no number", Some(level("none", ""))),
+        ("a bullet", Some(level("bullet", "•"))),
+        ("a blank number", Some(level("decimal", " "))),
+    ] {
+        let work = import(numbering.as_deref(), &[&heading, &heading]);
+        assert_eq!(numbered_lines(&work.tree), ["", ""], "{why}");
+        assert_eq!(untitled(&work), 2, "{why}");
+        let titles = work.resolved_titles();
+        let shown = work.tree.iter().map(|node| titles[&node.id].as_str());
+        assert_eq!(Vec::from_iter(shown), ["Capítulo 1", "Capítulo 2"], "{why}");
+    }
+
+    // A heading deleted together with its mark is not in the book, and takes no number.
+    let deleted = with_deleted_mark(&heading);
+    let numbering = level("decimal", "Chapter %1");
+    for headings in [
+        [&heading, &heading].as_slice(),
+        &[&heading, &deleted, &heading],
+    ] {
+        let headings: Vec<&str> = headings.iter().map(|h| h.as_str()).collect();
+        let work = import(Some(&numbering), &headings);
+        assert_eq!(numbered_lines(&work.tree), ["Chapter 1", "Chapter 2"]);
+        assert_eq!(untitled(&work), 0);
+    }
+}
+
+/// Two long style IDs can differ only at the end. One that is too long to keep names nothing,
+/// where the start of it would name another style.
+#[test]
+fn docx_styles_with_ids_too_long_to_keep_never_stand_for_another() {
+    use quire_core::model::OrderedListStyle;
+
+    // One ID of 255 bytes, and two of 258 bytes that start with it.
+    let ids = |glyph: &str| {
+        let kept = glyph.repeat(85);
+        [kept.clone(), format!("{kept}一"), format!("{kept}二")]
+    };
+    let (paragraphs, runs, lists) = (ids("章"), ids("字"), ids("表"));
+    assert_eq!(
+        [255, 258, 258],
+        [0, 1, 2].map(|n: usize| paragraphs[n].len())
+    );
+
+    let mut numbering = String::new();
+    for (n, format) in ["upperRoman", "decimal", "lowerLetter"].iter().enumerate() {
+        let (own, linked, style) = (1 + n, 11 + n, &lists[n]);
+        let level = numbering_level(0, format, "", "%1.");
+        numbering.push_str(&format!(
+            r#"<w:abstractNum w:abstractNumId="{own}"><w:styleLink w:val="{style}"/>{level}</w:abstractNum>
+            <w:abstractNum w:abstractNumId="{linked}"><w:numStyleLink w:val="{style}"/></w:abstractNum>
+            <w:num w:numId="{own}"><w:abstractNumId w:val="{own}"/></w:num>
+            <w:num w:numId="{linked}"><w:abstractNumId w:val="{linked}"/></w:num>"#
+        ));
+    }
+    let paragraph = |style: &str, run_style: &str, text: &str| {
+        format!(
+            r#"<w:p><w:pPr><w:pStyle w:val="{style}"/></w:pPr><w:r><w:rPr><w:rStyle w:val="{run_style}"/></w:rPr><w:t>{text}</w:t></w:r></w:p>"#
+        )
+    };
+    let body: String = (0..3)
+        .flat_map(|n| {
+            [
+                paragraph(&paragraphs[n], &runs[n], "Styled"),
+                paragraph(&format!("Based{n}"), "", "Based"),
+                list_paragraph(11 + n, 0, "Item"),
+            ]
+        })
+        .collect();
+
+    let item = || vec![vec![Inline::Text("Item".into())]];
+    let text = |s: &str| Inline::Text(s.into());
+    let plain = [
+        Block::paragraph(vec![text("Styled")]),
+        Block::paragraph(vec![text("Based")]),
+        Block::list(false, item()),
+    ];
+    let centered = |content| Block::aligned_paragraph(vec![content], Some(TextAlign::Center));
+    let kept = [
+        centered(Inline::Strong(vec![text("Styled")])),
+        centered(text("Based")),
+        Block::ordered_list(item(), None, Some(OrderedListStyle::UpperRoman)),
+    ];
+    let expected = [kept, plain.clone(), plain].concat();
+
+    for order in [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ] {
+        let mut styles = standard_styles_xml().to_string();
+        for n in order {
+            let (jc, mark) = [("center", "b"), ("right", "i"), ("both", "vanish")][n];
+            styles.push_str(&format!(
+                r#"<w:style w:type="paragraph" w:styleId="{}"><w:name w:val="P{n}"/><w:pPr><w:jc w:val="{jc}"/></w:pPr></w:style>
+                <w:style w:type="paragraph" w:styleId="Based{n}"><w:name w:val="B{n}"/><w:basedOn w:val="{}"/></w:style>
+                <w:style w:type="character" w:styleId="{}"><w:name w:val="R{n}"/><w:rPr><w:{mark}/></w:rPr></w:style>
+                {}"#,
+                paragraphs[n],
+                paragraphs[n],
+                runs[n],
+                numbering_style(&lists[n], 1 + n)
+            ));
+        }
+        let mut builder = DocxBuilder::new();
+        builder.set_styles(&styles);
+        builder.set_numbering(&numbering);
+        let work = DocxImporter
+            .import(&builder.build_with_body(&body))
+            .expect("import long style IDs");
+        assert_eq!(work.tree[0].blocks, expected, "{order:?}");
+    }
+}
+
+/// The same holds for the lists, pictures and notes of a document.
+#[test]
+fn docx_lists_pictures_and_notes_with_ids_too_long_to_keep_never_stand_for_another() {
+    let digits = |count: usize| "1234567890".repeat(7)[..count].to_string();
+    let [kept_list, long_list] = [16, 17].map(digits);
+    let [kept_note, long_note] = [64, 65].map(digits);
+    let [kept_picture, long_picture] = [256, 257].map(|count| "r".repeat(count));
+    let other_png = {
+        let mut out = Cursor::new(Vec::new());
+        image::RgbImage::from_pixel(3, 3, image::Rgb([200, 0, 0]))
+            .write_to(&mut out, image::ImageFormat::Png)
+            .expect("encode png");
+        out.into_inner()
+    };
+
+    for kept_first in [true, false] {
+        let in_order = |kept: String, long: String| {
+            if kept_first {
+                kept + &long
+            } else {
+                long + &kept
+            }
+        };
+        let num = |id: &str, definition: usize| {
+            format!(r#"<w:num w:numId="{id}"><w:abstractNumId w:val="{definition}"/></w:num>"#)
+        };
+        let note = |id: &str, text: &str| {
+            format!(
+                r#"<w:footnote w:id="{id}"><w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:footnote>"#
+            )
+        };
+        let mut builder = DocxBuilder::new();
+        builder.set_styles(standard_styles_xml());
+        builder.set_numbering(&format!(
+            r#"<w:abstractNum w:abstractNumId="1">{}</w:abstractNum>
+            <w:abstractNum w:abstractNumId="2">{}</w:abstractNum>{}"#,
+            numbering_level(0, "decimal", "", "%1."),
+            numbering_level(0, "bullet", "", "•"),
+            in_order(num(&kept_list, 1), num(&long_list, 2)),
+        ));
+        builder.add_entry(
+            "word/footnotes.xml",
+            format!(
+                r#"<w:footnotes xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">{}</w:footnotes>"#,
+                in_order(note(&kept_note, "Kept."), note(&long_note, "Other."))
+            ),
+        );
+        builder.add_doc_rel("rNotes", TRANS_FOOTNOTES_REL, "footnotes.xml", false);
+        builder.add_entry("word/media/kept.png", tiny_png());
+        builder.add_entry("word/media/other.png", other_png.clone());
+        let mut pictures = [(&kept_picture, "kept"), (&long_picture, "other")];
+        if !kept_first {
+            pictures.reverse();
+        }
+        for (id, name) in pictures {
+            builder.add_doc_rel(id, TRANS_IMAGE_REL, &format!("media/{name}.png"), false);
+        }
+
+        let mut body = String::new();
+        for (list, picture, note) in [
+            (&kept_list, &kept_picture, &kept_note),
+            (&long_list, &long_picture, &long_note),
+        ] {
+            let list = list.parse().expect("list ID");
+            body.push_str(&format!(
+                r#"{}<w:p>{}</w:p><w:p><w:r><w:t>Noted</w:t></w:r><w:r><w:footnoteReference w:id="{note}"/></w:r></w:p>"#,
+                list_paragraph(list, 0, "Line"),
+                picture_run(picture),
+            ));
+        }
+        let work = DocxImporter
+            .import(&builder.build_with_body(&body))
+            .expect("import long IDs");
+
+        let text = |s: &str| Inline::Text(s.into());
+        let blocks = &work.tree[0].blocks;
+        assert_eq!(blocks.len(), 5, "{blocks:?}");
+        assert_eq!(
+            blocks[0],
+            Block::ordered_list(
+                vec![vec![text("Line")]],
+                None,
+                Some(quire_core::model::OrderedListStyle::Decimal)
+            )
+        );
+        let Block::Image { asset_id, .. } = &blocks[1] else {
+            panic!("expected the picture: {blocks:?}");
+        };
+        let picture = work.assets.get(asset_id).expect("asset");
+        assert_eq!(picture.bytes, tiny_png());
+        let noted = Inline::Footnote(vec![text("Kept.")]);
+        assert_eq!(blocks[2], Block::paragraph(vec![text("Noted"), noted]));
+        assert_eq!(blocks[3], Block::paragraph(vec![text("Line")]));
+        assert_eq!(blocks[4], Block::paragraph(vec![text("Noted")]));
+        let warnings = &work.structured_import_warnings;
+        let is_missing_image =
+            |detail: &WarningDetail| matches!(detail, WarningDetail::ImportMissingImage { .. });
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.detail.as_ref().is_some_and(is_missing_image)),
+            "{warnings:?}"
+        );
+        assert!(
+            work.import_warnings
+                .iter()
+                .any(|w| w.contains("unresolved footnote reference")),
+            "{:?}",
+            work.import_warnings
+        );
     }
 }
 
@@ -4130,8 +4872,12 @@ fn docx_scene_breaks_round_trip_with_any_glyph() {
     use quire_core::model::{LiteraryNode, NodeId, Project, SourceWritingMode, Work};
     use quire_core::testkit::book_diff::assert_same_book;
 
+    // 43 bytes as typed, which is too long for a scene break, and 35 once an importer has collapsed
+    // the spaces.
+    let spaced_out = ["\u{2766}"; 9].join("  ");
     let glyphs = [
         "* * *",
+        &spaced_out,
         "\u{2766}",
         "\u{a7}",
         "~ \u{2767} ~",
