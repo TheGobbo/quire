@@ -272,10 +272,13 @@ export function SplitChaptersReviewBody({
   };
 
   const awaitsText = ruleAwaitsText(rule);
+  const { scanError } = splitTool;
+  const fault = ruleKind === 'regex' && scanError?.pattern ? scanError.message : undefined;
+  const scanMessage = fault ? t('edit.patternFault') : scanError?.message;
   const empty = splitTool.scanPending ? (
     <QPendingSpinner pending variant="inline" label={t('common.loading')} />
-  ) : splitTool.scanError ? (
-    <span className={styles.errorText} role="alert" data-testid="split-scan-error">{splitTool.scanError}</span>
+  ) : scanMessage ? (
+    <span className={styles.errorText} role="alert" data-testid="split-scan-error">{scanMessage}</span>
   ) : awaitsText ? (
     ruleKind === 'regex' ? t('chapterSplit.typePattern') : t('chapterSplit.typePrefix')
   ) : report ? (
@@ -301,7 +304,7 @@ export function SplitChaptersReviewBody({
           position={hitIndex + 1}
           total={candidates?.length ?? 0}
           pending={splitTool.scanPending}
-          fault={splitTool.scanError ?? undefined}
+          fault={scanMessage}
           busy={busy || splitTool.scanPending}
           excluded={excludedSet}
           candidates={hit && byChapter.get(hit.nodeId)}
@@ -313,7 +316,7 @@ export function SplitChaptersReviewBody({
         />
       }
       intro={<ToolIntro tool="chapters">{t('chapterSplit.intro')}</ToolIntro>}
-      rules={<SplitRulesPane />}
+      rules={<SplitRulesPane fault={fault} />}
       rulesSummary={ruleSummary}
       primaryAction={
         <QButton

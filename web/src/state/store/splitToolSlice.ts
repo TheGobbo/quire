@@ -1,5 +1,5 @@
 import { humanizeError } from '@/client/humanizeError';
-import { QuireError, type FindChapterBreaksArgs } from '@/client/types';
+import { isPatternFault, QuireError, type FindChapterBreaksArgs } from '@/client/types';
 import { editChapterId, editScopeIds } from '@/features/editReview/editReviewModel';
 import {
   chapterBreakRuleKind,
@@ -135,7 +135,9 @@ export function createSplitToolSlice(
       patch({
         scanKey: key,
         scanPending: true,
-        scanError: null,
+        // Keep the previous explanation in place until the new expression has an answer.
+        scanError: chapterBreakRuleKind(splitTool.rule) === 'regex' && splitTool.scanError?.pattern
+          ? splitTool.scanError : null,
         ...(sameArgs
           ? {}
           : { scanReport: null, dryRunReport: null, dryRunPending: false, dryRunError: null }),
@@ -149,6 +151,7 @@ export function createSplitToolSlice(
         patch({
           scanReport: report,
           scanPending: false,
+          scanError: null,
           excludedKeys: excludedKeys.filter((k) => present.has(k)),
           activeCandidateKey:
             activeCandidateKey !== null && present.has(activeCandidateKey) ? activeCandidateKey : null,
@@ -160,7 +163,7 @@ export function createSplitToolSlice(
         reportArgs = null;
         patch({
           scanPending: false,
-          scanError: message(err),
+          scanError: { message: message(err), pattern: isPatternFault(err) },
           scanReport: null,
           dryRunReport: null,
           dryRunPending: false,

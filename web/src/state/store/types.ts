@@ -267,8 +267,8 @@ export interface SplitToolState {
   /** Identity of the latest requested scan (rule, limits, scope and book version). */
   scanKey: string | null;
   scanPending: boolean;
-  /** Localized reason the latest scan failed. */
-  scanError: string | null;
+  /** Only a refusal of the expression itself belongs on the input. */
+  scanError: { message: string; pattern: boolean } | null;
   scanReport: ChapterBreakReport | null;
   /** The chapters the checked candidates would leave, from a dry run of `splitAt`. */
   dryRunReport: SplitLiteraryResult | null;

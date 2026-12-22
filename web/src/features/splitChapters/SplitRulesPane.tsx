@@ -29,12 +29,14 @@ function RuleTextField({
   label,
   value,
   caseSensitive,
+  fault,
   testId,
   onCommit,
 }: {
   label: string;
   value: string;
   caseSensitive: boolean;
+  fault?: string;
   testId: string;
   onCommit: (text: string, caseSensitive: boolean) => void;
 }) {
@@ -87,6 +89,8 @@ function RuleTextField({
         label={label}
         value={draft}
         testId={testId}
+        invalid={!!fault}
+        ariaDescribedBy={fault && 'split-pattern-note'}
         onChange={(text) => {
           typedGenRef.current = store.getState().projectGen;
           setDraft(text);
@@ -110,7 +114,7 @@ function RuleTextField({
 }
 
 /** The proofing dialog keeps each rule's input when the reader switches rules or folds them. */
-export function SplitRulesPane() {
+export function SplitRulesPane({ fault }: { fault?: string }) {
   const { t } = useI18n();
   const {
     rule,
@@ -159,6 +163,7 @@ export function SplitRulesPane() {
         value={rule.regex.pattern}
         caseSensitive={rule.regex.case_sensitive ?? false}
         testId="split-rule-pattern"
+        fault={fault}
         onCommit={(pattern, caseSensitive) => setSplitRule({ regex: { pattern, case_sensitive: caseSensitive } })}
       />
     );
@@ -199,7 +204,7 @@ export function SplitRulesPane() {
 
   return (
     <section
-      className={reviewStyles.rulesPane}
+      className={`${reviewStyles.rulesPane} ${reviewStyles.splitRules}`}
       aria-label={t('edit.rulesHeading')}
       data-q-slot="edit-rules"
       data-testid="split-rules-pane"
@@ -211,8 +216,19 @@ export function SplitRulesPane() {
         options={RULE_KINDS.map((k) => ({ value: k, label: t(RULE_LABELS[k]) }))}
         onChange={pickKind}
       />
-      <p className={styles.ruleHint}>{t(RULE_HINTS[kind])}</p>
+      {kind !== 'regex' && <p className={styles.ruleHint}>{t(RULE_HINTS[kind])}</p>}
       {options}
+      {kind === 'regex' && (
+        <p
+          id="split-pattern-note"
+          className={`${reviewStyles.findNote} ${styles.patternNote}`}
+          role="status"
+          data-fault={fault ? '' : undefined}
+          data-testid="split-pattern-note"
+        >
+          {fault ?? t(RULE_HINTS.regex)}
+        </p>
+      )}
       {maxCharsBound && textMatches && readsBlockText(rule, textMatches) && (
         <div className={styles.ruleLimits}>
           <QNumberInput

@@ -86,6 +86,16 @@ it('switching the rule rescans the book and lists what the new rule finds', asyn
   expect(find('split-candidate-1-5')).not.toBeNull();
 });
 
+it('a failed scan leaves a valid expression unmarked and explains the failure in the list', async () => {
+  const { client, state, find, showRules } = await mount();
+  await showRules(true);
+  vi.mocked(client.findChapterBreaks).mockRejectedValueOnce(new Error('Scan failed'));
+  await act(async () => state().setSplitRule({ regex: { pattern: '^Chapter' } }));
+  expect(find('split-scan-error')!.textContent).toContain('Scan failed');
+  expect(find('split-rule-pattern')!.hasAttribute('aria-invalid')).toBe(false);
+  expect(find('split-pattern-note')!.hasAttribute('data-fault')).toBe(false);
+});
+
 it('unchecking a break replans the split, and the footer names the chapters the dry run leaves', async () => {
   const { click, footer, client, isDisabled } = await mount();
   expect(footer().textContent).toBe('Split into 3 chapters');

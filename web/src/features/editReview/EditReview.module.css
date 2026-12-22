@@ -294,17 +294,34 @@
 }
 
 .settings {
+  position: relative;
+  display: flex;
+  flex-direction: column;
   flex: 0 1 auto;
-  overflow: auto;
   min-height: 0;
   max-height: 40%;
-  scroll-snap-type: y proximity;
 }
 
-/* The find form is short, and its lower lines hold the options and the reason a pattern fails.
-   Show it whole wherever the list still keeps its totals, a chapter and four changes. */
-.settings:has(.findRuleCard) {
+.settingsScroll {
+  overflow: auto;
+  scroll-snap-type: y proximity;
+  scroll-padding-block-end: var(--q-scroll-cue-h);
+}
+
+/* Let the short forms fit while keeping space for totals, a chapter and its matches. */
+.settings:has(.findRuleCard, .splitRules) {
   max-height: max(40%, calc(100% - 220px));
+}
+
+/* On short panels the labels fit beside the fields, leaving the limits in view. */
+@container edit-review (height < calc(220px + 26rem)) {
+  .splitRules > [data-q-slot='select'],
+  .splitRules [data-q-slot='input-field'] {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: center;
+    gap: var(--q-space-2);
+  }
 }
 
 .settings .scopeRow {
