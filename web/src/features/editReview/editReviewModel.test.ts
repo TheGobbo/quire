@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import type { NodeSummary, ReplaceReport, ReplaceTextOptions, TypographyDiffSample } from '@/client/types';
+import type {
+  ChangeOccurrence, NodeSummary, ReplaceReport, ReplaceTextOptions, SampleWindow, TypographyDiffSample,
+} from '@/client/types';
 import { DEFAULT_FIND_OPTIONS } from '@/state/store/helpers';
 import {
   buildChapterMarks,
@@ -26,6 +28,7 @@ import {
   affectedReviewTargets,
   readChapterMatches,
   sameFindOptions,
+  settleBlocks,
   sharedCaptionNodes,
   visibleWhitespace,
 } from './editReviewModel';
@@ -274,6 +277,70 @@ describe('fetchAllSamplePages', () => {
       return page;
     }, () => cancelled);
     await expect(result).resolves.toBeNull();
+  });
+});
+
+describe('settleBlocks', () => {
+  const MATCHES = 6;
+
+  /** The matches that change a block where one does nothing while the one `reach` before it does. */
+  const changes = (unticked: readonly number[], reach: number) => {
+    const out: number[] = [];
+    for (let i = 0; i < MATCHES; i += 1) {
+      if (!unticked.includes(i) && !out.includes(i - reach)) out.push(i);
+    }
+    return out;
+  };
+  const occurrences = (ordinals: readonly number[]) =>
+    ordinals.map((ordinal): ChangeOccurrence => ({ node_id: 5, block_index: 0, ordinal }));
+
+  /** A core stand-in for that block, whose reports list `room` changes at most. */
+  const core = (reach: number, room: number) =>
+    async ({ occurrence_offset: first = 0 }: SampleWindow, skip: ChangeOccurrence[] = []) => {
+      const all = changes(skip.map((occ) => occ.ordinal), reach);
+      const segments = all.slice(first, first + room).map((ordinal) => ({ text: 'a', after: 'b', ordinal }));
+      return all.length ? [{ ...block(0, 0, all.length, first), segments }] : [];
+    };
+
+  it('lists every unticked change and counts what Apply writes, however little one report lists', async () => {
+    for (const reach of [1, 2, MATCHES]) {
+      for (const room of [1, 2, 3, MATCHES]) {
+        const read = core(reach, room);
+        for (let set = 0; set < 2 ** MATCHES; set += 1) {
+          const unticked = Array.from({ length: MATCHES }, (_, i) => i).filter((i) => set & (1 << i));
+          const [settled] = (await settleBlocks(await read({}), occurrences(unticked), read))!;
+          const name = `${reach} ${room} ${unticked}`;
+          const listed = extractSampleOccurrences(settled!).map((occ) => occ.ordinal);
+          const found = unticked.filter((i) => listed.includes(i));
+          const ticked = listed.filter((i) => !unticked.includes(i));
+          const written = changes(unticked, reach);
+          expect(settled!.count - found.length, name).toBe(written.length);
+          // Nothing is left out before the last one listed.
+          expect(ticked, name).toEqual(written.slice(0, ticked.length));
+          expect(listed, name).toEqual([...listed].sort((a, b) => a - b));
+          // An unticked match can be missing only when ticking it would do nothing.
+          for (const i of unticked) {
+            if (changes(unticked.filter((j) => j !== i), reach).includes(i)) expect(found, name).toContain(i);
+          }
+        }
+      }
+    }
+  });
+
+  it('gives nothing when one of its reads fails', async () => {
+    const read = core(MATCHES, 2);
+    const blocks = await read({});
+    const settle = async (failing?: number) => {
+      let reads = 0;
+      const settled = await settleBlocks(blocks, occurrences([0, 5]), async (window, skip) =>
+        reads++ === failing ? null : read(window, skip));
+      return { settled, reads };
+    };
+    const { reads } = await settle();
+    expect(reads).toBe(4);
+    for (let failing = 0; failing < reads; failing += 1) {
+      expect(await settle(failing)).toEqual({ settled: null, reads: failing + 1 });
+    }
   });
 });
 

@@ -1869,7 +1869,7 @@ fn chapter_routes_edit_the_session_and_refuse_pdf_projects() {
 /// and to edit a part without its chapters. What both offer has one answer.
 #[test]
 fn review_routes_answer_as_their_tools_do_and_take_the_options_of_the_studio() {
-    use quire_core::edit::parse_inlines_markup;
+    use quire_core::edit::{MAX_SAMPLE_LIMIT, parse_inlines_markup};
     use quire_core::model::Block;
     use serde_json::{Value, json};
 
@@ -1979,6 +1979,45 @@ fn review_routes_answer_as_their_tools_do_and_take_the_options_of_the_studio() {
     arguments["samples"] = edit["options"]["samples"].clone();
     let refused = tool("replace_text", arguments);
     assert_eq!(refused["_meta"]["quire_error"]["code"], "invalid_input");
+
+    // Too many samples are refused with one error, before anything is written.
+    let samples = json!({ "limit": MAX_SAMPLE_LIMIT + 1 });
+    let range = json!({ "field": "samples.limit", "min": 0.0, "max": 200.0, "got": 201.0 });
+    let book = || {
+        let session = &srv.lock().unwrap().session;
+        let archive = export_project_archive(session.project().unwrap()).unwrap();
+        (session.state_version(), session.undo_depth(), archive)
+    };
+    let before = book();
+    for (path, name, words, options) in [
+        (
+            "/api/replace-text",
+            "replace_text",
+            json!({ "find": "\"", "replace": "'" }),
+            json!({ "case_sensitive": true, "include_titles": true, "samples": samples }),
+        ),
+        (
+            "/api/smart-typography",
+            "smart_typography",
+            json!({}),
+            json!({ "samples": samples }),
+        ),
+    ] {
+        let (mut body, mut arguments) = (words.clone(), words);
+        body["options"] = options;
+        body["dry_run"] = json!(false);
+        arguments["samples"] = samples.clone();
+        let (resp, error) = route(path, &body);
+        assert!(resp.starts_with("HTTP/1.1 400"), "{path}: {resp}");
+        assert_eq!(error["code"], "invalid_input", "{path}");
+        assert_eq!(error["range"], range, "{path}");
+        let refused = &tool(name, arguments)["_meta"]["quire_error"];
+        assert_eq!(refused["message"], error["error"], "{path}");
+        for key in ["code", "reason", "range"] {
+            assert_eq!(refused[key], error[key], "{path}");
+        }
+        assert!(book() == before, "{path}");
+    }
 
     // The part and not its chapters, in one undo step each.
     for (path, mut body) in [

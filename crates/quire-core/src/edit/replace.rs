@@ -3,18 +3,20 @@ use std::collections::{BTreeMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::model::bounds::MAX_PAGE_TITLE_CHARS;
+use crate::error::SpecError;
+use crate::model::bounds::{IntBound, MAX_PAGE_TITLE_CHARS};
 use crate::model::{
     AssetId, Block, ImageSpec, Inline, LiteraryNode, MAX_IMAGE_CAPTION_CHARS, NodeId, Work,
     validate_text_field,
 };
+use crate::policy::MAX_COUNTED_TITLE_BYTES;
 
 use super::EditError;
 use super::capacity::{EditBudget, EditGrowth};
 use super::finder::Finder;
 use super::markup::{check_markup_growth, markup_bytes};
 use super::run_plan::{RunMatches, RunPlan};
-use super::samples::{CaptionTrim, SampleCursor, SampleText, counted_title};
+use super::samples::{CaptionTrim, SampleCursor, SampleText, counted_title, room_for_samples};
 use super::scoped_captions::CaptionScope;
 use super::smarten::SmartRule;
 use super::{
@@ -246,7 +248,7 @@ pub struct ReplaceReport {
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 pub struct NodeMatchCount {
     pub node_id: NodeId,
-    /// The title as it reads before this run. A very long one ends in `…`.
+    /// The title as it reads before this run. One that is long for the report ends in `…`.
     pub title: String,
     pub count: usize,
     /// `true` when this entry aggregates a literary container's subtree.
@@ -259,9 +261,9 @@ pub struct NodeMatchCount {
 }
 
 /// Which changed items a report carries as samples: optionally one node's only, optional block
-/// index range `[block_start, block_end)`, skipping `offset` and keeping at most `limit`
-/// (capped at [`MAX_SAMPLE_LIMIT`]). `occurrence_offset` goes on inside an item that has more
-/// changes than one report lists.
+/// index range `[block_start, block_end)`, skipping `offset` and keeping at most `limit`, which may
+/// be up to [`MAX_SAMPLE_LIMIT`]. `occurrence_offset` goes on inside an item that has more changes
+/// than one report lists.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS), ts(optional_fields))]
@@ -274,7 +276,6 @@ pub struct SampleWindow {
     #[cfg_attr(feature = "ts-rs", ts(as = "Option<_>", optional))]
     pub offset: usize,
     #[serde(default = "default_sample_limit")]
-    #[cfg_attr(feature = "schemars", schemars(range(min = 0, max = 200)))]
     #[cfg_attr(feature = "ts-rs", ts(as = "Option<_>", optional))]
     pub limit: usize,
     /// Optional inclusive starting block index filter.
@@ -311,6 +312,19 @@ impl Default for SampleWindow {
             block_end: None,
             occurrence_offset: 0,
         }
+    }
+}
+
+impl SampleWindow {
+    /// Refuses a window larger than any report lists. Every edit and search asks this first, so all
+    /// adapters give one answer and nothing is written before it.
+    pub(super) fn check(&self) -> Result<(), SpecError> {
+        let limit = IntBound {
+            min: 0,
+            max: MAX_SAMPLE_LIMIT,
+            default: default_sample_limit(),
+        };
+        limit.check("samples.limit", self.limit, None)
     }
 }
 
@@ -455,6 +469,7 @@ impl<'a> Request<'a> {
         replace: Option<&'a str>,
         opts: &'a ReplaceOptions,
     ) -> Result<Self, EditError> {
+        opts.samples.check()?;
         Ok(Self {
             finder: Finder::new(find, replace, opts)?,
             opts,
@@ -598,14 +613,16 @@ fn survey(
     request: &Request,
     captions: &mut CaptionScope,
 ) -> Result<(ReplaceReport, EditGrowth), EditError> {
+    let window = request.opts.samples;
+    let mut handled_overrides = captions.seen.clone();
     let mut survey = Survey {
         request,
         image_overrides,
-        handled_overrides: captions.seen.clone(),
         captions,
-        newly_handled: Vec::new(),
+        handled: Vec::new(),
         growth: EditGrowth::default(),
-        cursor: SampleCursor::new(request.opts.samples, &work.tree),
+        cursor: SampleCursor::new(window, 0),
+        picked: Vec::new(),
         report: ReplaceReport {
             dry_run: true,
             matches: 0,
@@ -619,21 +636,44 @@ fn survey(
         },
     };
     survey.nodes(&work.tree)?;
-    let mut report = survey.report;
-    report.samples_total = survey.cursor.seen;
-    Ok((report, survey.growth))
+    let Survey {
+        mut report,
+        growth,
+        cursor,
+        picked,
+        handled,
+        ..
+    } = survey;
+    report.samples_total = cursor.seen;
+    let counts = json_bytes(&report);
+    let titles = report.by_node.iter_mut().map(|node| &mut node.title);
+    let mut page = SampleCursor::new(window, room_for_samples(counts, titles)?);
+    // The survey has passed over the items before the window.
+    page.seen = window.offset;
+    let (mut handled, mut taken) = (handled.into_iter(), 0);
+    for picked in picked {
+        let (node_id, block_index) = (picked.node_id, picked.item.block_index());
+        let Some(sample) = page.open(node_id, block_index) else {
+            break;
+        };
+        handled_overrides.extend(handled.by_ref().take(picked.handled - taken));
+        taken = picked.handled;
+        let sample = picked.read(request, image_overrides, &mut handled_overrides, sample);
+        page.add(&mut report.samples, sample);
+        page.count(node_id, block_index);
+    }
+    Ok((report, growth))
 }
 
 struct Survey<'a> {
     request: &'a Request<'a>,
     image_overrides: &'a BTreeMap<AssetId, ImageSpec>,
     captions: &'a mut CaptionScope,
-    /// Shared captions that belong to an item before the current one. Those of the current item
-    /// wait in `newly_handled` until its sample is read.
-    handled_overrides: HashSet<AssetId>,
-    newly_handled: Vec<AssetId>,
+    /// The shared captions it has read. Each belongs to the item that shows it first.
+    handled: Vec<AssetId>,
     growth: EditGrowth,
     cursor: SampleCursor,
+    picked: Vec<Picked<'a>>,
     report: ReplaceReport,
 }
 
@@ -643,9 +683,28 @@ enum Item<'a> {
     Block(usize, &'a Block),
 }
 
-impl Survey<'_> {
+impl Item<'_> {
+    fn block_index(&self) -> Option<usize> {
+        match *self {
+            Self::Title(_) => None,
+            Self::Block(index, _) => Some(index),
+        }
+    }
+}
+
+/// A changed item that the window asks for. It is read into a sample when every chapter is counted,
+/// since the counts decide how much room there is.
+struct Picked<'a> {
+    node_id: NodeId,
+    item: Item<'a>,
+    changes: usize,
+    /// How many of [`Survey::handled`] belong to items before this one.
+    handled: usize,
+}
+
+impl<'a> Survey<'a> {
     /// Goes through `nodes` and everything below them, and gives the number of changes there.
-    fn nodes(&mut self, nodes: &[LiteraryNode]) -> Result<usize, EditError> {
+    fn nodes(&mut self, nodes: &'a [LiteraryNode]) -> Result<usize, EditError> {
         let mut total = 0;
         for node in nodes {
             if self.request.opts.samples.node_id == Some(node.id) {
@@ -675,18 +734,20 @@ impl Survey<'_> {
                 continue;
             }
             let counted = &mut self.report.by_node[slot];
-            (counted.title, counted.count) = (counted_title(&node.title), count);
+            counted.title = counted_title(&node.title, MAX_COUNTED_TITLE_BYTES);
+            counted.count = count;
             total += count;
         }
         Ok(total)
     }
 
-    fn node(&mut self, node: &LiteraryNode) -> Result<usize, EditError> {
+    fn node(&mut self, node: &'a LiteraryNode) -> Result<usize, EditError> {
         let mut total = 0;
         if self.request.opts.include_titles {
+            let handled = self.handled.len();
             let mut ordinals = self.request.ordinals(node.id, None);
             let changes = self.title(node, &mut ordinals)?;
-            self.file(Item::Title(&node.title), &ordinals, changes);
+            self.file(Item::Title(&node.title), &ordinals, changes, handled);
             total += changes;
         }
         for (index, block) in node.blocks.iter().enumerate() {
@@ -695,49 +756,34 @@ impl Survey<'_> {
             {
                 continue;
             }
+            let handled = self.handled.len();
             let mut ordinals = self.request.ordinals(node.id, Some(index));
             let changes = self.block(block, &mut vec![index], &mut ordinals)?;
-            self.file(Item::Block(index, block), &ordinals, changes);
+            self.file(Item::Block(index, block), &ordinals, changes, handled);
             total += changes;
         }
         Ok(total)
     }
 
-    /// Takes an item into the report, with a sample of its `changes` where the window asks for it.
-    fn file(&mut self, item: Item, read: &Ordinals, changes: usize) {
-        let (node_id, block_index) = (read.node_id, read.block_index);
+    /// Takes an item with its `changes` into the counts, and picks it where the window asks for it.
+    /// The first `handled` shared captions belong to items before it.
+    fn file(&mut self, item: Item<'a>, read: &Ordinals, changes: usize, handled: usize) {
         self.report.matches += read.selected;
-        if changes > 0 {
-            if !self.request.finder.is_search() {
-                self.report.replacements += changes;
-            }
-            if let Some(sample) = self.cursor.open(node_id, block_index) {
-                let mut preview = Preview {
-                    request: self.request,
-                    image_overrides: self.image_overrides,
-                    handled_overrides: self.handled_overrides.clone(),
-                    ordinals: self.request.ordinals(node_id, block_index),
-                    sample,
-                    position: 0,
-                    path: block_index.into_iter().collect(),
-                };
-                let kind = match item {
-                    Item::Title(title) => {
-                        preview.text(title);
-                        SampleLocationKind::Title
-                    }
-                    Item::Block(index, block) => {
-                        preview.block(block);
-                        sample_location_kind_for_block(node_id, index, block, self.image_overrides)
-                    }
-                };
-                let sample = preview.sample;
-                let sample = sample.into_sample(node_id, block_index, kind, changes, Vec::new());
-                self.cursor.add(&mut self.report.samples, sample);
-            }
-            self.cursor.count(node_id, block_index);
+        if changes == 0 {
+            return;
         }
-        self.handled_overrides.extend(self.newly_handled.drain(..));
+        if !self.request.finder.is_search() {
+            self.report.replacements += changes;
+        }
+        if self.cursor.takes(read.node_id, read.block_index) {
+            self.picked.push(Picked {
+                node_id: read.node_id,
+                item,
+                changes,
+                handled,
+            });
+        }
+        self.cursor.count(read.node_id, read.block_index);
     }
 
     fn title(&mut self, node: &LiteraryNode, ordinals: &mut Ordinals) -> Result<usize, EditError> {
@@ -817,7 +863,9 @@ impl Survey<'_> {
             let Some(matches) = RunMatches::find(run, finder, || ordinals.next()) else {
                 continue;
             };
-            matches.check_size(finder, settled, || *present)?;
+            if !finder.is_search() {
+                matches.check_size(finder, settled, *present)?;
+            }
             let Some(plan) = matches.plan(finder, preformatted) else {
                 continue;
             };
@@ -854,7 +902,7 @@ impl Survey<'_> {
         let by_placement = shared && self.request.opts.caption_placements;
         if shared && !by_placement {
             self.captions.seen.insert(asset_id.clone());
-            self.newly_handled.push(asset_id.clone());
+            self.handled.push(asset_id.clone());
         }
         let (changes, edited) = self.text(text, ordinals)?;
         let Some(edited) = edited else {
@@ -900,7 +948,7 @@ impl Survey<'_> {
         };
         // Longer markup than this is more characters than the text has, five bytes being the most
         // that one takes, and more than any title or caption may have.
-        matches.check_size(finder, 0, || 5 * text.chars().count() as i64)?;
+        matches.check_size(finder, 0, 5 * text.chars().count() as i64)?;
         let Some(plan) = matches.plan(finder, false) else {
             return Ok((0, None));
         };
@@ -909,11 +957,45 @@ impl Survey<'_> {
     }
 }
 
+impl Picked<'_> {
+    /// Reads the item again, now into `sample`. `handled_overrides` holds the shared captions that
+    /// belong to items before it.
+    fn read(
+        self,
+        request: &Request,
+        image_overrides: &BTreeMap<AssetId, ImageSpec>,
+        handled_overrides: &mut HashSet<AssetId>,
+        sample: SampleText,
+    ) -> TypographyDiffSample {
+        let (node_id, block_index) = (self.node_id, self.item.block_index());
+        let mut preview = Preview {
+            request,
+            image_overrides,
+            handled_overrides,
+            ordinals: request.ordinals(node_id, block_index),
+            sample,
+            position: 0,
+            path: block_index.into_iter().collect(),
+        };
+        let kind = match self.item {
+            Item::Title(title) => {
+                preview.text(title);
+                SampleLocationKind::Title
+            }
+            Item::Block(index, block) => {
+                preview.block(block);
+                sample_location_kind_for_block(node_id, index, block, image_overrides)
+            }
+        };
+        (preview.sample).into_sample(node_id, block_index, kind, self.changes, Vec::new())
+    }
+}
+
 /// Reads one title or block into a sample.
 struct Preview<'a> {
     request: &'a Request<'a>,
     image_overrides: &'a BTreeMap<AssetId, ImageSpec>,
-    handled_overrides: HashSet<AssetId>,
+    handled_overrides: &'a mut HashSet<AssetId>,
     ordinals: Ordinals<'a>,
     sample: SampleText,
     /// UTF-16 units of the plain text of the item before this point.
@@ -1007,7 +1089,7 @@ impl Preview<'_> {
     fn image(&mut self, asset_id: &AssetId, alt: &str, source: Option<&str>) {
         let key = ImageSpec::occurrence_key_path(self.ordinals.node_id, &self.path);
         let overrides = self.image_overrides;
-        let handled = &self.handled_overrides;
+        let handled = &*self.handled_overrides;
         match active_image_caption(asset_id, &key, source, overrides, handled) {
             active @ (ActiveImageCaption::OccurrenceOverride(text)
             | ActiveImageCaption::Override(text)

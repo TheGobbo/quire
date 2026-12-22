@@ -17,22 +17,14 @@ pub(super) const NOTE_MARK: char = pattern::LINE_END as char;
 pub(super) struct Finder<'a> {
     needle: Needle<'a>,
     whole_word: bool,
-    /// What each match becomes. A search has nothing to put there and only reports its matches.
-    template: Option<Template<'a>>,
+    /// What each match becomes: the text it types and the groups it puts back. A search has nothing
+    /// to put there and only reports its matches.
+    template: Option<Vec<TemplatePart<'a>>>,
 }
 
 enum Needle<'a> {
     Literal { find: &'a str, case_sensitive: bool },
     Pattern(Regex),
-}
-
-/// A replacement read once, as the text it types and the groups it puts back.
-struct Template<'a> {
-    parts: Vec<TemplatePart<'a>>,
-    /// Bytes every match types.
-    typed: usize,
-    /// Groups every match puts back, each at most the whole match.
-    references: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,12 +48,6 @@ pub(super) struct Hit {
     pub end: usize,
     pub byte_start: usize,
     pub byte_end: usize,
-}
-
-impl Hit {
-    pub(super) fn bytes(&self) -> usize {
-        self.byte_end - self.byte_start
-    }
 }
 
 impl<'a> Finder<'a> {
@@ -112,7 +98,7 @@ impl<'a> Finder<'a> {
         Ok(Self {
             needle,
             whole_word: opts.whole_word,
-            template: parts.map(Template::new),
+            template: parts,
         })
     }
 
@@ -193,7 +179,7 @@ impl<'a> Finder<'a> {
     /// What `hit`, which [`Self::find`] returned for this `text`, becomes. A group that took no
     /// part in the match puts nothing back.
     pub(super) fn replacement(&self, text: &str, hit: Hit) -> impl Iterator<Item = Part<'a>> {
-        let parts = self.template.as_ref().map_or(&[][..], |t| &t.parts);
+        let parts = self.template.as_deref().unwrap_or_default();
         let captures = match &self.needle {
             Needle::Pattern(pattern)
                 if (parts.iter()).any(|p| matches!(p, TemplatePart::Group(1..))) =>
@@ -210,34 +196,6 @@ impl<'a> Finder<'a> {
                 (!caught.is_empty()).then(|| Part::Source(caught.range()))
             }
         })
-    }
-
-    /// The most bytes that matches of these `sizes` become. Exact without references, each of which
-    /// puts back at most the whole match.
-    pub(super) fn most_inserted(&self, sizes: impl Iterator<Item = usize>) -> i64 {
-        let Some(template) = &self.template else {
-            return 0;
-        };
-        sizes
-            .map(|matched| template.typed as i64 + template.references as i64 * matched as i64)
-            .sum()
-    }
-}
-
-impl<'a> Template<'a> {
-    fn new(parts: Vec<TemplatePart<'a>>) -> Self {
-        let (mut typed, mut references) = (0, 0);
-        for part in &parts {
-            match part {
-                TemplatePart::Typed(text) => typed += text.len(),
-                TemplatePart::Group(_) => references += 1,
-            }
-        }
-        Self {
-            parts,
-            typed,
-            references,
-        }
     }
 }
 

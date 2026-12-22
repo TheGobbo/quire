@@ -48,6 +48,25 @@ struct List {
     depth: u32,
     path: Vec<usize>,
     strong: bool,
+    style: Style,
+}
+
+/// How the text of a list looks, from the lists around it too.
+#[derive(Clone, Copy, Default)]
+struct Style {
+    strong: bool,
+    emphasis: bool,
+}
+
+impl Style {
+    /// Bytes of the tags that this style opens after text of the style `before`. However the lists
+    /// are nested or merged, text that starts to be strong or emphasized has a tag there.
+    fn opened_bytes(self, before: Self) -> i64 {
+        const TAGS: usize = "<b></b>".len();
+        let strong = usize::from(self.strong && !before.strong);
+        let emphasis = usize::from(self.emphasis && !before.emphasis);
+        ((strong + emphasis) * TAGS) as i64
+    }
 }
 
 /// Where a stretch of a result belongs.
@@ -91,6 +110,9 @@ struct Change {
     /// `None` for a match of a search, which changes nothing.
     result: Option<Vec<Piece>>,
 }
+
+/// Characters of a scope and what the edit writes in their place.
+type Cut<'p> = (&'p Range<usize>, &'p [Piece]);
 
 /// Every change a replacement makes to a run, in reading order, or every match of a search.
 pub(super) struct RunPlan<'a> {
@@ -196,14 +218,9 @@ impl<'a> RunMatches<'a> {
         &self,
         finder: &Finder,
         settled: i64,
-        present: impl FnOnce() -> i64,
+        present: i64,
     ) -> Result<(), MarkupParseError> {
-        let limit = MAX_MARKUP_BYTES as i64;
-        // The exact size reads the groups of every match, and few edits come near the limit.
-        if settled + self.most_inserted(finder) <= limit {
-            return Ok(());
-        }
-        let limit = present().max(limit);
+        let limit = present.max(MAX_MARKUP_BYTES as i64);
         let size = settled + self.written_bytes(finder, limit - settled);
         if size > limit {
             check_markup_size(size)?;
@@ -211,17 +228,10 @@ impl<'a> RunMatches<'a> {
         Ok(())
     }
 
-    /// The most bytes that the matches become. A group puts the readings over its text back with it.
-    fn most_inserted(&self, finder: &Finder) -> i64 {
-        finder.most_inserted(self.matches.iter().map(|m| {
-            let readings = self.scopes[m.scope].reading_bytes(m.chars.clone());
-            m.hit.bytes() + readings
-        }))
-    }
-
-    /// Bytes of markup that the matches type and put back, counted until they pass `limit`. Lists
-    /// around the text are left out, so the edited run never takes less. Every stretch of a result
-    /// has at least one of these bytes.
+    /// Bytes of markup that the matches type and put back, counted until they pass `limit`. Every
+    /// stretch of a result has at least one. Tags of strong and emphasized text count where one
+    /// match starts them, not where it goes on from the text before it, so the edited run takes no
+    /// less until a listing drops the blank lines at its edges.
     fn written_bytes(&self, finder: &Finder, limit: i64) -> i64 {
         let mut bytes = 0;
         for m in &self.matches {
@@ -229,12 +239,13 @@ impl<'a> RunMatches<'a> {
             // Text put back goes on from the text put back before it, or from the text before the
             // match.
             let mut end = m.chars.start;
+            let mut style = None;
             for part in finder.replacement(scope.searched(), m.hit) {
                 bytes += match part {
                     Part::Typed(text) => leaf_markup_bytes(None, text),
                     Part::Source(source) => {
                         let chars = scope.chars_at(source);
-                        let kept = scope.kept_bytes(chars.clone(), end);
+                        let kept = scope.kept_bytes(chars.clone(), end, &mut style);
                         end = chars.end;
                         kept
                     }
@@ -319,6 +330,7 @@ impl<'a> Reader<'a> {
                 depth: 0,
                 path: self.path.clone(),
                 strong: false,
+                style: Style::default(),
             }],
             span: 0..0,
         });
@@ -344,11 +356,16 @@ impl<'a> Reader<'a> {
             Inline::Emphasis(children) | Inline::Strong(children) => {
                 let lists = &mut self.scopes[scope].lists;
                 let inner = lists.len() as u32;
+                let around = &lists[list as usize];
+                let (strong, mut style) = (matches!(inline, Inline::Strong(_)), around.style);
+                style.strong |= strong;
+                style.emphasis |= !strong;
                 lists.push(List {
                     parent: list,
-                    depth: lists[list as usize].depth + 1,
+                    depth: around.depth + 1,
                     path: self.path.clone(),
-                    strong: matches!(inline, Inline::Strong(_)),
+                    strong,
+                    style,
                 });
                 self.list(children, scope, inner);
             }
@@ -436,26 +453,19 @@ impl<'a> Scope<'a> {
             })
     }
 
-    /// Bytes of the readings over `chars`.
-    fn reading_bytes(&self, chars: Range<usize>) -> usize {
-        self.by_leaf(chars)
-            .map(|(leaf, _)| match self.leaf(leaf).inline {
-                Inline::Ruby { annotation, .. } => annotation.len(),
-                _ => 0,
-            })
-            .sum()
-    }
-
     /// Bytes of markup that `chars` take where they are put back after the character before `end`.
-    /// They need no tags and no reading as far as they go on from it in its leaf.
-    fn kept_bytes(&self, chars: Range<usize>, end: usize) -> i64 {
+    /// They need no tags and no reading as far as they go on from it in its leaf. `style` is the
+    /// style of the text that their match put back before them.
+    fn kept_bytes(&self, chars: Range<usize>, end: usize, style: &mut Option<Style>) -> i64 {
         let again = chars.start < end;
         let mut before = end.checked_sub(1).map(|last| self.leaf_at(last));
         (self.by_leaf(chars))
-            .map(|(leaf, chars)| {
-                let goes_on = before.take() == Some(leaf) && self.joins(Place::Leaf(leaf), again);
-                let leaf = (!goes_on).then(|| self.leaf(leaf).inline);
-                leaf_markup_bytes(leaf, self.text_of(chars))
+            .map(|(id, chars)| {
+                let goes_on = before.take() == Some(id) && self.joins(Place::Leaf(id), again);
+                let leaf = self.leaf(id);
+                let now = self.lists[leaf.list as usize].style;
+                let opened = style.replace(now).map_or(0, |last| now.opened_bytes(last));
+                opened + leaf_markup_bytes((!goes_on).then_some(leaf.inline), self.text_of(chars))
             })
             .sum()
     }
@@ -857,11 +867,16 @@ impl RunPlan<'_> {
 
     /// The run with every change made, in the shape its block stores.
     pub(super) fn result(&self) -> Vec<Inline> {
-        let mut by_scope = vec![Vec::new(); self.scopes.len()];
+        let mut cuts: Vec<Vec<Cut>> = vec![Vec::new(); self.scopes.len()];
         for change in &self.changes {
-            by_scope[change.scope].push(change);
+            let result = change.result.as_deref().unwrap_or_default();
+            cuts[change.scope].push((&change.chars, result));
         }
-        self.in_stored_shape(self.scope_result(0, &by_scope))
+        for lost in self.lost.iter().filter(|lost| !lost.chars.is_empty()) {
+            cuts[0].push((&lost.chars, &[]));
+        }
+        cuts[0].sort_by_key(|(chars, _)| chars.start);
+        self.in_stored_shape(self.scope_result(0, &cuts))
     }
 
     /// [`Self::result`] of a title or caption.
@@ -877,14 +892,14 @@ impl RunPlan<'_> {
         }
     }
 
-    fn scope_result(&self, scope: usize, changes: &[Vec<&Change>]) -> Vec<Inline> {
-        let write_note = |note| self.scope_result(note, changes);
+    fn scope_result(&self, scope: usize, cuts: &[Vec<Cut>]) -> Vec<Inline> {
+        let write_note = |note| self.scope_result(note, cuts);
         let mut writer = Writer::new(&self.scopes[scope], &write_note);
         let mut at = 0;
-        for change in &changes[scope] {
-            writer.keep(at..change.chars.start);
-            writer.pieces(change.result.as_deref().unwrap_or_default());
-            at = change.chars.end;
+        for (chars, result) in &cuts[scope] {
+            writer.keep(at..chars.start);
+            writer.pieces(result);
+            at = chars.end;
         }
         writer.keep(at..self.scopes[scope].chars.len());
         writer.finish()

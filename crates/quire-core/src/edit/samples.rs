@@ -1,19 +1,18 @@
 //! What a report shows of the titles and blocks an edit changes: which ones its window takes, and
-//! the changes of each with a little of the text around them. The report has one budget, the counts
-//! of its chapters included, and every part is measured before it is built.
+//! the changes of each with a little of the text around them. The report has one budget. The counts
+//! of its chapters are in it first, samples have the room those leave, and every part is measured
+//! before it is built.
 
 use std::ops::Range;
 
+use super::EditError;
 use super::replace::{
-    DiffMark, DiffRun, DiffSegment, MAX_SAMPLE_LIMIT, SampleLocationKind, SampleWindow,
-    TypographyDiffSample,
+    DiffMark, DiffRun, DiffSegment, SampleLocationKind, SampleWindow, TypographyDiffSample,
 };
 use super::smarten::SmartRule;
 use crate::archive::json_bytes;
-use crate::model::{LiteraryNode, NodeId};
-use crate::policy::{
-    MAX_COUNTED_TITLE_BYTES, MAX_IMPORT_NODES, MAX_PREVIEW_BYTES, MAX_PREVIEW_CHANGES,
-};
+use crate::model::NodeId;
+use crate::policy::{MAX_PREVIEW_BYTES, MAX_PREVIEW_CHANGES};
 
 /// Characters of unchanged text kept on each side of a change in a sample.
 const SAMPLE_CONTEXT_CHARS: usize = 48;
@@ -31,37 +30,27 @@ const CLIPPED_CHANGE_CHARS: usize = 250;
 /// the text after the last change, at most 72 characters written three times.
 const SAMPLE_SHELL_BYTES: usize = 2 * 1024;
 
-/// JSON bytes a report takes besides its samples and the counts of its chapters: its totals, and
-/// for Smart Typography the first substitution of every rule.
-const REPORT_SHELL_BYTES: usize = 2 * 1024;
+/// Room that the titles in a report leave for its samples: one clipped change, even with a mark and a
+/// run for each character, 256 quotes deep.
+const CLIPPED_CHANGE_BYTES: usize = 1024 * 1024;
 
-/// JSON bytes a chapter takes in a report besides its title: its counts, and its number in the list
-/// of the chapters that change.
-const NODE_COUNT_BYTES: usize = 160;
-
-/// Room a report always has for its samples: one clipped change, even with a mark and a run for each
-/// character, 256 quotes deep.
-const LEAST_SAMPLE_BYTES: usize = 1024 * 1024;
-
-const _: () = assert!(
-    MAX_IMPORT_NODES * (NODE_COUNT_BYTES + MAX_COUNTED_TITLE_BYTES)
-        + REPORT_SHELL_BYTES
-        + LEAST_SAMPLE_BYTES
-        <= MAX_PREVIEW_BYTES,
-    "the counts of the largest book leave its report no room for a sample"
-);
+/// JSON bytes a report can still grow by once its counts are measured, when it is told the state
+/// version and whether the run was dry.
+const LATE_BYTES: usize = 32;
 
 /// JSON bytes of `text` between its quotes, escapes included.
 fn text_bytes(text: &str) -> usize {
     json_bytes(text) as usize - 2
 }
 
-/// The title of a chapter as a report repeats it beside its counts.
-pub(super) fn counted_title(title: &str) -> String {
-    if text_bytes(title) <= MAX_COUNTED_TITLE_BYTES {
+/// `title` in at most `most` JSON bytes. A longer one is cut and ends in `…`.
+pub(super) fn counted_title(title: &str, most: usize) -> String {
+    if text_bytes(title) <= most {
         return title.to_string();
     }
-    let mut left = MAX_COUNTED_TITLE_BYTES - '…'.len_utf8();
+    let Some(mut left) = most.checked_sub('…'.len_utf8()) else {
+        return String::new();
+    };
     let mut end = 0;
     for ch in title.chars() {
         match left.checked_sub(text_bytes(ch.encode_utf8(&mut [0; 4]))) {
@@ -73,14 +62,32 @@ pub(super) fn counted_title(title: &str) -> String {
     format!("{}…", title[..end].trim_end())
 }
 
-/// The most JSON bytes a report takes to count the changes in every one of `nodes`.
-fn counts_bytes(nodes: &[LiteraryNode]) -> usize {
-    (nodes.iter())
-        .map(|node| {
-            let title = text_bytes(&node.title).min(MAX_COUNTED_TITLE_BYTES);
-            NODE_COUNT_BYTES + title + counts_bytes(&node.children)
-        })
-        .sum()
+/// JSON bytes a report has for samples beside its counts, which take `counts` with `titles` among
+/// them. A project file can hold so many chapters that their titles would leave no room for a change.
+/// Each title is then cut to an equal share of what the numbers and one change leave, and chapters
+/// whose numbers alone do not fit are refused.
+pub(super) fn room_for_samples<'t>(
+    counts: i64,
+    titles: impl Iterator<Item = &'t mut String>,
+) -> Result<usize, EditError> {
+    const ROOM: usize = MAX_PREVIEW_BYTES - LATE_BYTES;
+    let mut counts = counts as usize;
+    if counts > ROOM - CLIPPED_CHANGE_BYTES {
+        let titles: Vec<&mut String> = titles.collect();
+        counts -= titles.iter().map(|title| text_bytes(title)).sum::<usize>();
+        let Some(room) = (ROOM - CLIPPED_CHANGE_BYTES).checked_sub(counts) else {
+            let chapters = titles.len();
+            return Err(EditError::InvalidInput(format!(
+                "one report cannot count changes in {chapters} chapters; narrow scope_node_ids"
+            )));
+        };
+        let share = room / titles.len();
+        for title in titles {
+            *title = counted_title(title, share);
+            counts += text_bytes(title);
+        }
+    }
+    Ok(ROOM - counts)
 }
 
 /// What a report may still list.
@@ -101,21 +108,23 @@ pub(super) struct SampleCursor {
 }
 
 impl SampleCursor {
-    /// `nodes` are the ones whose counts the report holds beside its samples.
-    pub(super) fn new(window: SampleWindow, nodes: &[LiteraryNode]) -> Self {
-        let counts = REPORT_SHELL_BYTES + counts_bytes(nodes);
+    /// `bytes` is the room for the page, from [`room_for_samples`].
+    pub(super) fn new(window: SampleWindow, bytes: usize) -> Self {
         Self {
-            window: SampleWindow {
-                limit: window.limit.min(MAX_SAMPLE_LIMIT),
-                ..window
-            },
+            window,
             seen: 0,
             room: Room {
                 changes: MAX_PREVIEW_CHANGES,
-                bytes: (MAX_PREVIEW_BYTES.saturating_sub(counts)).max(LEAST_SAMPLE_BYTES),
+                bytes,
             },
             full: false,
         }
+    }
+
+    /// A cursor that only counts the items of `window`. It takes none and is never done.
+    pub(super) fn counting(window: SampleWindow) -> Self {
+        let offset = usize::MAX;
+        Self::new(SampleWindow { offset, ..window }, 0)
     }
 
     fn matches_filter(&self, node_id: NodeId, block_index: Option<usize>) -> bool {
@@ -136,15 +145,17 @@ impl SampleCursor {
         true
     }
 
-    /// An empty sample text for `(node_id, block_index)`, when the next changed item is one the
-    /// page still takes.
-    pub(super) fn open(&self, node_id: NodeId, block_index: Option<usize>) -> Option<SampleText> {
-        let wanted = !self.full
-            && self.matches_filter(node_id, block_index)
+    /// Whether the page still takes `(node_id, block_index)`, when that is the next changed item.
+    pub(super) fn takes(&self, node_id: NodeId, block_index: Option<usize>) -> bool {
+        self.matches_filter(node_id, block_index)
             && self.seen >= self.window.offset
-            && self.seen < self.window.offset.saturating_add(self.window.limit);
+            && !self.is_done()
+    }
+
+    /// An empty sample text for `(node_id, block_index)`, when the page still takes it.
+    pub(super) fn open(&self, node_id: NodeId, block_index: Option<usize>) -> Option<SampleText> {
         let starts_page = self.seen == self.window.offset;
-        wanted.then(|| SampleText {
+        self.takes(node_id, block_index).then(|| SampleText {
             segments: Vec::new(),
             unchanged: Unchanged::default(),
             room: Room {
@@ -161,6 +172,11 @@ impl SampleCursor {
             full: false,
             caption_trim: None,
         })
+    }
+
+    /// Whether the page has everything it takes, so that no later item belongs to it.
+    pub(super) fn is_done(&self) -> bool {
+        self.full || self.seen >= self.window.offset.saturating_add(self.window.limit)
     }
 
     /// Counts one changed item of `(node_id, block_index)`.

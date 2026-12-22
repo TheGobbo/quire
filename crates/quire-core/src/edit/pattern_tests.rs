@@ -241,8 +241,6 @@ fn a_replacement_reads_as_the_engine_expands_it() {
                 })
                 .collect();
             assert_eq!(read, expanded, "{replace}");
-            let most = finder.most_inserted(std::iter::once(hit.bytes()));
-            assert!(most >= expanded.len() as i64, "{replace}");
         }
     });
 }
@@ -493,15 +491,23 @@ fn readings_that_groups_repeat_count_against_the_limit() {
 }
 
 /// A group that catches many short leaves multiplies them, though their text is short: 4,096 of them
-/// put back 2,048 times would be eight million pieces. The count stops as soon as they cannot fit.
+/// put back 2,048 times would be eight million pieces. The count stops as soon as they cannot fit,
+/// even when their text alone would.
 #[test]
 fn leaves_that_groups_repeat_count_against_the_limit() {
-    let lines = paragraph(&"a<br/>".repeat(2_048));
     let marks = Block::paragraph(vec![Inline::Superscript("1".into()); 4_096]);
-    for block in [lines, marks] {
+    for block in [
+        marks,
+        paragraph(&"a<br/>".repeat(2_048)),
+        // Each of these has 256 characters, which take exactly the limit in 2,048 copies.
+        paragraph(&"a<br/>".repeat(128)),
+        paragraph(&"<i>a</i>b".repeat(128)),
+        paragraph(&"<b>a<i>b</i></b>cd".repeat(64)),
+        paragraph(&"&amp;".repeat(256)),
+    ] {
         let past = counted_past_the_limit(&block, "^(.+)$", &"$1".repeat(2_048), &pattern());
         // It stops within one copy of the leaves.
-        assert!(past <= 4_096 * "<sup>1</sup>".len(), "{past}");
+        assert!(past <= markup_of(&block).len(), "{past}");
         // Put back as they are, or a few times, they fit.
         for (replace, copies) in [("$1", 1), ("$1$1$1", 3)] {
             let (changes, after) = preview_tests::replaced(&block, "^(.+)$", replace, &pattern());
@@ -510,6 +516,17 @@ fn leaves_that_groups_repeat_count_against_the_limit() {
             assert_eq!(after.plain_text().len(), copies * length);
         }
     }
+}
+
+/// Emphasized text put back next to other emphasized text is one stretch with it, so its tags count
+/// where the emphasis starts and not for every copy.
+#[test]
+fn copies_that_share_their_emphasis_are_not_refused_for_its_tags() {
+    let block = paragraph(&"<i>a</i>x<i>b</i>".repeat(100));
+    let copies = "$1$2".repeat(1_024);
+    let (changes, after) = preview_tests::replaced(&block, "(a)x(b)", &copies, &pattern());
+    let want = format!("<i>{}</i>", "ab".repeat(1_024 * 100));
+    assert_eq!((changes, markup_of(&after)), (100, want));
 }
 
 /// A match inside a ruby goes on under the reading the ruby has. Put back where it was, it writes no

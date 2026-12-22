@@ -95,4 +95,28 @@ describe('Find & Replace on the real engine', () => {
       expect(state().textDrafts['2:0']).toMatchObject(draft);
     }
   }, TIMEOUT_MS);
+
+  it('refuses to list more samples than a report has before an edit writes anything', async () => {
+    const client = (await open('# Pier\n\nLow tide...'))().client!;
+    const book = async () => {
+      const { state_version, undo_depth } = await client.inspectStructure(0, 0);
+      return { state_version, undo_depth, text: (await client.readChapter(1)).blocks[0]!.text };
+    };
+    const edits = [
+      (limit: number) => client.replaceText({
+        find: 'tide', replace: 'sea', caseSensitive: false, includeTitles: true, dryRun: false, samples: { limit },
+      }),
+      (limit: number) => client.applySmartTypography({ dryRun: false, samples: { limit } }),
+    ];
+    const before = await book();
+    for (const edit of edits) {
+      await expect(edit(201)).rejects.toMatchObject({
+        code: 'invalid_input',
+        detail: { reason: 'invalid_settings', range: { field: 'samples.limit', min: 0, max: 200, got: 201 } },
+      });
+      expect(await book()).toEqual(before);
+    }
+    for (const edit of edits) await edit(200);
+    expect((await book()).text).toBe('Low sea…');
+  }, TIMEOUT_MS);
 });

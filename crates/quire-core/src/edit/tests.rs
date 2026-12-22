@@ -3,6 +3,7 @@ use super::samples::SampleCursor;
 use super::smarten::{RuleMask, SmartPass};
 use super::*;
 use crate::model::LiteraryNode;
+use crate::policy::MAX_PREVIEW_BYTES;
 use crate::testkit::run_seeded;
 
 fn exact() -> ReplaceOptions {
@@ -1117,7 +1118,7 @@ fn samples_show_every_change_in_word_aligned_context() {
     let text = format!("{long}\"first\" {long}-- last {long}");
     let mut pass = SmartPass::new(None, RuleMask::ALL);
     pass.write = false;
-    let cursor = SampleCursor::new(SampleWindow::default(), &[]);
+    let cursor = SampleCursor::new(SampleWindow::default(), MAX_PREVIEW_BYTES);
     pass.begin(NodeId(1), Some(0), cursor.open(NodeId(1), Some(0)));
     let mut leaf = text.clone();
     let n = pass.leaf(&mut leaf);
@@ -2960,6 +2961,56 @@ fn shared_plate() -> (Work, AssetId, ImageSpec) {
         ..ImageSpec::default()
     };
     (work, id, spec)
+}
+
+/// Whatever items a window takes, it lists them as the whole list does. A shared caption goes with
+/// the first image that shows it, so a window that starts after that image leaves it out.
+#[test]
+fn every_window_is_a_part_of_the_whole_list_of_samples() {
+    let (mut work, id, spec) = shared_plate();
+    for node in &mut work.tree {
+        node.title.push_str("...");
+    }
+    for caption_placements in [false, true] {
+        let mut list = |offset, limit| {
+            let samples = SampleWindow {
+                offset,
+                limit,
+                ..Default::default()
+            };
+            let replace = ReplaceOptions {
+                caption_placements,
+                include_titles: true,
+                samples,
+                ..exact()
+            };
+            let smart = SmartTypographyOptions {
+                caption_placements,
+                samples,
+                ..Default::default()
+            };
+            let overrides = &mut BTreeMap::from([(id.clone(), spec.clone())]);
+            let edit = replace_text(&mut work, overrides, None, "...", "!", &replace, true);
+            let smart = apply_smart_typography(&mut work, overrides, None, true, &smart);
+            let (edit, smart) = (edit.unwrap(), smart.unwrap());
+            assert_eq!(edit.samples_total, smart.samples_total);
+            [edit.samples, smart.samples].map(|samples| -> Vec<_> {
+                (samples.iter())
+                    .map(|sample| serde_json::to_value(sample).unwrap())
+                    .collect()
+            })
+        };
+        let whole = list(0, MAX_SAMPLE_LIMIT);
+        let items = whole[0].len();
+        // Four titles, the prose, and the shared caption once or in each of its four placements.
+        assert_eq!(items, if caption_placements { 8 } else { 6 });
+        for offset in 0..=items {
+            for limit in 0..=items - offset {
+                let part = whole.each_ref().map(|all| &all[offset..offset + limit]);
+                assert_eq!(list(offset, limit), part, "{offset}, {limit}");
+            }
+        }
+    }
 }
 
 #[test]

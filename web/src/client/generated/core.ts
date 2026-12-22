@@ -1320,7 +1320,7 @@ segments?: Array<DiffSegment>, };
 
 export type NodeMatchCount = { node_id: NodeId, 
 /**
- * The title as it reads before this run. A very long one ends in `…`.
+ * The title as it reads before this run. One that is long for the report ends in `…`.
  */
 title: string, count: number, 
 /**
@@ -1362,7 +1362,7 @@ export type RuleSamplePair = { before: string, after: string, };
 
 export type NodeTypographyCount = { node_id: NodeId, 
 /**
- * The title as it reads before this run. A very long one ends in `…`.
+ * The title as it reads before this run. One that is long for the report ends in `…`.
  */
 title: string, 
 /**

@@ -85,7 +85,8 @@ pub const MAX_PREVIEW_BYTES: usize = 8 * 1024 * 1024;
 ///
 /// Calibration: 200 bytes hold 200 Latin letters or 66 Chinese characters, and real chapter titles
 /// stay under 80 characters. With them the counts of `MAX_IMPORT_NODES` chapters take at most 7.2 MB,
-/// which leaves the samples of a report over 1 MiB.
+/// which leaves the samples of a report over 1 MiB. A project file can hold more chapters than that,
+/// and a report that counts so many cuts their titles shorter still.
 pub const MAX_COUNTED_TITLE_BYTES: usize = 200;
 
 /// Longest block text, in characters, that chapter-break rules read as a possible title unless a

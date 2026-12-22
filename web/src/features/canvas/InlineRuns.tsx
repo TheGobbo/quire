@@ -27,7 +27,7 @@ interface Piece {
   again?: boolean;
   /** The change it belongs to. */
   mark?: EditTextMark;
-  /** In After: text the change puts here, or text it takes away. An unticked change does neither. */
+  /** In After: text that a ticked change puts here, or text that one takes away. */
   shows?: 'result' | 'deleted';
   /** The change goes on in the piece before or after this one, so its mark has no edge there. */
   openStart?: boolean;
@@ -102,15 +102,23 @@ export function plainMarksHold(text: string, marks: readonly EditTextMark[]): bo
   return marksHold(plainMarks(marks), plainLeaf(text));
 }
 
-/** A ticked change goes first where it takes in blank text that an unticked one also holds. */
 function inReadingOrder(a: EditTextMark, b: EditTextMark): number {
-  return a.start - b.start || Number(a.skipped) - Number(b.skipped) || a.end - b.end;
+  return a.start - b.start || a.end - b.end;
+}
+
+/**
+ * Blank lines at an edge of code go with the change that leaves them blank, and their text can be
+ * all that another change has. That one shows it: an unticked change before the ticked one, and of
+ * two unticked ones that with less text.
+ */
+function ownerFirst(a: EditTextMark, b: EditTextMark): number {
+  return Number(b.skipped) - Number(a.skipped) || (a.expect ?? '').length - (b.expect ?? '').length;
 }
 
 /**
  * The text of `inlines` cut where marks begin and end. In After, a change's result stands where
  * the change begins, and the rest of the text it takes the place of is left out. A deletion keeps
- * all of its text, to be drawn struck through.
+ * all of its text, to be drawn struck through, as does an unticked change whose text goes with it.
  */
 function cutAtMarks(
   inlines: readonly Inline[],
@@ -130,36 +138,43 @@ function cutAtMarks(
     if (piece.mark && before?.mark?.key === piece.mark.key) before.openEnd = piece.openStart = true;
     pieces.push(piece);
   };
+  const applies = (mark: EditTextMark) => showAfter && mark.after !== undefined && !mark.skipped;
   const cutLeaf = (leaf: Inline, path: number[], parent: number[]) => {
     // An empty note still draws its badge.
     const text = textOf(leaf) ?? '';
     const lineBreak = leaf.type === 'line_break';
     if (!text) add({ path, text });
     let at = 0;
-    const keep = (end: number) => {
-      if (end > at) add({ path, text: text.slice(at, end), lineBreak });
+    /** The changes that hold the text at `at`. */
+    let holders: EditTextMark[] = [];
+    const cutTo = (end: number) => {
+      while (at < end) {
+        holders = holders.filter((holder) => holder.end > at).sort(ownerFirst);
+        const to = Math.min(end, ...holders.map((holder) => holder.end));
+        const [mark] = holders;
+        const taker = holders.find(applies);
+        // A result stands in place of the text that is its change's alone.
+        if (mark !== taker || !mark?.after) {
+          add({ path, text: text.slice(at, to), lineBreak, mark, shows: taker && 'deleted' });
+        }
+        at = to;
+      }
     };
     for (const mark of byLeaf.get(path.join('.'))?.sort(inReadingOrder) ?? []) {
       const { start, end, after, runs, continuation } = mark;
-      if (start < at) continue;
-      const applies = showAfter && after !== undefined && !mark.skipped;
+      const result = applies(mark) && after;
       // A match in the trimmed padding of a caption covers no text, but can put some at the edge.
-      if (start === end && !(applies && after.trim())) continue;
-      keep(start);
-      if (!applies) {
-        add({ path, text: text.slice(start, end), lineBreak, mark });
-      } else if (!after) {
-        add({ path, text: text.slice(start, end), lineBreak, mark, shows: 'deleted' });
-      } else if (!continuation) {
-        // Plain text takes the place of a line break.
-        const result: readonly DiffRun[] = runs?.length ? runs : [{ path: lineBreak ? parent : path, text: after }];
-        for (const [i, run] of result.entries()) {
-          add({ path: run.path, text: run.text, lineBreak: run.line_break, again: i > 0, mark, shows: 'result' });
-        }
+      if (start === end && !(result && result.trim())) continue;
+      cutTo(start);
+      holders.push(mark);
+      if (!result || continuation) continue;
+      // Plain text takes the place of a line break.
+      const put: readonly DiffRun[] = runs?.length ? runs : [{ path: lineBreak ? parent : path, text: result }];
+      for (const [i, run] of put.entries()) {
+        add({ path: run.path, text: run.text, lineBreak: run.line_break, again: i > 0, mark, shows: 'result' });
       }
-      at = end;
     }
-    keep(text.length);
+    cutTo(text.length);
   };
   const cutList = (list: readonly Inline[], parent: number[]) => {
     for (const [index, node] of list.entries()) {

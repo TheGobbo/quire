@@ -2,9 +2,11 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
+use crate::archive::json_bytes;
 use crate::model::{
     AssetId, Block, ImageSpec, Inline, LiteraryNode, NodeId, Work, primary_lang_subtag,
 };
+use crate::policy::MAX_COUNTED_TITLE_BYTES;
 
 use super::EditError;
 use super::capacity::{EditBudget, EditGrowth};
@@ -12,7 +14,9 @@ use super::replace::{
     ChangeOccurrence, DiffMark, SampleLocationKind, SampleWindow, SelectionFilter,
     TypographyDiffSample, nodes_in_scope, sample_location_kind_for_block,
 };
-use super::samples::{CaptionTrim, ListedChange, SampleCursor, SampleText, counted_title};
+use super::samples::{
+    CaptionTrim, ListedChange, SampleCursor, SampleText, counted_title, room_for_samples,
+};
 use super::scoped_captions::CaptionScope;
 use super::{
     EditableImageCaption, ImageCaptionState, image_caption_state, masked_paired_image_at,
@@ -127,7 +131,7 @@ pub struct TypographyCleanReport {
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 pub struct NodeTypographyCount {
     pub node_id: NodeId,
-    /// The title as it reads before this run. A very long one ends in `…`.
+    /// The title as it reads before this run. One that is long for the report ends in `…`.
     pub title: String,
     /// Blocks changed (the title is not counted here).
     pub blocks: usize,
@@ -169,32 +173,34 @@ pub(crate) fn apply_smart_typography_with_budget(
     opts: &SmartTypographyOptions,
     budget: EditBudget<'_>,
 ) -> Result<TypographyCleanReport, EditError> {
-    // Preflight the same selection before writing without allocating diff samples.
-    if !dry_run {
-        smart_pass(
+    opts.samples.check()?;
+    // The first pass counts every change and checks what they leave. The second one lists changes in
+    // the room that the counts leave, and is the one that writes.
+    let mut report = smart_pass(work, image_overrides, scope, true, opts, budget, None)?;
+    let counts = json_bytes(&report);
+    let titles = report.by_node.iter_mut().map(|node| &mut node.title);
+    let bytes = room_for_samples(counts, titles)?;
+    let mut window = opts.samples;
+    window.limit = (window.limit).min(report.samples_total.saturating_sub(window.offset));
+    if !dry_run || window.limit > 0 {
+        let page = SampleCursor::new(window, bytes);
+        let pass = smart_pass(
             work,
             image_overrides,
             scope,
-            true,
+            dry_run,
             opts,
             budget,
-            SampleWindow {
-                limit: 0,
-                ..Default::default()
-            },
+            Some(page),
         )?;
+        report.samples = pass.samples;
     }
-    smart_pass(
-        work,
-        image_overrides,
-        scope,
-        dry_run,
-        opts,
-        budget,
-        opts.samples,
-    )
+    report.dry_run = dry_run;
+    Ok(report)
 }
 
+/// Goes through everything in scope. Without a `page` of samples it only counts, and refuses changes
+/// that do not fit. With one, a dry run ends where the page does, so its counts are not whole.
 fn smart_pass(
     work: &mut Work,
     image_overrides: &mut BTreeMap<AssetId, ImageSpec>,
@@ -202,7 +208,7 @@ fn smart_pass(
     dry_run: bool,
     opts: &SmartTypographyOptions,
     budget: EditBudget<'_>,
-    samples: SampleWindow,
+    page: Option<SampleCursor>,
 ) -> Result<TypographyCleanReport, EditError> {
     let filter = SelectionFilter::new(opts.skip.as_deref(), opts.only.as_deref())?;
     let expanded_scope: Option<HashSet<NodeId>> =
@@ -236,7 +242,8 @@ fn smart_pass(
         filter,
     );
     pass.write = !dry_run;
-    let mut cursor = SampleCursor::new(samples, &work.tree);
+    let counting = page.is_none();
+    let mut cursor = page.unwrap_or_else(|| SampleCursor::counting(opts.samples));
 
     #[allow(clippy::too_many_arguments)]
     fn walk(
@@ -252,9 +259,12 @@ fn smart_pass(
         let mut subtree_blocks = 0usize;
         let mut subtree_subs = 0usize;
         for node in nodes {
+            if !pass.write && cursor.is_done() {
+                break;
+            }
             let is_container = !node.children.is_empty();
             let in_scope = scope.map(|s| s.contains(&node.id)).unwrap_or(true);
-            let title_before = counted_title(&node.title);
+            let title_before = counted_title(&node.title, MAX_COUNTED_TITLE_BYTES);
             let mut node_subs = 0usize;
             let mut node_blocks = 0usize;
 
@@ -285,6 +295,9 @@ fn smart_pass(
                 }
 
                 for bidx in 0..node.blocks.len() {
+                    if !pass.write && cursor.is_done() {
+                        break;
+                    }
                     if masked_paired_image_at(node.id, &[], &node.blocks, bidx, image_overrides)
                         .is_some()
                     {
@@ -371,10 +384,10 @@ fn smart_pass(
     if let Some(error) = pass.validation_error {
         return Err(error);
     }
-    if dry_run {
+    if counting {
         pass.growth.bytes += captions.placement_bytes(image_overrides)?;
         budget.check(work, pass.growth)?;
-    } else {
+    } else if !dry_run {
         captions.commit(image_overrides);
     }
     report.samples_total = cursor.seen;

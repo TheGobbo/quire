@@ -713,6 +713,60 @@ it('finds an unticked change again that only shows without another', async () =>
   expect(state().editTool).toMatchObject({ skippedKeys: ['1:0:0', '1:0:1'], skipsResetChapter: null });
 });
 
+it.each([['code', '```'], ['plain text', '']])(
+  'keeps an unticked change that the first report of a long block leaves out, in %s',
+  async (_, fence) => {
+    // One report lists 20,000 changes at most.
+    const { click, state, scan, preview, render, search, writes } = await mount(
+      'find', undefined, ['# Ink', '', fence, 'a'.repeat(20_001), fence].join('\n'),
+    );
+    await search({ findQuery: 'a', replaceText: 'b' });
+    const apply = () => byId('btn-replace-apply').textContent;
+    const onlyTheLastIsUnticked = async () => {
+      expect(apply()).toBe('Apply 20000 changes');
+      expect(byId('edit-skipped-badge').textContent).toBe('1 skipped');
+      expect(state().editTool).toMatchObject({ skippedKeys: ['1:0:20000'], skipsResetChapter: null });
+      expect(byId('edit-review-tree').textContent).not.toContain('more');
+      await act(async () => state().patchEditTool({ currentOccurrenceKey: '1:0:20000' }));
+      expect(byId('proof-position').textContent).toBe('20,001 / 20,001');
+      expect(listed().at(-1)).toEqual(['1-0-20000', false]);
+      await click('proof-next');
+      expect(listed()[0]).toEqual(['1-0-0', true]);
+      expect(byId('edit-group-1').textContent).toBe('Ink20,000/20,001');
+    };
+    if (fence) {
+      // Without the first change the report has room for the last one.
+      await click('edit-occ-check-1-0-0');
+      await click('proof-prev');
+      await click('edit-occ-check-1-0-20000');
+      expect(apply()).toBe('Apply 19999 changes');
+      await click('proof-next');
+      await click('edit-occ-check-1-0-0');
+    } else {
+      await act(async () => state().patchEditTool({ skippedKeys: ['1:0:20000'] }));
+    }
+    await onlyTheLastIsUnticked();
+    await click('btn-replace-dry-run');
+    await scan();
+    await onlyTheLastIsUnticked();
+    await render(false);
+    await render(true);
+    await scan();
+    await onlyTheLastIsUnticked();
+    await act(async () => Array.from(document.querySelectorAll('button')).find((b) => b.textContent === 'Select all')!.click());
+    expect(apply()).toBe('Apply 20001 changes');
+    expect(state().editTool.skippedKeys).toEqual([]);
+
+    await act(async () => state().patchEditTool({ skippedKeys: ['1:0:20000'] }));
+    await click('btn-replace-apply');
+    await preview.release();
+    expect(writes).toHaveLength(1);
+    expect(writes[0]!.skip).toEqual([{ node_id: 1, block_index: 0, ordinal: 20_000 }]);
+    expect(state().activeChapter!.blocks[0]!.text).toBe(`${'b'.repeat(20_000)}a`);
+  },
+  60_000,
+);
+
 function arrow(target: Element, key = 'ArrowRight', modifiers: KeyboardEventInit = {}) {
   const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...modifiers });
   act(() => { target.dispatchEvent(event); });

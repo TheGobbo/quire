@@ -523,6 +523,10 @@
   background: transparent;
   box-shadow: none;
   color: var(--q-ink-secondary);
+}
+
+/* A blank line of an unticked change can go with a ticked one beside it, and is struck then. */
+.edHitSkipped:not(.edHitDeleted) {
   text-decoration: underline dotted;
   text-underline-offset: 2px;
 }

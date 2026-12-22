@@ -7,7 +7,7 @@ import type {
   ChangeOccurrence, ChapterView, Inline, ReadableBlock, ReplaceReport, TypographyDiffSample,
 } from '@/client/types';
 import {
-  buildChapterMarks, buildOccurrenceList, collectOccurrenceKeys, settleCodeBlocks, untickedInCode,
+  buildChapterMarks, buildOccurrenceList, collectOccurrenceKeys, settleBlocks, untickedToSettle,
 } from '@/features/editReview/editReviewModel';
 import { runCore } from '@/state/store/testRealCore';
 import type { EditTextMark } from '@/state/store/types';
@@ -383,7 +383,10 @@ describe('review of a search, against the block the core leaves', () => {
     const inlines = (): Inline[] => run<ChapterView>({
       read_chapter: { node_id: 1, offset: 0, limit: 1, include_inlines: true },
     }).blocks[0]?.inlines ?? [];
-    return async (markup: string, { find, replace, regex }: Search, skips: (key: string) => boolean = () => false) => {
+    return async (
+      markup: string, { find, replace, regex }: Search, skips: (key: string) => boolean = () => false,
+      current: string | null = null,
+    ) => {
       run({ edit_text: { edit_block: { node_id: 1, block_index: 0, new_text: markup, format: 'markup' } } });
       const written = inlines();
       const search = (dry_run: boolean, skip: ChangeOccurrence[]) => run<ReplaceReport>({ edit_text: { replace: {
@@ -392,15 +395,16 @@ describe('review of a search, against the block the core leaves', () => {
       const { samples } = search(true, []);
       let keys = [...collectOccurrenceKeys(samples)];
       const skipped = keys.filter(skips);
-      const settle = () => settleCodeBlocks(
-        samples, untickedInCode(samples, buildOccurrenceList(skipped)), async (skip) => search(true, skip).samples,
+      const settle = () => settleBlocks(
+        samples, untickedToSettle(samples, buildOccurrenceList(skipped)),
+        async (_, skip = []) => search(true, skip).samples,
       );
       // A reader can also leave out the changes that show up without the first ones.
       const more = [...collectOccurrenceKeys((await settle())!)].filter((key) => !keys.includes(key));
       skipped.push(...more.filter(skips));
       const shown = (await settle())!;
       keys = [...collectOccurrenceKeys(shown)];
-      const marks = buildChapterMarks(shown, 1, null, new Set(skipped))[0] ?? [];
+      const marks = buildChapterMarks(shown, 1, current, new Set(skipped))[0] ?? [];
       const [now, after] = [false, true].map((showAfter) => html(written, '', marks, showAfter));
       search(false, buildOccurrenceList(skipped));
       return {
@@ -513,6 +517,41 @@ describe('review of a search, against the block the core leaves', () => {
     }
   });
 
+  it('marks an unticked change also in the blank lines of code that go with a ticked one', async () => {
+    const review = openBlock(CODE);
+    const ordinal = (text: string) => /1:0:(\d+)/.exec(text)![1]!;
+    /** The number and the text of the change at each of `tags`. */
+    const changes = (tags: string[]) => tags.map((tag) => ordinal(tag) + visibleText(tag));
+    const columns = ' '.repeat(8);
+    for (const [markup, find, replace, ticked, inNow, inAfter, left] of [
+      ['a<br/>body', 'a| ', '', '0', ['0a', '1↵'], ['0a', '1↵'], 'body'],
+      ['body<br/>a', 'a| ', '', '1', ['0↵', '1a'], ['0↵', '1a'], 'body'],
+      ['a  <br/>body', 'a| ', '', '02', ['0a', '1 ', '2 ', '3↵'], ['0a', '1 ', '2 ', '3↵'], 'body'],
+      // The unticked one has more text, which stays.
+      ['a<br/>body', String.raw`a|\sb`, '', '0', ['0a', '1↵', '1b'], ['0a', '1↵', '1b'], 'body'],
+      // The ticked one leaves text.
+      ['body<br/> a', String.raw`(y)\s|\s|a`, '$1 ', '02', ['0y', '0↵', '1 ', '2a'], ['0y', '1 ', '2a'], 'body'],
+      // Without the breaks a tab over the columns is a change too, and would take both of them.
+      [`a${columns}<br/><br/>b`, String.raw` {8}|a|\s(b)|\s`, '$1\t', '0',
+        ['0a', `1${columns}`, '2↵', '3↵', '3b'], ['0a', `1${columns}`, '2↵', '3↵', '3b'], 'b'],
+    ] as const) {
+      const name = `${find} -> ${replace} in ${markup}`;
+      for (const active of new Set(inNow.map((change) => change[0]!))) {
+        const shown = await review(
+          markup, { find, replace, regex: true }, (key) => !ticked.includes(ordinal(key)), `1:0:${active}`,
+        );
+        for (const [view, marks] of [[shown.now, inNow], [shown.after, inAfter]] as const) {
+          const tags = markTags(view);
+          expect(changes(tags), name).toEqual(marks);
+          expect(changes(tags.filter((tag) => tag.includes('aria-current="true"'))), name)
+            .toEqual(marks.filter((change) => change[0] === active));
+        }
+        expect(kept(shown.after), name).toBe(kept(shown.left));
+        expect(visibleText(shown.left), name).toBe(left);
+      }
+    }
+  });
+
   it('keeps text that a change moves inside its own item, cell or quote', () => {
     const engine = new WasmQuireSession();
     onTestFinished(() => engine.free());
@@ -570,8 +609,10 @@ describe('review of a search, against the block the core leaves', () => {
     const rand = lcg(7);
     const below = (n: number) => Math.floor(rand() * n);
     const pick = <T,>(from: readonly T[]) => from[below(from.length)]!;
-    // A tab in place of the spaces of a column can leave the next one where it is.
+    // A tab in place of the spaces of a column can leave the next one where it is, and blank text that
+    // is unticked can go with the words around it.
     const inColumns = () => source === CODE && below(2) === 0;
+    const inCode = [[String.raw`(\w) +`, true, '$1\t'], [String.raw`\S+|\s`, true, '']] as const;
     const column = () => pick(['a', 'b', 'cd']) + ' '.repeat(1 + below(8));
     const text = () => Array.from({ length: 1 + below(3) }, inColumns() ? column : () => pick(RUNS)).join('');
     const passage = (depth: number, inNote = false): string => Array.from({ length: 1 + below(5) }, () => {
@@ -587,25 +628,26 @@ describe('review of a search, against the block the core leaves', () => {
     }).join('');
     let compared = 0;
     let appeared = 0;
+    let taken = 0;
     for (let round = 0; round < 500; round += 1) {
       const markup = passage(2);
       const [find, regex, replace] = inColumns()
-        ? [String.raw`(\w) +`, true, '$1\t'] as const : [...pick(SEARCHES), pick(REPLACEMENTS)] as const;
+        ? pick(inCode) : [...pick(SEARCHES), pick(REPLACEMENTS)] as const;
       const some = below(2) === 1;
       const shown = await review(markup, { find, replace, regex }, () => some && below(3) === 0);
       const name = `${regex ? 'pattern' : 'text'} "${find}" -> "${replace}" in ${markup}`;
       expect(kept(shown.now), name).toBe(kept(shown.written));
       expect(kept(shown.after), name).toBe(kept(shown.left));
-      // A blank line of code can be all of an unticked change, and go with the ticked one beside it.
-      const drawn = shown.keys.filter((key) => source === PARAGRAPH || !shown.skipped.includes(key));
-      for (const key of drawn) {
+      for (const key of shown.keys) {
         for (const view of [shown.now, shown.after]) expect(view, name).toContain(`data-ed-mark-key="${key}"`);
       }
       compared += Number(shown.keys.length > 0);
       appeared += Number(shown.more.length > 0);
+      taken += Number(markTags(shown.after).some((tag) =>
+        tag.includes('data-ed-deleted') && shown.skipped.some((key) => tag.includes(`"${key}"`))));
     }
     expect(compared).toBeGreaterThan(250);
-    expect(appeared > 0).toBe(source === CODE);
+    expect([appeared, taken].map((rounds) => rounds > 0)).toEqual([source === CODE, source === CODE]);
   });
 });
 

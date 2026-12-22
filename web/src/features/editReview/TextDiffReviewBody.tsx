@@ -5,6 +5,7 @@ import type {
   QuireError,
   ReplaceReport,
   ReplaceTextOptions,
+  SampleWindow,
   SmartTypographyOptions,
   TypographyCleanReport,
   TypographyDiffSample,
@@ -281,18 +282,15 @@ export function TextDiffReviewBody({
   const fetchNodeSamples = useCallback(
     async (
       nodeId: number,
-      offset: number,
-      limit: number,
+      window: SampleWindow,
       skip?: ChangeOccurrence[],
     ): Promise<SamplePage<TypographyDiffSample> | null> => {
       if (!scan) return null;
-      // `skip` is in reading order, and only the blocks it names are read.
-      const blocks = skip && { block_start: skip[0]!.block_index, block_end: skip.at(-1)!.block_index! + 1 };
       const options = {
         // Narrowing a scan can require extra caption overrides.
         ...(!sharedCaptions.has(nodeId) && ownScope(nodeId)),
         dryRun: true,
-        samples: { node_id: nodeId, offset, limit, ...blocks },
+        samples: { ...window, node_id: nodeId },
         skip,
       };
       const res = scan.kind === 'smart'

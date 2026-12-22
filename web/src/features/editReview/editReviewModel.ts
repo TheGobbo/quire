@@ -416,19 +416,38 @@ export function buildChapterMarks(
 /** Blocks that hold code, which the core lays out in lines: on its own or in a quote. */
 const CODE_BLOCKS: ReadonlySet<SampleLocationKind> = new Set(['preformatted', 'blockquote']);
 
+/** The number of the last of the `unticked` occurrences in each block. */
+function lastUnticked(unticked: readonly ChangeOccurrence[]): Map<number | null | undefined, number> {
+  const last = new Map<number | null | undefined, number>();
+  for (const { block_index, ordinal } of unticked) {
+    last.set(block_index, Math.max(ordinal, last.get(block_index) ?? 0));
+  }
+  return last;
+}
+
+/** Whether `sample` leaves out changes of its block up to the one numbered `ordinal`. */
+function endsBefore(sample: TypographyDiffSample, ordinal: number): boolean {
+  const listed = (sample.segments ?? []).filter((seg) => !isContext(seg));
+  return listed.length < sample.count && (listed.at(-1)?.ordinal ?? -1) < ordinal;
+}
+
 /**
- * Those of a chapter's `unticked` occurrences that decide what the ticked ones do, in reading order.
+ * Those of a chapter's `unticked` occurrences in blocks that have to be read again, in reading order.
  * In a code block a change moves the tab stops after it, and blank lines at an edge are not stored,
  * so without some changes there others look different, do nothing, or do something at last. A block
- * where every unticked match does nothing anyway stays as it is.
+ * with more changes than one report lists can have an unticked one among those left out.
  */
-export function untickedInCode(
+export function untickedToSettle(
   samples: readonly TypographyDiffSample[],
   unticked: readonly ChangeOccurrence[],
 ): ChangeOccurrence[] {
-  if (!unticked.length) return [];
-  const listed = collectOccurrenceKeys(samples.filter((sample) => CODE_BLOCKS.has(sample.location_kind)));
-  const blocks = new Set(unticked.filter((occ) => listed.has(keyOf(occ))).map((occ) => occ.block_index));
+  const last = lastUnticked(unticked);
+  const blocks = new Set(samples
+    .filter((sample) => {
+      const end = last.get(sample.block_index);
+      return end !== undefined && (CODE_BLOCKS.has(sample.location_kind) || endsBefore(sample, end));
+    })
+    .map((sample) => sample.block_index));
   return unticked
     .filter((occ) => blocks.has(occ.block_index))
     .sort((a, b) => a.block_index! - b.block_index! || a.ordinal - b.ordinal);
@@ -442,6 +461,37 @@ function changesInContext(sample: TypographyDiffSample): [DiffSegment, DiffSegme
     isContext(seg) ? [] : [[context(segments[i - 1]), seg, context(segments[i + 1])]]);
 }
 
+/** Reads the blocks of a chapter in `window` as they are without the changes in `skip`. */
+type ReadBlocks = (
+  window: SampleWindow,
+  skip?: ChangeOccurrence[],
+) => Promise<readonly TypographyDiffSample[] | null>;
+
+/** `samples` with every change up to the `last` one of each block, however many reports list them. */
+async function readOn(
+  samples: readonly TypographyDiffSample[],
+  last: ReadonlyMap<number | null | undefined, number>,
+  read: ReadBlocks,
+  skip?: ChangeOccurrence[],
+): Promise<TypographyDiffSample[] | null> {
+  const out: TypographyDiffSample[] = [];
+  for (let sample of samples) {
+    const { block_index } = sample;
+    const end = last.get(block_index);
+    while (end !== undefined && endsBefore(sample, end)) {
+      const occurrence_offset = sample.count - unlistedChanges(sample);
+      const part = await read({ block_start: block_index, block_end: block_index! + 1, occurrence_offset }, skip);
+      const next = part?.[0] && changesInContext(part[0]);
+      if (!next?.length) return null;
+      const wanted = next.filter(([, seg]) => seg.ordinal! <= end);
+      sample = { ...sample, segments: [...sample.segments!, ...wanted.flat()] };
+      if (wanted.length < next.length) break;
+    }
+    out.push(sample);
+  }
+  return out;
+}
+
 /** `blocks` with the changes of `reread`, a dry run without the `unticked` ones, which stay listed. */
 function mergeReread(
   blocks: readonly TypographyDiffSample[],
@@ -450,8 +500,10 @@ function mergeReread(
 ): TypographyDiffSample[] {
   const now = new Map(reread.map((sample) => [sample.block_index, sample]));
   const left = new Set(unticked.map(keyOf));
+  const changed = new Set(unticked.map((occ) => occ.block_index));
   return blocks.map((block) => {
     const { node_id, block_index } = block;
+    if (!changed.has(block_index)) return block;
     const ticked = now.get(block_index);
     const kept = changesInContext(block)
       .filter(([, seg]) => left.has(occurrenceKey(node_id, block_index, seg.ordinal!)));
@@ -463,26 +515,28 @@ function mergeReread(
 }
 
 /**
- * Code `blocks` as the edit leaves them without the `unticked` changes, which stay listed. `read` is
- * a dry run without the ones it is given. Leaving out some can turn another one from a match that
- * does nothing into a change, so it goes on until none is left to find. `null` when a read fails.
+ * `blocks` as the edit leaves them without the `unticked` changes, which stay listed. Leaving out
+ * some can turn another one from a match that does nothing into a change, so it goes on until none
+ * is left to find. `null` when a read fails.
  */
-export async function settleCodeBlocks(
+export async function settleBlocks(
   blocks: readonly TypographyDiffSample[],
   unticked: readonly ChangeOccurrence[],
-  read: (skip: ChangeOccurrence[]) => Promise<readonly TypographyDiffSample[] | null>,
+  read: ReadBlocks,
 ): Promise<readonly TypographyDiffSample[] | null> {
-  let settled = blocks;
+  const last = lastUnticked(unticked);
+  let settled = await readOn(blocks, last, read);
   let skip: ChangeOccurrence[] = [];
-  while (true) {
+  while (settled) {
     const listed = collectOccurrenceKeys(settled);
     const found = unticked.filter((occ) => listed.has(keyOf(occ)));
     if (found.length === skip.length) return settled;
     skip = found;
-    const reread = await read(skip);
-    if (!reread) return null;
-    settled = mergeReread(settled, reread, skip);
+    const first = await read({ block_start: skip[0]!.block_index, block_end: skip.at(-1)!.block_index! + 1 }, skip);
+    const reread = first && await readOn(first, last, read, skip);
+    settled = reread && mergeReread(settled, reread, skip);
   }
+  return null;
 }
 
 /** Formats a Smart Typography rule's real first sample or fallback example pair. */

@@ -4,8 +4,14 @@
 use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
 
+use super::finder::Finder;
+use super::markup::markup_bytes;
 use super::replace::search_text;
+use super::run_plan::RunMatches;
+use super::samples::counted_title;
+use super::smarten::apply_smart_typography_with_budget;
 use super::*;
+use crate::error::SpecError;
 use crate::model::{Project, normalize_inlines};
 use crate::policy::{
     MAX_COUNTED_TITLE_BYTES, MAX_IMPORT_NODES, MAX_PREVIEW_BYTES, MAX_PREVIEW_CHANGES,
@@ -92,6 +98,17 @@ pub(super) fn run(
         dry_run,
         budget,
     )
+}
+
+/// [`run`] for Smart Typography.
+fn smarten(
+    work: &mut Work,
+    opts: &SmartTypographyOptions,
+    dry_run: bool,
+) -> Result<TypographyCleanReport, EditError> {
+    let mut overrides = BTreeMap::new();
+    let budget = EditBudget::manuscript(work, &overrides);
+    apply_smart_typography_with_budget(work, &mut overrides, None, dry_run, opts, budget)
 }
 
 pub(super) fn markup_of(block: &Block) -> String {
@@ -572,6 +589,8 @@ fn a_changed_listing_is_shown_with_the_lines_it_is_stored_in() {
         ("body<br/><fn>head</fn>", "head", "", "body"),
         ("  <fn>head</fn><br/> <br/>body", "head", "", "body"),
         ("<i> <fn>head</fn></i><br/>body<br/>", "head", "", "body"),
+        ("  <fn>head</fn>head<br/>body", "head", "", "body"),
+        ("body<br/>head<fn>head</fn>  ", "head", "", "body"),
     ] {
         let block = listing(markup);
         for opts in [literal(), pattern()] {
@@ -940,31 +959,40 @@ fn a_change_larger_than_a_report_lists_its_first_characters() {
     assert!(left.eq([1, long.len() - 1, 1]));
 }
 
+/// A book in which every chapter changes. The changes of the first could fill a report alone, and
+/// each of the others has two.
+fn long_book(chapters: usize, title: impl Fn(usize) -> String) -> Work {
+    let dense = "\"Sewn\" on <i>five</i> \"cords\".".repeat(8_000);
+    let mut work = chapter(vec![paragraph(&dense)]);
+    work.tree[0].title = title(0);
+    let short = chapter(vec![paragraph("\"one\"")]).tree.remove(0);
+    work.tree.extend((1..chapters).map(|index| LiteraryNode {
+        id: NodeId(index as u32 + 1),
+        title: title(index),
+        ..short.clone()
+    }));
+    work
+}
+
 /// A report counts the changes of every chapter beside its samples, so its limit holds for the most
-/// chapters with the longest titles too.
+/// chapters with the longest titles too. A project file can hold more of them than an import makes.
 #[test]
 fn the_counts_of_every_chapter_fit_the_limit_of_a_report() {
-    // The samples of the first chapter could fill a report alone.
-    let dense = paragraph("\"Sewn\" on <i>five</i> \"cords\".".repeat(8_000).as_str());
-    let empty = chapter(Vec::new()).tree.remove(0);
-    for (chapters, title) in [
+    for (chapters, rest) in [
         (10_000, "装".repeat(300)),
         (MAX_IMPORT_NODES, "\u{1}".repeat(300)),
+        // These titles pass the limit alone, though none of them is long.
+        (45_000, "a".repeat(194)),
     ] {
-        let mut work = chapter(vec![dense.clone()]);
-        work.tree = (0..chapters)
-            .map(|index| LiteraryNode {
-                id: NodeId(index as u32),
-                title: title.clone(),
-                blocks: vec![match index {
-                    0 => dense.clone(),
-                    _ => paragraph("\"one\""),
-                }],
-                ..empty.clone()
-            })
-            .collect();
+        let title = |index: usize| format!("{index:05} {rest}");
+        let book = long_book(chapters, title);
         let changes = 4 * 8_000 + 2 * (chapters - 1);
-        for limit in [0, MAX_SAMPLE_LIMIT] {
+        for (limit, dry_run) in [
+            (0, true),
+            (0, false),
+            (MAX_SAMPLE_LIMIT, true),
+            (MAX_SAMPLE_LIMIT, false),
+        ] {
             let samples = SampleWindow {
                 limit,
                 ..Default::default()
@@ -973,38 +1001,98 @@ fn the_counts_of_every_chapter_fit_the_limit_of_a_report() {
                 samples,
                 ..literal()
             };
-            let edit = run(&mut work, "\"", "'", &opts, true).unwrap();
+            let mut edit = run(&mut book.clone(), "\"", "'", &opts, dry_run).unwrap();
             assert_eq!(edit.replacements, changes);
-            assert_eq!(
-                (edit.by_node.len(), edit.affected_nodes.len()),
-                (chapters, chapters)
-            );
-            let smart = SmartTypographyOptions {
+            assert_eq!(edit.affected_nodes.len(), chapters);
+            let opts = SmartTypographyOptions {
                 samples,
                 ..Default::default()
             };
-            let overrides = &mut BTreeMap::new();
-            let smart = apply_smart_typography(&mut work, overrides, None, true, &smart).unwrap();
-            assert_eq!(
-                (smart.substitutions, smart.by_node.len()),
-                (changes, chapters)
-            );
-            for (samples, bytes) in [
-                (&edit.samples, serde_json::to_vec(&edit).unwrap().len()),
-                (&smart.samples, serde_json::to_vec(&smart).unwrap().len()),
+            let mut smart = smarten(&mut book.clone(), &opts, dry_run).unwrap();
+            assert_eq!(smart.substitutions, changes);
+            // A session adds its version to the finished report.
+            (edit.state_version, smart.state_version) = (u64::MAX, u64::MAX);
+            let edit_titles: Vec<_> = edit.by_node.iter().map(|node| &node.title).collect();
+            let smart_titles: Vec<_> = smart.by_node.iter().map(|node| &node.title).collect();
+            for (samples, titles, bytes) in [
+                (&edit.samples, edit_titles, serde_json::to_vec(&edit)),
+                (&smart.samples, smart_titles, serde_json::to_vec(&smart)),
             ] {
+                let bytes = bytes.unwrap().len();
                 assert!(bytes <= MAX_PREVIEW_BYTES, "{bytes} bytes");
                 assert_eq!(samples.len(), limit.min(1));
                 assert!((samples.iter()).all(|s| changes_of(s).count() > 1_000));
-            }
-            for counted in [&edit.by_node[1].title, &smart.by_node[1].title] {
-                let start = counted.strip_suffix('…').expect("a cut title says so");
-                assert!(!start.is_empty() && title.starts_with(start));
-                let bytes = serde_json::to_vec(counted).unwrap().len() - 2;
-                assert!(bytes <= MAX_COUNTED_TITLE_BYTES, "{bytes} bytes");
+                assert_eq!(titles.len(), chapters);
+                for (index, counted) in titles.into_iter().enumerate() {
+                    let start = counted.strip_suffix('…').expect("a cut title says so");
+                    assert!(!start.is_empty() && title(index).starts_with(start));
+                    let bytes = serde_json::to_vec(counted).unwrap().len() - 2;
+                    assert!(bytes <= MAX_COUNTED_TITLE_BYTES, "{bytes} bytes");
+                }
             }
         }
+        // A report that counts one chapter has room for its title, however many the book has.
+        let found = search_text(&book, &BTreeMap::new(), None, "Sewn", &literal()).unwrap();
+        assert_eq!((found.matches, found.by_node.len()), (8_000, 1));
+        let whole = counted_title(&title(0), MAX_COUNTED_TITLE_BYTES);
+        assert_eq!(found.by_node[0].title, whole);
     }
+}
+
+/// The numbers of enough chapters outgrow a report without any title. An edit of all of them is
+/// refused before it writes, and one of a part of them is not.
+#[test]
+fn an_edit_of_more_chapters_than_a_report_can_count_is_refused_whole() {
+    let mut work = long_book(120_000, |index| index.to_string());
+    let before = serde_json::to_string(&work.tree).unwrap();
+    let smart = SmartTypographyOptions::default();
+    let no_captions = &mut BTreeMap::new();
+    let mut refused = vec![search_text(&work, no_captions, None, "\"", &literal()).err()];
+    for dry_run in [true, false] {
+        refused.push(run(&mut work, "\"", "'", &literal(), dry_run).err());
+        refused.push(smarten(&mut work, &smart, dry_run).err());
+    }
+    for error in refused {
+        let message = error.expect("a refusal").into_message();
+        assert!(message.contains("120000 chapters"), "{message}");
+    }
+    assert!(serde_json::to_string(&work.tree).unwrap() == before);
+    let part = Some(&[NodeId(2), NodeId(120_000)][..]);
+    let done = apply_smart_typography(&mut work, no_captions, part, false, &smart).unwrap();
+    assert_eq!((done.substitutions, done.by_node.len()), (4, 2));
+}
+
+/// A window past the most samples a report lists is refused for every edit and search alike, and
+/// before anything is written.
+#[test]
+fn a_window_that_asks_for_too_many_samples_is_refused_before_any_change() {
+    let mut work = chapter(vec![paragraph("\"one\"")]);
+    let before = work.tree[0].blocks.clone();
+    let samples = SampleWindow {
+        limit: MAX_SAMPLE_LIMIT + 1,
+        ..Default::default()
+    };
+    let opts = ReplaceOptions {
+        samples,
+        ..literal()
+    };
+    let smart = SmartTypographyOptions {
+        samples,
+        ..Default::default()
+    };
+    let mut refused = vec![search_text(&work, &BTreeMap::new(), None, "one", &opts).unwrap_err()];
+    for dry_run in [true, false] {
+        refused.push(run(&mut work, "one", "two", &opts, dry_run).unwrap_err());
+        refused.push(smarten(&mut work, &smart, dry_run).unwrap_err());
+    }
+    for error in refused {
+        let EditError::Spec(SpecError::Range(range)) = error else {
+            panic!("{error:?}");
+        };
+        assert_eq!(range.field, "samples.limit");
+        assert_eq!((range.min, range.max, range.got), (0.0, 200.0, 201.0));
+    }
+    assert_eq!(work.tree[0].blocks, before);
 }
 
 /// JSON writes a quotation mark or a backslash in two bytes and a control character in six, in the
@@ -1210,8 +1298,9 @@ fn check_against_engine(find: &str, template: usize, before: &[Inline], after: &
 }
 
 /// Whatever the block and its formatting: the report rebuilds exactly the block that applying
-/// leaves, all at once or one match at a time, a match that changes nothing is not listed, and
-/// without notes the result is what the regular expression engine makes of the text.
+/// leaves, all at once or one match at a time, a match that changes nothing is not listed, the size
+/// counted before the edit is built is at most what it takes, and without notes the result is what
+/// the regular expression engine makes of the text.
 #[test]
 fn a_dry_run_an_apply_and_the_engine_agree_on_any_formatted_block() {
     const FINDS: &[&str] = &[
@@ -1235,8 +1324,10 @@ fn a_dry_run_an_apply_and_the_engine_agree_on_any_formatted_block() {
         let template = rng.range(TEMPLATES.len());
         let replace = TEMPLATES[template].0;
         let case = format!("{find} -> {replace} in {block:?}");
+        let opts = pattern();
+        let finder = Finder::new(find, Some(replace), &opts).unwrap();
 
-        let (changes, mut after) = replaced(&block, find, replace, &pattern());
+        let (changes, mut after) = replaced(&block, find, replace, &opts);
         let mut before = block.clone();
         for ((_, preformatted, before), (.., after)) in
             (runs_of(&mut before, &[]).into_iter()).zip(runs_of(&mut after, &[]))
@@ -1247,6 +1338,10 @@ fn a_dry_run_an_apply_and_the_engine_agree_on_any_formatted_block() {
                 normalize_inlines(after.clone())
             };
             assert_eq!(*after, stored, "{case}");
+            if !preformatted && let Some(matches) = RunMatches::find(before, &finder, || Some(0)) {
+                let around = MAX_MARKUP_BYTES as i64 - markup_bytes(after);
+                assert_eq!(matches.check_size(&finder, around, 0), Ok(()), "{case}");
+            }
             if !preformatted && !holds_note(before) {
                 check_against_engine(find, template, before, after);
             }

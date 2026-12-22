@@ -8,7 +8,7 @@ use quire_core::command::{
     SmartTypographyArgs, default_one_usize, default_preview_max_pages, default_volume_id,
 };
 use quire_core::edit::{
-    BlockAlignPatch, ChangeOccurrence, ReplaceOptions, SampleWindow, SmartRule,
+    BlockAlignPatch, ChangeOccurrence, MAX_SAMPLE_LIMIT, ReplaceOptions, SampleWindow, SmartRule,
     SmartTypographyOptions, TextFormat,
 };
 use quire_core::export::{ExportManuscriptFormat, ExportScope};
@@ -348,7 +348,7 @@ pub(super) struct SampleWindowMcpArgs {
     #[serde(default)]
     pub(super) offset: usize,
     #[serde(default = "default_sample_limit")]
-    #[schemars(range(min = 0, max = 200))]
+    #[schemars(range(min = 0, max = MAX_SAMPLE_LIMIT))]
     pub(super) limit: usize,
     /// Inclusive.
     #[serde(default)]
