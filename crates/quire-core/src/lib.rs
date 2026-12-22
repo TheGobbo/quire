@@ -10,6 +10,7 @@ pub mod importer;
 pub mod impose;
 pub mod library_rules;
 pub mod model;
+mod pattern;
 pub mod pdf;
 pub mod policy;
 pub mod replace_plan;

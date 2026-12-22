@@ -14,6 +14,16 @@ record of finished work here. New features go in [docs/IDEAS.md](docs/IDEAS.md).
   `useBackDismiss.ts` adds the history entry back without a tap, which Chrome may skip.
 - **Chapter spacing test under load.** `spacingPractice.test.tsx` passed its 15-second limit while other
   builds ran. Profile it, and keep the same limit and coverage.
+- **E2E tests that name removed controls.** On both runtimes, `33-shared-controls.spec.ts:102` and
+  `36-loading-feedback.spec.ts:253` fail on Rename and Group buttons that left the Manuscript ribbon. Open
+  those dialogs from the chapter menu or the Command Palette. `23-manuscript-importers-and-welcome.spec.ts:228`
+  expects the earlier plain text notice.
+- **E2E tests that measure during a resize.** `21-manuscript-bridges.spec.ts:730` and
+  `25-export-manuscript.spec.ts:323` now and then measure the File tab in the frame that resizes it to
+  1024 px, and report a cut label that is whole two frames later. Wait first, as `settleRibbon` does in
+  `13-ribbon-layout.spec.ts`. `04-tutorial-spreads-guidance.spec.ts:1425` fails about one run in six: it
+  measures the Heads tab once after the phone sheet narrows, before the tab scrolls back into view. Retry
+  that measurement until it holds.
 
 ## After release
 
@@ -143,7 +153,7 @@ record of finished work here. New features go in [docs/IDEAS.md](docs/IDEAS.md).
 - **Low Memory navigation tests.** After Low Memory frees the sheets PDF, `studioStore.editing.test.ts` checks
   that a re-impose keeps the physical sheet, that Design lands on its page, and that Manuscript opens its
   chapter. A re-impose after a page turn, a scroll or a Quick Preview page is still untested.
-- **Studio first-visit bundle.** 1479.7 KiB, past the near-budget mark of 1445 KiB. The gate is 1520 KiB.
+- **Studio first-visit bundle.** 1480.2 KiB, past the near-budget mark of 1445 KiB. The gate is 1520 KiB.
 - **Error codes for a missing node.** `update_node`, `preview_chapter`, and sibling handlers return `invalid_input` instead of `SessionError::NodeNotFound` (`node_not_found`) for a missing node.
 - **Fixed to Fit re-anchor rounding.** Switching the page from Fixed to Fit re-anchors it with a rounding
   step. Pin the round trip in a test.

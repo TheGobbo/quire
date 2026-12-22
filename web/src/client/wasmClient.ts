@@ -1153,6 +1153,7 @@ export class WasmWorkerQuireClient implements QuireClient {
             include_titles: opts.includeTitles,
             caption_placements: opts.captionPlacements,
             whole_word: opts.wholeWord,
+            regex: opts.regex,
             samples: opts.samples,
             skip: opts.skip,
             only: opts.only,

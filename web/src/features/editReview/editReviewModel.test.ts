@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { ReplaceReport, ReplaceTextOptions, TypographyDiffSample } from '@/client/types';
+import { DEFAULT_FIND_OPTIONS } from '@/state/store/helpers';
 import {
   buildChapterMarks,
   buildNodeMatchCounts,
@@ -18,6 +19,7 @@ import {
   pruneSkippedKeysFromBlockIndex,
   affectedReviewTargets,
   readChapterMatches,
+  sameFindOptions,
   sharedCaptionNodes,
   skippedNodeIds,
   visibleWhitespace,
@@ -42,6 +44,14 @@ describe('editReviewModel', () => {
     const kTitle = occurrenceKey(12, null, 0);
     expect(kTitle).toBe('12:title:0');
     expect(parseOccurrenceKey(kTitle)).toEqual({ node_id: 12, block_index: null, ordinal: 0 });
+  });
+
+  it('tells every search option apart from its default', () => {
+    expect(sameFindOptions({ ...DEFAULT_FIND_OPTIONS }, DEFAULT_FIND_OPTIONS)).toBe(true);
+    for (const option of Object.keys(DEFAULT_FIND_OPTIONS) as (keyof typeof DEFAULT_FIND_OPTIONS)[]) {
+      const changed = { ...DEFAULT_FIND_OPTIONS, [option]: !DEFAULT_FIND_OPTIONS[option] };
+      expect(sameFindOptions(changed, DEFAULT_FIND_OPTIONS), option).toBe(false);
+    }
   });
 
   it('filters skips per node and preserves skips in other chapters', () => {

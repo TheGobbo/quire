@@ -346,6 +346,9 @@ pub(super) struct ReplaceTextMcpArgs {
     pub(super) case_sensitive: bool,
     #[serde(default)]
     pub(super) whole_word: bool,
+    /// Rust regex. In `replace`, $1 is a group and $$ is $.
+    #[serde(default)]
+    pub(super) regex: bool,
     #[serde(default)]
     pub(super) include_titles: bool,
     /// Edit shared captions per placement.
@@ -375,6 +378,7 @@ impl From<ReplaceTextMcpArgs> for EditTextCommand {
                 case_sensitive: a.case_sensitive,
                 include_titles: a.include_titles,
                 whole_word: a.whole_word,
+                regex: a.regex,
                 caption_placements: a.caption_placements,
                 samples: a.samples.unwrap_or_default(),
                 skip: a.skip,

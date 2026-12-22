@@ -442,6 +442,51 @@
   box-shadow: 0 0 0 1.5px var(--q-accent);
 }
 
+/* The sign of a line break is part of what a search found, in a listing too, which hides the rest. */
+.edHit .inlineLineBreak {
+  display: inline;
+  color: inherit;
+}
+
+/* A change that crosses formatting or a line break is one mark per run, drawn as one. Where it goes
+   on, a run has no edge, which would split the change and cover the letter beyond it. A ring with
+   an open side is two shadows, moved and spread by these shares of its width. Never clip the side
+   instead: `clip-path` measures from the first line and hides the rest of a run that wraps. */
+.edHitOpenStart {
+  --to-end: 1;
+  --ring-x: 0.5;
+  --ring-y: 0.5;
+  --ring-spread: 0.5;
+  border-start-start-radius: 0;
+  border-end-start-radius: 0;
+}
+
+.edHitOpenEnd {
+  --to-end: 1;
+  --ring-x: -0.5;
+  --ring-y: 0.5;
+  --ring-spread: 0.5;
+  border-start-end-radius: 0;
+  border-end-end-radius: 0;
+}
+
+.edHitOpenStart.edHitOpenEnd {
+  --ring-x: 0;
+  --ring-y: 1;
+  --ring-spread: 0;
+}
+
+/* The book sets its own direction. `:dir()` misses that: the build turns it into a list of languages. */
+[dir='rtl'] .edHit {
+  --to-end: -1;
+}
+
+.edHitCurrent:where(.edHitOpenStart, .edHitOpenEnd) {
+  box-shadow:
+    calc(var(--to-end) * var(--ring-x) * 1.5px) calc(var(--ring-y) * -1.5px) 0 calc(var(--ring-spread) * 1.5px) var(--q-accent),
+    calc(var(--to-end) * var(--ring-x) * 1.5px) calc(var(--ring-y) * 1.5px) 0 calc(var(--ring-spread) * 1.5px) var(--q-accent);
+}
+
 .edHitDeleted {
   text-decoration: line-through;
   text-decoration-thickness: 1.5px;
@@ -460,6 +505,12 @@
   background: linear-gradient(var(--mark-tint) 0 0), var(--q-bg-surface);
   color: var(--q-danger);
   box-shadow: 0 0 0 1px var(--q-proof-edge);
+}
+
+.proofingPaper .edHit:where(.edHitOpenStart, .edHitOpenEnd) {
+  box-shadow:
+    calc(var(--to-end) * var(--ring-x) * 1px) calc(var(--ring-y) * -1px) 0 calc(var(--ring-spread) * 1px) var(--q-proof-edge),
+    calc(var(--to-end) * var(--ring-x) * 1px) calc(var(--ring-y) * 1px) 0 calc(var(--ring-spread) * 1px) var(--q-proof-edge);
 }
 
 .proofingPaper .edHitResult {
@@ -482,7 +533,16 @@
   box-shadow: 0 0 0 2px var(--q-proof-active-bg), 0 0 0 3px var(--q-proof-active-edge);
 }
 
-.proofingPaper .edHitCurrent.edHitSkipped {
+.proofingPaper .edHitCurrent:where(.edHitOpenStart, .edHitOpenEnd) {
+  box-shadow:
+    calc(var(--to-end) * var(--ring-x) * 2px) calc(var(--ring-y) * -2px) 0 calc(var(--ring-spread) * 2px) var(--q-proof-active-bg),
+    calc(var(--to-end) * var(--ring-x) * 2px) calc(var(--ring-y) * 2px) 0 calc(var(--ring-spread) * 2px) var(--q-proof-active-bg),
+    calc(var(--to-end) * var(--ring-x) * 3px) calc(var(--ring-y) * -3px) 0 calc(var(--ring-spread) * 3px) var(--q-proof-active-edge),
+    calc(var(--to-end) * var(--ring-x) * 3px) calc(var(--ring-y) * 3px) 0 calc(var(--ring-spread) * 3px) var(--q-proof-active-edge);
+}
+
+/* An outline has no open side, so runs of one change keep only the dotted underline. */
+.proofingPaper .edHitCurrent.edHitSkipped:not(.edHitOpenStart, .edHitOpenEnd) {
   outline: 1px dashed currentColor;
 }
 

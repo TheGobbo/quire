@@ -421,9 +421,9 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
       deleteBlock: trackEdit(editor.actions.deleteBlock),
       deleteBlocks: trackEdit(editor.actions.deleteBlocks),
       replaceText: trackEdit(
-        (opts) => opts.dryRun
-          ? editor.actions.replaceText(opts)
-          : h.textWrites.rewrite('all', () => editor.actions.replaceText(opts)),
+        (opts, onPatternFault) => opts.dryRun
+          ? editor.actions.replaceText(opts, onPatternFault)
+          : h.textWrites.rewrite('all', () => editor.actions.replaceText(opts, onPatternFault)),
         { preview: (opts) => !!opts.dryRun },
       ),
       applySmartTypography: trackEdit(

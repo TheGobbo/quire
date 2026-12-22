@@ -74,6 +74,12 @@ fn call(srv: &mut McpServer, name: &str, args: Value, ctx: Option<&HttpContext>)
     resp["result"].clone()
 }
 
+/// The JSON a tool answers with, from its text block.
+fn tool_json(result: &Value) -> Value {
+    assert_eq!(result["isError"], false, "{result}");
+    serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap()
+}
+
 /// Asserts the error contract: `isError`, a text block, and `_meta.quire_error` whose message
 /// is that same text. Returns the structured error.
 fn assert_structured_error(result: &Value, context: &str) -> Value {
@@ -1546,6 +1552,81 @@ fn mcp_block_writes_validate_the_version_returned_by_read_chapter_on_both_transp
         );
         assert_eq!(deleted["isError"], false, "{deleted}");
         assert_eq!(read(&mut srv)["total_blocks"], 0);
+    }
+    files.cleanup();
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn replace_text_takes_a_pattern_and_names_its_fault_on_both_transports() {
+    let (tmp, host) = temp_mcp_host("replace-pattern");
+    let files = Arc::new(FileStore::new().unwrap());
+    let http = http_ctx(&files);
+    let pdf = quire_core::impose::generate_calibration_sheet_pdf(&Default::default()).unwrap();
+    for ctx in [None, Some(&http)] {
+        let mut srv = McpServer::with_host(Arc::clone(&host), false);
+        let source = encode_base64(b"# Glue\n\nSee p. 12-14 and p. 7.\n");
+        let import = json!({ "filename": "book.md", "base64_data": source });
+        srv.dispatch_tool("import_source", &import, None).unwrap();
+        let text = |srv: &mut McpServer| {
+            srv.dispatch_tool("read_chapter", &json!({ "node_id": 1 }), ctx)
+                .unwrap()["blocks"][0]["text"]
+                .clone()
+        };
+        let swap = json!({ "find": r"P\. (\d+)(-(\d+))?", "replace": "$$$1$2", "regex": true });
+        let args = |extra: Value| {
+            let mut args = swap.clone();
+            args.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            args
+        };
+
+        // Patterns follow the same case option as literal text, on by default.
+        let cased = call(&mut srv, "replace_text", args(json!({})), ctx);
+        assert_eq!(tool_json(&cased)["replacements"], 0);
+        let review = args(json!({ "case_sensitive": false, "dry_run": true }));
+        let dry = tool_json(&call(&mut srv, "replace_text", review, ctx));
+        assert_eq!(dry["replacements"], 2);
+        assert_eq!(dry["samples"][0]["after"], "See $12-14 and $7.");
+        assert_eq!(text(&mut srv), "See p. 12-14 and p. 7.");
+
+        let apply = args(json!({
+            "case_sensitive": false, "expected_state_version": dry["state_version"],
+            "only": [{ "node_id": 1, "block_index": 0, "ordinal": 1 }],
+        }));
+        call(&mut srv, "replace_text", apply, ctx);
+        assert_eq!(text(&mut srv), "See p. 12-14 and $7.");
+
+        for (find, reason, limit) in [
+            ("p. (", "invalid_pattern", Value::Null),
+            (
+                r"(?:\w{100}){100}",
+                "pattern_too_complex",
+                json!(quire_core::policy::MAX_REGEX_COMPILED_BYTES),
+            ),
+        ] {
+            let args = json!({ "find": find, "replace": "", "regex": true, "dry_run": true });
+            let result = call(&mut srv, "replace_text", args.clone(), ctx);
+            let error = assert_structured_error(&result, find);
+            assert_eq!(error["code"], "invalid_input", "{error}");
+            assert_eq!(error["reason"], reason, "{error}");
+            assert_eq!(error["limit"], limit, "{error}");
+            // The same text is a plain search without the option.
+            let mut literal = args;
+            literal["regex"] = json!(false);
+            assert_eq!(
+                call(&mut srv, "replace_text", literal, ctx)["isError"],
+                false
+            );
+        }
+
+        srv.session
+            .import_pdf(Some("scan.pdf"), pdf.clone())
+            .unwrap();
+        let refused = call(&mut srv, "replace_text", swap, ctx);
+        let error = assert_structured_error(&refused, "a PDF has no text to search");
+        assert_eq!(error["code"], "unsupported_for_pdf");
     }
     files.cleanup();
     let _ = fs::remove_dir_all(&tmp);

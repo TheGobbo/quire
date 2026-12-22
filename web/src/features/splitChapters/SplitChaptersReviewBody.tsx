@@ -301,6 +301,7 @@ export function SplitChaptersReviewBody({
           position={hitIndex + 1}
           total={candidates?.length ?? 0}
           pending={splitTool.scanPending}
+          fault={splitTool.scanError ?? undefined}
           busy={busy || splitTool.scanPending}
           excluded={excludedSet}
           candidates={hit && byChapter.get(hit.nodeId)}

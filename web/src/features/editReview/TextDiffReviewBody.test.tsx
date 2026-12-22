@@ -9,6 +9,7 @@ import { TextEditView } from '@/features/canvas/TextEditView';
 import { I18nProvider } from '@/i18n';
 import { createStudioStore } from '@/state/store/createStudioStore';
 import { createMockClient, makeFile, makePreview } from '@/state/store/testHarness';
+import { runCore } from '@/state/store/testRealCore';
 import { StudioStoreContext } from '@/state/studioStore';
 import { initSync, WasmQuireSession } from '@/wasm-pkg/quire_wasm.js';
 import { RibbonFind } from '@/features/ribbon/RibbonFind';
@@ -36,7 +37,7 @@ async function mount(
   const engine = new WasmQuireSession();
   const preview = gate();
   const reply = gate();
-  const run = (cmd: CoreCommand) => JSON.parse(engine.execute_command(JSON.stringify(cmd)));
+  const run = (cmd: CoreCommand) => runCore(engine, cmd);
   let applied = false;
   const reads: number[] = [];
   const totals: number[] = [];
@@ -94,7 +95,7 @@ async function mount(
         expected_state_version: expectedStateVersion, scope_node_ids: scopeNodeIds,
         options: {
           samples, skip, only, case_sensitive: opts.caseSensitive, include_titles: opts.includeTitles,
-          whole_word: opts.wholeWord, caption_placements: opts.captionPlacements,
+          whole_word: opts.wholeWord, regex: opts.regex, caption_placements: opts.captionPlacements,
         },
       } } }, dryRun, samples?.limit);
     },
@@ -437,6 +438,75 @@ it.each(['next', 'prev'])('ribbon %s shares Proofing filters but searches beyond
   await scan();
   expect(state().activeChapter?.node_id).toBe(step === 'next' ? 4 : 2);
   expect(state().editTool).toMatchObject({ caseSensitive: true, wholeWord: true, scope: 'chapter' });
+});
+
+it('previews what the groups of a pattern put back, run by run, and applies the same text', async () => {
+  const source = '# Letters\n\nHe said "keep the *paste* warm" twice.\n\nSmith, John owes $5.';
+  const { click, state, scan, proof, preview } = await mount('find', undefined, source);
+  const search = async (findQuery: string, replaceText: string) => {
+    await act(async () => state().patchEditTool({ findQuery, replaceText }));
+    await scan();
+  };
+  await search('"([^"]+)"', '“$1”');
+  expect(proof()).toEqual([]);
+  expect(document.querySelector('[data-testid="find-pattern-note"]')).toBeNull();
+  await click('find-regex');
+  await scan();
+  await act(async () => {
+    Array.from(document.querySelectorAll<HTMLElement>('[data-testid="text-result-view"] [role="radio"]'))
+      .find((radio) => radio.textContent === 'After')!.click();
+  });
+  const note = () => document.querySelector('[data-testid="find-pattern-note"]')!;
+  expect(note().textContent).toBe('$1 puts back the first group, and $$ writes a dollar sign.');
+  expect(document.querySelector('[data-testid="input-replace-text"]')!.getAttribute('aria-describedby')).toBe(note().id);
+  // Only the quotes change, so the emphasis keeps its own run of the one change.
+  expect(proof()).toEqual([['1:0:0', '“keep the '], ['1:0:0', 'paste'], ['1:0:0', ' warm”']]);
+
+  await search(String.raw`(\w+), (\w+) owes \$(\d+)`, '$2 $1 pays $$$3');
+  expect(proof()).toEqual([['1:1:0', 'John Smith pays $5']]);
+  expect(document.querySelector('[data-testid="btn-edit-open-rules"]')!.textContent).toContain('.*');
+  await click('btn-replace-apply');
+  await preview.release();
+  await scan();
+  expect(state().activeChapter!.blocks.map((block) => block.text)).toEqual([
+    'He said "keep the paste warm" twice.', 'John Smith pays $5.',
+  ]);
+});
+
+it('says why a pattern cannot run, in place of its changes and without a notice', async () => {
+  const { click, state, scan, proof } = await mount('find');
+  const { toasts } = state();
+  const note = () => document.querySelector('[data-testid="find-pattern-note"]')!;
+  const find = () => document.querySelector('[data-testid="input-find-text"]')!;
+  const type = async (findQuery: string) => {
+    await act(async () => state().patchEditTool({ findQuery }));
+    await scan();
+  };
+  await click('find-regex');
+  await type(String.raw`\.{3}`);
+  expect(proof()).toHaveLength(2);
+
+  await type(String.raw`(\.{3}`);
+  expect(note().textContent).toBe('This pattern is not a valid regular expression (unclosed group).');
+  expect(note().hasAttribute('data-fault')).toBe(true);
+  expect(find().getAttribute('aria-invalid')).toBe('true');
+  expect(find().getAttribute('aria-describedby')).toBe(note().id);
+  expect(proof()).toEqual([]);
+  // Neither empty panel may claim that the search ran and found nothing.
+  const dialog = document.querySelector('[data-testid="find-replace-dialog"]')!;
+  expect(dialog.textContent).not.toContain('No matching changes.');
+  expect(dialog.textContent!.split('Pattern error')).toHaveLength(3);
+  const apply = document.querySelector<HTMLButtonElement>('[data-testid="btn-replace-apply"]')!;
+  expect(apply.matches(':disabled, [aria-disabled="true"]')).toBe(true);
+  expect(state().toasts).toEqual(toasts);
+  expect(state().lastError).toBeNull();
+
+  await type(String.raw`(\w{100}){100}`);
+  expect(note().textContent).toContain('too complex');
+  await type(String.raw`(\.{3})`);
+  expect(note().hasAttribute('data-fault')).toBe(false);
+  expect(find().getAttribute('aria-invalid')).toBeNull();
+  expect(proof()).toHaveLength(2);
 });
 
 function arrow(target: Element, key = 'ArrowRight', modifiers: KeyboardEventInit = {}) {

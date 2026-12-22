@@ -1,4 +1,5 @@
 mod capacity;
+mod finder;
 pub mod markup;
 mod neighbors;
 pub(crate) mod repair;
@@ -22,6 +23,7 @@ use crate::model::{
 
 use crate::diagnostics::StructuredWarning;
 use crate::error::SpecError;
+use crate::pattern::PatternError;
 
 const PLAIN_NEWLINE_ERR: &str = "plain text edits cannot contain line breaks; use format 'markup' with '<br/>' for an explicit line break";
 
@@ -31,6 +33,7 @@ pub(crate) enum EditError {
     Markup(MarkupParseError),
     InvalidInput(String),
     Spec(SpecError),
+    Pattern(PatternError),
     ArchiveFull(usize),
 }
 
@@ -41,6 +44,7 @@ impl EditError {
             Self::Markup(err) => err.to_string(),
             Self::InvalidInput(msg) => msg,
             Self::Spec(err) => err.to_string(),
+            Self::Pattern(err) => err.into_message(),
             Self::ArchiveFull(bytes) => format!(
                 "edit would grow the project past the {} MiB project archive limit",
                 bytes / (1024 * 1024)
@@ -64,6 +68,12 @@ impl From<String> for EditError {
 impl From<SpecError> for EditError {
     fn from(err: SpecError) -> Self {
         Self::Spec(err)
+    }
+}
+
+impl From<PatternError> for EditError {
+    fn from(err: PatternError) -> Self {
+        Self::Pattern(err)
     }
 }
 
@@ -1185,5 +1195,7 @@ fn suspected_boilerplate_reason(node: &LiteraryNode) -> Option<&'static str> {
     None
 }
 
+#[cfg(test)]
+mod pattern_tests;
 #[cfg(test)]
 mod tests;

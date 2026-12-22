@@ -799,7 +799,7 @@ for (const locale of ALL_LOCALES) {
         const restingOptions = (await options.boundingBox())!;
         await find.fill('the');
         await expect(next).toBeEnabled();
-        // `< 1 of N >` stays compactly grouped on the left while Replace and Aa stay pinned right.
+        // `< 1 of N >` stays compactly grouped on the left while Replace and Aa.* stay pinned right.
         expect(await prev.boundingBox(), `${where}: prev stays put`).toEqual(restingPrev);
         expect(await replace.boundingBox(), `${where}: replace stays put`).toEqual(restingReplace);
         expect(await options.boundingBox(), `${where}: options stays put`).toEqual(restingOptions);
@@ -813,9 +813,23 @@ for (const locale of ALL_LOCALES) {
         await expect(page.getByTestId('ribbon-find-reset-options')).toBeVisible();
         await settleRibbon(page);
         await expectCleanBars(page, where);
+        await page.getByRole('checkbox', { name: CATALOGS[locale]['edit.regex'], exact: true }).click();
         await page.keyboard.press('Escape');
         await expect(options).toBeFocused();
         await expect(find).toHaveValue('the');
+        // A pattern cut short names its fault, whole, in the stepper's place. Nothing else moves.
+        const resting = await panel.boundingBox();
+        await find.fill('(');
+        await expect(count).toHaveText(CATALOGS[locale]['edit.patternFault']);
+        expect(await count.evaluate((el) => el.scrollWidth - el.clientWidth), `${where}: fault cut`).toBeLessThanOrEqual(0);
+        expect(await panel.boundingBox(), `${where}: ribbon keeps its size`).toEqual(resting);
+        expect(await replace.boundingBox(), `${where}: replace stays put`).toEqual(restingReplace);
+        expect(await options.boundingBox(), `${where}: options stays put`).toEqual(restingOptions);
+        await expectCleanBars(page, where);
+        await options.click();
+        await page.getByTestId('ribbon-find-reset-options').click();
+        await page.keyboard.press('Escape');
+        await expect(options).toBeFocused();
         await page.getByTestId('ribbon-find-clear').click();
         await expect(find).toBeFocused();
         await expect(find).toHaveValue('');

@@ -1,6 +1,5 @@
-use super::replace::{
-    find_match_char_ranges, replace_in_block, replace_in_string, sample_from_segments,
-};
+use super::finder::find_match_char_ranges;
+use super::replace::{replace_in_block, replace_in_string, sample_from_segments};
 use super::smarten::{RuleMask, SmartPass};
 use super::*;
 use crate::model::LiteraryNode;
@@ -12,6 +11,7 @@ fn exact() -> ReplaceOptions {
         case_sensitive: true,
         include_titles: false,
         whole_word: false,
+        regex: false,
         samples: SampleWindow::default(),
         skip: None,
         only: None,
@@ -1988,6 +1988,7 @@ fn replace_handles_nested_footnotes_and_aligns_blockquote_and_caption_offsets() 
             case_sensitive: true,
             include_titles: false,
             whole_word: false,
+            regex: false,
             samples: SampleWindow::default(),
             skip: None,
             only: None,
@@ -2027,6 +2028,7 @@ fn replace_handles_nested_footnotes_and_aligns_blockquote_and_caption_offsets() 
             case_sensitive: true,
             include_titles: false,
             whole_word: false,
+            regex: false,
             samples: SampleWindow::default(),
             skip: None,
             only: Some(vec![
@@ -2501,6 +2503,7 @@ fn replace_text_rejects_empty_or_whitespace_only_chapter_titles_on_dry_run_and_a
         case_sensitive: true,
         include_titles: true,
         whole_word: false,
+        regex: false,
         samples: SampleWindow::default(),
         skip: None,
         only: None,
@@ -2555,6 +2558,7 @@ fn replace_text_rejects_empty_or_whitespace_only_chapter_titles_on_dry_run_and_a
         case_sensitive: true,
         include_titles: false,
         whole_word: false,
+        regex: false,
         samples: SampleWindow::default(),
         skip: None,
         only: None,
@@ -2695,6 +2699,7 @@ fn replace_text_enforces_whole_project_archive_growth_budget() {
         case_sensitive: true,
         include_titles: false,
         whole_word: false,
+        regex: false,
         samples: SampleWindow::default(),
         skip: None,
         only: None,

@@ -36,6 +36,8 @@ interface PreviewProps {
   total: number;
   visible: boolean;
   pending: boolean;
+  /** Why the scan behind this preview failed, when it did. */
+  fault?: string;
   busy: boolean;
   excluded: ReadonlySet<string>;
   marks?: EditToolState['activeChapterMarks'];
@@ -74,7 +76,7 @@ function usePreviewChapter(hit: Hit | undefined, version: number | undefined) {
 }
 
 export function ProofingPreview({
-  dialog, hit, version, pulseToken, position, total, visible, pending, busy,
+  dialog, hit, version, pulseToken, position, total, visible, pending, fault, busy,
   excluded, marks, candidates, onPick, onToggle, onStep,
 }: PreviewProps) {
   const { t, formatNumber } = useI18n();
@@ -130,7 +132,7 @@ export function ProofingPreview({
       <div ref={stage} className={styles.emptyPreview}>
         {result?.error ? humanizeError(result.error, t).message : hit
           ? <QPendingSpinner pending variant="inline" label={t('common.loading')} />
-          : !pending && t('edit.noChanges')}
+          : fault ?? (!pending && t('edit.noChanges'))}
       </div>
     );
   }

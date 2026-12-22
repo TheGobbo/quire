@@ -585,6 +585,7 @@ impl SmartPass {
                     leaf: self.leaf_path.clone(),
                     start: leaf_start,
                     end: leaf_end,
+                    after: None,
                 }],
             });
         }

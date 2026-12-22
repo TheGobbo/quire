@@ -37,19 +37,29 @@ pub const MAX_SPLIT_CANDIDATES: usize = 5_000;
 /// what the regex compiler parses.
 pub const MAX_SPLIT_PATTERN_CHARS: usize = 256;
 
-/// Heap the regex compiler may use for one chapter-break pattern; a larger program is refused.
+/// Heap the regex compiler may use for one typed pattern, a chapter-break rule or a search; a
+/// larger program is refused.
 ///
-/// Calibration: a 256-character alternation of section words with Unicode case folding compiles
-/// to under 64 KiB. 256 KiB keeps four times that while refusing repetition bombs such as
-/// `(a{1,100}){1,100}` before they reach Browser WASM memory.
-pub const MAX_SPLIT_REGEX_COMPILED_BYTES: usize = 256 * 1024;
+/// Calibration: the size follows the Unicode classes in a pattern, about 50 KB for each `\w`. Of 21
+/// everyday searches the largest are `\w{3,20}` at 1,000 KB and five words caught in five groups at
+/// 253 KB. 1 MiB keeps both while refusing repetition bombs such as `(\w{1,100}){1,100}` (over
+/// 256 MiB) before they reach Browser WASM memory.
+pub const MAX_REGEX_COMPILED_BYTES: usize = 1024 * 1024;
 
-/// Heap the lazy DFA may cache while one chapter-break pattern runs. Past it the matcher falls
-/// back to a slower search with the same linear-time bound, never to an error.
+/// Heap the lazy DFA may cache while one typed pattern runs. Past it the matcher falls back to a
+/// slower search with the same linear-time bound, never to an error.
 ///
-/// Calibration: matching short titles of a 3,000-chapter book keeps the cache under 32 KiB.
-/// 256 KiB keeps eight times that within Browser WASM memory.
-pub const MAX_SPLIT_REGEX_DFA_BYTES: usize = 256 * 1024;
+/// Calibration: over 1.5 MB of prose in 600-character paragraphs, `\w{3,20}` takes 11 ms with a
+/// 1 MiB cache, the same as with 2 MiB, and 123 ms with 256 KiB.
+pub const MAX_REGEX_DFA_BYTES: usize = 1024 * 1024;
+
+/// Bytes the `$` references of one run or caption may expand to while an edit is measured. Past it
+/// the edit is refused as too large before the text is built.
+///
+/// Calibration: a block holds at most 512 KiB of markup (`MAX_MARKUP_BYTES`). The estimate counts
+/// every reference as the whole match, and 8 MiB leaves a pattern that catches a full block room
+/// for 16 of them.
+pub const MAX_REFERENCE_EXPANSION_BYTES: usize = 8 * 1024 * 1024;
 
 /// Longest block text, in characters, that chapter-break rules read as a possible title unless a
 /// request sets `max_chars`. Longer blocks are prose and are skipped without allocating.

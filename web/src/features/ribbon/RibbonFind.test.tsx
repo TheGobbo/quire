@@ -8,6 +8,7 @@ import { initSync, WasmQuireSession } from '@/wasm-pkg/quire_wasm.js';
 import { I18nProvider } from '@/i18n';
 import { createStudioStore } from '@/state/store/createStudioStore';
 import { createMockClient, createReplyQueue, makeFile } from '@/state/store/testHarness';
+import { runCore } from '@/state/store/testRealCore';
 import { StudioStoreContext } from '@/state/studioStore';
 import { ProofingDialog } from '@/features/editReview/ProofingDialog';
 import { RibbonFind } from './RibbonFind';
@@ -27,14 +28,14 @@ describe('RibbonFind', () => {
 
   async function mount(source = '# Chapter 1\n\ncat and cat and cat') {
     const engine = new WasmQuireSession();
-    const run = (command: CoreCommand) => JSON.parse(engine.execute_command(JSON.stringify(command)));
+    const run = (command: CoreCommand) => runCore(engine, command);
     const client = createMockClient({
       importManuscript: async (name, bytes) => JSON.parse(engine.import_source_named(name, bytes)),
       readChapter: async (node_id) => run({ read_chapter: { node_id, offset: 0, limit: 80, include_inlines: true } }),
-      replaceText: async ({ find, replace, dryRun, samples, caseSensitive, wholeWord, includeTitles }) =>
+      replaceText: async ({ find, replace, dryRun, samples, caseSensitive, wholeWord, regex, includeTitles }) =>
         run({ edit_text: { replace: {
           dry_run: dryRun, find, replace,
-          options: { samples, case_sensitive: caseSensitive, whole_word: wholeWord, include_titles: includeTitles },
+          options: { samples, case_sensitive: caseSensitive, whole_word: wholeWord, regex, include_titles: includeTitles },
         } } }),
     });
     const handle = createStudioStore({
@@ -145,6 +146,82 @@ describe('RibbonFind', () => {
     expect(store.getState().editTool).toMatchObject({
       caseSensitive: false, wholeWord: false, includeTitles: true, findQuery: 'cat',
     });
+  });
+
+  it('finds a pattern live and hands it to Proofing with its own replacement text', async () => {
+    const { byId, click, toggle, scan, client, host, store } = await mount('# Pages\n\nSee 12-14 and 3-9, not 24.');
+    const search = vi.spyOn(client, 'replaceText');
+    act(() => store.getState().patchEditTool({ findQuery: String.raw`(\d+)-(\d+)`, replaceText: '$2-$1' }));
+    await scan();
+    expect(byId('ribbon-find-count').textContent).toBe('0 of 0');
+    expect(byId('ribbon-find-options').textContent).toBe('Aa.*');
+    expect(byId('ribbon-find-options').hasAttribute('data-active')).toBe(false);
+
+    await click('ribbon-find-options');
+    await toggle('Regular expression');
+    await scan();
+    expect(byId('ribbon-find-count').textContent).toBe('1 of 2');
+    expect(Array.from(host.querySelectorAll('mark'), (mark) => mark.textContent)).toEqual(['12-14', '3-9']);
+    expect(byId('ribbon-find-options').hasAttribute('data-active')).toBe(true);
+    expect(store.getState().editTool.nodeMatchCounts).toEqual({ 1: 2 });
+    expect(new Set(search.mock.calls.map(([opts]) => opts.replace))).toEqual(new Set(['…']));
+
+    await click('ribbon-find-reset-options');
+    await scan();
+    expect(byId('ribbon-find-count').textContent).toBe('0 of 0');
+    await toggle('Regular expression');
+    await click('ribbon-find-replace');
+    await scan();
+    expect(byId('find-regex').getAttribute('aria-checked')).toBe('true');
+    expect((byId('input-replace-text') as HTMLInputElement).value).toBe('$2-$1');
+    expect(search.mock.lastCall![0]).toMatchObject({ regex: true, replace: '$2-$1' });
+  });
+
+  it('explains an unfinished pattern beside the field and raises no notice', async () => {
+    const { byId, click, toggle, scan, host, store } = await mount('# Pages\n\nPage 12, page 14 and page (x).');
+    const type = async (findQuery: string) => {
+      act(() => store.getState().patchEditTool({ findQuery }));
+      await scan();
+    };
+    const label = () => byId('ribbon-find-count');
+    const field = () => byId('ribbon-find');
+    const { toasts } = store.getState();
+    await click('ribbon-find-options');
+    await toggle('Regular expression');
+    await type(String.raw`page \d+`);
+    expect(label().textContent).toBe('1 of 2');
+
+    await type('page (');
+    expect(label().textContent).toBe('Pattern error');
+    expect(label().getAttribute('role')).toBe('status');
+    expect(field().getAttribute('aria-invalid')).toBe('true');
+    // The field's description is the reason itself, in one line, not the engine's caret dump.
+    expect(field().getAttribute('aria-describedby')).toBe(label().id);
+    expect(label().getAttribute('aria-label')).toBe(
+      'This pattern is not a valid regular expression (unclosed group).',
+    );
+    expect(label().getAttribute('data-q-tip')).toBe(label().getAttribute('aria-label'));
+    expect(host.querySelectorAll('mark')).toHaveLength(0);
+    expect(store.getState().editTool).toMatchObject({ activeChapterMarks: {}, nodeMatchCounts: {} });
+    expect(byId('ribbon-find-next')).toBeNull();
+    expect(store.getState().toasts).toEqual(toasts);
+    expect(store.getState().lastError).toBeNull();
+
+    // The next keystroke keeps the label until its own answer arrives.
+    act(() => store.getState().patchEditTool({ findQuery: 'page (?' }));
+    expect(label().textContent).toBe('Pattern error');
+    await type(String.raw`page (\d+)`);
+    expect(label().textContent).toBe('1 of 2');
+    expect(field().getAttribute('aria-invalid')).toBeNull();
+    expect(host.querySelectorAll('mark')).toHaveLength(2);
+
+    // The same characters are ordinary text as soon as the option is off.
+    await type('page (');
+    await toggle('Regular expression');
+    expect(field().getAttribute('aria-invalid')).toBeNull();
+    await scan();
+    expect(label().textContent).toBe('1 of 1');
+    expect(store.getState().toasts).toEqual(toasts);
   });
 
   it('discards a pending chapter step when a filter removes its destination', async () => {

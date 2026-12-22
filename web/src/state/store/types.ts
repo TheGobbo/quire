@@ -39,6 +39,7 @@ import type {
   PrintExport,
   ProjectCapabilities,
   QuireClient,
+  QuireError,
   ReplaceManuscriptStageOptions,
   ReplaceManuscriptStageReport,
   ReplaceReport,
@@ -203,7 +204,9 @@ export interface EditTextMark {
    * `''` is a deletion.
    */
   after?: string;
-  /** A later leaf of a change that spans several inline leaves: the result is drawn on the first. */
+  /** What this leaf becomes. Absent, the first leaf of the change takes the whole result. */
+  leafAfter?: string;
+  /** The result keeps nothing on this leaf of a change that spans several: the others show it. */
   continuation?: boolean;
   skipped: boolean;
   current: boolean;
@@ -214,6 +217,8 @@ export interface EditToolState {
   replaceText: string;
   caseSensitive: boolean;
   wholeWord: boolean;
+  /** The find text is a regular expression, and the replacement can refer to its groups. */
+  regex: boolean;
   includeTitles: boolean;
   scope: 'manuscript' | 'book' | 'chapter';
   /** Rules currently enabled for Smart Typography (all 7 enabled by default). */
@@ -879,7 +884,11 @@ export interface StudioActions {
   ) => Promise<EditBlockResult | null>;
   deleteBlock: (nodeId: number, blockIndex: number) => Promise<boolean>;
   deleteBlocks: (nodeId: number, indices: number[]) => Promise<boolean>;
-  replaceText: (opts: ReplaceTextOptions) => Promise<ReplaceReport | null>;
+  /** `onPatternFault` takes a refusal of the typed pattern in place of the error notice. */
+  replaceText: (
+    opts: ReplaceTextOptions,
+    onPatternFault?: (error: QuireError) => void,
+  ) => Promise<ReplaceReport | null>;
   applySmartTypography: (opts: SmartTypographyOptions) => Promise<TypographyCleanReport | null>;
 
   undo: (expectedStateVersion?: number) => Promise<void>;

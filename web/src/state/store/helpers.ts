@@ -55,6 +55,7 @@ export const ALL_SMART_RULES: readonly SmartRule[] = [
 export const DEFAULT_FIND_OPTIONS = {
   caseSensitive: false,
   wholeWord: false,
+  regex: false,
   includeTitles: true,
 };
 

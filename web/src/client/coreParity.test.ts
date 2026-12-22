@@ -11,8 +11,10 @@ import type {
   BookDiagnostics,
   ChapterBreakReport,
   ChapterPreview,
+  ChapterView,
   DuplexMode,
   ImpositionPreviewResult,
+  ReplaceReport,
   SettingFields,
   SettingResetFields,
   SignaturePlan,
@@ -317,6 +319,63 @@ describe('quire-core mirror parity', () => {
           }),
         );
       }
+    } finally {
+      book.free();
+      pdf.free();
+    }
+  });
+
+  it('previews and applies a pattern replace as one step, and refuses a broken one or a PDF, as native does', () => {
+    initSync({ module: readFileSync(path.join(REPO_ROOT, 'web/src/wasm-pkg/quire_wasm_bg.wasm')) });
+    const book = new WasmQuireSession();
+    const pdf = new WasmQuireSession();
+    try {
+      const run = <T,>(s: WasmQuireSession, cmd: CoreCommand) =>
+        JSON.parse(s.execute_command(JSON.stringify(cmd))) as T;
+      const replace = (s: WasmQuireSession, find: string, dry_run: boolean, regex = true) =>
+        run<ReplaceReport>(s, { edit_text: { replace: {
+          find, replace: '$2 $1 ($$)', dry_run, options: { case_sensitive: true, include_titles: true, regex },
+        } } });
+      const runs = () => run<ChapterView>(book, {
+        read_chapter: { node_id: 1, offset: 0, limit: 10, include_inlines: true },
+      }).blocks[0]!.inlines;
+      book.import_source_named(
+        'names.md',
+        new TextEncoder().encode('# Names\n\nSmith, John and *Doe, Jane* met.\n'),
+      );
+      const written = runs();
+
+      // The same characters are a pattern only where the option says so.
+      expect(replace(book, String.raw`(\w+), (\w+)`, true, false).replacements).toBe(0);
+      const preview = replace(book, String.raw`(\w+), (\w+)`, true);
+      expect(preview.replacements).toBe(2);
+      expect(preview.samples[0]!.segments!.flatMap((s) => s.after ?? [])).toEqual(['John Smith ($)', 'Jane Doe ($)']);
+      expect(runs()).toEqual(written);
+      expect(replace(book, String.raw`(\w+), (\w+)`, false).replacements).toBe(2);
+      expect(runs()).toEqual([
+        { type: 'text', data: 'John Smith ($) and ' },
+        { type: 'emphasis', data: [{ type: 'text', data: 'Jane Doe ($)' }] },
+        { type: 'text', data: ' met.' },
+      ]);
+      run(book, 'undo');
+      expect(runs()).toEqual(written);
+
+      for (const [pattern, reason] of [
+        ['Chapter (', 'invalid_pattern'],
+        [String.raw`(\w{100}){100}`, 'pattern_too_complex'],
+      ] as const) {
+        expect(() => replace(book, pattern, true), pattern).toThrow(
+          expect.objectContaining({
+            structured: expect.objectContaining({ code: 'invalid_input', reason }),
+          }),
+        );
+      }
+      pdf.import_source_named('scan.pdf', buildSamplePdf({ title: 'Scan', pages: 4 }));
+      expect(() => replace(pdf, String.raw`\d+`, true)).toThrow(
+        expect.objectContaining({
+          structured: expect.objectContaining({ code: 'unsupported_for_pdf' }),
+        }),
+      );
     } finally {
       book.free();
       pdf.free();

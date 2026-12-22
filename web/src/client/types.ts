@@ -345,6 +345,8 @@ export interface ReplaceTextOptions {
   dryRun: boolean;
   includeTitles: boolean;
   wholeWord?: boolean;
+  /** Read `find` as a regular expression, and `$1` and `$$` in `replace` as a group and a dollar sign. */
+  regex?: boolean;
   samples?: SampleWindow;
   skip?: ChangeOccurrence[];
   only?: ChangeOccurrence[];
@@ -540,6 +542,12 @@ export class QuireError extends Error {
     this.code = code;
     this.detail = detail;
   }
+}
+
+/** The engine refused the typed pattern itself, so the field that holds it can say why. */
+export function isPatternFault(error: unknown): error is QuireError {
+  return error instanceof QuireError &&
+    (error.detail.reason === 'invalid_pattern' || error.detail.reason === 'pattern_too_complex');
 }
 
 // A failed upload or local read cannot have changed the engine's current project.

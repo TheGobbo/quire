@@ -5,6 +5,7 @@ import { buildStoredZip, isSessionExpiredError, LocalHttpQuireClient } from './h
 import {
   BeforeCommandError,
   type ImpositionPreviewResult,
+  isPatternFault,
   QuireError,
   type StagedBatchFilePayload,
 } from './types';
@@ -132,6 +133,43 @@ describe('LocalHttpQuireClient', () => {
       });
       await expect(client.inspectImages(1)).resolves.toEqual([]);
       expect(fetchMock).toHaveBeenCalledTimes(invalid.length + 3);
+    } finally {
+      await client.dispose();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('reports a refused pattern and a PDF refusal of replace_text by code and reason', async () => {
+    const client = makeClient();
+    const refuse = (failure: object) => jsonResponse({
+      result: { isError: true, _meta: { quire_error: failure } },
+    });
+    vi.stubGlobal('fetch', vi.fn()
+      .mockResolvedValueOnce(jsonResponse({ result: {} }, 200, { 'Mcp-Session-Id': 'sid' }))
+      .mockResolvedValueOnce(refuse({
+        code: 'invalid_input', message: 'not valid', reason: 'invalid_pattern', causes: ['unclosed group'],
+      }))
+      .mockResolvedValueOnce(refuse({
+        code: 'invalid_input', message: 'too complex', reason: 'pattern_too_complex', limit: 1_048_576,
+      }))
+      .mockResolvedValueOnce(refuse({ code: 'unsupported_for_pdf', message: 'pages are fixed' }))
+      .mockResolvedValue(new Response(null, { status: 204 })));
+    const search = () => client.replaceText({
+      find: '(', replace: '', caseSensitive: false, regex: true, includeTitles: true, dryRun: true,
+    }).catch((error: unknown) => error);
+    try {
+      await client.init();
+      const invalid = await search();
+      expect(invalid).toMatchObject({
+        code: 'invalid_input', detail: { reason: 'invalid_pattern', causes: ['unclosed group'] },
+      });
+      const complex = await search();
+      expect(complex).toMatchObject({
+        code: 'invalid_input', detail: { reason: 'pattern_too_complex', limit: 1_048_576 },
+      });
+      const pdf = await search();
+      expect(pdf).toMatchObject({ code: 'unsupported_for_pdf' });
+      expect([invalid, complex, pdf].map(isPatternFault)).toEqual([true, true, false]);
     } finally {
       await client.dispose();
       vi.unstubAllGlobals();
@@ -1525,6 +1563,7 @@ describe('LocalHttpQuireClient', () => {
         replace: 'b',
         caseSensitive: false,
         wholeWord: false,
+        regex: false,
         includeTitles: false,
         dryRun: false,
         expectedStateVersion: 8,
@@ -1682,9 +1721,10 @@ describe('LocalHttpQuireClient', () => {
       await client.setTypography(1, { font_size_pt: 11 }, { expectedStateVersion: 13 });
       await client.previewChapterSvg(1, undefined, 1, 0, false, 'added_page', 'dedication-1');
       await client.replaceText({
-        find: 'foo',
-        replace: 'bar',
+        find: '(foo)',
+        replace: '$1bar',
         caseSensitive: true,
+        regex: true,
         dryRun: false,
         includeTitles: false,
         captionPlacements: true,
@@ -1774,9 +1814,10 @@ describe('LocalHttpQuireClient', () => {
         {
           name: 'replace_text',
           args: {
-            find: 'foo',
-            replace: 'bar',
+            find: '(foo)',
+            replace: '$1bar',
             case_sensitive: true,
+            regex: true,
             dry_run: false,
             include_titles: false,
             caption_placements: true,

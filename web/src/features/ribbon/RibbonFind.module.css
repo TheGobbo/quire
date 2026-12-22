@@ -79,6 +79,10 @@
   display: none;
 }
 
+.count[data-fault] {
+  color: var(--q-danger);
+}
+
 .trailing {
   display: inline-flex;
   align-items: center;

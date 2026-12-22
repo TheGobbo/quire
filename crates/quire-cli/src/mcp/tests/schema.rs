@@ -806,8 +806,8 @@ fn mcp_schema_bounds_match_core_runtime_validation_at_edges() {
 
 #[test]
 fn mcp_tools_list_is_transport_clean_within_byte_budget_and_free_of_ticket_refs() {
-    // Ceiling for compact `tools/list` JSON: 41,800 B. The 59 tools measure 41,325 B over stdio and
-    // 41,153 B over HTTP, which leaves room for a few short fields; anything larger has to shorten
+    // Ceiling for compact `tools/list` JSON: 41,800 B. The 59 tools measure 41,421 B over stdio and
+    // 41,249 B over HTTP, which leaves room for a few short fields; anything larger has to shorten
     // wording elsewhere. The ceiling was 41,600 B until `reset_settings` (402 B) arrived and rose
     // to 41,950 B for `split_chapter` block lists, until redundant schema prose was trimmed.
     // Never raise it past `HARD_CEILING_BYTES`.
@@ -1066,7 +1066,10 @@ fn mcp_tools_list_is_transport_clean_within_byte_budget_and_free_of_ticket_refs(
 #[test]
 fn mcp_tools_are_closed_bounded_and_free_of_action_discriminators() {
     const MAX_DESCRIPTION_BYTES: usize = 500;
-    const MAX_TOP_LEVEL_PROPERTIES: usize = 12;
+    // `replace_text` is the widest tool: two texts, four match options, a scope, a sample window,
+    // three ways to choose matches and two write guards, all valid together. It was 12 until
+    // `regex` arrived.
+    const MAX_TOP_LEVEL_PROPERTIES: usize = 13;
 
     fn assert_closed(val: &Value, path: &str) {
         match val {

@@ -21,8 +21,64 @@ interface TextMarkSpan {
   skipped: boolean;
   /** The change's result, drawn in place of the span; `''` is a deletion, drawn struck through. */
   after?: string;
-  /** A later leaf of a change whose result is drawn on its first leaf. */
+  /** The result keeps nothing on this leaf: the change's other leaves show it. */
   continuation?: boolean;
+  /** `after` is what this leaf becomes, not a whole result drawn on the first of several. */
+  own?: boolean;
+  /** The change goes on in the run before or after this one, so the mark has no edge there. */
+  openStart?: boolean;
+  openEnd?: boolean;
+}
+
+/** An unticked change keeps its text: it will not apply. */
+const isResult = (span: TextMarkSpan) => span.after !== undefined && !span.skipped;
+
+/** The result leaves nothing of the span. */
+const isRemoved = (span: TextMarkSpan) => isResult(span) && (!span.after || !!span.continuation);
+
+/** A deletion shows every leaf it removes. */
+const drawnElsewhere = (span: TextMarkSpan) => isRemoved(span) && !!span.after;
+
+/**
+ * One run of a change. A deletion stays visible and clickable as its removed text struck through,
+ * inside `<del>` so it is also read as removed.
+ */
+function ReviewMark({ span, onClickMark, children }: {
+  span: TextMarkSpan;
+  onClickMark?: (key: string) => void;
+  children: ReactNode;
+}) {
+  const result = isResult(span);
+  const deleted = result && span.after === '';
+  const cls = [
+    styles.edHit,
+    span.openStart ? styles.edHitOpenStart : '',
+    span.openEnd ? styles.edHitOpenEnd : '',
+    span.current ? styles.edHitCurrent : '',
+    span.skipped ? styles.edHitSkipped : '',
+    deleted ? styles.edHitDeleted : result ? styles.edHitResult : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+  return (
+    <mark
+      className={cls}
+      data-ed-mark-key={span.key}
+      data-ed-result={result ? '' : undefined}
+      data-ed-deleted={deleted ? '' : undefined}
+      aria-current={span.current ? 'true' : undefined}
+      onClick={
+        onClickMark
+          ? (e) => {
+              e.stopPropagation();
+              onClickMark(span.key);
+            }
+          : undefined
+      }
+    >
+      {deleted ? <del>{children}</del> : children}
+    </mark>
+  );
 }
 
 function renderMarkedText(
@@ -52,44 +108,14 @@ function renderMarkedText(
     if (span.start > cursor) {
       out.push(<Fragment key={`${keyPrefix}-t-${i}`}>{text.slice(cursor, span.start)}</Fragment>);
     }
-    // An unticked change keeps its text: it will not apply. A deletion stays visible and clickable
-    // as its removed text struck through, inside `<del>` so it is also read as removed; a
-    // replacement is drawn once, on the change's first leaf.
-    const isResult = span.after !== undefined && !span.skipped;
-    const deleted = isResult && span.after === '';
-    if (isResult && !deleted && span.continuation) {
-      cursor = span.end;
-      continue;
+    // A replacement is drawn once, on the leaves that hold it.
+    if (!drawnElsewhere(span)) {
+      out.push(
+        <ReviewMark key={`${keyPrefix}-m-${i}`} span={span} onClickMark={onClickMark}>
+          {(isResult(span) && span.after) || text.slice(span.start, span.end)}
+        </ReviewMark>,
+      );
     }
-    const shown = isResult && !deleted ? span.after : text.slice(span.start, span.end);
-    const cls = [
-      styles.edHit,
-      span.current ? styles.edHitCurrent : '',
-      span.skipped ? styles.edHitSkipped : '',
-      deleted ? styles.edHitDeleted : isResult ? styles.edHitResult : '',
-    ]
-      .filter(Boolean)
-      .join(' ');
-    out.push(
-      <mark
-        key={`${keyPrefix}-m-${i}`}
-        className={cls}
-        data-ed-mark-key={span.key}
-        data-ed-result={isResult ? '' : undefined}
-        data-ed-deleted={deleted ? '' : undefined}
-        aria-current={span.current ? 'true' : undefined}
-        onClick={
-          onClickMark
-            ? (e) => {
-                e.stopPropagation();
-                onClickMark(span.key);
-              }
-            : undefined
-        }
-      >
-        {deleted ? <del>{shown}</del> : shown}
-      </mark>,
-    );
     cursor = span.end;
   }
   if (cursor < text.length) {
@@ -118,8 +144,9 @@ function leafText(inlines: readonly Inline[], path: readonly number[]): string |
         if (last) return null;
         list = node.data;
         break;
+      // The core reads a break as a space.
       case 'line_break':
-        return null;
+        return last ? ' ' : null;
     }
   }
   return null;
@@ -149,7 +176,7 @@ function plainMarks(marks: readonly EditTextMark[]): EditTextMark[] {
         ? undefined
         : first.expect + m.expect;
     } else {
-      placed.set(m.key, { ...m, start: m.plainStart, end: m.plainEnd });
+      placed.set(m.key, { ...m, start: m.plainStart, end: m.plainEnd, continuation: false });
     }
   }
   return [...placed.values()];
@@ -194,18 +221,26 @@ export function InlineRuns({
   const leafMarks = (marks ?? []).filter((m) => m.leaf && m.leaf.length > 0);
   const fresh = marksHold(leafMarks, (m) => leafText(inlines, m.leaf!));
   const byPath = new Map<string, TextMarkSpan[]>();
+  const lastRun = new Map<string, TextMarkSpan>();
   for (const m of fresh ? leafMarks : []) {
     const pathKey = m.leaf!.join('.');
     const list = byPath.get(pathKey) ?? [];
-    list.push({
+    const span: TextMarkSpan = {
       key: m.key,
       start: m.start,
       end: m.end,
       current: m.current,
       skipped: m.skipped,
-      after: showAfter ? m.after : undefined,
+      after: showAfter ? m.leafAfter || m.after : undefined,
       continuation: m.continuation,
-    });
+      own: m.leafAfter !== undefined,
+    };
+    if (!drawnElsewhere(span)) {
+      const before = lastRun.get(m.key);
+      if (before) before.openEnd = span.openStart = true;
+      lastRun.set(m.key, span);
+    }
+    list.push(span);
     byPath.set(pathKey, list);
   }
 
@@ -256,24 +291,43 @@ function renderInlineList(
             {renderMarkedText(node.data, leafSpans, key, onClickMark)}
           </sub>
         );
-      case 'line_break':
+      case 'line_break': {
+        const [span] = leafSpans;
+        // A space the change puts back here leaves the break. Any other result takes its place.
+        const stays = !span || !isResult(span) || (span.own && !isRemoved(span) && span.after === ' ');
+        const sign = (
+          <span className={styles.inlineLineBreak} aria-hidden="true">
+            ↵
+          </span>
+        );
         return (
           <Fragment key={key}>
-            <span className={styles.inlineLineBreak} aria-hidden="true">
-              ↵
-            </span>
-            <br />
+            {!span ? sign : !drawnElsewhere(span) && (
+              <ReviewMark span={span} onClickMark={onClickMark}>
+                {stays ? sign : span.after || sign}
+              </ReviewMark>
+            )}
+            {stays && <br />}
           </Fragment>
         );
-      case 'ruby':
+      }
+      case 'ruby': {
+        const { base, annotation } = node.data;
+        const removed = leafSpans.filter(isRemoved).reduce((sum, s) => sum + s.end - s.start, 0);
         return (
           <ruby key={key} className={styles.inlineRuby}>
-            {renderMarkedText(node.data.base, leafSpans, key, onClickMark)}
-            <rp>(</rp>
-            <rt>{node.data.annotation}</rt>
-            <rp>)</rp>
+            {renderMarkedText(base, leafSpans, key, onClickMark)}
+            {/* A reading goes with the text it is for. */}
+            {removed < base.length && (
+              <>
+                <rp>(</rp>
+                <rt>{annotation}</rt>
+                <rp>)</rp>
+              </>
+            )}
           </ruby>
         );
+      }
       case 'footnote':
         return (
           <span

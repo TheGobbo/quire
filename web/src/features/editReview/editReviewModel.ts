@@ -17,10 +17,11 @@ import type {
 import type { EditTextMark, EditToolState, StudioState } from '@/state/store/types';
 import { collectLeafIds, findNodeSummary, nodeDisplayTitle, printedNodeIds } from '@/state/structureTree';
 
-type FindOptions = Pick<ReplaceTextOptions, 'caseSensitive' | 'wholeWord' | 'includeTitles'>;
+type FindOptions = Pick<ReplaceTextOptions, 'caseSensitive' | 'wholeWord' | 'regex' | 'includeTitles'>;
 
 export function sameFindOptions(a: FindOptions, b: FindOptions): boolean {
-  return a.caseSensitive === b.caseSensitive && a.wholeWord === b.wholeWord && a.includeTitles === b.includeTitles;
+  return a.caseSensitive === b.caseSensitive && a.wholeWord === b.wholeWord && a.regex === b.regex &&
+    a.includeTitles === b.includeTitles;
 }
 
 /** Occurrence keys, marks and chapter badges only describe the search that produced them. */
@@ -286,7 +287,8 @@ export function extractSampleOccurrences(sample: TypographyDiffSample): SampleOc
           plainEnd: seg.plain_end,
           expect,
           after: seg.after,
-          continuation: i > 0,
+          leafAfter: m.after,
+          continuation: m.after === undefined ? i > 0 : m.after === '',
           skipped: false,
           current: false,
         });

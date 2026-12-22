@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::model::bounds::{MAX_FIND_REPLACE_CHARS, MAX_PAGE_TITLE_CHARS};
+use crate::model::bounds::MAX_PAGE_TITLE_CHARS;
 use crate::model::{
     AssetId, Block, ImageSpec, Inline, LiteraryNode, MAX_IMAGE_CAPTION_CHARS, NodeId, Work,
     validate_text_field,
@@ -10,9 +10,11 @@ use crate::model::{
 
 use super::EditError;
 use super::capacity::{EditBudget, EditGrowth};
-use super::markup::{MAX_MARKUP_BYTES, check_markup_growth, escaped_text_bytes, markup_bytes};
+use super::finder::{Finder, Hit, NOTE_MARK};
+use super::markup::{check_markup_growth, escaped_text_bytes, markup_bytes};
 use super::scoped_captions::CaptionScope;
 use super::smarten::SmartRule;
+use super::splice::compute_diff_hunks;
 use super::{
     ActiveImageCaption, EditableImageCaption, ImageCaptionState, active_image_caption,
     image_caption_state, masked_paired_image_at, resolve_editable_image_caption,
@@ -50,6 +52,12 @@ pub struct DiffMark {
     pub leaf: Vec<usize>,
     pub start: usize,
     pub end: usize,
+    /// What this leaf's part of the change becomes, when a pattern crosses leaves or takes in a
+    /// line break. Text it puts back stays in the leaf it was caught in, and a break that becomes
+    /// a space stays a break. Absent, the first leaf takes the whole result.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-rs", ts(optional))]
+    pub after: Option<String>,
 }
 
 /// Kind of item a `TypographyDiffSample` describes.
@@ -267,6 +275,11 @@ pub struct ReplaceOptions {
     #[serde(default)]
     #[cfg_attr(feature = "ts-rs", ts(as = "Option<_>", optional))]
     pub whole_word: bool,
+    /// Read the find text as a regular expression, and `$1`, `$name` and `$$` in the replacement
+    /// as its groups and a dollar sign.
+    #[serde(default)]
+    #[cfg_attr(feature = "ts-rs", ts(as = "Option<_>", optional))]
+    pub regex: bool,
     #[serde(default)]
     #[cfg_attr(feature = "ts-rs", ts(as = "Option<_>", optional))]
     pub samples: SampleWindow,
@@ -530,43 +543,37 @@ impl CaptionTrim {
 
 /// Splits plain string `text` into unchanged runs and selected matches, tracking UTF-16 offsets,
 /// `ordinal`s, and `DiffMark`s.
-#[allow(clippy::too_many_arguments)]
 fn replace_string_segments(
     text: &str,
-    find: &str,
-    replace: &str,
-    opts: &ReplaceOptions,
+    finder: &Finder,
     node_id: NodeId,
     block_index: Option<usize>,
     filter: &SelectionFilter,
     ordinal_cursor: &mut usize,
     plain_utf16_base: usize,
 ) -> Vec<DiffSegment> {
-    let chars: Vec<char> = text.chars().collect();
-    let mut utf16_at: Vec<usize> = Vec::with_capacity(chars.len() + 1);
+    let mut utf16_at: Vec<usize> = Vec::with_capacity(text.len() + 1);
     let mut acc = 0usize;
     utf16_at.push(0);
-    for &ch in &chars {
+    for ch in text.chars() {
         acc += ch.len_utf16();
         utf16_at.push(acc);
     }
 
     let mut out = Vec::new();
     let mut pos = 0usize;
-    for (start, end) in find_match_char_ranges(text, find, opts.case_sensitive, opts.whole_word) {
+    for hit in finder.find(text) {
         let ord = *ordinal_cursor;
         *ordinal_cursor += 1;
         if !filter.allows(node_id, block_index, ord) {
             continue;
         }
-        if start > pos {
-            push_same_seg(&mut out, &chars[pos..start].iter().collect::<String>());
-        }
-        let u_start = utf16_at[start];
-        let u_end = utf16_at[end];
+        push_same_seg(&mut out, &text[pos..hit.byte_start]);
+        let u_start = utf16_at[hit.start];
+        let u_end = utf16_at[hit.end];
         out.push(DiffSegment {
-            text: chars[start..end].iter().collect(),
-            after: Some(replace.to_string()),
+            text: text[hit.byte_start..hit.byte_end].to_string(),
+            after: Some(finder.replacement(text, hit).into_owned()),
             rule: None,
             ordinal: Some(ord),
             plain_start: Some(plain_utf16_base + u_start),
@@ -575,13 +582,12 @@ fn replace_string_segments(
                 leaf: Vec::new(),
                 start: u_start,
                 end: u_end,
+                after: None,
             }],
         });
-        pos = end;
+        pos = hit.byte_end;
     }
-    if pos < chars.len() {
-        push_same_seg(&mut out, &chars[pos..].iter().collect::<String>());
-    }
+    push_same_seg(&mut out, &text[pos..]);
     out
 }
 
@@ -632,29 +638,7 @@ pub(crate) fn replace_text_with_budget(
     dry_run: bool,
     budget: EditBudget<'_>,
 ) -> Result<ReplaceReport, EditError> {
-    if find.is_empty() {
-        return Err(EditError::InvalidInput(
-            "find string must not be empty".into(),
-        ));
-    }
-    let find_chars = find.chars().count();
-    if find_chars > MAX_FIND_REPLACE_CHARS {
-        return Err(format!(
-            "find text exceeds maximum length of {MAX_FIND_REPLACE_CHARS} characters (got {find_chars})"
-        ).into());
-    }
-    let replace_chars = replace.chars().count();
-    if replace_chars > MAX_FIND_REPLACE_CHARS {
-        return Err(format!(
-            "replace text exceeds maximum length of {MAX_FIND_REPLACE_CHARS} characters (got {replace_chars})"
-        ).into());
-    }
-    if replace.contains('\0') {
-        return Err(EditError::InvalidInput(
-            "replace text must not contain NUL bytes".into(),
-        ));
-    }
-
+    let finder = &Finder::new(find, replace, opts)?;
     let filter = SelectionFilter::new(opts.skip.as_deref(), opts.only.as_deref())?;
 
     let expanded_scope: Option<HashSet<NodeId>> = match scope {
@@ -677,8 +661,7 @@ pub(crate) fn replace_text_with_budget(
         expanded_scope.as_ref(),
         image_overrides,
         &mut captions,
-        find,
-        replace,
+        finder,
         opts,
         &filter,
         &mut growth,
@@ -704,8 +687,7 @@ pub(crate) fn replace_text_with_budget(
         scope: Option<&HashSet<NodeId>>,
         image_overrides: &mut BTreeMap<AssetId, ImageSpec>,
         handled_overrides: &mut HashSet<AssetId>,
-        find: &str,
-        replace: &str,
+        finder: &Finder,
         opts: &ReplaceOptions,
         filter: &SelectionFilter,
         dry_run: bool,
@@ -724,23 +706,15 @@ pub(crate) fn replace_text_with_budget(
 
             if in_scope && filter.allows_node(node.id) {
                 if opts.include_titles {
-                    let tc = count_selected_in_string(
-                        &node.title,
-                        find,
-                        opts,
-                        node.id,
-                        None,
-                        filter,
-                        &mut 0usize,
-                    );
+                    let hits =
+                        selected_in_string(&node.title, finder, node.id, None, filter, &mut 0usize);
+                    let tc = hits.len();
                     if tc > 0 {
                         if cursor.wants(node.id, None) {
                             let mut ord = 0usize;
                             let segs = replace_string_segments(
                                 &node.title,
-                                find,
-                                replace,
-                                opts,
+                                finder,
                                 node.id,
                                 None,
                                 filter,
@@ -758,16 +732,7 @@ pub(crate) fn replace_text_with_budget(
                         }
                         cursor.count(node.id, None);
                         if !dry_run {
-                            replace_selected_in_string(
-                                &mut node.title,
-                                find,
-                                replace,
-                                opts,
-                                node.id,
-                                None,
-                                filter,
-                                &mut 0usize,
-                            );
+                            node.title = finder.replaced(&node.title, &hits);
                         }
                         own_count += tc;
                     }
@@ -787,7 +752,7 @@ pub(crate) fn replace_text_with_budget(
                         image_overrides,
                         handled_overrides,
                         &mut newly_handled,
-                        find,
+                        finder,
                         opts,
                         node.id,
                         bidx,
@@ -816,8 +781,7 @@ pub(crate) fn replace_text_with_budget(
                             &node.blocks[bidx],
                             image_overrides,
                             handled_overrides,
-                            find,
-                            replace,
+                            finder,
                             opts,
                             node.id,
                             bidx,
@@ -841,8 +805,7 @@ pub(crate) fn replace_text_with_budget(
                             &mut node.blocks[bidx],
                             image_overrides,
                             handled_overrides,
-                            find,
-                            replace,
+                            finder,
                             opts,
                             node.id,
                             bidx,
@@ -879,8 +842,7 @@ pub(crate) fn replace_text_with_budget(
                 scope,
                 image_overrides,
                 handled_overrides,
-                find,
-                replace,
+                finder,
                 opts,
                 filter,
                 dry_run,
@@ -899,8 +861,7 @@ pub(crate) fn replace_text_with_budget(
         expanded_scope.as_ref(),
         image_overrides,
         &mut handled_overrides,
-        find,
-        replace,
+        finder,
         opts,
         &filter,
         dry_run,
@@ -922,8 +883,7 @@ fn validate_replace_limits(
     scope: Option<&HashSet<NodeId>>,
     image_overrides: &BTreeMap<AssetId, ImageSpec>,
     checked: &mut CaptionScope,
-    find: &str,
-    replace: &str,
+    finder: &Finder,
     opts: &ReplaceOptions,
     filter: &SelectionFilter,
     growth: &mut EditGrowth,
@@ -936,8 +896,7 @@ fn validate_replace_limits(
         block: &Block,
         image_overrides: &BTreeMap<AssetId, ImageSpec>,
         checked: &mut CaptionScope,
-        find: &str,
-        replace: &str,
+        finder: &Finder,
         opts: &ReplaceOptions,
         filter: &SelectionFilter,
         ord: &mut usize,
@@ -962,18 +921,9 @@ fn validate_replace_limits(
                         if shared && !opts.caption_placements {
                             checked.seen.insert(asset_id.clone());
                         }
-                        let mut candidate = ov.to_owned();
-                        let matches = replace_selected_in_string(
-                            &mut candidate,
-                            find,
-                            replace,
-                            opts,
-                            node_id,
-                            Some(bidx),
-                            filter,
-                            ord,
-                        );
-                        if matches == 0 {
+                        let hits = selected_in_string(ov, finder, node_id, Some(bidx), filter, ord);
+                        let candidate = finder.try_replaced(ov, &hits)?;
+                        if hits.is_empty() {
                             if shared && opts.caption_placements {
                                 checked.record(asset_id, occ_key, ov, candidate);
                             }
@@ -1022,8 +972,7 @@ fn validate_replace_limits(
                         child,
                         image_overrides,
                         checked,
-                        find,
-                        replace,
+                        finder,
                         opts,
                         filter,
                         ord,
@@ -1037,9 +986,7 @@ fn validate_replace_limits(
                 check_inlines(
                     std::iter::once(content),
                     matches!(block, Block::Preformatted { .. }),
-                    find,
-                    replace,
-                    opts,
+                    finder,
                     node_id,
                     bidx,
                     filter,
@@ -1050,9 +997,7 @@ fn validate_replace_limits(
             Block::List { items, .. } => check_inlines(
                 items.iter(),
                 false,
-                find,
-                replace,
-                opts,
+                finder,
                 node_id,
                 bidx,
                 filter,
@@ -1062,9 +1007,7 @@ fn validate_replace_limits(
             Block::Table { headers, rows } => check_inlines(
                 headers.iter().chain(rows.iter().flatten()),
                 false,
-                find,
-                replace,
-                opts,
+                finder,
                 node_id,
                 bidx,
                 filter,
@@ -1079,18 +1022,10 @@ fn validate_replace_limits(
     for node in nodes {
         if scope.map(|s| s.contains(&node.id)).unwrap_or(true) && filter.allows_node(node.id) {
             if opts.include_titles {
-                let mut cand = node.title.clone();
-                let matches = replace_selected_in_string(
-                    &mut cand,
-                    find,
-                    replace,
-                    opts,
-                    node.id,
-                    None,
-                    filter,
-                    &mut 0usize,
-                );
-                if matches > 0 {
+                let hits =
+                    selected_in_string(&node.title, finder, node.id, None, filter, &mut 0usize);
+                if !hits.is_empty() {
+                    let cand = finder.try_replaced(&node.title, &hits)?;
                     if cand.trim().is_empty() {
                         return Err(format!(
                             "replacement would leave title on node {} empty",
@@ -1123,8 +1058,7 @@ fn validate_replace_limits(
                         block,
                         image_overrides,
                         checked,
-                        find,
-                        replace,
+                        finder,
                         opts,
                         filter,
                         &mut 0,
@@ -1138,8 +1072,7 @@ fn validate_replace_limits(
             scope,
             image_overrides,
             checked,
-            find,
-            replace,
+            finder,
             opts,
             filter,
             growth,
@@ -1155,9 +1088,7 @@ fn validate_replace_limits(
 fn check_inlines<'a>(
     runs: impl Iterator<Item = &'a Vec<Inline>> + Clone,
     preformatted: bool,
-    find: &str,
-    replace: &str,
-    opts: &ReplaceOptions,
+    finder: &Finder,
     node_id: NodeId,
     bidx: usize,
     filter: &SelectionFilter,
@@ -1166,27 +1097,32 @@ fn check_inlines<'a>(
 ) -> Result<(), EditError> {
     let mut delta = 0i64;
     for run in runs.clone() {
-        let Some(plan) = selected_inline_edits(run, find, opts, node_id, bidx, filter, ord) else {
+        let Some(plan) = selected_inline_edits(run, finder, node_id, bidx, filter, ord) else {
             continue;
         };
         if !preformatted
-            && opts.case_sensitive
+            && let Some((find, replace)) = finder.exact_literal()
             && !replace.is_empty()
             && matches!(run.as_slice(), [Inline::Text(_)])
         {
-            delta += plan.matches as i64 * (escaped_text_bytes(replace) - escaped_text_bytes(find));
-            growth.bytes += plan.matches as i64 * (json_bytes(replace) - json_bytes(find));
+            let matches = plan.hits().count() as i64;
+            delta += matches * (escaped_text_bytes(replace) - escaped_text_bytes(find));
+            growth.bytes += matches * (json_bytes(replace) - json_bytes(find));
         } else {
             // Bound the scratch allocation before expanding repeated matches.
-            let inserted = plan.matches as i64 * replace.len() as i64;
-            if inserted - plan.removed_bytes > MAX_MARKUP_BYTES as i64 {
+            let inserted = finder.most_inserted(plan.hits());
+            let removed: i64 = plan
+                .hits()
+                .map(|hit| (hit.byte_end - hit.byte_start) as i64)
+                .sum();
+            if inserted - removed > finder.scratch_limit() {
                 let before: i64 = runs.clone().map(|r| markup_bytes(r)).sum();
                 if inserted > before {
                     super::markup::check_markup_size(inserted)?;
                 }
             }
             let mut candidate = run.clone();
-            apply_inline_edits(&mut candidate, replace, plan);
+            apply_inline_edits(&mut candidate, finder, &plan);
             if preformatted {
                 candidate = crate::model::normalize_preformatted(candidate);
             }
@@ -1219,15 +1155,11 @@ struct CharOwner {
 
 /// One discovered match inside an inline sequence (outer prose `scope_idx == 0` or a nested
 /// footnote `scope_idx >= 1`).
-#[derive(Clone)]
 struct InlineMatch {
     scope_idx: usize,
-    c_start: usize,
-    c_end: usize,
+    hit: Hit,
     plain_utf16_start: usize,
     plain_utf16_end: usize,
-    matched_text: String,
-    marks: Vec<DiffMark>,
 }
 
 #[derive(Default)]
@@ -1237,52 +1169,41 @@ struct FlattenedScope {
     leaf_paths: Vec<Vec<usize>>,
 }
 
-/// Literal search lowercases one scalar at a time, preserving expansions and source offsets.
-/// Unicode SpecialCasing.txt gives final sigma a contextual lowercase form. Fold that form
-/// to the same scalar as medial sigma (CaseFolding.txt, U+03C2) even at a substring edge.
-fn search_lowercase(ch: char) -> std::char::ToLowercase {
-    let ch = if ch == 'ς' { 'σ' } else { ch };
-    ch.to_lowercase()
+impl FlattenedScope {
+    /// The text a search reads, without the notes at either end, so that `^` and `$` hold at the
+    /// first and last characters a reader sees. Hits count from its start.
+    fn searched(&self) -> &str {
+        self.flat.trim_matches(NOTE_MARK)
+    }
+
+    fn owners_of(&self, hit: Hit) -> &[CharOwner] {
+        let notes = self.flat.len() - self.flat.trim_start_matches(NOTE_MARK).len();
+        &self.owners[notes + hit.start..notes + hit.end]
+    }
 }
 
 /// Fast pre-check so non-matching blocks skip flattening and char-owner allocation completely.
-fn str_may_contain_needle(haystack: &str, find: &str, case_sensitive: bool) -> bool {
-    if find.is_empty() || haystack.is_empty() {
-        return false;
+fn run_may_match(inlines: &[Inline], finder: &Finder) -> bool {
+    fn holds_note(inlines: &[Inline]) -> bool {
+        inlines.iter().any(|inline| match inline {
+            Inline::Footnote(_) => true,
+            Inline::Emphasis(children) | Inline::Strong(children) => holds_note(children),
+            _ => false,
+        })
     }
-    if case_sensitive {
-        return haystack.contains(find);
+    match inlines {
+        [] => false,
+        [Inline::Text(s)] => finder.may_match(s),
+        // Plain text writes a note out in brackets, and a pattern could match or miss those.
+        _ if finder.is_pattern() && holds_note(inlines) => true,
+        _ => finder.may_match(&super::plain_text_of_inlines(inlines)),
     }
-    if haystack.is_ascii() && find.is_ascii() {
-        let fb = find.as_bytes();
-        let hb = haystack.as_bytes();
-        return hb.len() >= fb.len() && hb.windows(fb.len()).any(|w| w.eq_ignore_ascii_case(fb));
-    }
-    let folded = |s: &str| s.chars().flat_map(search_lowercase).collect::<String>();
-    folded(haystack).contains(&folded(find))
-}
-
-fn inlines_may_contain_needle(inlines: &[Inline], find: &str, case_sensitive: bool) -> bool {
-    if find.is_empty() || inlines.is_empty() {
-        return false;
-    }
-    if let [Inline::Text(s)] = inlines {
-        return str_may_contain_needle(s, find, case_sensitive);
-    }
-    let mut plain = String::new();
-    for inline in inlines {
-        inline.plain_text(&mut plain);
-    }
-    str_may_contain_needle(&plain, find, case_sensitive)
 }
 
 /// Flattens `inlines` into `scopes` where `scopes[0]` is outer prose and `scopes[1..]` are all
 /// nested `Inline::Footnote` scopes in pre-order (including footnotes nested inside footnotes),
 /// tracking exact AST leaf paths and UTF-16 offsets matching `Inline::plain_text()`.
-fn flatten_inlines_with_paths(
-    inlines: &[Inline],
-    plain_utf16_base: usize,
-) -> (Vec<FlattenedScope>, usize) {
+fn flatten_inlines_with_paths(inlines: &[Inline], plain_utf16_base: usize) -> Vec<FlattenedScope> {
     let mut scopes: Vec<FlattenedScope> = vec![FlattenedScope::default()];
     let mut plain_pos = plain_utf16_base;
     let mut path_buf: Vec<usize> = Vec::new();
@@ -1348,7 +1269,7 @@ fn flatten_inlines_with_paths(
                     // Sentinel prevents enclosing matches from bridging across an embedded footnote.
                     let sentinel_pos = *plain_pos;
                     let target = &mut scopes[scope_idx];
-                    target.flat.push('\u{FFFC}');
+                    target.flat.push(NOTE_MARK);
                     target.owners.push(CharOwner {
                         leaf_id: SENTINEL_LEAF,
                         byte_start: 0,
@@ -1371,87 +1292,101 @@ fn flatten_inlines_with_paths(
     }
 
     walk_inlines(inlines, 0, &mut scopes, &mut plain_pos, &mut path_buf);
-    (scopes, plain_pos)
+    scopes
 }
 
-fn marks_for_match(scope: &FlattenedScope, c_start: usize, c_end: usize) -> Vec<DiffMark> {
-    let mut marks: Vec<DiffMark> = Vec::new();
-    let mut last_leaf_id: Option<u32> = None;
-    for owner in &scope.owners[c_start..c_end] {
-        if last_leaf_id == Some(owner.leaf_id)
-            && let Some(last) = marks.last_mut()
-            && last.end == owner.leaf_utf16_start
-        {
-            last.end = owner.leaf_utf16_end;
-        } else {
-            last_leaf_id = Some(owner.leaf_id);
-            marks.push(DiffMark {
-                leaf: scope.leaf_paths[owner.leaf_id as usize].clone(),
-                start: owner.leaf_utf16_start,
-                end: owner.leaf_utf16_end,
-            });
-        }
+/// The characters of a match grouped by the leaf that holds them, in order.
+fn leaf_groups(owners: &[CharOwner]) -> impl Iterator<Item = &[CharOwner]> {
+    owners.chunk_by(|a, b| a.leaf_id == b.leaf_id)
+}
+
+/// What each leaf under a match becomes, in the order of [`leaf_groups`]. The first leaf takes the
+/// whole of `after` and the rest empty. With `keeps_text`, only the characters that change move, so
+/// text a pattern puts back keeps its formatting, ruby and line breaks.
+fn leaf_parts(owners: &[CharOwner], matched: &str, after: &str, keeps_text: bool) -> Vec<String> {
+    let mut leaf_at = Vec::with_capacity(owners.len());
+    let mut leaves = 0;
+    for group in leaf_groups(owners) {
+        leaf_at.extend(std::iter::repeat_n(leaves, group.len()));
+        leaves += 1;
     }
-    marks
+    let mut parts = vec![String::new(); leaves];
+    if !keeps_text || leaves == 1 {
+        parts[0].push_str(after);
+        return parts;
+    }
+    let old: Vec<char> = matched.chars().collect();
+    let new: Vec<char> = after.chars().collect();
+    let mut kept = 0;
+    for hunk in compute_diff_hunks(&old, &new) {
+        for at in kept..hunk.old_start {
+            parts[leaf_at[at]].push(old[at]);
+        }
+        // Inserted text joins the character before it. A line break has no text to join.
+        let joins_previous = hunk.old_start == hunk.old_end
+            && hunk.old_start > 0
+            && (hunk.old_start == old.len() || !owners[hunk.old_start - 1].is_linebreak);
+        let at = hunk.old_start - usize::from(joins_previous);
+        parts[leaf_at[at]].push_str(&hunk.replacement);
+        kept = hunk.old_end;
+    }
+    for at in kept..old.len() {
+        parts[leaf_at[at]].push(old[at]);
+    }
+    parts
+}
+
+fn marks_for_match(scope: &FlattenedScope, owners: &[CharOwner]) -> Vec<DiffMark> {
+    leaf_groups(owners)
+        .map(|group| DiffMark {
+            leaf: scope.leaf_paths[group[0].leaf_id as usize].clone(),
+            start: group[0].leaf_utf16_start,
+            end: group[group.len() - 1].leaf_utf16_end,
+            after: None,
+        })
+        .collect()
 }
 
 fn find_inline_matches_in_reading_order(
     inlines: &[Inline],
-    find: &str,
-    opts: &ReplaceOptions,
+    finder: &Finder,
     plain_utf16_base: usize,
-) -> (Vec<FlattenedScope>, Vec<InlineMatch>, usize) {
-    let (scopes, end_plain_pos) = flatten_inlines_with_paths(inlines, plain_utf16_base);
+) -> (Vec<FlattenedScope>, Vec<InlineMatch>) {
+    let scopes = flatten_inlines_with_paths(inlines, plain_utf16_base);
     let mut all_matches: Vec<InlineMatch> = Vec::new();
 
     for (scope_idx, scope) in scopes.iter().enumerate() {
-        let chars: Vec<char> = scope.flat.chars().collect();
-        for (c_start, c_end) in
-            find_match_char_ranges(&scope.flat, find, opts.case_sensitive, opts.whole_word)
-        {
-            if c_start >= c_end
-                || c_end > scope.owners.len()
-                || !scope.owners[c_start..c_end]
-                    .iter()
-                    .all(|o| o.leaf_id != SENTINEL_LEAF)
-            {
+        for hit in finder.find(scope.searched()) {
+            let owners = scope.owners_of(hit);
+            if owners.iter().any(|o| o.leaf_id == SENTINEL_LEAF) {
                 continue;
             }
-            let plain_utf16_start = scope.owners[c_start].plain_utf16_start;
-            let plain_utf16_end = scope.owners[c_end - 1].plain_utf16_end;
-            let matched_text: String = chars[c_start..c_end].iter().collect();
-            let marks = marks_for_match(scope, c_start, c_end);
             all_matches.push(InlineMatch {
                 scope_idx,
-                c_start,
-                c_end,
-                plain_utf16_start,
-                plain_utf16_end,
-                matched_text,
-                marks,
+                hit,
+                plain_utf16_start: owners[0].plain_utf16_start,
+                plain_utf16_end: owners[owners.len() - 1].plain_utf16_end,
             });
         }
     }
 
     // Strict reading order so `ordinal` agrees 100% between sample segments and apply.
     all_matches.sort_by_key(|m| (m.plain_utf16_start, m.plain_utf16_end));
-    (scopes, all_matches, end_plain_pos)
+    (scopes, all_matches)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn count_selected_in_inlines(
     inlines: &[Inline],
-    find: &str,
-    opts: &ReplaceOptions,
+    finder: &Finder,
     node_id: NodeId,
     bidx: usize,
     filter: &SelectionFilter,
     ordinal_cursor: &mut usize,
 ) -> usize {
-    if !inlines_may_contain_needle(inlines, find, opts.case_sensitive) {
+    if !run_may_match(inlines, finder) {
         return 0;
     }
-    let (_, matches, _) = find_inline_matches_in_reading_order(inlines, find, opts, 0);
+    let (_, matches) = find_inline_matches_in_reading_order(inlines, finder, 0);
     let mut count = 0usize;
     for _ in matches {
         let ord = *ordinal_cursor;
@@ -1463,24 +1398,18 @@ fn count_selected_in_inlines(
     count
 }
 
-#[allow(clippy::too_many_arguments)]
 fn replace_inlines_segments(
     inlines: &[Inline],
-    find: &str,
-    replace: &str,
-    opts: &ReplaceOptions,
+    finder: &Finder,
     node_id: NodeId,
     bidx: usize,
     filter: &SelectionFilter,
     ordinal_cursor: &mut usize,
     plain_utf16_base: usize,
 ) -> (Vec<DiffSegment>, usize) {
-    let mut plain = String::new();
-    for i in inlines {
-        i.plain_text(&mut plain);
-    }
+    let plain = super::plain_text_of_inlines(inlines);
     let plain_len_u16 = plain.encode_utf16().count();
-    if !str_may_contain_needle(&plain, find, opts.case_sensitive) {
+    if !run_may_match(inlines, finder) {
         let out = if plain.is_empty() {
             Vec::new()
         } else {
@@ -1488,8 +1417,7 @@ fn replace_inlines_segments(
         };
         return (out, plain_utf16_base + plain_len_u16);
     }
-    let (_, matches, _) =
-        find_inline_matches_in_reading_order(inlines, find, opts, plain_utf16_base);
+    let (scopes, matches) = find_inline_matches_in_reading_order(inlines, finder, plain_utf16_base);
 
     let mut out = Vec::new();
     // Map UTF-16 offset relative to `plain_utf16_base` -> byte offset in `plain`.
@@ -1523,14 +1451,25 @@ fn replace_inlines_segments(
             let be = byte_for_u16(rel_start);
             push_same_seg(&mut out, &plain[bs..be]);
         }
+        let scope = &scopes[m.scope_idx];
+        let owners = scope.owners_of(m.hit);
+        let matched = &scope.searched()[m.hit.byte_start..m.hit.byte_end];
+        let after = finder.replacement(scope.searched(), m.hit).into_owned();
+        let mut marks = marks_for_match(scope, owners);
+        if finder.is_pattern() && (marks.len() > 1 || owners[0].is_linebreak) {
+            let parts = leaf_parts(owners, matched, &after, true);
+            for (mark, part) in marks.iter_mut().zip(parts) {
+                mark.after = Some(part);
+            }
+        }
         out.push(DiffSegment {
-            text: m.matched_text,
-            after: Some(replace.to_string()),
+            text: matched.to_string(),
+            after: Some(after),
             rule: None,
             ordinal: Some(ord),
             plain_start: Some(m.plain_utf16_start),
             plain_end: Some(m.plain_utf16_end),
-            marks: m.marks,
+            marks,
         });
         cur_u16 = rel_end;
     }
@@ -1546,8 +1485,7 @@ fn replace_block_segments(
     block: &Block,
     image_overrides: &BTreeMap<AssetId, ImageSpec>,
     handled_overrides: &mut HashSet<AssetId>,
-    find: &str,
-    replace: &str,
+    finder: &Finder,
     opts: &ReplaceOptions,
     node_id: NodeId,
     bidx: usize,
@@ -1559,8 +1497,7 @@ fn replace_block_segments(
         block,
         image_overrides,
         handled_overrides,
-        find,
-        replace,
+        finder,
         opts,
         node_id,
         bidx,
@@ -1592,8 +1529,7 @@ fn replace_block_segments_inner(
     block: &Block,
     image_overrides: &BTreeMap<AssetId, ImageSpec>,
     handled_overrides: &mut HashSet<AssetId>,
-    find: &str,
-    replace: &str,
+    finder: &Finder,
     opts: &ReplaceOptions,
     node_id: NodeId,
     bidx: usize,
@@ -1609,9 +1545,7 @@ fn replace_block_segments_inner(
         | Block::Preformatted { content, .. } => {
             replace_inlines_segments(
                 content,
-                find,
-                replace,
-                opts,
+                finder,
                 node_id,
                 bidx,
                 filter,
@@ -1638,9 +1572,7 @@ fn replace_block_segments_inner(
                 push_same_seg(&mut out, &prefix);
                 let (segs, next_pos) = replace_inlines_segments(
                     item,
-                    find,
-                    replace,
-                    opts,
+                    finder,
                     node_id,
                     bidx,
                     filter,
@@ -1666,7 +1598,7 @@ fn replace_block_segments_inner(
                         *pos += 3;
                     }
                     let (segs, next_pos) = replace_inlines_segments(
-                        cell, find, replace, opts, node_id, bidx, filter, ord_cur, *pos,
+                        cell, finder, node_id, bidx, filter, ord_cur, *pos,
                     );
                     append_segments(out, segs, &[row, ci]);
                     *pos = next_pos;
@@ -1711,9 +1643,7 @@ fn replace_block_segments_inner(
                     pos += 2;
                     let mut segments = replace_string_segments(
                         ov,
-                        find,
-                        replace,
-                        opts,
+                        finder,
                         node_id,
                         Some(bidx),
                         filter,
@@ -1770,8 +1700,7 @@ fn replace_block_segments_inner(
                     child,
                     image_overrides,
                     handled_overrides,
-                    find,
-                    replace,
+                    finder,
                     opts,
                     node_id,
                     bidx,
@@ -1849,7 +1778,7 @@ fn count_selected_in_block(
     image_overrides: &BTreeMap<AssetId, ImageSpec>,
     handled_overrides: &mut HashSet<AssetId>,
     newly_handled: &mut Vec<AssetId>,
-    find: &str,
+    finder: &Finder,
     opts: &ReplaceOptions,
     node_id: NodeId,
     bidx: usize,
@@ -1861,7 +1790,7 @@ fn count_selected_in_block(
         Block::Paragraph { content, .. }
         | Block::Heading { content, .. }
         | Block::Preformatted { content, .. } => {
-            count_selected_in_inlines(content, find, opts, node_id, bidx, filter, ordinal_cursor)
+            count_selected_in_inlines(content, finder, node_id, bidx, filter, ordinal_cursor)
         }
         Block::BlockQuote(blocks) => {
             let mut total = 0;
@@ -1877,7 +1806,7 @@ fn count_selected_in_block(
                     image_overrides,
                     handled_overrides,
                     newly_handled,
-                    find,
+                    finder,
                     opts,
                     node_id,
                     bidx,
@@ -1891,28 +1820,20 @@ fn count_selected_in_block(
         Block::List { items, .. } => items
             .iter()
             .map(|item| {
-                count_selected_in_inlines(item, find, opts, node_id, bidx, filter, ordinal_cursor)
+                count_selected_in_inlines(item, finder, node_id, bidx, filter, ordinal_cursor)
             })
             .sum(),
         Block::Table { headers, rows } => {
             let mut total = 0;
             for cell in headers {
-                total += count_selected_in_inlines(
-                    cell,
-                    find,
-                    opts,
-                    node_id,
-                    bidx,
-                    filter,
-                    ordinal_cursor,
-                );
+                total +=
+                    count_selected_in_inlines(cell, finder, node_id, bidx, filter, ordinal_cursor);
             }
             for row in rows {
                 for cell in row {
                     total += count_selected_in_inlines(
                         cell,
-                        find,
-                        opts,
+                        finder,
                         node_id,
                         bidx,
                         filter,
@@ -1926,47 +1847,24 @@ fn count_selected_in_block(
             asset_id, caption, ..
         } => {
             let occ_key = ImageSpec::occurrence_key_path(node_id, path);
-            match active_image_caption(
+            let text = match active_image_caption(
                 asset_id,
                 &occ_key,
                 caption.as_deref(),
                 image_overrides,
                 handled_overrides,
             ) {
-                ActiveImageCaption::OccurrenceOverride(ov) => count_selected_in_string(
-                    ov,
-                    find,
-                    opts,
-                    node_id,
-                    Some(bidx),
-                    filter,
-                    ordinal_cursor,
-                ),
+                ActiveImageCaption::OccurrenceOverride(ov) => ov,
                 ActiveImageCaption::Override(ov) => {
                     if !opts.caption_placements && handled_overrides.insert(asset_id.clone()) {
                         newly_handled.push(asset_id.clone());
                     }
-                    count_selected_in_string(
-                        ov,
-                        find,
-                        opts,
-                        node_id,
-                        Some(bidx),
-                        filter,
-                        ordinal_cursor,
-                    )
+                    ov
                 }
-                ActiveImageCaption::Source(src) => count_selected_in_string(
-                    src,
-                    find,
-                    opts,
-                    node_id,
-                    Some(bidx),
-                    filter,
-                    ordinal_cursor,
-                ),
-                ActiveImageCaption::Hidden | ActiveImageCaption::None => 0,
-            }
+                ActiveImageCaption::Source(src) => src,
+                ActiveImageCaption::Hidden | ActiveImageCaption::None => return 0,
+            };
+            selected_in_string(text, finder, node_id, Some(bidx), filter, ordinal_cursor).len()
         }
         Block::SceneBreak => 0,
     }
@@ -1977,8 +1875,7 @@ fn replace_selected_in_block(
     block: &mut Block,
     image_overrides: &mut BTreeMap<AssetId, ImageSpec>,
     handled_overrides: &mut HashSet<AssetId>,
-    find: &str,
-    replace: &str,
+    finder: &Finder,
     opts: &ReplaceOptions,
     node_id: NodeId,
     bidx: usize,
@@ -1992,27 +1889,10 @@ fn replace_selected_in_block(
         }
         | Block::Heading {
             content: inlines, ..
-        } => replace_selected_in_inlines(
-            inlines,
-            find,
-            replace,
-            opts,
-            node_id,
-            bidx,
-            filter,
-            ordinal_cursor,
-        ),
+        } => replace_selected_in_inlines(inlines, finder, node_id, bidx, filter, ordinal_cursor),
         Block::Preformatted { content, .. } => {
-            let replaced = replace_selected_in_inlines(
-                content,
-                find,
-                replace,
-                opts,
-                node_id,
-                bidx,
-                filter,
-                ordinal_cursor,
-            );
+            let replaced =
+                replace_selected_in_inlines(content, finder, node_id, bidx, filter, ordinal_cursor);
             // A replacement may bring tabs or newlines; the block keeps its stored shape.
             if replaced > 0 {
                 *content = crate::model::normalize_preformatted(std::mem::take(content));
@@ -2032,8 +1912,7 @@ fn replace_selected_in_block(
                     &mut blocks[idx],
                     image_overrides,
                     handled_overrides,
-                    find,
-                    replace,
+                    finder,
                     opts,
                     node_id,
                     bidx,
@@ -2047,16 +1926,7 @@ fn replace_selected_in_block(
         Block::List { items, .. } => items
             .iter_mut()
             .map(|item| {
-                replace_selected_in_inlines(
-                    item,
-                    find,
-                    replace,
-                    opts,
-                    node_id,
-                    bidx,
-                    filter,
-                    ordinal_cursor,
-                )
+                replace_selected_in_inlines(item, finder, node_id, bidx, filter, ordinal_cursor)
             })
             .sum(),
         Block::Table { headers, rows } => {
@@ -2064,9 +1934,7 @@ fn replace_selected_in_block(
             for cell in headers {
                 total += replace_selected_in_inlines(
                     cell,
-                    find,
-                    replace,
-                    opts,
+                    finder,
                     node_id,
                     bidx,
                     filter,
@@ -2077,9 +1945,7 @@ fn replace_selected_in_block(
                 for cell in row {
                     total += replace_selected_in_inlines(
                         cell,
-                        find,
-                        replace,
-                        opts,
+                        finder,
                         node_id,
                         bidx,
                         filter,
@@ -2102,45 +1968,30 @@ fn replace_selected_in_block(
                 if text.trim().is_empty() {
                     return 0;
                 }
-                return count_selected_in_string(
+                return selected_in_string(
                     text,
-                    find,
-                    opts,
+                    finder,
                     node_id,
                     Some(bidx),
                     filter,
                     ordinal_cursor,
-                );
+                )
+                .len();
             }
-            match resolve_editable_image_caption(
+            let text = match resolve_editable_image_caption(
                 asset_id,
                 &occ_key,
                 caption,
                 image_overrides,
                 handled_overrides,
             ) {
-                EditableImageCaption::Skip => 0,
-                EditableImageCaption::Override(ov_mut) => replace_selected_in_string(
-                    ov_mut,
-                    find,
-                    replace,
-                    opts,
-                    node_id,
-                    Some(bidx),
-                    filter,
-                    ordinal_cursor,
-                ),
-                EditableImageCaption::Source(c_mut) => replace_selected_in_string(
-                    c_mut,
-                    find,
-                    replace,
-                    opts,
-                    node_id,
-                    Some(bidx),
-                    filter,
-                    ordinal_cursor,
-                ),
-            }
+                EditableImageCaption::Skip => return 0,
+                EditableImageCaption::Override(text) | EditableImageCaption::Source(text) => text,
+            };
+            let hits =
+                selected_in_string(text, finder, node_id, Some(bidx), filter, ordinal_cursor);
+            *text = finder.replaced(text, &hits);
+            hits.len()
         }
         Block::SceneBreak => 0,
     }
@@ -2148,118 +1999,87 @@ fn replace_selected_in_block(
 
 /// Replaces selected matches across an inline sequence (including phrases crossing
 /// `Emphasis`/`Strong` boundaries or `LineBreak`s, and nested `Footnote`s) in reading order.
-#[allow(clippy::too_many_arguments)]
 fn replace_selected_in_inlines(
     inlines: &mut Vec<Inline>,
-    find: &str,
-    replace: &str,
-    opts: &ReplaceOptions,
+    finder: &Finder,
     node_id: NodeId,
     bidx: usize,
     filter: &SelectionFilter,
     ordinal_cursor: &mut usize,
 ) -> usize {
-    let Some(plan) =
-        selected_inline_edits(inlines, find, opts, node_id, bidx, filter, ordinal_cursor)
+    let Some(plan) = selected_inline_edits(inlines, finder, node_id, bidx, filter, ordinal_cursor)
     else {
         return 0;
     };
-    let count = plan.matches;
-    apply_inline_edits(inlines, replace, plan);
-    count
+    apply_inline_edits(inlines, finder, &plan);
+    plan.hits().count()
 }
 
 struct InlineEdits {
     scopes: Vec<FlattenedScope>,
-    scope_ranges: Vec<Vec<(usize, usize)>>,
-    matches: usize,
-    removed_bytes: i64,
+    /// The selected matches of each scope.
+    scope_hits: Vec<Vec<Hit>>,
+}
+
+impl InlineEdits {
+    fn hits(&self) -> impl Iterator<Item = Hit> {
+        self.scope_hits.iter().flatten().copied()
+    }
 }
 
 fn selected_inline_edits(
     inlines: &[Inline],
-    find: &str,
-    opts: &ReplaceOptions,
+    finder: &Finder,
     node_id: NodeId,
     bidx: usize,
     filter: &SelectionFilter,
     ordinal_cursor: &mut usize,
 ) -> Option<InlineEdits> {
-    if !inlines_may_contain_needle(inlines, find, opts.case_sensitive) {
+    if !run_may_match(inlines, finder) {
         return None;
     }
-    let (scopes, all_matches, _) = find_inline_matches_in_reading_order(inlines, find, opts, 0);
-    let mut plan = InlineEdits {
-        scope_ranges: vec![Vec::new(); scopes.len()],
-        scopes,
-        matches: 0,
-        removed_bytes: 0,
-    };
+    let (scopes, all_matches) = find_inline_matches_in_reading_order(inlines, finder, 0);
+    let mut scope_hits = vec![Vec::new(); scopes.len()];
+    let mut selected = false;
     for m in all_matches {
         let ord = *ordinal_cursor;
         *ordinal_cursor += 1;
         if filter.allows(node_id, Some(bidx), ord) {
-            plan.matches += 1;
-            plan.removed_bytes += m.matched_text.len() as i64;
-            plan.scope_ranges[m.scope_idx].push((m.c_start, m.c_end));
+            selected = true;
+            scope_hits[m.scope_idx].push(m.hit);
         }
     }
-    (plan.matches > 0).then_some(plan)
+    selected.then_some(InlineEdits { scopes, scope_hits })
 }
 
-fn apply_inline_edits(inlines: &mut Vec<Inline>, replace: &str, plan: InlineEdits) {
-    let InlineEdits {
-        scopes,
-        scope_ranges,
-        ..
-    } = plan;
+fn apply_inline_edits(inlines: &mut Vec<Inline>, finder: &Finder, plan: &InlineEdits) {
+    let InlineEdits { scopes, scope_hits } = plan;
     type LeafTextEdits = Vec<Vec<(usize, usize, String)>>;
     type ScopeEditPlan = (LeafTextEdits, Vec<Option<String>>);
 
-    fn build_scope_edits(
-        scope: &FlattenedScope,
-        ranges: &[(usize, usize)],
-        replace: &str,
-    ) -> ScopeEditPlan {
+    fn build_scope_edits(scope: &FlattenedScope, hits: &[Hit], finder: &Finder) -> ScopeEditPlan {
         let leaf_count = scope.leaf_paths.len();
         let mut text_edits: LeafTextEdits = vec![Vec::new(); leaf_count];
         let mut lb_edits: Vec<Option<String>> = vec![None; leaf_count];
-        for &(c_start, c_end) in ranges {
-            if c_start >= c_end || c_end > scope.owners.len() {
-                continue;
-            }
-            let mut placed_replacement = false;
-            let mut idx = c_start;
-            while idx < c_end {
-                let owner = scope.owners[idx];
-                let lid = owner.leaf_id as usize;
-                if owner.is_linebreak {
-                    let repl = if !placed_replacement {
-                        placed_replacement = true;
-                        replace.to_string()
-                    } else {
-                        String::new()
-                    };
-                    lb_edits[lid] = Some(repl);
-                    idx += 1;
+        let text = scope.searched();
+        for &hit in hits {
+            let owners = scope.owners_of(hit);
+            let matched = &text[hit.byte_start..hit.byte_end];
+            let after = finder.replacement(text, hit);
+            let parts = leaf_parts(owners, matched, &after, finder.is_pattern());
+            let mut rest = matched.chars();
+            for (group, part) in leaf_groups(owners).zip(parts) {
+                let was: String = rest.by_ref().take(group.len()).collect();
+                // A pattern can put a line break's space back, which is no edit to the break.
+                if finder.is_pattern() && part == was {
+                    continue;
+                }
+                let (first, last) = (group[0], group[group.len() - 1]);
+                if first.is_linebreak {
+                    lb_edits[first.leaf_id as usize] = Some(part);
                 } else {
-                    let b_start = owner.byte_start;
-                    let mut b_end = owner.byte_end;
-                    idx += 1;
-                    while idx < c_end
-                        && !scope.owners[idx].is_linebreak
-                        && scope.owners[idx].leaf_id == owner.leaf_id
-                    {
-                        b_end = scope.owners[idx].byte_end;
-                        idx += 1;
-                    }
-                    let repl = if !placed_replacement {
-                        placed_replacement = true;
-                        replace.to_string()
-                    } else {
-                        String::new()
-                    };
-                    text_edits[lid].push((b_start, b_end, repl));
+                    let edit = (first.byte_start, last.byte_end, part);
+                    text_edits[first.leaf_id as usize].push(edit);
                 }
             }
         }
@@ -2329,9 +2149,8 @@ fn apply_inline_edits(inlines: &mut Vec<Inline>, replace: &str, plan: InlineEdit
     // `flatten_inlines_with_paths`) before enclosing edits remove or shift empty siblings.
     fn apply_footnote_edits(
         inlines: &mut [Inline],
-        scopes: &[FlattenedScope],
-        scope_ranges: &[Vec<(usize, usize)>],
-        replace: &str,
+        plan: &InlineEdits,
+        finder: &Finder,
         fn_cursor: &mut usize,
     ) {
         for inline in inlines {
@@ -2339,162 +2158,49 @@ fn apply_inline_edits(inlines: &mut Vec<Inline>, replace: &str, plan: InlineEdit
                 Inline::Footnote(children) => {
                     let slot = *fn_cursor;
                     *fn_cursor += 1;
-                    apply_footnote_edits(children, scopes, scope_ranges, replace, fn_cursor);
-                    if !scope_ranges[slot].is_empty() {
+                    apply_footnote_edits(children, plan, finder, fn_cursor);
+                    if !plan.scope_hits[slot].is_empty() {
                         let (te, le) =
-                            build_scope_edits(&scopes[slot], &scope_ranges[slot], replace);
+                            build_scope_edits(&plan.scopes[slot], &plan.scope_hits[slot], finder);
                         let mut cur = 0usize;
                         apply_edits(children, &te, &le, &mut cur);
                     }
                 }
                 Inline::Emphasis(children) | Inline::Strong(children) => {
-                    apply_footnote_edits(children, scopes, scope_ranges, replace, fn_cursor);
+                    apply_footnote_edits(children, plan, finder, fn_cursor);
                 }
                 _ => {}
             }
         }
     }
 
-    if scope_ranges.iter().skip(1).any(|r| !r.is_empty()) {
+    if scope_hits.iter().skip(1).any(|hits| !hits.is_empty()) {
         let mut fn_cursor = 1usize;
-        apply_footnote_edits(inlines, &scopes, &scope_ranges, replace, &mut fn_cursor);
+        apply_footnote_edits(inlines, plan, finder, &mut fn_cursor);
     }
-    if !scope_ranges[0].is_empty() {
-        let (text_edits, lb_edits) = build_scope_edits(&scopes[0], &scope_ranges[0], replace);
+    if !scope_hits[0].is_empty() {
+        let (text_edits, lb_edits) = build_scope_edits(&scopes[0], &scope_hits[0], finder);
         let mut cursor = 0usize;
         apply_edits(inlines, &text_edits, &lb_edits, &mut cursor);
     }
 }
 
-/// Returns non-overlapping `(char_start, char_end)` match ranges in `s`, handling Unicode
-/// length-changing case folds safely without ever slicing mid-character. With `whole_word`, a
-/// match whose edge is a letter or digit must not continue a word on that side.
-pub(super) fn find_match_char_ranges(
+/// The matches of a title or caption that `filter` lets through.
+fn selected_in_string(
     s: &str,
-    find: &str,
-    case_sensitive: bool,
-    whole_word: bool,
-) -> Vec<(usize, usize)> {
-    if find.is_empty() || s.is_empty() {
-        return Vec::new();
-    }
-    let chars: Vec<char> = s.chars().collect();
-    let on_word_edges = |start: usize, end: usize| {
-        let is_word = |c: char| c.is_alphanumeric() || c == '_';
-        let starts_ok = !is_word(chars[start]) || start == 0 || !is_word(chars[start - 1]);
-        let ends_ok = !is_word(chars[end - 1]) || end == chars.len() || !is_word(chars[end]);
-        starts_ok && ends_ok
-    };
-
-    let needle: Vec<char> = if case_sensitive {
-        find.chars().collect()
-    } else {
-        find.chars().flat_map(search_lowercase).collect()
-    };
-    if needle.is_empty() {
-        return Vec::new();
-    }
-    let mut folded: Vec<char> = Vec::with_capacity(chars.len());
-    let mut orig_char_idx: Vec<usize> = Vec::with_capacity(chars.len());
-    let mut is_char_start: Vec<bool> = Vec::with_capacity(chars.len());
-    let mut is_char_end: Vec<bool> = Vec::with_capacity(chars.len());
-    for (ci, &ch) in chars.iter().enumerate() {
-        if case_sensitive {
-            folded.push(ch);
-            orig_char_idx.push(ci);
-            is_char_start.push(true);
-            is_char_end.push(true);
-            continue;
-        }
-        let lower = search_lowercase(ch);
-        let last_idx = lower.len() - 1;
-        for (k, lc) in lower.enumerate() {
-            folded.push(lc);
-            orig_char_idx.push(ci);
-            is_char_start.push(k == 0);
-            is_char_end.push(k == last_idx);
-        }
-    }
-
-    let nlen = needle.len();
-    let mut ranges = Vec::new();
-    let mut fi = 0usize;
-    while fi + nlen <= folded.len() {
-        if is_char_start[fi] && is_char_end[fi + nlen - 1] && folded[fi..fi + nlen] == needle[..] {
-            let range = (orig_char_idx[fi], orig_char_idx[fi + nlen - 1] + 1);
-            if !whole_word || on_word_edges(range.0, range.1) {
-                ranges.push(range);
-                fi += nlen;
-                continue;
-            }
-        }
-        fi += 1;
-    }
-    ranges
-}
-
-fn count_selected_in_string(
-    s: &str,
-    find: &str,
-    opts: &ReplaceOptions,
+    finder: &Finder,
     node_id: NodeId,
     block_index: Option<usize>,
     filter: &SelectionFilter,
     ordinal_cursor: &mut usize,
-) -> usize {
-    let ranges = find_match_char_ranges(s, find, opts.case_sensitive, opts.whole_word);
-    let mut count = 0usize;
-    for _ in ranges {
+) -> Vec<Hit> {
+    let mut hits = finder.find(s);
+    hits.retain(|_| {
         let ord = *ordinal_cursor;
         *ordinal_cursor += 1;
-        if filter.allows(node_id, block_index, ord) {
-            count += 1;
-        }
-    }
-    count
-}
-
-#[allow(clippy::too_many_arguments)]
-fn replace_selected_in_string(
-    s: &mut String,
-    find: &str,
-    replace: &str,
-    opts: &ReplaceOptions,
-    node_id: NodeId,
-    block_index: Option<usize>,
-    filter: &SelectionFilter,
-    ordinal_cursor: &mut usize,
-) -> usize {
-    let ranges = find_match_char_ranges(s, find, opts.case_sensitive, opts.whole_word);
-    if ranges.is_empty() {
-        return 0;
-    }
-    let mut selected: Vec<(usize, usize)> = Vec::new();
-    for range in ranges {
-        let ord = *ordinal_cursor;
-        *ordinal_cursor += 1;
-        if filter.allows(node_id, block_index, ord) {
-            selected.push(range);
-        }
-    }
-    if selected.is_empty() {
-        return 0;
-    }
-    let byte_at: Vec<usize> = s
-        .char_indices()
-        .map(|(b, _)| b)
-        .chain(std::iter::once(s.len()))
-        .collect();
-    let mut out = String::with_capacity(s.len());
-    let mut copy_from = 0usize;
-    for &(start, end) in &selected {
-        out.push_str(&s[copy_from..byte_at[start]]);
-        out.push_str(replace);
-        copy_from = byte_at[end];
-    }
-    out.push_str(&s[copy_from..]);
-    *s = out;
-    selected.len()
+        filter.allows(node_id, block_index, ord)
+    });
+    hits
 }
 
 #[cfg(test)]
@@ -2504,18 +2210,10 @@ pub(super) fn replace_in_string(
     replace: &str,
     opts: &ReplaceOptions,
 ) -> usize {
-    let filter = SelectionFilter::new(None, None).expect("empty filter");
-    let mut ord = 0usize;
-    replace_selected_in_string(
-        s,
-        find,
-        replace,
-        opts,
-        NodeId(1),
-        Some(0),
-        &filter,
-        &mut ord,
-    )
+    let finder = Finder::new(find, replace, opts).expect("valid search");
+    let hits = finder.find(s);
+    *s = finder.replaced(s, &hits);
+    hits.len()
 }
 
 #[cfg(test)]
@@ -2528,6 +2226,7 @@ pub(super) fn replace_in_block(
     opts: &ReplaceOptions,
     dry_run: bool,
 ) -> usize {
+    let finder = &Finder::new(find, replace, opts).expect("valid search");
     let filter = SelectionFilter::new(None, None).expect("empty filter");
     let mut ord = 0usize;
     if dry_run {
@@ -2538,8 +2237,7 @@ pub(super) fn replace_in_block(
             &mut clone,
             &mut temp_overrides,
             &mut temp_handled,
-            find,
-            replace,
+            finder,
             opts,
             NodeId(1),
             0,
@@ -2552,8 +2250,7 @@ pub(super) fn replace_in_block(
             block,
             image_overrides,
             handled_override_assets,
-            find,
-            replace,
+            finder,
             opts,
             NodeId(1),
             0,

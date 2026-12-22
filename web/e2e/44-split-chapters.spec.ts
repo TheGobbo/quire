@@ -326,6 +326,7 @@ test.describe('Split Chapters', () => {
     await pattern.fill('Part (');
     await pattern.press('Enter');
     await expect(id(page, 'split-scan-error')).toHaveText(/^This pattern is not a valid regular expression \(.+\)\.$/);
+    await expect(id(page, 'split-chapters-panel')).not.toContainText('No matching changes.');
     await expect(candidates(page)).toHaveCount(0);
     await expect(id(page, 'btn-split-chapters-apply')).toBeDisabled();
     await expectCleanAudit(page, 'invalid-pattern');

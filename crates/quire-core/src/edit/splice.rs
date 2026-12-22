@@ -15,10 +15,10 @@ fn inline_plain_char_len(inline: &Inline) -> usize {
     s.chars().count()
 }
 
-struct TextHunk {
-    old_start: usize,
-    old_end: usize,
-    replacement: String,
+pub(super) struct TextHunk {
+    pub(super) old_start: usize,
+    pub(super) old_end: usize,
+    pub(super) replacement: String,
 }
 
 #[derive(Default)]
@@ -67,7 +67,7 @@ enum DiffOp {
 /// Computes non-overlapping, strictly ordered character-level replacement hunks between
 /// `old_chars` and `new_chars` using outer prefix/suffix trimming + bounded Myers token diff
 /// (`D <= 128`) + inner per-hunk char prefix/suffix trimming.
-fn compute_diff_hunks(old_chars: &[char], new_chars: &[char]) -> Vec<TextHunk> {
+pub(super) fn compute_diff_hunks(old_chars: &[char], new_chars: &[char]) -> Vec<TextHunk> {
     let mut prefix = 0usize;
     while prefix < old_chars.len()
         && prefix < new_chars.len()

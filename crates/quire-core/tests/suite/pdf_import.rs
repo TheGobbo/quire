@@ -1,6 +1,7 @@
 use lopdf::encryption::{EncryptionState, EncryptionVersion, Permissions};
 use lopdf::{Dictionary, Document, Object, ObjectId, Stream, StringFormat, dictionary};
 use quire_core::archive::import_project_archive;
+use quire_core::edit::{ReplaceOptions, SampleWindow};
 use quire_core::error::SessionError;
 use quire_core::impose::{ImposeError, ImpositionFormat, impose_folio_pdf, inspect_pdf};
 use quire_core::model::{
@@ -378,6 +379,23 @@ fn pdf_import_guards_reject_all_epub_only_operations() {
         session.replace_text(None, "a", "b", true, true, false),
         Err(SessionError::UnsupportedForPdf("replace_text"))
     ));
+    // Nothing reads the pattern of a book without text, so its fault is not the one to report.
+    let pattern = ReplaceOptions {
+        case_sensitive: true,
+        include_titles: true,
+        whole_word: false,
+        regex: true,
+        samples: SampleWindow::default(),
+        caption_placements: false,
+        skip: None,
+        only: None,
+    };
+    for find in ["(a)", "("] {
+        assert!(matches!(
+            session.replace_text_with(None, find, "$1", &pattern, true),
+            Err(SessionError::UnsupportedForPdf("replace_text"))
+        ));
+    }
     assert!(matches!(
         session.apply_smart_typography(None, true),
         Err(SessionError::UnsupportedForPdf("apply_smart_typography"))

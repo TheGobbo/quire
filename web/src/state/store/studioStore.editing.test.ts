@@ -75,6 +75,42 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
     }
   });
 
+  it('hands a refused pattern to the search that asked, and raises a notice for anyone else', async () => {
+    const fault = new QuireError('not valid', 'invalid_input', {
+      reason: 'invalid_pattern', causes: ['unclosed group'],
+    });
+    const client = createMockClient();
+    vi.mocked(client.replaceText).mockRejectedValue(fault);
+    const handle = createStudioStore({ createClient: async () => client, localStorage: null, sessionStorage: null });
+    const state = handle.store.getState;
+    try {
+      await state().connectClient();
+      await state().importManuscript(makeFile('book.epub', [0x50, 0x4b, 0x03, 0x04]));
+      const search = {
+        find: '(', replace: '', regex: true, caseSensitive: false, includeTitles: true, dryRun: true,
+      };
+      const onPatternFault = vi.fn();
+      const { toasts } = state();
+      expect(await state().replaceText(search, onPatternFault)).toBeNull();
+      expect(onPatternFault.mock.calls).toEqual([[fault]]);
+      expect(state().toasts).toBe(toasts);
+      expect(state().lastError).toBeNull();
+
+      expect(await state().replaceText(search)).toBeNull();
+      expect(state().toasts.at(-1)).toMatchObject({
+        tone: 'danger', message: 'This pattern is not a valid regular expression (unclosed group).',
+      });
+
+      // Any other refusal is not the pattern's, so the search does not hide it.
+      vi.mocked(client.replaceText).mockRejectedValue(new QuireError('fixed pages', 'unsupported_for_pdf'));
+      expect(await state().replaceText(search, onPatternFault)).toBeNull();
+      expect(onPatternFault).toHaveBeenCalledTimes(1);
+      expect(state().toasts).toHaveLength(toasts.length + 2);
+    } finally {
+      handle.dispose();
+    }
+  });
+
   it('tracks textDrafts dirty state and clears hasUnsavedChanges when undoing back to clean depth', async () => {
     const mockClient = createShelfClient();
     const handle = createStudioStore({

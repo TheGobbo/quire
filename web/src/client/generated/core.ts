@@ -1242,7 +1242,13 @@ export type DiffMark = {
  * tables prefix row (0 for headers, 1-based body) and column. Remaining indices follow
  * inline children. Titles and captions add no inline indices.
  */
-leaf?: Array<number>, start: number, end: number, };
+leaf?: Array<number>, start: number, end: number, 
+/**
+ * What this leaf's part of the change becomes, when a pattern crosses leaves or takes in a
+ * line break. Text it puts back stays in the leaf it was caught in, and a break that becomes
+ * a space stays a break. Absent, the first leaf takes the whole result.
+ */
+after?: string, };
 
 export type DiffSegment = { text: string, after?: string, rule?: SmartRule, 
 /**
@@ -2515,7 +2521,12 @@ export type ReplaceOptions = { case_sensitive: boolean, include_titles: boolean,
 /**
  * Match only where the find text is not glued to a letter or digit on a word edge.
  */
-whole_word?: boolean, samples?: SampleWindow, 
+whole_word?: boolean, 
+/**
+ * Read the find text as a regular expression, and `$1`, `$name` and `$$` in the replacement
+ * as its groups and a dollar sign.
+ */
+regex?: boolean, samples?: SampleWindow, 
 /**
  * Match each placement of a shared image caption independently.
  */

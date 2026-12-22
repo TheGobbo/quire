@@ -1,6 +1,7 @@
 import { ChevronDown, ChevronRight, Image as ImageIcon, Type } from '@/ui/icons';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type {
+  QuireError,
   ReplaceReport,
   ReplaceTextOptions,
   SmartTypographyOptions,
@@ -65,7 +66,14 @@ interface FindScanData {
   rescanScope: RescanScope;
 }
 
-type ScanData = (SmartScanData | FindScanData) & { silent: boolean };
+/** The engine refused the pattern itself, so there is nothing to review. */
+interface FaultyFindData {
+  kind: 'fault';
+  query: FindQuery;
+  fault: QuireError;
+}
+
+type ScanData = (SmartScanData | FindScanData | FaultyFindData) & { silent: boolean };
 
 interface LoadedNodePage {
   scanKey: string;
@@ -138,7 +146,7 @@ export function TextDiffReviewBody({
   }, []);
 
   const {
-    enabledRules, findQuery, replaceText: replacement, caseSensitive, wholeWord, includeTitles,
+    enabledRules, findQuery, replaceText: replacement, caseSensitive, wholeWord, regex, includeTitles,
     rescanToken, rescanNodeId,
   } = editTool;
   const request = useMemo(() => {
@@ -151,14 +159,14 @@ export function TextDiffReviewBody({
     return {
       mode,
       query: {
-        scopeNodeIds, find: findQuery, replace: replacement, caseSensitive, wholeWord, includeTitles,
+        scopeNodeIds, find: findQuery, replace: replacement, caseSensitive, wholeWord, regex, includeTitles,
         captionPlacements: true,
       },
       rescanToken,
     } as const;
   }, [
     structure, scopeNodeIds, mode, enabledRules, findQuery, replacement, caseSensitive, wholeWord,
-    includeTitles, rescanToken,
+    regex, includeTitles, rescanToken,
   ]);
 
   const dryRun = useSingleFlightDryRun<
@@ -184,11 +192,13 @@ export function TextDiffReviewBody({
           rescanScope: arg.rescanScope,
         };
       }
+      let fault: QuireError | undefined;
       const report = await replaceText({
         ...arg.query,
         dryRun: true,
         samples: { limit: 0 },
-      });
+      }, (error) => { fault = error; });
+      if (fault) return { kind: 'fault', silent: arg.silent, query: arg.query, fault };
       if (!report) return null;
       return {
         kind: 'find',
@@ -247,7 +257,11 @@ export function TextDiffReviewBody({
   }, [mode, request, rescanToken, rescanNodeId, manualRescan, run, reset, cancel]);
 
   // Matching only the first ID cannot distinguish a book from its opening chapter.
-  const scan = request && dryRun.data?.query === request.query ? dryRun.data : null;
+  const reply = request && dryRun.data?.query === request.query ? dryRun.data : null;
+  const scan = reply?.kind === 'fault' ? null : reply;
+  // The next keystroke's answer replaces the fault, so it does not blink while that scan runs.
+  const fault = findQuery && regex && dryRun.data?.kind === 'fault' ? dryRun.data.fault : undefined;
+  const faultLabel = fault && t('edit.patternFault');
 
   useReviewSummary(scan?.silent ? undefined : scan?.report);
 
@@ -759,6 +773,7 @@ export function TextDiffReviewBody({
     const flags: string[] = [];
     if (editTool.caseSensitive) flags.push('Aa');
     if (editTool.wholeWord) flags.push('ab');
+    if (editTool.regex) flags.push('.*');
     if (editTool.includeTitles) flags.push('T');
     const pairText = `${visibleWhitespace(editTool.findQuery)} → ${visibleWhitespace(editTool.replaceText)}`;
     return flags.length > 0 ? `${pairText} · ${flags.join(' ')}` : pairText;
@@ -769,6 +784,7 @@ export function TextDiffReviewBody({
     editTool.replaceText,
     editTool.caseSensitive,
     editTool.wholeWord,
+    editTool.regex,
     editTool.includeTitles,
     t,
     formatNumber,
@@ -801,6 +817,7 @@ export function TextDiffReviewBody({
           position={preceding + hitIndex + 1}
           total={totalRawChanges}
           pending={dryRun.pending || (previewId !== null && !complete)}
+          fault={faultLabel}
           busy={applying || !scanCurrent}
           excluded={skippedSet}
           marks={marks}
@@ -817,14 +834,14 @@ export function TextDiffReviewBody({
           <span className={styles.excludedNote} role="status">{t('edit.includesExcluded')}</span>
         )
       }
-      rules={<EditRulesPane tool={mode} report={scan?.report} pending={dryRun.pending} />}
+      rules={<EditRulesPane tool={mode} report={scan?.report} fault={fault} pending={dryRun.pending} />}
       rulesSummary={ruleLineSummary}
       primaryAction={
         <QButton
           variant="primary"
           size="sm"
           disabled={applyDisabled}
-          title={includedCount === 0 ? t('edit.noChanges') : undefined}
+          title={includedCount === 0 ? faultLabel ?? t('edit.noChanges') : undefined}
           testId={mode === 'smart' ? 'btn-smart-apply' : 'btn-replace-apply'}
           onClick={() => applyScope(undefined, editTool.scope === 'manuscript' && skippedCount === 0)}
         >
@@ -874,7 +891,9 @@ export function TextDiffReviewBody({
         isGroupRow={isGroupRow}
         renderStickyGroup={(row) => row.kind === 'group' && renderGroupRow(row, true)}
         empty={
-          dryRun.pending ? (
+          faultLabel ? (
+            faultLabel
+          ) : dryRun.pending ? (
             <QPendingSpinner pending variant="inline" label={t('common.loading')} />
           ) : mode === 'find' && !editTool.findQuery ? (
             t('edit.findPlaceholder')

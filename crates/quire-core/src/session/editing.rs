@@ -17,7 +17,7 @@ use crate::edit::{
     edit_block_text_with_detail, read_chapter_with, replace_text_with_budget,
     smarten::apply_smart_typography_with_budget,
 };
-use crate::error::{ErrorReason, PatternFault, RangeUnit, SessionError, SpecError};
+use crate::error::{ErrorReason, RangeUnit, SessionError, SpecError};
 use crate::images::{
     AssetBatchPayload, AssetBatchRow, AssetBatchRowStatus, AssetBatchStageReport, ImageDiagnostic,
     ImageIntrinsicDims, MAX_IMAGE_ASSET_BYTES, batch_export_names,
@@ -69,6 +69,7 @@ impl From<EditError> for SessionError {
             EditError::Markup(err) => Self::InvalidMarkup(err),
             EditError::InvalidInput(msg) => Self::InvalidInput(msg),
             EditError::Spec(err) => err.into(),
+            EditError::Pattern(err) => err.into(),
             EditError::ArchiveFull(_) => Self::Rejected {
                 reason: ErrorReason::ArchiveSizeLimit,
                 message: error.into_message(),
@@ -1807,6 +1808,7 @@ impl QuireSession {
             case_sensitive,
             include_titles,
             whole_word: false,
+            regex: false,
             samples: SampleWindow::default(),
             skip: None,
             only: None,
@@ -1846,7 +1848,7 @@ impl QuireSession {
                     "find text must not be empty".into(),
                 ));
             }
-            if opts.case_sensitive && find == replace {
+            if opts.case_sensitive && !opts.regex && find == replace {
                 return Ok(ReplaceReport {
                     preceding_match_nodes: None,
                     dry_run,
@@ -2672,7 +2674,7 @@ fn split_error(error: SplitError) -> SessionError {
     match error {
         SplitError::NodeNotFound(id) => SessionError::NodeNotFound(id.0),
         SplitError::Invalid(message) => SessionError::InvalidInput(message),
-        SplitError::InvalidPattern(cause) => SessionError::InvalidPattern(PatternFault(cause)),
+        SplitError::Pattern(error) => error.into(),
         SplitError::OutOfRange(range) => SessionError::OutOfRange(range),
         SplitError::Rejected { reason, message } => SessionError::Rejected { reason, message },
     }

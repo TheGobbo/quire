@@ -1149,6 +1149,7 @@ export class LocalHttpQuireClient implements QuireClient {
       args.scope_node_ids = opts.scopeNodeIds;
     }
     if (opts.wholeWord) args.whole_word = true;
+    if (opts.regex) args.regex = true;
     if (opts.samples) args.samples = opts.samples;
     if (opts.captionPlacements) args.caption_placements = true;
     if (opts.skip) args.skip = opts.skip;

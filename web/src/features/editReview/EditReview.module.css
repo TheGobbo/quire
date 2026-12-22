@@ -217,6 +217,30 @@
   padding-inline: 0;
 }
 
+.findRegex {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--q-space-2);
+  margin-inline-start: var(--q-space-2);
+}
+
+.findRegex > span {
+  color: var(--q-ink-muted);
+  font-size: var(--q-text-xs);
+  font-weight: var(--q-weight-medium);
+}
+
+.findNote {
+  margin: 0;
+  color: var(--q-ink-secondary);
+  font-size: var(--q-text-xs);
+  line-height: var(--q-leading-xs);
+}
+
+.findNote[data-fault] {
+  color: var(--q-danger);
+}
+
 .actionSlot {
   display: contents;
 }
@@ -275,6 +299,12 @@
   min-height: 0;
   max-height: 40%;
   scroll-snap-type: y proximity;
+}
+
+/* The find form is short, and its lower lines hold the options and the reason a pattern fails.
+   Show it whole wherever the list still keeps its totals, a chapter and four changes. */
+.settings:has(.findRuleCard) {
+  max-height: max(40%, calc(100% - 220px));
 }
 
 .settings .scopeRow {

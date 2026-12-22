@@ -1800,6 +1800,27 @@ fn chapter_routes_edit_the_session_and_refuse_pdf_projects() {
         assert_eq!(error["code"], code, "{path} {body}: {resp}");
     }
 
+    // Studio searches through `/mcp`. A pattern fails there in the words a chapter-break rule uses.
+    let fault =
+        |path: &str, body: serde_json::Value| post_json(&state, path, &sid, &body.to_string()).1;
+    let rule = fault(
+        "/api/chapter-breaks",
+        json!({ "rule": { "regex": { "pattern": "(a" } } }),
+    );
+    let search = fault(
+        "/mcp",
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+            "name": "replace_text",
+            "arguments": { "find": "(a", "replace": "", "regex": true, "dry_run": true },
+        } }),
+    );
+    let search = &search["result"]["_meta"]["quire_error"];
+    assert_eq!(rule["reason"], "invalid_pattern");
+    assert_eq!(rule["error"], search["message"]);
+    for field in ["code", "reason", "causes"] {
+        assert_eq!(rule[field], search[field], "{field}");
+    }
+
     let pdf =
         quire_core::impose::generate_calibration_sheet_pdf(&ImpositionSpec::default()).unwrap();
     let (pdf_sid, pdf_srv) = state.create_session().unwrap();

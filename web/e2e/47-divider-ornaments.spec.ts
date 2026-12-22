@@ -288,6 +288,8 @@ test.describe('divider page ornaments', () => {
       await expect(id('assets-ornament-divider-badge-coarse')).toBeVisible();
       await id('remove-ornament-coarse').click();
       await id('confirm-remove-inuse-asset').click();
+      // The row goes first. Until the confirmation closes too, it takes the Escape below.
+      await expect(id('assets-remove-inuse-confirm')).toBeHidden();
       await expect(id('remove-ornament-coarse')).toBeHidden();
       await page.keyboard.press('Escape');
       await expectBackOnOrnament(page);

@@ -1,5 +1,6 @@
 import { formatByteLimit, formatStructuredWarning, humanizeMarkupError } from '@/client/humanizeError';
 import {
+  isPatternFault,
   QuireError,
   type AssetBatchApplyReport,
   type AssetBatchStageReport,
@@ -11,7 +12,7 @@ import {
   type ImageSpecPatch,
   type NodeSummary,
   type QuireClient,
-  type ReplaceTextOptions,
+  type ReplaceReport,
   type SmartTypographyOptions,
   type StagedBatchFilePayload,
   type TextFormat,
@@ -1894,7 +1895,7 @@ export function createEditorSlice(
     deleteBlock: (nodeId, blockIndex) => removeBlocks(nodeId, [blockIndex], false),
     deleteBlocks: (nodeId, indices) => removeBlocks(nodeId, indices, true),
 
-    replaceText: async (opts: ReplaceTextOptions) => {
+    replaceText: async (opts, onPatternFault) => {
       if (!opts.dryRun && hasConflictingTextDraftsForScope(opts.scopeNodeIds, opts.only)) {
         h.pushToast('warn', deps.i18n.t('toast.replaceBlockedByDrafts'));
         return null;
@@ -1907,9 +1908,16 @@ export function createEditorSlice(
             return null;
           }
           const apply = () => client.replaceText(opts);
-          const report = opts.dryRun
-            ? await retryRead(apply, () => gen === get().projectGen && !rt.disposed)
-            : await h.writeBook(client, apply);
+          let report: ReplaceReport;
+          try {
+            report = opts.dryRun
+              ? await retryRead(apply, () => gen === get().projectGen && !rt.disposed)
+              : await h.writeBook(client, apply);
+          } catch (error) {
+            if (!onPatternFault || !isPatternFault(error)) throw error;
+            onPatternFault(error);
+            return null;
+          }
           if (gen !== get().projectGen) return report;
           if (opts.dryRun) {
             await checkReviewVersion(client, gen, report.state_version);

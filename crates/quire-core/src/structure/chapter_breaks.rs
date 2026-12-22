@@ -6,10 +6,10 @@
 
 use std::collections::HashSet;
 
-use crate::error::{ErrorReason, RangeViolation};
+use crate::error::RangeViolation;
 use crate::importer::postprocess::{collapse_inline_ws, is_collapsible_ws, is_invisible_junk};
 
-use regex::{Regex, RegexBuilder};
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 
 use crate::importer::outline::split_heading_title_and_footnotes;
@@ -17,9 +17,10 @@ use crate::model::work::{
     chapter_label_words, is_cjk_numeral, is_roman_numeral, is_word_numeral, normalize_chapter_char,
 };
 use crate::model::{Block, Inline, LiteraryNode, NodeId, TextAlign, Work, count_inline_words};
+use crate::pattern;
 use crate::policy::{
     DEFAULT_SPLIT_MAX_CHARS, MAX_IMPORT_NODES, MAX_SPLIT_CANDIDATES, MAX_SPLIT_PATTERN_CHARS,
-    MAX_SPLIT_REGEX_COMPILED_BYTES, MAX_SPLIT_REGEX_DFA_BYTES, MAX_TITLE_CHARS,
+    MAX_TITLE_CHARS,
 };
 use crate::structure::split::{
     PointError, PointShape, SplitChapterUnavailableReason, SplitError, block_word_prefix,
@@ -257,13 +258,8 @@ impl Matcher {
                 case_sensitive,
             } => {
                 check_pattern_len("pattern", pattern, pattern.is_empty())?;
-                let regex = RegexBuilder::new(pattern)
-                    .case_insensitive(!case_sensitive)
-                    .size_limit(MAX_SPLIT_REGEX_COMPILED_BYTES)
-                    .dfa_size_limit(MAX_SPLIT_REGEX_DFA_BYTES)
-                    .build()
-                    .map_err(regex_error)?;
-                Self::Regex(regex)
+                let regex = pattern::compile(pattern, *case_sensitive);
+                Self::Regex(regex.map_err(SplitError::Pattern)?)
             }
         })
     }
@@ -314,29 +310,6 @@ fn check_pattern_len(what: &str, text: &str, blank: bool) -> Result<(), SplitErr
         ));
     }
     Ok(())
-}
-
-/// One line naming what is wrong with a pattern. The regex crate's own message draws the
-/// pattern with a caret under the fault across several lines; only its closing `error:` line
-/// is kept.
-fn regex_error(error: regex::Error) -> SplitError {
-    match error {
-        regex::Error::CompiledTooBig(_) => SplitError::Rejected {
-            reason: ErrorReason::PatternTooComplex,
-            message: format!(
-                "pattern compiles past the {MAX_SPLIT_REGEX_COMPILED_BYTES}-byte limit"
-            ),
-        },
-        other => {
-            let full = other.to_string();
-            let cause = full
-                .lines()
-                .rev()
-                .find_map(|line| line.trim().strip_prefix("error:"))
-                .map_or_else(|| full.lines().next().unwrap_or_default(), str::trim);
-            SplitError::InvalidPattern(cause.to_owned())
-        }
-    }
 }
 
 /// One block a rule matched, before availability is known.
@@ -815,6 +788,7 @@ fn numeral_then_tail(rest: &str) -> bool {
 mod tests {
     use super::*;
     use crate::model::NodeKind;
+    use crate::pattern::PatternError;
 
     fn text(s: &str) -> Vec<Inline> {
         vec![Inline::Text(s.into())]
@@ -1158,25 +1132,14 @@ mod tests {
             assert_eq!(range.got, got as f64);
             assert_eq!(range.max, MAX_SPLIT_PATTERN_CHARS as f64);
         }
-        for pattern in ["(a{1,100}){1,100}", r"(?:\w{100}){100}"] {
-            let SplitError::Rejected { reason, message } =
-                refusal(&work, regex(pattern.into()), None)
-            else {
-                panic!("{pattern} is rejected");
-            };
-            assert_eq!(reason, ErrorReason::PatternTooComplex, "{pattern}");
-            assert!(!message.contains(pattern), "{message}");
-        }
-        // The engine's cause is one line of its own, without the pattern drawn above a caret.
-        for (pattern, want) in [("(unclosed", "unclosed group"), ("a{2,1}", "invalid")] {
-            let SplitError::InvalidPattern(cause) = refusal(&work, regex(pattern.into()), None)
-            else {
-                panic!("{pattern} is not a regular expression");
-            };
-            assert!(cause.contains(want), "{cause}");
-            assert!(!cause.contains('\n'), "{cause}");
-            assert!(!cause.contains(pattern), "{cause}");
-        }
+        assert_eq!(
+            refusal(&work, regex(r"(?:\w{100}){100}".into()), None),
+            SplitError::Pattern(PatternError::TooComplex)
+        );
+        assert_eq!(
+            refusal(&work, regex("(unclosed".into()), None),
+            SplitError::Pattern(PatternError::Invalid("unclosed group".into()))
+        );
         for (rule, field) in [
             (
                 ChapterBreakRule::StartsWith {
