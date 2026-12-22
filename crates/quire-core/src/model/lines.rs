@@ -414,7 +414,7 @@ pub fn expanded_tabs_len(line: &str) -> usize {
 }
 
 /// [`expand_tabs`] for text that starts at `column` of its line; `column` ends past it.
-fn expand_tabs_from<'a>(text: &'a str, column: &mut usize) -> Cow<'a, str> {
+pub(crate) fn expand_tabs_from<'a>(text: &'a str, column: &mut usize) -> Cow<'a, str> {
     if !text.contains('\t') {
         *column += text.chars().count();
         return Cow::Borrowed(text);

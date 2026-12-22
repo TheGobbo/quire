@@ -151,6 +151,40 @@ test.describe('Find and Replace by pattern', () => {
     await expect(block.locator('br')).toHaveCount(1);
   });
 
+  test('groups that change places keep their readings and italics, and a pattern that changes nothing keeps Redo', async ({ page }) => {
+    const kana = '<ruby>生<rt>せい</rt></ruby> <ruby>生<rt>なま</rt></ruby>';
+    await openBook(page, DESKTOP, `# Kana\n\n${kana}\n\nWarm *warm* glue.\n`);
+    const id = (name: string) => page.getByTestId(name);
+    const paper = id('proofing-paper');
+    await id('ribbon-find').fill(String.raw`(\w+) (\w+)`);
+    await searchByPattern(page);
+    await id('ribbon-find-replace').click();
+    await id('input-replace-text').fill('$2 $1');
+    await id('text-result-view').getByRole('radio', { name: 'After', exact: true }).click();
+    await expect(paper.locator('rt')).toHaveText(['なま', 'せい']);
+    await expect(paper.locator('em')).toHaveText('warm');
+    await expect(paper).toContainText('warm Warm glue.');
+    await expectCleanAudit(page);
+    await id('btn-replace-apply').click();
+    await expect(id('find-replace-dialog')).toBeHidden();
+    const readings = id('block-card-1-0').locator('rt');
+    await expect(readings).toHaveText(['なま', 'せい']);
+    await expect(id('block-card-1-1')).toContainText('warm Warm glue.');
+    await expect(id('block-card-1-1').locator('em')).toHaveText('warm');
+    await id('btn-undo').click();
+    await expect(readings).toHaveText(['せい', 'なま']);
+
+    // The search still finds both. Neither is a change, so there is nothing to apply or to undo.
+    await expect(id('ribbon-find-count')).toHaveText('1 of 2');
+    await id('ribbon-find-replace').click();
+    await id('input-replace-text').fill('$1 $2');
+    await expect(id('find-replace-dialog')).toContainText('No matching changes.');
+    await expect(id('btn-replace-apply')).toBeDisabled();
+    await id('btn-edit-review-close').click();
+    await id('btn-redo').click();
+    await expect(readings).toHaveText(['なま', 'せい']);
+  });
+
   // The build must follow the direction of the book, whatever the language of the interface.
   for (const [dir, front, passage] of [
     ['ltr', '', `She read it twice: "Bring the *warm glue, the bone folder and the long needle that hangs behind the door of

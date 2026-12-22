@@ -1,6 +1,7 @@
 import { ChevronDown, ChevronRight, Image as ImageIcon, Type } from '@/ui/icons';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type {
+  ChangeOccurrence,
   QuireError,
   ReplaceReport,
   ReplaceTextOptions,
@@ -18,6 +19,7 @@ import {
   buildContainerPathMap,
   buildOccurrenceList,
   buildReviewGroups,
+  chapterOccurrences,
   collectOccurrenceKeys,
   excludedReviewNodes,
   extractSampleOccurrences,
@@ -31,13 +33,14 @@ import {
   sharedCaptionNodes,
   skippedNodeIds,
   SMART_RULES,
+  unlistedChanges,
   visibleWhitespace,
 } from './editReviewModel';
 import { useEditScopeIds, useReviewSummary } from './EditScope';
 import { EditRulesPane } from './EditRulesPane';
 import { ProofingPreview } from './ProofingPreview';
 import { type ProofingReviewBodyProps, ProofingDraftsNote, ProofingReviewFrame, ProofingReviewList } from './ProofingReviewFrame';
-import { useReviewList, useReviewRange, useRevealHit } from './proofingReviewHooks';
+import { useReviewList, useReviewRange, useRevealHit, useTickedSamples } from './proofingReviewHooks';
 import styles from './EditReview.module.css';
 
 const GROUP_PAGE_SIZE = 20;
@@ -287,12 +290,16 @@ export function TextDiffReviewBody({
       nodeId: number,
       offset: number,
       limit = GROUP_PAGE_SIZE,
+      skip?: ChangeOccurrence[],
     ): Promise<{ samples: TypographyDiffSample[]; total: number } | null> => {
       if (!scan) return null;
       if (!groupById.has(nodeId)) return { samples: [], total: 0 };
       // Narrowing a scan can expand a part or require extra caption overrides.
       const keepScope = groupById.get(nodeId)?.isContainer || sharedCaptions.has(nodeId);
       const scopeNodeIds = keepScope ? scan.query.scopeNodeIds : [nodeId];
+      // `skip` is in reading order, and only the blocks it names are read.
+      const blocks = skip && { block_start: skip[0]!.block_index, block_end: skip.at(-1)!.block_index! + 1 };
+      const samples = { node_id: nodeId, offset, limit, ...blocks };
       let res: TypographyCleanReport | ReplaceReport | null;
       if (scan.kind === 'smart') {
         if (scan.query.rules && scan.query.rules.length === 0) return { samples: [], total: 0 };
@@ -300,14 +307,16 @@ export function TextDiffReviewBody({
           ...scan.query,
           scopeNodeIds,
           dryRun: true,
-          samples: { node_id: nodeId, offset, limit },
+          samples,
+          skip,
         });
       } else {
         res = await replaceText({
           ...scan.query,
           scopeNodeIds,
           dryRun: true,
-          samples: { node_id: nodeId, offset, limit },
+          samples,
+          skip,
         });
       }
       if (!res || res.state_version !== scan.state_version) return null;
@@ -456,7 +465,7 @@ export function TextDiffReviewBody({
     return () => { cancelled = true; };
   }, [scanKey, previewId, fetchNodeSamples, complete]);
 
-  const hits = useMemo(() => complete ? samples.flatMap(extractSampleOccurrences) : [], [complete, samples]);
+  const hits = useMemo(() => complete ? chapterOccurrences(samples) : [], [complete, samples]);
   const chosen = hits.findIndex((item) => item.key === editTool.currentOccurrenceKey);
   const hitIndex = chosen >= 0 ? chosen : target?.last ? hits.length - 1 : 0;
   const hit = hits[hitIndex];
@@ -476,8 +485,12 @@ export function TextDiffReviewBody({
     patchEditTool({ currentOccurrenceKey: null });
   };
   const skippedSet = useMemo(() => new Set(editTool.skippedKeys), [editTool.skippedKeys]);
-  const marks = useMemo(() => buildChapterMarks(samples ?? [], previewId, hit?.key ?? null, skippedSet),
-    [samples, previewId, hit?.key, skippedSet]);
+  const readWithout = useCallback((offset: number, skip: ChangeOccurrence[]) =>
+    fetchNodeSamples(skip[0]!.node_id, offset, NODE_PAGE_SIZE, skip), [fetchNodeSamples]);
+  const ticked = useTickedSamples(samples, skippedSet, readWithout);
+  const marks = useMemo(() => buildChapterMarks(ticked ?? [], previewId, hit?.key ?? null, skippedSet),
+    [ticked, previewId, hit?.key, skippedSet]);
+  const unlisted = useMemo(() => new Map(samples?.map((s) => [s.block_index, unlistedChanges(s)])), [samples]);
   const containerPaths = useMemo(
     () => buildContainerPathMap(structure?.tree ?? []),
     [structure?.tree],
@@ -495,7 +508,7 @@ export function TextDiffReviewBody({
     return map;
   }, [diagnostics?.chapters, t]);
 
-  // Build flattened virtualized tree rows (`group` / `loading` / `change` / `more`).
+  // Build flattened virtualized tree rows (`group` / `loading` / `change` / `unlisted` / `more`).
   const treeRows = useMemo<ReviewTreeRow[]>(() => {
     const rows: ReviewTreeRow[] = [];
     const skippedCounts = new Map<number, number>();
@@ -531,6 +544,10 @@ export function TextDiffReviewBody({
             item,
             skipped: skippedSet.has(item.key),
           });
+        }
+        const count = unlistedChanges(sample);
+        if (count > 0) {
+          rows.push({ kind: 'unlisted', key: `unlisted-${g.nodeId}-${sample.block_index ?? 'title'}`, count });
         }
       }
       if (page.loading) {
@@ -814,13 +831,14 @@ export function TextDiffReviewBody({
           visible={!slots.compact || preview}
           hit={hit}
           version={scan?.state_version}
-          position={preceding + hitIndex + 1}
+          position={preceding + (hit?.position ?? 0)}
           total={totalRawChanges}
           pending={dryRun.pending || (previewId !== null && !complete)}
           fault={faultLabel}
           busy={applying || !scanCurrent}
           excluded={skippedSet}
           marks={marks}
+          unlisted={unlisted}
           onPick={pick}
           onToggle={toggleSkipOccurrence}
           onStep={step}
@@ -909,6 +927,13 @@ export function TextDiffReviewBody({
             return (
               <div className={styles.moreRow}>
                 <QPendingSpinner pending variant="inline" label={t('common.loading')} />
+              </div>
+            );
+          }
+          if (row.kind === 'unlisted') {
+            return (
+              <div className={`${styles.moreRow} ${styles.unlisted}`}>
+                {t('replaceSource.moreOmitted', { count: formatNumber(row.count, 0) })}
               </div>
             );
           }

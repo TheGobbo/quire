@@ -1,5 +1,6 @@
 //! The lowest-resolution use can change when a landscape image becomes a portrait.
-//! Measure both files against the same set of printed figures and artwork slots.
+//! Measure both files against the same printed figures, and each against the artwork slots that
+//! print with the files of its side.
 
 use std::cell::LazyCell;
 use std::collections::{BTreeMap, HashMap};
@@ -95,31 +96,32 @@ pub(crate) fn measure_batch_dpi<'a>(
         {
             continue;
         }
-        visit_artwork(
-            book,
-            &nodes,
-            continued.get(&book.id).unwrap_or(&Default::default()),
-            ArtworkUse::Review {
-                overrides: &project.image_overrides,
-                readable: &|id| {
-                    resolve_asset(id, &work.assets, &project.custom_assets)
-                        .is_some_and(|asset| asset.cached_intrinsic_dims().is_ok())
+        // Artwork that does not load leaves a divider to its title and ornament, so repairing it can
+        // end the only use of an ornament. Each side prints from the files it has.
+        for after in [false, true] {
+            let staged = |id: &AssetId| replacements.get(id).copied().filter(|_| after);
+            visit_artwork(
+                book,
+                &nodes,
+                continued.get(&book.id).unwrap_or(&Default::default()),
+                ArtworkUse::Review {
+                    overrides: &project.image_overrides,
+                    readable: &|id| {
+                        staged(id)
+                            .or_else(|| resolve_asset(id, &work.assets, &project.custom_assets))
+                            .is_some_and(|asset| asset.cached_intrinsic_dims().is_ok())
+                    },
                 },
-            },
-            &|| LazyCell::force(&ancestors),
-            &mut |id, inspect| {
-                if let Some((original, replacement, row)) = targets.get_mut(id)
-                    && let Some(before) = inspect(original)
-                {
-                    record(row, false, &before);
-                    if row.status == AssetBatchRowStatus::Unchanged {
-                        record(row, true, &before);
-                    } else if let Some(after) = inspect(replacement) {
-                        record(row, true, &after);
+                &|| LazyCell::force(&ancestors),
+                &mut |id, inspect| {
+                    if let Some((original, replacement, row)) = targets.get_mut(id)
+                        && let Some(diag) = inspect(if after { replacement } else { original })
+                    {
+                        record(row, after, &diag);
                     }
-                }
-            },
-        );
+                },
+            );
+        }
     }
     Ok(())
 }

@@ -155,11 +155,16 @@ describe('LocalHttpQuireClient', () => {
       .mockResolvedValueOnce(refuse({ code: 'unsupported_for_pdf', message: 'pages are fixed' }))
       .mockResolvedValue(new Response(null, { status: 204 })));
     const search = () => client.replaceText({
-      find: '(', replace: '', caseSensitive: false, regex: true, includeTitles: true, dryRun: true,
+      find: '(', caseSensitive: false, regex: true, includeTitles: true, dryRun: true,
     }).catch((error: unknown) => error);
     try {
       await client.init();
       const invalid = await search();
+      const [, request] = vi.mocked(fetch).mock.lastCall!;
+      expect(JSON.parse(String(request!.body)).params).toEqual({
+        name: 'replace_text',
+        arguments: { find: '(', case_sensitive: false, regex: true, include_titles: true, dry_run: true },
+      });
       expect(invalid).toMatchObject({
         code: 'invalid_input', detail: { reason: 'invalid_pattern', causes: ['unclosed group'] },
       });
@@ -988,6 +993,7 @@ describe('LocalHttpQuireClient', () => {
   it('drops cached compiled PDFs after every apply that changes the book', async () => {
     const tools: string[] = [];
     let compiles = 0;
+    let changes = 0;
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       if (url.endsWith('/mcp') && init?.method === 'DELETE') {
@@ -1009,7 +1015,9 @@ describe('LocalHttpQuireClient', () => {
       const name = req.params?.name ?? '';
       tools.push(name);
       if (name === 'compile_book') compiles += 1;
-      const payload = name === 'compile_book' ? { download_url: `/api/files/pdf-${compiles}` } : { state_version: 1 };
+      const payload = name === 'compile_book'
+        ? { download_url: `/api/files/pdf-${compiles}` }
+        : { state_version: 1, replacements: changes, substitutions: changes };
       return jsonResponse({
         jsonrpc: '2.0',
         id: req.id,
@@ -1041,6 +1049,27 @@ describe('LocalHttpQuireClient', () => {
       await client.getCompiledPdf(1);
       expect(compiles).toBe(3);
       expect(tools).toContain('apply_replace_manuscript');
+
+      const edits = [
+        (dryRun: boolean) => client.replaceText({
+          find: '(a)', replace: '$1', regex: true, caseSensitive: false, includeTitles: false, dryRun,
+        }),
+        (dryRun: boolean) => client.applySmartTypography({ dryRun }),
+      ];
+      for (const edit of edits) {
+        const compiled = compiles;
+        // Neither a preview nor an apply that changes nothing touches the compiled book.
+        changes = 1;
+        await edit(true);
+        changes = 0;
+        await edit(false);
+        await client.getCompiledPdf(1);
+        expect(compiles).toBe(compiled);
+        changes = 1;
+        await edit(false);
+        await client.getCompiledPdf(1);
+        expect(compiles).toBe(compiled + 1);
+      }
       await client.dispose();
     } finally {
       vi.unstubAllGlobals();

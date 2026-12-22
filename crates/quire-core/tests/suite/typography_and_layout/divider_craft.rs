@@ -662,6 +662,99 @@ fn divider_ornament_resolution_follows_the_dividers_that_print_it() {
     }
 }
 
+/// A batch can repair the artwork of the one divider that showed its title and replace the ornament
+/// printed there. Before and After follow the files each of them has.
+#[test]
+fn a_repaired_divider_plate_ends_the_use_of_its_ornament_after_the_batch() {
+    let stamp = AssetId("stamp.png".into());
+    let mut assets = AssetStore::default();
+    assets.insert(stamp.0.clone(), "image/png", common::make_png(32, 32));
+    let plate = assets.insert("plate.png", "image/png", common::make_png(1200, 1600));
+    let bad = assets.insert("bad.png", "image/png", b"not a picture".to_vec());
+    let new_plate = common::make_png(1200, 1601);
+    let (old_stamp, new_stamp) = (common::make_png(32, 32), common::make_png(64, 64));
+    // The inner divider, the files of the batch, and the resolution of the ornament.
+    for (inner, files, before, after) in [
+        (
+            Some(&plate),
+            vec![(&bad, &new_plate), (&stamp, &new_stamp)],
+            Some(40.0),
+            None,
+        ),
+        (
+            Some(&plate),
+            vec![(&bad, &new_plate), (&stamp, &old_stamp)],
+            Some(40.0),
+            None,
+        ),
+        (
+            Some(&plate),
+            vec![(&stamp, &new_stamp)],
+            Some(40.0),
+            Some(80.0),
+        ),
+        // The inner divider still shows its title.
+        (
+            None,
+            vec![(&bad, &new_plate), (&stamp, &new_stamp)],
+            Some(40.0),
+            Some(80.0),
+        ),
+    ] {
+        let Some(mut session) = common::make_session(divided_work(assets.clone()), true) else {
+            return;
+        };
+        let settings = TypographyPatch {
+            divider_ornament_asset: Some(Some(stamp.clone())),
+            divider_ornament_height_mm: Some(20.32),
+            divider_page_assets: BTreeMap::from([
+                (NodeId(10), Some(bad.clone())),
+                (NodeId(20), inner.cloned()),
+            ]),
+            ..Default::default()
+        };
+        session.set_typography(1, settings).unwrap();
+        let files: Vec<_> = (files.into_iter())
+            .map(|(id, bytes)| StagedBatchFileInput {
+                filename: id.0.clone(),
+                bytes: bytes.clone(),
+                mime: None,
+                declared_size_bytes: None,
+            })
+            .collect();
+        let review = session
+            .stage_book_asset_batch(AssetBatchPayload::Files(files), None)
+            .unwrap();
+        let row = |id: &AssetId| {
+            (review.rows.iter()).find(|row| row.matched_asset_id.as_ref() == Some(id))
+        };
+        let ornament = row(&stamp).unwrap();
+        assert_eq!((ornament.dpi_before, ornament.dpi_after), (before, after));
+        assert_eq!(ornament.severity_after.is_some(), after.is_some());
+        if let Some(repaired) = row(&bad) {
+            let severity = (repaired.severity_before, repaired.severity_after);
+            assert_eq!(
+                severity,
+                (Some(DpiSeverity::Critical), Some(DpiSeverity::Ok))
+            );
+            assert!(repaired.dpi_before.is_none() && repaired.dpi_after.is_some());
+        }
+
+        // The compiled book agrees with both sides.
+        let printed = |session: &mut QuireSession| {
+            let compiled = session.compile_and_inspect(1).unwrap();
+            let mut rows = compiled.image_warnings.into_iter();
+            rows.find(|d| d.role == ImageRole::DividerOrnament)
+                .and_then(|d| d.effective_dpi)
+        };
+        assert_eq!(printed(&mut session), before);
+        session
+            .apply_book_asset_batch(&review.batch_id, None, None)
+            .unwrap();
+        assert_eq!(printed(&mut session), after);
+    }
+}
+
 /// A divider setting takes the values inside its bounds and refuses the rest without changing the
 /// book. An ornament has to be in the project, a blank ID or `null` clears it, and an omitted key
 /// keeps it.

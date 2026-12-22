@@ -23,7 +23,10 @@ fn may_need_cjk_fonts(cmd: &CoreCommand) -> bool {
                 new_text: Some(text),
                 ..
             }
-            | EditTextCommand::Replace { replace: text, .. },
+            | EditTextCommand::Replace {
+                replace: Some(text),
+                ..
+            },
         )
         | CoreCommand::OrganizeLiterary(
             OrganizeLiteraryCommand::Group { title: text, .. }

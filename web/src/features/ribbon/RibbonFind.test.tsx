@@ -164,7 +164,8 @@ describe('RibbonFind', () => {
     expect(Array.from(host.querySelectorAll('mark'), (mark) => mark.textContent)).toEqual(['12-14', '3-9']);
     expect(byId('ribbon-find-options').hasAttribute('data-active')).toBe(true);
     expect(store.getState().editTool.nodeMatchCounts).toEqual({ 1: 2 });
-    expect(new Set(search.mock.calls.map(([opts]) => opts.replace))).toEqual(new Set(['…']));
+    // The search leaves the replacement out, whatever the field in Proofing holds.
+    expect(new Set(search.mock.calls.map(([opts]) => opts.replace))).toEqual(new Set([undefined]));
 
     await click('ribbon-find-reset-options');
     await scan();
@@ -176,6 +177,34 @@ describe('RibbonFind', () => {
     expect((byId('input-replace-text') as HTMLInputElement).value).toBe('$2-$1');
     expect(search.mock.lastCall![0]).toMatchObject({ regex: true, replace: '$2-$1' });
   });
+
+  it('finds every match, though Proofing lists only what the replacement changes', async () => {
+    const { byId, click, scan, host, store } = await mount('# Book\n\nInk and an Arch');
+    act(() => store.getState().patchEditTool({ findQuery: 'a', replaceText: 'a' }));
+    await scan();
+    expect(byId('ribbon-find-count').textContent).toBe('1 of 3');
+    expect(Array.from(host.querySelectorAll('mark'), (mark) => mark.textContent)).toEqual(['a', 'a', 'A']);
+
+    await click('ribbon-find-replace');
+    await scan();
+    expect(byId('proof-position').textContent).toBe('1 / 1');
+    expect(byId('edit-occ-check-1-0-2')).not.toBeNull();
+    act(() => store.getState().patchEditTool({ replaceText: '$0', regex: true }));
+    await scan();
+    expect(byId('find-replace-dialog').textContent).toContain('No matching changes.');
+    expect(byId('btn-replace-apply').matches(':disabled, [aria-disabled="true"]')).toBe(true);
+  });
+
+  it('keeps the place of a match behind a block with more matches than a report lists', async () => {
+    const { byId, click, scan, store } = await mount(`# Ink\n\n${'o'.repeat(20_050)}\n\nwood`);
+    act(() => store.getState().patchEditTool({ findQuery: 'o' }));
+    await scan();
+    expect(byId('ribbon-find-count').textContent).toBe('1 of 20,052');
+    await click('ribbon-find-prev');
+    expect(store.getState().editTool.currentOccurrenceKey).toBe('1:1:1');
+    expect(byId('ribbon-find-count').textContent).toBe('20,052 of 20,052');
+    expect(store.getState().editTool.activeChapterMarks[0]).toHaveLength(20_000);
+  }, 30_000);
 
   it('explains an unfinished pattern beside the field and raises no notice', async () => {
     const { byId, click, toggle, scan, host, store } = await mount('# Pages\n\nPage 12, page 14 and page (x).');

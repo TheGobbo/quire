@@ -2687,7 +2687,7 @@ fn contract_bounds_stale_preview_splits_images_and_special_pages() {
         .execute(CoreCommand::EditText(EditTextCommand::Replace {
             scope_node_ids: None,
             find: "bindery".into(),
-            replace: "atelier".into(),
+            replace: Some("atelier".into()),
             options: ReplaceOptions {
                 caption_placements: false,
                 case_sensitive: true,
@@ -3650,6 +3650,88 @@ fn selecting_a_part_title_preserves_its_children_and_round_trips_through_history
         session.redo().unwrap();
         check(&session, "Part…");
     }
+}
+
+/// A match can come back exactly as it was, all of it put back or one space for one space. That is
+/// no edit: Redo, the state version and the compiled book survive it.
+#[test]
+fn a_replacement_that_leaves_the_text_as_it_was_keeps_redo_and_the_compiled_book() {
+    use quire_core::command::{CoreOutput, EditTextCommand};
+    use quire_core::edit::{ReplaceOptions, parse_inlines_markup};
+
+    let mut work = make_flat_work(1, 1);
+    let markup = "Sewn on <i>five</i> cords,<br/>then <b>glued</b>.<fn>Wheat paste.</fn>";
+    let content = parse_inlines_markup(markup).unwrap();
+    work.tree[0].blocks = vec![Block::paragraph(content)];
+    let mut session = common::make_session(work, true).unwrap();
+    session
+        .replace_text(None, "five", "six", true, false, false)
+        .unwrap();
+    session.undo().unwrap();
+    session.compile_and_inspect(1).unwrap();
+
+    let state = |session: &QuireSession| {
+        (
+            session.state_version(),
+            (session.undo_depth(), session.redo_depth()),
+            session.compiled_pdf(1).map(<[u8]>::to_vec),
+            session.project().unwrap().work().unwrap().tree[0]
+                .blocks
+                .clone(),
+        )
+    };
+    let before = state(&session);
+    assert_eq!(before.1, (0, 1));
+    assert!(before.2.is_some());
+    for (find, replace, regex) in [
+        ("(.+)", Some("$0"), true),
+        ("(.+)", Some("$1"), true),
+        (r"(\w+) (\w+)", Some("$1 $2"), true),
+        (r"\s+", Some(" "), true),
+        (" ", Some(" "), false),
+        ("five", Some("five"), false),
+        // A search on its way to a replacement changes nothing either.
+        (r"\w+", None, true),
+    ] {
+        for dry_run in [true, false] {
+            let result = session.execute(CoreCommand::EditText(EditTextCommand::Replace {
+                scope_node_ids: None,
+                find: find.into(),
+                replace: replace.map(Into::into),
+                options: ReplaceOptions {
+                    caption_placements: false,
+                    case_sensitive: true,
+                    include_titles: true,
+                    whole_word: false,
+                    regex,
+                    samples: Default::default(),
+                    skip: None,
+                    only: None,
+                },
+                dry_run,
+                expected_state_version: Some(before.0),
+            }));
+            match result {
+                Ok(CoreOutput::TextReplaced(report)) => {
+                    assert!(report.matches > 0, "{find}");
+                    assert_eq!(report.replacements, 0, "{find}");
+                    assert_eq!(report.samples.is_empty(), replace.is_some(), "{find}");
+                    assert_eq!(report.state_version, before.0);
+                }
+                Err(SessionError::InvalidInput(_)) if replace.is_none() && !dry_run => {}
+                other => panic!("{find}: {:?}", other.err()),
+            }
+            assert!(state(&session) == before, "{find} -> {replace:?}");
+        }
+    }
+
+    // A match that changes is an edit again.
+    let report = session
+        .replace_text(None, "five", "5", true, false, false)
+        .unwrap();
+    assert_eq!((report.matches, report.replacements), (1, 1));
+    assert_eq!((session.undo_depth(), session.redo_depth()), (1, 0));
+    assert!(session.state_version() > before.0 && session.compiled_pdf(1).is_none());
 }
 
 #[test]

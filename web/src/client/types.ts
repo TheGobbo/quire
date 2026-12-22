@@ -118,6 +118,7 @@ export type {
   CraftPreset,
   CreepMode,
   DiffMark,
+  DiffRun,
   DiffSegment,
   DpiSeverity,
   DropCapStyle,
@@ -340,7 +341,8 @@ export interface ReplaceTextOptions {
   captionPlacements?: boolean;
   scopeNodeIds?: number[];
   find: string;
-  replace: string;
+  /** Left out, this is a search: the report lists every match, and `dryRun` must be set. */
+  replace?: string;
   caseSensitive: boolean;
   dryRun: boolean;
   includeTitles: boolean;

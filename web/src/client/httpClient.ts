@@ -668,8 +668,6 @@ export class LocalHttpQuireClient implements QuireClient {
       case 'set_explicit_splits':
       case 'apply_asset_batch':
       case 'auto_split_books':
-      case 'replace_text':
-      case 'smart_typography':
         if (!args.dry_run) this.invalidateCompiledUrls();
         break;
       case 'set_typography':
@@ -1157,7 +1155,10 @@ export class LocalHttpQuireClient implements QuireClient {
     if (opts.expectedStateVersion !== undefined) {
       args.expected_state_version = opts.expectedStateVersion;
     }
-    return this.callTool<ReplaceReport>('replace_text', args);
+    const report = await this.callTool<ReplaceReport>('replace_text', args);
+    // A replacement that puts back what it found leaves the compiled book as it is.
+    if (!opts.dryRun && report.replacements > 0) this.invalidateCompiledUrls();
+    return report;
   }
 
   async applySmartTypography(opts: SmartTypographyOptions): Promise<TypographyCleanReport> {
@@ -1173,7 +1174,9 @@ export class LocalHttpQuireClient implements QuireClient {
     if (opts.expectedStateVersion !== undefined) {
       args.expected_state_version = opts.expectedStateVersion;
     }
-    return this.callTool<TypographyCleanReport>('smart_typography', args);
+    const report = await this.callTool<TypographyCleanReport>('smart_typography', args);
+    if (!opts.dryRun && report.substitutions > 0) this.invalidateCompiledUrls();
+    return report;
   }
 
   async undo(expectedStateVersion?: number): Promise<UndoReport> {

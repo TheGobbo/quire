@@ -1,10 +1,10 @@
 //! What Find & Replace looks for in a run of text, and what each match becomes.
 
-use std::borrow::Cow;
+use std::ops::Range;
 
 use regex::Regex;
 
-use super::markup::{MAX_MARKUP_BYTES, check_markup_size};
+use super::markup::MAX_MARKUP_BYTES;
 use super::{EditError, ReplaceOptions};
 use crate::model::bounds::MAX_FIND_REPLACE_CHARS;
 use crate::pattern;
@@ -18,15 +18,37 @@ pub(super) const NOTE_MARK: char = pattern::LINE_END as char;
 /// size limits read the same hits.
 pub(super) struct Finder<'a> {
     needle: Needle<'a>,
-    replace: &'a str,
     whole_word: bool,
-    /// References to groups in `replace`, which a literal search has none of.
-    references: usize,
+    /// What each match becomes. A search has nothing to put there and only reports its matches.
+    template: Option<Template<'a>>,
 }
 
 enum Needle<'a> {
     Literal { find: &'a str, case_sensitive: bool },
     Pattern(Regex),
+}
+
+/// A replacement read once, as the text it types and the groups it puts back.
+struct Template<'a> {
+    parts: Vec<TemplatePart<'a>>,
+    /// Bytes every match types.
+    typed: usize,
+    /// Groups every match puts back, each at most the whole match.
+    references: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TemplatePart<'a> {
+    Typed(&'a str),
+    Group(usize),
+}
+
+/// One stretch of what a match becomes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Part<'t> {
+    /// Text of the match put back, as its bytes in the searched text.
+    Source(Range<usize>),
+    Typed(&'t str),
 }
 
 /// A match in the text it was found in, never empty: its characters and its bytes.
@@ -38,10 +60,17 @@ pub(super) struct Hit {
     pub byte_end: usize,
 }
 
+impl Hit {
+    pub(super) fn bytes(&self) -> usize {
+        self.byte_end - self.byte_start
+    }
+}
+
 impl<'a> Finder<'a> {
+    /// `replace` is `None` for a search that only reports its matches.
     pub(super) fn new(
         find: &'a str,
-        replace: &'a str,
+        replace: Option<&'a str>,
         opts: &ReplaceOptions,
     ) -> Result<Self, EditError> {
         if find.is_empty() {
@@ -49,7 +78,7 @@ impl<'a> Finder<'a> {
                 "find string must not be empty".into(),
             ));
         }
-        for (what, text) in [("find", find), ("replace", replace)] {
+        for (what, text) in [("find", find), ("replace", replace.unwrap_or_default())] {
             let chars = text.chars().count();
             if chars > MAX_FIND_REPLACE_CHARS {
                 return Err(EditError::InvalidInput(format!(
@@ -57,47 +86,45 @@ impl<'a> Finder<'a> {
                 )));
             }
         }
-        if replace.contains('\0') {
+        if replace.is_some_and(|text| text.contains('\0')) {
             return Err(EditError::InvalidInput(
                 "replace text must not contain NUL bytes".into(),
             ));
         }
-        let (needle, references) = if opts.regex {
-            // `$$` writes a dollar sign, so only the other ones can repeat text.
-            let references = replace.split("$$").map(|s| s.matches('$').count()).sum();
-            let pattern = pattern::compile(find, opts.case_sensitive)?;
-            (Needle::Pattern(pattern), references)
+        let case_sensitive = opts.case_sensitive;
+        let (needle, parts) = if opts.regex {
+            let pattern = pattern::compile(find, case_sensitive)?;
+            let parts = replace.map(|text| template_parts(text, &pattern));
+            (Needle::Pattern(pattern), parts)
         } else {
-            let case_sensitive = opts.case_sensitive;
-            (
-                Needle::Literal {
-                    find,
-                    case_sensitive,
-                },
-                0,
-            )
+            let parts = replace.map(|text| {
+                // The very text it finds goes back as it was, formatting included.
+                vec![if case_sensitive && find == text {
+                    TemplatePart::Group(0)
+                } else {
+                    TemplatePart::Typed(text)
+                }]
+            });
+            let needle = Needle::Literal {
+                find,
+                case_sensitive,
+            };
+            (needle, parts)
         };
         Ok(Self {
             needle,
-            replace,
             whole_word: opts.whole_word,
-            references,
+            template: parts.map(Template::new),
         })
+    }
+
+    /// Whether this only reports matches, without a replacement for them.
+    pub(super) fn is_search(&self) -> bool {
+        self.template.is_none()
     }
 
     pub(super) fn is_pattern(&self) -> bool {
         matches!(self.needle, Needle::Pattern(_))
-    }
-
-    /// The two texts of a search whose every match is the same one.
-    pub(super) fn exact_literal(&self) -> Option<(&'a str, &'a str)> {
-        match self.needle {
-            Needle::Literal {
-                find,
-                case_sensitive: true,
-            } => Some((find, self.replace)),
-            _ => None,
-        }
     }
 
     /// Fast pre-check, so a run without a match skips every allocation.
@@ -165,62 +192,104 @@ impl<'a> Finder<'a> {
         hits
     }
 
-    /// The text that replaces `hit`, which [`Self::find`] returned for this `text`.
-    pub(super) fn replacement(&self, text: &str, hit: Hit) -> Cow<'a, str> {
-        let Needle::Pattern(pattern) = &self.needle else {
-            return Cow::Borrowed(self.replace);
+    /// What `hit`, which [`Self::find`] returned for this `text`, becomes. A group that took no
+    /// part in the match puts nothing back.
+    pub(super) fn replacement(&self, text: &str, hit: Hit) -> impl Iterator<Item = Part<'a>> {
+        let parts = self.template.as_ref().map_or(&[][..], |t| &t.parts);
+        let captures = match &self.needle {
+            Needle::Pattern(pattern)
+                if (parts.iter()).any(|p| matches!(p, TemplatePart::Group(1..))) =>
+            {
+                pattern.captures_at(text, hit.byte_start)
+            }
+            _ => None,
         };
-        if !self.replace.contains('$') {
-            return Cow::Borrowed(self.replace);
-        }
-        let mut after = String::new();
-        if let Some(captures) = pattern.captures_at(text, hit.byte_start) {
-            captures.expand(self.replace, &mut after);
-        }
-        Cow::Owned(after)
+        parts.iter().filter_map(move |part| match *part {
+            TemplatePart::Typed(text) => Some(Part::Typed(text)),
+            TemplatePart::Group(0) => Some(Part::Source(hit.byte_start..hit.byte_end)),
+            TemplatePart::Group(group) => {
+                let caught = captures.as_ref()?.get(group)?;
+                (!caught.is_empty()).then(|| Part::Source(caught.range()))
+            }
+        })
     }
 
-    /// The most bytes `hits` become. Exact without references, each of which repeats at most the
-    /// whole match.
-    pub(super) fn most_inserted(&self, hits: impl Iterator<Item = Hit>) -> i64 {
-        hits.map(|hit| {
-            let matched = (hit.byte_end - hit.byte_start) as i64;
-            self.replace.len() as i64 + self.references as i64 * matched
-        })
-        .sum()
+    /// The most bytes that matches of these `sizes` become. Exact without references, each of which
+    /// puts back at most the whole match.
+    pub(super) fn most_inserted(&self, sizes: impl Iterator<Item = usize>) -> i64 {
+        let Some(template) = &self.template else {
+            return 0;
+        };
+        sizes
+            .map(|matched| template.typed as i64 + template.references as i64 * matched as i64)
+            .sum()
     }
 
     /// How many bytes [`Self::most_inserted`] may reach before the edit is refused unbuilt. The
     /// text that references write is measured once built, so its estimate is held to a looser limit.
     pub(super) fn scratch_limit(&self) -> i64 {
-        if self.references == 0 {
+        if self.template.as_ref().is_none_or(|t| t.references == 0) {
             MAX_MARKUP_BYTES as i64
         } else {
             MAX_REFERENCE_EXPANSION_BYTES as i64
         }
     }
+}
 
-    /// `text` with `hits` replaced, for a title or caption.
-    pub(super) fn replaced(&self, text: &str, hits: &[Hit]) -> String {
-        let mut out = String::with_capacity(text.len());
-        let mut copied = 0;
-        for &hit in hits {
-            out.push_str(&text[copied..hit.byte_start]);
-            out.push_str(&self.replacement(text, hit));
-            copied = hit.byte_end;
+impl<'a> Template<'a> {
+    fn new(parts: Vec<TemplatePart<'a>>) -> Self {
+        let (mut typed, mut references) = (0, 0);
+        for part in &parts {
+            match part {
+                TemplatePart::Typed(text) => typed += text.len(),
+                TemplatePart::Group(_) => references += 1,
+            }
         }
-        out.push_str(&text[copied..]);
-        out
+        Self {
+            parts,
+            typed,
+            references,
+        }
     }
+}
 
-    /// [`Self::replaced`], refused before references write more than a title or caption can hold.
-    pub(super) fn try_replaced(&self, text: &str, hits: &[Hit]) -> Result<String, EditError> {
-        let most = self.most_inserted(hits.iter().copied());
-        if self.references > 0 && most > self.scratch_limit() {
-            check_markup_size(most)?;
+/// Reads `$1`, `$name`, `${name}` and `$$` in a replacement as [`regex::Captures::expand`] does: the
+/// longest run of ASCII letters, digits and `_` names the group unless braces end it, a dollar
+/// sign that names nothing is itself, and a group the pattern does not have writes nothing.
+fn template_parts<'a>(replace: &'a str, pattern: &Regex) -> Vec<TemplatePart<'a>> {
+    let mut parts = Vec::new();
+    let typed = |text: &'a str| (!text.is_empty()).then_some(TemplatePart::Typed(text));
+    let mut rest = replace;
+    while let Some(at) = rest.find('$') {
+        parts.extend(typed(&rest[..at]));
+        let (dollar, after) = rest[at..].split_at(1);
+        if let Some(after) = after.strip_prefix('$') {
+            parts.extend(typed(dollar));
+            rest = after;
+            continue;
         }
-        Ok(self.replaced(text, hits))
+        let named = match after.strip_prefix('{') {
+            Some(braced) => braced.split_once('}'),
+            None => {
+                let end = after
+                    .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                    .unwrap_or(after.len());
+                (end > 0).then(|| after.split_at(end))
+            }
+        };
+        let Some((name, after)) = named else {
+            parts.extend(typed(dollar));
+            rest = after;
+            continue;
+        };
+        let group = (name.parse().ok())
+            .or_else(|| pattern.capture_names().position(|n| n == Some(name)))
+            .filter(|&group| group < pattern.captures_len());
+        parts.extend(group.map(TemplatePart::Group));
+        rest = after;
     }
+    parts.extend(typed(rest));
+    parts
 }
 
 fn is_word_char(c: char) -> bool {

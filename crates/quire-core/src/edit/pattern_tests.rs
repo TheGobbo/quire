@@ -3,108 +3,21 @@
 
 use std::collections::BTreeMap;
 
+use super::finder::{Finder, Part};
+use super::preview_tests::{chapter, literal, markup_of, paragraph, pattern, run};
 use super::*;
-use crate::model::NodeKind;
 use crate::pattern::PatternError;
 use crate::policy::MAX_ARCHIVE_TOTAL_BYTES;
-use crate::testkit::{SeededRng, run_seeded};
-
-fn literal() -> ReplaceOptions {
-    ReplaceOptions {
-        caption_placements: false,
-        case_sensitive: true,
-        include_titles: false,
-        whole_word: false,
-        regex: false,
-        samples: SampleWindow {
-            limit: MAX_SAMPLE_LIMIT,
-            ..Default::default()
-        },
-        skip: None,
-        only: None,
-    }
-}
-
-fn pattern() -> ReplaceOptions {
-    ReplaceOptions {
-        regex: true,
-        ..literal()
-    }
-}
-
-/// One chapter, a paragraph for each markup string.
-fn chapter(paragraphs: &[&str]) -> Work {
-    Work {
-        tree: vec![LiteraryNode {
-            id: NodeId(1),
-            kind: NodeKind::Chapter,
-            title: "Chapter 12: The Bindery".into(),
-            blocks: paragraphs
-                .iter()
-                .map(|markup| Block::paragraph(parse_inlines_markup(markup).unwrap()))
-                .collect(),
-            children: Vec::new(),
-        }],
-        ..Work::default()
-    }
-}
-
-fn run(
-    work: &mut Work,
-    find: &str,
-    replace: &str,
-    opts: &ReplaceOptions,
-    dry_run: bool,
-) -> Result<ReplaceReport, EditError> {
-    let mut overrides = BTreeMap::new();
-    let budget = EditBudget::manuscript(work, &overrides);
-    replace_text_with_budget(
-        work,
-        &mut overrides,
-        None,
-        find,
-        replace,
-        opts,
-        dry_run,
-        budget,
-    )
-}
+use crate::testkit::run_seeded;
 
 fn text_of(work: &Work) -> (String, Vec<Block>) {
     (work.tree[0].title.clone(), work.tree[0].blocks.clone())
 }
 
-fn markup_of(block: &Block) -> String {
-    let Block::Paragraph { content, .. } = block else {
-        panic!("a paragraph");
-    };
-    format_inlines_markup(content)
-}
-
-/// The changes of a dry run, as `(text, after)`.
-fn changes(report: &ReplaceReport) -> Vec<(String, String)> {
-    report
-        .samples
-        .iter()
-        .flat_map(|sample| &sample.segments)
-        .filter_map(|s| Some((s.text.clone(), s.after.clone()?)))
-        .collect()
-}
-
-/// `markup` with every match replaced. The dry run must change nothing and show the same text.
+/// `markup` with every match replaced, after the checks of [`preview_tests::replaced`].
 fn replaced(markup: &str, find: &str, replace: &str, opts: &ReplaceOptions) -> (usize, String) {
-    let mut work = chapter(&[markup]);
-    let before = text_of(&work);
-    let dry = run(&mut work, find, replace, opts, true).unwrap();
-    assert_eq!(text_of(&work), before, "a dry run changes nothing");
-    assert_eq!(changes(&dry).len(), dry.replacements);
-    let shown = dry.samples.iter().map(|s| s.after.clone()).next();
-    let done = run(&mut work, find, replace, opts, false).unwrap();
-    assert_eq!(done.replacements, dry.replacements);
-    if let Some(shown) = shown {
-        assert_eq!(work.tree[0].blocks[0].plain_text(), shown, "{find}");
-    }
-    (done.replacements, markup_of(&work.tree[0].blocks[0]))
+    let (changes, after) = preview_tests::replaced(&paragraph(markup), find, replace, opts);
+    (changes, markup_of(&after))
 }
 
 #[test]
@@ -185,7 +98,14 @@ fn matches_without_text_are_skipped() {
         let (count, text) = replaced("baa an", find, "#", &pattern());
         assert_eq!((count, text.as_str()), want, "{find}");
     }
-    let empty = run(&mut chapter(&[""]), "a*", "#", &pattern(), true).unwrap();
+    let empty = run(
+        &mut chapter(vec![paragraph("")]),
+        "a*",
+        "#",
+        &pattern(),
+        true,
+    )
+    .unwrap();
     assert_eq!((empty.replacements, empty.samples.len()), (0, 0));
 }
 
@@ -226,13 +146,22 @@ fn text_a_pattern_puts_back_keeps_its_formatting() {
             "$1 there",
             "See <ruby>漢字<rt>かんじ</rt></ruby> there",
         ),
-        // Moved text joins the text it now follows.
+        // Text that a group moves takes its own formatting along, and what is typed between two
+        // groups has the formatting around both.
         (
             "Binder, <i>Jane</i>",
             r"(\w+), (\w+)",
             "$2 $1",
-            "<i>Jane Binder</i>",
+            "<i>Jane</i> Binder",
         ),
+        (
+            "Binder, <i>Jane</i>",
+            r"(\w+), (\w+)",
+            "($2) $1",
+            "(<i>Jane</i>) Binder",
+        ),
+        ("one <i>two</i>", "(.+)", "[$0]", "[one <i>two</i>]"),
+        ("one <i>two</i>", r"(\w+)$", "[$1]", "one <i>[two]</i>"),
         ("x<b>y</b>z", "xyz", "", ""),
     ] {
         let (count, text) = replaced(markup, find, replace, &pattern());
@@ -247,8 +176,8 @@ fn text_a_pattern_puts_back_keeps_its_formatting() {
     );
     assert_eq!(typed.1, "He said “it was never sewn” twice.");
 
-    // The preview places each part of the result in the run it ends up in.
-    let work = &mut chapter(&[quoted]);
+    // The preview names the leaf or list that each part of the result goes in.
+    let work = &mut chapter(vec![paragraph(quoted)]);
     let dry = run(work, "\"([^\"]+)\"", "“$1”", &pattern(), true).unwrap();
     let change = dry.samples[0]
         .segments
@@ -256,57 +185,66 @@ fn text_a_pattern_puts_back_keeps_its_formatting() {
         .find(|s| s.after.is_some())
         .unwrap();
     assert_eq!(change.after.as_deref(), Some("“it was never sewn”"));
-    let parts: Vec<_> = change
-        .marks
-        .iter()
-        .map(|m| (m.leaf.clone(), m.after.as_deref().unwrap()))
+    let runs: Vec<_> = (change.runs.iter())
+        .map(|run| (run.path.as_slice(), run.text.as_str()))
         .collect();
     assert_eq!(
-        parts,
-        [
-            (vec![0], "“it was "),
-            (vec![1, 0], "never"),
-            (vec![2], " sewn”")
-        ]
+        runs,
+        [(&[0][..], "“it was "), (&[1, 0], "never"), (&[2], " sewn”")]
     );
-    // One run, or a literal search, has nothing to divide.
-    let dry = run(work, "He", "She", &pattern(), true).unwrap();
-    assert!(dry.samples[0].segments[0].marks[0].after.is_none());
-    let dry = run(work, "was never", "is", &literal(), true).unwrap();
-    assert!(
-        dry.samples[0].segments[1]
-            .marks
-            .iter()
-            .all(|m| m.after.is_none())
-    );
+    // A result that is all in the first leaf has nothing to tell apart.
+    for (find, replace, opts) in [
+        ("He", "She", pattern()),
+        ("was never", "is", literal()),
+        (r"never sewn", "", pattern()),
+    ] {
+        let dry = run(work, find, replace, &opts, true).unwrap();
+        let mut changes = dry.samples[0].segments.iter().filter(|s| s.after.is_some());
+        assert!(changes.all(|change| change.runs.is_empty()), "{find}");
+    }
 }
 
-/// The same space typed over a line break keeps the break for a pattern and takes its place for a
-/// literal search, so the preview must tell the two apart.
+/// Typed text of a literal search takes the place of all it finds, a line break too.
 #[test]
-fn a_space_put_back_over_a_line_break_says_whether_the_break_stays() {
+fn a_space_typed_over_a_line_break_takes_its_place() {
     let folded = ReplaceOptions {
         case_sensitive: false,
         ..literal()
     };
-    for (find, opts, after, want) in [
-        (r"\s", pattern(), Some(" "), "one<br/>two"),
-        (" ", folded, None, "one two"),
-    ] {
-        let mut work = chapter(&["one<br/>two"]);
-        let dry = run(&mut work, find, " ", &opts, true).unwrap();
-        let change = &dry.samples[0].segments[1];
-        assert_eq!(change.after.as_deref(), Some(" "));
-        let [mark] = change.marks.as_slice() else {
-            panic!("one leaf: {:?}", change.marks);
-        };
-        assert_eq!(
-            (mark.leaf.as_slice(), mark.after.as_deref()),
-            (&[1][..], after)
-        );
-        run(&mut work, find, " ", &opts, false).unwrap();
-        assert_eq!(markup_of(&work.tree[0].blocks[0]), want, "{find}");
-    }
+    let (changes, text) = replaced("one<br/>two", " ", " ", &folded);
+    assert_eq!((changes, text.as_str()), (1, "one two"));
+}
+
+/// The engine expands a replacement to text alone. Read as parts, it is the same text.
+#[test]
+fn a_replacement_reads_as_the_engine_expands_it() {
+    const PIECES: &[&str] = &[
+        "$", "$$", "$0", "$1", "$2", "$3", "$9", "$12", "${1}", "${2}", "${0}", "${9}", "$name",
+        "${name}", "$names", "${names}", "${", "{", "}", "${}", "${ 1}", "${+1}", "$1x", "$_",
+        "$-", "$é", "${é}", "x", "é ", "1", "name", "_",
+    ];
+    let find = r"(\w)(?P<name>\w)?(-)?";
+    let engine = regex::Regex::new(find).unwrap();
+    let text = "ab c-d é1";
+    run_seeded("replacement_parts", 1_000, |_, rng| {
+        let replace: String = (0..rng.range(7)).map(|_| *rng.choose(PIECES)).collect();
+        let finder = Finder::new(find, Some(&replace), &pattern()).unwrap();
+        let hits = finder.find(text);
+        assert_eq!(hits.len(), engine.find_iter(text).count());
+        for (hit, captures) in hits.iter().zip(engine.captures_iter(text)) {
+            let mut expanded = String::new();
+            captures.expand(&replace, &mut expanded);
+            let read: String = (finder.replacement(text, *hit))
+                .map(|part| match part {
+                    Part::Source(bytes) => &text[bytes],
+                    Part::Typed(typed) => typed,
+                })
+                .collect();
+            assert_eq!(read, expanded, "{replace}");
+            let most = finder.most_inserted(std::iter::once(hit.bytes()));
+            assert!(most >= expanded.len() as i64, "{replace}");
+        }
+    });
 }
 
 /// A note hangs between two characters. A pattern reads up to it as up to the end of a line, never
@@ -341,11 +279,10 @@ fn a_pattern_never_takes_in_a_note() {
     // A note inside a note reads the same way, and matches count in reading order.
     let text = |s: &str| Inline::Text(s.into());
     let inner = Inline::Footnote(vec![text("c a")]);
-    let mut work = chapter(&[]);
-    work.tree[0].blocks = vec![Block::paragraph(vec![
+    let mut work = chapter(vec![Block::paragraph(vec![
         text("a"),
         Inline::Footnote(vec![text("b"), inner, text(" a")]),
-    ])];
+    ])]);
     let second = ReplaceOptions {
         only: Some(vec![ChangeOccurrence {
             node_id: NodeId(1),
@@ -362,7 +299,7 @@ fn a_pattern_never_takes_in_a_note() {
 #[test]
 fn titles_and_captions_take_the_pattern_and_keep_their_limits() {
     let figure = AssetId("plate.png".into());
-    let mut work = chapter(&["Fig. 3 shows the press."]);
+    let mut work = chapter(vec![paragraph("Fig. 3 shows the press.")]);
     work.tree[0].blocks.push(Block::Image {
         asset_id: figure.clone(),
         alt: String::new(),
@@ -409,7 +346,7 @@ fn titles_and_captions_take_the_pattern_and_keep_their_limits() {
 #[test]
 fn a_reviewed_selection_applies_only_its_matches() {
     let text = "p. 4, p. 15, p. 162 and p. 7";
-    let mut dry = chapter(&[text]);
+    let mut dry = chapter(vec![paragraph(text)]);
     let report = run(&mut dry, r"p\. (\d+)", "page $1", &pattern(), true).unwrap();
     let ordinals: Vec<_> = report.samples[0]
         .segments
@@ -436,7 +373,7 @@ fn a_reviewed_selection_applies_only_its_matches() {
             only,
             ..pattern()
         };
-        let mut work = chapter(&[text]);
+        let mut work = chapter(vec![paragraph(text)]);
         run(&mut work, r"p\. (\d+)", "page $1", &opts, false).unwrap();
         assert_eq!(markup_of(&work.tree[0].blocks[0]), want);
     }
@@ -444,7 +381,7 @@ fn a_reviewed_selection_applies_only_its_matches() {
 
 #[test]
 fn a_refused_pattern_names_its_fault_and_changes_nothing() {
-    let mut work = chapter(&["Chapter ("]);
+    let mut work = chapter(vec![paragraph("Chapter (")]);
     let before = text_of(&work);
     for (find, want) in [
         ("Chapter (", PatternError::Invalid("unclosed group".into())),
@@ -475,7 +412,7 @@ fn a_refused_pattern_names_its_fault_and_changes_nothing() {
 #[test]
 fn references_that_outgrow_a_limit_are_refused_before_any_block_changes() {
     let prose = "sewn ".repeat(20_000);
-    let mut work = chapter(&["sewn", prose.trim_end()]);
+    let mut work = chapter(vec![paragraph("sewn"), paragraph(prose.trim_end())]);
     let before = text_of(&work);
     for (find, replace) in [
         // Six copies of 100 KB pass the 512 KiB block limit by a little.
@@ -494,10 +431,6 @@ fn references_that_outgrow_a_limit_are_refused_before_any_block_changes() {
             assert_eq!(text_of(&work), before, "the first block matched too");
         }
     }
-    // Dollar signs are not references, and dropping text always fits.
-    let (count, _) = replaced(&prose, "sewn", &"$$".repeat(3), &pattern());
-    assert_eq!(count, 20_000);
-
     let mut overrides = BTreeMap::new();
     let error = replace_text_with_budget(
         &mut work,
@@ -517,149 +450,45 @@ fn references_that_outgrow_a_limit_are_refused_before_any_block_changes() {
     assert_eq!(text_of(&work), before);
 }
 
-const RUNS: &[&str] = &[
-    "Sewn", " ", "  ", "in ", "12", ". ", ", ", "\"", "é", "漢字", "𝒜b", "-", "(", ")", "a a",
-];
-
-fn random_run(rng: &mut SeededRng, depth: usize) -> Vec<Inline> {
-    let mut out = Vec::new();
-    for _ in 0..1 + rng.range(5) {
-        let text = |rng: &mut SeededRng| -> String {
-            (0..1 + rng.range(3)).map(|_| *rng.choose(RUNS)).collect()
-        };
-        out.push(match rng.range(if depth == 0 { 5 } else { 8 }) {
-            0..=2 => Inline::Text(text(rng)),
-            3 => Inline::LineBreak,
-            4 => Inline::Ruby {
-                base: "漢字".into(),
-                annotation: "かんじ".into(),
-            },
-            5 => Inline::Emphasis(random_run(rng, depth - 1)),
-            6 => Inline::Strong(random_run(rng, depth - 1)),
-            _ => Inline::Footnote(random_run(rng, depth - 1)),
-        });
-    }
-    normalize_inlines(out)
-}
-
-fn count(run: &[Inline], is: fn(&Inline) -> bool) -> usize {
-    run.iter()
-        .map(|inline| {
-            let inside = match inline {
-                Inline::Footnote(run) | Inline::Emphasis(run) | Inline::Strong(run) => {
-                    count(run, is)
-                }
-                _ => 0,
-            };
-            usize::from(is(inline)) + inside
-        })
-        .sum()
-}
-
-fn is_line_break(run: &[Inline], leaf: &[usize]) -> bool {
-    match &run[leaf[0]] {
-        Inline::Footnote(run) | Inline::Emphasis(run) | Inline::Strong(run) => {
-            is_line_break(run, &leaf[1..])
-        }
-        inline => *inline == Inline::LineBreak,
-    }
-}
-
-/// Whatever the formatting: a dry run shows exactly the text that applying leaves, all at once or
-/// one match at a time. A match put back whole changes nothing, no note is lost, only a line break
-/// that stays a space stays, and without notes the text is what the regular expression engine makes
-/// of it.
+/// A group puts the reading of a ruby back with its text, so a long reading counts for every group
+/// that repeats it, before any of them is written.
 #[test]
-fn a_dry_run_an_apply_and_the_engine_agree_on_any_formatted_run() {
-    const FINDS: &[&str] = &[
-        r"\s+",
-        r"(\w+) (\w+)",
-        ".+",
-        r"[^\w\s]+",
-        "\"([^\"]*)\"",
-        r"(\d)(\d)?",
-        r"\w",
-        "(a) a|é",
-        r"^(\W*)(\w+)",
-        r"(\w+)(\W*)$",
-    ];
-    const REPLACES: &[&str] = &["", "$0", "$1", "$2 $1", "[$0]", "$$", "x", "$1$1"];
-    let with = |segments: &[DiffSegment], changed: &dyn Fn(usize) -> bool| -> String {
-        let shown = |s: &DiffSegment| match (&s.after, s.ordinal) {
-            (Some(after), Some(ordinal)) if changed(ordinal) => after.clone(),
-            _ => s.text.clone(),
+fn readings_that_groups_repeat_count_against_the_limit() {
+    let block = Block::paragraph(vec![Inline::Ruby {
+        base: "ab".repeat(2_000),
+        annotation: "r".repeat(100_000),
+    }]);
+    for dry_run in [true, false] {
+        let mut work = chapter(vec![block.clone()]);
+        let error = run(&mut work, "(.)(.)", "$2$1", &pattern(), dry_run).unwrap_err();
+        // Two groups in each of 2,000 matches, each at most two letters and the reading.
+        let EditError::Markup(MarkupParseError::TooLarge { bytes, .. }) = error else {
+            panic!("{error:?}");
         };
-        segments.iter().map(shown).collect()
-    };
-    run_seeded("pattern_replace", 400, |_, rng| {
-        let content = random_run(rng, 2);
-        let mut work = chapter(&[]);
-        work.tree[0].blocks = vec![Block::paragraph(content.clone())];
-        let original = work.clone();
-        let plain = original.tree[0].blocks[0].plain_text();
-        let find = *rng.choose(FINDS);
-        let replace = *rng.choose(REPLACES);
-        let case = format!("{find} -> {replace} in {content:?}");
+        assert_eq!(bytes, 2 * 2_000 * (2 + 100_000));
+        assert_eq!(work.tree[0].blocks[0], block);
+    }
+    // Put back once, the reading fits as it did before.
+    let (changes, after) = preview_tests::replaced(&block, "(.+)", "[$1]", &pattern());
+    assert_eq!((changes, after.plain_text().len()), (1, 4_002));
+}
 
-        let dry = run(&mut work, find, replace, &pattern(), true).unwrap();
-        assert_eq!(text_of(&work), text_of(&original), "{case}");
-        let segments = dry.samples.first().map_or(&[][..], |s| &s.segments);
-        let mut broken = 0;
-        for change in segments.iter().filter(|s| s.after.is_some()) {
-            assert!(!change.text.is_empty(), "{case}");
-            assert!(change.marks.iter().all(|m| m.start < m.end), "{case}");
-            let parts: Option<String> = change.marks.iter().map(|m| m.after.as_deref()).collect();
-            assert!(parts.is_none() || parts == change.after, "{case}");
-            broken += (change.marks.iter())
-                .filter(|m| is_line_break(&content, &m.leaf) && m.after.as_deref() != Some(" "))
-                .count();
-        }
-        // A sample shortens the unchanged text of a long run.
-        let whole = dry.replacements > 0 && with(segments, &|_| false) == plain;
-
-        run(&mut work, find, replace, &pattern(), false).unwrap();
-        let block = &work.tree[0].blocks[0];
-        let Block::Paragraph { content: after, .. } = block else {
-            panic!("a paragraph");
-        };
-        if whole {
-            assert_eq!(block.plain_text(), with(segments, &|_| true), "{case}");
-        }
-        let notes = |run| count(run, |inline| matches!(inline, Inline::Footnote(_)));
-        let breaks = |run| count(run, |inline| *inline == Inline::LineBreak);
-        assert_eq!(notes(after), notes(&content), "{case}");
-        assert_eq!(breaks(after), breaks(&content) - broken, "{case}");
-        if replace == "$0" || dry.replacements == 0 {
-            assert_eq!(after, &content, "{case}");
-        }
-        if notes(&content) == 0 {
-            let engine = regex::Regex::new(find).unwrap();
-            let expected = engine.replace_all(&plain, |found: &regex::Captures| {
-                let mut text = String::new();
-                if !found[0].is_empty() {
-                    found.expand(replace, &mut text);
-                }
-                text
-            });
-            assert_eq!(block.plain_text(), expected, "{case}");
-        }
-
-        for ordinal in 0..dry.replacements {
-            let opts = ReplaceOptions {
-                only: Some(vec![ChangeOccurrence {
-                    node_id: NodeId(1),
-                    block_index: Some(0),
-                    ordinal,
-                }]),
-                ..pattern()
-            };
-            let mut work = original.clone();
-            let done = run(&mut work, find, replace, &opts, false).unwrap();
-            assert_eq!(done.replacements, 1, "{case}");
-            if whole {
-                let want = with(segments, &|changed| changed == ordinal);
-                assert_eq!(work.tree[0].blocks[0].plain_text(), want, "{case}");
-            }
-        }
-    });
+/// `$$` types one dollar sign, so a replacement that fits is not refused for the length it is
+/// written in. 180,000 letters become 360,000 bytes, under the 512 KiB a block may hold.
+#[test]
+fn escaped_dollar_signs_count_as_what_they_type() {
+    let block = paragraph(&"a".repeat(180_000));
+    let (changes, after) = preview_tests::replaced(&block, "a", "$$$$", &pattern());
+    assert_eq!(changes, 180_000);
+    assert_eq!(after.plain_text(), "$".repeat(360_000));
+    // Three to a letter pass the limit.
+    for dry_run in [true, false] {
+        let mut work = chapter(vec![block.clone()]);
+        let error = run(&mut work, "a", "$$$$$$", &pattern(), dry_run).unwrap_err();
+        assert!(
+            matches!(error, EditError::Markup(MarkupParseError::TooLarge { .. })),
+            "{error:?}"
+        );
+        assert_eq!(work.tree[0].blocks[0], block);
+    }
 }

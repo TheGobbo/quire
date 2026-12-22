@@ -22,11 +22,15 @@ into the release tag, which is where the GitHub release notes come from.
   that section moves it.
 - **Find and replace with a regular expression.** Turn it on under `Aa.*` beside the search field in
   Manuscript, or with the find options in Find & Replace. `$1` in the replacement puts back the first group,
-  and `$$` writes a dollar sign. Words a pattern puts back keep their italics, bold and line breaks, and a
-  match never crosses a footnote. An unfinished pattern is explained beside the field. MCP `replace_text`
-  takes `regex` too.
+  and `$$` writes a dollar sign. Words a pattern puts back keep their italics, bold, ruby readings and line
+  breaks, also when they change places, and a match never crosses a footnote. An unfinished pattern is
+  explained beside the field. MCP `replace_text` takes `regex` too, and a dry run without `replace` only
+  searches.
 - **Find & Replace marks a change that crosses a line break.** It was counted but not marked, and After showed
-  the old text. A change across italics or bold now reads as one mark.
+  the old text. A change across italics or bold now reads as one mark, and After shows a code block with the
+  tabs and blank lines that the edit stores.
+- **A replacement that changes nothing is not an edit.** Find & Replace lists only what a replacement
+  changes. Applying one that puts back the same text keeps Redo and the typeset book.
 
 ## 2026.12.20
 

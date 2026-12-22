@@ -1934,6 +1934,7 @@ describe('createStudioStore (editing, drafts & navigation)', () => {
     }));
     const replaceText = vi.fn(async (opts: { dryRun?: boolean }) => ({
       dry_run: Boolean(opts.dryRun),
+      matches: 1,
       replacements: 1,
       affected_nodes: [1],
       by_node: [{ node_id: 1, title: 'Chapter 1', count: 1, is_container: false }],

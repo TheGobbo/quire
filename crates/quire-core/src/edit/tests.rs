@@ -1,5 +1,5 @@
 use super::finder::find_match_char_ranges;
-use super::replace::{replace_in_block, replace_in_string, sample_from_segments};
+use super::samples::SampleCursor;
 use super::smarten::{RuleMask, SmartPass};
 use super::*;
 use crate::model::LiteraryNode;
@@ -23,6 +23,24 @@ fn folded() -> ReplaceOptions {
         case_sensitive: false,
         ..exact()
     }
+}
+
+/// Makes a replacement in the one block of a chapter and gives the number of changes.
+fn replace_in_block(block: &mut Block, find: &str, replace: &str, opts: &ReplaceOptions) -> usize {
+    let mut work = Work {
+        tree: vec![LiteraryNode {
+            id: NodeId(1),
+            kind: NodeKind::Chapter,
+            title: "One".into(),
+            blocks: vec![block.clone()],
+            children: vec![],
+        }],
+        ..Work::default()
+    };
+    let overrides = &mut BTreeMap::new();
+    let report = replace_text(&mut work, overrides, None, find, replace, opts, false).unwrap();
+    *block = work.tree[0].blocks.remove(0);
+    report.replacements
 }
 
 #[test]
@@ -83,17 +101,7 @@ fn replace_matches_across_emphasis_and_linebreak_boundaries() {
         Inline::Text(", 1512.".into()),
     ]);
     assert_eq!(blk.plain_text(), "White Pigskin.—Basle, 1512.");
-    let mut overrides = BTreeMap::new();
-    let mut handled = std::collections::HashSet::new();
-    let n = replace_in_block(
-        &mut blk,
-        &mut overrides,
-        &mut handled,
-        "—Basle, 1512",
-        "—BASLE, 1512",
-        &exact(),
-        false,
-    );
+    let n = replace_in_block(&mut blk, "—Basle, 1512", "—BASLE, 1512", &exact());
     assert_eq!(n, 1);
     assert_eq!(blk.plain_text(), "White Pigskin.—BASLE, 1512.");
 
@@ -104,18 +112,7 @@ fn replace_matches_across_emphasis_and_linebreak_boundaries() {
         Inline::Text("OF BOOKS".into()),
     ]);
     assert_eq!(lb_blk.plain_text(), "SERIES  OF BOOKS");
-    assert_eq!(
-        replace_in_block(
-            &mut lb_blk,
-            &mut overrides,
-            &mut handled,
-            "  ",
-            " ",
-            &exact(),
-            false,
-        ),
-        1
-    );
+    assert_eq!(replace_in_block(&mut lb_blk, "  ", " ", &exact()), 1);
     assert_eq!(lb_blk.plain_text(), "SERIES OF BOOKS");
 }
 
@@ -135,15 +132,7 @@ fn insensitive_search_accepts_exact_and_lowercase_text_in_any_context() {
                 );
                 // Inline runs also go through a prefilter before allocating their leaf map.
                 let mut block = Block::paragraph(vec![Inline::Text(source.clone())]);
-                let matches = replace_in_block(
-                    &mut block,
-                    &mut BTreeMap::new(),
-                    &mut HashSet::new(),
-                    needle,
-                    "X",
-                    &opts,
-                    false,
-                );
+                let matches = replace_in_block(&mut block, needle, "X", &opts);
                 assert_eq!(matches, 1, "{needle:?} in {source:?}");
                 assert_eq!(block.plain_text(), format!("X{suffix}"));
             }
@@ -224,11 +213,12 @@ fn insensitive_review_preserves_utf16_offsets_across_titles_and_marked_leaves() 
 
 #[test]
 fn case_insensitive_replace_never_panics_on_length_changing_unicode() {
-    let mut tricky = "İİK hello HELLO".to_string();
-    let _ = replace_in_string(&mut tricky, "i", "X", &folded());
-    let replaced = replace_in_string(&mut tricky, "hello", "world", &folded());
+    let tricky = "İİK hello HELLO";
+    let mut tricky = Block::paragraph(vec![Inline::Text(tricky.into())]);
+    replace_in_block(&mut tricky, "i", "X", &folded());
+    let replaced = replace_in_block(&mut tricky, "hello", "world", &folded());
     assert_eq!(replaced, 2);
-    assert!(tricky.ends_with("world world"));
+    assert!(tricky.plain_text().ends_with("world world"));
 }
 
 #[test]
@@ -1111,13 +1101,13 @@ fn whole_word_matching_respects_word_edges_and_unicode() {
     // A needle edge that is not a word character needs no boundary on that side.
     assert_eq!(ranges("a--b", "--", true), vec![(1, 3)]);
     assert_eq!(ranges("xcat cat", "cat", true), vec![(5, 8)]);
-    let mut s = "the theme of the day".to_string();
+    let mut block = Block::paragraph(vec![Inline::Text("the theme of the day".into())]);
     let opts = ReplaceOptions {
         whole_word: true,
         ..exact()
     };
-    assert_eq!(replace_in_string(&mut s, "the", "a", &opts), 2);
-    assert_eq!(s, "a theme of a day");
+    assert_eq!(replace_in_block(&mut block, "the", "a", &opts), 2);
+    assert_eq!(block.plain_text(), "a theme of a day");
 }
 
 #[test]
@@ -1126,21 +1116,17 @@ fn samples_show_every_change_in_word_aligned_context() {
     let text = format!("{long}\"first\" {long}-- last {long}");
     let mut pass = SmartPass::new(None, RuleMask::ALL);
     pass.write = false;
-    pass.begin(NodeId(1), Some(0), true);
+    let cursor = SampleCursor::new(SampleWindow::default());
+    pass.begin(NodeId(1), Some(0), cursor.open(NodeId(1), Some(0)));
     let mut leaf = text.clone();
     let n = pass.leaf(&mut leaf);
     assert_eq!(leaf, text, "a dry pass must not write");
     assert_eq!(n, 3);
-    let (rules, segs) = pass.finish();
+    let (rules, sample) = pass.finish();
     assert_eq!(rules, vec![SmartRule::Dashes, SmartRule::DoubleQuotes]);
-    let sample = sample_from_segments(
-        NodeId(1),
-        Some(0),
-        SampleLocationKind::Paragraph,
-        n,
-        rules,
-        segs.unwrap(),
-    );
+    let kind = SampleLocationKind::Paragraph;
+    let sample = sample.unwrap();
+    let sample = sample.into_sample(NodeId(1), Some(0), kind, n, rules);
     assert!(sample.before.starts_with("… word"), "{}", sample.before);
     assert!(sample.before.ends_with("word …"), "{}", sample.before);
     assert!(sample.after.contains("“first”") && sample.after.contains("— last"));

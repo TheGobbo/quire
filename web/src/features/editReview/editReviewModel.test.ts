@@ -6,6 +6,7 @@ import {
   buildNodeMatchCounts,
   buildOccurrenceList,
   buildReviewGroups,
+  chapterOccurrences,
   collectOccurrenceKeys,
   editScopeIds,
   extractSampleOccurrences,
@@ -116,6 +117,47 @@ describe('editReviewModel', () => {
     expect(marks[2][1].current).toBe(true);
   });
 
+  it('lists what a search finds as matches that stay as they are', () => {
+    const [match, ...others] = extractSampleOccurrences({
+      node_id: 5,
+      block_index: null,
+      location_kind: 'title',
+      before: 'The cat sat',
+      after: 'The cat sat',
+      count: 1,
+      segments: [
+        { text: 'The ' },
+        { text: 'cat', ordinal: 0, plain_start: 4, plain_end: 7, marks: [{ start: 4, end: 7 }] },
+        { text: ' sat' },
+      ],
+    });
+    expect(others).toEqual([]);
+    expect(match).toMatchObject({
+      key: '5:title:0', leftContext: 'The ', before: 'cat', after: 'cat', rightContext: ' sat',
+    });
+    expect(match.marks).toHaveLength(1);
+    expect(match.marks[0]).toMatchObject({ start: 4, end: 7, expect: 'cat' });
+    expect(match.marks[0].after).toBeUndefined();
+  });
+
+  /** A block whose sample lists the first `listed` of its `count` changes. */
+  const block = (block_index: number, listed: number, count: number): TypographyDiffSample => ({
+    node_id: 5,
+    block_index,
+    location_kind: 'paragraph',
+    before: '',
+    after: '',
+    count,
+    segments: Array.from({ length: listed }, (_, ordinal) => ({ text: 'a', after: 'b', ordinal })),
+  });
+
+  it('counts the changes a long block does not list before those of the next block', () => {
+    const listed = chapterOccurrences([block(0, 2, 5), block(1, 1, 1), block(2, 2, 2)]);
+    expect(listed.map(({ key, position }) => [key, position])).toEqual([
+      ['5:0:0', 1], ['5:0:1', 2], ['5:1:0', 6], ['5:2:0', 7], ['5:2:1', 8],
+    ]);
+  });
+
   it('prunes stale skip keys against rebuilt valid occurrence sets on rescan while preserving untouched chapters', () => {
     const freshSamples: TypographyDiffSample[] = [
       {
@@ -185,6 +227,12 @@ describe('fetchAllSamplePages', () => {
     }
   });
 
+  it('takes in a page longer than the arguments one call can have', async () => {
+    const samples = Array<number>(2_000_000).fill(0);
+    expect(() => Math.max(...samples)).toThrow(RangeError);
+    expect(await fetchAllSamplePages(async () => ({ samples, total: samples.length }))).toHaveLength(samples.length);
+  });
+
   it('returns null when a page fails or the read is cancelled, never a partial node', async () => {
     await expect(fetchAllSamplePages(pager(50, 20, 20).fetchPage)).resolves.toBeNull();
     let cancelled = false;
@@ -217,7 +265,7 @@ describe('affectedReviewTargets', () => {
 });
 
 describe('readChapterMatches', () => {
-  const query = { scopeNodeIds: undefined, find: 'the', replace: 'a', caseSensitive: false, includeTitles: false };
+  const query = { scopeNodeIds: undefined, find: 'the', caseSensitive: false, includeTitles: false };
 
   /** A core stand-in: `chapterTotal` matches in chapter 7, `bookTotal` in the whole scope. */
   const core = (chapterTotal: number, bookTotal = chapterTotal * 10) => {
@@ -231,7 +279,7 @@ describe('readChapterMatches', () => {
       const scoped = opts.scopeNodeIds?.length === 1;
       return {
         dry_run: true,
-        replacements: scoped ? chapterTotal : bookTotal,
+        matches: scoped ? chapterTotal : bookTotal,
         samples,
         samples_total: chapterTotal,
       } as unknown as ReplaceReport;
@@ -244,7 +292,7 @@ describe('readChapterMatches', () => {
       const { calls, replaceText } = core(total);
       const report = await readChapterMatches(replaceText, query, 7, 200, () => false);
       expect(report?.samples.map((s) => s.block_index)).toEqual(Array.from({ length: total }, (_, i) => i));
-      expect(report?.replacements).toBe(total * 10);
+      expect(report?.matches).toBe(total * 10);
       expect(calls.length).toBe(Math.max(1, Math.ceil(total / 200)));
     }
   });

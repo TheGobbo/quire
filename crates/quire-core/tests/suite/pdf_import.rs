@@ -395,6 +395,10 @@ fn pdf_import_guards_reject_all_epub_only_operations() {
             session.replace_text_with(None, find, "$1", &pattern, true),
             Err(SessionError::UnsupportedForPdf("replace_text"))
         ));
+        assert!(matches!(
+            session.search_text(None, find, &pattern, None),
+            Err(SessionError::UnsupportedForPdf("search_text"))
+        ));
     }
     assert!(matches!(
         session.apply_smart_typography(None, true),

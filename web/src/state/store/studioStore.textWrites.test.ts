@@ -160,7 +160,7 @@ describe('text writes and chapter refreshes', () => {
           state().patchEditTool({ skippedKeys: skipped, currentOccurrenceKey: '1:0:0' });
           vi.mocked(client[method]).mockResolvedValueOnce({
             dry_run: true, state_version: 3, samples: [], samples_total: 1, by_node: [],
-            affected_nodes: [1], replacements: 1, substitutions: 1, by_rule: {},
+            affected_nodes: [1], matches: 1, replacements: 1, substitutions: 1, by_rule: {},
             blocks_modified: 1, titles_modified: 0,
           });
           await state()[method]({ dryRun: true, find: '...', replace: '!', caseSensitive: true, includeTitles: false });
@@ -203,7 +203,7 @@ describe('text writes and chapter refreshes', () => {
           const report = {
             dry_run: dryRun, state_version: 1, samples: [], samples_total: 1,
             by_node: [{ node_id: 1, title: 'Chapter 1', count: 1, blocks: 1, substitutions: 1, is_container: false }],
-            affected_nodes: [1], replacements: 1, substitutions: 1, by_rule: {},
+            affected_nodes: [1], matches: 1, replacements: 1, substitutions: 1, by_rule: {},
             blocks_modified: 1, titles_modified: 0,
           };
           if (outcome === 'peer write') {

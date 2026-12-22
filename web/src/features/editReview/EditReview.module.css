@@ -726,6 +726,17 @@
   box-sizing: border-box;
 }
 
+.unlisted {
+  color: var(--q-ink-muted);
+  font-family: var(--q-font-ui);
+  font-size: var(--q-text-xs);
+}
+
+/* On the paper the note lines up with the text of its block. */
+.previewStage .unlisted {
+  padding-inline: 4px;
+}
+
 @media (pointer: coarse) {
   .changeRowAction {
     opacity: 1;

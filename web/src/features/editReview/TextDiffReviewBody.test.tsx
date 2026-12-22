@@ -352,7 +352,7 @@ it.each(['totals', 'silent'] as const)('an unmounted review cannot overwrite rib
   expect(state().dryRunSummary).toBe(prior);
   await scan();
   const accepted = state().dryRunSummary;
-  expect(accepted).toContain('1 replacement(s)');
+  expect(accepted).toContain('1 match(es)');
   await reply.release();
   expect(state().dryRunSummary).toBe(accepted);
 });
@@ -367,7 +367,7 @@ it('ribbon search keeps manuscript totals when later pages narrow to the active 
   });
   await scan();
   expect(document.querySelector('[data-testid="ribbon-find-count"]')?.textContent).toBe('1 of 202');
-  expect(state().dryRunSummary).toContain('202 replacement(s) across 2 chapter(s)');
+  expect(state().dryRunSummary).toContain('202 match(es), 0 replacement(s) across 2 chapter(s)');
 });
 
 it('a slow preview cannot replace a later hit or move the Text canvas', async () => {
@@ -508,6 +508,75 @@ it('says why a pattern cannot run, in place of its changes and without a notice'
   expect(find().getAttribute('aria-invalid')).toBeNull();
   expect(proof()).toHaveLength(2);
 });
+
+it('says how many changes of a dense block the list and the paper leave out, and applies them all', async () => {
+  // One report lists 20,000 changes at most.
+  const source = `# Ink\n\n${'o'.repeat(20_050)}\n\nwood`;
+  const { click, state, scan, preview } = await mount('find', undefined, source);
+  await act(async () => state().patchEditTool({ findQuery: 'o', replaceText: 'u' }));
+  await scan();
+  const position = () => document.querySelector('[data-testid="proof-position"]')!.textContent;
+  expect(position()).toBe('1 / 20,052');
+  // Back from the first change is the last one, behind the changes that are not listed.
+  await click('proof-prev');
+  expect(position()).toBe('20,052 / 20,052');
+  expect(document.querySelector('mark[aria-current=true]')!.getAttribute('data-ed-mark-key')).toBe('1:1:1');
+  const tree = document.querySelector('[data-testid="edit-review-tree"]')!;
+  expect(tree.textContent).toContain('+50 more');
+  const paper = [...document.querySelectorAll('[data-proof-block]')].map((block) => block.textContent);
+  expect(paper).toEqual([`${'o'.repeat(20_050)}+50 more`, 'wood']);
+  expect(document.querySelector('[data-testid="btn-replace-apply"]')!.textContent).toBe('Apply 20052 changes');
+  await click('btn-replace-apply');
+  await preview.release();
+  expect(state().activeChapter!.blocks.map((block) => block.text)).toEqual(['u'.repeat(20_050), 'wuud']);
+}, 30_000);
+
+it('says that a change longer than a report is left out, and applies it', async () => {
+  const { click, state, scan, preview } = await mount('find', undefined, `# Ink\n\n${'o'.repeat(2_200_000)}`);
+  await act(async () => state().patchEditTool({ findQuery: '(o+)o', replaceText: '$1', regex: true }));
+  await scan();
+  const dialog = document.querySelector('[data-testid="find-replace-dialog"]')!;
+  expect(dialog.textContent!.match(/\+1 more/g)).toHaveLength(2);
+  expect(dialog.textContent).not.toContain('No matching changes.');
+  expect(document.querySelectorAll('[data-testid^="edit-occ-check-"]')).toHaveLength(0);
+  await click('btn-replace-apply');
+  await preview.release();
+  expect(state().activeChapter!.blocks[0]!.text).toHaveLength(2_199_999);
+}, 30_000);
+
+// Tab stops and blank edge lines follow from every change in a code block, so what a ticked change
+// leaves there depends on the unticked ones.
+for (const [where, quote] of [['code', ''], ['quoted code', '> ']] as const) {
+  it.each([
+    ['a line that stays above an emptied one', ['x1', 'x2', 'body'], String.raw`x\d`, '', 0, 'x1\n\nbody'],
+    ['a line that stays below an emptied one', ['x1', 'x2', 'body'], String.raw`x\d`, '', 1, 'x2\nbody'],
+    ['blank text that two changes hold', ['ab', '  cd'], 'ab|cd', '', 0, 'ab'],
+    ['a tab after a tab', ['a b c'], String.raw`(\w) `, '$1\t', 0, 'a b     c'],
+    ['a change that does nothing alone', ['a b     c'], String.raw`(\w) +`, '$1\t', 0, 'a b     c'],
+  ])(`shows what the ticked changes leave in ${where}: %s`, async (_, code, findQuery, replaceText, skipped, want) => {
+    const block = ['```', ...code, '```'].map((line) => `${quote}${line}`).join('\n');
+    const { click, state, scan, proof, preview } = await mount('find', undefined, `# Ink\n\n${block}`);
+    await act(async () => state().patchEditTool({ findQuery, replaceText, regex: true }));
+    await scan();
+    await act(async () => {
+      Array.from(document.querySelectorAll<HTMLElement>('[data-testid="text-result-view"] [role="radio"]'))
+        .find((radio) => radio.textContent === 'After')!.click();
+    });
+    await click(`edit-occ-check-1-0-${skipped}`);
+    await scan();
+    const paper = document.querySelector('[data-proof-block="0"]')!.cloneNode(true) as Element;
+    paper.querySelectorAll('del, [aria-hidden]').forEach((node) => node.remove());
+    paper.querySelectorAll('br').forEach((node) => node.replaceWith('\n'));
+    expect(paper.textContent).toBe(want);
+    // The unticked change keeps its mark, on the text it leaves alone.
+    expect(proof().some(([key]) => key === `1:0:${skipped}`)).toBe(true);
+    await click('btn-replace-apply');
+    await preview.release();
+    const stored = state().activeChapter!.blocks[0]!;
+    const inlines = quote ? stored.children![0]!.inlines! : stored.inlines!;
+    expect(inlines.map((inline) => inline.type === 'line_break' ? '\n' : inline.data).join('')).toBe(want);
+  });
+}
 
 function arrow(target: Element, key = 'ArrowRight', modifiers: KeyboardEventInit = {}) {
   const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...modifiers });

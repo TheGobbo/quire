@@ -194,12 +194,6 @@ pub(super) fn markup_bytes(inlines: &[Inline]) -> i64 {
     bytes
 }
 
-pub(super) fn escaped_text_bytes(text: &str) -> i64 {
-    let mut bytes = 0;
-    push_escaped_text(&mut |s| bytes += s.len() as i64, text);
-    bytes
-}
-
 /// Imports may already exceed the editor's payload limit. Keep an edit that shrinks
 /// one such block available even when several steps are needed to reach the limit.
 pub(super) fn check_markup_growth<'a>(

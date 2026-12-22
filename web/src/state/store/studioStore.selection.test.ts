@@ -238,6 +238,7 @@ function fixtureClient() {
         readFixtureChapter(nodeId, offset, limit),
       replaceText: async (opts) => ({
         dry_run: opts.dryRun,
+        matches: 2,
         replacements: 2,
         affected_nodes: [LONG_CHAPTER],
         by_node: [],

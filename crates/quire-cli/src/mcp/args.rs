@@ -338,7 +338,9 @@ fn default_true() -> bool {
 #[serde(deny_unknown_fields)]
 pub(super) struct ReplaceTextMcpArgs {
     pub(super) find: String,
-    pub(super) replace: String,
+    /// Omit to only search (needs `dry_run`).
+    #[serde(default)]
+    pub(super) replace: Option<String>,
     /// Subtrees (default: manuscript).
     #[serde(default)]
     pub(super) scope_node_ids: Option<Vec<NodeId>>,
@@ -356,10 +358,10 @@ pub(super) struct ReplaceTextMcpArgs {
     pub(super) caption_placements: bool,
     #[serde(default)]
     pub(super) samples: Option<SampleWindow>,
-    /// Omit these hits.
+    /// Omit these hits. Never with `only`.
     #[serde(default)]
     pub(super) skip: Option<Vec<ChangeOccurrence>>,
-    /// Only these hits.
+    /// Only these hits. Never with `skip`.
     #[serde(default)]
     pub(super) only: Option<Vec<ChangeOccurrence>>,
     #[serde(default)]
@@ -404,10 +406,10 @@ pub(super) struct SmartTypographyMcpArgs {
     pub(super) caption_placements: bool,
     #[serde(default)]
     pub(super) samples: Option<SampleWindow>,
-    /// Omit these hits.
+    /// Omit these hits. Never with `only`.
     #[serde(default)]
     pub(super) skip: Option<Vec<ChangeOccurrence>>,
-    /// Only these hits.
+    /// Only these hits. Never with `skip`.
     #[serde(default)]
     pub(super) only: Option<Vec<ChangeOccurrence>>,
     #[serde(default)]

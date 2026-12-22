@@ -14,7 +14,7 @@ use crate::edit::{
     BlockAlignPatch, ChangeOccurrence, ChapterNeighbor, ChapterView, EditBlockResult, EditBudget,
     EditError, ReadChapterOptions, ReplaceOptions, ReplaceReport, SampleWindow,
     SmartTypographyOptions, TextFormat, TypographyCleanReport, delete_blocks, detect_boilerplate,
-    edit_block_text_with_detail, read_chapter_with, replace_text_with_budget,
+    edit_block_text_with_detail, read_chapter_with, replace_text_with_budget, search_text,
     smarten::apply_smart_typography_with_budget,
 };
 use crate::error::{ErrorReason, RangeUnit, SessionError, SpecError};
@@ -1828,7 +1828,32 @@ impl QuireSession {
         self.replace_text_with_version(scope, find, replace, opts, dry_run, None)
     }
 
-    /// Find & Replace with optional stale-preview `expected_state_version` guard.
+    /// Every match of `find` in scope, in the shape of a replacement preview. It reads the
+    /// manuscript and leaves everything else alone.
+    pub fn search_text(
+        &mut self,
+        scope: Option<&[NodeId]>,
+        find: &str,
+        opts: &ReplaceOptions,
+        expected_state_version: Option<u64>,
+    ) -> Result<ReplaceReport, SessionError> {
+        let sw = Stopwatch::start();
+        let res = (|| {
+            self.require_editable_work("search_text")?;
+            self.check_expected_state_version(expected_state_version)?;
+            let project = self.project()?;
+            let work = project.work().expect("editable work checked");
+            let mut report = search_text(work, &project.image_overrides, scope, find, opts)?;
+            report.state_version = self.state_version;
+            Ok(report)
+        })();
+        self.record_result("search_text", &sw, res, |r| {
+            format!("matches={} nodes={}", r.matches, r.affected_nodes.len())
+        })
+    }
+
+    /// Find & Replace with optional stale-preview `expected_state_version` guard. An edit that
+    /// leaves the manuscript as it was keeps the compiled pages, the state version and Redo.
     pub fn replace_text_with_version(
         &mut self,
         scope: Option<&[NodeId]>,
@@ -1847,18 +1872,6 @@ impl QuireSession {
                 return Err(SessionError::InvalidInput(
                     "find text must not be empty".into(),
                 ));
-            }
-            if opts.case_sensitive && !opts.regex && find == replace {
-                return Ok(ReplaceReport {
-                    preceding_match_nodes: None,
-                    dry_run,
-                    replacements: 0,
-                    affected_nodes: Vec::new(),
-                    by_node: Vec::new(),
-                    samples_total: 0,
-                    samples: Vec::new(),
-                    state_version: self.state_version,
-                });
             }
             let mut report = self.checked_text_edit(
                 dry_run,
@@ -1902,7 +1915,8 @@ impl QuireSession {
         }
         self.record_result("replace_text", &sw, res, |r| {
             format!(
-                "dry_run={dry_run} replacements={} affected_nodes={}",
+                "dry_run={dry_run} matches={} replacements={} affected_nodes={}",
+                r.matches,
                 r.replacements,
                 r.affected_nodes.len()
             )

@@ -9,10 +9,10 @@ use crate::model::{
 use super::EditError;
 use super::capacity::{EditBudget, EditGrowth};
 use super::replace::{
-    CaptionTrim, ChangeOccurrence, DiffMark, DiffSegment, SampleCursor, SampleLocationKind,
-    SampleWindow, SelectionFilter, TypographyDiffSample, same_segment, sample_from_segments,
-    sample_location_kind_for_block,
+    ChangeOccurrence, DiffMark, DiffSegment, SampleLocationKind, SampleWindow, SelectionFilter,
+    TypographyDiffSample, sample_location_kind_for_block,
 };
+use super::samples::{CaptionTrim, SampleCursor, SampleText};
 use super::scoped_captions::CaptionScope;
 use super::{
     EditableImageCaption, ImageCaptionState, image_caption_state, masked_paired_image_at,
@@ -109,6 +109,8 @@ pub struct TypographyCleanReport {
     /// Changed items (titles and blocks) the sample window selects from.
     #[serde(default)]
     pub samples_total: usize,
+    /// The changed items of the window. A report that grows too large ends before `limit`, and the
+    /// next window starts right after its last sample.
     pub samples: Vec<TypographyDiffSample>,
     /// Monotonic session state version at the time this report was produced.
     #[serde(default)]
@@ -255,7 +257,7 @@ fn smart_pass(
             if in_scope && pass.filter.allows_node(node.id) {
                 let (book, overrides) = languages;
                 pass.set_language(overrides.get(&node.id).copied().or(book));
-                pass.begin(node.id, None, cursor.wants(node.id, None));
+                pass.begin(node.id, None, cursor.open(node.id, None));
                 let n = if !pass.write && !node.children.is_empty() {
                     let mut candidate = String::new();
                     let n = pass.smarten(&node.title, &mut candidate);
@@ -267,16 +269,11 @@ fn smart_pass(
                     pass.leaf(&mut node.title)
                 };
                 if n > 0 {
-                    let (rules, segs) = pass.finish();
-                    if let Some(segs) = segs {
-                        report.samples.push(sample_from_segments(
-                            node.id,
-                            None,
-                            SampleLocationKind::Title,
-                            n,
-                            rules,
-                            segs,
-                        ));
+                    let (rules, sample) = pass.finish();
+                    if let Some(sample) = sample {
+                        let kind = SampleLocationKind::Title;
+                        let sample = sample.into_sample(node.id, None, kind, n, rules);
+                        cursor.add(&mut report.samples, sample);
                     }
                     cursor.count(node.id, None);
                     report.titles_modified += 1;
@@ -295,7 +292,7 @@ fn smart_pass(
                         &node.blocks[bidx],
                         image_overrides,
                     );
-                    pass.begin(node.id, Some(bidx), cursor.wants(node.id, Some(bidx)));
+                    pass.begin(node.id, Some(bidx), cursor.open(node.id, Some(bidx)));
                     let n = smarten_block(
                         node.id,
                         &[bidx],
@@ -307,16 +304,10 @@ fn smart_pass(
                     if n == 0 {
                         continue;
                     }
-                    let (rules, segs) = pass.finish();
-                    if let Some(segs) = segs {
-                        report.samples.push(sample_from_segments(
-                            node.id,
-                            Some(bidx),
-                            loc_kind,
-                            n,
-                            rules,
-                            segs,
-                        ));
+                    let (rules, sample) = pass.finish();
+                    if let Some(sample) = sample {
+                        let sample = sample.into_sample(node.id, Some(bidx), loc_kind, n, rules);
+                        cursor.add(&mut report.samples, sample);
                     }
                     cursor.count(node.id, Some(bidx));
                     node_blocks += 1;
@@ -422,9 +413,8 @@ pub(super) struct SmartPass {
     first_by_rule: [Option<RuleSamplePair>; SmartRule::ALL.len()],
     /// Rules that changed the current block.
     block_rules: u8,
-    /// The current block's text as unchanged runs and changes, when it may become a sample.
-    trace: Option<Vec<DiffSegment>>,
-    caption_trim: Option<CaptionTrim>,
+    /// The current block's text and changes, when it may become a sample.
+    trace: Option<SampleText>,
     filter: SelectionFilter,
     validation_error: Option<EditError>,
     markup_delta: i64,
@@ -457,7 +447,6 @@ impl SmartPass {
             first_by_rule: std::array::from_fn(|_| None),
             block_rules: 0,
             trace: None,
-            caption_trim: None,
             filter,
             validation_error: None,
             markup_delta: 0,
@@ -476,8 +465,13 @@ impl SmartPass {
         (self.open_dq, self.close_dq) = quote_pair_for_lang(lang);
     }
 
-    /// Starts a new block (or title), tracing its text when it may become a sample.
-    pub(super) fn begin(&mut self, node_id: NodeId, block_index: Option<usize>, trace: bool) {
+    /// Starts a new block (or title), tracing its text into `sample` when it may become one.
+    pub(super) fn begin(
+        &mut self,
+        node_id: NodeId,
+        block_index: Option<usize>,
+        sample: Option<SampleText>,
+    ) {
         self.current_node_id = node_id;
         self.current_block_index = block_index;
         self.item_ordinal = 0;
@@ -485,34 +479,37 @@ impl SmartPass {
         self.leaf_path.clear();
         self.leaf_utf16_pos = 0;
         self.block_rules = 0;
-        self.trace = trace.then(Vec::new);
-        self.caption_trim = None;
+        self.trace = sample;
     }
 
-    /// The rules and traced segments of the block started by the last `begin`.
-    pub(super) fn finish(&mut self) -> (Vec<SmartRule>, Option<Vec<DiffSegment>>) {
+    /// The rules and traced text of the block started by the last `begin`.
+    pub(super) fn finish(&mut self) -> (Vec<SmartRule>, Option<SampleText>) {
         let rules = SmartRule::ALL
             .into_iter()
             .filter(|r| self.block_rules & r.bit() != 0)
             .collect();
-        if let (Some(trim), Some(segments)) = (&self.caption_trim, &mut self.trace) {
-            trim.align(segments);
-        }
         (rules, self.trace.take())
     }
 
     /// Text shown in a sample but never changed (separators, ruby bases, alt text).
     fn literal(&mut self, text: &str) {
         self.plain_utf16_pos += text.encode_utf16().count();
+        self.show(text);
+    }
+
+    /// Adds text that stays as it is to the sample.
+    fn show(&mut self, text: &str) {
         if let Some(trace) = self.trace.as_mut() {
-            push_same(trace, text);
+            trace.same(text);
         }
     }
 
     fn caption_header(&mut self, id: &AssetId, path: &[usize], text: &str) {
         self.literal(&format!("[Image: {}]: ", id.0));
-        if path.len() == 1 && self.trace.is_some() {
-            self.caption_trim = CaptionTrim::for_text(text, self.plain_utf16_pos);
+        if path.len() == 1
+            && let Some(trace) = self.trace.as_mut()
+        {
+            trace.trim_caption(CaptionTrim::for_text(text, self.plain_utf16_pos));
         }
     }
 
@@ -574,9 +571,10 @@ impl SmartPass {
             });
         }
         if let Some(trace) = self.trace.as_mut() {
-            trace.push(DiffSegment {
+            trace.change(src.len() + emitted.len(), || DiffSegment {
                 text: src.to_string(),
                 after: Some(emitted.to_string()),
+                runs: Vec::new(),
                 rule: Some(rule),
                 ordinal: Some(ordinal),
                 plain_start: Some(plain_start),
@@ -585,7 +583,6 @@ impl SmartPass {
                     leaf: self.leaf_path.clone(),
                     start: leaf_start,
                     end: leaf_end,
-                    after: None,
                 }],
             });
         }
@@ -874,18 +871,14 @@ impl SmartPass {
                         if let Some(buf) = out.as_deref_mut() {
                             buf.push_str(src);
                         }
-                        if let Some(trace) = self.trace.as_mut() {
-                            push_same(trace, src);
-                        }
+                        self.show(src);
                     }
                 }
                 _ => {
                     if let Some(buf) = out.as_deref_mut() {
                         buf.push_str(src);
                     }
-                    if let Some(trace) = self.trace.as_mut() {
-                        push_same(trace, src);
-                    }
+                    self.show(src);
                 }
             }
         }
@@ -957,16 +950,6 @@ fn pre_pass_units(input: &str) -> Vec<Unit> {
         k += len;
     }
     units
-}
-
-fn push_same(trace: &mut Vec<DiffSegment>, text: &str) {
-    if text.is_empty() {
-        return;
-    }
-    match trace.last_mut() {
-        Some(last) if last.after.is_none() => last.text.push_str(text),
-        _ => trace.push(same_segment(text.to_string())),
-    }
 }
 
 /// Smartens every text leaf of `block`, visiting them in `Block::plain_text` order so a traced

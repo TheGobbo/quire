@@ -10,16 +10,18 @@ use crate::model::{
 
 use super::EditError;
 use super::capacity::{EditBudget, EditGrowth};
-use super::finder::{Finder, Hit, NOTE_MARK};
-use super::markup::{check_markup_growth, escaped_text_bytes, markup_bytes};
+use super::finder::Finder;
+use super::markup::{check_markup_growth, check_markup_size, markup_bytes};
+use super::run_plan::{RunMatches, RunPlan};
+use super::samples::{CaptionTrim, SampleCursor, SampleText};
 use super::scoped_captions::CaptionScope;
 use super::smarten::SmartRule;
-use super::splice::compute_diff_hunks;
 use super::{
     ActiveImageCaption, EditableImageCaption, ImageCaptionState, active_image_caption,
     image_caption_state, masked_paired_image_at, resolve_editable_image_caption,
 };
 use crate::archive::json_bytes;
+use crate::policy::MAX_REFERENCE_EXPANSION_BYTES;
 
 /// Stable identifier of one change occurrence inside a node's title or block.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -34,7 +36,8 @@ pub struct ChangeOccurrence {
     #[cfg_attr(feature = "schemars", schemars(description = "Null for title."))]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub block_index: Option<usize>,
-    /// 0-based index of this change among all unfiltered changes in the item (`DiffSegment.ordinal`).
+    /// 0-based index of this change among all matches in the item (`DiffSegment.ordinal`). A match
+    /// that is left out or stays as it is has its number too.
     #[cfg_attr(feature = "schemars", schemars(description = "Zero-based."))]
     pub ordinal: usize,
 }
@@ -52,12 +55,21 @@ pub struct DiffMark {
     pub leaf: Vec<usize>,
     pub start: usize,
     pub end: usize,
-    /// What this leaf's part of the change becomes, when a pattern crosses leaves or takes in a
-    /// line break. Text it puts back stays in the leaf it was caught in, and a break that becomes
-    /// a space stays a break. Absent, the first leaf takes the whole result.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "ts-rs", ts(optional))]
-    pub after: Option<String>,
+}
+
+/// One stretch of what a change leaves, and where it goes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+pub struct DiffRun {
+    /// Path from the sampled block, as in [`DiffMark::leaf`]. At a leaf the text has the leaf's
+    /// formatting and ruby reading, and two runs of one ruby in a row are two rubies. At an
+    /// emphasis, a note or the whole run of inlines it is plain text there.
+    pub path: Vec<usize>,
+    pub text: String,
+    /// A line break, which reads as a space.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "ts-rs", ts(as = "Option<_>", optional))]
+    pub line_break: bool,
 }
 
 /// Kind of item a `TypographyDiffSample` describes.
@@ -180,15 +192,22 @@ impl SelectionFilter {
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 pub struct ReplaceReport {
     pub dry_run: bool,
-    /// Every match in scope (titles included when asked), not only the sampled ones.
+    /// Every selected match in scope (titles included when asked), not only the sampled ones.
+    #[serde(default)]
+    pub matches: usize,
+    /// The matches among them that the replacement changes. The others stay as they are, down to
+    /// formatting and line breaks. A search changes none, and the counts and samples below take
+    /// every match instead.
     pub replacements: usize,
     pub affected_nodes: Vec<NodeId>,
-    /// Matches per node (including container subtree sums when `is_container == true`), in reading order.
+    /// Changes per node (including container subtree sums when `is_container == true`), in reading order.
     #[serde(default)]
     pub by_node: Vec<NodeMatchCount>,
     /// Changed items (titles and blocks) the sample window selects from.
     #[serde(default)]
     pub samples_total: usize,
+    /// The changed items of the window. A report that grows too large ends before `limit`, and the
+    /// next window starts right after its last sample.
     pub samples: Vec<TypographyDiffSample>,
     /// Monotonic session state version at the time this report was produced.
     #[serde(default)]
@@ -295,7 +314,8 @@ pub struct ReplaceOptions {
     pub only: Option<Vec<ChangeOccurrence>>,
 }
 
-/// A run of a sample's text: unchanged when `after` is `None`, else `text` becomes `after`.
+/// A run of a sample's text, which becomes `after` or stays as it is. One with an `ordinal` is a
+/// change, or a match of a search.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 pub struct DiffSegment {
@@ -303,10 +323,15 @@ pub struct DiffSegment {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-rs", ts(optional))]
     pub after: Option<String>,
+    /// Where `after` goes, in order, when it is not all text of the first leaf in `marks`. A result
+    /// of plain text also takes the place of a line break there without being listed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "ts-rs", ts(as = "Option<_>", optional))]
+    pub runs: Vec<DiffRun>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-rs", ts(optional))]
     pub rule: Option<SmartRule>,
-    /// 0-based occurrence index among all changes in the item.
+    /// 0-based occurrence index among all matches in the item.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub ordinal: Option<usize>,
@@ -334,270 +359,121 @@ pub struct TypographyDiffSample {
     pub location_kind: SampleLocationKind,
     pub before: String,
     pub after: String,
-    /// Substitutions (smart typography) or matches (replace) in the whole block.
+    /// Changes in the whole item, or matches of a search. `segments` can list fewer of them when a
+    /// report would grow too large, always the first ones.
     #[serde(default)]
     pub count: usize,
     /// Smart-typography rules that change this block.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rules: Vec<SmartRule>,
-    /// Every change in the block with word-aligned context; `before`/`after` are this flattened.
+    /// The changes with word-aligned context; `before`/`after` are this flattened.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub segments: Vec<DiffSegment>,
 }
 
-/// Picks which changed items become samples, counting every changed item it is offered.
-pub(super) struct SampleCursor {
-    window: SampleWindow,
-    /// Changed items seen so far that pass the node/block-range filter.
-    pub(super) seen: usize,
+/// What an edit looks for, where, and which of the matches it takes.
+struct Request<'a> {
+    finder: Finder<'a>,
+    opts: &'a ReplaceOptions,
+    filter: SelectionFilter,
+    /// The chosen nodes with everything below them, or `None` for the whole manuscript.
+    scope: Option<HashSet<NodeId>>,
 }
 
-impl SampleCursor {
-    pub(super) fn new(window: SampleWindow) -> Self {
-        Self {
-            window: SampleWindow {
-                limit: window.limit.min(MAX_SAMPLE_LIMIT),
-                ..window
-            },
-            seen: 0,
-        }
-    }
-
-    fn matches_filter(&self, node_id: NodeId, block_index: Option<usize>) -> bool {
-        if !self.window.node_id.is_none_or(|n| n == node_id) {
-            return false;
-        }
-        if self.window.block_start.is_some() || self.window.block_end.is_some() {
-            let Some(bi) = block_index else {
-                return false;
-            };
-            if self.window.block_start.is_some_and(|s| bi < s) {
-                return false;
-            }
-            if self.window.block_end.is_some_and(|e| bi >= e) {
-                return false;
-            }
-        }
-        true
-    }
-
-    /// Whether the next changed item of `(node_id, block_index)` falls inside the window.
-    pub(super) fn wants(&self, node_id: NodeId, block_index: Option<usize>) -> bool {
-        self.matches_filter(node_id, block_index)
-            && self.seen >= self.window.offset
-            && self.seen < self.window.offset.saturating_add(self.window.limit)
-    }
-
-    /// Counts one changed item of `(node_id, block_index)`.
-    pub(super) fn count(&mut self, node_id: NodeId, block_index: Option<usize>) {
-        if self.matches_filter(node_id, block_index) {
-            self.seen += 1;
-        }
-    }
-}
-
-pub(super) fn same_segment(text: String) -> DiffSegment {
-    DiffSegment {
-        text,
-        after: None,
-        rule: None,
-        ordinal: None,
-        plain_start: None,
-        plain_end: None,
-        marks: Vec::new(),
-    }
-}
-
-pub(super) fn sample_from_segments(
+/// Numbers the matches of one title or block in reading order. Every match has a number, also one
+/// that is left out or stays as it is, so the numbers do not depend on what is selected.
+struct Ordinals<'a> {
+    filter: &'a SelectionFilter,
     node_id: NodeId,
     block_index: Option<usize>,
-    location_kind: SampleLocationKind,
-    count: usize,
-    rules: Vec<SmartRule>,
-    segments: Vec<DiffSegment>,
-) -> TypographyDiffSample {
-    let segments = compact_segments(segments, SAMPLE_CONTEXT_CHARS);
-    let mut before = String::new();
-    let mut after = String::new();
-    for s in &segments {
-        before.push_str(&s.text);
-        after.push_str(s.after.as_deref().unwrap_or(&s.text));
-    }
-    TypographyDiffSample {
-        node_id,
-        block_index,
-        location_kind,
-        before,
-        after,
-        count,
-        rules,
-        segments,
+    next: usize,
+    /// The matches the edit takes.
+    selected: usize,
+}
+
+impl Ordinals<'_> {
+    /// The ordinal of the next match, or `None` when the edit leaves it out.
+    fn next(&mut self) -> Option<usize> {
+        let ordinal = self.next;
+        self.next += 1;
+        let selected = (self.filter).allows(self.node_id, self.block_index, ordinal);
+        self.selected += usize::from(selected);
+        selected.then_some(ordinal)
     }
 }
 
-/// Characters of unchanged text kept on each side of a change in a sample.
-const SAMPLE_CONTEXT_CHARS: usize = 48;
-
-/// Keeps every change (with its `ordinal`, `plain_start`, `plain_end`, and `marks`) and trims
-/// unchanged runs around them to about `context` characters on word boundaries.
-fn compact_segments(segments: Vec<DiffSegment>, context: usize) -> Vec<DiffSegment> {
-    let first_change = segments.iter().position(|s| s.after.is_some());
-    let last_change = segments.iter().rposition(|s| s.after.is_some());
-    let (Some(first_change), Some(last_change)) = (first_change, last_change) else {
-        return segments;
-    };
-    let mut out = Vec::with_capacity(segments.len());
-    for (i, seg) in segments.into_iter().enumerate() {
-        if seg.after.is_some() {
-            out.push(seg);
-            continue;
-        }
-        let chars: Vec<char> = seg.text.chars().collect();
-        if i < first_change {
-            out.push(same_segment(tail_on_word(&chars, context)));
-        } else if i > last_change {
-            out.push(same_segment(head_on_word(&chars, context)));
-        } else if chars.len() > context * 3 {
-            let head = head_on_word(&chars, context);
-            let tail = tail_on_word(&chars, context);
-            out.push(same_segment(format!(
-                "{} {}",
-                head.trim_end(),
-                tail.trim_start().trim_start_matches('…').trim_start()
-            )));
-        } else {
-            out.push(same_segment(seg.text));
-        }
-    }
-    out
-}
-
-/// The last ~`n` characters of `chars`, starting on a word boundary, prefixed `…` when cut.
-fn tail_on_word(chars: &[char], n: usize) -> String {
-    if chars.len() <= n + n / 2 {
-        return chars.iter().collect();
-    }
-    let mut start = chars.len() - n;
-    if !chars[start - 1].is_whitespace()
-        && let Some(ws) = chars[start..].iter().position(|c| c.is_whitespace())
-    {
-        start += ws + 1;
-    }
-    let mut s = String::from("… ");
-    s.extend(&chars[start.min(chars.len())..]);
-    s
-}
-
-/// The first ~`n` characters of `chars`, ending on a word boundary, suffixed `…` when cut.
-fn head_on_word(chars: &[char], n: usize) -> String {
-    if chars.len() <= n + n / 2 {
-        return chars.iter().collect();
-    }
-    let mut end = n;
-    if !chars[end].is_whitespace()
-        && let Some(ws) = chars[..end].iter().rposition(|c| c.is_whitespace())
-    {
-        end = ws;
-    }
-    let mut s: String = chars[..end].iter().collect();
-    s.push_str(" …");
-    s
-}
-
-/// Top-level image text trims the caption. Its editable leaf and nested
-/// blockquote text retain the original padding, including space-only edits.
-pub(super) struct CaptionTrim {
-    leading: usize,
-    start: usize,
-    end: usize,
-}
-
-impl CaptionTrim {
-    pub(super) fn for_text(text: &str, prefix: usize) -> Option<Self> {
-        let visible = text.trim();
-        if visible.len() == text.len() {
-            return None;
-        }
-        let leading = text[..text.len() - text.trim_start().len()]
-            .encode_utf16()
-            .count();
-        let start = prefix + leading;
-        Some(Self {
-            leading,
-            start,
-            end: start + visible.encode_utf16().count(),
+impl<'a> Request<'a> {
+    fn new(
+        work: &Work,
+        scope: Option<&[NodeId]>,
+        find: &'a str,
+        replace: Option<&'a str>,
+        opts: &'a ReplaceOptions,
+    ) -> Result<Self, EditError> {
+        Ok(Self {
+            finder: Finder::new(find, replace, opts)?,
+            opts,
+            filter: SelectionFilter::new(opts.skip.as_deref(), opts.only.as_deref())?,
+            scope: match scope {
+                Some(ids) => Some(work.expand_node_ids(ids)?.into_iter().collect()),
+                None => None,
+            },
         })
     }
 
-    pub(super) fn align(&self, segments: &mut [DiffSegment]) {
-        for segment in segments {
-            for pos in [&mut segment.plain_start, &mut segment.plain_end]
-                .into_iter()
-                .flatten()
-            {
-                *pos = (*pos).clamp(self.start, self.end) - self.leading;
-            }
+    fn captions(&self, work: &Work, overrides: &BTreeMap<AssetId, ImageSpec>) -> CaptionScope {
+        let by_placement = self.opts.caption_placements;
+        CaptionScope::new(
+            work,
+            overrides,
+            self.scope.as_ref(),
+            &self.filter,
+            by_placement,
+        )
+    }
+
+    fn reads(&self, node_id: NodeId) -> bool {
+        let in_scope = |ids: &HashSet<NodeId>| ids.contains(&node_id);
+        self.scope.as_ref().is_none_or(in_scope) && self.filter.allows_node(node_id)
+    }
+
+    fn ordinals(&self, node_id: NodeId, block_index: Option<usize>) -> Ordinals<'_> {
+        Ordinals {
+            filter: &self.filter,
+            node_id,
+            block_index,
+            next: 0,
+            selected: 0,
         }
     }
-}
 
-/// Splits plain string `text` into unchanged runs and selected matches, tracking UTF-16 offsets,
-/// `ordinal`s, and `DiffMark`s.
-fn replace_string_segments(
-    text: &str,
-    finder: &Finder,
-    node_id: NodeId,
-    block_index: Option<usize>,
-    filter: &SelectionFilter,
-    ordinal_cursor: &mut usize,
-    plain_utf16_base: usize,
-) -> Vec<DiffSegment> {
-    let mut utf16_at: Vec<usize> = Vec::with_capacity(text.len() + 1);
-    let mut acc = 0usize;
-    utf16_at.push(0);
-    for ch in text.chars() {
-        acc += ch.len_utf16();
-        utf16_at.push(acc);
+    /// What the edit does to a run of inlines, or `None` when the run stays as it is.
+    fn in_run<'r>(
+        &self,
+        run: &'r [Inline],
+        preformatted: bool,
+        ordinals: &mut Ordinals,
+    ) -> Option<RunPlan<'r>> {
+        RunMatches::find(run, &self.finder, || ordinals.next())?.plan(&self.finder, preformatted)
     }
 
-    let mut out = Vec::new();
-    let mut pos = 0usize;
-    for hit in finder.find(text) {
-        let ord = *ordinal_cursor;
-        *ordinal_cursor += 1;
-        if !filter.allows(node_id, block_index, ord) {
-            continue;
+    /// What the edit does to a title or caption.
+    fn in_text<'r>(&self, text: &'r Inline, ordinals: &mut Ordinals) -> Option<RunPlan<'r>> {
+        RunMatches::find_in_text(text, &self.finder, || ordinals.next())?.plan(&self.finder, false)
+    }
+
+    fn edit_run(&self, run: &mut Vec<Inline>, preformatted: bool, ordinals: &mut Ordinals) {
+        let plan = self.in_run(run, preformatted, ordinals);
+        if let Some(edited) = plan.map(|plan| plan.result()) {
+            *run = edited;
         }
-        push_same_seg(&mut out, &text[pos..hit.byte_start]);
-        let u_start = utf16_at[hit.start];
-        let u_end = utf16_at[hit.end];
-        out.push(DiffSegment {
-            text: text[hit.byte_start..hit.byte_end].to_string(),
-            after: Some(finder.replacement(text, hit).into_owned()),
-            rule: None,
-            ordinal: Some(ord),
-            plain_start: Some(plain_utf16_base + u_start),
-            plain_end: Some(plain_utf16_base + u_end),
-            marks: vec![DiffMark {
-                leaf: Vec::new(),
-                start: u_start,
-                end: u_end,
-                after: None,
-            }],
-        });
-        pos = hit.byte_end;
     }
-    push_same_seg(&mut out, &text[pos..]);
-    out
-}
 
-fn push_same_seg(out: &mut Vec<DiffSegment>, text: &str) {
-    if text.is_empty() {
-        return;
-    }
-    match out.last_mut() {
-        Some(last) if last.after.is_none() => last.text.push_str(text),
-        _ => out.push(same_segment(text.to_string())),
+    fn edit_text(&self, text: &mut String, ordinals: &mut Ordinals) {
+        let source = Inline::Text(text.clone());
+        if let Some(plan) = self.in_text(&source, ordinals) {
+            *text = plan.result_text();
+        }
     }
 }
 
@@ -638,1625 +514,606 @@ pub(crate) fn replace_text_with_budget(
     dry_run: bool,
     budget: EditBudget<'_>,
 ) -> Result<ReplaceReport, EditError> {
-    let finder = &Finder::new(find, replace, opts)?;
-    let filter = SelectionFilter::new(opts.skip.as_deref(), opts.only.as_deref())?;
-
-    let expanded_scope: Option<HashSet<NodeId>> = match scope {
-        Some(ids) => Some(work.expand_node_ids(ids)?.into_iter().collect()),
-        None => None,
-    };
-
-    let mut captions = CaptionScope::new(
-        work,
-        image_overrides,
-        expanded_scope.as_ref(),
-        &filter,
-        opts.caption_placements,
-    );
-    let mut handled_overrides = captions.seen.clone();
-
-    let mut growth = EditGrowth::default();
-    validate_replace_limits(
-        &work.tree,
-        expanded_scope.as_ref(),
-        image_overrides,
-        &mut captions,
-        finder,
-        opts,
-        &filter,
-        &mut growth,
-    )?;
+    let request = Request::new(work, scope, find, Some(replace), opts)?;
+    let mut captions = request.captions(work, image_overrides);
+    let handled_overrides = captions.seen.clone();
+    let (mut report, mut growth) = survey(work, image_overrides, &request, &mut captions)?;
     growth.bytes += captions.placement_bytes(image_overrides)?;
     budget.check(work, growth)?;
-
-    let mut report = ReplaceReport {
-        preceding_match_nodes: None,
-        dry_run,
-        replacements: 0,
-        affected_nodes: Vec::new(),
-        by_node: Vec::new(),
-        samples_total: 0,
-        samples: Vec::new(),
-        state_version: 0,
-    };
-    let mut cursor = SampleCursor::new(opts.samples);
-
-    #[allow(clippy::too_many_arguments)]
-    fn walk(
-        nodes: &mut [LiteraryNode],
-        scope: Option<&HashSet<NodeId>>,
-        image_overrides: &mut BTreeMap<AssetId, ImageSpec>,
-        handled_overrides: &mut HashSet<AssetId>,
-        finder: &Finder,
-        opts: &ReplaceOptions,
-        filter: &SelectionFilter,
-        dry_run: bool,
-        cursor: &mut SampleCursor,
-        report: &mut ReplaceReport,
-    ) -> usize {
-        let mut subtree_sum = 0usize;
-        for node in nodes {
-            if opts.samples.node_id == Some(node.id) {
-                report.preceding_match_nodes = Some(report.affected_nodes.len());
-            }
-            let is_container = !node.children.is_empty();
-            let in_scope = scope.map(|s| s.contains(&node.id)).unwrap_or(true);
-            let mut own_count = 0usize;
-            let title_before = node.title.clone();
-
-            if in_scope && filter.allows_node(node.id) {
-                if opts.include_titles {
-                    let hits =
-                        selected_in_string(&node.title, finder, node.id, None, filter, &mut 0usize);
-                    let tc = hits.len();
-                    if tc > 0 {
-                        if cursor.wants(node.id, None) {
-                            let mut ord = 0usize;
-                            let segs = replace_string_segments(
-                                &node.title,
-                                finder,
-                                node.id,
-                                None,
-                                filter,
-                                &mut ord,
-                                0,
-                            );
-                            report.samples.push(sample_from_segments(
-                                node.id,
-                                None,
-                                SampleLocationKind::Title,
-                                tc,
-                                Vec::new(),
-                                segs,
-                            ));
-                        }
-                        cursor.count(node.id, None);
-                        if !dry_run {
-                            node.title = finder.replaced(&node.title, &hits);
-                        }
-                        own_count += tc;
-                    }
-                }
-
-                for bidx in 0..node.blocks.len() {
-                    if masked_paired_image_at(node.id, &[], &node.blocks, bidx, image_overrides)
-                        .is_some()
-                    {
-                        continue;
-                    }
-                    // Test/count immutably first so dry-runs and no-ops do zero Block::clone().
-                    let mut newly_handled: Vec<AssetId> = Vec::new();
-                    let mut count_ord = 0usize;
-                    let bc = count_selected_in_block(
-                        &node.blocks[bidx],
-                        image_overrides,
-                        handled_overrides,
-                        &mut newly_handled,
-                        finder,
-                        opts,
-                        node.id,
-                        bidx,
-                        &[bidx],
-                        filter,
-                        &mut count_ord,
-                    );
-                    if bc == 0 {
-                        continue;
-                    }
-                    let loc_kind = sample_location_kind_for_block(
-                        node.id,
-                        bidx,
-                        &node.blocks[bidx],
-                        image_overrides,
-                    );
-                    let want_sample = cursor.wants(node.id, Some(bidx));
-                    if want_sample || !dry_run {
-                        for id in &newly_handled {
-                            handled_overrides.remove(id);
-                        }
-                    }
-                    if want_sample {
-                        let mut seg_ord = 0usize;
-                        let segs = replace_block_segments(
-                            &node.blocks[bidx],
-                            image_overrides,
-                            handled_overrides,
-                            finder,
-                            opts,
-                            node.id,
-                            bidx,
-                            filter,
-                            &mut seg_ord,
-                            0,
-                        );
-                        report.samples.push(sample_from_segments(
-                            node.id,
-                            Some(bidx),
-                            loc_kind,
-                            bc,
-                            Vec::new(),
-                            segs,
-                        ));
-                    }
-                    cursor.count(node.id, Some(bidx));
-                    if !dry_run {
-                        let mut apply_ord = 0usize;
-                        replace_selected_in_block(
-                            &mut node.blocks[bidx],
-                            image_overrides,
-                            handled_overrides,
-                            finder,
-                            opts,
-                            node.id,
-                            bidx,
-                            &[bidx],
-                            filter,
-                            &mut apply_ord,
-                        );
-                    } else if want_sample {
-                        for id in newly_handled {
-                            handled_overrides.insert(id);
-                        }
-                    }
-                    own_count += bc;
-                }
-            }
-
-            if own_count > 0 {
-                report.replacements += own_count;
-                report.affected_nodes.push(node.id);
-            }
-
-            // O(N) placeholder for container sums in reading order (before children).
-            let slot_idx = report.by_node.len();
-            report.by_node.push(NodeMatchCount {
-                node_id: node.id,
-                title: title_before,
-                count: own_count,
-                is_container,
-                own_count: is_container.then_some(own_count),
-            });
-
-            let children_sum = walk(
-                &mut node.children,
-                scope,
-                image_overrides,
-                handled_overrides,
-                finder,
-                opts,
-                filter,
-                dry_run,
-                cursor,
-                report,
-            );
-            let node_total = own_count + children_sum;
-            report.by_node[slot_idx].count = node_total;
-            subtree_sum += node_total;
+    if !dry_run && report.replacements > 0 {
+        Rewrite {
+            request: &request,
+            image_overrides,
+            handled_overrides,
         }
-        subtree_sum
-    }
-
-    walk(
-        &mut work.tree,
-        expanded_scope.as_ref(),
-        image_overrides,
-        &mut handled_overrides,
-        finder,
-        opts,
-        &filter,
-        dry_run,
-        &mut cursor,
-        &mut report,
-    );
-    if !dry_run {
+        .nodes(&mut work.tree);
         captions.commit(image_overrides);
     }
-    report.by_node.retain(|n| n.count > 0);
-    report.samples_total = cursor.seen;
-
+    report.dry_run = dry_run;
     Ok(report)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn validate_replace_limits(
-    nodes: &[LiteraryNode],
-    scope: Option<&HashSet<NodeId>>,
+/// Every match of `find` in scope, in the shape of a [`replace_text`] preview. There is nothing to
+/// put in their place, so the report counts and lists matches and no change.
+pub(crate) fn search_text(
+    work: &Work,
     image_overrides: &BTreeMap<AssetId, ImageSpec>,
-    checked: &mut CaptionScope,
-    finder: &Finder,
+    scope: Option<&[NodeId]>,
+    find: &str,
     opts: &ReplaceOptions,
-    filter: &SelectionFilter,
-    growth: &mut EditGrowth,
-) -> Result<(), EditError> {
-    #[allow(clippy::too_many_arguments)]
-    fn check_single_block(
-        node_id: NodeId,
-        bidx: usize,
-        path: &[usize],
+) -> Result<ReplaceReport, EditError> {
+    let request = Request::new(work, scope, find, None, opts)?;
+    let mut captions = request.captions(work, image_overrides);
+    let (report, _) = survey(work, image_overrides, &request, &mut captions)?;
+    Ok(report)
+}
+
+/// Reads everything in scope and writes nothing: reports what the edit does, how much the
+/// manuscript grows by it, and refuses it where a result does not fit.
+fn survey(
+    work: &Work,
+    image_overrides: &BTreeMap<AssetId, ImageSpec>,
+    request: &Request,
+    captions: &mut CaptionScope,
+) -> Result<(ReplaceReport, EditGrowth), EditError> {
+    let mut survey = Survey {
+        request,
+        image_overrides,
+        handled_overrides: captions.seen.clone(),
+        captions,
+        newly_handled: Vec::new(),
+        growth: EditGrowth::default(),
+        cursor: SampleCursor::new(request.opts.samples),
+        report: ReplaceReport {
+            dry_run: true,
+            matches: 0,
+            replacements: 0,
+            affected_nodes: Vec::new(),
+            by_node: Vec::new(),
+            samples_total: 0,
+            samples: Vec::new(),
+            state_version: 0,
+            preceding_match_nodes: None,
+        },
+    };
+    survey.nodes(&work.tree)?;
+    let mut report = survey.report;
+    report.by_node.retain(|n| n.count > 0);
+    report.samples_total = survey.cursor.seen;
+    Ok((report, survey.growth))
+}
+
+struct Survey<'a> {
+    request: &'a Request<'a>,
+    image_overrides: &'a BTreeMap<AssetId, ImageSpec>,
+    captions: &'a mut CaptionScope,
+    /// Shared captions that belong to an item before the current one. Those of the current item
+    /// wait in `newly_handled` until its sample is read.
+    handled_overrides: HashSet<AssetId>,
+    newly_handled: Vec<AssetId>,
+    growth: EditGrowth,
+    cursor: SampleCursor,
+    report: ReplaceReport,
+}
+
+/// A title or block that an edit reads as one item, with ordinals of its own.
+enum Item<'a> {
+    Title(&'a str),
+    Block(usize, &'a Block),
+}
+
+impl Survey<'_> {
+    /// Goes through `nodes` and everything below them, and gives the number of changes there.
+    fn nodes(&mut self, nodes: &[LiteraryNode]) -> Result<usize, EditError> {
+        let mut total = 0;
+        for node in nodes {
+            if self.request.opts.samples.node_id == Some(node.id) {
+                self.report.preceding_match_nodes = Some(self.report.affected_nodes.len());
+            }
+            let own = if self.request.reads(node.id) {
+                self.node(node)?
+            } else {
+                0
+            };
+            if own > 0 {
+                self.report.affected_nodes.push(node.id);
+            }
+            // The node keeps its place in reading order while the nodes below it are counted.
+            let slot = self.report.by_node.len();
+            let is_container = !node.children.is_empty();
+            self.report.by_node.push(NodeMatchCount {
+                node_id: node.id,
+                title: node.title.clone(),
+                count: own,
+                is_container,
+                own_count: is_container.then_some(own),
+            });
+            let below = self.nodes(&node.children)?;
+            self.report.by_node[slot].count += below;
+            total += own + below;
+        }
+        Ok(total)
+    }
+
+    fn node(&mut self, node: &LiteraryNode) -> Result<usize, EditError> {
+        let mut total = 0;
+        if self.request.opts.include_titles {
+            let mut ordinals = self.request.ordinals(node.id, None);
+            let changes = self.title(node, &mut ordinals)?;
+            self.file(Item::Title(&node.title), &ordinals, changes);
+            total += changes;
+        }
+        for (index, block) in node.blocks.iter().enumerate() {
+            if masked_paired_image_at(node.id, &[], &node.blocks, index, self.image_overrides)
+                .is_some()
+            {
+                continue;
+            }
+            let mut ordinals = self.request.ordinals(node.id, Some(index));
+            let changes = self.block(block, &mut vec![index], &mut ordinals)?;
+            self.file(Item::Block(index, block), &ordinals, changes);
+            total += changes;
+        }
+        Ok(total)
+    }
+
+    /// Takes an item into the report, with a sample of its `changes` where the window asks for it.
+    fn file(&mut self, item: Item, read: &Ordinals, changes: usize) {
+        let (node_id, block_index) = (read.node_id, read.block_index);
+        self.report.matches += read.selected;
+        if changes > 0 {
+            if !self.request.finder.is_search() {
+                self.report.replacements += changes;
+            }
+            if let Some(sample) = self.cursor.open(node_id, block_index) {
+                let mut preview = Preview {
+                    request: self.request,
+                    image_overrides: self.image_overrides,
+                    handled_overrides: self.handled_overrides.clone(),
+                    ordinals: self.request.ordinals(node_id, block_index),
+                    sample,
+                    position: 0,
+                    path: block_index.into_iter().collect(),
+                };
+                let kind = match item {
+                    Item::Title(title) => {
+                        preview.text(title);
+                        SampleLocationKind::Title
+                    }
+                    Item::Block(index, block) => {
+                        preview.block(block);
+                        sample_location_kind_for_block(node_id, index, block, self.image_overrides)
+                    }
+                };
+                let sample = preview.sample;
+                let sample = sample.into_sample(node_id, block_index, kind, changes, Vec::new());
+                self.cursor.add(&mut self.report.samples, sample);
+            }
+            self.cursor.count(node_id, block_index);
+        }
+        self.handled_overrides.extend(self.newly_handled.drain(..));
+    }
+
+    fn title(&mut self, node: &LiteraryNode, ordinals: &mut Ordinals) -> Result<usize, EditError> {
+        let (changes, edited) = self.text(&node.title, ordinals)?;
+        let Some(edited) = edited else {
+            return Ok(changes);
+        };
+        if edited.trim().is_empty() {
+            return Err(
+                format!("replacement would leave title on node {} empty", node.id.0).into(),
+            );
+        }
+        let (before, after) = (node.title.chars().count(), edited.chars().count());
+        if edited.contains('\0') || (after > MAX_PAGE_TITLE_CHARS && after > before) {
+            let field = format!("title on node {}", node.id.0);
+            validate_text_field(&edited, &field, MAX_PAGE_TITLE_CHARS)?;
+        }
+        self.growth.text(&node.title, &edited);
+        if !node.children.is_empty() {
+            self.growth.titles.insert(node.id, edited);
+        }
+        Ok(changes)
+    }
+
+    /// Counts the changes in `block`, which `path` leads to from its chapter.
+    fn block(
+        &mut self,
         block: &Block,
-        image_overrides: &BTreeMap<AssetId, ImageSpec>,
-        checked: &mut CaptionScope,
-        finder: &Finder,
-        opts: &ReplaceOptions,
-        filter: &SelectionFilter,
-        ord: &mut usize,
-        growth: &mut EditGrowth,
-    ) -> Result<(), EditError> {
+        path: &mut Vec<usize>,
+        ordinals: &mut Ordinals,
+    ) -> Result<usize, EditError> {
         match block {
+            Block::Paragraph { content, .. } | Block::Heading { content, .. } => {
+                self.runs(std::iter::once(content), false, ordinals)
+            }
+            Block::Preformatted { content, .. } => {
+                self.runs(std::iter::once(content), true, ordinals)
+            }
+            Block::List { items, .. } => self.runs(items.iter(), false, ordinals),
+            Block::Table { headers, rows } => {
+                let cells = headers.iter().chain(rows.iter().flatten());
+                self.runs(cells, false, ordinals)
+            }
+            Block::BlockQuote(children) => {
+                let (node_id, overrides) = (ordinals.node_id, self.image_overrides);
+                let mut changes = 0;
+                for (index, child) in children.iter().enumerate() {
+                    if masked_paired_image_at(node_id, path, children, index, overrides).is_none() {
+                        path.push(index);
+                        changes += self.block(child, path, ordinals)?;
+                        path.pop();
+                    }
+                }
+                Ok(changes)
+            }
             Block::Image {
                 asset_id, caption, ..
+            } => self.caption(asset_id, caption.as_deref(), path, ordinals),
+            Block::SceneBreak => Ok(0),
+        }
+    }
+
+    /// Counts the changes in the runs of one block and measures what they leave: removed markup,
+    /// line breaks that become text and the normalized lines of a preformatted block. Only one
+    /// changed run needs scratch space at a time.
+    fn runs<'r>(
+        &mut self,
+        runs: impl Iterator<Item = &'r Vec<Inline>> + Clone,
+        preformatted: bool,
+        ordinals: &mut Ordinals,
+    ) -> Result<usize, EditError> {
+        let finder = &self.request.finder;
+        let mut changes = 0;
+        let mut delta = 0i64;
+        for run in runs.clone() {
+            let Some(matches) = RunMatches::find(run, finder, || ordinals.next()) else {
+                continue;
+            };
+            // Bound the scratch allocation before expanding repeated matches.
+            let inserted = matches.most_inserted(finder);
+            if inserted - matches.text_bytes() > finder.scratch_limit() {
+                let before: i64 = runs.clone().map(|r| markup_bytes(r)).sum();
+                if inserted > before {
+                    check_markup_size(inserted)?;
+                }
+            }
+            let Some(plan) = matches.plan(finder, preformatted) else {
+                continue;
+            };
+            changes += plan.len();
+            if !finder.is_search() {
+                let edited = plan.result();
+                delta += markup_bytes(&edited) - markup_bytes(run);
+                self.growth.bytes += json_bytes(&edited) - json_bytes(run);
+            }
+        }
+        check_markup_growth(runs, delta)?;
+        Ok(changes)
+    }
+
+    fn caption(
+        &mut self,
+        asset_id: &AssetId,
+        source: Option<&str>,
+        path: &[usize],
+        ordinals: &mut Ordinals,
+    ) -> Result<usize, EditError> {
+        let key = ImageSpec::occurrence_key_path(ordinals.node_id, path);
+        let overrides = self.image_overrides;
+        let active = active_image_caption(asset_id, &key, source, overrides, &self.captions.seen);
+        let (ActiveImageCaption::OccurrenceOverride(text)
+        | ActiveImageCaption::Override(text)
+        | ActiveImageCaption::Source(text)) = active
+        else {
+            return Ok(0);
+        };
+        let shared = matches!(active, ActiveImageCaption::Override(_));
+        let by_placement = shared && self.request.opts.caption_placements;
+        if shared && !by_placement {
+            self.captions.seen.insert(asset_id.clone());
+            self.newly_handled.push(asset_id.clone());
+        }
+        let (changes, edited) = self.text(text, ordinals)?;
+        let Some(edited) = edited else {
+            if by_placement {
+                (self.captions).record(asset_id, key, text, text.to_string());
+            }
+            return Ok(changes);
+        };
+        // An imported caption can be longer than the editor allows. It stays editable while it does
+        // not grow.
+        let imported = matches!(active, ActiveImageCaption::Source(_));
+        if !imported || edited.contains('\0') || edited.chars().count() > text.chars().count() {
+            let what = if imported {
+                "image caption"
+            } else {
+                "caption_override"
+            };
+            let field = format!("{what} on image '{}'", asset_id.0);
+            validate_text_field(&edited, &field, MAX_IMAGE_CAPTION_CHARS)?;
+        }
+        if by_placement {
+            self.captions.record(asset_id, key, text, edited);
+        } else if shared && self.captions.split(asset_id) {
+            let spec = &overrides[asset_id];
+            self.growth.bytes += self.captions.copy_bytes(asset_id, spec, &edited)?;
+        } else {
+            self.growth.text(text, &edited);
+        }
+        Ok(changes)
+    }
+
+    /// Counts the changes in a title or caption and gives the text they leave, or `None` when it
+    /// stays as it is.
+    fn text(
+        &self,
+        text: &str,
+        ordinals: &mut Ordinals,
+    ) -> Result<(usize, Option<String>), EditError> {
+        let finder = &self.request.finder;
+        let source = Inline::Text(text.to_string());
+        let Some(matches) = RunMatches::find_in_text(&source, finder, || ordinals.next()) else {
+            return Ok((0, None));
+        };
+        // No title or caption holds this much, so it is refused before it is built.
+        let inserted = matches.most_inserted(finder);
+        if inserted > MAX_REFERENCE_EXPANSION_BYTES as i64 {
+            check_markup_size(inserted)?;
+        }
+        let Some(plan) = matches.plan(finder, false) else {
+            return Ok((0, None));
+        };
+        let edited = (!finder.is_search()).then(|| plan.result_text());
+        Ok((plan.len(), edited))
+    }
+}
+
+/// Reads one title or block into a sample.
+struct Preview<'a> {
+    request: &'a Request<'a>,
+    image_overrides: &'a BTreeMap<AssetId, ImageSpec>,
+    handled_overrides: HashSet<AssetId>,
+    ordinals: Ordinals<'a>,
+    sample: SampleText,
+    /// UTF-16 units of the plain text of the item before this point.
+    position: usize,
+    /// The index of the block, then of each quoted block, list item or table cell down to here.
+    path: Vec<usize>,
+}
+
+impl Preview<'_> {
+    fn block(&mut self, block: &Block) {
+        if self.sample.is_full() {
+            return;
+        }
+        match block {
+            Block::Paragraph { content, .. } | Block::Heading { content, .. } => {
+                self.run(content, false);
+            }
+            Block::Preformatted { content, .. } => self.run(content, true),
+            Block::List {
+                ordered,
+                items,
+                start,
+                list_style,
             } => {
-                let occ_key = ImageSpec::occurrence_key_path(node_id, path);
-                match active_image_caption(
-                    asset_id,
-                    &occ_key,
-                    caption.as_deref(),
-                    image_overrides,
-                    &checked.seen,
-                ) {
-                    active @ (ActiveImageCaption::OccurrenceOverride(ov)
-                    | ActiveImageCaption::Override(ov)
-                    | ActiveImageCaption::Source(ov)) => {
-                        let shared = matches!(active, ActiveImageCaption::Override(_));
-                        if shared && !opts.caption_placements {
-                            checked.seen.insert(asset_id.clone());
-                        }
-                        let hits = selected_in_string(ov, finder, node_id, Some(bidx), filter, ord);
-                        let candidate = finder.try_replaced(ov, &hits)?;
-                        if hits.is_empty() {
-                            if shared && opts.caption_placements {
-                                checked.record(asset_id, occ_key, ov, candidate);
-                            }
-                            return Ok(());
-                        }
-                        if matches!(active, ActiveImageCaption::Source(_)) {
-                            if candidate.contains('\0')
-                                || candidate.chars().count() > ov.chars().count()
-                            {
-                                let field = format!("image caption on image '{}'", asset_id.0);
-                                validate_text_field(&candidate, &field, MAX_IMAGE_CAPTION_CHARS)?;
-                            }
-                        } else {
-                            let field = format!("caption_override on image '{}'", asset_id.0);
-                            validate_text_field(&candidate, &field, MAX_IMAGE_CAPTION_CHARS)?;
-                        }
-                        if shared && opts.caption_placements {
-                            checked.record(asset_id, occ_key, ov, candidate);
-                        } else if shared && checked.split(asset_id) {
-                            growth.bytes += checked.copy_bytes(
-                                asset_id,
-                                &image_overrides[asset_id],
-                                &candidate,
-                            )?;
-                        } else {
-                            growth.text(ov, &candidate);
-                        }
+                for (index, item) in items.iter().enumerate() {
+                    if index > 0 {
+                        self.label("\n");
                     }
-                    ActiveImageCaption::Hidden | ActiveImageCaption::None => {}
+                    self.label(&Block::list_item_prefix(
+                        *ordered,
+                        *start,
+                        *list_style,
+                        index,
+                    ));
+                    self.path.push(index);
+                    self.run(item, false);
+                    self.path.pop();
+                }
+            }
+            Block::Table { headers, rows } => {
+                let header = (!headers.is_empty()).then_some((0, headers));
+                let body = (rows.iter().enumerate()).map(|(index, row)| (index + 1, row));
+                for (index, (row, cells)) in header.into_iter().chain(body).enumerate() {
+                    if index > 0 {
+                        self.label("\n");
+                    }
+                    for (column, cell) in cells.iter().enumerate() {
+                        if column > 0 {
+                            self.label(" | ");
+                        }
+                        self.path.extend([row, column]);
+                        self.run(cell, false);
+                        self.path.truncate(self.path.len() - 2);
+                    }
+                }
+            }
+            Block::BlockQuote(children) => self.quote(children),
+            Block::Image {
+                asset_id,
+                alt,
+                caption,
+            } => self.image(asset_id, alt, caption.as_deref()),
+            Block::SceneBreak => self.label("* * *"),
+        }
+    }
+
+    /// Keeps to the positions of [`super::quote_text`], which also count a paragraph that an image
+    /// caption takes the place of.
+    fn quote(&mut self, children: &[Block]) {
+        let (node_id, overrides) = (self.ordinals.node_id, self.image_overrides);
+        let mut is_first = true;
+        for (index, child) in children.iter().enumerate() {
+            self.position += usize::from(index > 0);
+            let is_masked =
+                masked_paired_image_at(node_id, &self.path, children, index, overrides).is_some();
+            self.path.push(index);
+            let text = super::quote_text(node_id, &mut self.path, child, overrides);
+            let end = self.position + text.encode_utf16().count();
+            if !is_masked {
+                if !is_first {
+                    self.sample.same("\n");
+                }
+                is_first = false;
+                self.block(child);
+            }
+            self.path.pop();
+            self.position = end;
+        }
+    }
+
+    fn image(&mut self, asset_id: &AssetId, alt: &str, source: Option<&str>) {
+        let key = ImageSpec::occurrence_key_path(self.ordinals.node_id, &self.path);
+        let overrides = self.image_overrides;
+        let handled = &self.handled_overrides;
+        match active_image_caption(asset_id, &key, source, overrides, handled) {
+            active @ (ActiveImageCaption::OccurrenceOverride(text)
+            | ActiveImageCaption::Override(text)
+            | ActiveImageCaption::Source(text)) => {
+                let shared = matches!(active, ActiveImageCaption::Override(_));
+                if shared && !self.request.opts.caption_placements {
+                    self.handled_overrides.insert(asset_id.clone());
+                }
+                self.label(&format!("[Image: {}]: ", asset_id.0));
+                if self.path.len() == 1 {
+                    (self.sample).trim_caption(CaptionTrim::for_text(text, self.position));
+                }
+                self.text(text);
+            }
+            ActiveImageCaption::Hidden | ActiveImageCaption::None => {
+                self.label(&super::image_review_text(
+                    overrides, asset_id, &key, source, alt,
+                ));
+            }
+        }
+    }
+
+    fn text(&mut self, text: &str) {
+        let source = Inline::Text(text.to_string());
+        let plan = self.request.in_text(&source, &mut self.ordinals);
+        self.show(plan, text);
+    }
+
+    fn run(&mut self, run: &[Inline], preformatted: bool) {
+        if self.sample.is_full() {
+            return;
+        }
+        let plan = (self.request).in_run(run, preformatted, &mut self.ordinals);
+        self.show(plan, &super::plain_text_of_inlines(run));
+    }
+
+    /// Adds text that no edit reaches.
+    fn label(&mut self, text: &str) {
+        self.show(None, text);
+    }
+
+    fn show(&mut self, plan: Option<RunPlan>, text: &str) {
+        match plan {
+            Some(plan) => {
+                let path = self.path.get(1..).unwrap_or_default();
+                plan.show(text, self.position, path, &mut self.sample);
+            }
+            None => self.sample.same(text),
+        }
+        self.position += text.encode_utf16().count();
+    }
+}
+
+/// Makes the edit in everything it reads, in the order of the survey.
+struct Rewrite<'a> {
+    request: &'a Request<'a>,
+    image_overrides: &'a mut BTreeMap<AssetId, ImageSpec>,
+    handled_overrides: HashSet<AssetId>,
+}
+
+impl Rewrite<'_> {
+    fn nodes(&mut self, nodes: &mut [LiteraryNode]) {
+        for node in nodes {
+            if self.request.reads(node.id) {
+                if self.request.opts.include_titles {
+                    let mut ordinals = self.request.ordinals(node.id, None);
+                    self.request.edit_text(&mut node.title, &mut ordinals);
+                }
+                for index in 0..node.blocks.len() {
+                    let blocks = &node.blocks;
+                    if masked_paired_image_at(node.id, &[], blocks, index, self.image_overrides)
+                        .is_none()
+                    {
+                        let mut ordinals = self.request.ordinals(node.id, Some(index));
+                        self.block(&mut node.blocks[index], &mut vec![index], &mut ordinals);
+                    }
+                }
+            }
+            self.nodes(&mut node.children);
+        }
+    }
+
+    fn block(&mut self, block: &mut Block, path: &mut Vec<usize>, ordinals: &mut Ordinals) {
+        match block {
+            Block::Paragraph { content, .. } | Block::Heading { content, .. } => {
+                self.request.edit_run(content, false, ordinals);
+            }
+            Block::Preformatted { content, .. } => self.request.edit_run(content, true, ordinals),
+            Block::List { items, .. } => {
+                for item in items {
+                    self.request.edit_run(item, false, ordinals);
+                }
+            }
+            Block::Table { headers, rows } => {
+                for cell in headers.iter_mut().chain(rows.iter_mut().flatten()) {
+                    self.request.edit_run(cell, false, ordinals);
                 }
             }
             Block::BlockQuote(children) => {
-                for (ci, child) in children.iter().enumerate() {
-                    if masked_paired_image_at(node_id, path, children, ci, image_overrides)
-                        .is_some()
+                let node_id = ordinals.node_id;
+                for index in 0..children.len() {
+                    if masked_paired_image_at(node_id, path, children, index, self.image_overrides)
+                        .is_none()
                     {
-                        continue;
+                        path.push(index);
+                        self.block(&mut children[index], path, ordinals);
+                        path.pop();
                     }
-                    let mut child_path = Vec::with_capacity(path.len() + 1);
-                    child_path.extend_from_slice(path);
-                    child_path.push(ci);
-                    check_single_block(
-                        node_id,
-                        bidx,
-                        &child_path,
-                        child,
-                        image_overrides,
-                        checked,
-                        finder,
-                        opts,
-                        filter,
-                        ord,
-                        growth,
-                    )?;
                 }
             }
-            Block::Paragraph { content, .. }
-            | Block::Heading { content, .. }
-            | Block::Preformatted { content, .. } => {
-                check_inlines(
-                    std::iter::once(content),
-                    matches!(block, Block::Preformatted { .. }),
-                    finder,
-                    node_id,
-                    bidx,
-                    filter,
-                    ord,
-                    growth,
-                )?;
-            }
-            Block::List { items, .. } => check_inlines(
-                items.iter(),
-                false,
-                finder,
-                node_id,
-                bidx,
-                filter,
-                ord,
-                growth,
-            )?,
-            Block::Table { headers, rows } => check_inlines(
-                headers.iter().chain(rows.iter().flatten()),
-                false,
-                finder,
-                node_id,
-                bidx,
-                filter,
-                ord,
-                growth,
-            )?,
+            Block::Image {
+                asset_id, caption, ..
+            } => self.caption(asset_id, caption, path, ordinals),
             Block::SceneBreak => {}
         }
-        Ok(())
     }
 
-    for node in nodes {
-        if scope.map(|s| s.contains(&node.id)).unwrap_or(true) && filter.allows_node(node.id) {
-            if opts.include_titles {
-                let hits =
-                    selected_in_string(&node.title, finder, node.id, None, filter, &mut 0usize);
-                if !hits.is_empty() {
-                    let cand = finder.try_replaced(&node.title, &hits)?;
-                    if cand.trim().is_empty() {
-                        return Err(format!(
-                            "replacement would leave title on node {} empty",
-                            node.id.0
-                        )
-                        .into());
-                    }
-                    let orig_chars = node.title.chars().count();
-                    let cand_chars = cand.chars().count();
-                    if cand.contains('\0')
-                        || (cand_chars > MAX_PAGE_TITLE_CHARS && cand_chars > orig_chars)
-                    {
-                        let field = format!("title on node {}", node.id.0);
-                        validate_text_field(&cand, &field, MAX_PAGE_TITLE_CHARS)?;
-                    }
-                    growth.text(&node.title, &cand);
-                    if !node.children.is_empty() {
-                        growth.titles.insert(node.id, cand);
-                    }
-                }
-            }
-            for (bidx, block) in node.blocks.iter().enumerate() {
-                if masked_paired_image_at(node.id, &[], &node.blocks, bidx, image_overrides)
-                    .is_none()
-                {
-                    check_single_block(
-                        node.id,
-                        bidx,
-                        &[bidx],
-                        block,
-                        image_overrides,
-                        checked,
-                        finder,
-                        opts,
-                        filter,
-                        &mut 0,
-                        growth,
-                    )?;
-                }
-            }
-        }
-        validate_replace_limits(
-            &node.children,
-            scope,
-            image_overrides,
-            checked,
-            finder,
-            opts,
-            filter,
-            growth,
-        )?;
-    }
-    Ok(())
-}
-
-/// Measure the actual edit, including case-folded matches, removed markup,
-/// line breaks becoming text, and normalized preformatted content. Only one
-/// changed inline run needs scratch space at a time.
-#[allow(clippy::too_many_arguments)]
-fn check_inlines<'a>(
-    runs: impl Iterator<Item = &'a Vec<Inline>> + Clone,
-    preformatted: bool,
-    finder: &Finder,
-    node_id: NodeId,
-    bidx: usize,
-    filter: &SelectionFilter,
-    ord: &mut usize,
-    growth: &mut EditGrowth,
-) -> Result<(), EditError> {
-    let mut delta = 0i64;
-    for run in runs.clone() {
-        let Some(plan) = selected_inline_edits(run, finder, node_id, bidx, filter, ord) else {
-            continue;
-        };
-        if !preformatted
-            && let Some((find, replace)) = finder.exact_literal()
-            && !replace.is_empty()
-            && matches!(run.as_slice(), [Inline::Text(_)])
+    fn caption(
+        &mut self,
+        asset_id: &AssetId,
+        caption: &mut Option<String>,
+        path: &[usize],
+        ordinals: &mut Ordinals,
+    ) {
+        let key = ImageSpec::occurrence_key_path(ordinals.node_id, path);
+        let state = image_caption_state(self.image_overrides, asset_id, &key);
+        if self.request.opts.caption_placements
+            && let ImageCaptionState::Override(shared) = state
         {
-            let matches = plan.hits().count() as i64;
-            delta += matches * (escaped_text_bytes(replace) - escaped_text_bytes(find));
-            growth.bytes += matches * (json_bytes(replace) - json_bytes(find));
-        } else {
-            // Bound the scratch allocation before expanding repeated matches.
-            let inserted = finder.most_inserted(plan.hits());
-            let removed: i64 = plan
-                .hits()
-                .map(|hit| (hit.byte_end - hit.byte_start) as i64)
-                .sum();
-            if inserted - removed > finder.scratch_limit() {
-                let before: i64 = runs.clone().map(|r| markup_bytes(r)).sum();
-                if inserted > before {
-                    super::markup::check_markup_size(inserted)?;
-                }
+            // The survey staged the edit of every placement. The shared caption stays as it is, and
+            // here a placement only takes its ordinals.
+            if !shared.trim().is_empty() {
+                (self.request).edit_text(&mut shared.to_string(), ordinals);
             }
-            let mut candidate = run.clone();
-            apply_inline_edits(&mut candidate, finder, &plan);
-            if preformatted {
-                candidate = crate::model::normalize_preformatted(candidate);
-            }
-            delta += markup_bytes(&candidate) - markup_bytes(run);
-            growth.bytes += json_bytes(&candidate) - json_bytes(run);
+            return;
         }
-    }
-    check_markup_growth(runs, delta)?;
-    Ok(())
-}
-
-const SENTINEL_LEAF: u32 = u32::MAX;
-
-/// Ownership metadata for one Unicode scalar in a flattened inline run.
-/// Keeps leaf AST paths in a per-scope table (`FlattenedScope.leaf_paths`) indexed by `leaf_id`
-/// so `CharOwner` is `Copy` and avoids per-character `Vec` cloning.
-#[derive(Clone, Copy)]
-struct CharOwner {
-    leaf_id: u32,
-    byte_start: usize,
-    byte_end: usize,
-    /// UTF-16 start/end offset within this inline leaf (`0..1` for `LineBreak`).
-    leaf_utf16_start: usize,
-    leaf_utf16_end: usize,
-    /// UTF-16 start/end offset within the full block plain text.
-    plain_utf16_start: usize,
-    plain_utf16_end: usize,
-    is_linebreak: bool,
-}
-
-/// One discovered match inside an inline sequence (outer prose `scope_idx == 0` or a nested
-/// footnote `scope_idx >= 1`).
-struct InlineMatch {
-    scope_idx: usize,
-    hit: Hit,
-    plain_utf16_start: usize,
-    plain_utf16_end: usize,
-}
-
-#[derive(Default)]
-struct FlattenedScope {
-    flat: String,
-    owners: Vec<CharOwner>,
-    leaf_paths: Vec<Vec<usize>>,
-}
-
-impl FlattenedScope {
-    /// The text a search reads, without the notes at either end, so that `^` and `$` hold at the
-    /// first and last characters a reader sees. Hits count from its start.
-    fn searched(&self) -> &str {
-        self.flat.trim_matches(NOTE_MARK)
-    }
-
-    fn owners_of(&self, hit: Hit) -> &[CharOwner] {
-        let notes = self.flat.len() - self.flat.trim_start_matches(NOTE_MARK).len();
-        &self.owners[notes + hit.start..notes + hit.end]
-    }
-}
-
-/// Fast pre-check so non-matching blocks skip flattening and char-owner allocation completely.
-fn run_may_match(inlines: &[Inline], finder: &Finder) -> bool {
-    fn holds_note(inlines: &[Inline]) -> bool {
-        inlines.iter().any(|inline| match inline {
-            Inline::Footnote(_) => true,
-            Inline::Emphasis(children) | Inline::Strong(children) => holds_note(children),
-            _ => false,
-        })
-    }
-    match inlines {
-        [] => false,
-        [Inline::Text(s)] => finder.may_match(s),
-        // Plain text writes a note out in brackets, and a pattern could match or miss those.
-        _ if finder.is_pattern() && holds_note(inlines) => true,
-        _ => finder.may_match(&super::plain_text_of_inlines(inlines)),
-    }
-}
-
-/// Flattens `inlines` into `scopes` where `scopes[0]` is outer prose and `scopes[1..]` are all
-/// nested `Inline::Footnote` scopes in pre-order (including footnotes nested inside footnotes),
-/// tracking exact AST leaf paths and UTF-16 offsets matching `Inline::plain_text()`.
-fn flatten_inlines_with_paths(inlines: &[Inline], plain_utf16_base: usize) -> Vec<FlattenedScope> {
-    let mut scopes: Vec<FlattenedScope> = vec![FlattenedScope::default()];
-    let mut plain_pos = plain_utf16_base;
-    let mut path_buf: Vec<usize> = Vec::new();
-
-    fn walk_inlines(
-        inlines: &[Inline],
-        scope_idx: usize,
-        scopes: &mut Vec<FlattenedScope>,
-        plain_pos: &mut usize,
-        path_buf: &mut Vec<usize>,
-    ) {
-        for (idx, inline) in inlines.iter().enumerate() {
-            path_buf.push(idx);
-            match inline {
-                Inline::Text(s)
-                | Inline::Superscript(s)
-                | Inline::Subscript(s)
-                | Inline::Ruby { base: s, .. } => {
-                    let target = &mut scopes[scope_idx];
-                    let id = target.leaf_paths.len() as u32;
-                    target.leaf_paths.push(path_buf.clone());
-                    let mut leaf_u16 = 0usize;
-                    for (b_idx, ch) in s.char_indices() {
-                        let u16_len = ch.len_utf16();
-                        let p_start = *plain_pos;
-                        *plain_pos += u16_len;
-                        target.flat.push(ch);
-                        target.owners.push(CharOwner {
-                            leaf_id: id,
-                            byte_start: b_idx,
-                            byte_end: b_idx + ch.len_utf8(),
-                            leaf_utf16_start: leaf_u16,
-                            leaf_utf16_end: leaf_u16 + u16_len,
-                            plain_utf16_start: p_start,
-                            plain_utf16_end: *plain_pos,
-                            is_linebreak: false,
-                        });
-                        leaf_u16 += u16_len;
-                    }
-                }
-                Inline::Emphasis(children) | Inline::Strong(children) => {
-                    walk_inlines(children, scope_idx, scopes, plain_pos, path_buf);
-                }
-                Inline::LineBreak => {
-                    let target = &mut scopes[scope_idx];
-                    let id = target.leaf_paths.len() as u32;
-                    target.leaf_paths.push(path_buf.clone());
-                    let p_start = *plain_pos;
-                    *plain_pos += 1;
-                    target.flat.push(' ');
-                    target.owners.push(CharOwner {
-                        leaf_id: id,
-                        byte_start: 0,
-                        byte_end: 0,
-                        leaf_utf16_start: 0,
-                        leaf_utf16_end: 1,
-                        plain_utf16_start: p_start,
-                        plain_utf16_end: *plain_pos,
-                        is_linebreak: true,
-                    });
-                }
-                Inline::Footnote(children) => {
-                    // Sentinel prevents enclosing matches from bridging across an embedded footnote.
-                    let sentinel_pos = *plain_pos;
-                    let target = &mut scopes[scope_idx];
-                    target.flat.push(NOTE_MARK);
-                    target.owners.push(CharOwner {
-                        leaf_id: SENTINEL_LEAF,
-                        byte_start: 0,
-                        byte_end: 0,
-                        leaf_utf16_start: 0,
-                        leaf_utf16_end: 0,
-                        plain_utf16_start: sentinel_pos,
-                        plain_utf16_end: sentinel_pos,
-                        is_linebreak: false,
-                    });
-                    *plain_pos += 2; // " ["
-                    let child_slot = scopes.len();
-                    scopes.push(FlattenedScope::default());
-                    walk_inlines(children, child_slot, scopes, plain_pos, path_buf);
-                    *plain_pos += 1; // "]"
-                }
-            }
-            path_buf.pop();
-        }
-    }
-
-    walk_inlines(inlines, 0, &mut scopes, &mut plain_pos, &mut path_buf);
-    scopes
-}
-
-/// The characters of a match grouped by the leaf that holds them, in order.
-fn leaf_groups(owners: &[CharOwner]) -> impl Iterator<Item = &[CharOwner]> {
-    owners.chunk_by(|a, b| a.leaf_id == b.leaf_id)
-}
-
-/// What each leaf under a match becomes, in the order of [`leaf_groups`]. The first leaf takes the
-/// whole of `after` and the rest empty. With `keeps_text`, only the characters that change move, so
-/// text a pattern puts back keeps its formatting, ruby and line breaks.
-fn leaf_parts(owners: &[CharOwner], matched: &str, after: &str, keeps_text: bool) -> Vec<String> {
-    let mut leaf_at = Vec::with_capacity(owners.len());
-    let mut leaves = 0;
-    for group in leaf_groups(owners) {
-        leaf_at.extend(std::iter::repeat_n(leaves, group.len()));
-        leaves += 1;
-    }
-    let mut parts = vec![String::new(); leaves];
-    if !keeps_text || leaves == 1 {
-        parts[0].push_str(after);
-        return parts;
-    }
-    let old: Vec<char> = matched.chars().collect();
-    let new: Vec<char> = after.chars().collect();
-    let mut kept = 0;
-    for hunk in compute_diff_hunks(&old, &new) {
-        for at in kept..hunk.old_start {
-            parts[leaf_at[at]].push(old[at]);
-        }
-        // Inserted text joins the character before it. A line break has no text to join.
-        let joins_previous = hunk.old_start == hunk.old_end
-            && hunk.old_start > 0
-            && (hunk.old_start == old.len() || !owners[hunk.old_start - 1].is_linebreak);
-        let at = hunk.old_start - usize::from(joins_previous);
-        parts[leaf_at[at]].push_str(&hunk.replacement);
-        kept = hunk.old_end;
-    }
-    for at in kept..old.len() {
-        parts[leaf_at[at]].push(old[at]);
-    }
-    parts
-}
-
-fn marks_for_match(scope: &FlattenedScope, owners: &[CharOwner]) -> Vec<DiffMark> {
-    leaf_groups(owners)
-        .map(|group| DiffMark {
-            leaf: scope.leaf_paths[group[0].leaf_id as usize].clone(),
-            start: group[0].leaf_utf16_start,
-            end: group[group.len() - 1].leaf_utf16_end,
-            after: None,
-        })
-        .collect()
-}
-
-fn find_inline_matches_in_reading_order(
-    inlines: &[Inline],
-    finder: &Finder,
-    plain_utf16_base: usize,
-) -> (Vec<FlattenedScope>, Vec<InlineMatch>) {
-    let scopes = flatten_inlines_with_paths(inlines, plain_utf16_base);
-    let mut all_matches: Vec<InlineMatch> = Vec::new();
-
-    for (scope_idx, scope) in scopes.iter().enumerate() {
-        for hit in finder.find(scope.searched()) {
-            let owners = scope.owners_of(hit);
-            if owners.iter().any(|o| o.leaf_id == SENTINEL_LEAF) {
-                continue;
-            }
-            all_matches.push(InlineMatch {
-                scope_idx,
-                hit,
-                plain_utf16_start: owners[0].plain_utf16_start,
-                plain_utf16_end: owners[owners.len() - 1].plain_utf16_end,
-            });
-        }
-    }
-
-    // Strict reading order so `ordinal` agrees 100% between sample segments and apply.
-    all_matches.sort_by_key(|m| (m.plain_utf16_start, m.plain_utf16_end));
-    (scopes, all_matches)
-}
-
-fn count_selected_in_inlines(
-    inlines: &[Inline],
-    finder: &Finder,
-    node_id: NodeId,
-    bidx: usize,
-    filter: &SelectionFilter,
-    ordinal_cursor: &mut usize,
-) -> usize {
-    if !run_may_match(inlines, finder) {
-        return 0;
-    }
-    let (_, matches) = find_inline_matches_in_reading_order(inlines, finder, 0);
-    let mut count = 0usize;
-    for _ in matches {
-        let ord = *ordinal_cursor;
-        *ordinal_cursor += 1;
-        if filter.allows(node_id, Some(bidx), ord) {
-            count += 1;
-        }
-    }
-    count
-}
-
-fn replace_inlines_segments(
-    inlines: &[Inline],
-    finder: &Finder,
-    node_id: NodeId,
-    bidx: usize,
-    filter: &SelectionFilter,
-    ordinal_cursor: &mut usize,
-    plain_utf16_base: usize,
-) -> (Vec<DiffSegment>, usize) {
-    let plain = super::plain_text_of_inlines(inlines);
-    let plain_len_u16 = plain.encode_utf16().count();
-    if !run_may_match(inlines, finder) {
-        let out = if plain.is_empty() {
-            Vec::new()
-        } else {
-            vec![same_segment(plain)]
-        };
-        return (out, plain_utf16_base + plain_len_u16);
-    }
-    let (scopes, matches) = find_inline_matches_in_reading_order(inlines, finder, plain_utf16_base);
-
-    let mut out = Vec::new();
-    // Map UTF-16 offset relative to `plain_utf16_base` -> byte offset in `plain`.
-    let mut u16_to_byte: Vec<(usize, usize)> = Vec::with_capacity(plain.len() + 1);
-    let mut u16_acc = 0usize;
-    for (b_idx, ch) in plain.char_indices() {
-        u16_to_byte.push((u16_acc, b_idx));
-        u16_acc += ch.len_utf16();
-    }
-    u16_to_byte.push((u16_acc, plain.len()));
-    let byte_for_u16 = |target: usize| -> usize {
-        u16_to_byte
-            .binary_search_by_key(&target, |&(u, _)| u)
-            .map_or_else(
-                |ins| u16_to_byte.get(ins).map_or(plain.len(), |&(_, b)| b),
-                |idx| u16_to_byte[idx].1,
-            )
-    };
-
-    let mut cur_u16 = 0usize;
-    for m in matches {
-        let ord = *ordinal_cursor;
-        *ordinal_cursor += 1;
-        if !filter.allows(node_id, Some(bidx), ord) {
-            continue;
-        }
-        let rel_start = m.plain_utf16_start.saturating_sub(plain_utf16_base);
-        let rel_end = m.plain_utf16_end.saturating_sub(plain_utf16_base);
-        if rel_start > cur_u16 {
-            let bs = byte_for_u16(cur_u16);
-            let be = byte_for_u16(rel_start);
-            push_same_seg(&mut out, &plain[bs..be]);
-        }
-        let scope = &scopes[m.scope_idx];
-        let owners = scope.owners_of(m.hit);
-        let matched = &scope.searched()[m.hit.byte_start..m.hit.byte_end];
-        let after = finder.replacement(scope.searched(), m.hit).into_owned();
-        let mut marks = marks_for_match(scope, owners);
-        if finder.is_pattern() && (marks.len() > 1 || owners[0].is_linebreak) {
-            let parts = leaf_parts(owners, matched, &after, true);
-            for (mark, part) in marks.iter_mut().zip(parts) {
-                mark.after = Some(part);
-            }
-        }
-        out.push(DiffSegment {
-            text: matched.to_string(),
-            after: Some(after),
-            rule: None,
-            ordinal: Some(ord),
-            plain_start: Some(m.plain_utf16_start),
-            plain_end: Some(m.plain_utf16_end),
-            marks,
-        });
-        cur_u16 = rel_end;
-    }
-    if cur_u16 < plain_len_u16 {
-        let bs = byte_for_u16(cur_u16);
-        push_same_seg(&mut out, &plain[bs..]);
-    }
-    (out, plain_utf16_base + plain_len_u16)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn replace_block_segments(
-    block: &Block,
-    image_overrides: &BTreeMap<AssetId, ImageSpec>,
-    handled_overrides: &mut HashSet<AssetId>,
-    finder: &Finder,
-    opts: &ReplaceOptions,
-    node_id: NodeId,
-    bidx: usize,
-    filter: &SelectionFilter,
-    ordinal_cursor: &mut usize,
-    plain_utf16_base: usize,
-) -> Vec<DiffSegment> {
-    replace_block_segments_inner(
-        block,
-        image_overrides,
-        handled_overrides,
-        finder,
-        opts,
-        node_id,
-        bidx,
-        &[bidx],
-        filter,
-        ordinal_cursor,
-        plain_utf16_base,
-        false,
-    )
-}
-
-/// Carry the route through the enclosing block without changing full-block text offsets.
-fn append_segments(out: &mut Vec<DiffSegment>, segments: Vec<DiffSegment>, path: &[usize]) {
-    for mut segment in segments {
-        if segment.after.is_none() {
-            push_same_seg(out, &segment.text);
-            continue;
-        }
-        for mark in &mut segment.marks {
-            mark.leaf.extend_from_slice(path);
-            mark.leaf.rotate_right(path.len());
-        }
-        out.push(segment);
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn replace_block_segments_inner(
-    block: &Block,
-    image_overrides: &BTreeMap<AssetId, ImageSpec>,
-    handled_overrides: &mut HashSet<AssetId>,
-    finder: &Finder,
-    opts: &ReplaceOptions,
-    node_id: NodeId,
-    bidx: usize,
-    path: &[usize],
-    filter: &SelectionFilter,
-    ordinal_cursor: &mut usize,
-    plain_utf16_base: usize,
-    in_blockquote: bool,
-) -> Vec<DiffSegment> {
-    match block {
-        Block::Paragraph { content, .. }
-        | Block::Heading { content, .. }
-        | Block::Preformatted { content, .. } => {
-            replace_inlines_segments(
-                content,
-                finder,
-                node_id,
-                bidx,
-                filter,
-                ordinal_cursor,
-                plain_utf16_base,
-            )
-            .0
-        }
-        Block::List {
-            ordered,
-            items,
-            start,
-            list_style,
-        } => {
-            let mut out = Vec::new();
-            let mut pos = plain_utf16_base;
-            for (idx, item) in items.iter().enumerate() {
-                if idx > 0 {
-                    push_same_seg(&mut out, "\n");
-                    pos += 1;
-                }
-                let prefix = Block::list_item_prefix(*ordered, *start, *list_style, idx);
-                pos += prefix.encode_utf16().count();
-                push_same_seg(&mut out, &prefix);
-                let (segs, next_pos) = replace_inlines_segments(
-                    item,
-                    finder,
-                    node_id,
-                    bidx,
-                    filter,
-                    ordinal_cursor,
-                    pos,
-                );
-                append_segments(&mut out, segs, &[idx]);
-                pos = next_pos;
-            }
-            out
-        }
-        Block::Table { headers, rows } => {
-            let mut out = Vec::new();
-            let mut pos = plain_utf16_base;
-            let emit_row = |row: usize,
-                            cells: &[Vec<Inline>],
-                            ord_cur: &mut usize,
-                            out: &mut Vec<DiffSegment>,
-                            pos: &mut usize| {
-                for (ci, cell) in cells.iter().enumerate() {
-                    if ci > 0 {
-                        push_same_seg(out, " | ");
-                        *pos += 3;
-                    }
-                    let (segs, next_pos) = replace_inlines_segments(
-                        cell, finder, node_id, bidx, filter, ord_cur, *pos,
-                    );
-                    append_segments(out, segs, &[row, ci]);
-                    *pos = next_pos;
-                }
-            };
-            if !headers.is_empty() {
-                emit_row(0, headers, ordinal_cursor, &mut out, &mut pos);
-                if !rows.is_empty() {
-                    push_same_seg(&mut out, "\n");
-                    pos += 1;
-                }
-            }
-            for (ri, row) in rows.iter().enumerate() {
-                if ri > 0 {
-                    push_same_seg(&mut out, "\n");
-                    pos += 1;
-                }
-                emit_row(ri + 1, row, ordinal_cursor, &mut out, &mut pos);
-            }
-            out
-        }
-        Block::Image {
+        let editable = resolve_editable_image_caption(
             asset_id,
-            alt,
+            &key,
             caption,
-        } => {
-            let header = format!("[Image: {}]", asset_id.0);
-            let mut pos = plain_utf16_base + header.encode_utf16().count();
-            let mut out = vec![same_segment(header)];
-            let occ_key = ImageSpec::occurrence_key_path(node_id, path);
-            match active_image_caption(
-                asset_id,
-                &occ_key,
-                caption.as_deref(),
-                image_overrides,
-                handled_overrides,
-            ) {
-                ActiveImageCaption::OccurrenceOverride(ov)
-                | ActiveImageCaption::Override(ov)
-                | ActiveImageCaption::Source(ov) => {
-                    push_same_seg(&mut out, ": ");
-                    pos += 2;
-                    let mut segments = replace_string_segments(
-                        ov,
-                        finder,
-                        node_id,
-                        Some(bidx),
-                        filter,
-                        ordinal_cursor,
-                        pos,
-                    );
-                    if !in_blockquote && let Some(trim) = CaptionTrim::for_text(ov, pos) {
-                        trim.align(&mut segments);
-                    }
-                    append_segments(&mut out, segments, &[]);
-                }
-                ActiveImageCaption::Hidden | ActiveImageCaption::None => {
-                    return vec![same_segment(super::image_review_text(
-                        image_overrides,
-                        asset_id,
-                        &occ_key,
-                        caption.as_deref(),
-                        alt,
-                    ))];
-                }
-            }
-            out
+            self.image_overrides,
+            &mut self.handled_overrides,
+        );
+        if let EditableImageCaption::Override(text) | EditableImageCaption::Source(text) = editable
+        {
+            self.request.edit_text(text, ordinals);
         }
-        Block::BlockQuote(children) => {
-            let mut out = Vec::new();
-            let mut local_handled: Vec<AssetId> = Vec::new();
-            let mut emitted_any = false;
-            let mut pos = plain_utf16_base;
-            for (idx, child) in children.iter().enumerate() {
-                if idx > 0 {
-                    pos += 1;
-                }
-                let mut child_path = Vec::with_capacity(path.len() + 1);
-                child_path.extend_from_slice(path);
-                child_path.push(idx);
-                let child_plain_len =
-                    super::quote_text(node_id, &mut child_path, child, image_overrides)
-                        .encode_utf16()
-                        .count();
-                if masked_paired_image_at(node_id, path, children, idx, image_overrides).is_some() {
-                    pos += child_plain_len;
-                    continue;
-                }
-                if emitted_any {
-                    push_same_seg(&mut out, "\n");
-                }
-                if matches!(child, Block::SceneBreak) {
-                    push_same_seg(&mut out, "* * *");
-                    pos += child_plain_len;
-                    emitted_any = true;
-                    continue;
-                }
-                let child_segs = replace_block_segments_inner(
-                    child,
-                    image_overrides,
-                    handled_overrides,
-                    finder,
-                    opts,
-                    node_id,
-                    bidx,
-                    &child_path,
-                    filter,
-                    ordinal_cursor,
-                    pos,
-                    true,
-                );
-                pos += child_plain_len;
-                append_segments(&mut out, child_segs, &[idx]);
-                if !opts.caption_placements {
-                    mark_image_overrides_seen(
-                        node_id,
-                        &child_path,
-                        child,
-                        image_overrides,
-                        handled_overrides,
-                        &mut local_handled,
-                    );
-                }
-                emitted_any = true;
-            }
-            for id in local_handled {
-                handled_overrides.remove(&id);
-            }
-            out
-        }
-        Block::SceneBreak => Vec::new(),
-    }
-}
-
-fn mark_image_overrides_seen(
-    node_id: NodeId,
-    path: &[usize],
-    block: &Block,
-    image_overrides: &BTreeMap<AssetId, ImageSpec>,
-    seen: &mut HashSet<AssetId>,
-    inserted: &mut Vec<AssetId>,
-) {
-    match block {
-        Block::Image { asset_id, .. } => {
-            let occ_key = ImageSpec::occurrence_key_path(node_id, path);
-            if matches!(
-                image_caption_state(image_overrides, asset_id, &occ_key),
-                ImageCaptionState::Override(_)
-            ) && seen.insert(asset_id.clone())
-            {
-                inserted.push(asset_id.clone());
-            }
-        }
-        Block::BlockQuote(children) => {
-            for (ci, child) in children.iter().enumerate() {
-                let mut next_path = Vec::with_capacity(path.len() + 1);
-                next_path.extend_from_slice(path);
-                next_path.push(ci);
-                mark_image_overrides_seen(
-                    node_id,
-                    &next_path,
-                    child,
-                    image_overrides,
-                    seen,
-                    inserted,
-                );
-            }
-        }
-        _ => {}
-    }
-}
-
-/// Zero-clone read-only counter for dry-run and no-op find/replace scans.
-#[allow(clippy::too_many_arguments)]
-fn count_selected_in_block(
-    block: &Block,
-    image_overrides: &BTreeMap<AssetId, ImageSpec>,
-    handled_overrides: &mut HashSet<AssetId>,
-    newly_handled: &mut Vec<AssetId>,
-    finder: &Finder,
-    opts: &ReplaceOptions,
-    node_id: NodeId,
-    bidx: usize,
-    path: &[usize],
-    filter: &SelectionFilter,
-    ordinal_cursor: &mut usize,
-) -> usize {
-    match block {
-        Block::Paragraph { content, .. }
-        | Block::Heading { content, .. }
-        | Block::Preformatted { content, .. } => {
-            count_selected_in_inlines(content, finder, node_id, bidx, filter, ordinal_cursor)
-        }
-        Block::BlockQuote(blocks) => {
-            let mut total = 0;
-            for (idx, child) in blocks.iter().enumerate() {
-                if masked_paired_image_at(node_id, path, blocks, idx, image_overrides).is_some() {
-                    continue;
-                }
-                let mut child_path = Vec::with_capacity(path.len() + 1);
-                child_path.extend_from_slice(path);
-                child_path.push(idx);
-                total += count_selected_in_block(
-                    child,
-                    image_overrides,
-                    handled_overrides,
-                    newly_handled,
-                    finder,
-                    opts,
-                    node_id,
-                    bidx,
-                    &child_path,
-                    filter,
-                    ordinal_cursor,
-                );
-            }
-            total
-        }
-        Block::List { items, .. } => items
-            .iter()
-            .map(|item| {
-                count_selected_in_inlines(item, finder, node_id, bidx, filter, ordinal_cursor)
-            })
-            .sum(),
-        Block::Table { headers, rows } => {
-            let mut total = 0;
-            for cell in headers {
-                total +=
-                    count_selected_in_inlines(cell, finder, node_id, bidx, filter, ordinal_cursor);
-            }
-            for row in rows {
-                for cell in row {
-                    total += count_selected_in_inlines(
-                        cell,
-                        finder,
-                        node_id,
-                        bidx,
-                        filter,
-                        ordinal_cursor,
-                    );
-                }
-            }
-            total
-        }
-        Block::Image {
-            asset_id, caption, ..
-        } => {
-            let occ_key = ImageSpec::occurrence_key_path(node_id, path);
-            let text = match active_image_caption(
-                asset_id,
-                &occ_key,
-                caption.as_deref(),
-                image_overrides,
-                handled_overrides,
-            ) {
-                ActiveImageCaption::OccurrenceOverride(ov) => ov,
-                ActiveImageCaption::Override(ov) => {
-                    if !opts.caption_placements && handled_overrides.insert(asset_id.clone()) {
-                        newly_handled.push(asset_id.clone());
-                    }
-                    ov
-                }
-                ActiveImageCaption::Source(src) => src,
-                ActiveImageCaption::Hidden | ActiveImageCaption::None => return 0,
-            };
-            selected_in_string(text, finder, node_id, Some(bidx), filter, ordinal_cursor).len()
-        }
-        Block::SceneBreak => 0,
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn replace_selected_in_block(
-    block: &mut Block,
-    image_overrides: &mut BTreeMap<AssetId, ImageSpec>,
-    handled_overrides: &mut HashSet<AssetId>,
-    finder: &Finder,
-    opts: &ReplaceOptions,
-    node_id: NodeId,
-    bidx: usize,
-    path: &[usize],
-    filter: &SelectionFilter,
-    ordinal_cursor: &mut usize,
-) -> usize {
-    match block {
-        Block::Paragraph {
-            content: inlines, ..
-        }
-        | Block::Heading {
-            content: inlines, ..
-        } => replace_selected_in_inlines(inlines, finder, node_id, bidx, filter, ordinal_cursor),
-        Block::Preformatted { content, .. } => {
-            let replaced =
-                replace_selected_in_inlines(content, finder, node_id, bidx, filter, ordinal_cursor);
-            // A replacement may bring tabs or newlines; the block keeps its stored shape.
-            if replaced > 0 {
-                *content = crate::model::normalize_preformatted(std::mem::take(content));
-            }
-            replaced
-        }
-        Block::BlockQuote(blocks) => {
-            let mut total = 0;
-            for idx in 0..blocks.len() {
-                if masked_paired_image_at(node_id, path, blocks, idx, image_overrides).is_some() {
-                    continue;
-                }
-                let mut child_path = Vec::with_capacity(path.len() + 1);
-                child_path.extend_from_slice(path);
-                child_path.push(idx);
-                total += replace_selected_in_block(
-                    &mut blocks[idx],
-                    image_overrides,
-                    handled_overrides,
-                    finder,
-                    opts,
-                    node_id,
-                    bidx,
-                    &child_path,
-                    filter,
-                    ordinal_cursor,
-                );
-            }
-            total
-        }
-        Block::List { items, .. } => items
-            .iter_mut()
-            .map(|item| {
-                replace_selected_in_inlines(item, finder, node_id, bidx, filter, ordinal_cursor)
-            })
-            .sum(),
-        Block::Table { headers, rows } => {
-            let mut total = 0;
-            for cell in headers {
-                total += replace_selected_in_inlines(
-                    cell,
-                    finder,
-                    node_id,
-                    bidx,
-                    filter,
-                    ordinal_cursor,
-                );
-            }
-            for row in rows {
-                for cell in row {
-                    total += replace_selected_in_inlines(
-                        cell,
-                        finder,
-                        node_id,
-                        bidx,
-                        filter,
-                        ordinal_cursor,
-                    );
-                }
-            }
-            total
-        }
-        Block::Image {
-            asset_id, caption, ..
-        } => {
-            let occ_key = ImageSpec::occurrence_key_path(node_id, path);
-            // Preflight staged the per-placement edits against the original caption.
-            // Keep it intact until the last duplicate has consumed its ordinals.
-            if opts.caption_placements
-                && let ImageCaptionState::Override(text) =
-                    image_caption_state(image_overrides, asset_id, &occ_key)
-            {
-                if text.trim().is_empty() {
-                    return 0;
-                }
-                return selected_in_string(
-                    text,
-                    finder,
-                    node_id,
-                    Some(bidx),
-                    filter,
-                    ordinal_cursor,
-                )
-                .len();
-            }
-            let text = match resolve_editable_image_caption(
-                asset_id,
-                &occ_key,
-                caption,
-                image_overrides,
-                handled_overrides,
-            ) {
-                EditableImageCaption::Skip => return 0,
-                EditableImageCaption::Override(text) | EditableImageCaption::Source(text) => text,
-            };
-            let hits =
-                selected_in_string(text, finder, node_id, Some(bidx), filter, ordinal_cursor);
-            *text = finder.replaced(text, &hits);
-            hits.len()
-        }
-        Block::SceneBreak => 0,
-    }
-}
-
-/// Replaces selected matches across an inline sequence (including phrases crossing
-/// `Emphasis`/`Strong` boundaries or `LineBreak`s, and nested `Footnote`s) in reading order.
-fn replace_selected_in_inlines(
-    inlines: &mut Vec<Inline>,
-    finder: &Finder,
-    node_id: NodeId,
-    bidx: usize,
-    filter: &SelectionFilter,
-    ordinal_cursor: &mut usize,
-) -> usize {
-    let Some(plan) = selected_inline_edits(inlines, finder, node_id, bidx, filter, ordinal_cursor)
-    else {
-        return 0;
-    };
-    apply_inline_edits(inlines, finder, &plan);
-    plan.hits().count()
-}
-
-struct InlineEdits {
-    scopes: Vec<FlattenedScope>,
-    /// The selected matches of each scope.
-    scope_hits: Vec<Vec<Hit>>,
-}
-
-impl InlineEdits {
-    fn hits(&self) -> impl Iterator<Item = Hit> {
-        self.scope_hits.iter().flatten().copied()
-    }
-}
-
-fn selected_inline_edits(
-    inlines: &[Inline],
-    finder: &Finder,
-    node_id: NodeId,
-    bidx: usize,
-    filter: &SelectionFilter,
-    ordinal_cursor: &mut usize,
-) -> Option<InlineEdits> {
-    if !run_may_match(inlines, finder) {
-        return None;
-    }
-    let (scopes, all_matches) = find_inline_matches_in_reading_order(inlines, finder, 0);
-    let mut scope_hits = vec![Vec::new(); scopes.len()];
-    let mut selected = false;
-    for m in all_matches {
-        let ord = *ordinal_cursor;
-        *ordinal_cursor += 1;
-        if filter.allows(node_id, Some(bidx), ord) {
-            selected = true;
-            scope_hits[m.scope_idx].push(m.hit);
-        }
-    }
-    selected.then_some(InlineEdits { scopes, scope_hits })
-}
-
-fn apply_inline_edits(inlines: &mut Vec<Inline>, finder: &Finder, plan: &InlineEdits) {
-    let InlineEdits { scopes, scope_hits } = plan;
-    type LeafTextEdits = Vec<Vec<(usize, usize, String)>>;
-    type ScopeEditPlan = (LeafTextEdits, Vec<Option<String>>);
-
-    fn build_scope_edits(scope: &FlattenedScope, hits: &[Hit], finder: &Finder) -> ScopeEditPlan {
-        let leaf_count = scope.leaf_paths.len();
-        let mut text_edits: LeafTextEdits = vec![Vec::new(); leaf_count];
-        let mut lb_edits: Vec<Option<String>> = vec![None; leaf_count];
-        let text = scope.searched();
-        for &hit in hits {
-            let owners = scope.owners_of(hit);
-            let matched = &text[hit.byte_start..hit.byte_end];
-            let after = finder.replacement(text, hit);
-            let parts = leaf_parts(owners, matched, &after, finder.is_pattern());
-            let mut rest = matched.chars();
-            for (group, part) in leaf_groups(owners).zip(parts) {
-                let was: String = rest.by_ref().take(group.len()).collect();
-                // A pattern can put a line break's space back, which is no edit to the break.
-                if finder.is_pattern() && part == was {
-                    continue;
-                }
-                let (first, last) = (group[0], group[group.len() - 1]);
-                if first.is_linebreak {
-                    lb_edits[first.leaf_id as usize] = Some(part);
-                } else {
-                    let edit = (first.byte_start, last.byte_end, part);
-                    text_edits[first.leaf_id as usize].push(edit);
-                }
-            }
-        }
-        (text_edits, lb_edits)
-    }
-
-    fn apply_edits(
-        inlines: &mut Vec<Inline>,
-        text_edits: &[Vec<(usize, usize, String)>],
-        lb_edits: &[Option<String>],
-        cursor: &mut usize,
-    ) {
-        let mut i = 0;
-        while i < inlines.len() {
-            match &mut inlines[i] {
-                Inline::Text(s)
-                | Inline::Superscript(s)
-                | Inline::Subscript(s)
-                | Inline::Ruby { base: s, .. } => {
-                    let id = *cursor;
-                    *cursor += 1;
-                    if !text_edits[id].is_empty() {
-                        let mut out = String::with_capacity(s.len());
-                        let mut pos = 0;
-                        for (bs, be, repl) in &text_edits[id] {
-                            out.push_str(&s[pos..*bs]);
-                            out.push_str(repl);
-                            pos = *be;
-                        }
-                        out.push_str(&s[pos..]);
-                        *s = out;
-                    }
-                    if s.is_empty() {
-                        inlines.remove(i);
-                        continue;
-                    }
-                    i += 1;
-                }
-                Inline::Emphasis(children) | Inline::Strong(children) => {
-                    apply_edits(children, text_edits, lb_edits, cursor);
-                    if children.is_empty() {
-                        inlines.remove(i);
-                        continue;
-                    }
-                    i += 1;
-                }
-                Inline::LineBreak => {
-                    let id = *cursor;
-                    *cursor += 1;
-                    if let Some(ref repl) = lb_edits[id] {
-                        if repl.is_empty() {
-                            inlines.remove(i);
-                            continue;
-                        }
-                        inlines[i] = Inline::Text(repl.clone());
-                    }
-                    i += 1;
-                }
-                Inline::Footnote(_) => {
-                    i += 1;
-                }
-            }
-        }
-    }
-
-    // Apply nested footnote edits deepest-first (consuming `fn_cursor` in pre-order to match
-    // `flatten_inlines_with_paths`) before enclosing edits remove or shift empty siblings.
-    fn apply_footnote_edits(
-        inlines: &mut [Inline],
-        plan: &InlineEdits,
-        finder: &Finder,
-        fn_cursor: &mut usize,
-    ) {
-        for inline in inlines {
-            match inline {
-                Inline::Footnote(children) => {
-                    let slot = *fn_cursor;
-                    *fn_cursor += 1;
-                    apply_footnote_edits(children, plan, finder, fn_cursor);
-                    if !plan.scope_hits[slot].is_empty() {
-                        let (te, le) =
-                            build_scope_edits(&plan.scopes[slot], &plan.scope_hits[slot], finder);
-                        let mut cur = 0usize;
-                        apply_edits(children, &te, &le, &mut cur);
-                    }
-                }
-                Inline::Emphasis(children) | Inline::Strong(children) => {
-                    apply_footnote_edits(children, plan, finder, fn_cursor);
-                }
-                _ => {}
-            }
-        }
-    }
-
-    if scope_hits.iter().skip(1).any(|hits| !hits.is_empty()) {
-        let mut fn_cursor = 1usize;
-        apply_footnote_edits(inlines, plan, finder, &mut fn_cursor);
-    }
-    if !scope_hits[0].is_empty() {
-        let (text_edits, lb_edits) = build_scope_edits(&scopes[0], &scope_hits[0], finder);
-        let mut cursor = 0usize;
-        apply_edits(inlines, &text_edits, &lb_edits, &mut cursor);
-    }
-}
-
-/// The matches of a title or caption that `filter` lets through.
-fn selected_in_string(
-    s: &str,
-    finder: &Finder,
-    node_id: NodeId,
-    block_index: Option<usize>,
-    filter: &SelectionFilter,
-    ordinal_cursor: &mut usize,
-) -> Vec<Hit> {
-    let mut hits = finder.find(s);
-    hits.retain(|_| {
-        let ord = *ordinal_cursor;
-        *ordinal_cursor += 1;
-        filter.allows(node_id, block_index, ord)
-    });
-    hits
-}
-
-#[cfg(test)]
-pub(super) fn replace_in_string(
-    s: &mut String,
-    find: &str,
-    replace: &str,
-    opts: &ReplaceOptions,
-) -> usize {
-    let finder = Finder::new(find, replace, opts).expect("valid search");
-    let hits = finder.find(s);
-    *s = finder.replaced(s, &hits);
-    hits.len()
-}
-
-#[cfg(test)]
-pub(super) fn replace_in_block(
-    block: &mut Block,
-    image_overrides: &mut BTreeMap<AssetId, ImageSpec>,
-    handled_override_assets: &mut std::collections::HashSet<AssetId>,
-    find: &str,
-    replace: &str,
-    opts: &ReplaceOptions,
-    dry_run: bool,
-) -> usize {
-    let finder = &Finder::new(find, replace, opts).expect("valid search");
-    let filter = SelectionFilter::new(None, None).expect("empty filter");
-    let mut ord = 0usize;
-    if dry_run {
-        let mut temp_overrides = image_overrides.clone();
-        let mut temp_handled = handled_override_assets.clone();
-        let mut clone = block.clone();
-        replace_selected_in_block(
-            &mut clone,
-            &mut temp_overrides,
-            &mut temp_handled,
-            finder,
-            opts,
-            NodeId(1),
-            0,
-            &[0],
-            &filter,
-            &mut ord,
-        )
-    } else {
-        replace_selected_in_block(
-            block,
-            image_overrides,
-            handled_override_assets,
-            finder,
-            opts,
-            NodeId(1),
-            0,
-            &[0],
-            &filter,
-            &mut ord,
-        )
     }
 }

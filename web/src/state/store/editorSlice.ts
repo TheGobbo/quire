@@ -442,7 +442,7 @@ export function createEditorSlice(
         const { nextSkipped, prunedCount } = pruneSkippedKeysFromBlockIndex(
           cur.editTool.skippedKeys,
           nodeId,
-          Math.min(...indices),
+          indices.reduce((first, index) => Math.min(first, index)),
         );
         if (prunedCount > 0) {
           cur.patchEditTool({

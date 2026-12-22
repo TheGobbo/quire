@@ -116,11 +116,12 @@ describe('Text view result of Smart Typography marks', () => {
           ordinal: 0,
           plain_start: 0,
           plain_end: 15,
+          runs: [{ path: [1], text: 'keep ' }, { path: [2, 0], text: 'warm' }],
           marks: [
-            { leaf: [0, 0], start: 0, end: 1, after: '' },
-            { leaf: [1], start: 0, end: 5, after: 'keep ' },
-            { leaf: [2, 0], start: 0, end: 4, after: 'warm' },
-            { leaf: [3], start: 0, end: 5, after: '' },
+            { leaf: [0, 0], start: 0, end: 1 },
+            { leaf: [1], start: 0, end: 5 },
+            { leaf: [2, 0], start: 0, end: 4 },
+            { leaf: [3], start: 0, end: 5 },
           ],
         },
         { text: ' twice' },
@@ -275,6 +276,30 @@ describe('Text view result of Smart Typography marks', () => {
     expect(render(edited, 'xa--b', marks, true)).toBe('xa--b');
   });
 
+  it('checks a change that takes its note along against the text the note still holds', () => {
+    // The change counts the note's brackets to its text, and its mark covers the leaf alone.
+    const note: TypographyDiffSample = {
+      ...DELETION,
+      before: 'Bound [by hand] twice',
+      after: 'Bound twice',
+      segments: [
+        { text: 'Bound' },
+        { text: ' [by hand]', after: '', ordinal: 0, plain_start: 5, plain_end: 15, marks: [{ leaf: [1, 0], start: 0, end: 7 }] },
+        { text: ' twice' },
+      ],
+    };
+    const marks = buildChapterMarks([note], 1, null, new Set())[0];
+    const paragraph = (inNote: string): Inline[] => [
+      { type: 'text', data: 'Bound' },
+      { type: 'footnote', data: [{ type: 'text', data: inNote }] },
+      { type: 'text', data: ' twice' },
+    ];
+    expect(markTags(html(paragraph('by hand'), '', marks, true))).toHaveLength(1);
+    for (const edited of ['in haste', 'by han', 'by machine']) {
+      expect(markTags(html(paragraph(edited), '', marks, true)), edited).toEqual([]);
+    }
+  });
+
   it('never curls quotes the wrong way after a quoted word was deleted', () => {
     const quotes: TypographyDiffSample = {
       ...SAMPLE,
@@ -382,12 +407,11 @@ describe('review of a search, against the paragraph the core leaves', () => {
       [{ find: String.raw`,\s`, replace: ' and ', regex: true },
         [',', '↵'], [' and', '↵'], ['Roses are red and↵', 'violets are blue']],
       [{ find: String.raw`\s`, replace: ' ', regex: true },
-        [' ', ' ', '↵', ' ', ' '], [' ', ' ', '↵', ' ', ' '], ['Roses are red,↵', 'violets are blue']],
+        [], [], ['Roses are red,↵', 'violets are blue']],
       [{ find: String.raw`\s`, replace: '_', regex: true },
         [' ', ' ', '↵', ' ', ' '], ['_', '_', '_', '_', '_'], ['Roses_are_red,_violets_are_blue']],
-      // Plain text always takes its place, a space too.
-      [{ find: ' ', replace: ' ', regex: false },
-        [' ', ' ', '↵', ' ', ' '], [' ', ' ', ' ', ' ', ' '], ['Roses are red, violets are blue']],
+      // Plain text always takes its place, a space too, which changes nothing where a space was.
+      [{ find: ' ', replace: ' ', regex: false }, ['↵'], [' '], ['Roses are red, violets are blue']],
       [{ find: 'red, violets', replace: 'white', regex: false },
         ['red,', '↵', 'violets'], ['white'], ['Roses are white are blue']],
       // A deletion shows all it removes, the break's sign with it.
@@ -415,20 +439,95 @@ describe('review of a search, against the paragraph the core leaves', () => {
     }
   });
 
+  it('draws text a group puts back with the formatting and the reading it was caught with', () => {
+    const review = openParagraph();
+    const rubies = '<ruby>生<rt>せい</rt></ruby> <ruby>生<rt>なま</rt></ruby>';
+    const life = '生(せい)', raw = '生(なま)';
+    const person = (base: string) => `<ruby>${base}<rt>ひと</rt></ruby>`;
+    for (const [markup, find, replace, shown] of [
+      [rubies, '^(生) (生)$', '$2', raw],
+      [rubies, '^(生) (生)$', '$2 $1', `${raw} ${life}`],
+      [rubies, '^(生) (生)$', '$1 $1', `${life} ${life}`],
+      [rubies, '生$', '$0$0', `${life} ${raw}${raw}`],
+      // Two rubies with one reading stay apart, and each half of the first keeps it.
+      [person('大人') + person('人'), '(人)(人)', '$2$1', '大(ひと)人(ひと)人(ひと)'],
+      ['word <i>word</i>', '(word) (word)', '$2', '<em>word</em>'],
+      ['word <i>word</i>', '(word) (word)', '$2 $1', '<em>word</em> word'],
+      ['<b>Red<br/>ink</b> dry', String.raw`(\w+)(\s)(\w+) (\w+)`, '$4$2$1', 'dry<strong>↵<br/>Red</strong>'],
+    ] as const) {
+      const { after, left } = review(markup, { find, replace, regex: true });
+      const name = `${replace} in ${markup}`;
+      const drawn = after.replace(/<\/?mark[^>]*>/g, '');
+      expect(drawn, name).toBe(left);
+      // Only the tags of rubies and signs carry classes, which say nothing here.
+      expect(drawn.replace(/<\/?(?:ruby|rp|rt|span)[^>]*>/g, ''), name).toBe(shown);
+    }
+  });
+
+  it('takes a note away with the last of its text, and only then', () => {
+    const review = openParagraph();
+    const markup = 'Bound<fn>by hand</fn> twice';
+    const words: Search = { find: String.raw`by |hand`, replace: '', regex: true };
+    const badge = (view: string) => view.match(/<span[^>]*inline-footnote[^>]*>/)![0];
+
+    const gone = review(markup, words);
+    expect(gone.keys).toHaveLength(2);
+    expect(badge(gone.after)).toContain('data-ed-deleted=""');
+    expect(gone.after).toMatch(/<del><span[^>]*>Note<\/span><\/del>/);
+    expect(gone.left).toBe('Bound twice');
+
+    const [first] = gone.keys;
+    const stays = review(markup, words, (key) => key === first);
+    expect(badge(stays.after)).not.toContain('data-ed-deleted');
+    expect(visibleText(stays.left)).toBe('BoundNoteby  twice');
+  });
+
+  it('keeps text that a change moves inside its own item, cell or quote', () => {
+    const engine = new WasmQuireSession();
+    onTestFinished(() => engine.free());
+    engine.import_source_named('a.md', new TextEncoder().encode([
+      '# A', '- one *two*\n- plain **bold** end', '| a *b* | c |\n| --- | --- |\n| **d** e | f *g* |',
+      '> Said *so* twice\n>\n> > And *again* here',
+    ].join('\n\n')));
+    const blocks = () => runCore(engine, {
+      read_chapter: { node_id: 1, offset: 0, limit: 20, include_inlines: true },
+    }).blocks as ReadableBlock[];
+    const draw = (block: ReadableBlock, marks: EditTextMark[]) => renderToStaticMarkup(
+      createElement(ReadOnlyBlockContent, {
+        block, marks, showAfter: true, footnoteLabel: 'Note', bookDir: 'ltr', sceneBreakGlyph: '*',
+      }),
+    );
+    const before = blocks();
+    expect(before.map((block) => block.kind)).toEqual(['unordered_list', 'table', 'blockquote']);
+    const search = (dry_run: boolean): ReplaceReport => runCore(engine, { edit_text: { replace: {
+      find: String.raw`(\w+) (\w+)`, replace: '$2 $1', dry_run,
+      options: { case_sensitive: false, include_titles: false, regex: true },
+    } } });
+    const marks = buildChapterMarks(search(true).samples, 1, null, new Set());
+    search(false);
+    const after = blocks();
+    for (const [index, block] of before.entries()) {
+      expect(markTags(draw(block, marks[index]!)).length, block.kind).toBeGreaterThan(2);
+      expect(kept(draw(block, marks[index]!)), block.kind).toBe(draw(after[index]!, []));
+    }
+  });
+
   const RUNS = ['Sewn', ' ', '  ', 'in ', '12', '. ', ', ', '"', 'é', '漢字', '𝒜b', '-', '(', ')', 'a a'];
   const SEARCHES: [find: string, regex: boolean][] = [
     [String.raw`\s+`, true], [String.raw`\s`, true], [String.raw`(\w+) (\w+)`, true], ['.+', true],
     [String.raw`[^\w\s]+`, true], ['"([^"]*)"', true], [String.raw`(\w+)\s(\w*)`, true], [String.raw`(\w+)(\W*)$`, true],
     [' ', false], ['  ', false], ['a a', false], ['in ', false], [', ', false], ['漢字', false], [' S', false],
   ];
-  const REPLACEMENTS = ['', '$0', '$1', '$2 $1', '[$0]', 'x', '$1$1', ' ', '  ', 'x y'];
+  const REPLACEMENTS = ['', '$0', '$1', '$2', '$2 $1', '$2$1', '[$0]', '[$2]', 'x', '$1$1', ' ', '  ', 'x y'];
 
-  /** What stays once the struck text is gone, the marks are lifted and equal runs are joined. */
+  /** What stays once struck text and notes are gone, the marks are lifted and equal runs are joined. */
   function kept(markup: string): string {
     let out = markup.replace(/<mark[^>]*data-ed-deleted.*?<\/mark>/g, '').replace(/<\/?mark[^>]*>/g, '');
     for (let last = ''; last !== out;) {
       last = out;
-      out = out.replace(/<(\w+)[^<>/]*><\/\1>|<\/(em|strong|sup|sub)><\2>/g, '');
+      out = out
+        .replace(/<(\w+)[^<>/]*><\/\1>|<\/(em|strong|sup|sub)><\2>/g, '')
+        .replace(/<span[^>]*data-ed-deleted[^>]*><del><span[^>]*>Note<\/span><\/del><\/span>/g, '');
     }
     return out;
   }

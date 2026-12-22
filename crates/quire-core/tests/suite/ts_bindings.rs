@@ -19,10 +19,10 @@ use quire_core::diagnostics::{
 };
 use quire_core::edit::{
     BlockAlignPatch, BoilerplateCandidate, ChangeOccurrence, ChapterNeighbor, ChapterSeamKind,
-    ChapterView, DiffMark, DiffSegment, EditBlockResult, NodeMatchCount, NodeTypographyCount,
-    ReadableBlock, ReplaceOptions, ReplaceReport, RuleSamplePair, SampleLocationKind, SampleWindow,
-    SmartRule, SmartTypographyOptions, SplitChapterUnavailableReason, TextFormat,
-    TypographyCleanReport, TypographyDiffSample,
+    ChapterView, DiffMark, DiffRun, DiffSegment, EditBlockResult, NodeMatchCount,
+    NodeTypographyCount, ReadableBlock, ReplaceOptions, ReplaceReport, RuleSamplePair,
+    SampleLocationKind, SampleWindow, SmartRule, SmartTypographyOptions,
+    SplitChapterUnavailableReason, TextFormat, TypographyCleanReport, TypographyDiffSample,
 };
 use quire_core::error::{
     ErrorCode, ErrorReason, MarginAxis, MarkupErrorDetail, OversizeErrorDetails, RangeUnit,
@@ -254,6 +254,7 @@ fn render_core_ts() -> String {
     export_decl::<ChangeOccurrence>(&cfg, &mut out);
     export_decl::<SampleWindow>(&cfg, &mut out);
     export_decl::<DiffMark>(&cfg, &mut out);
+    export_decl::<DiffRun>(&cfg, &mut out);
     export_decl::<DiffSegment>(&cfg, &mut out);
     export_decl::<SampleLocationKind>(&cfg, &mut out);
     export_decl::<TypographyDiffSample>(&cfg, &mut out);

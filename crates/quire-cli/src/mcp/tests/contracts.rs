@@ -1591,6 +1591,34 @@ fn replace_text_takes_a_pattern_and_names_its_fault_on_both_transports() {
         assert_eq!(dry["samples"][0]["after"], "See $12-14 and $7.");
         assert_eq!(text(&mut srv), "See p. 12-14 and p. 7.");
 
+        // Without a replacement the same call only searches.
+        let mut search = json!({ "find": r"\d+", "regex": true, "dry_run": true });
+        let found = tool_json(&call(&mut srv, "replace_text", search.clone(), ctx));
+        assert_eq!(
+            (&found["matches"], &found["replacements"]),
+            (&json!(3), &json!(0))
+        );
+        assert_eq!(found["by_node"][0]["count"], 3);
+        let hit = &found["samples"][0]["segments"][1];
+        assert_eq!((&hit["text"], &hit["ordinal"]), (&json!("12"), &json!(0)));
+        assert!(hit.get("after").is_none(), "{hit}");
+        search["dry_run"] = json!(false);
+        let refused = call(&mut srv, "replace_text", search, ctx);
+        let error = assert_structured_error(&refused, "a search writes nothing");
+        assert_eq!(error["code"], "invalid_input", "{error}");
+        // Text put back as it was is no edit.
+        let same = json!({ "find": "(.+)", "replace": "$1", "regex": true });
+        let same = tool_json(&call(&mut srv, "replace_text", same, ctx));
+        assert_eq!(
+            (&same["matches"], &same["replacements"]),
+            (&json!(1), &json!(0))
+        );
+        assert_eq!(same["state_version"], dry["state_version"]);
+        let both = args(json!({ "dry_run": true, "skip": [], "only": [] }));
+        let refused = call(&mut srv, "replace_text", both, ctx);
+        let error = assert_structured_error(&refused, "one way to choose matches");
+        assert_eq!(error["code"], "invalid_input", "{error}");
+
         let apply = args(json!({
             "case_sensitive": false, "expected_state_version": dry["state_version"],
             "only": [{ "node_id": 1, "block_index": 0, "ordinal": 1 }],

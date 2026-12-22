@@ -8,8 +8,8 @@ import { QButton, QCheckbox, QInput, useSingleFlightDryRun } from '@/ui';
 import { QPopover } from '@/ui/QPopover';
 import { ChevronLeft, ChevronRight, Search, X } from '@/ui/icons';
 import {
-  buildChapterMarks, buildNodeMatchCounts, buildReviewGroups, changedFind, extractSampleOccurrences,
-  readChapterMatches, sameFindOptions, sharedCaptionNodes, type SampleOccurrenceItem,
+  buildChapterMarks, buildNodeMatchCounts, buildReviewGroups, changedFind, chapterOccurrences,
+  extractSampleOccurrences, readChapterMatches, sameFindOptions, sharedCaptionNodes,
 } from '@/features/editReview/editReviewModel';
 import { useReviewSummary } from '@/features/editReview/EditScope';
 import styles from './RibbonFind.module.css';
@@ -108,8 +108,6 @@ export function RibbonFind() {
       query: {
         captionPlacements: true,
         find: findQuery,
-        // A search has no replacement. An empty one would reject a full-title match.
-        replace: '…',
         caseSensitive,
         wholeWord,
         regex,
@@ -155,19 +153,14 @@ export function RibbonFind() {
     };
   }, [isShown, structure, findQuery, scan, scanCurrent, activeNodeId, reset, run, cancel, patchEditTool]);
 
-  const chapterOccurrences = useMemo<SampleOccurrenceItem[]>(() => {
-    const samples = dryRun.data?.report?.samples ?? [];
-    const out: SampleOccurrenceItem[] = [];
-    for (const s of samples) {
-      if (activeNodeId !== null && s.node_id !== activeNodeId) continue;
-      out.push(...extractSampleOccurrences(s));
-    }
-    return out;
-  }, [dryRun.data, activeNodeId]);
+  const occurrences = useMemo(
+    () => chapterOccurrences(dryRun.data?.report?.samples.filter((s) => s.node_id === activeNodeId) ?? []),
+    [dryRun.data, activeNodeId],
+  );
 
-  const selected = chapterOccurrences.findIndex((occ) => occ.key === editTool.currentOccurrenceKey);
-  const matchIndex = selected >= 0 ? selected : chapterOccurrences.length ? 0 : -1;
-  const currentOcc = chapterOccurrences[matchIndex];
+  const selected = occurrences.findIndex((occ) => occ.key === editTool.currentOccurrenceKey);
+  const matchIndex = selected >= 0 ? selected : occurrences.length ? 0 : -1;
+  const currentOcc = occurrences[matchIndex];
 
   // Sync counts and active-chapter inline marks into store for LeftPane + TextEditView.
   useEffect(() => {
@@ -202,13 +195,13 @@ export function RibbonFind() {
   const preceding = groups.slice(0, Math.max(groupIndex, 0)).reduce((sum, group) => sum + group.count, 0);
 
   const report = dryRun.data?.report ?? null;
-  const totalMatches = report?.replacements ?? 0;
+  const totalMatches = report?.matches ?? 0;
   const ready = isShown && scanCurrent && !dryRun.pending;
   const canStep = ready && totalMatches > 0;
   const stepMatch = (delta: 1 | -1) => {
     if (!canStep || !dryRun.data || !groups.length) return;
-    const next = matchIndex < 0 && delta < 0 ? chapterOccurrences.length - 1 : matchIndex + delta;
-    if (!chapterOccurrences[next] && (groups.length > 1 || groupIndex < 0)) {
+    const next = matchIndex < 0 && delta < 0 ? occurrences.length - 1 : matchIndex + delta;
+    if (!occurrences[next] && (groups.length > 1 || groupIndex < 0)) {
       // The sampled chapter can sit between matches, including outside the loaded tree.
       const before = report?.preceding_match_nodes ?? 0;
       const index = groupIndex >= 0 ? groupIndex + delta : delta === 1 ? before : before - 1;
@@ -216,15 +209,15 @@ export function RibbonFind() {
       run({ scan, chapterId: target.nodeId, step: delta });
       return;
     }
-    const count = chapterOccurrences.length;
-    const match = chapterOccurrences[(next + count) % count];
+    const count = occurrences.length;
+    const match = occurrences[(next + count) % count];
     if (match) {
       patchEditTool({ currentOccurrenceKey: match.key, findStep: editTool.findStep + 1 });
     }
   };
 
   const count = ready && report && findQuery ? t('edit.findOfTotal', {
-    current: formatNumber(currentOcc ? preceding + matchIndex + 1 : 0, 0),
+    current: formatNumber(currentOcc ? preceding + currentOcc.position : 0, 0),
     total: formatNumber(totalMatches, 0),
   }) : '';
   const change = (findQuery: string) => patchEditTool(changedFind({ findQuery }));

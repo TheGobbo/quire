@@ -117,7 +117,7 @@ type Ancestors<'a> = HashMap<NodeId, Vec<(NodeId, &'a str)>>;
 
 type InspectSlot<'a> = dyn Fn(&Asset) -> Option<ImageDiagnostic> + 'a;
 
-/// Visit each slot once so a batch can measure both files against the same placement.
+/// Visits each slot once, so a batch measures its files against the slots that print them.
 pub(super) fn visit_artwork<'a>(
     book: &PhysicalBook,
     nodes: &[&LiteraryNode],

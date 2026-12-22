@@ -272,7 +272,8 @@ pub enum EditTextCommand {
     Replace {
         scope_node_ids: Option<Vec<NodeId>>,
         find: String,
-        replace: String,
+        /// Left out, this is a search: the report lists every match, and `dry_run` must be set.
+        replace: Option<String>,
         options: ReplaceOptions,
         dry_run: bool,
         expected_state_version: Option<u64>,
@@ -1022,14 +1023,20 @@ impl QuireSession {
                     options,
                     dry_run,
                     expected_state_version,
-                } => Ok(CoreOutput::TextReplaced(self.replace_text_with_version(
-                    scope_node_ids.as_deref(),
-                    &find,
-                    &replace,
-                    &options,
-                    dry_run,
-                    expected_state_version,
-                )?)),
+                } => {
+                    let scope = scope_node_ids.as_deref();
+                    let version = expected_state_version;
+                    let report = match replace {
+                        Some(text) => self.replace_text_with_version(
+                            scope, &find, &text, &options, dry_run, version,
+                        ),
+                        None if dry_run => self.search_text(scope, &find, &options, version),
+                        None => Err(SessionError::InvalidInput(
+                            "replace is required unless dry_run is true".into(),
+                        )),
+                    };
+                    Ok(CoreOutput::TextReplaced(report?))
+                }
                 EditTextCommand::SmartTypography {
                     scope_node_ids,
                     options,

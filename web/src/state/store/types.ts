@@ -17,6 +17,7 @@ import type {
   ChapterPreview,
   ChapterView,
   CombineInput,
+  DiffRun,
   EditBlockOptions,
   EditBlockResult,
   ExportManuscriptInput,
@@ -193,20 +194,20 @@ export interface EditTextMark {
   plainStart?: number | null;
   plainEnd?: number | null;
   /**
-   * The text this span held when the dry run read it. Text view draws a block's marks only while
-   * every one of them still finds its text, so an edit or apply that moves or changes a marked
-   * span hides the block's marks until the rescan. An edit that leaves the same characters at
-   * every marked offset (repeated text) still passes until then.
+   * The whole text of the change when the dry run read it. Text view draws a block's marks only
+   * while every change still finds its text, so an edit or apply that moves or changes marked text
+   * hides the block's marks until the rescan. An edit that leaves the same characters at every
+   * marked offset (repeated text) still passes until then.
    */
   expect?: string;
   /**
    * The core's replacement for the whole change, for the After preview.
-   * `''` is a deletion.
+   * `''` is a deletion, and a match of a search has none.
    */
   after?: string;
-  /** What this leaf becomes. Absent, the first leaf of the change takes the whole result. */
-  leafAfter?: string;
-  /** The result keeps nothing on this leaf of a change that spans several: the others show it. */
+  /** Where `after` goes when it is not all text of this leaf, addressed as `leaf` is. */
+  runs?: readonly DiffRun[];
+  /** The change begins on an earlier leaf, which draws its result. */
   continuation?: boolean;
   skipped: boolean;
   current: boolean;

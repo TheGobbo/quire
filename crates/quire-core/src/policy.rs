@@ -57,9 +57,26 @@ pub const MAX_REGEX_DFA_BYTES: usize = 1024 * 1024;
 /// the edit is refused as too large before the text is built.
 ///
 /// Calibration: a block holds at most 512 KiB of markup (`MAX_MARKUP_BYTES`). The estimate counts
-/// every reference as the whole match, and 8 MiB leaves a pattern that catches a full block room
-/// for 16 of them.
+/// every reference as the whole match with its ruby readings, and 8 MiB leaves a pattern that
+/// catches a full block room for 16 of them.
 pub const MAX_REFERENCE_EXPANSION_BYTES: usize = 8 * 1024 * 1024;
+
+/// Changes that one find-and-replace or smart-typography report lists, over all its samples. Past
+/// it a page ends early, or lists the first changes of a single dense block. Counts stay exact, and
+/// an edit still makes every change.
+///
+/// Calibration: a pattern such as `.` changes every character, and 20,000 list a paragraph of 3,500
+/// words whole. A change takes 120 bytes of JSON in plain prose and 400 across ruby and emphasis,
+/// so a full report is 2 to 8 MB.
+pub const MAX_PREVIEW_CHANGES: usize = 20_000;
+
+/// JSON bytes the samples of one such report may take. Browser WASM hands a report over as one
+/// string.
+///
+/// Calibration: a change repeats its text in the segment, its runs and both sides of the sample.
+/// One that takes in a whole formatted block has 6 bytes of JSON for each byte of markup, about
+/// 3 MiB for the largest block (`MAX_MARKUP_BYTES`). 8 MiB lists two of those.
+pub const MAX_PREVIEW_BYTES: usize = 8 * 1024 * 1024;
 
 /// Longest block text, in characters, that chapter-break rules read as a possible title unless a
 /// request sets `max_chars`. Longer blocks are prose and are skipped without allocating.

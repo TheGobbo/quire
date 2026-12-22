@@ -1218,7 +1218,8 @@ export type ChangeOccurrence = { node_id: NodeId,
  */
 block_index?: number | null, 
 /**
- * 0-based index of this change among all unfiltered changes in the item (`DiffSegment.ordinal`).
+ * 0-based index of this change among all matches in the item (`DiffSegment.ordinal`). A match
+ * that is left out or stays as it is has its number too.
  */
 ordinal: number, };
 
@@ -1242,17 +1243,28 @@ export type DiffMark = {
  * tables prefix row (0 for headers, 1-based body) and column. Remaining indices follow
  * inline children. Titles and captions add no inline indices.
  */
-leaf?: Array<number>, start: number, end: number, 
-/**
- * What this leaf's part of the change becomes, when a pattern crosses leaves or takes in a
- * line break. Text it puts back stays in the leaf it was caught in, and a break that becomes
- * a space stays a break. Absent, the first leaf takes the whole result.
- */
-after?: string, };
+leaf?: Array<number>, start: number, end: number, };
 
-export type DiffSegment = { text: string, after?: string, rule?: SmartRule, 
+export type DiffRun = { 
 /**
- * 0-based occurrence index among all changes in the item.
+ * Path from the sampled block, as in [`DiffMark::leaf`]. At a leaf the text has the leaf's
+ * formatting and ruby reading, and two runs of one ruby in a row are two rubies. At an
+ * emphasis, a note or the whole run of inlines it is plain text there.
+ */
+path: Array<number>, text: string, 
+/**
+ * A line break, which reads as a space.
+ */
+line_break?: boolean, };
+
+export type DiffSegment = { text: string, after?: string, 
+/**
+ * Where `after` goes, in order, when it is not all text of the first leaf in `marks`. A result
+ * of plain text also takes the place of a line break there without being listed.
+ */
+runs?: Array<DiffRun>, rule?: SmartRule, 
+/**
+ * 0-based occurrence index among all matches in the item.
  */
 ordinal?: number | null, 
 /**
@@ -1280,7 +1292,8 @@ block_index?: number | null,
  */
 location_kind: SampleLocationKind, before: string, after: string, 
 /**
- * Substitutions (smart typography) or matches (replace) in the whole block.
+ * Changes in the whole item, or matches of a search. `segments` can list fewer of them when a
+ * report would grow too large, always the first ones.
  */
 count: number, 
 /**
@@ -1288,7 +1301,7 @@ count: number,
  */
 rules?: Array<SmartRule>, 
 /**
- * Every change in the block with word-aligned context; `before`/`after` are this flattened.
+ * The changes with word-aligned context; `before`/`after` are this flattened.
  */
 segments?: Array<DiffSegment>, };
 
@@ -1305,17 +1318,28 @@ is_container: boolean, own_count?: number, };
 
 export type ReplaceReport = { dry_run: boolean, 
 /**
- * Every match in scope (titles included when asked), not only the sampled ones.
+ * Every selected match in scope (titles included when asked), not only the sampled ones.
+ */
+matches: number, 
+/**
+ * The matches among them that the replacement changes. The others stay as they are, down to
+ * formatting and line breaks. A search changes none, and the counts and samples below take
+ * every match instead.
  */
 replacements: number, affected_nodes: Array<NodeId>, 
 /**
- * Matches per node (including container subtree sums when `is_container == true`), in reading order.
+ * Changes per node (including container subtree sums when `is_container == true`), in reading order.
  */
 by_node: Array<NodeMatchCount>, 
 /**
  * Changed items (titles and blocks) the sample window selects from.
  */
-samples_total: number, samples: Array<TypographyDiffSample>, 
+samples_total: number, 
+/**
+ * The changed items of the window. A report that grows too large ends before `limit`, and the
+ * next window starts right after its last sample.
+ */
+samples: Array<TypographyDiffSample>, 
 /**
  * Monotonic session state version at the time this report was produced.
  */
@@ -1358,7 +1382,12 @@ by_node: Array<NodeTypographyCount>,
 /**
  * Changed items (titles and blocks) the sample window selects from.
  */
-samples_total: number, samples: Array<TypographyDiffSample>, 
+samples_total: number, 
+/**
+ * The changed items of the window. A report that grows too large ends before `limit`, and the
+ * next window starts right after its last sample.
+ */
+samples: Array<TypographyDiffSample>, 
 /**
  * Monotonic session state version at the time this report was produced.
  */
@@ -2568,7 +2597,11 @@ export type JoinParagraphArgs = { node_id: NodeId, block_index: number, expected
 
 export type MoveFigureArgs = { node_id: NodeId, block_index: number, direction: MoveDirection, expected_state_version?: number, };
 
-export type EditTextCommand = { "edit_block": { node_id: NodeId, block_index: number, new_text?: string, format?: TextFormat, align?: BlockAlignPatch, expected_state_version?: number, } } | { "delete_blocks": { node_id: NodeId, block_indices: Array<number>, expected_state_version?: number, } } | { "replace": { scope_node_ids?: Array<NodeId>, find: string, replace: string, options: ReplaceOptions, dry_run: boolean, expected_state_version?: number, } } | { "smart_typography": { scope_node_ids?: Array<NodeId>, options: SmartTypographyOptions, dry_run: boolean, expected_state_version?: number, } };
+export type EditTextCommand = { "edit_block": { node_id: NodeId, block_index: number, new_text?: string, format?: TextFormat, align?: BlockAlignPatch, expected_state_version?: number, } } | { "delete_blocks": { node_id: NodeId, block_indices: Array<number>, expected_state_version?: number, } } | { "replace": { scope_node_ids?: Array<NodeId>, find: string, 
+/**
+ * Left out, this is a search: the report lists every match, and `dry_run` must be set.
+ */
+replace?: string, options: ReplaceOptions, dry_run: boolean, expected_state_version?: number, } } | { "smart_typography": { scope_node_ids?: Array<NodeId>, options: SmartTypographyOptions, dry_run: boolean, expected_state_version?: number, } };
 
 export type InspectImagesArgs = { volume_id: number, };
 

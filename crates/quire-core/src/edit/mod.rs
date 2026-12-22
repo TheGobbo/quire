@@ -4,6 +4,8 @@ pub mod markup;
 mod neighbors;
 pub(crate) mod repair;
 pub mod replace;
+mod run_plan;
+mod samples;
 mod scoped_captions;
 pub mod smarten;
 mod splice;
@@ -85,11 +87,12 @@ pub use markup::{
     parse_inlines_markup,
 };
 pub(crate) use neighbors::chapter_neighbors;
-pub(crate) use replace::replace_text_with_budget;
 pub use replace::{
-    ChangeOccurrence, DiffMark, DiffSegment, MAX_SAMPLE_LIMIT, NodeMatchCount, ReplaceOptions,
-    ReplaceReport, SampleLocationKind, SampleWindow, TypographyDiffSample, replace_text,
+    ChangeOccurrence, DiffMark, DiffRun, DiffSegment, MAX_SAMPLE_LIMIT, NodeMatchCount,
+    ReplaceOptions, ReplaceReport, SampleLocationKind, SampleWindow, TypographyDiffSample,
+    replace_text,
 };
+pub(crate) use replace::{replace_text_with_budget, search_text};
 pub use smarten::{
     NodeTypographyCount, RuleSamplePair, SmartRule, SmartTypographyOptions, TypographyCleanReport,
     apply_smart_typography, smarten_text, smarten_text_for_lang,
@@ -1197,5 +1200,7 @@ fn suspected_boilerplate_reason(node: &LiteraryNode) -> Option<&'static str> {
 
 #[cfg(test)]
 mod pattern_tests;
+#[cfg(test)]
+mod preview_tests;
 #[cfg(test)]
 mod tests;
