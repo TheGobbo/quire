@@ -26,11 +26,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::diagnostics::{BookDiagnostics, SpecialPageKind, StructuredWarning};
 use crate::error::SpecError;
+use crate::images::asset_loads;
 use crate::impose::{SignaturePlan, plan_signatures_for_document};
 use crate::model::{
-    AddedPage, AddedPageKind, AddedPagePosition, AddedPageStart, AssetId, Block, ChapterNumbers,
-    ChapterStart, ContractBounds, DEFAULT_PAPER_CALIPER_MM, Inline, LayoutSpec, LiteraryNode,
-    MM_TO_PT, NodeId, NodeKind, PhysicalBook, Project, TocConfig, TocStyle, Work,
+    AddedPage, AddedPageKind, AddedPagePosition, AddedPageStart, AssetId, AssetStore, Block,
+    ChapterNumbers, ChapterStart, ContractBounds, DEFAULT_PAPER_CALIPER_MM, Inline, LayoutSpec,
+    LiteraryNode, MM_TO_PT, NodeId, NodeKind, PhysicalBook, Project, TocConfig, TocStyle, Work,
     bounds::{
         MAX_PAGE_SUBTITLE_CHARS, MAX_PAGE_TITLE_CHARS, SPLIT_TARGET_PAGES_MAX,
         SPLIT_TARGET_PAGES_MIN,
@@ -422,7 +423,7 @@ fn split_added_pages_warning(
             // Only the first book containing a divider prints its inserts.
             let mut printing = ancestors
                 .as_ref()
-                .map(|trails| volume_dividers(book, node_map, trails))
+                .map(|trails| volume_divider_ids(book, node_map, trails, &BTreeSet::new()))
                 .unwrap_or_default();
             printing.retain(|id| seen.insert(*id));
             for page in &book.layout.added_pages {
@@ -1225,6 +1226,10 @@ pub struct BookPageEntry {
     pub level: u8,
     pub enabled: bool,
     pub has_artwork: bool,
+    /// The assigned artwork does not load, so the page prints its words and ornament instead.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "ts-rs", ts(as = "Option<_>", optional))]
+    pub artwork_fallback: bool,
     /// 1-based page number when printed (`None` when disabled or blank-count row).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
@@ -1320,29 +1325,54 @@ fn volume_nodes_with_index<'a>(
         .collect()
 }
 
-/// Returns the set of literary container IDs that actually print a divider page in `vol`
-/// (depth <= 2 ancestors of `vol`'s chapters that are not continued from an earlier volume).
-pub(crate) fn volume_printing_dividers(
-    work: &Work,
-    vol: &PhysicalBook,
-    continued_containers: &BTreeSet<NodeId>,
-) -> HashSet<NodeId> {
-    let mut printing = volume_dividers(vol, &work.node_map(), &work.ancestor_containers_map());
-    printing.retain(|id| !continued_containers.contains(id));
-    printing
+/// The page that opens a container in a volume.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct VolumeDivider {
+    pub(crate) id: NodeId,
+    /// `1` for an outermost container, `2` for one inside it.
+    pub(crate) level: usize,
 }
 
-fn volume_dividers(
+/// The dividers a volume of `nodes` prints, in print order. A node opens the outer two containers
+/// of its trail in `ancestors_map`, or its own divider when it holds others and is one of those
+/// two. `continued_containers` opened theirs in an earlier volume.
+pub(crate) fn volume_dividers(
+    nodes: &[&LiteraryNode],
+    ancestors_map: &HashMap<NodeId, Vec<(NodeId, &str)>>,
+    continued_containers: &BTreeSet<NodeId>,
+) -> Vec<VolumeDivider> {
+    let mut seen = HashSet::new();
+    let mut dividers = Vec::new();
+    for node in nodes {
+        let trail = ancestors_map.get(&node.id).map_or(&[][..], Vec::as_slice);
+        let opened = trail
+            .iter()
+            .map(|(id, _)| *id)
+            .chain((!node.children.is_empty()).then_some(node.id));
+        for (id, level) in opened.zip(1..=2) {
+            if !continued_containers.contains(&id) && seen.insert(id) {
+                dividers.push(VolumeDivider { id, level });
+            }
+        }
+    }
+    dividers
+}
+
+/// `volume_dividers` of `vol`, by the IDs of their containers.
+pub(crate) fn volume_divider_ids(
     vol: &PhysicalBook,
     node_map: &HashMap<NodeId, &LiteraryNode>,
     ancestors_map: &HashMap<NodeId, Vec<(NodeId, &str)>>,
+    continued_containers: &BTreeSet<NodeId>,
 ) -> HashSet<NodeId> {
-    let expanded = Work::expand_node_ids_with_map(&vol.node_ids, node_map)
-        .unwrap_or_else(|_| vol.node_ids.clone());
-    expanded
+    let nodes: Vec<&LiteraryNode> = Work::expand_node_ids_with_map(&vol.node_ids, node_map)
+        .unwrap_or_else(|_| vol.node_ids.clone())
         .iter()
-        .filter_map(|id| ancestors_map.get(id))
-        .flat_map(|trail| trail.iter().take(2).map(|(id, _)| *id))
+        .filter_map(|id| node_map.get(id).copied())
+        .collect();
+    volume_dividers(&nodes, ancestors_map, continued_containers)
+        .into_iter()
+        .map(|divider| divider.id)
         .collect()
 }
 
@@ -1976,6 +2006,7 @@ fn node_kind_str(kind: NodeKind) -> &'static str {
 #[allow(clippy::too_many_arguments)]
 pub fn build_book_pages_sequence(
     work: &Work,
+    extra_assets: &AssetStore,
     vol: &PhysicalBook,
     continued_containers: &BTreeSet<NodeId>,
     chapter_numbers: &ChapterNumbers,
@@ -2039,6 +2070,9 @@ pub fn build_book_pages_sequence(
     };
 
     let layout = &vol.layout;
+    let falls_back = |artwork: Option<&AssetId>| {
+        artwork.is_some_and(|id| !asset_loads(id, &work.assets, extra_assets))
+    };
     let mut out: Vec<BookPageEntry> = Vec::new();
 
     out.push(BookPageEntry {
@@ -2048,6 +2082,7 @@ pub fn build_book_pages_sequence(
         level: 0,
         enabled: true,
         has_artwork: false,
+        artwork_fallback: false,
         page: None,
         blank_pages: Some(active_plan.leading_blank_pages),
         flyleaves: Some(vol.imposition.front_flyleaves),
@@ -2075,6 +2110,7 @@ pub fn build_book_pages_sequence(
                 level,
                 enabled: page.enabled,
                 has_artwork: page.asset_id.is_some(),
+                artwork_fallback: falls_back(page.asset_id.as_ref()),
                 page: page_num,
                 blank_pages: None,
                 flyleaves: None,
@@ -2099,6 +2135,7 @@ pub fn build_book_pages_sequence(
         level: 0,
         enabled: layout.include_title_page,
         has_artwork: layout.title_page_asset.is_some(),
+        artwork_fallback: falls_back(layout.title_page_asset.as_ref()),
         page: tp,
         blank_pages: None,
         flyleaves: None,
@@ -2119,6 +2156,7 @@ pub fn build_book_pages_sequence(
         level: 0,
         enabled: vol.toc.enabled,
         has_artwork: false,
+        artwork_fallback: false,
         page: cp,
         blank_pages: None,
         flyleaves: None,
@@ -2171,6 +2209,7 @@ pub fn build_book_pages_sequence(
                 level,
                 enabled: true,
                 has_artwork: layout.divider_page_assets.contains_key(anc_id),
+                artwork_fallback: falls_back(layout.divider_page_assets.get(anc_id)),
                 page: div_page,
                 blank_pages: None,
                 flyleaves: None,
@@ -2211,6 +2250,7 @@ pub fn build_book_pages_sequence(
                 level: 1,
                 enabled: false,
                 has_artwork: page.asset_id.is_some(),
+                artwork_fallback: falls_back(page.asset_id.as_ref()),
                 page: None,
                 blank_pages: None,
                 flyleaves: None,
@@ -2233,6 +2273,7 @@ pub fn build_book_pages_sequence(
         level: 0,
         enabled: layout.include_end_page,
         has_artwork: layout.end_page_asset.is_some(),
+        artwork_fallback: falls_back(layout.end_page_asset.as_ref()),
         page: ep,
         blank_pages: None,
         flyleaves: None,
@@ -2249,6 +2290,7 @@ pub fn build_book_pages_sequence(
         level: 0,
         enabled: true,
         has_artwork: false,
+        artwork_fallback: false,
         page: None,
         blank_pages: Some(active_plan.trailing_blank_pages),
         flyleaves: Some(vol.imposition.back_flyleaves),
@@ -3132,6 +3174,39 @@ pub fn estimate_spine_thickness_mm(padded_pages: usize, paper_caliper_mm: f64) -
 mod tests {
     use super::*;
     use crate::model::{AssetId, OrderedListStyle};
+
+    #[test]
+    fn a_volume_opens_the_outer_two_containers_of_its_nodes_once_and_only_where_they_begin() {
+        let node = |id: u32, children: Vec<LiteraryNode>| LiteraryNode {
+            id: NodeId(id),
+            kind: NodeKind::Part,
+            title: format!("Node {id}"),
+            blocks: vec![Block::paragraph(vec![Inline::Text("Words.".into())])],
+            children,
+        };
+        // Every container has words of its own, so each is also a node of the volume.
+        let deep = node(3, vec![node(4, vec![])]);
+        let tree = vec![
+            node(1, vec![node(2, vec![deep]), node(5, vec![])]),
+            node(6, vec![]),
+        ];
+        let work = Work {
+            tree,
+            ..Default::default()
+        };
+        let nodes = work.reading_order_nodes();
+        let trails = work.ancestor_containers_map();
+        let printed = |continued: &[u32]| {
+            let continued = continued.iter().copied().map(NodeId).collect();
+            Vec::from_iter(
+                (volume_dividers(&nodes, &trails, &continued).into_iter())
+                    .map(|divider| (divider.id.0, divider.level)),
+            )
+        };
+        assert_eq!(printed(&[]), [(1, 1), (2, 2)]);
+        assert_eq!(printed(&[1]), [(2, 2)]);
+        assert_eq!(printed(&[1, 2]), []);
+    }
 
     #[test]
     fn streaming_visual_char_units_matches_plain_text_for_all_inline_and_block_variants() {

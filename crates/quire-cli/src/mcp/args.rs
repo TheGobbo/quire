@@ -58,10 +58,10 @@ pub(super) struct ImportManuscriptsMcpArgs {
     /// Ordered, `<= 200` files, `<= 256 MiB`.
     #[serde(default)]
     pub(super) files: Option<Vec<FileInputArg>>,
-    /// Stored `.zip` batch (`0000-manifest.json` + files).
+    /// Stored ZIP: `0000-manifest.json` + files.
     #[serde(default)]
     pub(super) bundle_upload_id: Option<String>,
-    /// Stored `.zip` batch (`0000-manifest.json` + files).
+    /// Stored ZIP: `0000-manifest.json` + files.
     #[serde(default)]
     pub(super) bundle_path: Option<String>,
     #[serde(default)]
@@ -85,7 +85,6 @@ pub(super) struct AppendManuscriptMcpArgs {
     #[serde(default)]
     #[schemars(range(min = 1))]
     pub(super) target_volume_id: Option<u32>,
-    /// New volume for the chapters.
     #[serde(default)]
     pub(super) new_volume_title: Option<String>,
     #[serde(default)]
@@ -98,10 +97,10 @@ pub(super) struct AppendManuscriptMcpArgs {
 pub(super) struct StageReplaceManuscriptMcpArgs {
     #[serde(flatten)]
     pub(super) input: FileInputArg,
-    /// Keep matched per-chapter nudges.
+    /// On matched chapters.
     #[serde(default)]
     pub(super) preserve_nudges: Option<bool>,
-    /// Previously replaced illustrations.
+    /// For replaced illustrations.
     #[serde(default)]
     pub(super) image_conflict_policy: Option<ReplaceImageConflictPolicy>,
     /// Unmatched layout chrome assets.
@@ -126,7 +125,7 @@ pub(super) enum StagedKind {
 #[serde(deny_unknown_fields)]
 pub(super) struct DiscardStagedMcpArgs {
     pub(super) kind: StagedKind,
-    /// Only this `stage_id`/`batch_id`.
+    /// `stage_id` or `batch_id`.
     #[serde(default)]
     pub(super) id: Option<String>,
 }
@@ -213,7 +212,7 @@ impl From<SplitChapterMcpArgs> for OrganizeLiteraryCommand {
 #[serde(deny_unknown_fields)]
 pub(super) struct SetExplicitSplitsMcpArgs {
     pub(super) splits: Vec<PhysicalSplitSpec>,
-    /// Fills `{n}`/`{total}`/`{volume}`.
+    /// Fills {n}, {total}, {volume}.
     #[serde(default)]
     pub(super) subtitle_pattern: Option<String>,
     #[serde(default)]
@@ -240,7 +239,7 @@ fn default_target_pages() -> usize {
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct AutoSplitBooksMcpArgs {
-    /// Nodes or containers (default: printed chapters).
+    /// Default: printed chapters.
     #[serde(default)]
     pub(super) node_ids: Option<Vec<NodeId>>,
     #[serde(default = "default_target_pages")]
@@ -249,7 +248,7 @@ pub(super) struct AutoSplitBooksMcpArgs {
     /// Default: book title.
     #[serde(default)]
     pub(super) title_prefix: Option<String>,
-    /// Fills `{n}`/`{total}`/`{volume}`.
+    /// Fills {n}, {total}, {volume}.
     #[serde(default)]
     pub(super) subtitle_pattern: Option<String>,
     /// Keep top-level containers whole.
@@ -350,7 +349,6 @@ pub(super) struct SampleWindowMcpArgs {
     #[serde(default = "default_sample_limit")]
     #[schemars(range(min = 0, max = MAX_SAMPLE_LIMIT))]
     pub(super) limit: usize,
-    /// Inclusive.
     #[serde(default)]
     pub(super) block_start: Option<usize>,
     /// Exclusive.
@@ -375,30 +373,30 @@ impl From<SampleWindowMcpArgs> for SampleWindow {
 #[serde(deny_unknown_fields)]
 pub(super) struct ReplaceTextMcpArgs {
     pub(super) find: String,
-    /// Required unless dry_run is true. An empty string deletes matches.
+    /// Required unless dry_run. Empty deletes matches.
     #[serde(default)]
     pub(super) replace: Option<String>,
-    /// Subtrees (default: manuscript).
+    /// Subtrees (default: all).
     #[serde(default)]
     pub(super) scope_node_ids: Option<Vec<NodeId>>,
     #[serde(default = "default_true")]
     pub(super) case_sensitive: bool,
     #[serde(default)]
     pub(super) whole_word: bool,
-    /// Rust regex. In `replace`, $1 is a group and $$ is $.
+    /// Rust regex. In `replace`, $1 is a group, $$ is $.
     #[serde(default)]
     pub(super) regex: bool,
     #[serde(default)]
     pub(super) include_titles: bool,
-    /// Edit shared captions per placement.
+    /// Shared captions per placement.
     #[serde(default)]
     pub(super) caption_placements: bool,
     #[serde(default)]
     pub(super) samples: Option<SampleWindowMcpArgs>,
-    /// Omit these hits. Never with `only`.
+    /// Not with `only`.
     #[serde(default)]
     pub(super) skip: Option<Vec<ChangeOccurrence>>,
-    /// Only these hits. Never with `skip`.
+    /// Not with `skip`.
     #[serde(default)]
     pub(super) only: Option<Vec<ChangeOccurrence>>,
     #[serde(default)]
@@ -433,21 +431,21 @@ impl From<ReplaceTextMcpArgs> for EditTextCommand {
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct SmartTypographyMcpArgs {
-    /// Subtrees (default: manuscript).
+    /// Subtrees (default: all).
     #[serde(default)]
     pub(super) scope_node_ids: Option<Vec<NodeId>>,
     /// Default: all.
     #[serde(default)]
     pub(super) rules: Option<Vec<SmartRule>>,
-    /// Edit shared captions per placement.
+    /// Shared captions per placement.
     #[serde(default)]
     pub(super) caption_placements: bool,
     #[serde(default)]
     pub(super) samples: Option<SampleWindowMcpArgs>,
-    /// Omit these hits. Never with `only`.
+    /// Not with `only`.
     #[serde(default)]
     pub(super) skip: Option<Vec<ChangeOccurrence>>,
-    /// Only these hits. Never with `skip`.
+    /// Not with `skip`.
     #[serde(default)]
     pub(super) only: Option<Vec<ChangeOccurrence>>,
     #[serde(default)]
@@ -483,7 +481,7 @@ pub(super) struct ReplaceBookAssetMcpArgs {
     /// Hint (default: sniffed).
     #[serde(default)]
     pub(super) mime: Option<String>,
-    /// Volume for the DPI check.
+    /// For the DPI check.
     #[serde(default)]
     #[schemars(range(min = 1))]
     pub(super) volume_id: Option<u32>,
@@ -492,7 +490,7 @@ pub(super) struct ReplaceBookAssetMcpArgs {
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct BatchFileMcpArg {
-    /// Matched to `export_name` or its stem.
+    /// `export_name` or its stem.
     pub(super) filename: String,
     /// Hint (content wins).
     #[serde(default)]
@@ -516,7 +514,7 @@ pub(super) struct BatchFileMcpArg {
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct StageAssetBatchMcpArgs {
-    /// Exclusive with a ZIP input.
+    /// Not with a ZIP input.
     #[serde(default)]
     pub(super) files: Option<Vec<BatchFileMcpArg>>,
     /// One raw upload for contiguous files[].byte_offset and byte_len ranges. Omit for all-empty ranges.
@@ -536,7 +534,7 @@ pub(super) struct ApplyAssetBatchMcpArgs {
     pub(super) batch_id: String,
     #[serde(default)]
     pub(super) dry_run: bool,
-    /// All matches if omitted.
+    /// Default: all.
     #[serde(default)]
     pub(super) selected_asset_ids: Option<Vec<AssetId>>,
     #[serde(default)]
@@ -614,13 +612,12 @@ pub(super) struct PreviewChapterMcpArgs {
     #[serde(default = "default_volume_id")]
     #[schemars(range(min = 1))]
     pub(super) volume_id: u32,
-    /// Chapter (default: first in volume).
+    /// Default: first in volume.
     #[serde(default)]
     pub(super) node_id: Option<NodeId>,
     #[serde(default = "default_preview_max_pages")]
     #[schemars(range(min = 1, max = 20))]
     pub(super) max_pages: usize,
-    /// Zero-based.
     #[serde(default)]
     pub(super) page_offset: usize,
     /// Allow an excluded chapter.
@@ -628,7 +625,7 @@ pub(super) struct PreviewChapterMcpArgs {
     pub(super) allow_unassigned: bool,
     #[serde(default)]
     pub(super) format: PreviewFormat,
-    /// Special page instead of a chapter.
+    /// Instead of a chapter.
     #[serde(default)]
     pub(super) page_kind: Option<PreviewPageKind>,
     /// For `page_kind='added_page'`.
@@ -662,11 +659,9 @@ pub(super) struct ImposePdfMcpArgs {
     pub(super) volume_id: u32,
     #[serde(default)]
     pub(super) proof: bool,
-    /// One signature.
     #[serde(default)]
     #[schemars(range(min = 1))]
     pub(super) signature_index: Option<usize>,
-    /// One PDF per signature.
     #[serde(default)]
     pub(super) all_signatures_zip: bool,
     #[serde(default)]
@@ -679,10 +674,9 @@ pub(super) struct ExportTestPrintMcpArgs {
     #[serde(default = "default_volume_id")]
     #[schemars(range(min = 1))]
     pub(super) volume_id: u32,
-    /// Samples this chapter alone.
+    /// This chapter alone.
     #[serde(default)]
     pub(super) node_id: Option<NodeId>,
-    /// 1-based.
     #[serde(default = "default_one_usize")]
     #[schemars(range(min = 1))]
     pub(super) page: usize,
@@ -706,18 +700,18 @@ pub(super) struct ExportManuscriptMcpArgs {
     #[serde(default)]
     #[schemars(range(min = 1))]
     pub(super) volume_id: Option<u32>,
-    /// Include excluded chapters in `work` scope.
+    /// For `scope='work'`.
     #[serde(default)]
     pub(super) include_excluded: bool,
     /// Zip Markdown with its images.
     #[serde(default = "default_true")]
     pub(super) bundle_images: bool,
-    /// Bundle license-permitted OS fonts in `typst_bundle`.
+    /// In `typst_bundle`, if the license permits.
     #[serde(default = "default_true")]
     pub(super) include_system_fonts: bool,
     #[serde(default)]
     pub(super) include_hidden_images: bool,
-    /// RFC 3339 (`YYYY-MM-DDTHH:MM:SSZ`).
+    /// `YYYY-MM-DDTHH:MM:SSZ`.
     #[serde(default)]
     pub(super) modified_utc: Option<String>,
     #[serde(default)]
@@ -770,7 +764,7 @@ pub(super) struct ApplyPresetMcpArgs {
 pub(super) struct SaveProjectArchiveMcpArgs {
     #[serde(default)]
     pub(super) output_path: Option<String>,
-    /// Embed license-permitted OS fonts.
+    /// If the license permits.
     #[serde(default = "default_true")]
     pub(super) include_system_fonts: bool,
 }

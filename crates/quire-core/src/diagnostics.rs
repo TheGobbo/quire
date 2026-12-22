@@ -524,8 +524,10 @@ pub(crate) fn analyze_document_with_sources(
                 }
             }
             kind => {
-                if let Some(role) = kind.and_then(ImageRole::from_ornament_marker) {
-                    decorations.ornaments.entry(role).or_insert(pos.page.get());
+                if let Some(role) = kind.and_then(ImageRole::from_ornament_marker)
+                    && let Ok(Value::Float(height_mm)) = dict.get("height_mm")
+                {
+                    decorations.record_ornament(role, *height_mm, pos.page.get());
                 }
             }
         }

@@ -91,6 +91,8 @@ export function ornamentPatch(
 export interface BookPagesFormValues extends LayoutSpec {
   targetKind: PageDesignTarget['kind'];
   hasArtwork: boolean;
+  /** The assigned artwork prints. When its file does not load, the page prints its words instead. */
+  artworkPrints: boolean;
   fit: PageArtworkFit;
   rotation: PageArtworkFraming['rotation'];
   zoom: number;
@@ -117,6 +119,7 @@ export interface BookPagesOptionsContext {
   textError: { field: BookPagesFocusField; message: string } | null;
   onRegisterInput: (field: BookPagesFocusField, el: HTMLInputElement | HTMLTextAreaElement | null) => void;
   currentAssetId: string | null;
+  artworkPrints: boolean;
   currentFraming: PageArtworkFraming;
   artworkDiagnostic: ImageDiagnostic | null;
   frameBoundHit: 'min' | 'max' | null;
@@ -160,6 +163,7 @@ export function buildBookPagesSections(ctx: BookPagesOptionsContext): readonly B
     textError,
     onRegisterInput,
     currentAssetId,
+    artworkPrints,
     currentFraming,
     artworkDiagnostic,
     frameBoundHit,
@@ -234,17 +238,17 @@ export function buildBookPagesSections(ctx: BookPagesOptionsContext): readonly B
       : undefined;
 
   let textReason: string | null = null;
-  if (activeTarget.kind === 'title_page' && hasArtwork) {
+  if (activeTarget.kind === 'title_page' && artworkPrints) {
     textReason = t('pageDesign.reasonTitleHidden');
   } else if (
     (activeTarget.kind === 'divider_page' || activeTarget.kind === 'end_page') &&
-    hasArtwork
+    artworkPrints
   ) {
     textReason = t('pageDesign.reasonEndReplaced');
   } else if (activeAddedPage) {
     if (activeAddedPage.kind === 'blank_leaf') {
       textReason = t('pageDesign.reasonBlankNoText');
-    } else if (hasArtwork) {
+    } else if (artworkPrints) {
       textReason = t('pageDesign.reasonEndReplaced');
     } else if (!textDrafts.addedText.trim() && !halfTitlePlaceholder) {
       textReason = t('pageDesign.reasonEmpty');
@@ -382,7 +386,7 @@ export function buildBookPagesSections(ctx: BookPagesOptionsContext): readonly B
         wide: true,
         control: 'custom',
         show: (v) => v.targetKind === 'end_page',
-        off: (v) => v.hasArtwork,
+        off: (v) => v.artworkPrints,
         render: ({ disabled }) =>
           createElement(QInput, {
             ariaLabel: t('pageDesign.endTitle'),
@@ -401,7 +405,7 @@ export function buildBookPagesSections(ctx: BookPagesOptionsContext): readonly B
         wide: true,
         control: 'custom',
         show: (v) => v.targetKind === 'end_page',
-        off: (v) => v.hasArtwork,
+        off: (v) => v.artworkPrints,
         render: ({ disabled }) =>
           createElement(QInput, {
             ariaLabel: t('pageDesign.endSubtitle'),
@@ -457,7 +461,7 @@ export function buildBookPagesSections(ctx: BookPagesOptionsContext): readonly B
         wide: true,
         control: 'custom',
         show: (v) => v.targetKind === 'added_page' && activeAddedPage !== null,
-        off: (v) => v.addedKind === 'blank_leaf' || v.hasArtwork,
+        off: (v) => v.addedKind === 'blank_leaf' || v.artworkPrints,
         render: ({ disabled }) =>
           createElement(QTextarea, {
             ariaLabel: t('pageDesign.tabText'),
@@ -479,7 +483,7 @@ export function buildBookPagesSections(ctx: BookPagesOptionsContext): readonly B
         wide: true,
         control: 'custom',
         show: (v) => v.targetKind === 'added_page' && activeAddedPage !== null,
-        off: (v) => v.addedKind !== 'epigraph' || v.hasArtwork,
+        off: (v) => v.addedKind !== 'epigraph' || v.artworkPrints,
         render: ({ disabled }) =>
           createElement(QInput, {
             ariaLabel: t('pageDesign.source'),
@@ -528,7 +532,7 @@ export function buildBookPagesSections(ctx: BookPagesOptionsContext): readonly B
         onOpenAssets: onManageOrnaments,
         // The first row states the reason for the whole section; the rows under it only dim.
         off: () =>
-          hasArtwork && {
+          artworkPrints && {
             text: t('pageDesign.reasonEndReplaced'),
             testId: 'page-design-ornament-reason',
           },
@@ -543,7 +547,7 @@ export function buildBookPagesSections(ctx: BookPagesOptionsContext): readonly B
         title: t('pageDesign.dividerRuleHint'),
         control: 'switch',
         testId: 'switch-divider-rule',
-        off: (v) => v.hasArtwork,
+        off: (v) => v.artworkPrints,
       },
       {
         id: 'divider_ornament.gap_mm',
@@ -559,7 +563,7 @@ export function buildBookPagesSections(ctx: BookPagesOptionsContext): readonly B
         unit: t('unit.mm'),
         testId: 'input-divider-ornament-gap',
         off: (v) =>
-          v.hasArtwork ||
+          v.artworkPrints ||
           (!pageStackHasGap(v.divider_ornament) && {
             text: t('bookOpt.gapStackOnly'),
             tip: t('pageDesign.ornamentGapTip'),
@@ -568,7 +572,7 @@ export function buildBookPagesSections(ctx: BookPagesOptionsContext): readonly B
       },
     ],
     // With the rows off, a reset would change the other dividers and nothing in view.
-    reset: hasArtwork ? undefined : ornamentReset,
+    reset: artworkPrints ? undefined : ornamentReset,
   };
 
   const artworkSection: BookPagesSection = {

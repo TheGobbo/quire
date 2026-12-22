@@ -53,6 +53,7 @@ async function open(
   refuse: boolean | QuireError = false,
   compiled = false,
   layout: TypographyPatch = {},
+  dividerPage: Partial<BookPageEntry> = {},
 ) {
   const defaults = makeTestVolumeSettings().layout;
   let settings = makeTestVolumeSettings();
@@ -75,7 +76,7 @@ async function open(
   });
   settings.book_pages = [
     leaf(title, 'Title'), leaf(insert, 'Epigraph'), leaf(end, 'End'),
-    leaf({ kind: 'divider_page', node_id: divider.nodeId }, divider.title),
+    { ...leaf({ kind: 'divider_page', node_id: divider.nodeId }, divider.title), ...dividerPage },
   ];
   const client = createMockClient({
     getVolumeSettings: async () => settings,
@@ -366,8 +367,9 @@ describe('Book Pages saves and navigation', () => {
 
 describe('the Ornament section', () => {
   const ornament: PageOrnamentPatch = { asset: 'vine', position: 'behind', opacity: 0.3 };
-  const openOrnament = (layout: TypographyPatch = { divider_ornament: ornament }) =>
-    open({ ...divider, openTab: 'ornament' }, false, false, layout);
+  const openOrnament = (
+    layout: TypographyPatch = { divider_ornament: ornament }, page?: Partial<BookPageEntry>,
+  ) => open({ ...divider, openTab: 'ornament' }, false, false, layout, page);
   const image = () =>
     document.querySelector<HTMLImageElement>('[data-testid="book-pages-stage-paper"] img')!.src;
   const type = (id: string, text: string) => act(async () => {
@@ -404,6 +406,26 @@ describe('the Ornament section', () => {
     expect(image()).toMatch(/^blob:/);
     expect(image()).not.toBe(before);
     expect(calls('previewChapterSvg').map((c) => [c.args[1], c.args[5]])).toEqual([[1, 'divider_page']]);
+  });
+
+  it('stays on and shows the printed page when the artwork of the divider does not load', async () => {
+    const layout = {
+      divider_ornament: ornament, divider_page_assets: { [divider.nodeId]: 'plate.png' },
+    };
+    const covered = await openOrnament(layout, { has_artwork: true });
+    expect(control('input-divider-ornament-height').disabled).toBe(true);
+    expect(control('page-design-ornament-reason')).toBeTruthy();
+    await act(async () => covered.store.getState().setPageDesignTarget(null));
+
+    const { calls, release } = await openOrnament(layout, { has_artwork: true, artwork_fallback: true });
+    expect(document.querySelector('[data-testid="page-design-ornament-reason"]')).toBeNull();
+    const before = image();
+    expect(before).toMatch(/^blob:/);
+    await type('input-divider-ornament-height', '21');
+    await release();
+    expect(calls('setTypography').map((c) => c.args)).toEqual([[1, { divider_ornament: { height_mm: 21 } }]]);
+    expect(image()).toMatch(/^blob:/);
+    expect(image()).not.toBe(before);
   });
 
   it('saves a pending title, opens the ornament library, and returns to the same page and section', async () => {

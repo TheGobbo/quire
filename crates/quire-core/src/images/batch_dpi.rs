@@ -8,8 +8,8 @@ use std::collections::{BTreeMap, HashMap};
 
 use super::artwork::{ArtworkUse, visit_artwork};
 use super::{
-    AssetBatchDpi, ImageDiagnostic, collect_image_occurrences_with_title,
-    inspect_image_with_occurrences, resolve_asset,
+    AssetBatchDpi, ImageDiagnostic, asset_loads, collect_image_occurrences_with_title,
+    inspect_image_with_occurrences,
 };
 use crate::error::SessionError;
 use crate::model::{Asset, AssetId, ImagePlacement, ImageSpec, Project, Work};
@@ -110,14 +110,14 @@ pub(crate) fn measure_batch_dpi<'a>(
                 target.replacement.filter(|_| after && target.selected)
             };
             visit_artwork(
+                work,
                 book,
                 &nodes,
                 continued.get(&book.id).unwrap_or(&Default::default()),
                 ArtworkUse::Review(&project.image_overrides),
-                &|id| {
-                    staged(id)
-                        .or_else(|| resolve_asset(id, &work.assets, &project.custom_assets))
-                        .is_some_and(|asset| asset.cached_intrinsic_dims().is_ok())
+                &|id| match staged(id) {
+                    Some(asset) => asset.cached_intrinsic_dims().is_ok(),
+                    None => asset_loads(id, &work.assets, &project.custom_assets),
                 },
                 &|| LazyCell::force(&ancestors),
                 &mut |id, inspect| {

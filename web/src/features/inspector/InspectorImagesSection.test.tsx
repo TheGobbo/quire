@@ -69,11 +69,14 @@ const divider = (node_id: number, title: string, change?: Partial<BookPageEntry>
   chapters_after: 1, exact: true, page: node_id, facing: 'none', ...change,
 });
 
-it('the divider ornament action opens the first divider page that prints it, on its Ornament section', async () => {
+it.each([
+  ['has no artwork', {}],
+  ['has artwork that does not load', { has_artwork: true, artwork_fallback: true }],
+])('the divider ornament action opens the first divider page that prints it: one that %s', async (_name, second) => {
   const { store, actions } = await mount({ role: 'divider_ornament' }, [
     divider(3, 'Continued', { enabled: false, inactive_reason: 'divider_continued' }),
     divider(5, 'Plate', { has_artwork: true }),
-    divider(7, 'Part Two'),
+    divider(7, 'Part Two', second),
     divider(9, 'Part Three'),
   ]);
   expect(actions).toHaveLength(1);

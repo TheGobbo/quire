@@ -1,16 +1,17 @@
 //! Pre-compile content checks: unreadable layout assets, missing glyphs, missing style faces,
 //! script and page direction mismatches, and drop caps skipped on connected scripts.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::diagnostics::StructuredWarning;
-use crate::images::{ImageRole, plate_frame_mm_with_caption};
+use crate::images::{ImageRole, plate_frame_mm_with_caption, prints_ornament};
 use crate::model::{
     AddedPageKind, AssetId, Block, Caption, ChapterNumbers, DropCapStyle, ImagePlacement,
     ImageSpec, Inline, LayoutSpec, LiteraryNode, NodeId, OpeningLeadIn, OpeningLeadInStyle,
     PageDirection, PhysicalBook, SourceWritingMode, TextCase, TextDirection, Work,
     is_cjk_traditionally_vertical_language, is_rtl_language,
 };
+use crate::structure::VolumeDivider;
 
 use super::fonts::FontRegistry;
 use super::markup::{
@@ -181,6 +182,44 @@ pub(super) fn push_ornament_warning(
     }
 }
 
+/// Reports every ornament that a volume with these `dividers` prints other than as set.
+pub(crate) fn push_volume_ornament_warnings(
+    layout: &LayoutSpec,
+    dividers: &[VolumeDivider],
+    prepared_assets: &HashMap<AssetId, PreparedAsset>,
+    bad_assets: &HashMap<AssetId, String>,
+    out: &mut Vec<StructuredWarning>,
+) {
+    let loads = |id: &AssetId| prepared_assets.contains_key(id);
+    for ornament in layout.title_ornaments() {
+        if prints_ornament(layout, ornament.role, dividers, &loads) {
+            push_ornament_warning(ornament.role, layout, prepared_assets, bad_assets, out);
+        }
+    }
+}
+
+/// Reports the full-page artwork of these `dividers` that does not load.
+pub(crate) fn push_divider_artwork_warnings(
+    layout: &LayoutSpec,
+    dividers: &[VolumeDivider],
+    bad_assets: &HashMap<AssetId, String>,
+    out: &mut Vec<StructuredWarning>,
+) {
+    for divider in dividers {
+        if let Some(asset) = layout.divider_page_assets.get(&divider.id)
+            && let Some(reason) = bad_assets.get(asset)
+        {
+            out.push(StructuredWarning::unreadable_layout_asset(
+                ImageRole::DividerPage,
+                asset.0.clone(),
+                None,
+                Some(divider.id.0),
+                reason,
+            ));
+        }
+    }
+}
+
 pub(super) fn collect_divider_warnings(
     layout: &LayoutSpec,
     container: &LiteraryNode,
@@ -249,9 +288,20 @@ pub(super) fn collect_content_warnings(
     image_overrides: &BTreeMap<AssetId, ImageSpec>,
     prepared_assets: &HashMap<AssetId, PreparedAsset>,
     bad_assets: &HashMap<AssetId, String>,
+    continued_containers: &BTreeSet<NodeId>,
     chapter_numbers: &ChapterNumbers,
 ) -> Vec<StructuredWarning> {
     let layout = &book.layout;
+    let resolved_titles = work.resolved_titles_for(layout, chapter_numbers);
+    let text = FontScanText::new(
+        work,
+        &resolved_titles,
+        image_overrides,
+        emit_dividers,
+        super::SceneArtwork::Prepared(prepared_assets),
+        chapter_numbers,
+    );
+    let dividers = text.volume_dividers(nodes, continued_containers);
     // Filter out any legacy static CJK LTR-default hint saved inside older `.quire` archives
     // once the user has switched the volume to right-bound or RTL layout.
     let is_rtl =
@@ -268,18 +318,12 @@ pub(super) fn collect_content_warnings(
         .cloned()
         .collect();
 
-    push_ornament_warning(
-        ImageRole::ChapterHeadingOrnament,
-        layout,
-        prepared_assets,
-        bad_assets,
-        &mut out,
-    );
-    if layout.include_title_page
-        && page_artwork(layout.title_page_asset.as_ref(), prepared_assets).is_none()
-    {
+    if emit_dividers {
+        push_volume_ornament_warnings(layout, &dividers, prepared_assets, bad_assets, &mut out);
+    } else {
+        // The preview of a chapter prints none of the pages around it.
         push_ornament_warning(
-            ImageRole::TitlePageOrnament,
+            ImageRole::ChapterHeadingOrnament,
             layout,
             prepared_assets,
             bad_assets,
@@ -321,19 +365,7 @@ pub(super) fn collect_content_warnings(
             reason,
         ));
     }
-    if emit_dividers {
-        for (nid, aid) in &layout.divider_page_assets {
-            if let Some(reason) = bad_assets.get(aid) {
-                out.push(StructuredWarning::unreadable_layout_asset(
-                    ImageRole::DividerPage,
-                    aid.0.clone(),
-                    None,
-                    Some(nid.0),
-                    reason,
-                ));
-            }
-        }
-    }
+    push_divider_artwork_warnings(layout, &dividers, bad_assets, &mut out);
     if let DropCapStyle::WoodcutImages {
         ref assets_by_letter,
         ..
@@ -593,52 +625,29 @@ pub(super) fn collect_content_warnings(
             hg.scan_str(fonts, toc_title);
         }
     }
-    let resolved_titles = work.resolved_titles_for(&book.layout, chapter_numbers);
-    let text = FontScanText::new(
-        work,
-        &resolved_titles,
-        image_overrides,
-        emit_dividers,
-        super::SceneArtwork::Prepared(prepared_assets),
-        chapter_numbers,
-    );
     if emit_dividers {
+        // A container continued from an earlier volume has no divider here, so its title prints in
+        // the Contents and running heads but never in the heading font.
+        let shows_title = |id| {
+            (dividers.iter()).any(|divider| divider.id == id)
+                && divider_artwork(layout, id, prepared_assets).is_none()
+        };
         let mut seen_dividers = HashSet::new();
-        let prints_title = |id| divider_artwork(layout, id, prepared_assets).is_none();
-        let mut any_title_divider = false;
         for node in nodes {
-            any_title_divider |= text.opens_divider(node) && prints_title(node.id);
             for &(anc_id, anc) in text.dividers(node.id) {
-                if seen_dividers.insert((anc_id, anc)) {
+                if seen_dividers.insert(anc_id) {
                     scan.scan_str(anc, false);
-                    if prints_title(anc_id) {
-                        any_title_divider = true;
-                        if let Some(ref mut hg) = heading_glyphs {
-                            hg.scan_str(fonts, anc);
-                        }
+                    if shows_title(anc_id)
+                        && let Some(ref mut hg) = heading_glyphs
+                    {
+                        hg.scan_str(fonts, anc);
                     }
                 }
             }
         }
-        if any_title_divider {
-            push_ornament_warning(
-                ImageRole::DividerOrnament,
-                layout,
-                prepared_assets,
-                bad_assets,
-                &mut scan.warnings,
-            );
-        }
         if layout.include_end_page
             && page_artwork(layout.end_page_asset.as_ref(), prepared_assets).is_none()
         {
-            push_ornament_warning(
-                ImageRole::EndPageOrnament,
-                layout,
-                prepared_assets,
-                bad_assets,
-                &mut scan.warnings,
-            );
             let end_lines = resolve_end_page_lines_for_work(work, book);
             scan.scan_str(&end_lines.title, false);
             if let Some(ref sub) = end_lines.subtitle {

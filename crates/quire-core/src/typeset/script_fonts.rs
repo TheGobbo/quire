@@ -3,7 +3,7 @@
 //! eligibility, and heading tracking all read it.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ptr;
 
 use crate::export::{CraftPreset, MAX_PRESET_JSON_BYTES, PresetDropCapSpec};
@@ -15,6 +15,7 @@ use crate::model::{
 };
 use crate::session::TypographyPatch;
 use crate::structure::seams::{HostSeams, SeamDelta};
+use crate::structure::{VolumeDivider, volume_dividers};
 
 use super::fonts::FontRegistry;
 use super::markup::{chapter_label, escape_typst_string, resolve_end_page_lines_for_work};
@@ -704,6 +705,17 @@ impl<'a> FontScanText<'a> {
             .as_ref()
             .and_then(|map| map.get(&id))
             .map_or(&[], |path| &path[..path.len().min(2)])
+    }
+
+    /// The dividers a volume of `nodes` prints, in print order. None without divider pages.
+    pub(super) fn volume_dividers(
+        &self,
+        nodes: &[&LiteraryNode],
+        continued_containers: &BTreeSet<NodeId>,
+    ) -> Vec<VolumeDivider> {
+        (self.ancestors.as_ref()).map_or_else(Vec::new, |ancestors| {
+            volume_dividers(nodes, ancestors, continued_containers)
+        })
     }
 
     pub(super) fn opens_divider(&self, node: &LiteraryNode) -> bool {
@@ -2253,6 +2265,7 @@ mod tests {
                 &BTreeMap::new(),
                 &HashMap::new(),
                 &HashMap::new(),
+                &BTreeSet::new(),
                 &work.whole_work_chapter_numbers(),
             );
             let skipped = warnings

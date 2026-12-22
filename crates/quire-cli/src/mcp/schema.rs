@@ -35,9 +35,9 @@ const STDIO_FORBIDDEN_PROPS: &[&str] =
 /// - Converts single-string `const` into `{ type: "string", enum: [...] }`.
 /// - Collapses `oneOf` of string constants into a plain `{ type: "string", enum: [...] }`.
 /// - When `flatten_for_wire` is true, drops `null`, `false`, zero, empty, and repeated object
-///   defaults and the implied floor of unsigned integers, collapses tagged-object `oneOf` unions
-///   (e.g. `DropCapStyle`) into one flat object schema with discriminator `enum`, and rewrites
-///   `patternProperties` + `additionalProperties: false` (from `BTreeMap<NodeId, V>`) into plain
+///   defaults, collapses tagged-object `oneOf` unions (e.g. `DropCapStyle`) into one flat object
+///   schema with discriminator `enum`, and rewrites `patternProperties` +
+///   `additionalProperties: false` (from `BTreeMap<NodeId, V>`) into plain
 ///   `additionalProperties: V`.
 /// - Unwraps 2-branch nullable `anyOf: [T, { type: "null" }]` into `type: [t, "null"]`.
 /// - Ensures every nullable `enum` schema includes `null` in its `enum` array.
@@ -73,9 +73,10 @@ fn normalize_mcp_schema_with_mode(val: &mut Value, flatten_for_wire: bool) {
                 if redundant_default {
                     map.remove("default");
                 }
-                let format = map.get("format").and_then(Value::as_str);
+                // `minimum: 0` stays on unsigned integers: without `format`, it is all that tells a
+                // client that the value cannot be negative.
                 let is_number = matches!(
-                    format,
+                    map.get("format").and_then(Value::as_str),
                     Some(
                         "double"
                             | "float"
@@ -89,15 +90,6 @@ fn normalize_mcp_schema_with_mode(val: &mut Value, flatten_for_wire: bool) {
                             | "int64"
                     )
                 );
-                // `schemars` writes `minimum: 0` on every unsigned integer. With no maximum beside
-                // it, that is the type of the number and not a range of the setting. The schema the
-                // arguments are checked against keeps it.
-                let has_implied_floor = format.is_some_and(|f| f.starts_with("uint"))
-                    && map.get("minimum").and_then(Value::as_f64) == Some(0.0)
-                    && !map.contains_key("maximum");
-                if has_implied_floor {
-                    map.remove("minimum");
-                }
                 if is_number {
                     map.remove("format");
                 }
@@ -448,7 +440,7 @@ fn build_tool_definitions(transport: McpTransport) -> Value {
         tool_def::<AppendManuscriptMcpArgs>(
             transport,
             "append_manuscript",
-            "Append to a literary project in one undo step.",
+            "Append to a literary project.",
             false,
         ),
         tool_def::<StageReplaceManuscriptMcpArgs>(
@@ -496,7 +488,7 @@ fn build_tool_definitions(transport: McpTransport) -> Value {
         tool_def::<UpdateNodeMcpArgs>(
             transport,
             "update_node",
-            "Edit node title, kind or exclusion in one undo step.",
+            "Edit node title, kind or exclusion.",
             false,
         ),
         tool_def::<NodeRefMcpArgs>(
@@ -624,7 +616,7 @@ fn build_tool_definitions(transport: McpTransport) -> Value {
         tool_def::<PreviewImpositionMcpArgs>(
             transport,
             "preview_imposition",
-            "Preview sheet by zero-based sheet_index or sheet_target.",
+            "Preview sheet by sheet_index or sheet_target.",
             false,
         ),
         tool_def::<NudgeTrailingPagesArgs>(
@@ -684,7 +676,7 @@ fn build_tool_definitions(transport: McpTransport) -> Value {
         tool_def::<GenerateCalibrationSheetMcpArgs>(
             transport,
             "generate_calibration_sheet",
-            "Generate a duplex calibration sheet PDF.",
+            "Duplex calibration sheet PDF.",
             true,
         ),
         tool_def::<SetSessionLimitsArgs>(
@@ -715,7 +707,7 @@ fn build_tool_definitions(transport: McpTransport) -> Value {
         tool_def::<SaveToBookshelfMcpArgs>(
             transport,
             "save_to_bookshelf",
-            "Save the open project to Bookshelf.",
+            "Save project to Bookshelf.",
             false,
         ),
         tool_def::<OpenFromBookshelfMcpArgs>(
@@ -751,7 +743,7 @@ fn build_tool_definitions(transport: McpTransport) -> Value {
         tool_def::<RemoveFontsMcpArgs>(
             transport,
             "remove_fonts",
-            "Remove listed font files together, preserving book copies.",
+            "Remove font files together, keeping book copies.",
             false,
         ),
         tool_def::<RemoveLocalAssetMcpArgs>(
@@ -764,7 +756,7 @@ fn build_tool_definitions(transport: McpTransport) -> Value {
         tool_def::<GetTracesArgs>(
             transport,
             "get_traces",
-            "Export a privacy-safe diagnostic trace bundle.",
+            "Export a privacy-safe trace bundle.",
             false,
         ),
     ])

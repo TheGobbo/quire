@@ -1,7 +1,15 @@
+use std::fmt::Debug;
+
+use quire_core::command::SetSessionLimitsArgs;
 use quire_core::error::{ErrorCode, ErrorReason, RoomShortfall, StructuredError};
 use quire_core::importer::{Importer, MarkdownImporter};
+use quire_core::model::ImageSpecPatch;
 use quire_core::model::bounds::BOUNDS;
-use quire_core::session::{ImpositionPatch, QuireSession, TypographyPatch, VolumeSettingsView};
+use quire_core::session::{
+    ChapterOverridePatch, ImpositionPatch, QuireSession, TypographyPatch, VolumeSettingsView,
+    resettable_settings,
+};
+use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
 use crate::common;
@@ -33,6 +41,39 @@ fn settled(
     res: Result<VolumeSettingsView, quire_core::error::SessionError>,
 ) -> Result<(), Box<StructuredError>> {
     res.map(drop).map_err(|err| Box::new(err.to_structured()))
+}
+
+/// A patch means the same after a trip through JSON: what it leaves out stays out, and what it
+/// clears with `null` is still cleared.
+#[test]
+fn a_patch_sent_as_json_never_clears_a_setting_it_leaves_out() {
+    fn resent<P: Serialize + DeserializeOwned + Debug>(patch: Value) {
+        let built: P = serde_json::from_value(patch.clone()).unwrap();
+        let sent = serde_json::to_value(&built).unwrap();
+        let received: P = serde_json::from_value(sent).unwrap();
+        assert_eq!(format!("{received:?}"), format!("{built:?}"), "{patch}");
+    }
+    let fields = resettable_settings();
+    for field in &fields.typography {
+        resent::<TypographyPatch>(json!({ field: null }));
+    }
+    for field in &fields.imposition {
+        resent::<ImpositionPatch>(json!({ field: null }));
+    }
+    for field in ["title", "subtitle", "author_line"] {
+        resent::<TypographyPatch>(json!({ field: null }));
+    }
+    for field in ["caption_override", "occurrence_caption_overrides"] {
+        resent::<ImageSpecPatch>(json!({ field: null }));
+    }
+    resent::<ChapterOverridePatch>(json!({ "drop_cap_asset": null }));
+    resent::<SetSessionLimitsArgs>(json!({ "max_compile_pages": null }));
+    // Each field above is left out here, by all of the patches.
+    resent::<TypographyPatch>(json!({}));
+    resent::<ImpositionPatch>(json!({}));
+    resent::<ImageSpecPatch>(json!({}));
+    resent::<ChapterOverridePatch>(json!({}));
+    resent::<SetSessionLimitsArgs>(json!({}));
 }
 
 /// The refusal is typed and points at `field` through its range or its room, never only through

@@ -704,7 +704,7 @@ fn is_numeral_token(token: &str) -> bool {
     if token.is_empty() {
         return false;
     }
-    if token.bytes().all(|b| b.is_ascii_digit()) {
+    if is_digits(token) {
         return token.len() <= 4;
     }
     if token.is_ascii() {
@@ -718,13 +718,30 @@ fn is_numeral_token(token: &str) -> bool {
 /// is prose in both forms.
 fn is_numeral_heading(title: &str) -> bool {
     let norm: String = title.trim().chars().map(normalize_chapter_char).collect();
-    let alone = norm.strip_suffix(['.', ')']).unwrap_or(&norm).trim_end();
+    let alone = norm
+        .strip_suffix(['.', ')', '\u{FF0E}', '\u{FF09}'])
+        .unwrap_or(&norm)
+        .trim_end();
     is_figure(alone) || is_numbered_title(&norm)
 }
 
 /// A numeral token written in digits, Roman letters or CJK numerals.
 fn is_figure(token: &str) -> bool {
     is_numeral_token(token) && !is_word_numeral(&token.to_lowercase())
+}
+
+fn is_digits(token: &str) -> bool {
+    token.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// Whether `text` holds figures and no words. Lowercase Roman letters count as a word (`Mix`).
+fn is_only_figures(text: &str) -> bool {
+    let is_figure = |word: &str| {
+        is_digits(word) || (is_figure(word) && !word.contains(|c: char| c.is_lowercase()))
+    };
+    text.split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .all(is_figure)
 }
 
 fn is_dash(c: char) -> bool {
@@ -757,6 +774,12 @@ fn is_numbered_title(title: &str) -> bool {
         '.' => spaced || tail.starts_with(is_dash),
         ')' | ':' | ';' => spaced,
         '-' | '\u{2013}' => spaced || rest.len() > marked.len(),
+        // Wide marks take no space, so a decimal or a time (`３．１４`, `１２：３０`) is told by the
+        // figures on both sides. In CJK numerals a title can start with one (`二：三人の男`).
+        '\u{FF0E}' | '\u{FF1A}' if is_digits(numeral) => {
+            !tail.starts_with(|c: char| c.is_ascii_digit())
+        }
+        '\u{FF0E}' | '\u{FF1A}' => spaced || !is_only_figures(tail),
         _ => true,
     };
     let text = tail.trim_start_matches(|c: char| c.is_whitespace() || (mark == '.' && is_dash(c)));
@@ -769,12 +792,14 @@ fn is_numbered_title(title: &str) -> bool {
 /// Whether `numeral`, `mark` and `text` are ordinary words that only look like a numbered title.
 fn reads_as_prose(numeral: &str, mark: char, text: &str) -> bool {
     let first_word = || text.split(|c: char| !c.is_alphanumeric()).next();
-    if numeral.bytes().all(|b| b.is_ascii_digit()) {
-        // A dash between two numbers of one length is a range (`1914 – 1918`).
+    // A dash between figures alone is a range (`9 – 12`).
+    if is_dash(mark) && is_only_figures(text) {
+        return true;
+    }
+    if is_digits(numeral) {
+        // Before more text, two numbers of one length are a range (`1914 – 1918 were the years`).
         return is_dash(mark)
-            && first_word().is_some_and(|word| {
-                word.len() == numeral.len() && word.bytes().all(|b| b.is_ascii_digit())
-            });
+            && first_word().is_some_and(|word| word.len() == numeral.len() && is_digits(word));
     }
     if !numeral.is_ascii() {
         // Two neighbouring numerals are an estimate (`二、三日後`, "a few days later").
@@ -1042,7 +1067,20 @@ mod tests {
 
     #[test]
     fn standalone_numerals_match_in_every_script_and_words_do_not() {
-        for numeral in ["7", "VII.", "iv", "1)", "12)", "七", "١٢", "３"] {
+        for numeral in [
+            "7",
+            "VII.",
+            "iv",
+            "1)",
+            "12)",
+            "七",
+            "١٢",
+            "３",
+            "７．",
+            "７）",
+            "十二．",
+            "VII．",
+        ] {
             assert!(is_numeral_heading(numeral), "{numeral}");
         }
         for other in [
@@ -1052,6 +1090,8 @@ mod tests {
             "1984 was a year",
             "12345",
             "I am here",
+            "One．",
+            "．",
             "",
         ] {
             assert!(!is_numeral_heading(other), "{other}");
@@ -1094,7 +1134,11 @@ mod tests {
             "二：三人の男",
             "十二．終章",
             "１．序章",
+            "１． ２０２４",
             "２：旅立ち",
+            "三：一四〇〇年の冬",
+            "３ - ２０年後",
+            "I - Mix",
             "١. العنوان",
             "٢ - العنوان",
         ] {
@@ -1114,10 +1158,26 @@ mod tests {
             "3.14",
             "12:30 is when the train leaves",
             "1.2 Scope",
+            "３．１４",
+            "３．１４は円周率",
+            "１２：３０",
+            "１２：３０発の列車",
+            "12：30",
+            "１．２ Scope",
+            "三．一四",
+            "十二：三十",
             "1,000 soldiers marched",
             "20-year-old whisky",
             "5th Avenue",
             "1914-1918",
+            "1914 \u{2013} 1918",
+            "9 \u{2013} 12",
+            "9 \u{2013} 12.",
+            "9\u{2014}12",
+            "10 - 9 - 8",
+            "９ \u{2013} １２",
+            "九 \u{2013} 十二",
+            "IX \u{2013} XII",
             "1914 \u{2013} 1918 were the war years",
             "10 - 12 people came",
             "12345. Too long to be a chapter",

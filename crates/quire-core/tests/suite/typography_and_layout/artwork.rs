@@ -915,13 +915,14 @@ fn chapter_heading_font_ornament_tracking_and_glyph_coverage_contracts() {
         !&markup[subheading_start..].contains("DisplayFace"),
         "h2..h6 subheadings and Added Pages must stay in body font"
     );
-    // Left alignment uses explicit aspect-aware width (32mm x 8mm) inside #align(start), never width: 100%.
+    // Left alignment gives the ornament a width from its own proportions (32mm x 8mm) inside
+    // align(start), never the width of the column.
     assert!(
-        heading_rules_slice.contains("#align(start)[")
+        heading_rules_slice.contains("align(start)[")
+            && heading_rules_slice.contains("let height = calc.min(8mm, ")
             && heading_rules_slice
-                .contains("#block(image(\"/assets/orn.png\", width: 32mm, height: 8mm")
-            && !heading_rules_slice.contains("width: 100%, height: 8"),
-        "Left heading ornament must use explicit mm width inside #align(start):\n{heading_rules_slice}"
+                .contains("#block(image(\"/assets/orn.png\", width: height * 4, height: height,"),
+        "Left heading ornament must be as wide as its proportions inside align(start):\n{heading_rules_slice}"
     );
 
     // 2. Ornamental + Below replaces the built-in 28mm rule; Ornamental + Above keeps it.
@@ -989,7 +990,7 @@ fn chapter_heading_font_ornament_tracking_and_glyph_coverage_contracts() {
         &BTreeMap::new(),
     );
     assert!(
-        pocket_markup.contains("width: 84mm, height: 4.2mm"),
+        pocket_markup.contains("calc.min(4.2mm, ") && pocket_markup.contains("width: height * 20,"),
         "wide ornament on 110mm trim must clamp cleanly to 84mm body width"
     );
 
@@ -1013,7 +1014,7 @@ fn chapter_heading_font_ornament_tracking_and_glyph_coverage_contracts() {
     );
     assert!(
         novb_markup.contains(
-            "#block(image(\"/assets/novb.svg\", width: 8mm, height: 8mm, fit: \"contain\"))"
+            "#block(image(\"/assets/novb.svg\", width: height * 1, height: height, fit: \"contain\"))"
         ) && !novb_markup.contains("box(width: auto")
             && !novb_markup.contains("#context { let img = image(\"/assets/novb.svg\""),
         "dim-less ornament must fall back to a uniform square fit_contain block image without #context:\n{novb_markup}"

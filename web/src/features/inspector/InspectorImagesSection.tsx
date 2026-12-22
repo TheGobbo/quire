@@ -89,10 +89,11 @@ export function InspectorImagesSection({
       label: t('pageDesign.dialogTitle'),
       run: () => openBookPages(target),
     });
-    // Every divider without artwork of its own carries the ornament: the first one shows it.
+    // Every divider that prints its title carries the ornament: the first one shows it.
     const dividerOrnament = () => {
-      for (const { key, title, enabled, inactive_reason, has_artwork } of pages ?? []) {
-        if (key.kind !== 'divider_page' || !enabled || inactive_reason || has_artwork) continue;
+      for (const { key, title, enabled, inactive_reason, ...page } of pages ?? []) {
+        if (key.kind !== 'divider_page' || !enabled || inactive_reason) continue;
+        if (page.has_artwork && !page.artwork_fallback) continue;
         const { kind, node_id } = key;
         return {
           icon: <Fleuron size={13} />,

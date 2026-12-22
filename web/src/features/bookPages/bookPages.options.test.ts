@@ -53,6 +53,8 @@ const SELF_EVIDENT = ['addedKind', 'addedPosition', 'addedListInContents'];
 
 interface SampleSections {
   hasArtwork?: boolean;
+  /** Whether that artwork loads. */
+  artworkPrints?: boolean;
   addedPage?: AddedPage;
   layout?: Partial<LayoutSpec>;
   t?: Translate;
@@ -60,7 +62,9 @@ interface SampleSections {
 
 function makeSections(
   target: PageDesignTarget,
-  { hasArtwork = false, addedPage = SAMPLE_ADDED_PAGE, layout, t = english }: SampleSections = {},
+  {
+    hasArtwork = false, artworkPrints = hasArtwork, addedPage = SAMPLE_ADDED_PAGE, layout, t = english,
+  }: SampleSections = {},
 ) {
   const activeAddedPage = target.kind === 'added_page' ? addedPage : null;
   const settings = makeTestVolumeSettings();
@@ -75,6 +79,7 @@ function makeSections(
     ...volumeSettings.layout,
     targetKind: target.kind,
     hasArtwork,
+    artworkPrints,
     fit: 'contain',
     rotation: DEFAULT_PAGE_FRAMING.rotation,
     zoom: 1,
@@ -109,6 +114,7 @@ function makeSections(
     textError: null,
     onRegisterInput: () => {},
     currentAssetId: hasArtwork ? 'title-art.png' : null,
+    artworkPrints,
     currentFraming: { ...DEFAULT_PAGE_FRAMING },
     artworkDiagnostic: null,
     frameBoundHit: null,
@@ -244,6 +250,35 @@ describe('Book Pages options definition contracts', () => {
   });
 });
 
+describe('the words of a page with artwork', () => {
+  const EPIGRAPH: AddedPage = { ...SAMPLE_ADDED_PAGE, kind: 'epigraph' };
+  const wordsOf = (target: PageDesignTarget, sample: SampleSections) => {
+    const { sections, values } = makeSections(target, { addedPage: EPIGRAPH, ...sample });
+    const text = sections.find(({ id }) => id === 'text')!;
+    const note = text.after?.(values) as { props?: { children?: string } } | null;
+    const off: string[] = [];
+    walkSectionFields([text], ({ field }) => {
+      const shown = !field.show || field.show(values);
+      if (shown && 'off' in field && field.off?.(values)) off.push(field.id);
+    });
+    return { note: note?.props?.children?.trim(), off };
+  };
+
+  it.each(TARGETS)('go off under it only while it prints: $kind', (target) => {
+    const covered = wordsOf(target, { hasArtwork: true });
+    expect(covered.note).toBeTruthy();
+    const damaged = wordsOf(target, { hasArtwork: true, artworkPrints: false });
+    expect(damaged).toEqual(wordsOf(target, {}));
+    expect(damaged.note).toBe('');
+  });
+
+  it('turn off the fields that artwork replaces', () => {
+    const off = (target: PageDesignTarget) => wordsOf(target, { hasArtwork: true }).off;
+    expect(off({ kind: 'end_page' })).toEqual(['endTitle', 'endSubtitle']);
+    expect(off({ kind: 'added_page', id: EPIGRAPH.id })).toEqual(['addedText', 'addedSource']);
+  });
+});
+
 describe('the Ornament section of a divider page', () => {
   const ornament = (settings: Partial<PageOrnamentSpec>): Partial<LayoutSpec> => ({
     divider_ornament: { ...makeTestVolumeSettings().layout.divider_ornament, ...settings },
@@ -274,6 +309,17 @@ describe('the Ornament section of a divider page', () => {
         expect(byId(other), other).toBeNull();
       }
       expect(section.reset).toBeUndefined();
+    }
+  });
+
+  it('keeps the whole section on while the page has artwork that does not load', () => {
+    for (const layout of [{}, ornament({ asset: 'vine', position: 'above' })]) {
+      const damaged = drawOrnament({ hasArtwork: true, artworkPrints: false, layout });
+      expect(damaged.byId('page-design-ornament-reason')).toBeNull();
+      expect(damaged.section.reset).toBeDefined();
+      const plain = drawOrnament({ layout }).enabled();
+      expect(plain.length).toBeGreaterThan(0);
+      expect(damaged.enabled().map((el) => el.outerHTML)).toEqual(plain.map((el) => el.outerHTML));
     }
   });
 

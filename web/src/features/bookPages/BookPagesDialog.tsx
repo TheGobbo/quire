@@ -329,6 +329,8 @@ export function BookPagesDialog() {
   );
 
   const currentAssetId = layout ? assetForBookPageTarget(layout, activeTarget) : null;
+  // Artwork that does not load leaves the page its words, so every control and the preview follow them.
+  const printedAssetId = activeEntry?.artwork_fallback ? null : currentAssetId;
   const savedFraming = layout ? framingForBookPageTarget(layout, activeTarget) : DEFAULT_PAGE_FRAMING;
   const currentFraming: PageArtworkFraming = useMemo(
     () => ({ ...savedFraming, ...(framingDraft ?? {}) }),
@@ -347,7 +349,7 @@ export function BookPagesDialog() {
       ) ?? null
     );
   }, [currentAssetId, volumeSettings, activeTarget]);
-  const artworkImage = usePageArtworkImage(currentAssetId, currentArtworkDiagnostic, images, volumeSettings);
+  const artworkImage = usePageArtworkImage(printedAssetId, currentArtworkDiagnostic, images, volumeSettings);
 
   // Added-page edits replace the whole list. Read it after any prior text or artwork save.
   const currentLayout = useCallback(() => {
@@ -765,6 +767,7 @@ export function BookPagesDialog() {
     ...layout,
     targetKind: activeTarget.kind,
     hasArtwork: Boolean(currentAssetId),
+    artworkPrints: Boolean(printedAssetId),
     fit: currentFraming.fit,
     rotation: currentFraming.rotation,
     zoom: currentFraming.zoom,
@@ -790,6 +793,7 @@ export function BookPagesDialog() {
     textError,
     onRegisterInput: (field, el) => { textInputs.current[field] = el; },
     currentAssetId,
+    artworkPrints: Boolean(printedAssetId),
     currentFraming,
     artworkDiagnostic: currentArtworkDiagnostic,
     frameBoundHit,
@@ -987,7 +991,7 @@ export function BookPagesDialog() {
                 activeAddedPage={activeAddedPage}
                 layout={layout}
                 bounds={bounds}
-                assetId={currentAssetId}
+                assetId={printedAssetId}
                 artworkImage={artworkImage}
                 framing={currentFraming}
                 view={activeView}

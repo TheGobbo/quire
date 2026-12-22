@@ -802,7 +802,7 @@ pub struct PageOrnamentSpec {
     /// Placement of `asset` relative to the page's words.
     #[serde(default)]
     pub position: ChapterHeadingOrnamentPosition,
-    /// Target height in mm (default `14.0`).
+    /// Height in mm (default `14.0`). A page with less room prints it lower.
     #[serde(default = "default_page_ornament_height_mm")]
     #[cfg_attr(feature = "schemars", schemars(range(min = 3, max = 60)))]
     pub height_mm: f64,
@@ -826,7 +826,11 @@ pub struct PageOrnamentSpec {
 #[serde(deny_unknown_fields)]
 pub struct PageOrnamentPatch {
     /// Ornament image (`null` clears).
-    #[serde(default, deserialize_with = "deserialize_double_option")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
     #[cfg_attr(
         feature = "schemars",
         schemars(with = "Option<AssetId>", description = "")
@@ -1109,7 +1113,11 @@ pub struct ImageSpecPatch {
     #[cfg_attr(feature = "schemars", schemars(description = "Inline rasters only."))]
     pub cap_to_natural_size: Option<bool>,
     /// Printed caption: `null` restores the source caption, `""` hides it, other text replaces it.
-    #[serde(default, deserialize_with = "deserialize_double_option")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
     #[cfg_attr(
         feature = "schemars",
         schemars(
@@ -1123,7 +1131,11 @@ pub struct ImageSpecPatch {
     /// Omitted leaves existing entries unchanged; `null` clears all occurrence overrides; a map
     /// merges entries (`null` value removes that occurrence's override, `""` hides it, other text
     /// replaces it).
-    #[serde(default, deserialize_with = "deserialize_double_option")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
     #[cfg_attr(
         feature = "schemars",
         schemars(

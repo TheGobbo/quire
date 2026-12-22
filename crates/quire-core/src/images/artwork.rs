@@ -2,20 +2,22 @@
 //! reuse an illustration, but it has its own size and its own position in the finished book.
 
 use std::cell::LazyCell;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use super::{
     DPI_LOW_THRESHOLD, DPI_OK_THRESHOLD, DpiSeverity, ImageDiagnostic, ImageIntrinsicDims,
-    ImageLimits, ImageRole, MM_PER_INCH, body_width_mm, classify_dpi, compute_effective_dpi,
-    compute_framed_geometry, decode_or_finish, fit_contain_mm, page_artwork_frame_mm,
-    resolve_asset,
+    ImageLimits, ImageRole, MM_PER_INCH, asset_loads, body_width_mm, classify_dpi,
+    compute_effective_dpi, compute_framed_geometry, decode_or_finish, fit_contain_mm,
+    page_artwork_frame_mm, resolve_asset,
 };
 use crate::model::bounds::{DROP_CAP_LINES_DEFAULT, PAGE_ARTWORK_ZOOM_MIN};
 use crate::model::{
     AddedPagePosition, Asset, AssetId, AssetStore, Block, DropCapStyle, ImageAlignment,
-    ImagePlacement, ImageRotation, ImageSpec, LiteraryNode, NodeId, PageArtworkFit,
+    ImagePlacement, ImageRotation, ImageSpec, LayoutSpec, LiteraryNode, NodeId, PageArtworkFit,
     PageArtworkFraming, PhysicalBook, Work,
 };
+use crate::structure::{VolumeDivider, volume_dividers};
+use crate::typeset::unwrapped_ornament_height_mm;
 
 /// The `quire-marker` kind each title ornament prints with, which records the page it is on.
 const ORNAMENT_MARKERS: [(ImageRole, &str); 4] = [
@@ -43,10 +45,15 @@ impl ImageRole {
 
 #[derive(Default)]
 pub(crate) struct PrintedDecorations {
-    /// The first page each title ornament printed on.
-    pub(crate) ornaments: BTreeMap<ImageRole, usize>,
+    ornaments: BTreeMap<ImageRole, Ornament>,
     pub(crate) scene: Option<usize>,
     initials: BTreeMap<(Option<NodeId>, AssetId), Initial>,
+}
+
+#[derive(Clone, Copy)]
+struct Ornament {
+    height_mm: f64,
+    page: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -56,6 +63,17 @@ struct Initial {
 }
 
 impl PrintedDecorations {
+    /// Keeps the tallest print of the ornament of `role`, which has the lowest resolution, on its
+    /// first page. A page with little room beside its words prints it lower than it is set.
+    pub(crate) fn record_ornament(&mut self, role: ImageRole, height_mm: f64, page: usize) {
+        let print = Ornament { height_mm, page };
+        let tallest = self.ornaments.entry(role).or_insert(print);
+        // Two prints at one height can differ in the last bits of their arithmetic.
+        if height_mm > tallest.height_mm + 1e-6 {
+            *tallest = print;
+        }
+    }
+
     // The largest initial has the lowest resolution. Short opening paragraphs may
     // reduce the line count even when they use the same image as later chapters.
     pub(crate) fn record_initial(
@@ -75,6 +93,36 @@ impl PrintedDecorations {
             })
             .or_insert(print);
     }
+}
+
+/// Whether the ornament of `role` prints in a volume that prints these `dividers`. Full-page
+/// artwork takes the place of the words it would print with, but only when it `loads`. Every volume
+/// counts as having a chapter heading.
+pub(crate) fn prints_ornament(
+    layout: &LayoutSpec,
+    role: ImageRole,
+    dividers: &[VolumeDivider],
+    loads: &dyn Fn(&AssetId) -> bool,
+) -> bool {
+    match role {
+        ImageRole::DividerOrnament => titled_dividers(layout, dividers, loads).next().is_some(),
+        _ => {
+            let artwork = layout.ornament_page_artwork(role);
+            layout.includes_ornament_page(role) && !artwork.is_some_and(loads)
+        }
+    }
+}
+
+/// The `dividers` that print their title, because they have no full-page artwork that `loads`.
+fn titled_dividers<'a>(
+    layout: &'a LayoutSpec,
+    dividers: &'a [VolumeDivider],
+    loads: &'a dyn Fn(&AssetId) -> bool,
+) -> impl Iterator<Item = &'a VolumeDivider> {
+    dividers.iter().filter(move |divider| {
+        let artwork = layout.divider_page_assets.get(&divider.id);
+        !artwork.is_some_and(loads)
+    })
 }
 
 /// Inspects the book's layout artwork at the exact boxes the typesetter prints it in: custom
@@ -105,14 +153,12 @@ pub(crate) fn inspect_placed_artwork(
     let ancestors = LazyCell::new(|| work.ancestor_containers_map());
     let mut out = Vec::new();
     visit_artwork(
+        work,
         book,
         nodes,
         continued_containers,
         placed.map_or(ArtworkUse::Settings, ArtworkUse::Printed),
-        &|id| {
-            resolve_asset(id, &work.assets, extra_assets)
-                .is_some_and(|asset| asset.cached_intrinsic_dims().is_ok())
-        },
+        &|id| asset_loads(id, &work.assets, extra_assets),
         &|| LazyCell::force(&ancestors),
         &mut |id, inspect| {
             if let Some(diag) = resolve_asset(id, &work.assets, extra_assets).and_then(inspect) {
@@ -145,6 +191,7 @@ type InspectSlot<'a> = dyn Fn(&Asset) -> Option<ImageDiagnostic> + 'a;
 /// `readable` tells whether the typesetter can print the file with an ID.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn visit_artwork<'a>(
+    work: &Work,
     book: &PhysicalBook,
     nodes: &[&LiteraryNode],
     continued_containers: &BTreeSet<NodeId>,
@@ -219,44 +266,17 @@ pub(super) fn visit_artwork<'a>(
         );
     }
 
-    let need_dividers = !layout.divider_page_assets.is_empty()
-        || (!in_settings && layout.divider_ornament.asset.is_some())
-        || layout.added_pages.iter().any(|p| {
-            p.enabled
-                && p.asset_id.is_some()
-                && matches!(p.position, AddedPagePosition::AfterDivider { .. })
-        });
-    let mut seen_dividers: HashSet<NodeId> = HashSet::new();
-    let mut prints_title_divider = false;
-    if need_dividers {
-        let ancestors_map = ancestors();
-        let mut dividers: Vec<NodeId> = Vec::new();
-        for node in nodes {
-            if let Some(ancestors) = ancestors_map.get(&node.id) {
-                for cid in ancestors
-                    .iter()
-                    .map(|(id, _)| *id)
-                    .chain((!node.children.is_empty()).then_some(node.id))
-                    .take(2)
-                {
-                    if !continued_containers.contains(&cid) && seen_dividers.insert(cid) {
-                        dividers.push(cid);
-                    }
-                }
-            }
-        }
+    let dividers = LazyCell::new(|| volume_dividers(nodes, ancestors(), continued_containers));
+    if !layout.divider_page_assets.is_empty() {
         let default_framing = PageArtworkFraming::default();
-        for cid in dividers {
-            let artwork = layout.divider_page_assets.get(&cid);
-            if let Some(aid) = artwork {
+        for divider in dividers.iter() {
+            if let Some(aid) = layout.divider_page_assets.get(&divider.id) {
                 let framing = layout
                     .divider_page_framings
-                    .get(&cid)
+                    .get(&divider.id)
                     .unwrap_or(&default_framing);
-                inspect_page(ImageRole::DividerPage, Some(cid), None, aid, framing);
+                inspect_page(ImageRole::DividerPage, Some(divider.id), None, aid, framing);
             }
-            // Artwork that is missing or does not load leaves the title with its ornament.
-            prints_title_divider |= !artwork.is_some_and(readable);
         }
     }
 
@@ -277,7 +297,7 @@ pub(super) fn visit_artwork<'a>(
             && let Some(aid) = &page.asset_id
         {
             if let AddedPagePosition::AfterDivider { node_id } = page.position
-                && !seen_dividers.contains(&node_id)
+                && !dividers.iter().any(|divider| divider.id == node_id)
             {
                 continue;
             }
@@ -295,6 +315,7 @@ pub(super) fn visit_artwork<'a>(
                        node_id: Option<NodeId>,
                        asset_id: &AssetId,
                        page: Option<usize>,
+                       prints: bool,
                        target: &dyn Fn(u32, u32) -> (f64, f64)| {
         visit(asset_id, &|asset| {
             let mut diag = inspect_artwork(
@@ -308,7 +329,7 @@ pub(super) fn visit_artwork<'a>(
                 target,
             );
             // A failed decode also suppresses the marker. Keep the failure actionable.
-            if placed.is_none() || page.is_some() || diag.unreadable {
+            if prints || diag.unreadable {
                 diag.page = page;
                 Some(diag)
             } else {
@@ -318,32 +339,39 @@ pub(super) fn visit_artwork<'a>(
     };
 
     let box_w = body_width_mm(layout);
-    // Full-page artwork leaves no words for an ornament to print with. The settings report the ones
-    // of headings and dividers even while the manuscript has no place for them.
+    // The settings report the ornaments of headings and dividers even while the manuscript has no
+    // place for them.
     let prints = |role: ImageRole| match role {
-        ImageRole::DividerOrnament => in_settings || prints_title_divider,
-        ImageRole::ChapterHeadingOrnament => {
-            in_settings
-                || nodes.iter().any(|n| {
-                    n.children.is_empty()
-                        || ancestors().get(&n.id).is_some_and(|trail| trail.len() >= 2)
-                })
-        }
-        _ => {
-            let artwork = layout.ornament_page_artwork(role);
-            layout.includes_ornament_page(role) && !artwork.is_some_and(readable)
-        }
+        ImageRole::DividerOrnament | ImageRole::ChapterHeadingOrnament if in_settings => true,
+        ImageRole::ChapterHeadingOrnament => nodes.iter().any(|n| {
+            n.children.is_empty() || ancestors().get(&n.id).is_some_and(|trail| trail.len() >= 2)
+        }),
+        ImageRole::DividerOrnament => prints_ornament(layout, role, &dividers, readable),
+        _ => prints_ornament(layout, role, &[], readable),
     };
     for ornament in layout.title_ornaments() {
-        if prints(ornament.role) {
-            inspect(
-                ornament.role,
-                None,
-                ornament.asset,
-                placed.and_then(|p| p.ornaments.get(&ornament.role).copied()),
-                &|w_px, h_px| fit_contain_mm(w_px, h_px, box_w, ornament.height_mm),
-            );
+        if !prints(ornament.role) {
+            continue;
         }
+        let print = placed.and_then(|p| p.ornaments.get(&ornament.role));
+        let height_mm = match placed {
+            Some(_) => print.map(|p| p.height_mm),
+            // Of two divider titles, the smaller one leaves the ornament more room.
+            None => unwrapped_ornament_height_mm(work, book, &ornament, || {
+                titled_dividers(layout, &dividers, readable)
+                    .map(|divider| divider.level)
+                    .max()
+                    .unwrap_or(1)
+            }),
+        };
+        inspect(
+            ornament.role,
+            None,
+            ornament.asset,
+            print.map(|p| p.page),
+            height_mm.is_some(),
+            &|w_px, h_px| fit_contain_mm(w_px, h_px, box_w, height_mm.unwrap_or_default()),
+        );
     }
 
     if let Some(aid) = &layout.scene_break_asset
@@ -355,6 +383,7 @@ pub(super) fn visit_artwork<'a>(
             None,
             aid,
             placed.and_then(|p| p.scene),
+            placed.is_none_or(|p| p.scene.is_some()),
             &|w_px, h_px| fit_contain_mm(w_px, h_px, box_w, box_h),
         );
     }
@@ -371,6 +400,7 @@ pub(super) fn visit_artwork<'a>(
             owner,
             aid,
             print.map(|p| p.page),
+            placed.is_none() || print.is_some(),
             &|w, h| (height * f64::from(w.max(1)) / f64::from(h.max(1)), height),
         );
     };

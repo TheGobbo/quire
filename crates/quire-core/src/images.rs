@@ -29,7 +29,7 @@ mod artwork;
 mod batch_dpi;
 mod illustration;
 pub use artwork::inspect_layout_artwork;
-pub(crate) use artwork::{PrintedDecorations, inspect_placed_artwork};
+pub(crate) use artwork::{PrintedDecorations, inspect_placed_artwork, prints_ornament};
 pub(crate) use batch_dpi::{BatchTarget, measure_batch_dpi};
 pub(crate) use illustration::inspect_image_with_occurrences_for_volume;
 pub use illustration::{inspect_image, inspect_image_with_caption, inspect_image_with_occurrences};
@@ -1026,6 +1026,17 @@ pub fn resolve_asset<'a>(
     extra_assets: &'a AssetStore,
 ) -> Option<&'a Asset> {
     work_assets.get(id).or_else(|| extra_assets.get(id))
+}
+
+/// Whether the typesetter can print the file with this ID. Page artwork without one falls back to
+/// the words of its page.
+pub(crate) fn asset_loads(
+    id: &AssetId,
+    work_assets: &AssetStore,
+    extra_assets: &AssetStore,
+) -> bool {
+    resolve_asset(id, work_assets, extra_assets)
+        .is_some_and(|asset| asset.cached_intrinsic_dims().is_ok())
 }
 
 /// Maximum length of the type or subtype token in a sanitized MIME essence.

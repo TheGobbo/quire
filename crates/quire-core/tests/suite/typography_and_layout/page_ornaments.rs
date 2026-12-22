@@ -13,13 +13,15 @@ use quire_core::images::{
     ImageDiagnostic, ImageRole, StagedBatchFileInput,
 };
 use quire_core::model::{
-    AssetId, AssetStore, ChapterHeadingOrnamentPosition as Position, LayoutSpec, NodeId,
+    AddedPage, AddedPageKind, AddedPagePosition, AddedPageStart, AssetId, AssetStore,
+    ChapterHeadingOrnamentPosition as Position, ChapterLabelMode, LayoutSpec, NodeId,
     PageOrnamentPatch, PageOrnamentSpec, PageSizeMode, PhysicalBook, Project, Work,
 };
 use quire_core::session::{QuireSession, TypographyPatch};
+use quire_core::structure::{BookPageEntry, BookPageKey, PhysicalSplitSpec};
 use quire_core::typeset::{
-    ChapterPreview, MemoryProfile, PreviewFormat, PreviewPageKind, new_library,
-    preview_divider_page, preview_special_page,
+    ChapterPreview, MemoryProfile, PreviewFormat, PreviewPageKind, compile_document_with_library,
+    new_library, preview_divider_page, preview_special_page,
 };
 use typst::visualize::ImageKind;
 
@@ -389,6 +391,236 @@ fn an_ornament_taller_than_the_page_never_opens_a_second_one() {
         );
     }
     assert_eq!(doc.pages().len(), plain.pages().len());
+}
+
+/// A 90 x 50 mm page with a text area of 70 x 30 mm.
+fn small_page() -> TypographyPatch {
+    TypographyPatch {
+        page_size: Some(PageSizeMode::Fixed),
+        trim_width_mm: Some(90.0),
+        trim_height_mm: Some(50.0),
+        margin_inner_mm: Some(10.0),
+        margin_outer_mm: Some(10.0),
+        margin_top_mm: Some(10.0),
+        margin_bottom_mm: Some(10.0),
+        ..Default::default()
+    }
+}
+
+/// Fails unless `art` is inside the text area of the page `small_page` sets.
+fn assert_in_small_text_area(what: &str, art: &Picture) {
+    let mm = [art.x, art.y, art.x + art.width, art.y + art.height].map(|pt| pt / MM);
+    let [left, top, right, bottom] = mm;
+    let fits = left >= 9.99 && top >= 9.99 && right <= 80.01 && bottom <= 40.01;
+    assert!(fits, "{what} prints from {mm:?} mm");
+}
+
+fn role_dpi(rows: &[ImageDiagnostic], role: ImageRole) -> Option<f64> {
+    rows.iter().find(|d| d.role == role)?.effective_dpi
+}
+
+/// The ornament of a page is never taller than its text area, and above or below the words never
+/// taller than the room they leave. The settings, the compiled book and a batch all measure the
+/// ornament at the height it prints, not at the height it is set to.
+#[test]
+fn an_ornament_prints_and_is_measured_inside_a_page_too_small_for_its_set_height() {
+    let stamp = AssetId("stamp.png".into());
+    let mut assets = AssetStore::default();
+    assets.insert(stamp.0.clone(), "image/png", common::make_png(32, 128));
+    let Some(mut session) = paged_session(assets) else {
+        return;
+    };
+    let layout = session.set_typography(1, small_page()).unwrap().layout;
+    let paragraph = paragraph_mm(&layout);
+    for page in [Page::Title, OUTER, Page::End] {
+        for position in [Position::Behind, Position::Above, Position::Below] {
+            for rule in [false, true] {
+                let case = format!("{page:?}, {position:?}, rule {rule}");
+                let settings = session
+                    .set_typography(
+                        1,
+                        page.patch(PageOrnamentPatch {
+                            asset: Some(Some(stamp.clone())),
+                            position: Some(position),
+                            height_mm: Some(60.0),
+                            opacity: Some(1.0),
+                            gap_mm: Some(2.0),
+                            show_rule: Some(rule),
+                        }),
+                    )
+                    .unwrap();
+                let compiled = session.compile_and_inspect(1).unwrap();
+                let p = printed(&laid_out(&session));
+                // The two dividers print titles of 18 and 16 pt.
+                let titles: &[f64] = match page {
+                    Page::Title => &[20.0],
+                    Page::Divider(_) => &[18.0, 16.0],
+                    Page::End => &[16.0],
+                };
+                let rule_mm = match (rule, page) {
+                    (false, _) => 0.0,
+                    (true, Page::End) => 2.0 + paragraph,
+                    (true, _) => 2.0,
+                };
+                assert_eq!(p.pictures.len(), titles.len(), "{case}");
+                for (art, title_pt) in p.pictures.iter().zip(titles) {
+                    assert_in_small_text_area(&case, art);
+                    assert_mm(&case, art.width, art.height / MM / 4.0);
+                    let words = title_pt / MM + 2.0 + rule_mm;
+                    let room = match position {
+                        Position::Behind => 30.0,
+                        _ => 30.0 - words,
+                    };
+                    assert_mm(&case, art.height, room);
+                }
+                let tallest = (p.pictures.iter())
+                    .max_by(|a, b| a.height.total_cmp(&b.height))
+                    .unwrap();
+                let dpi = Some((128.0 * 25.4 / (tallest.height / MM) * 10.0).round() / 10.0);
+                let role = page.role();
+                assert_eq!(role_dpi(&compiled.image_warnings, role), dpi, "{case}");
+                assert_eq!(role_dpi(&settings.artwork_diagnostics, role), dpi, "{case}");
+                assert_eq!(batch_resolution(&mut session, &stamp).0, dpi, "{case}");
+                if position != Position::Behind {
+                    let row = compiled.image_warnings.iter().find(|d| d.role == role);
+                    assert_eq!(row.unwrap().page, Some(tallest.page + 1), "{case}");
+                }
+            }
+        }
+        let cleared = PageOrnamentPatch {
+            asset: Some(None),
+            show_rule: Some(false),
+            ..Default::default()
+        };
+        session.set_typography(1, page.patch(cleared)).unwrap();
+    }
+}
+
+/// Lays out the first volume of `session` with the fonts of the tests.
+fn laid_out(session: &QuireSession) -> typst_layout::PagedDocument {
+    let project = session.project().unwrap();
+    let book = &project.volumes[0];
+    let (doc, ..) = compile_document_with_library(
+        project.work().unwrap(),
+        book,
+        &common::load_test_font().unwrap(),
+        &new_library(),
+        &project.custom_assets,
+        &project.image_overrides,
+        &book.imposition,
+    )
+    .expect("compile");
+    doc
+}
+
+/// A title of several lines takes the room of its ornament line by line, and a title that needs
+/// the whole page prints without one. The compiled book reports what is left. The settings do not
+/// know where a title wraps, so they can only report less than the printed resolution.
+#[test]
+fn a_wrapped_title_leaves_its_ornament_the_rest_of_the_page() {
+    let stamp = AssetId("stamp.png".into());
+    let mut assets = AssetStore::default();
+    assets.insert(stamp.0.clone(), "image/png", common::make_png(8, 32));
+    let Some(mut session) = paged_session(assets) else {
+        return;
+    };
+    let layout = session.set_typography(1, small_page()).unwrap().layout;
+    for lines in 1..=4 {
+        // Joined by no-break spaces, each copy of the name keeps to a line of its own.
+        let title = ["A\u{a0}Name\u{a0}on\u{a0}One\u{a0}Line"; 4][..lines].join(" ");
+        for position in [Position::Above, Position::Below] {
+            let case = format!("{lines} lines, {position:?}");
+            let settings = session
+                .set_typography(
+                    1,
+                    TypographyPatch {
+                        title: Some(title.clone()),
+                        ..Page::Title.patch(PageOrnamentPatch {
+                            asset: Some(Some(stamp.clone())),
+                            position: Some(position),
+                            height_mm: Some(60.0),
+                            gap_mm: Some(1.0),
+                            ..Default::default()
+                        })
+                    },
+                )
+                .unwrap();
+            let compiled = session.compile_and_inspect(1).unwrap();
+            let p = printed(&laid_out(&session));
+            let role = ImageRole::TitlePageOrnament;
+            let measured = role_dpi(&compiled.image_warnings, role);
+            let set = role_dpi(&settings.artwork_diagnostics, role).unwrap();
+            let words = p.runs.iter().filter(|run| run.page == 0);
+            assert_eq!(words.count(), lines, "{case}");
+            let room = 29.0 - lines as f64 * 20.0 / MM - (lines - 1) as f64 * paragraph_mm(&layout);
+            assert_eq!(room > 0.0, lines < 4, "{case}");
+            if lines == 4 {
+                assert!(p.pictures.is_empty(), "{case}");
+                assert_eq!(measured, None, "{case}");
+                continue;
+            }
+            let [art] = &p.pictures[..] else {
+                panic!("{case} prints one ornament");
+            };
+            assert_in_small_text_area(&case, art);
+            assert_mm(&case, art.height, room);
+            let dpi = (32.0 * 25.4 / (art.height / MM) * 10.0).round() / 10.0;
+            assert_eq!(measured, Some(dpi), "{case}");
+            assert!(
+                set <= dpi,
+                "{case}: {set} DPI in the settings, {dpi} printed"
+            );
+            assert_eq!(set == dpi, lines == 1, "{case}");
+        }
+    }
+}
+
+/// The ornament of a chapter heading keeps to the room under the space above the heading.
+#[test]
+fn a_heading_ornament_prints_inside_a_page_too_small_for_its_set_height() {
+    let stamp = AssetId("stamp.png".into());
+    let mut assets = AssetStore::default();
+    assets.insert(stamp.0.clone(), "image/png", common::make_png(32, 64));
+    let work = work_of(vec![chapter(1, "Opening", 1)], assets);
+    let Some(mut session) = common::make_session(work, true) else {
+        return;
+    };
+    for position in [Position::Behind, Position::Above, Position::Below] {
+        let case = format!("{position:?}");
+        let settings = session
+            .set_typography(
+                1,
+                TypographyPatch {
+                    include_title_page: Some(false),
+                    chapter_top_space_mm: Some(8.0),
+                    chapter_ornament_gap_mm: Some(2.0),
+                    chapter_title_size_pt: Some(20.0),
+                    chapter_label_mode: Some(ChapterLabelMode::None),
+                    chapter_heading_ornament_asset: Some(Some(stamp.clone())),
+                    chapter_heading_ornament_position: Some(position),
+                    chapter_heading_ornament_height_mm: Some(35.0),
+                    chapter_heading_ornament_opacity: Some(1.0),
+                    ..small_page()
+                },
+            )
+            .unwrap();
+        let compiled = session.compile_and_inspect(1).unwrap();
+        let p = printed(&laid_out(&session));
+        let [art] = &p.pictures[..] else {
+            panic!("{case} prints one ornament");
+        };
+        assert_in_small_text_area(&case, art);
+        let room = match position {
+            Position::Behind => 22.0,
+            _ => 20.0 - 20.0 / MM,
+        };
+        assert_mm(&case, art.height, room);
+        let dpi = Some((64.0 * 25.4 / (art.height / MM) * 10.0).round() / 10.0);
+        let role = ImageRole::ChapterHeadingOrnament;
+        assert_eq!(role_dpi(&compiled.image_warnings, role), dpi, "{case}");
+        assert_eq!(role_dpi(&settings.artwork_diagnostics, role), dpi, "{case}");
+        assert_eq!(batch_resolution(&mut session, &stamp).0, dpi, "{case}");
+    }
 }
 
 /// The opacity a picture was prepared at, from the strongest pixel of a PNG or the group opacity
@@ -814,8 +1046,77 @@ fn a_page_whose_artwork_does_not_load_prints_its_words_and_ornament() {
     }
 }
 
-/// A picture that cannot be faded prints at full strength, and the warning names the ornament it
-/// is set as.
+/// The rows of a book's pages tell assigned artwork that gives way to the words of its page from
+/// artwork that prints, also for a page that is switched off.
+#[test]
+fn a_page_row_tells_whether_its_artwork_gives_way_to_its_words() {
+    let mut assets = AssetStore::default();
+    let bad = assets.insert("bad.png", "image/png", b"not a picture".to_vec());
+    let plate = assets.insert("plate.png", "image/png", common::make_png(300, 400));
+    let Some(mut session) = paged_session(assets) else {
+        return;
+    };
+    let added = |asset: Option<&AssetId>| AddedPage {
+        id: "insert".into(),
+        kind: AddedPageKind::Dedication,
+        position: AddedPagePosition::AfterTitle,
+        starts_on: AddedPageStart::NextPage,
+        name: "Insert".into(),
+        heading: None,
+        text: Some("Words of an insert.".into()),
+        source: None,
+        asset_id: asset.cloned(),
+        framing: Default::default(),
+        list_in_contents: false,
+        enabled: true,
+    };
+    for (included, artwork) in [
+        (true, None),
+        (true, Some(&plate)),
+        (true, Some(&bad)),
+        (false, Some(&bad)),
+    ] {
+        let patch = TypographyPatch {
+            include_title_page: Some(included),
+            include_end_page: Some(included),
+            title_page_asset: Some(artwork.cloned()),
+            end_page_asset: Some(artwork.cloned()),
+            divider_page_assets: BTreeMap::from([(NodeId(20), artwork.cloned())]),
+            added_pages: Some(vec![added(artwork)]),
+            ..Default::default()
+        };
+        let view = session.set_typography(1, patch).unwrap();
+        let rows = |pick: fn(&BookPageEntry) -> bool| -> Vec<BookPageKey> {
+            let picked = view.book_pages.iter().filter(|row| pick(row));
+            picked.map(|row| row.key.clone()).collect()
+        };
+        let pages = vec![
+            BookPageKey::TitlePage,
+            BookPageKey::AddedPage {
+                id: "insert".into(),
+            },
+            BookPageKey::DividerPage {
+                node_id: NodeId(20),
+            },
+            BookPageKey::EndPage,
+        ];
+        let expected = |shown: bool| if shown { pages.clone() } else { vec![] };
+        let case = format!("{artwork:?}, included {included}");
+        assert_eq!(
+            rows(|row| row.has_artwork),
+            expected(artwork.is_some()),
+            "{case}"
+        );
+        assert_eq!(
+            rows(|row| row.artwork_fallback),
+            expected(artwork == Some(&bad)),
+            "{case}"
+        );
+    }
+}
+
+/// A picture that cannot be faded prints at full strength, and the warnings of the book, its Typst
+/// source and the page previews name the ornament it is set as.
 #[test]
 fn an_ornament_that_cannot_be_faded_is_reported_for_its_own_slot() {
     // An SVG with no children has nothing to fade.
@@ -865,9 +1166,19 @@ fn an_ornament_that_cannot_be_faded_is_reported_for_its_own_slot() {
             .chain(set.iter().map(|page| page.role()))
             .filter(|_| faded)
             .collect();
-        let mut got = roles(&diagnostics.structured_warnings);
-        got.sort();
-        assert_eq!(got, expected);
+        let mut project = Project::from_work(work.clone());
+        project.volumes[0] = first_book(&project, edit);
+        let mut session = QuireSession::new();
+        session.add_font_bytes(common::load_test_font_bytes().unwrap());
+        session
+            .load_project_archive(&export_project_archive(&project).unwrap())
+            .unwrap();
+        let (_, exported) = typst_bundle(&mut session, 1);
+        for warnings in [&diagnostics.structured_warnings, &exported] {
+            let mut got = roles(warnings);
+            got.sort();
+            assert_eq!(got, expected);
+        }
         for page in pages {
             let preview = preview(&work, page, edit).unwrap();
             let expected = Vec::from_iter((faded && set.contains(&page)).then(|| page.role()));
@@ -1352,6 +1663,45 @@ fn page_settings_refuse_what_they_cannot_print_and_keep_what_a_patch_omits() {
     }
 }
 
+/// A patch built in Rust and sent as JSON keeps the ornament when it does not name one, clears it
+/// when it says so, and sets the one it names. Its other fields apply in every case.
+#[test]
+fn an_ornament_patch_sent_as_json_keeps_clears_or_sets_the_ornament_as_it_was_built() {
+    let Some(mut session) = paged_session(AssetStore::default()) else {
+        return;
+    };
+    let [old, new] = ["old", "new"].map(|id| {
+        let svg = TALL_SVG.as_bytes().to_vec();
+        session.add_custom_asset(id, "image/svg+xml", svg).unwrap();
+        AssetId(id.into())
+    });
+    for page in [Page::Title, OUTER, Page::End] {
+        for (asset, expected) in [
+            (None, Some(&old)),
+            (Some(None), None),
+            (Some(Some(new.clone())), Some(&new)),
+        ] {
+            let before = PageOrnamentPatch {
+                asset: Some(Some(old.clone())),
+                height_mm: Some(12.0),
+                ..Default::default()
+            };
+            session.set_typography(1, page.patch(before)).unwrap();
+            let patch = page.patch(PageOrnamentPatch {
+                asset: asset.clone(),
+                height_mm: Some(31.0),
+                ..Default::default()
+            });
+            let sent = serde_json::to_string(&patch).unwrap();
+            let received = serde_json::from_str(&sent).unwrap();
+            let mut layout = session.set_typography(1, received).unwrap().layout;
+            let spec = page.spec(&mut layout);
+            assert_eq!(spec.asset.as_ref(), expected, "{page:?}, {asset:?}: {sent}");
+            assert_eq!(spec.height_mm, 31.0, "{page:?}, {asset:?}");
+        }
+    }
+}
+
 /// A layout stored before pages had these settings reads as their defaults.
 #[test]
 fn a_layout_stored_without_page_ornaments_reads_as_their_defaults() {
@@ -1400,6 +1750,95 @@ fn a_bug_report_tells_which_titles_print_an_ornament() {
             ],
             [set == 1, set == 2, set == 3, set == 4]
         );
+    }
+}
+
+/// The Typst source of a volume and what its export reports.
+fn typst_bundle(session: &mut QuireSession, volume_id: u32) -> (String, Vec<StructuredWarning>) {
+    let args = ExportManuscriptArgs {
+        volume_id: Some(volume_id),
+        ..ExportManuscriptArgs::new(ExportManuscriptFormat::TypstBundle)
+    };
+    let out = session.export_manuscript(&args).unwrap();
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(&out.bytes)).unwrap();
+    let mut source = String::new();
+    zip.by_name("main.typ")
+        .unwrap()
+        .read_to_string(&mut source)
+        .unwrap();
+    (source, out.structured_warnings)
+}
+
+/// A volume reports the artwork and the ornament of the dividers it prints itself, in the compiled
+/// book and in its Typst source alike. Plates that load cover the ornament, and a volume that
+/// continues a container prints no divider for it.
+#[test]
+fn damaged_divider_pictures_are_reported_only_by_a_volume_that_would_print_them() {
+    let mut assets = AssetStore::default();
+    let bad = assets.insert("bad.png", "image/png", b"not a picture".to_vec());
+    let torn = assets.insert("torn.png", "image/png", b"not a plate".to_vec());
+    let plate = assets.insert("plate.png", "image/png", common::make_png(1200, 1600));
+    let chapters = (1..=2).map(|id| chapter(id, "Opening", 2)).collect();
+    let tree = vec![part(10, "Volume One", vec![part(20, "Part One", chapters)])];
+    let Some(mut session) = common::make_session(work_of(tree, assets), true) else {
+        return;
+    };
+    let split = |id: u32| PhysicalSplitSpec {
+        title: format!("Book {id}"),
+        subtitle: None,
+        author_line: None,
+        node_ids: vec![NodeId(id)],
+        include_toc: None,
+        toc: None,
+    };
+    session
+        .set_physical_splits(vec![split(1), split(2)])
+        .unwrap();
+    let ornament = (ImageRole::DividerOrnament, &bad);
+    let torn_plate = (ImageRole::DividerPage, &torn);
+    // The plates of the outer and the inner divider, and what the first volume reports.
+    for (plates, reported) in [
+        ([None, None], vec![ornament]),
+        ([Some(&plate), None], vec![ornament]),
+        ([Some(&plate), Some(&plate)], vec![]),
+        ([Some(&plate), Some(&torn)], vec![ornament, torn_plate]),
+    ] {
+        for (volume, expected) in [(1, reported), (2, vec![])] {
+            let patch = TypographyPatch {
+                divider_page_assets: [10, 20]
+                    .into_iter()
+                    .zip(plates)
+                    .map(|(id, asset)| (NodeId(id), asset.cloned()))
+                    .collect(),
+                ..OUTER.patch(PageOrnamentPatch {
+                    asset: Some(Some(bad.clone())),
+                    ..Default::default()
+                })
+            };
+            session.set_typography(volume, patch).unwrap();
+            let compiled = session.compile_and_inspect(volume).unwrap();
+            let (_, exported) = typst_bundle(&mut session, volume);
+            for warnings in [&compiled.structured_warnings, &exported] {
+                let got: Vec<_> = (ornament_warnings(warnings).into_iter())
+                    .map(|detail| match detail {
+                        WarningDetail::UnreadableLayoutAsset { role, asset_id, .. } => {
+                            (*role, asset_id.as_str())
+                        }
+                        other => panic!("{other:?}"),
+                    })
+                    .collect();
+                let expected: Vec<_> = (expected.iter())
+                    .map(|(role, id)| (*role, id.0.as_str()))
+                    .collect();
+                assert_eq!(got, expected, "volume {volume}, plates {plates:?}");
+            }
+            let measured: Vec<_> = (compiled.image_warnings.iter())
+                .map(|row| (row.role, &row.asset_id))
+                .filter(|(_, id)| **id != plate)
+                .collect();
+            assert_eq!(measured.len(), expected.len(), "{measured:?}");
+            assert!(expected.iter().all(|row| measured.contains(row)));
+        }
     }
 }
 
@@ -1456,18 +1895,7 @@ fn a_saved_book_and_its_typst_source_carry_the_ornament_of_each_page() {
         };
         assert!(shown(&mut reopened) == shown(&mut session));
 
-        let bundle = |session: &mut QuireSession| {
-            let args = ExportManuscriptArgs::new(ExportManuscriptFormat::TypstBundle);
-            let out = session.export_manuscript(&args).unwrap();
-            let mut zip = zip::ZipArchive::new(std::io::Cursor::new(&out.bytes)).unwrap();
-            let mut source = String::new();
-            zip.by_name("main.typ")
-                .unwrap()
-                .read_to_string(&mut source)
-                .unwrap();
-            (source, out.structured_warnings)
-        };
-        let (source, warnings) = bundle(&mut reopened);
+        let (source, warnings) = typst_bundle(&mut reopened, 1);
         assert_eq!(source.matches(marker).count(), 1);
         assert!(ornament_warnings(&warnings).is_empty(), "{warnings:?}");
 
@@ -1487,7 +1915,7 @@ fn a_saved_book_and_its_typst_source_carry_the_ornament_of_each_page() {
             damaged
                 .load_project_archive(&export_project_archive(&project).unwrap())
                 .unwrap();
-            let (source, warnings) = bundle(&mut damaged);
+            let (source, warnings) = typst_bundle(&mut damaged, 1);
             assert_eq!(source.matches(marker).count(), 0);
             // The other divider still shows its title.
             let shows_words = !covered || page == OUTER;

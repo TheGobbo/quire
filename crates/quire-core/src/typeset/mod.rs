@@ -59,9 +59,12 @@ use markup::{
 };
 pub(crate) use markup::{
     PreparedAssetCache, collect_book_needed_assets, generate_typst_source_with_options,
-    prepare_virtual_assets_bytes, prepare_virtual_assets_with_prefix, volume_zero_heading_tracking,
+    prepare_virtual_assets_bytes, prepare_virtual_assets_with_prefix, unwrapped_ornament_height_mm,
+    volume_zero_heading_tracking,
 };
-pub(crate) use preflight::MissingGlyphTracker;
+pub(crate) use preflight::{
+    MissingGlyphTracker, push_divider_artwork_warnings, push_volume_ornament_warnings,
+};
 use preflight::{collect_content_warnings, collect_divider_warnings, push_ornament_warning};
 pub use quarantine::{
     ActiveFontRef, FontDecision, FontQuarantineState, QuarantinedFontEntry, font_bytes_digest,
@@ -887,6 +890,7 @@ pub(crate) fn preview_chapter_window_with_cache(
         effective_image_overrides,
         &prepared_assets,
         &bad_assets,
+        &BTreeSet::new(),
         chapter_numbers,
     );
     structured_warnings.extend(source.warnings);
@@ -1793,6 +1797,7 @@ fn compile_document_with_cache(
         image_overrides,
         &prepared_assets,
         &bad_assets,
+        continued_containers,
         options.chapter_numbers,
     );
     structured_warnings.extend(source.warnings);

@@ -1,7 +1,8 @@
+use std::collections::BTreeMap;
 use std::fs;
 use std::sync::Arc;
 
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use crate::files::FileStore;
 use crate::mcp::io::slug_download_name;
@@ -9,6 +10,7 @@ use crate::mcp::schema::tool_definitions;
 use crate::mcp::validate::sanitize_serde_error;
 use crate::mcp::{HttpContext, McpServer, McpToolError, McpTransport};
 
+use super::schema::minimal_valid_value;
 use super::temp_mcp_host;
 
 #[test]
@@ -721,21 +723,111 @@ fn schema_range_rejections_carry_the_same_typed_range_as_core_validation() {
         .unwrap_err();
     assert!(vol0.structured.range.is_none());
 
-    // The advertised schema leaves out the zero floor that every unsigned integer has. A negative
-    // value is refused all the same.
-    let tools = tool_definitions(McpTransport::Stdio).as_array().unwrap();
-    let read_chapter = tools.iter().find(|t| t["name"] == "read_chapter").unwrap();
-    let node_id = &read_chapter["inputSchema"]["properties"]["node_id"];
-    assert_eq!(*node_id, json!({ "type": "integer" }));
-    let negative = srv
-        .dispatch_tool("read_chapter", &json!({ "node_id": -1 }), None)
-        .unwrap_err();
-    assert_eq!(negative.structured.code, "invalid_input");
-    assert!(
-        negative.structured.message.contains("node_id"),
-        "{}",
-        negative.structured.message
-    );
+    let _ = fs::remove_dir_all(&tmp);
+}
 
+/// Values that put one integer of `schema` just below its advertised minimum and are valid
+/// otherwise, as (path, minimum, value). An object with a choice among its required fields gives
+/// one value for each choice, because a tagged object takes some fields under one tag only.
+fn values_below_a_minimum(schema: &Value) -> Vec<(String, i64, Value)> {
+    let is = |ty: &str| match &schema["type"] {
+        Value::Array(types) => types.iter().any(|t| t == ty),
+        one => one == ty,
+    };
+    if is("integer") {
+        let min = schema["minimum"]
+            .as_i64()
+            .unwrap_or_else(|| panic!("an advertised integer states no minimum: {schema}"));
+        return vec![(String::new(), min, json!(min - 1))];
+    }
+    if is("array") {
+        return values_below_a_minimum(&schema["items"])
+            .into_iter()
+            .map(|(path, min, item)| (format!("[0]{path}"), min, json!([item])))
+            .collect();
+    }
+
+    let empty = Map::new();
+    let props = schema["properties"].as_object().unwrap_or(&empty);
+    let mut objects = vec![Map::new()];
+    for key in schema["required"].as_array().into_iter().flatten() {
+        let key = key.as_str().unwrap();
+        let choices = match props[key]["enum"].as_array() {
+            Some(choices) => choices.clone(),
+            None => vec![minimal_valid_value(&props[key])],
+        };
+        objects = objects
+            .iter()
+            .flat_map(|object| {
+                choices.iter().map(|choice| {
+                    let mut object = object.clone();
+                    object.insert(key.into(), choice.clone());
+                    object
+                })
+            })
+            .collect();
+    }
+    // `1` is a valid key in the maps by node and by letter.
+    let map_values = schema.get("additionalProperties").map(|v| ("1", v));
+    let mut values = Vec::new();
+    for (key, member) in props.iter().map(|(k, v)| (k.as_str(), v)).chain(map_values) {
+        for (path, min, value) in values_below_a_minimum(member) {
+            for object in &objects {
+                let mut object = object.clone();
+                object.insert(key.into(), value.clone());
+                values.push((format!(".{key}{path}"), min, Value::Object(object)));
+            }
+        }
+    }
+    values
+}
+
+#[test]
+fn a_call_is_held_to_the_minimum_that_each_integer_advertises() {
+    let (tmp, host) = temp_mcp_host("integer-minimum");
+    let mut srv = McpServer::with_host(host, false);
+    let files = Arc::new(FileStore::new().unwrap());
+    let http = HttpContext {
+        base_url: "http://127.0.0.1:7420".into(),
+        session_id: "quire-test".into(),
+        files: files.clone(),
+        skip_file_output: false,
+    };
+
+    for (transport, ctx) in [
+        (McpTransport::Stdio, None),
+        (McpTransport::Http, Some(&http)),
+    ] {
+        // Whether some call was refused for the integer at (tool, path).
+        let mut refused = BTreeMap::new();
+        for tool in tool_definitions(transport).as_array().unwrap() {
+            let name = tool["name"].as_str().unwrap();
+            for (path, min, args) in values_below_a_minimum(&tool["inputSchema"]) {
+                let path = path.trim_start_matches('.').to_string();
+                let err = srv.dispatch_tool(name, &args, ctx).expect_err(&path);
+                assert_eq!(err.structured.code, "invalid_input", "{name} {args}");
+                let states_minimum = match &err.structured.range {
+                    Some(range) => range.field == path && range.min == min as f64,
+                    None => {
+                        err.structured.message
+                            == format!(
+                                "invalid argument '{path}': must be at least {min} (got {})",
+                                min - 1
+                            )
+                    }
+                };
+                *refused.entry((name, path)).or_insert(false) |= states_minimum;
+            }
+        }
+        assert!(refused.contains_key(&("read_chapter", "node_id".to_string())));
+        assert!(refused.contains_key(&(
+            "set_typography",
+            "patch.added_pages[0].position.node_id".to_string()
+        )));
+        let accepted: Vec<_> = refused.iter().filter(|(_, refused)| !**refused).collect();
+        assert!(accepted.is_empty(), "{transport:?}: {accepted:?}");
+    }
+
+    files.cleanup();
     let _ = fs::remove_dir_all(&tmp);
 }

@@ -16,7 +16,7 @@ use crate::model::{
 };
 use crate::structure::{
     build_book_pages_sequence, estimate_volume_pagination, subtitles,
-    unassigned_non_boilerplate_nodes_excluding, volume_printing_dividers,
+    unassigned_non_boilerplate_nodes_excluding, volume_divider_ids,
 };
 use crate::trace::Stopwatch;
 use crate::typeset::{
@@ -417,7 +417,12 @@ pub(super) fn apply_typography_patch(
     }
     if let Some(mut pages) = patch.added_pages {
         let continued = project.containers_continued_in(vol.id);
-        let printing_dividers = volume_printing_dividers(work, vol, &continued);
+        let printing_dividers = volume_divider_ids(
+            vol,
+            &work.node_map(),
+            &work.ancestor_containers_map(),
+            &continued,
+        );
         let mut used_ids: std::collections::HashSet<String> = pages
             .iter()
             .map(|p| p.id.trim().to_string())
@@ -934,6 +939,7 @@ impl QuireSession {
         );
         let book_pages = build_book_pages_sequence(
             work,
+            &project.custom_assets,
             &candidate,
             &continued,
             &numbers,

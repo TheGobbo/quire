@@ -275,7 +275,7 @@ export type PageOrnamentSpec = { asset?: AssetId | null,
  */
 position: ChapterHeadingOrnamentPosition, 
 /**
- * Target height in mm (default `14.0`).
+ * Height in mm (default `14.0`). A page with less room prints it lower.
  */
 height_mm: number, 
 /**
@@ -986,6 +986,10 @@ subkind?: string | null,
  * Indentation level (`0` for front/end/blanks, `1..=2` for dividers and after-divider inserts).
  */
 level: number, enabled: boolean, has_artwork: boolean, 
+/**
+ * The assigned artwork does not load, so the page prints its words and ornament instead.
+ */
+artwork_fallback?: boolean, 
 /**
  * 1-based page number when printed (`None` when disabled or blank-count row).
  */

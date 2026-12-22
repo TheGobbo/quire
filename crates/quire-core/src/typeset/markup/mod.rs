@@ -17,19 +17,18 @@ use crate::images::{
     plate_frame_mm_with_caption,
 };
 use crate::model::bounds::{
-    CHAPTER_AFTER_SPACE_MAX_MM, CHAPTER_AFTER_SPACE_MIN_MM, CHAPTER_ORNAMENT_GAP_MAX_MM,
-    CHAPTER_ORNAMENT_GAP_MIN_MM, CHAPTER_TITLE_SIZE_MAX_PT, CHAPTER_TITLE_SIZE_MIN_PT,
-    CHAPTER_TITLE_TRACKING_MAX_EM, CHAPTER_TITLE_TRACKING_MIN_EM, RUNNING_HEAD_SIZE_MAX_PT,
-    RUNNING_HEAD_SIZE_MIN_PT, RUNNING_HEAD_TRACKING_MAX_EM, RUNNING_HEAD_TRACKING_MIN_EM,
+    CHAPTER_AFTER_SPACE_MAX_MM, CHAPTER_AFTER_SPACE_MIN_MM, CHAPTER_TITLE_TRACKING_MAX_EM,
+    CHAPTER_TITLE_TRACKING_MIN_EM, RUNNING_HEAD_SIZE_MAX_PT, RUNNING_HEAD_SIZE_MIN_PT,
+    RUNNING_HEAD_TRACKING_MAX_EM, RUNNING_HEAD_TRACKING_MIN_EM,
 };
 use crate::model::{
     AddedPage, AddedPageKind, AddedPagePosition, AddedPageStart, AssetId, Block, Caption,
-    ChapterHeadingOrnamentPosition, ChapterHeadingStyle, ChapterLabelMode, ChapterNumbers,
-    ChapterStart, DropCapStyle, ImageAlignment, ImagePlacement, ImageRotation, ImageSpec, Inline,
-    LayoutSpec, LiteraryNode, MM_TO_PT, NodeId, OpeningLeadIn, OpeningLeadInStyle, PageArtworkFit,
-    PageArtworkFraming, PageDirection, PageNumberPosition, PhysicalBook, RunningHeadRecto,
-    TextAlign, TextCase, TextDirection, TocStyle, Work, has_visible_text, is_verse_paragraph,
-    primary_lang_subtag, split_inline_lines, trim_blank_edge_lines, typst_lang,
+    ChapterHeadingStyle, ChapterLabelMode, ChapterNumbers, ChapterStart, DropCapStyle,
+    ImageAlignment, ImagePlacement, ImageRotation, ImageSpec, Inline, LayoutSpec, LiteraryNode,
+    MM_TO_PT, NodeId, OpeningLeadIn, OpeningLeadInStyle, PageArtworkFit, PageArtworkFraming,
+    PageDirection, PageNumberPosition, PhysicalBook, RunningHeadRecto, TextAlign, TextCase,
+    TextDirection, TocStyle, Work, has_visible_text, is_verse_paragraph, primary_lang_subtag,
+    split_inline_lines, trim_blank_edge_lines, typst_lang,
 };
 
 use super::fonts::FontRegistry;
@@ -52,7 +51,11 @@ use craft::{
 pub use drop_cap::chapter_opening_letter;
 use drop_cap::render_opening;
 pub(crate) use drop_cap::{opening_letter, printed_initial};
-use title_stack::{PrintedOrnament, TitleParts, centered, centered_page, page_stack, title_stack};
+pub(crate) use title_stack::unwrapped_ornament_height_mm;
+use title_stack::{
+    PageWords, PrintedOrnament, TitleParts, centered, centered_page, divider_title_size_pt,
+    heading_gap_mm, heading_prints_rule, heading_title_size_pt, page_stack, title_stack,
+};
 
 /// Label of the metadata that records the innermost container a recto running head names.
 const PART_TITLE_LABEL: &str = "quire-part-title";
@@ -950,6 +953,10 @@ pub(crate) fn generate_typst_source_with_options(
         &mut emitted_any_body,
     );
 
+    let printed_dividers: HashSet<NodeId> = (text.volume_dividers(nodes, continued_containers))
+        .iter()
+        .map(|divider| divider.id)
+        .collect();
     let mut active_ancestors: Vec<(NodeId, &str)> = Vec::new();
     let mut prev_ended_with_plate = false;
     let mut printed_blocks = PrintedBlocks::default();
@@ -981,7 +988,7 @@ pub(crate) fn generate_typst_source_with_options(
         // goes onto the next page this loop opens, so its TOC page number is not the TOC's own.
         let mut continued_headings = String::new();
         for (lvl_idx, (anc_id, title)) in ancestors.iter().enumerate().skip(common) {
-            if continued_containers.contains(anc_id) {
+            if !printed_dividers.contains(anc_id) {
                 let _ = writeln!(
                     continued_headings,
                     "#place(hide[#heading(level: {}, outlined: true)[{}] <quire-part-heading-hidden>])",
@@ -1094,26 +1101,13 @@ pub(super) fn emit_title_page(
         );
         return;
     }
-    let lines = resolve_title_page_lines(work, book);
-    let line = |style: &str, text: &str| format!("#text({style})[{}]", escape_typst_markup(text));
-    let printed = |text: &Option<String>| {
-        let text = text.as_deref().map(str::trim)?;
-        (!text.is_empty()).then(|| text.to_string())
-    };
-    let title = line("size: 20pt", &lines.title);
-    let subtitle = printed(&lines.subtitle).map(|s| line("size: 12pt", &s));
     let stack = page_stack(
         ImageRole::TitlePageOrnament,
         &l.title_page_ornament,
-        format!("#line(length: 34mm, stroke: {})", rule_stroke(l, 0.5)),
-        TitleParts {
-            title: page_lines(l, title, subtitle),
-            after: printed(&lines.author).map(|author| {
-                let author = line("size: 11pt, style: \"italic\"", &author);
-                format!("{}\n        {author}", page_line_gap(l, 12.0))
-            }),
-            ..TitleParts::default()
-        },
+        PageWords::of_title_page(work, book).parts(
+            l,
+            format!("#line(length: 34mm, stroke: {})", rule_stroke(l, 0.5)),
+        ),
         l,
         prepared_assets,
     );
@@ -1130,23 +1124,6 @@ pub(super) fn emit_title_page(
         out,
         "#metadata(true) <quire-title-start>\n#{page}\n#metadata(true) <quire-title-end>\n",
     );
-}
-
-/// Typst markup for a gap of `mm` between the lines of a title or end page. It comes on top of the
-/// space the body sets between two paragraphs, because the page itself sets none.
-fn page_line_gap(layout: &LayoutSpec, mm: f64) -> String {
-    format!("#v({mm}mm + {:.3}pt)", body_leading_gap_pt(layout))
-}
-
-/// The title of a title or end page over its subtitle.
-fn page_lines(layout: &LayoutSpec, title: String, subtitle: Option<String>) -> String {
-    match subtitle {
-        Some(subtitle) => format!(
-            "{title}\n        {}\n        {subtitle}",
-            page_line_gap(layout, 4.0)
-        ),
-        None => title,
-    }
 }
 
 /// The full-page artwork `asset` prints on a page of its own. `None` also when it did not load,
@@ -1417,9 +1394,7 @@ pub(super) fn emit_end_page(
     if after_preceding_content {
         emit_recto_break(out);
     }
-    let resolved = resolve_end_page_lines_for_work(work, book);
-    let end_title = resolved.title;
-    let end_sub = resolved.subtitle;
+    let end_title = resolve_end_page_lines_for_work(work, book).title;
     out.push_str("#metadata(true) <quire-divider-page>\n");
     let _ = writeln!(
         out,
@@ -1432,25 +1407,13 @@ pub(super) fn emit_end_page(
         let _ = writeln!(out, "#quire-full-page-art([{content}], bleed: {bleed})\n",);
         return;
     }
-    let title = format!(
-        "#text(size: 16pt, style: \"italic\", tracking: 0.04em)[{}]",
-        escape_typst_markup(&end_title)
-    );
-    let subtitle = end_sub.map(|s| format!("#text(size: 11pt)[{}]", escape_typst_markup(&s)));
     let stack = page_stack(
         ImageRole::EndPageOrnament,
         &l.end_page_ornament,
-        // The rule keeps the space of a paragraph above it, so an end page nobody styled prints as
-        // it did before its rule could be set.
-        format!(
-            "{}\n        #line(length: 28mm, stroke: {})",
-            page_line_gap(l, 0.0),
-            rule_stroke(l, 0.45)
+        PageWords::of_end_page(work, book).parts(
+            l,
+            format!("#line(length: 28mm, stroke: {})", rule_stroke(l, 0.45)),
         ),
-        TitleParts {
-            title: page_lines(l, title, subtitle),
-            ..TitleParts::default()
-        },
         l,
         prepared_assets,
     );
@@ -1674,9 +1637,7 @@ fn build_heading_rules(
     let below_mm = l
         .chapter_after_space_mm
         .clamp(CHAPTER_AFTER_SPACE_MIN_MM, CHAPTER_AFTER_SPACE_MAX_MM);
-    let gap_mm = l
-        .chapter_ornament_gap_mm
-        .clamp(CHAPTER_ORNAMENT_GAP_MIN_MM, CHAPTER_ORNAMENT_GAP_MAX_MM);
+    let gap_mm = heading_gap_mm(l);
     let weight = match l.chapter_heading_style {
         ChapterHeadingStyle::Left => "semibold",
         ChapterHeadingStyle::Centered | ChapterHeadingStyle::Ornamental => "regular",
@@ -1688,9 +1649,7 @@ fn build_heading_rules(
             format!("{em}em")
         }
     };
-    let title_size = l
-        .chapter_title_size_pt
-        .clamp(CHAPTER_TITLE_SIZE_MIN_PT, CHAPTER_TITLE_SIZE_MAX_PT);
+    let title_size = heading_title_size_pt(l);
     let title_tracking_em = l
         .chapter_title_tracking_em
         .clamp(CHAPTER_TITLE_TRACKING_MIN_EM, CHAPTER_TITLE_TRACKING_MAX_EM);
@@ -1717,11 +1676,7 @@ fn build_heading_rules(
             case_expr(label_case, small_caps, "it.supplement")
         )
     });
-    // An ornament below the title takes the place of the ornamental rule.
-    let show_ornamental_rule = l.chapter_heading_style == ChapterHeadingStyle::Ornamental
-        && ornament
-            .as_ref()
-            .is_none_or(|orn| orn.position != ChapterHeadingOrnamentPosition::Below);
+    let show_ornamental_rule = heading_prints_rule(l, ornament.as_ref().map(|orn| orn.position));
     let aligned_content = title_stack(
         align_kw,
         gap_mm,
@@ -1756,8 +1711,11 @@ fn build_heading_rules(
     let divider_page = centered_page(&page_stack(
         ImageRole::DividerOrnament,
         &l.divider_ornament,
-        format!("#line(length: 34mm, stroke: {})", rule_stroke(l, 0.5)),
         TitleParts {
+            rule: Some(format!(
+                "#line(length: 34mm, stroke: {})",
+                rule_stroke(l, 0.5)
+            )),
             title: format!(
                 "#text({font_arg}size: sz, weight: \"regular\", tracking: {part_tracking}{heading_fill})[#it.body]"
             ),
@@ -1772,7 +1730,7 @@ fn build_heading_rules(
   if it.has("label") and it.label == <quire-part-heading-hidden> {{
     box(width: 0pt, height: 0pt)[]
   }} else if it.has("label") and it.label == <quire-part-heading> {{
-    let sz = if it.level == 1 {{ 18pt }} else {{ 16pt }}
+    let sz = if it.level == 1 {{ {outer_divider_size}pt }} else {{ {inner_divider_size}pt }}
     {divider_page}
   }} else if it.has("label") and it.label == <quire-chapter-heading-flow> {{
     {chapter_flow}
@@ -1785,7 +1743,9 @@ fn build_heading_rules(
   #set par(justify: false, first-line-indent: 0pt)
   #align(center)[#text({font_arg}size: 15pt, weight: "regular", tracking: {toc_tracking}{heading_fill})[#it.body]]
 ]
-"#
+"#,
+        outer_divider_size = divider_title_size_pt(1),
+        inner_divider_size = divider_title_size_pt(2),
     );
 
     // In-chapter subheadings (always sticky so headings never strand alone at page bottom).

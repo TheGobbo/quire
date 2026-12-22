@@ -50,7 +50,7 @@ fn prop_allows_null(schema: &Value) -> bool {
 
 /// Smallest value the advertised property schema accepts, so a probe call clears every
 /// required-field check and reaches the checks under test.
-fn minimal_valid_value(schema: &Value) -> Value {
+pub(super) fn minimal_valid_value(schema: &Value) -> Value {
     if let Some(first) = schema["enum"]
         .as_array()
         .and_then(|vals| vals.iter().find(|v| !v.is_null()))
@@ -838,8 +838,8 @@ fn mcp_schema_bounds_match_core_runtime_validation_at_edges() {
 
 #[test]
 fn mcp_tools_list_is_transport_clean_within_byte_budget_and_free_of_ticket_refs() {
-    // Ceiling for compact `tools/list` JSON: 41,800 B. The 59 tools measure 41,536 B over stdio and
-    // 41,340 B over HTTP, which leaves room for a few short fields; anything larger has to shorten
+    // Ceiling for compact `tools/list` JSON: 41,800 B. The 59 tools measure 41,542 B over stdio and
+    // 41,370 B over HTTP, which leaves room for a few short fields; anything larger has to shorten
     // wording elsewhere. Each page ornament of `set_typography` takes about 430 B, because schemas are
     // inlined on the wire. The ceiling was 41,600 B until `reset_settings` (402 B) arrived and rose
     // to 41,950 B for `split_chapter` block lists, until redundant schema prose was trimmed.

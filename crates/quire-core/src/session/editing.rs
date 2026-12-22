@@ -496,6 +496,7 @@ impl QuireSession {
         let book_pages = project.work().map_or_else(Vec::new, |work| {
             build_book_pages_sequence(
                 work,
+                &project.custom_assets,
                 vol,
                 &continued_containers,
                 &project.chapter_numbers(),

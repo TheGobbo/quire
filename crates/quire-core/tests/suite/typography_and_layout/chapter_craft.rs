@@ -145,7 +145,9 @@ pub(super) struct Run {
 #[derive(Clone)]
 pub(super) struct Picture {
     pub(super) page: usize,
+    pub(super) x: f64,
     pub(super) y: f64,
+    pub(super) width: f64,
     pub(super) height: f64,
     pub(super) kind: ImageKind,
 }
@@ -231,7 +233,9 @@ pub(super) fn printed(doc: &PagedDocument) -> Printed {
                 }
                 FrameItem::Image(image, size, _) => out.pictures.push(Picture {
                     page,
+                    x: local.tx.to_pt(),
                     y: local.ty.to_pt(),
+                    width: size.x.to_pt(),
                     height: size.y.to_pt(),
                     kind: image.kind().clone(),
                 }),

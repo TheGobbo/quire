@@ -35,12 +35,12 @@ pub struct ChangeOccurrence {
     pub node_id: NodeId,
     /// `None` means the node's title; `Some(idx)` means block index `idx`.
     #[serde(default)]
-    #[cfg_attr(feature = "schemars", schemars(description = "Null for title."))]
+    #[cfg_attr(feature = "schemars", schemars(description = "null = title"))]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
     pub block_index: Option<usize>,
     /// 0-based index of this change among all matches in the item (`DiffSegment.ordinal`). A match
     /// that is left out or stays as it is has its number too.
-    #[cfg_attr(feature = "schemars", schemars(description = "Zero-based."))]
+    #[cfg_attr(feature = "schemars", schemars(description = ""))]
     pub ordinal: usize,
 }
 
