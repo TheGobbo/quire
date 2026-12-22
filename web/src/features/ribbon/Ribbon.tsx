@@ -411,7 +411,7 @@ export function Ribbon() {
             <QTabsPanel value="design">
               <DesignTab fontFamilies={fontFamilies} />
             </QTabsPanel>
-            <QTabsPanel value="print">
+            <QTabsPanel value="print" className={styles.compactCommands}>
               <PrintTab />
             </QTabsPanel>
             <button

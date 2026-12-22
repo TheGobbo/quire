@@ -38,9 +38,10 @@ processor. Mac browsers do not report the chip, so the Download page lists Apple
 
 ### Updates
 
-The desktop app checks for a new release only when you click **Check for Updates** in Settings
-or on the Download page. In the browser, the Download page reads the site's release list when you
-open it, to show the current download links.
+The desktop app looks for a new release at most once a day, when it starts, and shows a notice if
+there is one. To stop this, turn off **Check for updates automatically** in Settings. **Check for
+Updates**, in Settings and on the Download page, looks right away. In the browser, the Download page
+reads the site's release list when you open it, to show the current download links.
 
 ## Save and reopen a book
 
@@ -120,6 +121,12 @@ tutorials were. Special thanks to:
 - [Bitter Melon Bindery](https://www.youtube.com/watch?v=Pd3rSTje5Cs): EPUB bookbinding tutorial
 - [MatthewsBindery](https://www.youtube.com/watch?v=sx-k85GNWa8): EPUB bookbinding tutorial
 - [Das Bookbinding](https://youtu.be/EGuED0m51lc): Imposition tutorial
+
+## Development
+
+Quire is designed and directed by hand, with AI-assisted engineering and multi-model review, and
+checked by automated Rust tests, Verus proofs of the imposition math, and Playwright tests that run
+against both the browser and the desktop app.
 
 ## License
 

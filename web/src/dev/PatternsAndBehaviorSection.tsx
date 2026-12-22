@@ -6,6 +6,7 @@ import { useFitZoom } from '@/features/canvas/canvasHooks';
 import { FormatGuide } from '@/features/landing/FormatGuide';
 import optStyles from '@/ui/options/options.module.css';
 import { PrinterControls } from '@/features/ribbon/PrinterControls';
+import { ribbonCmdProps } from '@/features/ribbon/ribbonLabels';
 import { SheetControls } from '@/features/ribbon/SheetControls';
 import { trimClearanceLabels } from '@/features/printSummary';
 import { useDirtyGuard, useDirtyState } from '@/features/useDirtyGuard';
@@ -133,7 +134,7 @@ export interface PatternsAndBehaviorSectionProps {
 }
 
 export function PatternsAndBehaviorSection({ onRaiseToast, replay }: PatternsAndBehaviorSectionProps) {
-  const { t, tp, formatNumber } = useI18n();
+  const { locale, t, tp, formatNumber } = useI18n();
   const notice = replay?.sample === 'notices' ? replay : undefined;
   const count = notice?.count;
   const pages = count === undefined ? '' : formatNumber(count, 0);
@@ -345,7 +346,7 @@ export function PatternsAndBehaviorSection({ onRaiseToast, replay }: PatternsAnd
               </QTabs>
             </div>
 
-            {/* Real production QToolbar + SheetControls (with the group launcher) + PrinterControls + pinned trailing Output group */}
+            {/* Real production QToolbar + SheetControls (after a full command) + PrinterControls (with the group launcher) + pinned trailing Output group */}
             <div
               className={styles.ribbonWrap}
               data-testid="ks-ribbon-toolbar-wrap"
@@ -357,16 +358,15 @@ export function PatternsAndBehaviorSection({ onRaiseToast, replay }: PatternsAnd
                 scrollLeftLabel={t('ribbon.scrollLeft')}
                 scrollRightLabel={t('ribbon.scrollRight')}
               >
-                <QToolbarGroup
-                  label={t('impose.group.sheet')}
-                  launcher={{
-                    label: t('typeset.pagePaper'),
-                    title: t('tip.pagePaper'),
-                    icon: <FileText />,
-                    testId: 'ks-ribbon-sheet-launcher',
-                    onClick: () => onRaiseToast('ok', t('typeset.pagePaper')),
-                  }}
-                >
+                <QToolbarGroup label={t('impose.group.sheet')}>
+                  <QButton
+                    variant="ribbon"
+                    icon={<FileText />}
+                    title={t('tip.pagePaper')}
+                    testId="ks-ribbon-page-paper"
+                    onClick={() => onRaiseToast('ok', t('typeset.pagePaper'))}
+                    {...ribbonCmdProps(t('typeset.pagePaper'), locale)}
+                  />
                   <SheetControls imp={imp} onPatch={patchImp} />
                 </QToolbarGroup>
                 <QToolbarSeparator />

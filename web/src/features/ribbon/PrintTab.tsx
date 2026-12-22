@@ -1,5 +1,5 @@
 import { Download, FileText, Layers, Play, Printer, SlidersHorizontal } from '@/ui/icons';
-import { printPass } from '@/features/printSummary';
+import { pagePaperTip, printPass } from '@/features/printSummary';
 import { useI18n } from '@/i18n';
 import { holdsOutputButtons, isImposedViewCurrent } from '@/state/store/helpers';
 import { useStudioShallow } from '@/state/studioStore';
@@ -10,20 +10,22 @@ import { SheetControls } from './SheetControls';
 import { useImposeOptionsSpotlight } from './useRibbonSpotlight';
 
 /**
- * Print ribbon, the Sheets view's tab: Sheet (paper size, orientation, fold; its label-row launcher
- * opens Page & Paper), Printer (printer mode, flip edge; its launcher opens Impose Options on
- * Printer & duplex), Binding (Signatures and Impose Options), Print Output. Sheet edits the same
- * settings as their fields in Page & Paper, which also holds how pages fit the sheet and the binding
- * direction; Printer edits the same settings as theirs in Impose & Sewing Options. Every other
- * imposition setting has one home: gatherings, page range, blanks and flyleaves in the Signatures
- * dialog, the rest (marks and calibration among them) in Impose & Sewing Options.
+ * Print ribbon, the Sheets view's tab: Sheet (Page & Paper, then paper size, orientation, fold),
+ * Printer (printer mode, flip edge; its label-row launcher opens Impose Options on Printer &
+ * duplex), Binding (Signatures and Impose Options), Print Output. Page & Paper is a full command
+ * here as it is on Design, because an imported PDF has no Design tab to open it from. Sheet edits
+ * the same settings as their fields in Page & Paper, which also holds how pages fit the sheet and
+ * the binding direction; Printer edits the same settings as theirs in Impose & Sewing Options. Every
+ * other imposition setting has one home: gatherings, page range, blanks and flyleaves in the
+ * Signatures dialog, the rest (marks and calibration among them) in Impose & Sewing Options.
  */
 export function PrintTab() {
-  const { locale, t } = useI18n();
+  const { locale, t, formatNumber } = useI18n();
   const cmdLabel = (label: string, ariaLabel?: string) => ribbonCmdProps(label, locale, ariaLabel);
   const showImposeControl = useImposeOptionsSpotlight();
   const {
     volumeSettings,
+    canTypeset,
     sheetsCurrent,
     refreshingView,
     held,
@@ -35,6 +37,7 @@ export function PrintTab() {
     requestExportPdf,
   } = useStudioShallow((s) => ({
     volumeSettings: s.volumeSettings,
+    canTypeset: s.capabilities.can_typeset,
     sheetsCurrent: isImposedViewCurrent(s),
     refreshingView: s.compileState === 'imposing' && s.canvasView === 'imposed',
     held: holdsOutputButtons(s),
@@ -57,18 +60,17 @@ export function PrintTab() {
       scrollLeftLabel={t('ribbon.scrollLeft')}
       scrollRightLabel={t('ribbon.scrollRight')}
     >
-      {/* Page & Paper opens from Design too; both panels stay mounted, so each launcher has its own id. */}
-      <QToolbarGroup
-        label={t('impose.group.sheet')}
-        disabled={disabled}
-        launcher={{
-          label: t('typeset.pagePaper'),
-          title: t('tip.pagePaper'),
-          icon: <FileText />,
-          testId: 'ribbon-impose-page-paper',
-          onClick: () => setPagePaperOpen(true),
-        }}
-      >
+      <QToolbarGroup label={t('impose.group.sheet')} disabled={disabled}>
+        {/* Design has the same command, under its own test id. */}
+        <QButton
+          variant="ribbon"
+          icon={<FileText />}
+          title={pagePaperTip({ t, formatNumber }, canTypeset ? volumeSettings?.layout : undefined)}
+          disabled={disabled}
+          testId="ribbon-impose-page-paper"
+          onClick={() => setPagePaperOpen(true)}
+          {...cmdLabel(t('typeset.pagePaper'))}
+        />
         <SheetControls
           imp={imp}
           bounds={volumeSettings?.bounds.imposition}

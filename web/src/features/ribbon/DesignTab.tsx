@@ -6,7 +6,7 @@ import styles from '@/components/studio.module.css';
 import { useI18n } from '@/i18n';
 import { languageName } from '@/i18n/languageName';
 import { resolveDefaultBookPagesTarget } from '@/features/bookPages/bookPagesModel';
-import { pageSizeLabel } from '@/features/printSummary';
+import { pagePaperTip } from '@/features/printSummary';
 import { isCompileCurrent } from '@/state/store/helpers';
 import { useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
 import {
@@ -121,11 +121,6 @@ export function DesignTab({ fontFamilies }: { fontFamilies: string[] }) {
 
   const disabled = !layout;
 
-  // The page size no longer shows on the ribbon, so its button names it.
-  const pagePaperTip = layout
-    ? `${t('tip.pagePaper')} · ${pageSizeLabel({ t, formatNumber }, layout)}`
-    : t('tip.pagePaper');
-
   const openBookPages = () => {
     const s = store.getState();
     setPageDesignTarget(
@@ -150,7 +145,7 @@ export function DesignTab({ fontFamilies }: { fontFamilies: string[] }) {
         <QButton
           variant="ribbon"
           icon={<FileText />}
-          title={pagePaperTip}
+          title={pagePaperTip({ t, formatNumber }, layout)}
           disabled={disabled}
           testId="ribbon-page-paper"
           onClick={() => setPagePaperOpen(true)}
@@ -288,7 +283,7 @@ export function DesignTab({ fontFamilies }: { fontFamilies: string[] }) {
           onClick={() => setBookOptionsOpen(true)}
           {...cmdLabel(t('typeset.bookOptions'))}
         />
-        {/* File has the same command; both tab panels stay mounted, so each needs its own id. */}
+        {/* File has the same command, under its own test id. */}
         <QButton
           variant="ribbon"
           icon={<Palette />}

@@ -110,6 +110,16 @@ record of finished work here. New features go in [docs/IDEAS.md](docs/IDEAS.md).
   paragraphs. Share the visibility walk between `quire-core` and the EPUB importer.
 - **Replace by number without a version.** `replace_text` with `only` or `skip` should require
   `expected_state_version`, or an agent can replace the wrong match.
+- **A search that only counts.** In a book with more than 100,000 chapters the counts can fill the whole
+  report, so the core says how many titles and blocks match (`samples_total`) and lists none of them. Ribbon
+  Find takes that for a failed read and shows nothing (`readChapterMatches` in `editReviewModel.ts`). Show the
+  counts, and read the open chapter on its own, as later pages already are.
+- **Unticking a change in a title reads the whole chapter.** A window that names blocks leaves the title out,
+  so the review asks for the chapter and pages through every matching paragraph (`windowOf` in
+  `editReviewModel.ts`, `useReviewSamples.ts`). The title is the first item, so read only that one.
+- **A group put back many times.** `$1$1$1…` marks the same characters again for each group, before the size
+  check can refuse the result (`lay_out` in `run_plan.rs`). Merge the ranges that overlap, or add up the
+  lengths first and refuse from the total.
 - **Tutorial: Skip step during a write.** A change still being written when the learner presses Skip step
   counts as the next step's work, so Repeat step there undoes both (`stepCheckpoints.ts`). The notice says
   so and Redo brings them back.
@@ -151,7 +161,7 @@ record of finished work here. New features go in [docs/IDEAS.md](docs/IDEAS.md).
 - **Low Memory navigation tests.** After Low Memory frees the sheets PDF, `studioStore.editing.test.ts` checks
   that a re-impose keeps the physical sheet, that Design lands on its page, and that Manuscript opens its
   chapter. A re-impose after a page turn, a scroll or a Quick Preview page is still untested.
-- **Studio first-visit bundle.** 1480.9 KiB, past the near-budget mark of 1445 KiB. The gate is 1520 KiB.
+- **Studio first-visit bundle.** 1481.1 KiB, past the near-budget mark of 1445 KiB. The gate is 1520 KiB.
 - **Error codes for a missing node.** `update_node`, `preview_chapter`, and sibling handlers return `invalid_input` instead of `SessionError::NodeNotFound` (`node_not_found`) for a missing node.
 - **Fixed to Fit re-anchor rounding.** Switching the page from Fixed to Fit re-anchors it with a rounding
   step. Pin the round trip in a test.

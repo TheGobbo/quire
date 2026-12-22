@@ -347,6 +347,9 @@
 }
 
 .toolbarTrack {
+  /* Selects and radios keep a hidden native input, placed absolutely. Without a containing block
+     here it escapes the scrolling track and widens the toolbar past its own edge. */
+  position: relative;
   display: flex;
   align-items: stretch;
   flex: 1 1 auto;
@@ -717,6 +720,14 @@
   gap: 8px;
   white-space: normal;
   line-height: 1.2;
+}
+
+/* A command that ends a heading is as tall as the fields under it, and takes no height there. */
+.sheetSectionHead > .sheetCmdBtn {
+  flex: none;
+  width: auto;
+  min-height: var(--q-action-h);
+  margin-block: calc((var(--q-leading-lg) - var(--q-action-h)) / 2);
 }
 
 .sheetCmdLabel {

@@ -53,8 +53,9 @@ export function useToolbarContext(): ToolbarContextValue {
  * sits outside the track so it never covers the commands it follows.
  *
  * When rendered with `variant="sheet"` (or inside `QToolbarVariantProvider variant="sheet"`),
- * groups render as ruled sections, commands in a 2-column 44px touch grid, inputs/selects with
- * visible labels, and trailing output commands in a pinned 56px sheet footer.
+ * groups render as ruled sections, commands in a 2-column 44px touch grid (or at the end of the
+ * heading when the group also holds fields), inputs/selects with visible labels, and trailing output
+ * commands in a pinned 56px sheet footer.
  */
 export function QToolbar({
   children,
@@ -451,6 +452,16 @@ export interface QToolbarGroupLauncher {
   onClick: () => void;
 }
 
+/** A full ribbon command, as opposed to a field or an icon button. */
+function isRibbonCommand(child: React.ReactNode): boolean {
+  return (
+    React.isValidElement<{ variant?: string }>(child) &&
+    typeof child.type === 'function' &&
+    (child.type as { displayName?: string }).displayName === 'QButton' &&
+    (child.props.variant === 'ribbon' || child.props.variant === 'ribbonPrimary')
+  );
+}
+
 export function QToolbarGroup({
   label,
   children,
@@ -479,26 +490,23 @@ export function QToolbarGroup({
 
   if (variant === 'sheet') {
     const kids = React.Children.toArray(children);
-    const allRibbonCommands =
-      kids.length > 0 &&
-      kids.every(
-        (child) =>
-          React.isValidElement<{ variant?: string }>(child) &&
-          typeof child.type === 'function' &&
-          (child.type as { displayName?: string }).displayName === 'QButton' &&
-          (child.props.variant === 'ribbon' || child.props.variant === 'ribbonPrimary'),
-      );
+    const commands = kids.filter(isRibbonCommand);
+    const fields = kids.filter((child) => !isRibbonCommand(child));
+    // A command among fields ends the heading, as a launcher does. In a row of its own it would push
+    // the fields and every section after them down, out of the part of the sheet that shows first.
+    const inHead = fields.length > 0 ? commands : [];
     return (
       <section
         className={styles.sheetSection}
         data-q-slot="sheet-group"
         data-disabled={disabled ? '' : undefined}
       >
-        {launcher ? (
+        {launcher || inHead.length > 0 ? (
           <div className={styles.sheetSectionHead}>
             <QSectionHeading ruled as="h3">
               {label}
             </QSectionHeading>
+            {inHead}
             {launcherButton(true)}
           </div>
         ) : (
@@ -507,10 +515,10 @@ export function QToolbarGroup({
           </QSectionHeading>
         )}
         <div
-          className={allRibbonCommands ? styles.sheetCmdGrid : styles.sheetFieldStack}
+          className={fields.length > 0 ? styles.sheetFieldStack : styles.sheetCmdGrid}
           data-q-slot="sheet-group-body"
         >
-          {children}
+          {fields.length > 0 ? fields : commands}
         </div>
       </section>
     );
