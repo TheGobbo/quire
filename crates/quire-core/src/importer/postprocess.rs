@@ -315,15 +315,21 @@ pub fn normalize_heading_compare(s: &str) -> String {
 
 /// Recognizes standalone typographic scene-break paragraphs such as `* * *`, `***`,
 /// `— — —`, `~~~`, `• • •`, `---`, or a lone asterism/ornament (`⁂`, `*`, `❦`, `✦`).
+///
+/// The length limit applies to the text as [`collapse_ws`] leaves it. Importers and exporters
+/// collapse different spaces before they ask, and they have to get the same answer: an exporter
+/// marks as text each line that an importer would take for a break.
 pub fn is_text_scene_break(plain: &str) -> bool {
-    let trimmed = plain.trim();
-    if trimmed.is_empty() || trimmed.len() > 40 {
-        return false;
-    }
+    let mut len = 0usize;
+    let mut after_space = false;
     let mut glyph_count = 0usize;
     let mut first_glyph: Option<char> = None;
-    for ch in trimmed.chars() {
+    for ch in plain.chars() {
+        if is_invisible_junk(ch) {
+            continue;
+        }
         if ch.is_whitespace() {
+            after_space = len > 0;
             continue;
         }
         if matches!(
@@ -345,6 +351,11 @@ pub fn is_text_scene_break(plain: &str) -> bool {
                 | '#'
                 | '+'
         ) {
+            len += usize::from(after_space) + ch.len_utf8();
+            after_space = false;
+            if len > 40 {
+                return false;
+            }
             if first_glyph.is_none() {
                 first_glyph = Some(ch);
             }
@@ -359,6 +370,18 @@ pub fn is_text_scene_break(plain: &str) -> bool {
                 first_glyph,
                 Some('⁂' | '⁑' | '⁎' | '*' | '❦' | '✦' | '✧' | '◊' | '§')
             ))
+}
+
+/// Whether `inlines` hold a ruby or a footnote at any depth. A line of ornaments that does is never
+/// a scene break, which could keep neither.
+pub fn has_ruby_or_footnote(inlines: &[Inline]) -> bool {
+    inlines.iter().any(|inline| match inline {
+        Inline::Ruby { .. } | Inline::Footnote(_) => true,
+        Inline::Emphasis(children) | Inline::Strong(children) => has_ruby_or_footnote(children),
+        Inline::Text(_) | Inline::Superscript(_) | Inline::Subscript(_) | Inline::LineBreak => {
+            false
+        }
+    })
 }
 
 pub fn is_toc_title(title: &str) -> bool {

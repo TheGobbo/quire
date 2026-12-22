@@ -3,7 +3,7 @@
 
 use quire_core::importer::ImportError;
 use quire_core::importer::budget::ImportContentBudget;
-use quire_core::importer::postprocess::collapse_ws;
+use quire_core::importer::postprocess::collapse_title_ws;
 use quire_core::model::Inline;
 
 use super::dom::{Dom, NodeId};
@@ -179,8 +179,8 @@ impl RubyText {
                 .push((std::mem::take(&mut self.base), std::mem::take(&mut self.rt)));
         }
         for (raw_base, raw_rt) in self.pairs {
-            let base = collapse_ws(&raw_base);
-            let annotation = collapse_ws(&raw_rt);
+            let base = collapse_title_ws(&raw_base);
+            let annotation = collapse_title_ws(&raw_rt);
             if !base.is_empty() && !annotation.is_empty() {
                 let mut count = 1usize;
                 let mut node = Inline::Ruby { base, annotation };

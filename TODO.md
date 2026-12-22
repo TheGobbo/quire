@@ -93,7 +93,11 @@ record of finished work here. New features go in [docs/IDEAS.md](docs/IDEAS.md).
     WebP chapters that do not pair after Word.
 - **Typing in an exported Word file.** No exported style names the style of the next paragraph (`w:next`), so
   Enter after a chapter title or a scene break starts another one. The import then takes every paragraph in
-  the scene-break style for a break and drops its words without a notice (`parser/paragraph.rs`).
+  the scene-break style for a break and drops its words without a notice, unless it has a ruby, a note or a
+  picture (`parser/paragraph.rs`).
+- **Vertical EPUBs that name no page direction.** Quire starts them bound on the left, and an export binds them
+  on the right (`export_binding` in `export/mod.rs`), as their text runs. Someone who wants the left gets the
+  right in the exported file. Start them on the right in `ProjectSource::book_defaults`, and drop the exception.
 - **Right-to-left alignment in Word files.** In a right-to-left paragraph, OOXML's `left` is the edge where
   lines start, which is the right-hand one. Quire writes and reads `left` and `right` as plain sides. Its own
   files come back unchanged, but LibreOffice shows their titles, subheadings and lists on the wrong side, and

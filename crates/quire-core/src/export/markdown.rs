@@ -14,7 +14,7 @@ use crate::model::{
 
 use super::{
     BoundedZipWriter, ExportBlock, ExportManuscriptArgs, ExportManuscriptFormat, ExportNode,
-    ManuscriptExportResult, canonical_export_image_mime_ext, charge_export_bytes,
+    ManuscriptExportResult, canonical_export_image_mime_ext, charge_export_bytes, export_binding,
     is_already_compressed_mime, is_export_horizontal_rtl, resolve_export_blocks,
     resolve_export_selection,
 };
@@ -744,7 +744,8 @@ fn build_frontmatter(
     title: &str,
     authors: &[String],
     language: Option<&str>,
-    direction: Option<&str>,
+    text_direction: Option<&str>,
+    page_direction: Option<PageDirection>,
     containerized: bool,
 ) -> String {
     let mut out = String::from("---\n");
@@ -764,8 +765,15 @@ fn build_frontmatter(
     if let Some(lang) = language.map(str::trim).filter(|s| !s.is_empty()) {
         let _ = writeln!(out, "language: {}", quote_yaml_scalar(lang));
     }
-    if let Some(line) = direction {
-        let _ = writeln!(out, "{line}");
+    if let Some(dir) = text_direction {
+        let _ = writeln!(out, "dir: {dir}");
+    }
+    if let Some(side) = page_direction {
+        let side = match side {
+            PageDirection::Ltr => "ltr",
+            PageDirection::Rtl => "rtl",
+        };
+        let _ = writeln!(out, "page-progression-direction: {side}");
     }
     let structure = if containerized { "parts" } else { "flat" };
     let _ = writeln!(out, "quire_structure: {structure}");
@@ -801,26 +809,26 @@ fn export_markdown_with_budget(
         .map(str::trim)
         .filter(|s| !s.is_empty());
     let containerized = has_containers(&selection.nodes);
-    // `dir` says how the text runs, and the binding follows it. A book that is only bound on the
-    // right says so with the key that Pandoc reads for EPUB.
-    let direction = if work.source_writing_mode == Some(SourceWritingMode::VerticalRl) {
-        Some("dir: vertical-rl")
-    } else if is_export_horizontal_rtl(work, selection.layout, lang) {
-        Some("dir: rtl")
-    } else if work.source_page_direction == Some(PageDirection::Rtl)
-        || selection.layout.page_direction == PageDirection::Rtl
-    {
-        Some("page-progression-direction: rtl")
+    let is_horizontal_rtl = is_export_horizontal_rtl(work, selection.layout, lang);
+    let text_direction = if work.source_writing_mode == Some(SourceWritingMode::VerticalRl) {
+        Some("vertical-rl")
+    } else if is_horizontal_rtl {
+        Some("rtl")
     } else {
         None
     };
+    // `dir` says how the text runs, and the binding follows it. A book that is bound on the other
+    // side says so with the key that Pandoc reads for EPUB.
+    let binding = export_binding(work, selection.layout, is_horizontal_rtl);
+    let page_direction = (!binding.follows_text).then_some(binding.side);
 
     let mut out = String::with_capacity(16 * 1024);
     out.push_str(&build_frontmatter(
         &title,
         &work.metadata.authors,
         lang,
-        direction,
+        text_direction,
+        page_direction,
         containerized,
     ));
     let mut initial_bytes = 0usize;
@@ -1695,32 +1703,41 @@ mod tests {
         );
     }
 
-    /// A book can be bound on the right and read left-to-right, as a translated manga does.
+    /// A book can be bound on the right and read left-to-right, as a translated manga does, or be
+    /// bound on the left and set in vertical lines.
     #[test]
     fn markdown_keeps_the_binding_apart_from_how_the_text_runs() {
+        const BOUND_LEFT: &str = "page-progression-direction: ltr";
         const BOUND_RIGHT: &str = "page-progression-direction: rtl";
-        for (language, binding, writing_mode, line) in [
-            ("en", PageDirection::Ltr, None, None),
+        let cases: [(_, _, _, &[&str]); 6] = [
+            ("en", PageDirection::Ltr, None, &[]),
             (
                 "en",
                 PageDirection::Rtl,
                 Some(SourceWritingMode::HorizontalLtr),
-                Some(BOUND_RIGHT),
+                &[BOUND_RIGHT],
             ),
-            ("ja", PageDirection::Rtl, None, Some(BOUND_RIGHT)),
+            ("ja", PageDirection::Rtl, None, &[BOUND_RIGHT]),
             (
                 "ja",
                 PageDirection::Rtl,
                 Some(SourceWritingMode::VerticalRl),
-                Some("dir: vertical-rl"),
+                &["dir: vertical-rl"],
+            ),
+            (
+                "ja",
+                PageDirection::Ltr,
+                Some(SourceWritingMode::VerticalRl),
+                &["dir: vertical-rl", BOUND_LEFT],
             ),
             (
                 "ar",
                 PageDirection::Rtl,
                 Some(SourceWritingMode::HorizontalRtl),
-                Some("dir: rtl"),
+                &["dir: rtl"],
             ),
-        ] {
+        ];
+        for (language, binding, writing_mode, lines) in cases {
             let mut work = Work {
                 tree: vec![LiteraryNode {
                     id: NodeId(1),
@@ -1737,14 +1754,18 @@ mod tests {
             work.metadata.title = "Bound".into();
             work.metadata.language = Some(language.into());
 
-            // The file that the book came from says where the spine is, or its layout does.
-            let by_source = Project::from_work(work.clone());
-            let mut by_layout = Project::from_work(Work {
-                source_page_direction: None,
-                ..work.clone()
-            });
-            by_layout.volumes[0].layout.page_direction = binding;
-            for project in [by_source, by_layout] {
+            // The side comes from the file that the book came from, or from its layout. A layout on
+            // the left is also where a book starts, so there only the file can bind vertical text.
+            let mut projects = vec![Project::from_work(work.clone())];
+            if !lines.contains(&BOUND_LEFT) {
+                let mut by_layout = Project::from_work(Work {
+                    source_page_direction: None,
+                    ..work.clone()
+                });
+                by_layout.volumes[0].layout.page_direction = binding;
+                projects.push(by_layout);
+            }
+            for project in projects {
                 let exported = export_markdown(
                     &project,
                     &ExportManuscriptArgs::new(ExportManuscriptFormat::Markdown),
@@ -1755,7 +1776,7 @@ mod tests {
                     .lines()
                     .filter(|l| l.starts_with("dir:") || l.starts_with("page-progression"))
                     .collect();
-                assert_eq!(found, Vec::from_iter(line), "{language} {binding:?}");
+                assert_eq!(found, lines, "{language} {binding:?}");
                 let reimported = MarkdownImporter.import(&exported.bytes).expect("reimport");
                 crate::testkit::book_diff::assert_same_book(&work, &reimported);
             }

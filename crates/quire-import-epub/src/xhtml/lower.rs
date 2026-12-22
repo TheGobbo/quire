@@ -36,7 +36,7 @@ use quire_core::importer::budget::{
     ImportContentBudget, ImportWarningLog, MAX_IMPORT_PATH_BYTES, short_path,
 };
 use quire_core::importer::postprocess::{
-    is_text_scene_break, normalize_inlines, strip_leading_list_bullet,
+    has_ruby_or_footnote, is_text_scene_break, normalize_inlines, strip_leading_list_bullet,
 };
 use quire_core::importer::zip_io::resolve_href;
 use quire_core::model::{Block, Inline, LastLineMeasure, OrderedListStyle, TextDirection};
@@ -1966,7 +1966,7 @@ impl Lowerer<'_, '_> {
                     for i in &cleaned {
                         i.plain_text(&mut plain);
                     }
-                    if !literal && is_text_scene_break(&plain) {
+                    if !literal && is_text_scene_break(&plain) && !has_ruby_or_footnote(&cleaned) {
                         self.push_block(Block::SceneBreak, None);
                     } else {
                         self.push_block(Block::aligned_paragraph(cleaned, align), css_cls);

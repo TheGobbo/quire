@@ -22,7 +22,7 @@ use crate::parser::{DocxStats, RunParserEnv, parse_paragraph_inlines_in_note};
 use crate::styles::StyleSheet;
 
 /// Longest footnote or endnote ID kept, in UTF-8 bytes (`L5`/`L8`).
-const MAX_NOTE_ID_BYTES: usize = 64;
+pub(crate) const MAX_NOTE_ID_BYTES: usize = 64;
 
 /// Pre-parsed footnote or endnote definition with precomputed budget metrics so repeated
 /// `w:footnoteReference` / `w:endnoteReference` occurrences can charge `ImportContentBudget`

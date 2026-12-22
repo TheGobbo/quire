@@ -26,11 +26,11 @@ use zip::{CompressionMethod, DateTime, ZipWriter};
 use crate::archive::MAX_ARCHIVE_TOTAL_BYTES;
 use crate::diagnostics::StructuredWarning;
 use crate::error::SessionError;
-use crate::importer::postprocess::{collapse_title_ws, is_text_scene_break};
+use crate::importer::postprocess::is_text_scene_break;
 use crate::model::{
     AssetId, Block, Caption, ImagePlacement, ImageSpec, Inline, LayoutSpec, LiteraryNode, NodeId,
-    NodeKind, Project, QUIRE_VERSION, SourceWritingMode, TextDirection, Work, image_source_caption,
-    is_rtl_language,
+    NodeKind, PageDirection, Project, QUIRE_VERSION, SourceWritingMode, TextDirection, Work,
+    image_source_caption, is_rtl_language,
 };
 use crate::policy::MAX_SAFE_FILENAME_LEN;
 
@@ -628,13 +628,12 @@ pub(crate) fn inlines_plain_text(inlines: &[Inline]) -> String {
     s
 }
 
-/// Whether an importer would take a paragraph with this text for a scene break. Importers collapse
-/// its spaces first, so a line too long to be a break here can be short enough there.
+/// Whether an importer would take a paragraph with this text for a scene break.
 pub(crate) fn reads_back_as_scene_break(inlines: &[Inline]) -> bool {
     let mut plain = inlines_plain_text(inlines);
     // The XML writers leave these characters out.
     plain.retain(is_valid_xml_char);
-    is_text_scene_break(&collapse_title_ws(&plain))
+    is_text_scene_break(&plain)
 }
 
 /// Returns `true` when the first visible text run of a list item starts with a bullet glyph
@@ -673,6 +672,40 @@ pub(crate) fn is_export_horizontal_rtl(
     work.source_writing_mode == Some(SourceWritingMode::HorizontalRtl)
         || layout.text_direction == TextDirection::Rtl
         || (!is_vertical_rl && lang.is_some_and(is_rtl_language))
+}
+
+/// The side of the spine in an exported file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ExportBinding {
+    pub(crate) side: PageDirection,
+    /// Whether the way the text runs already puts the spine there: on the right for vertical-rl and
+    /// horizontal RTL text, else on the left. A file has to name any other side.
+    pub(crate) follows_text: bool,
+}
+
+/// Resolves the side of the spine (shared across EPUB, DOCX and Markdown): the one that the book
+/// prints with. Vertical-rl text whose source names no side is the exception. Quire prints it in
+/// horizontal lines and so starts it on the left, but the file keeps the vertical ones.
+pub(crate) fn export_binding(
+    work: &Work,
+    layout: &LayoutSpec,
+    is_horizontal_rtl: bool,
+) -> ExportBinding {
+    let is_vertical_rl = work.source_writing_mode == Some(SourceWritingMode::VerticalRl);
+    let text_side = if is_vertical_rl || is_horizontal_rtl {
+        PageDirection::Rtl
+    } else {
+        PageDirection::Ltr
+    };
+    let side = if is_vertical_rl && work.source_page_direction.is_none() {
+        text_side
+    } else {
+        layout.page_direction
+    };
+    ExportBinding {
+        side,
+        follows_text: side == text_side,
+    }
 }
 
 /// Charges `len` uncompressed bytes against a running export budget, aborting with
@@ -888,6 +921,7 @@ pub(crate) fn is_already_compressed_mime(mime: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::importer::postprocess::{collapse_title_ws, collapse_ws};
 
     #[test]
     fn bounded_zip_writer_enforces_byte_limit() {
@@ -899,19 +933,31 @@ mod tests {
         assert!(matches!(err, SessionError::ProjectArchiveFull { .. }));
     }
 
-    /// An importer sees the text that the XML writer wrote, after it collapses the spaces.
+    /// An importer sees the text that the XML writer wrote, after it collapses the spaces. Some
+    /// importers keep typographic spaces and some do not.
     #[test]
     fn a_paragraph_reads_back_as_a_scene_break_when_its_written_text_does() {
-        let mut only_once_collapsed = 0;
+        let mut only_short_once_collapsed = 0;
         for glyph in ["*", "§", "❦", "—", "a"] {
             for count in 0..=15 {
                 for gap in [
-                    "", " ", "  ", "\t \t", "\u{a0}", "\u{3000}", "\u{b}", "\0", "\u{feff}",
+                    "",
+                    " ",
+                    "  ",
+                    "\t \t",
+                    "\u{a0}",
+                    "\u{2009}\u{a0}",
+                    "\u{3000}",
+                    "\u{b}",
+                    "\0",
+                    "\u{feff}",
                 ] {
                     let typed = vec![glyph; count].join(gap);
-                    let read = collapse_title_ws(&escape_xml_text(&typed));
-                    let is_break = is_text_scene_break(&read);
-                    only_once_collapsed += usize::from(is_break && !is_text_scene_break(&typed));
+                    let written = escape_xml_text(&typed);
+                    let is_break = is_text_scene_break(&collapse_ws(&written));
+                    let with_typed_spaces = is_text_scene_break(&collapse_title_ws(&written));
+                    assert_eq!(with_typed_spaces, is_break, "{typed:?}");
+                    only_short_once_collapsed += usize::from(is_break && typed.len() > 40);
                     let text = Inline::Text(typed.clone());
                     for inlines in [vec![text.clone()], vec![Inline::Emphasis(vec![text])]] {
                         assert_eq!(reads_back_as_scene_break(&inlines), is_break, "{typed:?}");
@@ -919,7 +965,10 @@ mod tests {
                 }
             }
         }
-        assert!(only_once_collapsed > 20, "{only_once_collapsed}");
+        assert!(
+            only_short_once_collapsed > 20,
+            "{only_short_once_collapsed}"
+        );
 
         // A note keeps the line in the book, on both sides.
         let note = Inline::Footnote(vec![Inline::Text("*".into())]);

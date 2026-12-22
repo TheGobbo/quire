@@ -8,7 +8,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::io::Read;
 
 use quick_xml::Reader;
-use quick_xml::events::Event;
+use quick_xml::events::{BytesStart, Event};
 use zip::ZipArchive;
 
 use quire_core::diagnostics::StructuredWarning;
@@ -22,9 +22,9 @@ use quire_core::importer::{ImportError, ImportStructureReason};
 use quire_core::model::{AssetStore, Block, Inline, OrderedListStyle, TextAlign};
 use quire_core::policy::MAX_NESTING_DEPTH;
 
-use crate::notes::NoteMap;
+use crate::notes::{MAX_NOTE_ID_BYTES, NoteMap};
 use crate::numbering::{NumberingTable, NumberingTracker};
-use crate::opc::{ContentTypes, RelMap, attr_value, local_name, skip_subtree};
+use crate::opc::{ContentTypes, RelMap, attr_id, attr_value, local_name, skip_subtree};
 use crate::styles::{QuireStyle, StyleSheet, parse_ooxml_bool};
 
 use fields::{ActiveField, flush_unterminated_fields};
@@ -66,7 +66,8 @@ pub(crate) struct DocxStats {
     pub(crate) ltr_paragraphs: usize,
     pub(crate) sect_bidi: bool,
     pub(crate) sect_vertical_rl: bool,
-    pub(crate) sect_rtl_gutter: bool,
+    /// Whether a section puts the gutter on the right, or `None` when no section says.
+    pub(crate) sect_rtl_gutter: Option<bool>,
     pub(crate) dir_rtl_seen: bool,
 }
 
@@ -81,6 +82,11 @@ impl DocxStats {
         } else if self.lang_counts.len() < MAX_DISTINCT_LANGS {
             self.lang_counts.insert(trimmed.to_string(), 1);
         }
+    }
+
+    /// One section with the gutter on the right is enough to bind the book there.
+    fn record_rtl_gutter(&mut self, on: bool) {
+        self.sect_rtl_gutter = Some(on || self.sect_rtl_gutter == Some(true));
     }
 
     pub(crate) fn dominant_language(&self) -> Option<String> {
@@ -212,12 +218,16 @@ impl<'a, R: Read + std::io::Seek> DocxParseContext<'a, R> {
         }
     }
 
+    /// The text of the note that the reference `e` names, or `None` with a warning when it names
+    /// none.
     fn resolve_note_ref(
         &mut self,
         is_endnote: bool,
-        id: &str,
+        e: &BytesStart<'_>,
     ) -> Result<Option<Vec<Inline>>, ImportError> {
-        if id.is_empty() || matches!(id, "-1" | "0") {
+        // No note has an empty ID.
+        let id = attr_id(e, b"id", MAX_NOTE_ID_BYTES)?.unwrap_or_default();
+        if matches!(id.as_str(), "-1" | "0") {
             return Ok(None);
         }
         let map = if is_endnote {
@@ -225,18 +235,22 @@ impl<'a, R: Read + std::io::Seek> DocxParseContext<'a, R> {
         } else {
             self.footnotes
         };
-        if let Some(note) = map.get(id) {
+        if let Some(note) = map.get(&id) {
             self.content_budget.add_inlines(1 + note.inline_count)?;
             self.content_budget.add_words(note.word_count)?;
             self.content_budget.add_text_bytes(note.text_bytes)?;
             Ok(Some(note.inlines.clone()))
         } else {
             let path_s = short_path(self.part_path).into_owned();
-            let id_s = short_path(id).into_owned();
             let kind = if is_endnote { "endnote" } else { "footnote" };
+            let name = if id.is_empty() {
+                id
+            } else {
+                format!(" '{id}'")
+            };
             self.warnings.push_structured_with(|| {
                 StructuredWarning::general(format!(
-                    "{path_s}: unresolved {kind} reference '{id_s}' was omitted"
+                    "{path_s}: unresolved {kind} reference{name} was omitted"
                 ))
             });
             Ok(None)
@@ -490,10 +504,8 @@ fn parse_sect_pr(
                     skip_subtree(reader, depth, part_path, content_budget)?;
                 } else if loc == b"bidi" && parse_ooxml_bool(attr_value(&e, b"val")?.as_deref()) {
                     stats.sect_bidi = true;
-                } else if loc == b"rtlGutter"
-                    && parse_ooxml_bool(attr_value(&e, b"val")?.as_deref())
-                {
-                    stats.sect_rtl_gutter = true;
+                } else if loc == b"rtlGutter" {
+                    stats.record_rtl_gutter(parse_ooxml_bool(attr_value(&e, b"val")?.as_deref()));
                 } else if loc == b"textDirection"
                     && attr_value(&e, b"val")?
                         .as_deref()
@@ -515,10 +527,8 @@ fn parse_sect_pr(
                 let loc = local_name(e.name().into_inner());
                 if loc == b"bidi" && parse_ooxml_bool(attr_value(&e, b"val")?.as_deref()) {
                     stats.sect_bidi = true;
-                } else if loc == b"rtlGutter"
-                    && parse_ooxml_bool(attr_value(&e, b"val")?.as_deref())
-                {
-                    stats.sect_rtl_gutter = true;
+                } else if loc == b"rtlGutter" {
+                    stats.record_rtl_gutter(parse_ooxml_bool(attr_value(&e, b"val")?.as_deref()));
                 } else if loc == b"textDirection"
                     && attr_value(&e, b"val")?
                         .as_deref()

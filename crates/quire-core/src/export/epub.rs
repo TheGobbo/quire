@@ -13,7 +13,7 @@ use crate::model::{
 use super::{
     BoundedZipWriter, ExportBlock, ExportManuscriptArgs, ExportManuscriptFormat, ExportNode,
     FNV1A_64_OFFSET, ManuscriptExportResult, canonical_export_image_mime_ext, charge_export_bytes,
-    escape_xml_attr, escape_xml_text, fnv1a_64_update, is_already_compressed_mime,
+    escape_xml_attr, escape_xml_text, export_binding, fnv1a_64_update, is_already_compressed_mime,
     is_export_horizontal_rtl, list_item_starts_with_literal_bullet, push_xml_text,
     reads_back_as_scene_break, resolve_export_blocks, resolve_export_selection,
     resolve_modified_utc,
@@ -1011,15 +1011,12 @@ fn export_epub_with_budget(
     let is_vertical_rl = work.source_writing_mode == Some(SourceWritingMode::VerticalRl);
     let is_horizontal_rtl = is_export_horizontal_rtl(work, selection.layout, lang_opt);
     let dir = if is_horizontal_rtl { "rtl" } else { "ltr" };
-    let effective_ppd = if is_horizontal_rtl
-        || is_vertical_rl
-        || work.source_page_direction == Some(PageDirection::Rtl)
-        || selection.layout.page_direction == PageDirection::Rtl
-    {
-        Some(PageDirection::Rtl)
-    } else {
-        work.source_page_direction
-    };
+    let binding = export_binding(work, selection.layout, is_horizontal_rtl);
+    // Left is what readers assume, so it is written only to keep or to contradict something.
+    let page_direction = (binding.side == PageDirection::Rtl
+        || !binding.follows_text
+        || work.source_page_direction.is_some())
+    .then_some(binding.side);
 
     let mut ctx = EpubBuildCtx {
         work,
@@ -1061,7 +1058,7 @@ fn export_epub_with_budget(
         lang,
         &modified_utc,
         work.source_writing_mode,
-        effective_ppd,
+        page_direction,
         &ctx.chapters,
         &ctx.images,
     );

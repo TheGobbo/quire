@@ -145,14 +145,19 @@ fn decode_id(raw: &str, max_bytes: usize, trim: bool) -> Option<String> {
     (!id.is_empty() && id.len() <= max_bytes).then_some(id)
 }
 
-/// Finds an attribute by local name on a `quick-xml` start/empty tag, as written in the file.
-fn raw_attr<'a>(
-    e: &'a BytesStart<'_>,
-    wanted_local: &[u8],
-) -> Result<Option<Cow<'a, str>>, ImportError> {
+/// Finds an attribute on a `quick-xml` start/empty tag, as written in the file. A name with a
+/// prefix has to match whole (`r:id` is not `w:id`), and one without matches under any prefix.
+fn raw_attr<'a>(e: &'a BytesStart<'_>, wanted: &[u8]) -> Result<Option<Cow<'a, str>>, ImportError> {
+    let has_prefix = wanted.contains(&b':');
     for attr in e.attributes().with_checks(false) {
         let attr = attr.map_err(|err| ImportError::Parse(format!("XML attribute error: {err}")))?;
-        if local_name(attr.key.as_ref()) == wanted_local {
+        let key: &str = attr.key.as_ref();
+        let name = if has_prefix {
+            key.as_bytes()
+        } else {
+            local_name(key)
+        };
+        if name == wanted {
             return Ok(Some(attr.value));
         }
     }
@@ -207,25 +212,12 @@ pub(crate) fn attr_id_trimmed(
     Ok(raw.and_then(|raw| decode_id(&raw, max_bytes, true)))
 }
 
-/// Reads an attribute matching an exact `prefix:local` or `local` name (for `r:id` vs `w:id`).
-pub(crate) fn attr_value_qualified(
-    e: &BytesStart<'_>,
-    wanted_prefix: Option<&[u8]>,
-    wanted_local: &[u8],
-) -> Result<Option<String>, ImportError> {
-    for attr in e.attributes().with_checks(false) {
-        let attr = attr.map_err(|err| ImportError::Parse(format!("XML attribute error: {err}")))?;
-        let key = attr.key.as_ref().as_bytes();
-        let (pref, loc) = match key.iter().rposition(|&b| b == b':') {
-            Some(idx) => (Some(&key[..idx]), &key[idx + 1..]),
-            None => (None, key),
-        };
-        if loc == wanted_local && (wanted_prefix.is_none() || pref == wanted_prefix) {
-            return Ok(Some(decode_bounded_attr(
-                attr.value.as_ref(),
-                MAX_ATTR_VALUE_BYTES,
-                false,
-            )));
+/// Reads the ID of a relationship, as [`attr_id`] does, from the first of `names` that the tag has.
+/// When that one is no ID, the names after it do not stand in for it.
+pub(crate) fn rel_id(e: &BytesStart<'_>, names: &[&[u8]]) -> Result<Option<String>, ImportError> {
+    for name in names {
+        if let Some(raw) = raw_attr(e, name)? {
+            return Ok(decode_id(&raw, MAX_REL_ID_BYTES, false));
         }
     }
     Ok(None)
@@ -497,8 +489,15 @@ fn record_relationship(e: &BytesStart<'_>, map: &mut RelMap) -> Result<(), Impor
     if !map.by_id.contains_key(&id) && map.by_id.len() >= MAX_RELS {
         return Ok(());
     }
-    let Some(raw_target) = attr_value(e, b"Target")? else {
+    let Some(written) = raw_attr(e, b"Target")? else {
         return Ok(());
+    };
+    // A part of a target could name another file. One too long to decode is kept as it is written,
+    // which is more than any path may have, so `resolve_opc_target` refuses it.
+    let raw_target = if written.len() > MAX_ATTR_VALUE_BYTES {
+        truncate_str_bytes(&written, MAX_ATTR_VALUE_BYTES).to_string()
+    } else {
+        decode_bounded_attr(&written, MAX_ATTR_VALUE_BYTES, false)
     };
     let rel_type = attr_value_capped(e, b"Type", 256)?.unwrap_or_default();
     let target_mode = attr_value_capped(e, b"TargetMode", 32)?.unwrap_or_default();
@@ -936,6 +935,51 @@ mod tests {
                     assert_eq!(attr_id(&spaced, b"id", max_bytes).expect("attribute"), None);
                 }
             }
+        }
+    }
+
+    /// The first name that the tag has decides, also when what it holds is no ID.
+    #[test]
+    fn a_relationship_id_comes_from_one_attribute() {
+        // It starts with "r1", and only its end is past the part that a value is cut to.
+        let too_long = format!("r1&#{}50;", "0".repeat(MAX_ATTR_VALUE_BYTES));
+        let names: [&[u8]; 3] = [b"r:id", b"relid", b"id"];
+        for (attributes, expected) in [
+            (r#"r:id="r1" o:relid="r2" id="r3""#, Some("r1")),
+            (r#"id="r3" o:relid="r2" r:id="r1""#, Some("r1")),
+            (r#"w:id="r3" o:relid="r&#50;""#, Some("r2")),
+            (r#"o:id="r3""#, Some("r3")),
+            (r#"r:id="" o:relid="r2""#, None),
+            (&format!(r#"r:id="{too_long}" o:relid="r2""#), None),
+            (r#"r:embed="r1""#, None),
+            ("", None),
+        ] {
+            let tag = format!("v:imagedata {attributes}");
+            let tag = BytesStart::from_content(tag, "v:imagedata".len());
+            let id = rel_id(&tag, &names).expect("attribute");
+            assert_eq!(id.as_deref(), expected, "{attributes:.80}");
+        }
+    }
+
+    /// The same holds for the file that a relationship points at: a part of its path is no path.
+    #[test]
+    fn a_relationship_target_is_read_whole_or_refused() {
+        for (end, expected) in [
+            ("", Some("word/media/a.png")),
+            ("&#46;bak", Some("word/media/a.png.bak")),
+            (&format!("&#{}46;bak", "0".repeat(4_096)), None),
+            (&"&#46;bak".repeat(600), None),
+            (&".bak".repeat(600), None),
+        ] {
+            let tag = format!(r#"Relationship Id="r1" Target="media/a.png{end}""#);
+            let tag = BytesStart::from_content(tag, "Relationship".len());
+            let mut map = RelMap::default();
+            record_relationship(&tag, &mut map).expect("relationship");
+            let RelTarget::Internal(target) = &map.by_id["r1"].target else {
+                panic!("expected a file in the package");
+            };
+            let path = resolve_opc_target("word", target);
+            assert_eq!(path.ok().as_deref(), expected, "{end:.80}");
         }
     }
 }

@@ -2,6 +2,7 @@
 
 use std::io::Cursor;
 
+use quire_core::importer::postprocess::collapse_title_ws;
 use quire_core::model::{
     AssetStore, Block, ImagePlacement, ImageRotation, ImageSpec, Inline, LiteraryNode, NodeId,
     NodeKind, OrderedListStyle, PageDirection, Project, SourceWritingMode, TextAlign, Work,
@@ -388,12 +389,12 @@ pub fn right_to_left() -> Project {
     Project::from_work(work)
 }
 
-/// A book bound on the right whose text does not run from right to left: a translated manga, or a
-/// Japanese novel set in columns.
-pub fn bound_on_the_right(language: &str, writing_mode: SourceWritingMode) -> Project {
+/// A book bound on a side that its text does not say: a translated manga, or a Japanese novel set
+/// in columns.
+pub fn bound_on(side: PageDirection, language: &str, writing_mode: SourceWritingMode) -> Project {
     let work = Work {
         metadata: WorkMetadata {
-            title: "The Spine on the Right".into(),
+            title: "The Side of the Spine".into(),
             authors: vec!["Ada Lovelace".into()],
             language: Some(language.into()),
             identifier: None,
@@ -419,7 +420,7 @@ pub fn bound_on_the_right(language: &str, writing_mode: SourceWritingMode) -> Pr
                 vec![para(vec![text("The last line.")])],
             ),
         ],
-        source_page_direction: Some(PageDirection::Rtl),
+        source_page_direction: Some(side),
         source_writing_mode: Some(writing_mode),
         next_node_id: Some(3),
         ..Work::default()
@@ -428,14 +429,31 @@ pub fn bound_on_the_right(language: &str, writing_mode: SourceWritingMode) -> Pr
 }
 
 /// Paragraphs of ornaments between scene breaks, with every spacing that an importer evens out.
-/// Some of them are short enough for a scene break only after that.
+/// Some of them are short enough for a scene break only after that. Each also stands under a ruby
+/// and beside a note, in plain and in nested styles.
 pub fn ornament_paragraphs() -> Project {
     let mut blocks = vec![para(vec![text("Before.")])];
     for glyph in ["*", "§", "❦", "—"] {
         for count in 1..=14 {
-            for gap in ["", " ", "  ", "    ", "\t", " \u{a0} ", "\u{3000}"] {
-                let line = text(&vec![glyph; count].join(gap));
-                blocks.extend([Block::SceneBreak, para(vec![line])]);
+            for gap in [
+                "", " ", "  ", "    ", "\t", "\u{a0}", " \u{a0} ", "\u{2009}", "\u{3000}",
+            ] {
+                let line = vec![glyph; count].join(gap);
+                // The words under a ruby have no other spaces than these in any import.
+                let ruby = Inline::Ruby {
+                    base: collapse_title_ws(&line),
+                    annotation: "flowers".into(),
+                };
+                let note = Inline::Footnote(vec![text("Flowers.")]);
+                for content in [
+                    vec![text(&line)],
+                    vec![Inline::Strong(vec![Inline::Emphasis(vec![text(&line)])])],
+                    vec![ruby.clone()],
+                    vec![Inline::Strong(vec![Inline::Emphasis(vec![ruby])])],
+                    vec![Inline::Emphasis(vec![text(&line)]), note],
+                ] {
+                    blocks.extend([Block::SceneBreak, para(content)]);
+                }
             }
             let mut lines = vec![text(glyph)];
             for _ in 1..count {
@@ -548,15 +566,19 @@ pub fn all() -> Vec<(&'static str, Project)> {
         ("right-to-left", right_to_left()),
         (
             "right-bound",
-            bound_on_the_right("en", SourceWritingMode::HorizontalLtr),
+            bound_on(PageDirection::Rtl, "en", SourceWritingMode::HorizontalLtr),
         ),
         (
             "right-bound-japanese",
-            bound_on_the_right("ja", SourceWritingMode::HorizontalLtr),
+            bound_on(PageDirection::Rtl, "ja", SourceWritingMode::HorizontalLtr),
         ),
         (
             "vertical",
-            bound_on_the_right("ja", SourceWritingMode::VerticalRl),
+            bound_on(PageDirection::Rtl, "ja", SourceWritingMode::VerticalRl),
+        ),
+        (
+            "left-bound-vertical",
+            bound_on(PageDirection::Ltr, "ja", SourceWritingMode::VerticalRl),
         ),
         ("no-language", no_language()),
         ("untitled-picture-chapter", untitled_picture_chapter()),

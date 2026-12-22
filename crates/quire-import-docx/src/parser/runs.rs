@@ -6,7 +6,9 @@ use quick_xml::events::Event;
 
 use quire_core::edit::normalize_inlines as merge_inlines;
 use quire_core::importer::budget::{ImportContentBudget, ImportWarningLog, format_bounded_display};
-use quire_core::importer::postprocess::{collapse_ws, normalize_inlines as trim_inlines};
+use quire_core::importer::postprocess::{
+    collapse_title_ws, collapse_ws, normalize_inlines as trim_inlines,
+};
 use quire_core::importer::{ImportError, ImportStructureReason};
 use quire_core::model::{Block, Inline};
 use quire_core::policy::MAX_NESTING_DEPTH;
@@ -18,7 +20,7 @@ use super::fields::{
 use super::media::{parse_drawing, parse_pict};
 use super::{AltContentFrame, DocxParseContext, DocxStats, RunParserEnv, handled_alt_counter};
 use crate::opc::{
-    RelTarget, attr_id, attr_value, attr_value_qualified, decode_xml_ref, local_name, skip_subtree,
+    RelTarget, attr_id, attr_value, decode_xml_ref, local_name, rel_id, skip_subtree,
 };
 use crate::styles::{MAX_STYLE_ID_BYTES, RawRunProps, VertAlign};
 
@@ -149,16 +151,14 @@ pub(super) fn parse_run<R: Read + std::io::Seek>(
                     }
                     b"footnoteReference" => {
                         if !field_suppresses_output(&ctx.field_stack)
-                            && let Some(id) = attr_value(&e, b"id")?
-                            && let Some(inls) = ctx.resolve_note_ref(false, &id)?
+                            && let Some(inls) = ctx.resolve_note_ref(false, &e)?
                         {
                             raw_pieces.push(RunPiece::Footnote(inls));
                         }
                     }
                     b"endnoteReference" => {
                         if !field_suppresses_output(&ctx.field_stack)
-                            && let Some(id) = attr_value(&e, b"id")?
-                            && let Some(inls) = ctx.resolve_note_ref(true, &id)?
+                            && let Some(inls) = ctx.resolve_note_ref(true, &e)?
                         {
                             raw_pieces.push(RunPiece::Footnote(inls));
                         }
@@ -235,16 +235,14 @@ pub(super) fn parse_run<R: Read + std::io::Seek>(
                     }
                     b"footnoteReference" => {
                         if !field_suppresses_output(&ctx.field_stack)
-                            && let Some(id) = attr_value(&e, b"id")?
-                            && let Some(inls) = ctx.resolve_note_ref(false, &id)?
+                            && let Some(inls) = ctx.resolve_note_ref(false, &e)?
                         {
                             raw_pieces.push(RunPiece::Footnote(inls));
                         }
                     }
                     b"endnoteReference" => {
                         if !field_suppresses_output(&ctx.field_stack)
-                            && let Some(id) = attr_value(&e, b"id")?
-                            && let Some(inls) = ctx.resolve_note_ref(true, &id)?
+                            && let Some(inls) = ctx.resolve_note_ref(true, &e)?
                         {
                             raw_pieces.push(RunPiece::Footnote(inls));
                         }
@@ -479,7 +477,7 @@ fn parse_ruby(
             _ => {}
         }
     }
-    Ok((collapse_ws(&base), collapse_ws(&rt)))
+    Ok((collapse_title_ws(&base), collapse_title_ws(&rt)))
 }
 
 pub(super) fn extract_omath_text(
@@ -661,7 +659,7 @@ pub(crate) fn parse_paragraph_inlines_in_note(
                         stats.track_insertions = stats.track_insertions.saturating_add(1);
                     }
                     b"hyperlink" => {
-                        if let Some(rid) = attr_value_qualified(&e, Some(b"r"), b"id")?
+                        if let Some(rid) = rel_id(&e, &[b"r:id"])?
                             && let Some(rel) = env.rels.by_id.get(&rid)
                             && matches!(rel.target, RelTarget::External(_))
                         {
@@ -910,12 +908,4 @@ pub(super) fn count_non_footnote_inline_nodes(inlines: &[Inline]) -> usize {
             | Inline::LineBreak => 1,
         })
         .sum()
-}
-
-pub(super) fn inlines_have_footnotes(inlines: &[Inline]) -> bool {
-    inlines.iter().any(|inl| match inl {
-        Inline::Footnote(_) => true,
-        Inline::Emphasis(children) | Inline::Strong(children) => inlines_have_footnotes(children),
-        _ => false,
-    })
 }

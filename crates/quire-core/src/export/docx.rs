@@ -22,11 +22,12 @@ use crate::model::{
 };
 
 use super::{
-    BoundedZipWriter, ExportBlock, ExportManuscriptArgs, ExportManuscriptFormat, ExportNode,
-    ManuscriptExportResult, canonical_export_image_mime_ext, charge_export_bytes, escape_xml_attr,
-    escape_xml_text, is_already_compressed_mime, is_export_horizontal_rtl,
-    list_item_starts_with_literal_bullet, push_xml_text, reads_back_as_scene_break,
-    resolve_export_blocks, resolve_export_selection, resolve_modified_utc,
+    BoundedZipWriter, ExportBinding, ExportBlock, ExportManuscriptArgs, ExportManuscriptFormat,
+    ExportNode, ManuscriptExportResult, canonical_export_image_mime_ext, charge_export_bytes,
+    escape_xml_attr, escape_xml_text, export_binding, is_already_compressed_mime,
+    is_export_horizontal_rtl, list_item_starts_with_literal_bullet, push_xml_text,
+    reads_back_as_scene_break, resolve_export_blocks, resolve_export_selection,
+    resolve_modified_utc,
 };
 
 const MM_TO_TWIPS: f64 = 56.6929133858;
@@ -1386,7 +1387,7 @@ fn build_sect_pr_xml(
     layout: &LayoutSpec,
     is_rtl: bool,
     is_vertical_rl: bool,
-    is_rtl_page_dir: bool,
+    binding: ExportBinding,
 ) -> String {
     let pg_w =
         ((layout.trim_width_mm * MM_TO_TWIPS).round() as u32).clamp(1440, MAX_DOCX_PAGE_TWIPS);
@@ -1404,7 +1405,7 @@ fn build_sect_pr_xml(
         ((layout.margin_outer_mm * MM_TO_TWIPS).round() as u32).clamp(144, max_h_mar.max(144));
     // These are the margins of page 1, which `SETTINGS_XML` swaps on even pages. Page 1 has the
     // spine on its left, or on its right in a book bound on the right, as in print.
-    let (mar_left, mar_right) = match layout.page_direction {
+    let (mar_left, mar_right) = match binding.side {
         PageDirection::Ltr => (mar_inner, mar_outer),
         PageDirection::Rtl => (mar_outer, mar_inner),
     };
@@ -1415,10 +1416,10 @@ fn build_sect_pr_xml(
         ""
     };
     let bidi_xml = if is_rtl { "<w:bidi/>" } else { "" };
-    let rtl_gutter_xml = if is_rtl_page_dir {
-        "<w:rtlGutter/>"
-    } else {
-        ""
+    let rtl_gutter_xml = match binding.side {
+        PageDirection::Rtl => "<w:rtlGutter/>",
+        PageDirection::Ltr if !binding.follows_text => "<w:rtlGutter w:val=\"0\"/>",
+        PageDirection::Ltr => "",
     };
 
     format!(
@@ -1462,10 +1463,7 @@ fn export_docx_with_budget(
         .filter(|s| !s.is_empty());
     let is_rtl = is_export_horizontal_rtl(work, selection.layout, lang);
     let is_vertical_rl = work.source_writing_mode == Some(SourceWritingMode::VerticalRl);
-    let is_rtl_page_dir = is_rtl
-        || is_vertical_rl
-        || work.source_page_direction == Some(PageDirection::Rtl)
-        || selection.layout.page_direction == PageDirection::Rtl;
+    let binding = export_binding(work, selection.layout, is_rtl);
     let ruby_lid = lang.unwrap_or("ja-JP").to_string();
     let body_w_mm = (selection.layout.trim_width_mm
         - selection.layout.margin_inner_mm
@@ -1520,7 +1518,7 @@ fn export_docx_with_budget(
         ctx.svg_placeholder_rel_id.as_deref(),
         has_footnotes,
     );
-    let sect_pr_xml = build_sect_pr_xml(ctx.layout, is_rtl, is_vertical_rl, is_rtl_page_dir);
+    let sect_pr_xml = build_sect_pr_xml(ctx.layout, is_rtl, is_vertical_rl, binding);
 
     let mut zip = BoundedZipWriter::with_limit(max_total_bytes);
     zip.write_deflated("[Content_Types].xml", content_types.as_bytes())?;
@@ -2568,12 +2566,18 @@ mod tests {
                         assert_eq!(document.contains(mark), from_the_right, "{context} {mark}");
                     }
 
-                    // The file that the book came from says where the spine is, or its layout does.
-                    let [mut by_source, mut by_layout] = [left_bound.clone(), left_bound.clone()];
-                    let work = by_source.work_mut().expect("manuscript");
+                    // The layout has the last word, whatever the file that the book came from says.
+                    let mut rebound = left_bound.clone();
+                    let work = rebound.work_mut().expect("manuscript");
                     work.source_page_direction = Some(PageDirection::Rtl);
+                    let (rebound_parts, rebound_section) = export(&rebound);
+                    assert!(rebound_parts == left_parts, "{context}");
+                    assert_eq!(rebound_section, left_section, "{context}");
+
+                    let mut by_layout = left_bound.clone();
                     by_layout.volumes[0].layout.page_direction = PageDirection::Rtl;
-                    for right_bound in [by_source, by_layout] {
+                    rebound.volumes[0].layout.page_direction = PageDirection::Rtl;
+                    for right_bound in [by_layout, rebound] {
                         let (right_parts, right_section) = export(&right_bound);
                         assert!(right_parts == left_parts, "{context}");
                         for section in [&left_section, &right_section] {

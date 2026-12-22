@@ -7,8 +7,8 @@ use quick_xml::events::{BytesStart, Event};
 use quire_core::edit::normalize_inlines as merge_inlines;
 use quire_core::importer::budget::format_bounded_display;
 use quire_core::importer::postprocess::{
-    collapse_title_ws, collapse_ws, is_text_scene_break, normalize_inlines as trim_inlines,
-    strip_leading_list_bullet,
+    collapse_title_ws, collapse_ws, has_ruby_or_footnote, is_text_scene_break,
+    normalize_inlines as trim_inlines, strip_leading_list_bullet,
 };
 use quire_core::importer::{ImportError, ImportStructureReason};
 use quire_core::model::{Block, Inline, TAB_STOP_COLUMNS, TextAlign};
@@ -16,15 +16,15 @@ use quire_core::policy::MAX_NESTING_DEPTH;
 
 use super::fields::{FieldKind, classify_field_instr, count_field, field_suppresses_output};
 use super::runs::{
-    count_non_footnote_inline_nodes, extract_omath_text, inlines_have_footnotes,
-    inlines_plain_text, inlines_plain_text_without_footnotes, parse_run,
+    count_non_footnote_inline_nodes, extract_omath_text, inlines_plain_text,
+    inlines_plain_text_without_footnotes, parse_run,
 };
 use super::{
     AltContentFrame, DocxListInfo, DocxParseContext, ParsedItem, ParsedParagraph,
     PendingDeletedMarkPara, flush_pending_deleted_mark_para, flush_pending_drop_cap,
     handled_alt_counter, parse_sect_pr,
 };
-use crate::opc::{RelTarget, attr_id, attr_value, attr_value_qualified, local_name, skip_subtree};
+use crate::opc::{RelTarget, attr_id, attr_value, local_name, rel_id, skip_subtree};
 use crate::styles::{
     MAX_STYLE_ID_BYTES, QuireStyle, RawParagraphProps, RawRunProps, ResolvedParagraphStyle,
     apply_p_pr_tag,
@@ -128,7 +128,10 @@ pub(super) fn parse_body_paragraph<R: Read + std::io::Seek>(
 
     let is_bidi = eff_p_pr.bidi.unwrap_or(false);
     let quire_style = resolved.quire_style;
-    if matches!(quire_style, Some(QuireStyle::SceneBreak)) && raw.images.is_empty() {
+    if matches!(quire_style, Some(QuireStyle::SceneBreak))
+        && raw.images.is_empty()
+        && !has_ruby_or_footnote(&raw.inlines)
+    {
         flush_pending_deleted_mark_para(ctx, items)?;
         flush_pending_drop_cap(ctx, items);
         ctx.content_budget.add_blocks(1)?;
@@ -401,8 +404,8 @@ pub(super) fn parse_body_paragraph<R: Read + std::io::Seek>(
         && !resolved.is_caption
         && !matches!(effective_quire_style, Some(QuireStyle::LiteralParagraph))
         && raw.images.is_empty()
-        && !inlines_have_footnotes(&inlines)
         && is_text_scene_break(&plain)
+        && !has_ruby_or_footnote(&inlines)
     {
         ctx.content_budget.add_blocks(1)?;
         items.push(ParsedItem::SceneBreak);
@@ -618,7 +621,7 @@ pub(super) fn parse_raw_paragraph<R: Read + std::io::Seek>(
                         ctx.stats.track_insertions = ctx.stats.track_insertions.saturating_add(1);
                     }
                     b"hyperlink" => {
-                        if let Some(rid) = attr_value_qualified(&e, Some(b"r"), b"id")?
+                        if let Some(rid) = rel_id(&e, &[b"r:id"])?
                             && let Some(rel) = ctx.rels.by_id.get(&rid)
                             && matches!(rel.target, RelTarget::External(_))
                         {

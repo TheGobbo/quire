@@ -469,10 +469,10 @@ impl Importer for DocxImporter {
         } else {
             None
         };
-        let source_page_direction = if stats.sect_vertical_rl || stats.sect_rtl_gutter || is_rtl {
-            Some(PageDirection::Rtl)
-        } else {
-            None
+        let source_page_direction = match stats.sect_rtl_gutter {
+            Some(true) => Some(PageDirection::Rtl),
+            Some(false) => Some(PageDirection::Ltr),
+            None => (stats.sect_vertical_rl || is_rtl).then_some(PageDirection::Rtl),
         };
 
         let work = Work {

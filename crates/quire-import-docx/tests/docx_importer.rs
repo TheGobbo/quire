@@ -3038,6 +3038,51 @@ fn docx_roundtrip_preserves_vertical_rl_and_rtl_page_direction() {
     }
 }
 
+/// A section can bind vertical text on the left. One that names no side is bound on the right.
+#[test]
+fn docx_vertical_book_keeps_the_side_it_is_bound_on() {
+    use quire_core::export::docx::export_docx;
+    use quire_core::export::{ExportManuscriptArgs, ExportManuscriptFormat};
+    use quire_core::model::{Project, SourceWritingMode};
+    use quire_core::testkit::book_diff::assert_same_book;
+
+    let section =
+        |gutter: &str| format!(r#"<w:sectPr><w:textDirection w:val="tbRl"/>{gutter}</w:sectPr>"#);
+    for (gutters, side) in [
+        ([""; 2], PageDirection::Rtl),
+        ([r#"<w:rtlGutter/>"#; 2], PageDirection::Rtl),
+        ([r#"<w:rtlGutter w:val="0"/>"#; 2], PageDirection::Ltr),
+        ([r#"<w:rtlGutter w:val="false"/>"#, ""], PageDirection::Ltr),
+        (
+            [r#"<w:rtlGutter/>"#, r#"<w:rtlGutter w:val="0"/>"#],
+            PageDirection::Rtl,
+        ),
+    ] {
+        let mut builder = DocxBuilder::new();
+        builder.set_core_props(Some("Neko"), None, Some("ja"));
+        builder.set_styles(standard_styles_xml());
+        let [first, last] = gutters.map(section);
+        let docx = builder.build_with_body(&format!(
+            r#"<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>One</w:t></w:r></w:p>
+            <w:p><w:pPr>{first}</w:pPr><w:r><w:t>First section.</w:t></w:r></w:p>
+            <w:p><w:r><w:t>Last section.</w:t></w:r></w:p>{last}"#
+        ));
+        let work = DocxImporter.import(&docx).expect("import docx");
+        assert_eq!(work.source_page_direction, Some(side), "{gutters:?}");
+        assert_eq!(
+            work.source_writing_mode,
+            Some(SourceWritingMode::VerticalRl)
+        );
+
+        let project = Project::from_work(work.clone());
+        assert_eq!(project.volumes[0].layout.page_direction, side);
+        let args = ExportManuscriptArgs::new(ExportManuscriptFormat::Docx);
+        let exported = export_docx(&project, &args).expect("export docx");
+        let reimported = DocxImporter.import(&exported.bytes).expect("reimport docx");
+        assert_same_book(&work, &reimported);
+    }
+}
+
 /// A book bound on the right can read from left to right, as a translated manga does. The side of
 /// the spine sets the margins and leaves the text as it is.
 #[test]
@@ -4390,6 +4435,139 @@ fn docx_lists_pictures_and_notes_with_ids_too_long_to_keep_never_stand_for_anoth
     }
 }
 
+/// A picture that names no usable relationship is reported once. It never takes the picture of the
+/// relationship that its ID only starts with.
+#[test]
+fn docx_pictures_without_a_usable_id_are_reported_once() {
+    // An ID that starts with one the document has. Its end is past the part that a value is cut to.
+    let too_long = |id: &str| format!("{id}&#{}50;", "0".repeat(4_096));
+    let long = too_long("r1");
+    let drawing = |blips: &str| {
+        format!(
+            r#"<w:drawing><wp:inline><wp:docPr id="1" descr="A map&#10;&#10;of the coast"/><a:graphic><a:graphicData><pic:pic><pic:blipFill>{blips}</pic:blipFill></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing>"#
+        )
+    };
+    let unnamed = |blip: &str| format!(r#"<w:drawing><wp:inline>{blip}</wp:inline></w:drawing>"#);
+    let vml = |data: &str| format!(r#"<w:pict><v:shape>{data}</v:shape></w:pict>"#);
+    let svg =
+        |id: &str| format!(r#"<a:extLst><a:ext><asvg:svgBlip r:embed="{id}"/></a:ext></a:extLst>"#);
+    let (map, blip, data) = (
+        Some("A map of the coast"),
+        Some("a:blip"),
+        Some("v:imagedata"),
+    );
+    for (picture, reported) in [
+        (drawing(r#"<a:blip r:embed="r1"/>"#), None),
+        (drawing(r#"<a:blip/>"#), map),
+        (drawing(r#"<a:blip r:embed=""/>"#), map),
+        (drawing(r#"<a:blip r:embed="" r:link=""/>"#), map),
+        (drawing(&format!(r#"<a:blip r:embed="{long}"/>"#)), map),
+        (drawing(&format!(r#"<a:blip r:link="{long}"/>"#)), map),
+        (
+            drawing(&format!(r#"<a:blip r:embed="">{}</a:blip>"#, svg(&long))),
+            map,
+        ),
+        // One that can be used is enough.
+        (
+            drawing(&format!(r#"<a:blip r:embed="r1">{}</a:blip>"#, svg(""))),
+            None,
+        ),
+        (
+            drawing(&format!(r#"<a:blip r:embed="">{}</a:blip>"#, svg("r1"))),
+            None,
+        ),
+        (unnamed(r#"<a:blip/>"#), blip),
+        (unnamed(r#"<a:blip r:embed=""/>"#), blip),
+        (vml(r#"<v:imagedata r:id="r1"/>"#), None),
+        (vml(r#"<v:imagedata o:relid="r1"/>"#), None),
+        (vml(r#"<v:imagedata/>"#), data),
+        (vml(r#"<v:imagedata r:id=""/>"#), data),
+        (
+            vml(r#"<v:imagedata r:id="" o:title="Coast"/>"#),
+            Some("Coast"),
+        ),
+        (vml(&format!(r#"<v:imagedata r:id="{long}"/>"#)), data),
+        (vml(&format!(r#"<v:imagedata o:relid="{long}"/>"#)), data),
+    ] {
+        let mut builder = DocxBuilder::new();
+        builder.add_entry("word/media/other.png", tiny_png());
+        builder.add_doc_rel("r1", TRANS_IMAGE_REL, "media/other.png", false);
+        let docx = builder.build_with_body(&format!(
+            r#"<w:p><w:r><w:t>Before.</w:t></w:r></w:p><w:p><w:r>{picture}</w:r></w:p>"#
+        ));
+        let work = DocxImporter.import(&docx).expect("import docx");
+        let pictures = work.tree[0]
+            .blocks
+            .iter()
+            .filter(|b| matches!(b, Block::Image { .. }))
+            .count();
+        assert_eq!(pictures, usize::from(reported.is_none()), "{picture:.300}");
+        let missing: Vec<&str> = work
+            .structured_import_warnings
+            .iter()
+            .filter_map(|w| match &w.detail {
+                Some(WarningDetail::ImportMissingImage { image_path, .. }) => {
+                    Some(image_path.as_str())
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(missing, Vec::from_iter(reported), "{picture:.300}");
+    }
+}
+
+/// The same holds for the notes: a reference without a usable ID takes no other note, and says so.
+#[test]
+fn docx_note_references_without_a_usable_id_are_reported_once() {
+    let long = format!("1&#{}50;", "0".repeat(4_096));
+    for (kind, rel, id, expected) in [
+        ("footnote", TRANS_FOOTNOTES_REL, "1", None),
+        ("footnote", TRANS_FOOTNOTES_REL, "", Some("footnote")),
+        ("footnote", TRANS_FOOTNOTES_REL, &long, Some("footnote")),
+        ("endnote", TRANS_ENDNOTES_REL, "1", None),
+        ("endnote", TRANS_ENDNOTES_REL, "", Some("endnote")),
+        ("endnote", TRANS_ENDNOTES_REL, &long, Some("endnote")),
+        // The separators that Word adds are no notes.
+        ("footnote", TRANS_FOOTNOTES_REL, "0", Some("")),
+        ("endnote", TRANS_ENDNOTES_REL, "-1", Some("")),
+    ] {
+        let mut builder = DocxBuilder::new();
+        builder.add_entry(
+            "word/notes.xml",
+            format!(
+                r#"<w:{kind}s xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:{kind} w:id="1"><w:p><w:r><w:t>Another note.</w:t></w:r></w:p></w:{kind}></w:{kind}s>"#
+            ),
+        );
+        builder.add_doc_rel("rNotes", rel, "notes.xml", false);
+        let docx = builder.build_with_body(&format!(
+            r#"<w:p><w:r><w:t>Text</w:t></w:r><w:r><w:{kind}Reference w:id="{id}"/></w:r></w:p>"#
+        ));
+        let work = DocxImporter.import(&docx).expect("import docx");
+        let plain = if expected.is_none() {
+            "Text[Another note.]"
+        } else {
+            "Text"
+        };
+        let Block::Paragraph { content, .. } = &work.tree[0].blocks[0] else {
+            panic!("expected a paragraph: {:?}", work.tree);
+        };
+        assert_eq!(collect_plain(content), plain, "{kind} {id:.40}");
+        let unresolved: Vec<&String> = work
+            .import_warnings
+            .iter()
+            .filter(|w| w.contains("unresolved"))
+            .collect();
+        match expected {
+            Some(kind) if !kind.is_empty() => {
+                let message = format!("unresolved {kind} reference was omitted");
+                assert_eq!(unresolved.len(), 1, "{unresolved:?}");
+                assert!(unresolved[0].ends_with(&message), "{unresolved:?}");
+            }
+            _ => assert!(unresolved.is_empty(), "{unresolved:?}"),
+        }
+    }
+}
+
 #[test]
 fn seeded_docx_paragraph_and_run_sequences_import_without_panic() {
     use quire_core::testkit::run_seeded;
@@ -4926,6 +5104,61 @@ fn docx_scene_breaks_round_trip_with_any_glyph() {
             .expect("export docx");
             let reimported = DocxImporter.import(&exported.bytes).expect("reimport docx");
             assert_same_book(&work, &reimported);
+        }
+    }
+}
+
+/// A line of ornaments is a scene break only when that loses nothing. With a ruby or a note it stays
+/// a paragraph, also in a file that marks it as a break or does not mark it as text.
+#[test]
+fn docx_ornaments_with_a_ruby_or_a_note_are_never_a_scene_break() {
+    let flowers = ["\u{2766}"; 9].join("\u{a0}");
+    let run = |props: &str, text: &str| {
+        format!(r#"<w:r><w:rPr>{props}</w:rPr><w:t xml:space="preserve">{text}</w:t></w:r>"#)
+    };
+    let note = r#"<w:r><w:footnoteReference w:id="1"/></w:r>"#;
+    for style in ["Normal", "QuireSceneBreak"] {
+        for props in ["", "<w:b/>", "<w:b/><w:i/>"] {
+            let styled = |inline: Inline| match props {
+                "" => inline,
+                "<w:b/>" => Inline::Strong(vec![inline]),
+                _ => Inline::Strong(vec![Inline::Emphasis(vec![inline])]),
+            };
+            for line in ["\u{2766}", "* * *", &flowers] {
+                let ruby = format!(
+                    r#"<w:r><w:rPr>{props}</w:rPr><w:ruby><w:rt><w:r><w:t>flowers</w:t></w:r></w:rt><w:rubyBase><w:r><w:t>{line}</w:t></w:r></w:rubyBase></w:ruby></w:r>"#
+                );
+                let noted = run(props, line) + note;
+                let ruby_block = Block::paragraph(vec![styled(Inline::Ruby {
+                    base: line.into(),
+                    annotation: "flowers".into(),
+                })]);
+                let noted_block = Block::paragraph(vec![
+                    styled(Inline::Text(line.into())),
+                    Inline::Footnote(vec![Inline::Text("Kept.".into())]),
+                ]);
+                for (content, expected) in [
+                    (run(props, line), Block::SceneBreak),
+                    (ruby, ruby_block),
+                    (noted, noted_block),
+                ] {
+                    let mut builder = DocxBuilder::new();
+                    builder.set_styles(&format!(
+                        r#"{}<w:style w:type="paragraph" w:styleId="QuireSceneBreak"><w:name w:val="Quire Scene Break"/></w:style>"#,
+                        standard_styles_xml()
+                    ));
+                    builder.add_entry(
+                        "word/footnotes.xml",
+                        r#"<w:footnotes xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:footnote w:id="1"><w:p><w:r><w:t>Kept.</w:t></w:r></w:p></w:footnote></w:footnotes>"#,
+                    );
+                    builder.add_doc_rel("rNotes", TRANS_FOOTNOTES_REL, "footnotes.xml", false);
+                    let docx = builder.build_with_body(&format!(
+                        r#"<w:p><w:r><w:t>Before.</w:t></w:r></w:p><w:p><w:pPr><w:pStyle w:val="{style}"/></w:pPr>{content}</w:p>"#
+                    ));
+                    let work = DocxImporter.import(&docx).expect("import docx");
+                    assert_eq!(work.tree[0].blocks[1..], [expected], "{style} {content}");
+                }
+            }
         }
     }
 }

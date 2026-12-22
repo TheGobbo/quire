@@ -2134,6 +2134,48 @@ fn deepest_document_citing_a_note_file_imports_on_a_one_mebibyte_stack() {
     );
 }
 
+/// A line of ornaments is a scene break only when that loses nothing. With a ruby or a note it stays
+/// a paragraph, also when nothing in the file marks it as text.
+#[test]
+fn ornaments_with_a_ruby_or_a_note_are_never_a_scene_break() {
+    let flowers = ["\u{2766}"; 9].join("\u{a0}");
+    for tags in [&[][..], &["strong"], &["strong", "em"]] {
+        let open: String = tags.iter().map(|t| format!("<{t}>")).collect();
+        let close: String = tags.iter().rev().map(|t| format!("</{t}>")).collect();
+        let styled = |inline: Inline| match tags.len() {
+            0 => inline,
+            1 => Inline::Strong(vec![inline]),
+            _ => Inline::Strong(vec![Inline::Emphasis(vec![inline])]),
+        };
+        for line in ["\u{2766}", "* * *", &flowers] {
+            let ruby = Block::paragraph(vec![styled(Inline::Ruby {
+                base: line.into(),
+                annotation: "flowers".into(),
+            })]);
+            let noted = Block::paragraph(vec![
+                styled(Inline::Text(line.into())),
+                Inline::Footnote(vec![Inline::Text("Kept.".into())]),
+            ]);
+            for (content, expected) in [
+                (format!("{open}{line}{close}"), Block::SceneBreak),
+                (
+                    format!("{open}<ruby>{line}<rt>flowers</rt></ruby>{close}"),
+                    ruby,
+                ),
+                (
+                    format!(r##"{open}{line}{close}<a epub:type="noteref" href="#n">1</a>"##),
+                    noted,
+                ),
+            ] {
+                let blocks = import_chapter_blocks(&format!(
+                    r#"<p>Before.</p><p>{content}</p><p>After.</p><aside epub:type="footnote" id="n"><p>Kept.</p></aside>"#
+                ));
+                assert_eq!(blocks[1], expected, "{content}");
+            }
+        }
+    }
+}
+
 #[test]
 fn a_ruby_the_note_never_closes_ends_with_the_note() {
     // `</p>` and `</aside>` close the ruby, so the note is indexed and the text after it is
