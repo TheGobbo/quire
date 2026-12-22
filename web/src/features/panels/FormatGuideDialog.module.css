@@ -1,0 +1,57 @@
+.guide {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: start;
+  gap: var(--q-space-6);
+  color: var(--q-ink-secondary);
+  font-size: var(--q-text-md);
+  line-height: var(--q-leading-md);
+  overflow-wrap: anywhere;
+}
+
+.imports {
+  flex: 3 1 26rem;
+}
+
+.exports {
+  flex: 2 1 18rem;
+}
+
+.guide h3 {
+  margin: 0 0 var(--q-space-3);
+  padding-bottom: var(--q-space-2);
+  border-bottom: var(--q-border-w) solid var(--q-border-subtle);
+  font: var(--q-weight-display) var(--q-text-lg) / var(--q-leading-lg) var(--q-font-display);
+  color: var(--q-ink-primary);
+}
+
+.guide p,
+.guide dd {
+  margin: 0;
+}
+
+.imports dl {
+  margin: var(--q-space-3) 0 0;
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: var(--q-space-2) var(--q-space-3);
+}
+
+.imports dl > div {
+  display: contents;
+}
+
+.imports dt,
+.exports h4 {
+  color: var(--q-accent);
+  font-size: inherit;
+  font-weight: var(--q-weight-strong);
+}
+
+.exports h4 {
+  margin: 0 0 var(--q-space-1);
+}
+
+.exports p + h4 {
+  margin-top: var(--q-space-4);
+}

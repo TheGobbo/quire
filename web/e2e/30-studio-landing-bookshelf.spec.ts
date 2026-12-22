@@ -1,8 +1,11 @@
+import { SUPPORTED_LOCALES } from '../src/i18n/registry';
 import { expect, nativeLibraryEntries, type Page, test } from './test';
 import { buildSampleEpub } from './fixtures';
 import {
   beginFirstLesson,
   chooseExport,
+  expectBackLayerReleased,
+  openOptionsSection,
   closeTutorialGuide,
   openStudio,
   openTab,
@@ -273,6 +276,36 @@ async function expectNoDuplicateTitles(page: Page, where: string) {
 }
 
 test.describe('Studio landing bookshelf', () => {
+  test('the Format Guide opens from search and protects Settings from shortcuts and file drops', async ({ page }) => {
+    await openStudio(page, DESKTOP);
+    const id = (name: string) => page.getByTestId(name);
+    const guide = id('welcome-format-guide');
+    await page.keyboard.press('Control+k');
+    await id('command-palette-input').fill('Format Guide');
+    await id('command-palette-input').press('Enter');
+    await expect(guide).toBeVisible();
+    await expect(id('command-palette')).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    await expect(guide).toHaveCount(0);
+
+    await id('btn-settings').click();
+    await openOptionsSection(page, 'help', 'settings-dialog');
+    const button = id('settings-format-guide');
+    await button.click();
+    await expect(guide).toBeVisible();
+    await page.keyboard.press('Control+k');
+    await expect(id('command-palette')).toHaveCount(0);
+    await dispatchFileDrag(page, 'welcome-format-guide', 'dragover', sampleDrop());
+    await dispatchFileDrag(page, 'welcome-format-guide', 'drop', sampleDrop());
+    await page.keyboard.press('Escape');
+    await expect(guide).toHaveCount(0);
+    await expect(button).toBeFocused();
+    await expect(id('options-section-help')).toHaveAttribute('aria-selected', 'true');
+    await page.keyboard.press('Escape');
+    await expect(id('settings-dialog')).toHaveCount(0);
+    await expect(id('welcome-dropzone')).toHaveAttribute('data-landing-state', 'first-visit');
+  });
+
   test('one drop on the Import card starts exactly one import', async ({ page }, testInfo) => {
     // Browser: every import sends one worker command. Native: every import uploads one file.
     // Two handlers owning the drop (the card and the window) would each import the same
@@ -666,7 +699,7 @@ test.describe('Studio landing bookshelf', () => {
     };
 
     await openStudio(page, DESKTOP);
-    for (const locale of ['en', 'de', 'fr', 'pt-BR', 'es']) {
+    for (const { code: locale } of SUPPORTED_LOCALES) {
       await page.evaluate((l) => window.localStorage.setItem('quire.locale', l), locale);
       await page.reload();
       await expect(page.getByTestId('welcome-format-guide-toggle')).toBeVisible();
@@ -687,7 +720,7 @@ test.describe('Studio landing bookshelf', () => {
     await expect(toggle).toBeFocused();
 
     const ids = await seedShelf(page, testInfo.project.name, 2);
-    for (const locale of ['en', 'de', 'fr', 'pt-BR', 'es']) {
+    for (const { code: locale } of SUPPORTED_LOCALES) {
       await page.evaluate((l) => window.localStorage.setItem('quire.locale', l), locale);
       await writeTutorialRecord(page, { bookId: ids[0]!, step: 3, status: 'active' });
       await expectNameHoldsText('welcome-tutorial-resume', locale);
@@ -893,7 +926,7 @@ test.describe('Studio landing bookshelf', () => {
       expect(report.offCentreControls, `${where}: alignment`).toEqual([]);
     };
     await openStudio(page, DESKTOP);
-    const viewports = [DESKTOP, TABLET, NARROW_TABLET, PHONE, SMALL_PHONE];
+    const viewports = [DESKTOP, COMPACT, TABLET, NARROW_TABLET, PHONE, SMALL_PHONE];
     for (const vp of viewports) {
       await page.setViewportSize(vp);
       await expectClean(`first visit @ ${vp.width}`);
@@ -901,9 +934,28 @@ test.describe('Studio landing bookshelf', () => {
     }
     await page.setViewportSize(DESKTOP);
     await seedShelf(page, testInfo.project.name, 2);
-    for (const vp of viewports) {
-      await page.setViewportSize(vp);
-      await expectClean(`shelf @ ${vp.width}`);
+    const button = page.getByTestId('welcome-format-guide-toggle');
+    const guide = page.getByTestId('welcome-format-guide');
+    for (const { code: locale } of SUPPORTED_LOCALES) {
+      await page.evaluate((l) => localStorage.setItem('quire.locale', l), locale);
+      await page.reload();
+      await expect(page.getByTestId('welcome-dropzone')).toHaveAttribute('data-landing-state', 'shelf');
+      for (const vp of viewports) {
+        await page.setViewportSize(vp);
+        await expect(button).toBeInViewport({ ratio: 1 });
+        const count = page.getByTestId('welcome-shelf-usage');
+        expect(await count.evaluate((el) => el.scrollWidth - el.clientWidth), `${locale} count @ ${vp.width}`).toBeLessThanOrEqual(1);
+        await expectClean(`${locale} shelf @ ${vp.width}`);
+      }
+      await page.setViewportSize(PHONE);
+      await button.click();
+      await expect(guide).toBeVisible();
+      await expect(guide).toContainText('.docx');
+      await expect(guide).toContainText('Typst');
+      await page.keyboard.press('Escape');
+      await expect(guide).toHaveCount(0);
+      await expect(button).toBeFocused();
+      await expectBackLayerReleased(page);
     }
   });
 

@@ -1,11 +1,15 @@
+import { SUPPORTED_LOCALES } from '../src/i18n/registry';
 import { expect, type Page, test } from './test';
 import { buildSampleEpub, buildSamplePdf, extractZipEntries } from './fixtures';
 import {
+  dismissVisibleNotices,
+  expectBackLayerReleased,
   importEpubFromWelcome,
   importPdfFromWelcome,
   openStudio,
   openTab,
   readDownloadBuffer,
+  settleRibbon,
 } from './helpers';
 
 interface AuditReport {
@@ -18,6 +22,7 @@ interface AuditReport {
 }
 
 async function auditLayout(page: Page): Promise<AuditReport> {
+  await settleRibbon(page);
   return page.evaluate(() => {
     const bridge = (window as unknown as { __quireAgent: { auditLayout: () => AuditReport } })
       .__quireAgent;
@@ -52,6 +57,13 @@ test.describe('Exit Doors manuscript export (EPUB, DOCX, Markdown, Typst)', () =
       paragraphsPerChapter: 4,
     });
     await importEpubFromWelcome(page, 'exit-doors-proof.epub', sample, 'Exit Doors Proof');
+
+    await page.keyboard.press('Control+k');
+    await page.getByTestId('command-palette-input').fill('Format Guide');
+    await page.getByTestId('palette-item-format-guide').click();
+    await expect(page.getByTestId('welcome-format-guide')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('welcome-format-guide')).toBeHidden();
 
     // 1. Open from File ribbon and export Clean EPUB 3.3.
     await openTab(page, 'file');
@@ -398,4 +410,52 @@ test.describe('Exit Doors manuscript export (EPUB, DOCX, Markdown, Typst)', () =
 
     await page.emulateMedia({ reducedMotion: 'no-preference' });
   });
+});
+
+test.describe('Format help on touch screens', () => {
+  test.use({ hasTouch: true });
+
+  for (const { code: locale } of SUPPORTED_LOCALES) {
+    test(`DOCX and its Format Guide keep the selection and fit at each width in ${locale}`, async ({ page }) => {
+      await page.addInitScript((code) => localStorage.setItem('quire.locale', code), locale);
+      await page.emulateMedia({ reducedMotion: 'reduce' });
+      await openStudio(page, { width: 1366, height: 768 });
+      const title = 'Format Guide';
+      await importEpubFromWelcome(page, 'guide.epub', buildSampleEpub({ title, chapters: 2 }), title);
+      await dismissVisibleNotices(page);
+      const id = (name: string) => page.getByTestId(name);
+      await openTab(page, 'file');
+      await id('ribbon-export').click();
+      await id('export-format-docx').click();
+      const note = id('export-manuscript-note');
+      await expect(note).toContainText('PDF');
+      await expect(note).toContainText('Typst');
+      const button = id('export-manuscript-format-guide');
+      const guide = id('welcome-format-guide');
+      for (const width of [1366, 1024, 390]) {
+        await page.setViewportSize({ width, height: width === 390 ? 844 : 768 });
+        for (const theme of ['light', 'dark']) {
+          await page.evaluate((value) => { document.documentElement.dataset.theme = value; }, theme);
+          const where = `${locale} ${theme} at ${width}`;
+          await expect(button).toBeInViewport({ ratio: 1 });
+          await expect(id('export-manuscript-submit')).toBeInViewport({ ratio: 1 });
+          await expect(note).toBeInViewport({ ratio: 1 });
+          expectCleanAudit(await auditLayout(page), `export ${where}`);
+          await button.click();
+          await expect(guide).toBeVisible();
+          await expect(guide.getByRole('heading', { level: 3 })).toHaveCount(2);
+          await expect(guide).toContainText('LibreOffice');
+          expectCleanAudit(await auditLayout(page), `guide ${where}`);
+          if (width === 390 && theme === 'dark') await page.goBack();
+          else await page.keyboard.press('Escape');
+          await expect(guide).toHaveCount(0);
+          await expect(button).toBeFocused();
+          await expect(id('export-format-docx')).toHaveAttribute('aria-checked', 'true');
+        }
+      }
+      await page.keyboard.press('Escape');
+      await expect(id('export-manuscript-dialog')).toHaveCount(0);
+      await expectBackLayerReleased(page);
+    });
+  }
 });

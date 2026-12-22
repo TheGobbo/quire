@@ -14,12 +14,14 @@ record of finished work here. New features go in [docs/IDEAS.md](docs/IDEAS.md).
   `useBackDismiss.ts` adds the history entry back without a tap, which Chrome may skip.
 - **Chapter spacing test under load.** `spacingPractice.test.tsx` passed its 15-second limit while other
   builds ran. Profile it, and keep the same limit and coverage.
-- **E2E tests that measure during a resize.** `21-manuscript-bridges.spec.ts:558` and `:730`, and
-  `25-export-manuscript.spec.ts:323`, now and then measure the File tab in the frame that resizes it to
-  1024 px, and report a cut label that is whole two frames later. Wait first, as `settleRibbon` does in
-  `13-ribbon-layout.spec.ts`.
 
 ## After release
+
+- **Optional book layout in DOCX export.** Keep editable manuscript export as the default. Add an
+  opt-in `include_book_layout` mode with section headers and footers, `PAGE` and `TOC` fields, and
+  `oddPage` or `nextPage` chapter breaks. Mark optional front and end matter with `QuireGenerated*`
+  styles so reimport skips those pages. Allow for different pagination in Word and LibreOffice.
+  Check the tight MCP `tools/list` byte budget on both transports before exposing the option.
 
 - **Print files made during a reset.** On Local Native, Studio fetches a signature PDF, the signatures ZIP, a
   test print and the calibration sheet after the engine made them. A print settings reset that commits in

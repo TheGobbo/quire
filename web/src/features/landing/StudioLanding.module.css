@@ -63,7 +63,7 @@
 /* ---------- Head ---------- */
 .head {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-columns: minmax(min-content, 1fr) auto;
   align-items: center;
   gap: var(--q-space-2) var(--q-space-3);
 }
@@ -838,32 +838,6 @@
   align-items: center;
 }
 
-/* ---------- Format guide dialog ---------- */
-.guideList {
-  margin: 0;
-  display: grid;
-  grid-template-columns: max-content 1fr;
-  gap: var(--q-space-3) var(--q-space-4);
-}
-
-.guideRow {
-  display: contents;
-}
-
-.guideExt {
-  font-size: var(--q-text-md);
-  line-height: var(--q-leading-md);
-  font-weight: var(--q-weight-strong);
-  color: var(--q-ink-primary);
-}
-
-.guideDesc {
-  margin: 0;
-  font-size: var(--q-text-md);
-  line-height: var(--q-leading-md);
-  color: var(--q-ink-secondary);
-}
-
 /* ---------- Responsive ---------- */
 @media (max-width: 1100px) {
   .scroll {
@@ -946,6 +920,23 @@
   .actions > .quiet:last-child {
     margin-inline-end: 0;
   }
+
+  /* In shelf mode the quiet head actions become icon-only beside the usage line. */
+  .actions .quiet {
+    width: var(--q-action-h);
+    min-width: var(--q-action-h);
+    padding-inline: 0;
+    justify-content: center;
+  }
+
+  .actionLabel {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
 }
 
 @media (max-width: 720px), (max-height: 560px) {
@@ -965,23 +956,6 @@
 }
 
 @media (max-width: 560px) {
-  /* In shelf mode the quiet head actions become icon-only beside the usage line. */
-  .actions .quiet {
-    width: var(--q-action-h);
-    min-width: var(--q-action-h);
-    padding-inline: 0;
-    justify-content: center;
-  }
-
-  .actionLabel {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip-path: inset(50%);
-    white-space: nowrap;
-  }
-
   .intro {
     grid-template-columns: minmax(0, 1fr);
     gap: var(--q-space-3);

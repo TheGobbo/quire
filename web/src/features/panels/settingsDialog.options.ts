@@ -42,6 +42,7 @@ export interface SettingsDialogBuilderContext {
   isNative: boolean;
   customThemeCssPresent: boolean;
   renderAccent: () => ReactNode;
+  openFormatGuide: () => void;
   renderRuntime: () => ReactNode;
   renderCustomTheme: () => ReactNode;
   renderMcpActions: (values: SettingsDialogValues) => ReactNode;
@@ -174,6 +175,14 @@ export function buildSettingsDialogSections(ctx: SettingsDialogBuilderContext): 
       label: t('settings.help'),
       testId: 'settings-diagnostics',
       items: [
+        {
+          id: 'formatGuide',
+          label: t('canvas.formatGuideTitle'),
+          control: 'button',
+          buttonLabel: t('canvas.formatGuideToggle'),
+          testId: 'settings-format-guide',
+          onAction: ctx.openFormatGuide,
+        },
         {
           id: 'runtime',
           label: t('settings.runtime'),

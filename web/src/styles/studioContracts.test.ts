@@ -256,7 +256,7 @@ describe('L7 dialog dirty-guard and window/document keydown modal-guard contract
     'features/bookPages/BookPagesDialog.tsx': 'Instant-apply commit-on-blur book pages dialog (flushes text on close) plus overwrite alert',
     'features/exportManuscript/ExportManuscriptDialog.tsx': 'Stateless export launcher dialog (no unsaved document edits to discard on close)',
     'features/panels/FontQuarantine.tsx': 'Confirmation alert dialog for removing a quarantined font',
-    'features/landing/FormatGuide.tsx': 'Read-only list of the formats Import accepts',
+    'features/panels/FormatGuideDialog.tsx': 'Read-only import and export reference',
     'features/landing/TutorialRemovalDialog.tsx': 'Tutorial removal confirmation dialog',
     'features/tutorial/TutorialConfirmDialog.tsx': 'Tutorial start/restart confirmation dialog',
     'ui/LazySlot.tsx': 'Read-only loading shell. The requested dialog owns its draft after loading.',

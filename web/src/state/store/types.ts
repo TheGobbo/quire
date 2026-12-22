@@ -471,6 +471,8 @@ export interface StudioState {
   activeModal: StudioModal | null;
   /** App-level; may stack over `activeModal` when an error toast's "Details" opens it. */
   settingsOpen: boolean;
+  /** Read-only help can sit above a draft or Settings without replacing its owner. */
+  formatGuideOpen: boolean;
   themeWrite: 'upload' | 'reset' | null;
   /** May stack over `activeModal` when the draft-storage-full toast's "Manage" opens it. */
   bookshelfOpen: boolean;
@@ -679,6 +681,7 @@ export interface StudioActions {
   setInspectorOverrideDraft: (nodeId: number, patch: ChapterOverridePatch) => void;
   clearInspectorOverrideDrafts: (submitted: InspectorOverrideDrafts, nodeId?: number) => void;
   setSettingsOpen: (open: boolean) => void;
+  setFormatGuideOpen: (open: boolean) => void;
   setBookshelfOpen: (open: boolean) => void;
   setExportManuscriptOpen: (open: boolean) => void;
   setPresetDialogOpen: (open: boolean) => void;

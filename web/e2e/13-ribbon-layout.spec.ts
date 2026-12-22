@@ -14,6 +14,7 @@ import {
   openStudio,
   openTab,
   readDownloadBuffer,
+  settleRibbon,
   showSignaturesView,
   startTutorialFromWelcome,
 } from './helpers';
@@ -523,10 +524,6 @@ async function pinnedClearOfTrack(page: Page, tab: string) {
     return { gap: box.left - wrap.right, right: box.right };
   });
 }
-
-const settleRibbon = (page: Page) => page.evaluate(() => new Promise<void>((resolve) =>
-  requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
-));
 
 for (const locale of ALL_LOCALES) {
   test.describe(`touch ribbon with larger text in ${locale}`, () => {

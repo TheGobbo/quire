@@ -79,7 +79,7 @@ export function deriveLanding(input: LandingInput): LandingModel {
     viewAll: overflow ? { hidden: candidates.length - shown.length, total: entries.length } : null,
     trailing,
     head: {
-      formatGuide: false,
+      formatGuide: true,
       tutorial: !tutorialActive && !full,
       manage: entries.length > 0 && (!tutorialCard || full || candidates.length > 0),
     },

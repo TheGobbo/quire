@@ -141,7 +141,7 @@ export function createBookshelfSlice(
       onClick: () => {
         const s = get();
         if (s.projectGen === projectGen && !s.activeModal && !s.pendingReplace && !s.bookshelfOpen &&
-            !s.settingsOpen && !s.pendingCombineFiles && !s.exportPreflight) void s.jumpToTextDraft();
+            !s.settingsOpen && !s.formatGuideOpen && !s.pendingCombineFiles && !s.exportPreflight) void s.jumpToTextDraft();
       },
     });
     return false;

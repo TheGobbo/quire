@@ -51,6 +51,7 @@ function makeSections(isNative: boolean) {
     isNative,
     customThemeCssPresent: false,
     renderAccent: none,
+    openFormatGuide: none,
     renderRuntime: none,
     renderCustomTheme: none,
     renderMcpActions: none,
@@ -81,8 +82,9 @@ describe('Studio Settings definition contract', () => {
     }
   });
 
-  it('binds every non-custom field to a SettingsDialogValues key', () => {
+  it('binds every built-in setting to a SettingsDialogValues key and every button to an action', () => {
     const violations = verifyOptionsFields(makeSections(true), (field) => {
+      if (field.control === 'button') return field.onAction ? null : `missing action for ${field.id}`;
       if (field.control === 'custom') {
         return CUSTOM_FIELDS.has(field.id) ? null : `unexpected custom field ${field.id}`;
       }
@@ -133,6 +135,7 @@ describe('Studio Settings definition contract', () => {
       ['[data-testid="settings-upload-theme-css"]', 'advanced', ''],
       ['[data-testid="mcp-provider-claude"]', 'advanced', ''],
       ['[data-testid="settings-mcp-url-block"]', 'advanced', ''],
+      ['[data-testid="settings-format-guide"]', 'help', ''],
       ['[data-testid="settings-check-updates"]', 'help', ''],
       ['[data-testid="settings-auto-check-updates"]', 'help', ''],
     ] as const;

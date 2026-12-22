@@ -68,6 +68,7 @@ export type UiSliceActions = Pick<
   | 'setInspectorOverrideDraft'
   | 'clearInspectorOverrideDrafts'
   | 'setSettingsOpen'
+  | 'setFormatGuideOpen'
   | 'setBookshelfOpen'
   | 'setExportManuscriptOpen'
   | 'setPresetDialogOpen'
@@ -519,6 +520,7 @@ export function createUiSlice(
         }
         return { inspectorOverrideDrafts: next };
       }),
+    setFormatGuideOpen: (open) => set({ formatGuideOpen: open }),
     setSettingsOpen: (open: boolean) =>
       set((s) => ({ settingsOpen: open, ribbonSheetOpen: open ? false : s.ribbonSheetOpen })),
     setBookshelfOpen: (open: boolean) => {

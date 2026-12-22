@@ -14,6 +14,7 @@ import { SpreadView } from '@/features/canvas/SpreadView';
 import { CraftInspectorDock } from '@/features/inspector/CraftInspectorDock';
 import { StudioLanding } from '@/features/landing/StudioLanding';
 import { QuarantinedFontBanner } from '@/features/panels/FontQuarantine';
+import { StudioFormatGuide } from '@/features/panels/FormatGuideDialog';
 import { activeMissingGlyphWarning } from '@/features/panels/inspectorWarnings';
 import { ReplaceBookConfirmDialog } from '@/features/panels/ReplaceBookConfirmDialog';
 import { SettingsDialog } from '@/features/panels/SettingsDialog';
@@ -783,6 +784,7 @@ function StudioOverlays() {
           <CombineImportDialog />
         </LazyDialogSlot>
       )}
+      <StudioFormatGuide />
       {pendingReplaceOpen && <ReplaceBookConfirmDialog />}
       <div data-testid="tutorial-layer-host">
         <LazySlot resetKey={tutorialArrivalKey} onError={handleTutorialLayerError}>

@@ -3,7 +3,7 @@ import type { ImpositionPatch, ImpositionSpec, ImpositionSummary } from '@/clien
 import studioStyles from '@/components/studio.module.css';
 import { CanvasPill, PillDivider, ZoomControls } from '@/features/canvas/CanvasPill';
 import { useFitZoom } from '@/features/canvas/canvasHooks';
-import { FormatGuide } from '@/features/landing/FormatGuide';
+import { FormatGuideDialog } from '@/features/panels/FormatGuideDialog';
 import optStyles from '@/ui/options/options.module.css';
 import { PrinterControls } from '@/features/ribbon/PrinterControls';
 import { ribbonCmdProps } from '@/features/ribbon/ribbonLabels';
@@ -190,6 +190,7 @@ export function PatternsAndBehaviorSection({ onRaiseToast, replay }: PatternsAnd
   // Live QDialog dirty-guard bench (dirty strictly derived from draft vs saved state)
   const [dialogOpen, setDialogOpen] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
+  const [guideOpen, setGuideOpen] = useState(false);
   const [savedDraft, setSavedDraft] = useState(INITIAL_DIALOG_DRAFT);
   const [draft, setDraft] = useState(INITIAL_DIALOG_DRAFT);
   const [dirty, setDirty, isDirty] = useDirtyState(false);
@@ -771,7 +772,10 @@ export function PatternsAndBehaviorSection({ onRaiseToast, replay }: PatternsAnd
             >
               Open Confirm Dialog
             </QButton>
-            <FormatGuide />
+            <QButton testId="welcome-format-guide-toggle" onClick={() => setGuideOpen(true)}>
+              {t('canvas.formatGuideToggle')}
+            </QButton>
+            {guideOpen && <FormatGuideDialog onOpenChange={setGuideOpen} />}
             <QButton
               variant="ghost"
               size="xs"

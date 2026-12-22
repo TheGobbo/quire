@@ -182,6 +182,7 @@ export function createProjectLifecycleSlice(
 
   const closeProjectDialogsPatch = (): SliceStatePatch => ({
     activeModal: null,
+    formatGuideOpen: false,
     ribbonSheetOpen: false,
     inspectorOpen: false,
     inspectorPeek: null,
@@ -650,13 +651,15 @@ export function createProjectLifecycleSlice(
   ): Promise<boolean> => {
     // A delayed Home or Open cannot dismiss a newer task, including the
     // unsaved file list and settings of another Combine dialog.
-    const { projectGen, activeModal, pendingCombineFiles, bookshelfOpen, settingsOpen, exportPreflight, route } = get();
+    const {
+      projectGen, activeModal, pendingCombineFiles, bookshelfOpen, settingsOpen, formatGuideOpen, exportPreflight, route,
+    } = get();
     const current = () => {
       const now = get();
       return !rt.disposed && now.projectGen === projectGen && now.route === route && !now.serverStopped &&
         now.activeModal === activeModal && now.pendingCombineFiles === pendingCombineFiles &&
         now.bookshelfOpen === bookshelfOpen && now.settingsOpen === settingsOpen &&
-        now.exportPreflight === exportPreflight;
+        now.formatGuideOpen === formatGuideOpen && now.exportPreflight === exportPreflight;
     };
     // Once the engine has accepted a replacement, it must publish the matching
     // shelf id before another drop can run, even if that next file is invalid.

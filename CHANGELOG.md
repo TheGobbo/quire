@@ -34,8 +34,11 @@ into the release tag, which is where the GitHub release notes come from.
   changes. Applying one that puts back the same text keeps Redo and the typeset book.
 - **Page & Paper has a full button on Print,** beside the paper size and fold. For an imported PDF, which
   has no Design tab, it was only a small icon in the corner of that group.
-- **Word export looks like your book.** The file asks for your fonts in the text, chapter titles and code,
-  keeps your line spacing with no extra gap between paragraphs, and follows the widow guard. Inner and outer
+- **Open the Format Guide** from the bookshelf, Help in Settings, the command palette, Export or
+  Replace Source. It explains what Quire keeps on import. Export points to Reading PDF and Typst
+  source for the exact Spread layout and to Word for an editable manuscript.
+- **Word export carries over your text styles.** The file requests your fonts for text, chapter titles and
+  code, keeps your line spacing with no extra gap between paragraphs, and follows the widow guard. Inner and outer
   margins change sides on facing pages, and a scene break shows your own characters. Word shows your fonts
   only where they are installed.
 - **Word import keeps the paragraphs you set to the left.** Where their style is justified or centred, they

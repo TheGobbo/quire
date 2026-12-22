@@ -28,6 +28,11 @@ export async function settleAnimations(page: Page) {
   );
 }
 
+// Ribbon labels refit one frame after the window changes size.
+export const settleRibbon = (page: Page) => page.evaluate(() => new Promise<void>((resolve) =>
+  requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+));
+
 /** A Ribbon tab, as its `ribbon-tab-*` test id names it. */
 export type RibbonTab = 'file' | 'manuscript' | 'design' | 'print';
 

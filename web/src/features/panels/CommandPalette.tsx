@@ -923,6 +923,14 @@ export function CommandPalette() {
         run: () => openInspector(),
       },
       {
+        id: 'format-guide',
+        label: t('canvas.formatGuideToggle'),
+        group: gHelp,
+        hint: t('canvas.formatGuideTitle'),
+        keywords: 'format guide import export epub pdf docx word markdown html txt quire typst',
+        run: () => storeApi.getState().setFormatGuideOpen(true),
+      },
+      {
         id: 'tutorial',
         label: t('palette.cmd.tutorial.label'),
         group: gHelp,

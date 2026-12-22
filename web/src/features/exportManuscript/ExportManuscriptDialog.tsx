@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import { countReportWarnings } from '@/client/humanizeError';
+import { FormatGuideButton } from '@/features/panels/FormatGuideDialog';
 import { type MessageKey, useI18n } from '@/i18n';
 import type { ManuscriptDownload } from '@/state/store/types';
 import { useStudioShallow } from '@/state/studioStore';
@@ -194,6 +195,7 @@ export function ExportManuscriptDialog() {
         setReportEntry(null);
       }}
       footer={{
+        start: <FormatGuideButton testId="export-manuscript-format-guide" disabled={submitting} />,
         end: ({ requestClose }) => (
           <>
             <QButton

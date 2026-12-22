@@ -4643,7 +4643,12 @@ describe('createStudioStore (edits, navigation and selection while a book opens 
     }
   });
 
-  it.each(['browser_wasm', 'local_native'] as const)('a late Save in %s cannot dismiss a newer dialog', async (mode) => {
+  it.each([
+    ['browser_wasm', 'Combine'],
+    ['browser_wasm', 'Format Guide'],
+    ['local_native', 'Combine'],
+    ['local_native', 'Format Guide'],
+  ] as const)('a late Save in %s cannot dismiss a newly opened %s', async (mode, dialog) => {
     const { client, handle, state } = transactionStore(mode, {
       saveToBookshelf: createShelfClient().saveToBookshelf,
     });
@@ -4656,11 +4661,13 @@ describe('createStudioStore (edits, navigation and selection while a book opens 
       await hold.entered;
       state().requestCloseProject();
       const files = ['one.epub', 'two.epub'].map((name) => makeFile(name, EPUB_BYTES));
-      state().openCombineImport(files);
+      if (dialog === 'Combine') state().openCombineImport(files);
+      else state().setFormatGuideOpen(true);
       hold.release();
       expect(await save).toBe(true);
       await settle();
-      expect(state().pendingCombineFiles).toEqual(files);
+      expect(state().pendingCombineFiles).toEqual(dialog === 'Combine' ? files : null);
+      expect(state().formatGuideOpen).toBe(dialog === 'Format Guide');
       expect(state().pendingReplace).toBeNull();
       expect(state().projectGen).toBe(gen);
     } finally {
