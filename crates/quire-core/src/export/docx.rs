@@ -16,6 +16,7 @@ use crate::diagnostics::StructuredWarning;
 use crate::error::SessionError;
 use crate::images::{ImageIntrinsicDims, MAX_IMAGE_PIXELS, fit_contain_f64};
 use crate::importer::postprocess::is_text_scene_break;
+use crate::model::bounds::BOUNDS;
 use crate::model::{
     AssetId, Inline, LayoutSpec, NodeKind, OrderedListStyle, PageDirection, Project,
     SourceWritingMode, TextAlign, Work, is_cjk_traditionally_vertical_language,
@@ -32,6 +33,9 @@ use super::{
 const MM_TO_TWIPS: f64 = 56.6929133858;
 const MM_TO_EMU: f64 = 36_000.0;
 const MAX_DOCX_PAGE_TWIPS: u32 = 31_680; // Word OOXML schema maximum (22 in)
+/// Longest font name Word accepts in `w:rFonts` (MS-OI29500 2.1.88: fewer than 32 characters). A
+/// book can hold a longer one.
+const MAX_DOCX_FONT_NAME_CHARS: usize = 31;
 
 const REL_TYPE_OFFICE_DOC: &str =
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument";
@@ -43,6 +47,8 @@ const REL_TYPE_NUMBERING: &str =
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering";
 const REL_TYPE_FOOTNOTES: &str =
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships/footnotes";
+const REL_TYPE_SETTINGS: &str =
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings";
 const REL_TYPE_IMAGE: &str =
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image";
 
@@ -438,9 +444,18 @@ impl<'a> DocxBuildCtx<'a> {
                 self.check_xml_growth(close_before)?;
             }
             ExportBlock::SceneBreak => {
+                // The style alone brings this back as a scene break, so the text can be any glyph.
+                let glyph = escape_xml_text(self.layout.scene_break_glyph.trim());
+                let glyph = if glyph.trim().is_empty() {
+                    "* * *"
+                } else {
+                    glyph.as_str()
+                };
                 let before = self.body_xml.len();
-                self.body_xml
-                    .push_str("<w:p><w:pPr><w:pStyle w:val=\"QuireSceneBreak\"/></w:pPr><w:r><w:t>* * *</w:t></w:r></w:p>\n");
+                let _ = writeln!(
+                    self.body_xml,
+                    "<w:p><w:pPr><w:pStyle w:val=\"QuireSceneBreak\"/></w:pPr><w:r><w:t xml:space=\"preserve\">{glyph}</w:t></w:r></w:p>"
+                );
                 self.check_xml_growth(before)?;
             }
             ExportBlock::BlockQuote(inner) => {
@@ -918,6 +933,7 @@ fn build_content_types_xml(
         "  <Override PartName=\"/word/document.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/>\n\
          <Override PartName=\"/word/styles.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml\"/>\n\
          <Override PartName=\"/word/numbering.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml\"/>\n\
+         <Override PartName=\"/word/settings.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml\"/>\n\
          <Override PartName=\"/docProps/core.xml\" ContentType=\"application/vnd.openxmlformats-package.core-properties+xml\"/>\n",
     );
     if has_footnotes {
@@ -979,6 +995,22 @@ fn build_core_xml(
     out
 }
 
+/// Asks Word for one font family in every script. A blank name, or one Word would refuse, asks for
+/// nothing and leaves the choice to the style it is based on.
+fn run_fonts_xml(family: &str) -> String {
+    let family = family.trim();
+    if family.encode_utf16().count() > MAX_DOCX_FONT_NAME_CHARS {
+        return String::new();
+    }
+    let name = escape_xml_attr(family);
+    if name.is_empty() {
+        return String::new();
+    }
+    format!(
+        "<w:rFonts w:ascii=\"{name}\" w:hAnsi=\"{name}\" w:cs=\"{name}\" w:eastAsia=\"{name}\"/>"
+    )
+}
+
 fn build_styles_xml(
     layout: &LayoutSpec,
     lang: Option<&str>,
@@ -1005,6 +1037,25 @@ fn build_styles_xml(
     } else {
         String::new()
     };
+    // `atLeast` keeps the book's leading and lets a line with ruby or a raised note grow. Captions
+    // and footnotes, set smaller, go back to single spacing.
+    let leading_twips = (BOUNDS.layout.leading_pt.clamp(layout.leading_pt) * 20.0).round() as u32;
+    let widow_control = if layout.widow_orphan_control {
+        "<w:widowControl/>"
+    } else {
+        "<w:widowControl w:val=\"0\"/>"
+    };
+    let body_fonts = run_fonts_xml(&layout.font_family);
+    let code_fonts = run_fonts_xml(layout.monospace_font().unwrap_or_default());
+    // Print sets the heading font on titles only. `Heading2`..`Heading6` and `QuireHeading*` also
+    // hold the subheadings inside a chapter, which stay in the body font, so the styles that only
+    // ever hold a title carry it.
+    let title_fonts = run_fonts_xml(layout.chapter_heading_font.as_deref().unwrap_or_default());
+    let title_r_pr = if title_fonts.is_empty() {
+        String::new()
+    } else {
+        format!("<w:rPr>{title_fonts}</w:rPr>")
+    };
     let lang_xml = lang
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -1023,17 +1074,17 @@ fn build_styles_xml(
         "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n\
          <w:styles xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">\n\
            <w:docDefaults>\n\
-             <w:rPrDefault><w:rPr><w:sz w:val=\"{body_half_pt}\"/><w:szCs w:val=\"{body_half_pt}\"/>{lang_xml}</w:rPr></w:rPrDefault>\n\
+             <w:rPrDefault><w:rPr>{body_fonts}<w:sz w:val=\"{body_half_pt}\"/><w:szCs w:val=\"{body_half_pt}\"/>{lang_xml}</w:rPr></w:rPrDefault>\n\
              <w:pPrDefault/>\n\
            </w:docDefaults>\n\
            <w:style w:type=\"paragraph\" w:default=\"1\" w:styleId=\"Normal\">\n\
              <w:name w:val=\"Normal\"/>\n\
-             <w:pPr><w:spacing w:after=\"120\"/>{normal_ind}{normal_jc}</w:pPr>\n\
+             <w:pPr>{widow_control}<w:spacing w:after=\"0\" w:line=\"{leading_twips}\" w:lineRule=\"atLeast\"/>{normal_ind}{normal_jc}</w:pPr>\n\
            </w:style>\n\
            <w:style w:type=\"paragraph\" w:styleId=\"Heading1\">\n\
              <w:name w:val=\"heading 1\"/><w:basedOn w:val=\"Normal\"/>\n\
              <w:pPr><w:keepNext/><w:spacing w:before=\"360\" w:after=\"160\"/><w:ind w:firstLine=\"0\"/><w:jc w:val=\"{natural_jc}\"/><w:outlineLvl w:val=\"0\"/></w:pPr>\n\
-             <w:rPr><w:b/><w:sz w:val=\"36\"/><w:szCs w:val=\"36\"/></w:rPr>\n\
+             <w:rPr>{title_fonts}<w:b/><w:sz w:val=\"36\"/><w:szCs w:val=\"36\"/></w:rPr>\n\
            </w:style>\n\
            <w:style w:type=\"paragraph\" w:styleId=\"Heading2\">\n\
              <w:name w:val=\"heading 2\"/><w:basedOn w:val=\"Normal\"/>\n\
@@ -1062,27 +1113,27 @@ fn build_styles_xml(
            </w:style>\n\
            <w:style w:type=\"paragraph\" w:styleId=\"QuireBook\">\n\
              <w:name w:val=\"QuireBook\"/><w:basedOn w:val=\"Heading1\"/>\n\
-             <w:pPr><w:ind w:firstLine=\"0\"/><w:jc w:val=\"{natural_jc}\"/></w:pPr>\n\
+             <w:pPr><w:ind w:firstLine=\"0\"/><w:jc w:val=\"{natural_jc}\"/></w:pPr>{title_r_pr}\n\
            </w:style>\n\
            <w:style w:type=\"paragraph\" w:styleId=\"QuireVolume\">\n\
              <w:name w:val=\"QuireVolume\"/><w:basedOn w:val=\"Heading2\"/>\n\
-             <w:pPr><w:ind w:firstLine=\"0\"/><w:jc w:val=\"{natural_jc}\"/></w:pPr>\n\
+             <w:pPr><w:ind w:firstLine=\"0\"/><w:jc w:val=\"{natural_jc}\"/></w:pPr>{title_r_pr}\n\
            </w:style>\n\
            <w:style w:type=\"paragraph\" w:styleId=\"QuirePart\">\n\
              <w:name w:val=\"QuirePart\"/><w:basedOn w:val=\"Heading1\"/>\n\
-             <w:pPr><w:ind w:firstLine=\"0\"/><w:jc w:val=\"{natural_jc}\"/></w:pPr>\n\
+             <w:pPr><w:ind w:firstLine=\"0\"/><w:jc w:val=\"{natural_jc}\"/></w:pPr>{title_r_pr}\n\
            </w:style>\n\
            <w:style w:type=\"paragraph\" w:styleId=\"QuireFrontMatter\">\n\
              <w:name w:val=\"QuireFrontMatter\"/><w:basedOn w:val=\"{leaf_base}\"/>\n\
-             <w:pPr><w:ind w:firstLine=\"0\"/><w:jc w:val=\"{natural_jc}\"/></w:pPr>\n\
+             <w:pPr><w:ind w:firstLine=\"0\"/><w:jc w:val=\"{natural_jc}\"/></w:pPr>{title_r_pr}\n\
            </w:style>\n\
            <w:style w:type=\"paragraph\" w:styleId=\"QuireChapter\">\n\
              <w:name w:val=\"QuireChapter\"/><w:basedOn w:val=\"{leaf_base}\"/>\n\
-             <w:pPr><w:ind w:firstLine=\"0\"/><w:jc w:val=\"{natural_jc}\"/></w:pPr>\n\
+             <w:pPr><w:ind w:firstLine=\"0\"/><w:jc w:val=\"{natural_jc}\"/></w:pPr>{title_r_pr}\n\
            </w:style>\n\
            <w:style w:type=\"paragraph\" w:styleId=\"QuireBackMatter\">\n\
              <w:name w:val=\"QuireBackMatter\"/><w:basedOn w:val=\"{leaf_base}\"/>\n\
-             <w:pPr><w:ind w:firstLine=\"0\"/><w:jc w:val=\"{natural_jc}\"/></w:pPr>\n\
+             <w:pPr><w:ind w:firstLine=\"0\"/><w:jc w:val=\"{natural_jc}\"/></w:pPr>{title_r_pr}\n\
            </w:style>\n\
            <w:style w:type=\"paragraph\" w:styleId=\"QuireHeading2\">\n\
              <w:name w:val=\"QuireHeading2\"/><w:basedOn w:val=\"Heading6\"/>\n\
@@ -1134,7 +1185,7 @@ fn build_styles_xml(
            <w:style w:type=\"paragraph\" w:styleId=\"SourceCode\">\n\
              <w:name w:val=\"Source Code\"/><w:basedOn w:val=\"Normal\"/>\n\
              <w:pPr><w:spacing w:before=\"120\" w:after=\"120\"/><w:ind w:firstLine=\"0\"/><w:jc w:val=\"{natural_jc}\"/></w:pPr>\n\
-             <w:rPr><w:sz w:val=\"{code_half_pt}\"/><w:szCs w:val=\"{code_half_pt}\"/></w:rPr>\n\
+             <w:rPr>{code_fonts}<w:sz w:val=\"{code_half_pt}\"/><w:szCs w:val=\"{code_half_pt}\"/></w:rPr>\n\
            </w:style>\n\
            <w:style w:type=\"paragraph\" w:styleId=\"Quote\">\n\
              <w:name w:val=\"Quote\"/><w:basedOn w:val=\"Normal\"/>\n\
@@ -1142,7 +1193,7 @@ fn build_styles_xml(
            </w:style>\n\
            <w:style w:type=\"paragraph\" w:styleId=\"Caption\">\n\
              <w:name w:val=\"caption\"/><w:basedOn w:val=\"Normal\"/>\n\
-             <w:pPr><w:spacing w:before=\"60\" w:after=\"160\"/><w:ind w:firstLine=\"0\"/><w:jc w:val=\"center\"/></w:pPr>\n\
+             <w:pPr><w:spacing w:before=\"60\" w:after=\"160\" w:line=\"240\" w:lineRule=\"auto\"/><w:ind w:firstLine=\"0\"/><w:jc w:val=\"center\"/></w:pPr>\n\
              <w:rPr><w:i/><w:sz w:val=\"17\"/><w:szCs w:val=\"17\"/></w:rPr>\n\
            </w:style>\n\
            <w:style w:type=\"paragraph\" w:styleId=\"ListParagraph\">\n\
@@ -1154,7 +1205,7 @@ fn build_styles_xml(
            </w:style>\n\
            <w:style w:type=\"paragraph\" w:styleId=\"FootnoteText\">\n\
              <w:name w:val=\"footnote text\"/><w:basedOn w:val=\"Normal\"/>\n\
-             <w:pPr><w:ind w:firstLine=\"0\"/><w:jc w:val=\"{natural_jc}\"/></w:pPr>\n\
+             <w:pPr><w:spacing w:line=\"240\" w:lineRule=\"auto\"/><w:ind w:firstLine=\"0\"/><w:jc w:val=\"{natural_jc}\"/></w:pPr>\n\
              <w:rPr><w:sz w:val=\"18\"/><w:szCs w:val=\"18\"/></w:rPr>\n\
            </w:style>\n\
            <w:style w:type=\"character\" w:styleId=\"FootnoteReference\">\n\
@@ -1292,7 +1343,8 @@ fn build_doc_rels_xml(
         "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n\
          <Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">\n\
            <Relationship Id=\"rId1\" Type=\"{REL_TYPE_STYLES}\" Target=\"styles.xml\"/>\n\
-           <Relationship Id=\"rId2\" Type=\"{REL_TYPE_NUMBERING}\" Target=\"numbering.xml\"/>\n"
+           <Relationship Id=\"rId2\" Type=\"{REL_TYPE_NUMBERING}\" Target=\"numbering.xml\"/>\n\
+           <Relationship Id=\"rId4\" Type=\"{REL_TYPE_SETTINGS}\" Target=\"settings.xml\"/>\n"
     );
     if has_footnotes {
         let _ = writeln!(
@@ -1326,6 +1378,12 @@ xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawin
 
 const DOCUMENT_XML_FOOTER: &str = "</w:body>\n</w:document>\n";
 
+/// Makes the section margins inner and outer ones: even pages swap left and right.
+const SETTINGS_XML: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n\
+<w:settings xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">\n\
+<w:mirrorMargins/>\n\
+</w:settings>\n";
+
 fn build_sect_pr_xml(
     layout: &LayoutSpec,
     is_rtl: bool,
@@ -1342,10 +1400,16 @@ fn build_sect_pr_xml(
         ((layout.margin_top_mm * MM_TO_TWIPS).round() as u32).clamp(144, max_v_mar.max(144));
     let mar_bottom =
         ((layout.margin_bottom_mm * MM_TO_TWIPS).round() as u32).clamp(144, max_v_mar.max(144));
-    let mar_left =
+    let mar_inner =
         ((layout.margin_inner_mm * MM_TO_TWIPS).round() as u32).clamp(144, max_h_mar.max(144));
-    let mar_right =
+    let mar_outer =
         ((layout.margin_outer_mm * MM_TO_TWIPS).round() as u32).clamp(144, max_h_mar.max(144));
+    // These are the margins of page 1, which `SETTINGS_XML` swaps on even pages. Page 1 has the
+    // spine on its left, or on its right in a book bound on the right, as in print.
+    let (mar_left, mar_right) = match layout.page_direction {
+        PageDirection::Ltr => (mar_inner, mar_outer),
+        PageDirection::Rtl => (mar_outer, mar_inner),
+    };
     // Strict ECMA-376 CT_SectPr child order: pgSz -> pgMar -> textDirection -> bidi -> rtlGutter.
     let text_dir_xml = if is_vertical_rl {
         "<w:textDirection w:val=\"tbRl\"/>"
@@ -1436,7 +1500,7 @@ fn export_docx_with_budget(
         max_total_bytes,
         svg_placeholder_rel_id: None,
         svg_placeholder_bytes: None,
-        next_rel_num: 4, // rId1=styles, rId2=numbering, rId3=footnotes
+        next_rel_num: 5, // rId1=styles, rId2=numbering, rId3=footnotes, rId4=settings
         next_docpr_id: 1,
         hidden_images_omitted: 0,
         webp_transcoded_count: 0,
@@ -1471,6 +1535,7 @@ fn export_docx_with_budget(
     zip.write_deflated("word/styles.xml", styles_xml.as_bytes())?;
     let numbering_xml = build_numbering_xml(&ctx.ordered_list_nums);
     zip.write_deflated("word/numbering.xml", numbering_xml.as_bytes())?;
+    zip.write_deflated("word/settings.xml", SETTINGS_XML.as_bytes())?;
     zip.write_deflated("word/_rels/document.xml.rels", doc_rels.as_bytes())?;
     zip.write_deflated_slices(
         "word/document.xml",
@@ -2193,6 +2258,459 @@ mod tests {
                 "undefined paragraph style '{sid}' referenced in word/document.xml"
             );
             rest = &after[end + 1..];
+        }
+    }
+
+    const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+
+    /// Every part of an exported book, by its name in the package.
+    fn export_parts(project: &Project) -> BTreeMap<String, Vec<u8>> {
+        let res = export_docx(
+            project,
+            &ExportManuscriptArgs::new(ExportManuscriptFormat::Docx),
+        )
+        .expect("export docx");
+        let mut za = ZipArchive::new(Cursor::new(res.bytes)).expect("open docx");
+        (0..za.len())
+            .map(|i| {
+                let mut part = za.by_index(i).expect("zip entry");
+                let mut bytes = Vec::new();
+                part.read_to_end(&mut bytes).expect("read part");
+                (part.name().expect("entry name").into_owned(), bytes)
+            })
+            .collect()
+    }
+
+    fn part<'a>(parts: &'a BTreeMap<String, Vec<u8>>, name: &str) -> roxmltree::Document<'a> {
+        let bytes = parts.get(name).unwrap_or_else(|| panic!("no {name}"));
+        roxmltree::Document::parse(std::str::from_utf8(bytes).expect("UTF-8 part"))
+            .unwrap_or_else(|e| panic!("{name}: {e}"))
+    }
+
+    fn w_child<'a, 'i>(
+        node: roxmltree::Node<'a, 'i>,
+        tag: &str,
+    ) -> Option<roxmltree::Node<'a, 'i>> {
+        node.children().find(|n| n.has_tag_name((W, tag)))
+    }
+
+    fn w_val<'a>(node: roxmltree::Node<'a, '_>, tag: &str) -> Option<&'a str> {
+        w_child(node, tag)?.attribute((W, "val"))
+    }
+
+    /// What a paragraph says, and the style that sets it.
+    fn paragraphs<'a>(xml: &'a roxmltree::Document<'_>) -> Vec<(String, &'a str)> {
+        xml.descendants()
+            .filter(|n| n.has_tag_name((W, "p")))
+            .map(|p| {
+                let words = p
+                    .descendants()
+                    .filter(|n| n.has_tag_name((W, "t")))
+                    .filter_map(|n| n.text())
+                    .collect();
+                let style_id = w_child(p, "pPr").and_then(|pr| w_val(pr, "pStyle"));
+                (words, style_id.unwrap_or("Normal"))
+            })
+            .collect()
+    }
+
+    fn style<'a, 'i>(
+        styles: &'a roxmltree::Document<'i>,
+        style_id: &str,
+    ) -> roxmltree::Node<'a, 'i> {
+        styles
+            .descendants()
+            .find(|n| n.has_tag_name((W, "style")) && n.attribute((W, "styleId")) == Some(style_id))
+            .unwrap_or_else(|| panic!("style {style_id} is not defined"))
+    }
+
+    fn text(s: &str) -> Vec<Inline> {
+        vec![Inline::Text(s.into())]
+    }
+
+    fn node(
+        id: u32,
+        kind: NodeKind,
+        blocks: Vec<Block>,
+        children: Vec<LiteraryNode>,
+    ) -> LiteraryNode {
+        LiteraryNode {
+            id: NodeId(id),
+            kind,
+            title: format!("Title: {id}"),
+            blocks,
+            children,
+        }
+    }
+
+    /// One block of every kind an export writes. Its text starts with the role print gives it.
+    fn blocks_of_every_kind(assets: &mut AssetStore) -> Vec<Block> {
+        let picture = assets.insert(
+            "figure.png",
+            "image/png",
+            make_rgb_image(12, 12, ImageFormat::Png),
+        );
+        let mut blocks: Vec<Block> = (2..=6)
+            .map(|level| Block::Heading {
+                level,
+                content: text("Subheading: inside a chapter"),
+                align: None,
+            })
+            .collect();
+        blocks.extend([
+            Block::paragraph(vec![
+                Inline::Text("Body: prose".into()),
+                Inline::Footnote(text("Body: a note")),
+            ]),
+            Block::aligned_paragraph(text("Body: centred"), Some(TextAlign::Center)),
+            Block::SceneBreak,
+            Block::BlockQuote(vec![Block::paragraph(text("Body: quoted"))]),
+            Block::Preformatted {
+                content: text("Code: listing"),
+                language: None,
+            },
+            Block::list(true, vec![text("Body: first item")]),
+            Block::Table {
+                headers: vec![text("Body: header")],
+                rows: vec![vec![text("Body: cell")]],
+            },
+            Block::Image {
+                asset_id: picture,
+                alt: "A figure".into(),
+                caption: Some("Body: caption".into()),
+            },
+        ]);
+        blocks
+    }
+
+    /// A book without containers and one nested as deep as the title styles go, whose containers
+    /// hold text of their own.
+    fn flat_and_nested_books() -> [Project; 2] {
+        let book = |tree: Vec<LiteraryNode>, assets: AssetStore| {
+            Project::from_work(Work {
+                tree,
+                assets,
+                ..Default::default()
+            })
+        };
+        let mut assets = AssetStore::default();
+        let flat = [
+            NodeKind::FrontMatter,
+            NodeKind::Chapter,
+            NodeKind::BackMatter,
+        ]
+        .into_iter()
+        .zip(1..)
+        .map(|(kind, id)| node(id, kind, blocks_of_every_kind(&mut assets), Vec::new()))
+        .collect();
+        let flat = book(flat, assets);
+
+        let mut assets = AssetStore::default();
+        let mut nested = node(
+            4,
+            NodeKind::Chapter,
+            blocks_of_every_kind(&mut assets),
+            Vec::new(),
+        );
+        for (id, kind) in [
+            (3, NodeKind::Part),
+            (2, NodeKind::Volume),
+            (1, NodeKind::Book),
+        ] {
+            nested = node(id, kind, blocks_of_every_kind(&mut assets), vec![nested]);
+        }
+        [flat, book(vec![nested], assets)]
+    }
+
+    #[test]
+    fn docx_package_types_and_relates_each_part_for_what_it_is() {
+        let mut svg_assets = AssetStore::default();
+        let svg = svg_assets.insert(
+            "ornament.svg",
+            "image/svg+xml",
+            br#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>"#.to_vec(),
+        );
+        let drawing = Block::Image {
+            asset_id: svg,
+            alt: "Ornament".into(),
+            caption: None,
+        };
+        let with_svg = Project::from_work(Work {
+            tree: vec![node(1, NodeKind::Chapter, vec![drawing], Vec::new())],
+            assets: svg_assets,
+            ..Default::default()
+        });
+        let prose = vec![Block::paragraph(text("Only prose."))];
+        let plain = Project::from_work(Work {
+            tree: vec![node(1, NodeKind::Chapter, prose, Vec::new())],
+            ..Default::default()
+        });
+        let [flat, nested] = flat_and_nested_books();
+
+        for project in [plain, with_svg, flat, nested] {
+            let parts = export_parts(&project);
+            let types = part(&parts, "[Content_Types].xml");
+            let types: Vec<(&str, &str)> = types
+                .root_element()
+                .children()
+                .filter(roxmltree::Node::is_element)
+                .map(|n| {
+                    let covers = n.attribute("PartName").or(n.attribute("Extension"));
+                    let content_type = n.attribute("ContentType");
+                    (covers.expect("coverage"), content_type.expect("type"))
+                })
+                .collect();
+            let rels = part(&parts, "word/_rels/document.xml.rels");
+            let rels: Vec<[&str; 3]> = rels
+                .root_element()
+                .children()
+                .filter(roxmltree::Node::is_element)
+                .map(|n| ["Id", "Type", "Target"].map(|name| n.attribute(name).expect(name)))
+                .collect();
+
+            let covered: HashSet<&str> = types.iter().map(|(covers, _)| *covers).collect();
+            assert_eq!(covered.len(), types.len(), "typed twice: {types:?}");
+            let ids: HashSet<&str> = rels.iter().map(|[id, ..]| *id).collect();
+            assert_eq!(ids.len(), rels.len(), "id used twice: {rels:?}");
+            for name in covered.iter().filter_map(|covers| covers.strip_prefix('/')) {
+                assert!(parts.contains_key(name), "typed but absent: {name}");
+            }
+            for [_, _, target] in &rels {
+                let name = format!("word/{target}");
+                assert!(parts.contains_key(&name), "related but absent: {name}");
+            }
+
+            for target in parts.keys().filter_map(|name| name.strip_prefix("word/")) {
+                if target == "document.xml" || target.starts_with("_rels/") {
+                    continue;
+                }
+                let (covers, kind, expected_type) = match target.strip_suffix(".xml") {
+                    Some(kind) => (
+                        format!("/word/{target}"),
+                        kind,
+                        format!(
+                            "application/vnd.openxmlformats-officedocument.wordprocessingml.{kind}+xml"
+                        ),
+                    ),
+                    None => (
+                        target.rsplit('.').next().unwrap_or_default().to_string(),
+                        "image",
+                        "image/".to_string(),
+                    ),
+                };
+                let content_type = types.iter().find(|(c, _)| *c == covers).map(|(_, t)| *t);
+                assert!(
+                    content_type.is_some_and(|t| t.starts_with(&expected_type)),
+                    "{target}: {content_type:?}"
+                );
+                let related: Vec<&str> = rels
+                    .iter()
+                    .filter(|[_, _, t]| *t == target)
+                    .map(|[_, rel_type, _]| *rel_type)
+                    .collect();
+                let expected_rel = format!(
+                    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/{kind}"
+                );
+                assert_eq!(related, [expected_rel], "{target}");
+            }
+        }
+    }
+
+    #[test]
+    fn docx_puts_the_inner_margin_at_the_spine_and_mirrors_it() {
+        for (binding, spine, edge) in [
+            (PageDirection::Ltr, "left", "right"),
+            (PageDirection::Rtl, "right", "left"),
+        ] {
+            let [mut project, _] = flat_and_nested_books();
+            let layout = &mut project.volumes[0].layout;
+            layout.page_direction = binding;
+            layout.margin_inner_mm = 30.0;
+            layout.margin_outer_mm = 12.0;
+            let parts = export_parts(&project);
+
+            let document = part(&parts, "word/document.xml");
+            let margins = document
+                .descendants()
+                .find(|n| n.has_tag_name((W, "pgMar")))
+                .expect("w:pgMar");
+            assert_eq!(margins.attribute((W, spine)), Some("1701"), "{binding:?}");
+            assert_eq!(margins.attribute((W, edge)), Some("680"), "{binding:?}");
+
+            let settings = part(&parts, "word/settings.xml");
+            assert!(settings.root_element().has_tag_name((W, "settings")));
+            let mirror = w_child(settings.root_element(), "mirrorMargins").expect("mirrorMargins");
+            assert_eq!(
+                mirror.attribute((W, "val")),
+                None,
+                "present without a value is on"
+            );
+        }
+    }
+
+    #[test]
+    fn docx_sets_every_paragraph_in_the_font_print_gives_it() {
+        /// The family a style ends up with, through its bases and the document defaults.
+        fn family<'a>(styles: &'a roxmltree::Document<'_>, style_id: &str) -> Option<&'a str> {
+            let read = |owner: roxmltree::Node<'a, '_>| {
+                let run = w_child(owner, "rPr")?;
+                let fonts = w_child(run, "rFonts")?;
+                assert_eq!(
+                    run.first_element_child(),
+                    Some(fonts),
+                    "CT_RPr puts w:rFonts first"
+                );
+                let ascii = fonts.attribute((W, "ascii"));
+                for script in ["hAnsi", "cs", "eastAsia"] {
+                    assert_eq!(fonts.attribute((W, script)), ascii, "{script}");
+                }
+                ascii
+            };
+            let mut current = style(styles, style_id);
+            loop {
+                if let Some(found) = read(current) {
+                    return Some(found);
+                }
+                match w_val(current, "basedOn") {
+                    Some(base) => current = style(styles, base),
+                    None => break,
+                }
+            }
+            read(
+                styles
+                    .descendants()
+                    .find(|n| n.has_tag_name((W, "rPrDefault")))?,
+            )
+        }
+
+        let too_long = "A Family Name Longer Than Word Takes";
+        for (body, heading, mono) in [
+            (
+                "Body & <Sons>",
+                Some("Display \"Cut\""),
+                Some("Typist's Mono"),
+            ),
+            (" Padded ", Some(" Display "), Some(" Mono ")),
+            ("Body", None, None),
+            ("Body", Some("  "), Some("")),
+            ("", Some("Display"), None),
+            ("Body", Some(too_long), Some(too_long)),
+        ] {
+            let usable =
+                |name: &'static str| Some(name.trim()).filter(|n| !n.is_empty() && *n != too_long);
+            let body_font = usable(body);
+            let title_font = heading.and_then(usable).or(body_font);
+            let code_font = mono.and_then(usable).or(body_font);
+            for mut project in flat_and_nested_books() {
+                let layout = &mut project.volumes[0].layout;
+                layout.font_family = body.into();
+                layout.chapter_heading_font = heading.map(Into::into);
+                layout.monospace_font = mono.map(Into::into);
+                let parts = export_parts(&project);
+                let styles = part(&parts, "word/styles.xml");
+
+                let mut roles = HashSet::new();
+                for name in ["word/document.xml", "word/footnotes.xml"] {
+                    let xml = part(&parts, name);
+                    for (words, style_id) in paragraphs(&xml) {
+                        let Some((role, _)) = words.trim().split_once(':') else {
+                            continue;
+                        };
+                        let expected = match role {
+                            "Title" => title_font,
+                            "Code" => code_font,
+                            _ => body_font,
+                        };
+                        assert_eq!(family(&styles, style_id), expected, "{words} ({style_id})");
+                        roles.insert(role.to_string());
+                    }
+                }
+                assert_eq!(roles.len(), 4, "every role was written: {roles:?}");
+                // A chapter added in Word with its own first heading style reads as a title.
+                assert_eq!(family(&styles, "Heading1"), title_font);
+            }
+        }
+    }
+
+    #[test]
+    fn docx_font_names_stay_within_what_word_accepts() {
+        let longest = "x".repeat(MAX_DOCX_FONT_NAME_CHARS);
+        assert!(run_fonts_xml(&longest).contains(&longest));
+        // The limit counts UTF-16 units, so a character outside the BMP takes two.
+        let astral = "\u{1d11e}".repeat(MAX_DOCX_FONT_NAME_CHARS / 2 + 1);
+        for refused in ["", " \t ", "\u{1}", &format!("{longest}x"), &astral] {
+            assert_eq!(run_fonts_xml(refused), "", "{refused:?}");
+        }
+    }
+
+    #[test]
+    fn docx_prose_keeps_the_books_leading_with_no_gap_between_paragraphs() {
+        let bound = BOUNDS.layout.leading_pt;
+        for (leading_pt, points) in [
+            (bound.min, bound.min),
+            (13.5, 13.5),
+            (16.25, 16.25),
+            (bound.max, bound.max),
+            (0.0, bound.min),
+            (1.0e9, bound.max),
+            (f64::NAN, bound.default),
+            (f64::INFINITY, bound.default),
+        ] {
+            for widow_orphan_control in [true, false] {
+                let layout = LayoutSpec {
+                    leading_pt,
+                    widow_orphan_control,
+                    ..LayoutSpec::default()
+                };
+                let xml = build_styles_xml(&layout, None, false, false);
+                assert_strict_ppr_order(&xml, "word/styles.xml");
+                let styles = roxmltree::Document::parse(&xml).expect("styles.xml");
+                let normal = w_child(style(&styles, "Normal"), "pPr").expect("Normal w:pPr");
+
+                let spacing = w_child(normal, "spacing").expect("Normal w:spacing");
+                let twips = ((points * 20.0).round() as u32).to_string();
+                assert_eq!(spacing.attribute((W, "line")), Some(twips.as_str()));
+                assert_eq!(spacing.attribute((W, "lineRule")), Some("atLeast"));
+                assert_eq!(spacing.attribute((W, "after")), Some("0"));
+                assert_eq!(spacing.attribute((W, "before")), None);
+
+                let widow = w_child(normal, "widowControl").expect("Normal w:widowControl");
+                let expected = (!widow_orphan_control).then_some("0");
+                assert_eq!(widow.attribute((W, "val")), expected);
+
+                // Leading belongs to body type: smaller notes and captions keep single spacing.
+                for small in ["FootnoteText", "Caption"] {
+                    let own = w_child(style(&styles, small), "pPr")
+                        .and_then(|p| w_child(p, "spacing"))
+                        .expect("own w:spacing");
+                    assert_eq!(own.attribute((W, "line")), Some("240"), "{small}");
+                    assert_eq!(own.attribute((W, "lineRule")), Some("auto"), "{small}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn docx_scene_breaks_show_the_books_glyph() {
+        for (glyph, shown) in [
+            ("* * *", "* * *"),
+            (" \u{2766} ", "\u{2766}"),
+            ("\u{a7}", "\u{a7}"),
+            ("~ <&> ~", "~ <&> ~"),
+            ("", "* * *"),
+            (" \u{a0}\t", "* * *"),
+            ("\u{1}\u{2}", "* * *"),
+        ] {
+            let [mut project, _] = flat_and_nested_books();
+            project.volumes[0].layout.scene_break_glyph = glyph.into();
+            let parts = export_parts(&project);
+            let document = part(&parts, "word/document.xml");
+            let breaks: Vec<String> = paragraphs(&document)
+                .into_iter()
+                .filter(|(_, style_id)| *style_id == "QuireSceneBreak")
+                .map(|(words, _)| words)
+                .collect();
+            assert_eq!(breaks, [shown; 3], "{glyph:?}");
         }
     }
 }

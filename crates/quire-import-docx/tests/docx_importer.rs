@@ -2550,6 +2550,208 @@ fn docx_import_direct_jc_overrides_quire_align_style() {
     );
 }
 
+/// Imports a chapter of four paragraphs that get `inherited` from `level` of their style chain, and
+/// returns their alignments. The first `aligned` of them also carry `direct` themselves.
+fn import_four_paragraphs(
+    rtl: bool,
+    level: &str,
+    inherited: Option<&str>,
+    direct: &str,
+    aligned: usize,
+) -> Vec<Option<TextAlign>> {
+    let set_at = |wanted: &str| match inherited {
+        Some(jc) if level == wanted => format!("<w:pPr><w:jc w:val=\"{jc}\"/></w:pPr>"),
+        _ => String::new(),
+    };
+    let mut builder = DocxBuilder::new();
+    builder.set_styles(&format!(
+        r#"
+        <w:docDefaults><w:pPrDefault>{}</w:pPrDefault></w:docDefaults>
+        <w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/>{}</w:style>
+        <w:style w:type="paragraph" w:styleId="BodyText">
+          <w:name w:val="Body Text"/><w:basedOn w:val="Normal"/>{}
+        </w:style>
+        "#,
+        set_at("docDefaults"),
+        set_at("Normal"),
+        set_at("BodyText"),
+    ));
+    let bidi = if rtl { "<w:bidi/>" } else { "" };
+    let body: String = (0..4)
+        .map(|n| {
+            let jc = if n < aligned {
+                format!("<w:jc w:val=\"{direct}\"/>")
+            } else {
+                String::new()
+            };
+            format!(
+                "<w:p><w:pPr><w:pStyle w:val=\"BodyText\"/>{bidi}{jc}</w:pPr>\
+                 <w:r><w:t>Paragraph {n}.</w:t></w:r></w:p>"
+            )
+        })
+        .collect();
+    let work = DocxImporter
+        .import(&builder.build_with_body(&body))
+        .expect("import aligned paragraphs");
+    assert_eq!(work.tree.len(), 1);
+    work.tree[0]
+        .blocks
+        .iter()
+        .map(|block| match block {
+            Block::Paragraph { align, .. } => *align,
+            other => panic!("expected a paragraph: {other:?}"),
+        })
+        .collect()
+}
+
+/// The edge where lines start, the two ways to ask for it, and the far edge in OOXML.
+const READING_EDGES: [(bool, TextAlign, [&str; 2], &str); 2] = [
+    (false, TextAlign::Left, ["left", "start"], "right"),
+    (true, TextAlign::Right, ["right", "start"], "left"),
+];
+
+#[test]
+fn docx_alignment_set_against_the_style_stays_on_every_paragraph_that_has_it() {
+    for (rtl, edge, names, far) in READING_EDGES {
+        let far_edge = if rtl {
+            TextAlign::Left
+        } else {
+            TextAlign::Right
+        };
+        for (inherited, kept) in [
+            ("both", None),
+            ("center", Some(TextAlign::Center)),
+            (far, Some(far_edge)),
+        ] {
+            for level in ["docDefaults", "Normal", "BodyText"] {
+                for direct in names {
+                    for aligned in 0..=4 {
+                        let expected: Vec<Option<TextAlign>> = (0..4)
+                            .map(|n| if n < aligned { Some(edge) } else { kept })
+                            .collect();
+                        assert_eq!(
+                            import_four_paragraphs(rtl, level, Some(inherited), direct, aligned),
+                            expected,
+                            "{aligned} of 4 set {direct} over {inherited} from {level}, rtl {rtl}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn docx_start_edge_restated_across_a_document_is_its_default_alignment() {
+    for (rtl, edge, names, _) in READING_EDGES {
+        for direct in names {
+            // The styles say nothing: the edge is the default where most paragraphs ask for it.
+            for aligned in 0..=4 {
+                let expected: Vec<Option<TextAlign>> = (0..4)
+                    .map(|n| (aligned <= 2 && n < aligned).then_some(edge))
+                    .collect();
+                assert_eq!(
+                    import_four_paragraphs(rtl, "Normal", None, direct, aligned),
+                    expected,
+                    "{aligned} of 4 set {direct}, rtl {rtl}"
+                );
+            }
+            // The styles already say so.
+            for inherited in names {
+                for level in ["docDefaults", "Normal", "BodyText"] {
+                    for aligned in 0..=4 {
+                        assert_eq!(
+                            import_four_paragraphs(rtl, level, Some(inherited), direct, aligned),
+                            [None; 4],
+                            "{aligned} of 4 set {direct} over {inherited} from {level}, rtl {rtl}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn docx_alignment_overrides_stay_on_their_own_paragraphs_in_any_structure() {
+    use quire_core::model::LiteraryNode;
+    use quire_core::testkit::run_seeded;
+
+    // Body text is justified. `Flush` paragraphs are left by their style, which is most of every
+    // book below, so their alignment is its default. The `Kept` ones are left against the style.
+    const STYLES: &str = r#"
+        <w:style w:type="paragraph" w:default="1" w:styleId="Normal">
+          <w:name w:val="Normal"/><w:pPr><w:jc w:val="both"/></w:pPr>
+        </w:style>
+        <w:style w:type="paragraph" w:styleId="Flush">
+          <w:name w:val="Flush"/><w:basedOn w:val="Normal"/><w:pPr><w:jc w:val="left"/></w:pPr>
+        </w:style>"#;
+    const FLUSH: &str =
+        r#"<w:p><w:pPr><w:pStyle w:val="Flush"/></w:pPr><w:r><w:t>Flush.</w:t></w:r></w:p>"#;
+    const KEPT: &str =
+        r#"<w:p><w:pPr><w:jc w:val="left"/></w:pPr><w:r><w:t>Kept.</w:t></w:r></w:p>"#;
+    const OTHERS: [&str; 7] = [
+        r#"<w:p><w:r><w:t>Justified.</w:t></w:r></w:p>"#,
+        r#"<w:p><w:pPr><w:pStyle w:val="Quote"/><w:jc w:val="left"/></w:pPr><w:r><w:t>Quoted.</w:t></w:r></w:p>"#,
+        r#"<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>Item.</w:t></w:r></w:p>"#,
+        r#"<w:p><w:pPr><w:jc w:val="center"/></w:pPr><w:r><w:t>* * *</w:t></w:r></w:p>"#,
+        r#"<w:p><w:pPr><w:pStyle w:val="Heading3"/><w:jc w:val="left"/></w:pPr><w:r><w:t>Subheading</w:t></w:r></w:p>"#,
+        r#"<w:p><w:pPr><w:pStyle w:val="SourceCode"/></w:pPr><w:r><w:t>code</w:t></w:r></w:p>"#,
+        r#"<w:tbl><w:tr><w:tc><w:p><w:pPr><w:jc w:val="left"/></w:pPr><w:r><w:t>Cell.</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"#,
+    ];
+
+    fn check_paragraphs(nodes: &[LiteraryNode], kept: &mut usize) {
+        for node in nodes {
+            for block in &node.blocks {
+                let Block::Paragraph { content, align } = block else {
+                    continue;
+                };
+                let words = collect_plain(content);
+                let expected = (words == "Kept.").then_some(TextAlign::Left);
+                assert_eq!(*align, expected, "{words}");
+                *kept += usize::from(words == "Kept.");
+            }
+            check_paragraphs(&node.children, kept);
+        }
+    }
+
+    run_seeded("docx_alignment_overrides", 96, |_seed, rng| {
+        let (part, chapter) = *rng.choose(&[
+            ("Heading1", "Heading2"),
+            ("QuirePart", "QuireChapter"),
+            ("Heading1", "Heading1"),
+        ]);
+        let mut blocks = Vec::new();
+        let mut expected = 0usize;
+        for _ in 0..rng.range(24) {
+            if rng.bool_pct(40) {
+                blocks.push(KEPT.to_string());
+                expected += 1;
+            } else {
+                blocks.push(rng.choose(&OTHERS).to_string());
+            }
+        }
+        blocks.extend(std::iter::repeat_n(FLUSH.to_string(), blocks.len() + 1));
+        for style in [part, chapter] {
+            for _ in 0..rng.range(4) {
+                blocks.push(format!(
+                    "<w:p><w:pPr><w:pStyle w:val=\"{style}\"/></w:pPr><w:r><w:t>Title</w:t></w:r></w:p>"
+                ));
+            }
+        }
+        rng.shuffle(&mut blocks);
+
+        let mut builder = DocxBuilder::new();
+        builder.set_styles(STYLES);
+        let work = DocxImporter
+            .import(&builder.build_with_body(&blocks.concat()))
+            .expect("import mixed structure");
+        let mut kept = 0usize;
+        check_paragraphs(&work.tree, &mut kept);
+        assert_eq!(kept, expected, "{:?}", work.tree);
+    });
+}
+
 #[test]
 fn docx_deep_tree_quire_heading2_and_3_roundtrip_cleanly() {
     use quire_core::export::docx::export_docx;
@@ -3211,6 +3413,241 @@ fn docx_empty_headings_ordered_list_starts_and_page_breaks() {
     ));
 }
 
+/// A list style that applies `w:num` `num_id`, as Word writes one.
+fn numbering_style(style_id: &str, num_id: usize) -> String {
+    format!(
+        r#"<w:style w:type="numbering" w:customStyle="1" w:styleId="{style_id}">
+          <w:name w:val="{style_id}"/>
+          <w:pPr><w:numPr><w:numId w:val="{num_id}"/></w:numPr></w:pPr>
+        </w:style>"#
+    )
+}
+
+fn list_paragraph(num_id: usize, ilvl: usize, text: &str) -> String {
+    format!(
+        r#"<w:p><w:pPr><w:numPr><w:ilvl w:val="{ilvl}"/><w:numId w:val="{num_id}"/></w:numPr></w:pPr><w:r><w:t>{text}</w:t></w:r></w:p>"#
+    )
+}
+
+#[test]
+fn docx_named_list_styles_give_their_levels_to_lists_and_headings() {
+    use quire_core::model::OrderedListStyle;
+
+    let styles = [
+        numbering_style("Steps", 1),
+        numbering_style("Dots", 2),
+        numbering_style("Chapters", 3),
+        r#"<w:style w:type="paragraph" w:styleId="Heading1">
+          <w:name w:val="heading 1"/>
+          <w:pPr><w:numPr><w:numId w:val="13"/></w:numPr><w:outlineLvl w:val="0"/></w:pPr>
+        </w:style>"#
+            .to_string(),
+    ];
+    let numbering = r#"
+      <w:abstractNum w:abstractNumId="0"><w:multiLevelType w:val="multilevel"/><w:styleLink w:val="Steps"/>
+        <w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="upperRoman"/><w:lvlText w:val="%1."/></w:lvl>
+        <w:lvl w:ilvl="1"><w:start w:val="1"/><w:numFmt w:val="lowerLetter"/><w:lvlText w:val="%2)"/></w:lvl>
+      </w:abstractNum>
+      <w:abstractNum w:abstractNumId="1"><w:styleLink w:val="Dots"/>
+        <w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="bullet"/><w:lvlText w:val="-"/></w:lvl>
+      </w:abstractNum>
+      <w:abstractNum w:abstractNumId="2"><w:styleLink w:val="Chapters"/>
+        <w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="Chapter %1:"/></w:lvl>
+      </w:abstractNum>
+      <w:abstractNum w:abstractNumId="10"><w:multiLevelType w:val="multilevel"/><w:numStyleLink w:val="Steps"/></w:abstractNum>
+      <w:abstractNum w:abstractNumId="11"><w:numStyleLink w:val="Dots"/></w:abstractNum>
+      <w:abstractNum w:abstractNumId="12"><w:numStyleLink w:val="Chapters"/></w:abstractNum>
+      <w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>
+      <w:num w:numId="2"><w:abstractNumId w:val="1"/></w:num>
+      <w:num w:numId="3"><w:abstractNumId w:val="2"/></w:num>
+      <w:num w:numId="11"><w:abstractNumId w:val="10"/></w:num>
+      <w:num w:numId="12"><w:abstractNumId w:val="11"/></w:num>
+      <w:num w:numId="13"><w:abstractNumId w:val="12"/></w:num>
+      <w:num w:numId="14"><w:abstractNumId w:val="10"/>
+        <w:lvlOverride w:ilvl="0"><w:startOverride w:val="4"/></w:lvlOverride>
+      </w:num>"#;
+    let heading = |title: &str| {
+        format!(
+            r#"<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>{title}</w:t></w:r></w:p>"#
+        )
+    };
+    let body = [
+        heading("Setup"),
+        list_paragraph(11, 0, "Unpack"),
+        list_paragraph(11, 1, "Check"),
+        list_paragraph(12, 0, "Note"),
+        heading("Use"),
+        list_paragraph(14, 0, "Start late"),
+    ];
+    let mut builder = DocxBuilder::new();
+    builder.set_styles(&styles.concat());
+    builder.set_numbering(numbering);
+    let work = DocxImporter
+        .import(&builder.build_with_body(&body.concat()))
+        .expect("import named list styles");
+
+    let titles: Vec<&str> = work.tree.iter().map(|n| n.title.as_str()).collect();
+    assert_eq!(titles, ["Chapter 1: Setup", "Chapter 2: Use"]);
+    let item = |text: &str| vec![vec![Inline::Text(text.into())]];
+    assert_eq!(
+        work.tree[0].blocks,
+        [
+            Block::ordered_list(item("Unpack"), None, Some(OrderedListStyle::UpperRoman)),
+            Block::ordered_list(item("Check"), None, Some(OrderedListStyle::LowerAlpha)),
+            Block::list(false, item("Note")),
+        ]
+    );
+    assert_eq!(
+        work.tree[1].blocks,
+        [Block::ordered_list(
+            item("Start late"),
+            Some(4),
+            Some(OrderedListStyle::UpperRoman)
+        )]
+    );
+}
+
+#[test]
+fn docx_lists_read_the_same_through_list_styles_as_from_their_own_definitions() {
+    use quire_core::testkit::{SeededRng, book_diff::assert_same_book, run_seeded};
+
+    fn level(rng: &mut SeededRng, ilvl: usize) -> String {
+        let start = 1 + rng.range(6);
+        let format = rng.choose(&["decimal", "lowerLetter", "upperRoman", "bullet", "none"]);
+        let text = rng.choose(&["%1.", "%1.%2", "Part %1", "%2)", ""]);
+        let restart = rng.choose(&["", "<w:lvlRestart w:val=\"0\"/>"]);
+        format!(
+            "<w:lvl w:ilvl=\"{ilvl}\"><w:start w:val=\"{start}\"/><w:numFmt w:val=\"{format}\"/>\
+             {restart}<w:lvlText w:val=\"{text}\"/></w:lvl>"
+        )
+    }
+
+    run_seeded("docx_named_list_styles", 96, |_seed, rng| {
+        const LEVELS: usize = 3;
+        let definitions: Vec<String> = (0..3)
+            .map(|_| (0..LEVELS).map(|ilvl| level(rng, ilvl)).collect())
+            .collect();
+        let lists: Vec<(usize, String)> = (0..5)
+            .map(|_| {
+                let mut overrides = String::new();
+                for ilvl in 0..LEVELS {
+                    if rng.bool_pct(40) {
+                        let mut inner = String::new();
+                        if rng.bool_pct(70) {
+                            let start = 1 + rng.range(9);
+                            inner.push_str(&format!("<w:startOverride w:val=\"{start}\"/>"));
+                        }
+                        if rng.bool_pct(30) {
+                            inner.push_str(&level(rng, ilvl));
+                        }
+                        overrides.push_str(&format!(
+                            "<w:lvlOverride w:ilvl=\"{ilvl}\">{inner}</w:lvlOverride>"
+                        ));
+                    }
+                }
+                (rng.range(definitions.len()), overrides)
+            })
+            .collect();
+        let body: String = (0..12 + rng.range(20))
+            .map(|n| {
+                let (num_id, ilvl) = (1 + rng.range(lists.len()), rng.range(LEVELS));
+                match rng.range(5) {
+                    0 => format!("<w:p><w:r><w:t>Between {n}.</w:t></w:r></w:p>"),
+                    1 => list_paragraph(num_id, ilvl, &format!("Title {n}"))
+                        .replace("<w:pPr>", "<w:pPr><w:pStyle w:val=\"Heading1\"/>"),
+                    _ => list_paragraph(num_id, ilvl, &format!("Item {n}")),
+                }
+            })
+            .collect();
+
+        // Each `w:num` of the document finds its levels `styles_between` list styles away.
+        let import = |styles_between: usize| {
+            let mut sheet = standard_styles_xml().to_string();
+            let mut abstract_nums = String::new();
+            let mut nums = String::new();
+            for (d, levels) in definitions.iter().enumerate() {
+                for hop in 0..=styles_between {
+                    let id = 100 * (d + 1) + hop;
+                    let name = |hop: usize| format!("List{d}Style{hop}");
+                    let owns = if hop < styles_between {
+                        // The style `hop` applies this `w:num`, and the next definition links to it.
+                        sheet.push_str(&numbering_style(&name(hop), id));
+                        nums.push_str(&format!(
+                            "<w:num w:numId=\"{id}\"><w:abstractNumId w:val=\"{id}\"/></w:num>"
+                        ));
+                        format!("<w:styleLink w:val=\"{}\"/>", name(hop))
+                    } else {
+                        String::new()
+                    };
+                    let content = match hop {
+                        0 => format!("{owns}{levels}"),
+                        _ => format!("<w:numStyleLink w:val=\"{}\"/>", name(hop - 1)),
+                    };
+                    abstract_nums.push_str(&format!(
+                        "<w:abstractNum w:abstractNumId=\"{id}\">{content}</w:abstractNum>"
+                    ));
+                }
+            }
+            for (n, (d, overrides)) in lists.iter().enumerate() {
+                let id = 100 * (d + 1) + styles_between;
+                nums.push_str(&format!(
+                    "<w:num w:numId=\"{}\"><w:abstractNumId w:val=\"{id}\"/>{overrides}</w:num>",
+                    n + 1
+                ));
+            }
+            let mut builder = DocxBuilder::new();
+            builder.set_styles(&sheet);
+            builder.set_numbering(&format!("{abstract_nums}{nums}"));
+            DocxImporter
+                .import(&builder.build_with_body(&body))
+                .expect("import lists")
+        };
+        let own_levels = import(0);
+        for styles_between in 1..=3 {
+            assert_same_book(&own_levels, &import(styles_between));
+        }
+    });
+}
+
+#[test]
+fn docx_list_styles_that_link_in_a_circle_keep_the_list() {
+    for (first, second) in [("A", "A"), ("A", "B")] {
+        let mut builder = DocxBuilder::new();
+        builder.set_styles(&format!(
+            "{}{}",
+            numbering_style("A", if first == second { 1 } else { 2 }),
+            numbering_style("B", 1)
+        ));
+        builder.set_numbering(&format!(
+            r#"<w:abstractNum w:abstractNumId="1"><w:numStyleLink w:val="{first}"/></w:abstractNum>
+            <w:abstractNum w:abstractNumId="2"><w:numStyleLink w:val="{second}"/></w:abstractNum>
+            <w:num w:numId="1"><w:abstractNumId w:val="1"/></w:num>
+            <w:num w:numId="2"><w:abstractNumId w:val="2"/></w:num>"#
+        ));
+        let body = [
+            list_paragraph(1, 0, "One"),
+            list_paragraph(1, 0, "Two"),
+            list_paragraph(1, 0, "Title")
+                .replace("<w:pPr>", "<w:pPr><w:pStyle w:val=\"Heading1\"/>"),
+            "<w:p><w:r><w:t>Text.</w:t></w:r></w:p>".to_string(),
+        ];
+        let work = DocxImporter
+            .import(&builder.build_with_body(&body.concat()))
+            .expect("import circular list styles");
+        assert_eq!(
+            work.tree[0].blocks,
+            [Block::list(
+                false,
+                vec![
+                    vec![Inline::Text("One".into())],
+                    vec![Inline::Text("Two".into())]
+                ]
+            )]
+        );
+        assert_eq!(work.tree[1].title, "Title");
+    }
+}
+
 #[test]
 fn seeded_docx_paragraph_and_run_sequences_import_without_panic() {
     use quire_core::testkit::run_seeded;
@@ -3682,6 +4119,69 @@ fn docx_export_round_trips_preformatted_blocks() {
         assert_eq!(reimported.tree.len(), 1);
         assert_eq!(reimported.tree[0].blocks, expected);
     });
+}
+
+/// The export shows the glyph the book prints between scenes, and only the paragraph style brings a
+/// break back. A break stays one whatever its glyph, and a paragraph that reads like it stays text.
+#[test]
+fn docx_scene_breaks_round_trip_with_any_glyph() {
+    use quire_core::export::docx::export_docx;
+    use quire_core::export::{ExportManuscriptArgs, ExportManuscriptFormat};
+    use quire_core::model::{LiteraryNode, NodeId, Project, SourceWritingMode, Work};
+    use quire_core::testkit::book_diff::assert_same_book;
+
+    let glyphs = [
+        "* * *",
+        "\u{2766}",
+        "\u{a7}",
+        "~ \u{2767} ~",
+        "\u{2022}",
+        "1.",
+        "Later",
+        "A <&> B",
+        "",
+    ];
+    for rtl in [false, true] {
+        for glyph in glyphs {
+            let line = |s: &str| Block::paragraph(vec![Inline::Text(s.into())]);
+            let mut blocks = vec![
+                Block::SceneBreak,
+                line("Before."),
+                Block::SceneBreak,
+                Block::SceneBreak,
+            ];
+            if !glyph.is_empty() {
+                blocks.extend([line(glyph), Block::SceneBreak]);
+            }
+            blocks.push(line("After."));
+            let mut work = Work {
+                tree: vec![LiteraryNode {
+                    id: NodeId(1),
+                    kind: NodeKind::Chapter,
+                    title: "Scenes".into(),
+                    blocks,
+                    children: Vec::new(),
+                }],
+                next_node_id: Some(2),
+                ..Work::default()
+            };
+            work.metadata.title = "Glyphs".into();
+            work.metadata.language = Some(if rtl { "ar" } else { "en" }.into());
+            if rtl {
+                work.source_page_direction = Some(PageDirection::Rtl);
+                work.source_writing_mode = Some(SourceWritingMode::HorizontalRtl);
+            }
+            let mut project = Project::from_work(work.clone());
+            project.volumes[0].layout.scene_break_glyph = glyph.into();
+            let exported = export_docx(
+                &project,
+                &ExportManuscriptArgs::new(ExportManuscriptFormat::Docx),
+            )
+            .expect("export docx");
+            let reimported = DocxImporter.import(&exported.bytes).expect("reimport docx");
+            assert_same_book(&work, &reimported);
+        }
+    }
 }
 
 /// A Prologue before the Heading 1 Parts and an Epilogue after them are matter, not chapters:

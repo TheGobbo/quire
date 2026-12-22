@@ -320,6 +320,8 @@ pub fn every_feature() -> Project {
     };
 
     let mut project = Project::from_work(work);
+    // No importer takes this text for a scene break, so an export has to mark the break itself.
+    project.volumes[0].layout.scene_break_glyph = "~ ❧ ~".into();
     project.volumes[0]
         .node_ids
         .retain(|id| ![NodeId(6), NodeId(13), NodeId(14)].contains(id));

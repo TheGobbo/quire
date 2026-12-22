@@ -89,6 +89,17 @@ record of finished work here. New features go in [docs/IDEAS.md](docs/IDEAS.md).
   - Stem buckets, a resolver comment, an NBSP edge run, and the Hebrew language code.
   - Neon's four Lows: caption raw compare, empty Emphasis, edge-trim asymmetry, and duplicate picture-only
     WebP chapters that do not pair after Word.
+- **Typing in an exported Word file.** No exported style names the style of the next paragraph (`w:next`), so
+  Enter after a chapter title or a scene break starts another one. The import then takes every paragraph in
+  the scene-break style for a break and drops its words without a notice (`parser/paragraph.rs`).
+- **Right-to-left alignment in Word files.** In a right-to-left paragraph, OOXML's `left` is the edge where
+  lines start, which is the right-hand one. Quire writes and reads `left` and `right` as plain sides. Its own
+  files come back unchanged, but LibreOffice shows their titles, subheadings and lists on the wrong side, and
+  a file that follows the standard comes in mirrored. Change the export (`natural_jc` and `jc_val` in
+  `export/docx.rs`) and the import (`RawJc::to_text_align`) together, and keep reading files exported before.
+- **Word lists that share a definition.** Two `w:num`s over one `w:abstractNum` count on from each other in
+  LibreOffice. Quire counts each on its own, so the heading after Chapter 1 can be Chapter 1 again
+  (`HeadingNumberingTracker`).
 - **Automatic split misses some books.** In Markdown, Word, and HTML files, a cover image or a byline around
   a lone level 1 title keeps all the level 2 chapters in one. Images should not count as prose there, as they
   already do not for Parts (`leading_h1_allows_h2_split`). EPUB already falls back to its level 2 headings.

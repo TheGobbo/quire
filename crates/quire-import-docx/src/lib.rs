@@ -162,7 +162,7 @@ impl Importer for DocxImporter {
                         ctx.zip_budget,
                         ctx.warnings,
                     )?;
-                    parse_numbering_xml(&xml, &num_path, ctx.content_budget)?
+                    parse_numbering_xml(&xml, &num_path, &styles, ctx.content_budget)?
                 } else {
                     NumberingTable::default()
                 }

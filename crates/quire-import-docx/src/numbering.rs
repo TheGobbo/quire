@@ -8,6 +8,7 @@ use quire_core::importer::{ImportError, ImportStructureReason};
 use quire_core::policy::MAX_NESTING_DEPTH;
 
 use crate::opc::{attr_value_capped, attr_value_trimmed_capped, local_name};
+use crate::styles::{MAX_STYLE_ID_BYTES, StyleSheet};
 
 /// Maximum OOXML outline/list level index (`0..=8`, 9 levels total).
 pub(crate) const MAX_ILVL: u8 = 8;
@@ -23,6 +24,9 @@ const MAX_NUM_FMT_BYTES: usize = 32;
 const MAX_LVL_TEXT_BYTES: usize = 256;
 /// Maximum UTF-8 bytes emitted by a single expanded heading prefix (`L5`/`L8`).
 const MAX_EXPANDED_PREFIX_BYTES: usize = 512;
+/// Maximum list styles (`w:numStyleLink`) followed to reach a level (`L5`). Word writes one between a
+/// list and its levels, so only a cyclic or malformed file reaches the cap.
+const MAX_STYLE_LINK_DEPTH: usize = 8;
 
 #[derive(Debug, Clone)]
 pub(crate) struct NumberingLevel {
@@ -57,10 +61,24 @@ pub(crate) struct NumInstance {
     pub(crate) overrides: BTreeMap<u8, LevelOverride>,
 }
 
+/// A `w:abstractNum`: levels of its own, or a link to the named list style that has them.
+#[derive(Debug, Default)]
+pub(crate) struct AbstractNum {
+    pub(crate) levels: BTreeMap<u8, NumberingLevel>,
+    /// The list style that has the levels in place of this definition (`w:numStyleLink`).
+    pub(crate) num_style_link: Option<String>,
+    /// The list style whose levels these are (`w:styleLink`).
+    pub(crate) style_link: Option<String>,
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct NumberingTable {
-    pub(crate) abstract_nums: HashMap<String, BTreeMap<u8, NumberingLevel>>,
+    pub(crate) abstract_nums: HashMap<String, AbstractNum>,
     pub(crate) nums: HashMap<String, NumInstance>,
+    /// The `w:num` that each linked list style applies in `styles.xml`.
+    pub(crate) style_nums: HashMap<String, String>,
+    /// The first `w:abstractNum` with the levels of each list style, by its `w:styleLink`.
+    pub(crate) style_bases: HashMap<String, String>,
 }
 
 impl NumberingTable {
@@ -73,14 +91,41 @@ impl NumberingTable {
     ) -> Option<(&NumberingLevel, Option<u32>)> {
         let inst = self.nums.get(num_id)?;
         let base = self
-            .abstract_nums
-            .get(&inst.abstract_num_id)
-            .and_then(|lvls| lvls.get(&ilvl));
+            .definition(&inst.abstract_num_id)
+            .and_then(|def| def.levels.get(&ilvl));
         let ov = inst.overrides.get(&ilvl);
 
         let lvl = ov.and_then(|o| o.lvl.as_ref()).or(base)?;
         let start_override = ov.and_then(|o| o.start_override);
         Some((lvl, start_override))
+    }
+
+    /// The definition with the levels of `abstract_num_id`. One that links to a list style leaves
+    /// them to the definition of the `w:num` that the style applies.
+    fn definition(&self, abstract_num_id: &str) -> Option<&AbstractNum> {
+        let mut def = self.abstract_nums.get(abstract_num_id)?;
+        let mut links = 0usize;
+        while let Some(style) = &def.num_style_link {
+            let linked = self
+                .style_nums
+                .get(style)
+                .and_then(|num_id| self.nums.get(num_id))
+                .and_then(|num| self.abstract_nums.get(&num.abstract_num_id));
+            match linked {
+                Some(linked) if links < MAX_STYLE_LINK_DEPTH => {
+                    def = linked;
+                    links += 1;
+                }
+                // The style is missing, or leads back here. The definition that names the style as
+                // its own still has the levels.
+                _ => {
+                    let base = self.style_bases.get(style);
+                    let base = base.and_then(|id| self.abstract_nums.get(id));
+                    return Some(base.unwrap_or(def));
+                }
+            }
+        }
+        Some(def)
     }
 
     pub(crate) fn list_level_spec(
@@ -259,10 +304,12 @@ fn to_alpha(n: u32, upper: bool) -> String {
     std::iter::repeat_n((base + idx) as char, repeat).collect()
 }
 
-/// Parses `word/numbering.xml` into a [`NumberingTable`].
+/// Parses `word/numbering.xml` into a [`NumberingTable`], with the list styles of `styles` that its
+/// definitions link to.
 pub(crate) fn parse_numbering_xml(
     xml: &str,
     part_path: &str,
+    styles: &StyleSheet,
     content_budget: &mut ImportContentBudget,
 ) -> Result<NumberingTable, ImportError> {
     let mut reader = Reader::from_str(xml);
@@ -270,7 +317,7 @@ pub(crate) fn parse_numbering_xml(
     let mut depth = 0usize;
 
     let mut cur_abstract_id: Option<String> = None;
-    let mut cur_abstract_lvls: BTreeMap<u8, NumberingLevel> = BTreeMap::new();
+    let mut cur_abstract = AbstractNum::default();
 
     let mut cur_num_id: Option<String> = None;
     let mut cur_num: Option<NumInstance> = None;
@@ -299,7 +346,7 @@ pub(crate) fn parse_numbering_xml(
                         cur_abstract_id =
                             attr_value_trimmed_capped(&e, b"abstractNumId", MAX_NUM_ID_BYTES)?
                                 .filter(|s| !s.is_empty());
-                        cur_abstract_lvls.clear();
+                        cur_abstract = AbstractNum::default();
                     }
                     b"num" => {
                         cur_num_id = attr_value_trimmed_capped(&e, b"numId", MAX_NUM_ID_BYTES)?
@@ -324,6 +371,7 @@ pub(crate) fn parse_numbering_xml(
                             cur_lvl.as_mut(),
                             cur_override.as_mut(),
                             cur_num.as_mut(),
+                            cur_abstract_id.is_some().then_some(&mut cur_abstract),
                         )?;
                     }
                 }
@@ -343,6 +391,7 @@ pub(crate) fn parse_numbering_xml(
                     cur_lvl.as_mut(),
                     cur_override.as_mut(),
                     cur_num.as_mut(),
+                    cur_abstract_id.is_some().then_some(&mut cur_abstract),
                 )?;
             }
             Ok(Event::End(e)) => {
@@ -353,7 +402,7 @@ pub(crate) fn parse_numbering_xml(
                             if let Some(ref mut ov) = cur_override {
                                 ov.lvl = Some(lvl);
                             } else if cur_abstract_id.is_some() {
-                                cur_abstract_lvls.insert(ilvl, lvl);
+                                cur_abstract.levels.insert(ilvl, lvl);
                             }
                         }
                     }
@@ -366,15 +415,20 @@ pub(crate) fn parse_numbering_xml(
                         }
                     }
                     b"abstractNum" => {
+                        let def = std::mem::take(&mut cur_abstract);
                         if let Some(id) = cur_abstract_id.take()
                             && (table.abstract_nums.contains_key(&id)
                                 || table.abstract_nums.len() < MAX_NUMBERING_DEFS)
                         {
-                            table
-                                .abstract_nums
-                                .insert(id, std::mem::take(&mut cur_abstract_lvls));
-                        } else {
-                            cur_abstract_lvls.clear();
+                            if let Some(style) = &def.style_link
+                                && table.style_bases.len() < MAX_NUMBERING_DEFS
+                            {
+                                table
+                                    .style_bases
+                                    .entry(style.clone())
+                                    .or_insert_with(|| id.clone());
+                            }
+                            table.abstract_nums.insert(id, def);
                         }
                     }
                     b"num" => {
@@ -395,6 +449,13 @@ pub(crate) fn parse_numbering_xml(
             _ => {}
         }
     }
+    for def in table.abstract_nums.values() {
+        if let Some(style) = &def.num_style_link
+            && let Some(num_id) = styles.list_style_num_id(style)
+        {
+            table.style_nums.insert(style.clone(), num_id.to_string());
+        }
+    }
     Ok(table)
 }
 
@@ -403,6 +464,7 @@ fn apply_numbering_leaf(
     cur_lvl: Option<&mut NumberingLevel>,
     cur_override: Option<&mut LevelOverride>,
     cur_num: Option<&mut NumInstance>,
+    cur_abstract: Option<&mut AbstractNum>,
 ) -> Result<(), ImportError> {
     let loc = local_name(e.name().into_inner());
     if let Some(lvl) = cur_lvl {
@@ -440,11 +502,193 @@ fn apply_numbering_leaf(
         {
             ov.start_override = Some(n);
         }
-    } else if let Some(num) = cur_num
-        && loc == b"abstractNumId"
-        && let Some(v) = attr_value_trimmed_capped(e, b"val", MAX_NUM_ID_BYTES)?
-    {
-        num.abstract_num_id = v;
+    } else if let Some(num) = cur_num {
+        if loc == b"abstractNumId"
+            && let Some(v) = attr_value_trimmed_capped(e, b"val", MAX_NUM_ID_BYTES)?
+        {
+            num.abstract_num_id = v;
+        }
+    } else if let Some(def) = cur_abstract {
+        let link = match loc {
+            b"numStyleLink" => &mut def.num_style_link,
+            b"styleLink" => &mut def.style_link,
+            _ => return Ok(()),
+        };
+        *link = attr_value_capped(e, b"val", MAX_STYLE_ID_BYTES)?.filter(|s| !s.is_empty());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::styles::parse_styles_xml;
+
+    const W: &str = "xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"";
+    const DECIMAL: &str = "<w:lvl w:ilvl=\"0\"><w:start w:val=\"3\"/><w:numFmt w:val=\"decimal\"/><w:lvlText w:val=\"Part %1\"/></w:lvl>";
+
+    fn parse(styles: &str, numbering: &str) -> NumberingTable {
+        let mut budget = ImportContentBudget::new();
+        let styles = format!("<w:styles {W}>{styles}</w:styles>");
+        let styles = parse_styles_xml(&styles, "word/styles.xml", &mut budget).expect("styles");
+        let numbering = format!("<w:numbering {W}>{numbering}</w:numbering>");
+        parse_numbering_xml(&numbering, "word/numbering.xml", &styles, &mut budget)
+            .expect("numbering")
+    }
+
+    fn list_style(id: usize, num_id: usize) -> String {
+        format!(
+            "<w:style w:type=\"numbering\" w:styleId=\"S{id}\"><w:pPr><w:numPr>\
+             <w:numId w:val=\"{num_id}\"/></w:numPr></w:pPr></w:style>"
+        )
+    }
+
+    /// `w:num` `id`, whose definition has the same number and holds `definition`.
+    fn list(id: usize, definition: &str, overrides: &str) -> String {
+        format!(
+            "<w:abstractNum w:abstractNumId=\"{id}\">{definition}</w:abstractNum>\
+             <w:num w:numId=\"{id}\"><w:abstractNumId w:val=\"{id}\"/>{overrides}</w:num>"
+        )
+    }
+
+    fn linked(style: usize) -> String {
+        format!("<w:numStyleLink w:val=\"S{style}\"/>")
+    }
+
+    #[test]
+    fn a_level_is_found_through_as_many_list_styles_as_the_cap_allows() {
+        for styles in 0..=MAX_STYLE_LINK_DEPTH + 2 {
+            // List `n` links to style `n`, which applies list `n + 1`; the last one has the level.
+            let sheet: String = (0..styles).map(|n| list_style(n, n + 1)).collect();
+            let mut numbering: String = (0..styles).map(|n| list(n, &linked(n), "")).collect();
+            numbering.push_str(&list(styles, DECIMAL, ""));
+            let table = parse(&sheet, &numbering);
+            for from in 0..=styles {
+                let found = table.resolve_level(&from.to_string(), 0);
+                assert_eq!(
+                    found.map(|(lvl, start)| (lvl.start, start)),
+                    (styles - from <= MAX_STYLE_LINK_DEPTH).then_some((3, None)),
+                    "list {from} of {styles}"
+                );
+                assert!(table.resolve_level(&from.to_string(), 1).is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn list_styles_that_only_lead_to_each_other_end_in_a_plain_list() {
+        for styles in 1..=MAX_STYLE_LINK_DEPTH + 2 {
+            let sheet: String = (0..styles)
+                .map(|n| list_style(n, (n + 1) % styles))
+                .collect();
+            let numbering: String = (0..styles).map(|n| list(n, &linked(n), "")).collect();
+            // A definition that names each style as its own, which no style applies.
+            let bases: String = (0..styles)
+                .map(|n| {
+                    list(
+                        100 + n,
+                        &format!("<w:styleLink w:val=\"S{n}\"/>{DECIMAL}"),
+                        "",
+                    )
+                })
+                .collect();
+            let cyclic = parse(&sheet, &numbering);
+            let with_bases = parse(&sheet, &format!("{numbering}{bases}"));
+            for from in 0..styles {
+                let id = from.to_string();
+                assert_eq!(cyclic.list_level_spec(&id, 0), (false, 1, None, 0));
+                let mut headings = HeadingNumberingTracker::default();
+                assert_eq!(headings.next_prefix(&cyclic, &id, 0, false), None);
+
+                assert_eq!(
+                    with_bases.list_level_spec(&id, 0).1,
+                    3,
+                    "{from} of {styles}"
+                );
+                assert_eq!(
+                    headings.next_prefix(&with_bases, &id, 0, false).as_deref(),
+                    Some("Part 3")
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_list_style_that_leads_nowhere_leaves_the_levels_the_numbering_part_has() {
+        let level = |start: usize| DECIMAL.replace("\"3\"", &format!("\"{start}\""));
+        // Two definitions name the style as their own. The first one counts.
+        let bases = [3, 4].map(|n| {
+            let definition = format!("<w:styleLink w:val=\"S0\"/>{}", level(n));
+            list(n, &definition, "")
+        });
+        let bases = bases.concat();
+        // `w:num` 6 has no definition, there is no `w:num` 7, and only a list style may lead to 8.
+        let others = format!(
+            "<w:num w:numId=\"6\"><w:abstractNumId w:val=\"66\"/></w:num>{}",
+            list(8, &level(8), "")
+        );
+        let paragraph_style = list_style(0, 8).replace("numbering", "paragraph");
+        for sheet in [
+            String::new(),
+            paragraph_style,
+            list_style(0, 6),
+            list_style(0, 7),
+        ] {
+            for (with_bases, definition, start) in [
+                (true, linked(0), Some(3)),
+                (true, format!("{}{}", linked(0), level(9)), Some(3)),
+                (false, format!("{}{}", linked(0), level(9)), Some(9)),
+                (false, linked(0), None),
+            ] {
+                let bases = if with_bases { bases.as_str() } else { "" };
+                let table = parse(
+                    &sheet,
+                    &format!("{bases}{}{others}", list(1, &definition, "")),
+                );
+                let found = table.resolve_level("1", 0).map(|(lvl, _)| lvl.start);
+                assert_eq!(found, start, "{sheet} {definition} {with_bases}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_list_overrides_the_levels_of_its_style_and_no_other_list_does() {
+        let start = |n: u32| format!("<w:startOverride w:val=\"{n}\"/>");
+        let level = |n: u32| DECIMAL.replace("\"3\"", &format!("\"{n}\""));
+        let over = |inner: String| format!("<w:lvlOverride w:ilvl=\"0\">{inner}</w:lvlOverride>");
+        for (own, expected) in [
+            (String::new(), (3, None)),
+            (over(start(7)), (3, Some(7))),
+            (over(level(10)), (10, None)),
+            (over(start(7) + &level(10)), (10, Some(7))),
+        ] {
+            // The `w:num` that the style applies restarts a list of its own.
+            for of_style in [String::new(), over(start(8)), over(start(8) + &level(20))] {
+                let numbering = format!(
+                    "{}{}",
+                    list(1, &linked(0), &own),
+                    list(2, DECIMAL, &of_style)
+                );
+                let table = parse(&list_style(0, 2), &numbering);
+                let found = table.resolve_level("1", 0).map(|(lvl, s)| (lvl.start, s));
+                assert_eq!(found, Some(expected), "own {own:?} of style {of_style:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn repeated_definitions_do_not_grow_the_table_past_its_cap() {
+        let numbering: String = (0..MAX_NUMBERING_DEFS + 5)
+            .map(|n| {
+                format!(
+                    "<w:abstractNum w:abstractNumId=\"1\"><w:styleLink w:val=\"S{n}\"/>\
+                     <w:numStyleLink w:val=\"S{n}\"/></w:abstractNum>"
+                )
+            })
+            .collect();
+        let table = parse("", &numbering);
+        assert_eq!(table.abstract_nums.len(), 1);
+        assert_eq!(table.style_bases.len(), MAX_NUMBERING_DEFS);
+        assert!(table.style_nums.is_empty());
+    }
 }

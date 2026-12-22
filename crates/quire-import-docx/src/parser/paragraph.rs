@@ -162,7 +162,18 @@ pub(super) fn parse_body_paragraph<R: Read + std::io::Seek>(
             } else {
                 a
             };
-            (cleaned, false)
+            // A direct `w:jc` that departs from the alignment the style sets is the author's (a
+            // left paragraph in justified body text) and stays, however many paragraphs have one.
+            // Where the style sets none, or the same one, a direct start edge only restates the
+            // default, as some converters do on every paragraph, and
+            // `suppress_dominant_start_edge_alignment` decides for the whole document.
+            let overrides_style = a.is_some()
+                && raw.direct_p_pr.jc.is_some()
+                && resolved
+                    .p_pr
+                    .jc
+                    .is_some_and(|style_jc| style_jc.to_text_align(is_bidi) != a);
+            (cleaned, overrides_style)
         }
     };
 

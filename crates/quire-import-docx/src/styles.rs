@@ -27,6 +27,8 @@ const MAX_LANG_BYTES: usize = 32;
 pub(crate) enum StyleType {
     Paragraph,
     Character,
+    /// A list style, which names the `w:num` that has its levels.
+    Numbering,
     Other,
 }
 
@@ -476,6 +478,18 @@ impl StyleSheet {
             .unwrap_or(&self.empty_r_pr)
     }
 
+    /// The `w:numId` that a list style applies.
+    pub(crate) fn list_style_num_id(&self, style_id: &str) -> Option<&str> {
+        self.styles
+            .get(style_id)
+            .filter(|style| style.style_type == StyleType::Numbering)?;
+        self.resolved_paragraphs
+            .get(style_id)?
+            .p_pr
+            .num_id
+            .as_deref()
+    }
+
     /// Collects ancestor styles from root-most base down to `target_id` with cycle + depth-16 guard.
     fn collect_chain<'a>(&'a self, target_id: &str) -> Vec<&'a RawStyle> {
         let mut chain: Vec<&'a RawStyle> = Vec::new();
@@ -689,6 +703,7 @@ pub(crate) fn parse_styles_xml(
                         let st_type = match attr_value_trimmed_capped(&e, b"type", 32)?.as_deref() {
                             Some("paragraph") => StyleType::Paragraph,
                             Some("character") => StyleType::Character,
+                            Some("numbering") => StyleType::Numbering,
                             _ => StyleType::Other,
                         };
                         current_style_is_default = attr_value_trimmed_capped(&e, b"default", 16)?

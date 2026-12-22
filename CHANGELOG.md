@@ -34,6 +34,14 @@ into the release tag, which is where the GitHub release notes come from.
   changes. Applying one that puts back the same text keeps Redo and the typeset book.
 - **Page & Paper has a full button on Print,** beside the paper size and fold. For an imported PDF, which
   has no Design tab, it was only a small icon in the corner of that group.
+- **Word export looks like your book.** The file asks for your fonts in the text, chapter titles and code,
+  keeps your line spacing with no extra gap between paragraphs, and follows the widow guard. Inner and outer
+  margins change sides on facing pages, and a scene break shows your own characters. Word shows your fonts
+  only where they are installed.
+- **Word import keeps the paragraphs you set to the left.** Where their style is justified or centred, they
+  lost that alignment when most of the document had it.
+- **Word import numbers lists and headings that use a named list style.** Those lists came in with bullets,
+  and those headings without their numbers.
 
 ## 2026.12.20
 
