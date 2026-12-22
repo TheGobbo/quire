@@ -117,7 +117,7 @@ describe('createStudioStore (workspace dialogs never stack)', () => {
     pdf.store.getState().setRibbonTab('print');
     pdf.store.getState().setPagePaperOpen(true);
     expect(pdf.store.getState().activeModal).toEqual({ kind: 'pagePaper' });
-    // A PDF has no Design tab to switch to: the dialog stays.
+    // Design is disabled for PDFs, so the dialog stays open.
     pdf.store.getState().setRibbonTab('design');
     expect(pdf.store.getState().activeModal).toEqual({ kind: 'pagePaper' });
     pdf.store.getState().setRibbonTab('file');

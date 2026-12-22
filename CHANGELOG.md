@@ -32,8 +32,8 @@ into the release tag, which is where the GitHub release notes come from.
   and After follow with what that does to the others.
 - **A replacement that changes nothing is not an edit.** Find & Replace lists only what a replacement
   changes. Applying one that puts back the same text keeps Redo and the typeset book.
-- **Page & Paper has a full button on Print,** beside the paper size and fold. For an imported PDF, which
-  has no Design tab, it was only a small icon in the corner of that group.
+- **Page & Paper has a full button on Print,** beside the paper size and fold.
+  For imported PDFs, the Design tab is disabled, so use Print to change the paper size and page fit.
 - **Open the Format Guide** from the bookshelf, Help in Settings, the command palette, Export or
   Replace Source. It explains what Quire keeps on import. Export points to Reading PDF and Typst
   source for the exact Spread layout and to Word for an editable manuscript.

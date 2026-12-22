@@ -599,25 +599,74 @@ test.describe('focus in the touch ribbon', () => {
       has: page.locator('[data-q-slot="ribbon-label"]'),
     }).all();
     await expect(panel.locator('[data-q-slot="ribbon-scroll-next"]')).toBeVisible();
-    const focusedId = () => page.evaluate(() => (document.activeElement as HTMLElement).dataset.testid);
-    await commands[0].focus();
+    const [paper, signatures, ...rest] = commands;
+    await expect(paper).toHaveAttribute('data-testid', 'ribbon-impose-page-paper');
+    await expect(signatures).toHaveAttribute('data-testid', 'ribbon-signatures-map');
+    const checkedSegment = (id: string) => panel.getByTestId(id).locator('[aria-checked="true"]');
+    const stops = [
+      paper,
+      panel.getByTestId('select-sheet-preset'),
+      checkedSegment('sheet-orientation-control'),
+      panel.getByTestId('select-impose-format'),
+      panel.getByTestId('select-duplex-mode'),
+      checkedSegment('select-flip-edge'),
+      panel.getByTestId('ribbon-printer-options'),
+      signatures,
+      ...rest,
+    ];
+    await paper.focus();
     for (const key of ['Tab', 'Shift+Tab']) {
-      for (const command of commands.slice(1)) {
-        const id = await command.getAttribute('data-testid');
-        // The paper and printer fields sit between Page & Paper and Signatures.
-        for (let stops = 0; stops < 12; stops++) {
-          await page.keyboard.press(key);
-          if ((await focusedId()) === id) break;
+      for (const stop of stops.slice(1)) {
+        await page.keyboard.press(key);
+        await expect(stop).toBeFocused();
+        if (commands.includes(stop)) {
+          await expect(stop.locator('[data-q-slot="ribbon-label"]')).toBeInViewport({ ratio: 1 });
         }
-        await expect(command).toBeFocused();
-        await expect(command.locator('[data-q-slot="ribbon-label"]')).toBeInViewport({ ratio: 1 });
+        if (stop === signatures && key === 'Tab') {
+          await page.keyboard.press('Enter');
+          await expect(page.getByTestId('signatures-dialog')).toBeVisible();
+          await page.keyboard.press('Escape');
+          await expect(signatures).toBeFocused();
+        }
       }
-      commands.reverse();
+      stops.reverse();
     }
-    // The first labelled command, Sheet's Page & Paper, has the focus again.
-    await expect(commands[0]).toHaveAttribute('data-testid', 'ribbon-impose-page-paper');
     await page.keyboard.press('Enter');
     await expect(page.getByTestId('page-paper-dialog')).toBeVisible();
+  });
+
+  test('a touch tablet scrolls a custom sheet with the longest Portuguese fold name clear of pinned output', async ({ page }) => {
+    const catalog = CATALOGS['pt-BR'];
+    await page.addInitScript(() => localStorage.setItem('quire.locale', 'pt-BR'));
+    await openTutorial(page, { width: 1024, height: 768 });
+    const panel = page.getByTestId('ribbon-panel-print');
+    await page.getByTestId('ribbon-tab-print').tap();
+    await panel.getByTestId('select-sheet-preset').tap();
+    await page.getByRole('option', { name: catalog['common.customMm'] }).tap();
+    await expect(panel.getByTestId('input-sheet-height')).toBeVisible();
+    const fold = panel.getByTestId('select-impose-format');
+    await fold.tap();
+    await page.getByRole('option', { name: catalog['impose.formatSextodecimoShort'] }).tap();
+    await expect(fold).toContainText(catalog['impose.formatSextodecimoShort']);
+    await settleRibbon(page);
+
+    const track = panel.locator('[data-q-slot="ribbon-track"]');
+    const output = panel.getByTestId('ribbon-impose-download');
+    for (const id of ['input-sheet-width', 'input-sheet-height']) {
+      const field = panel.locator('[data-q-slot="number-input"]').filter({ has: page.getByTestId(id) });
+      await expect(field).toBeInViewport({ ratio: 1 });
+    }
+    await expect(fold).toBeInViewport({ ratio: 1 });
+    await expect(output).toBeInViewport({ ratio: 1 });
+    await expectCleanBars(page, 'Portuguese touch sheet');
+    await panel.locator('[data-q-slot="ribbon-scroll-next"]').tap();
+    await settledRibbon(track);
+    await expect(panel.getByTestId('ribbon-impose-options')).toBeInViewport({ ratio: 1 });
+    await expect(output).toBeInViewport({ ratio: 1 });
+    await expectCleanBars(page, 'Portuguese touch binding');
+    await panel.locator('[data-q-slot="ribbon-scroll-prev"]').tap();
+    await expect.poll(() => track.evaluate((el) => el.scrollLeft)).toBe(0);
+    await expect(panel.getByTestId('ribbon-impose-page-paper')).toBeInViewport({ ratio: 1 });
   });
 
   test('a tablet opens Page & Paper from a full command and Printer & duplex from a 36x24 launcher, and the Print ribbon fits', async ({ page }) => {
@@ -740,8 +789,8 @@ for (const locale of ALL_LOCALES) {
   });
 }
 
-// An imported PDF has no Design tab, so Print is the one ribbon that offers it Page & Paper. The
-// longest fold name and a custom sheet's fields take the most room.
+// For imported PDFs, the Design tab is disabled. Print must still offer Page & Paper,
+// even with the longest fold name and a custom sheet's fields.
 for (const locale of ALL_LOCALES) {
   test.describe(`Print ribbon in ${locale}`, () => {
     test.use({ locale });

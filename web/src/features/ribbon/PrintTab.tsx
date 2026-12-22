@@ -13,7 +13,7 @@ import { useImposeOptionsSpotlight } from './useRibbonSpotlight';
  * Print ribbon, the Sheets view's tab: Sheet (Page & Paper, then paper size, orientation, fold),
  * Printer (printer mode, flip edge; its label-row launcher opens Impose Options on Printer &
  * duplex), Binding (Signatures and Impose Options), Print Output. Page & Paper is a full command
- * here as it is on Design, because an imported PDF has no Design tab to open it from. Sheet edits
+ * here as it is on Design. For imported PDFs, the Design tab is disabled. Sheet edits
  * the same settings as their fields in Page & Paper, which also holds how pages fit the sheet and
  * the binding direction; Printer edits the same settings as theirs in Impose & Sewing Options. Every
  * other imposition setting has one home: gatherings, page range, blanks and flyleaves in the

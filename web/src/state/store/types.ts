@@ -648,8 +648,8 @@ export interface StudioActions {
   setCanvasView: (view: CanvasViewMode, opts?: { syncPosition?: boolean }) => void;
   /**
    * Canvas view switcher (TopBar): each view selects its own tab (Text → Manuscript, Spread →
-   * Design, Sheets → Print; `ribbonTabs.ts`). An imported PDF has no Design tab, so its Spread
-   * keeps the tab it was on. Never auto-imposes.
+   * Design, Sheets → Print; `ribbonTabs.ts`). For imported PDFs, Design is disabled, so Spread
+   * keeps the current tab. Never auto-imposes.
    */
   switchCanvasView: (view: CanvasViewMode, opts?: { syncPosition?: boolean }) => void;
   setLeftPaneTab: (tab: LeftPaneTab) => void;

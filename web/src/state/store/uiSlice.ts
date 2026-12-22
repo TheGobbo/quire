@@ -375,7 +375,7 @@ export function createUiSlice(
 
     switchCanvasView: (view: CanvasViewMode, opts?: { syncPosition?: boolean }) => {
       set({ ribbonSheetOpen: false });
-      // An imported PDF has no Design tab: its Spread view keeps the tab it was on.
+      // For imported PDFs, Design is disabled, so Spread keeps the current tab.
       if (ribbonTabEnabled(VIEW_TAB[view], get())) {
         selectRibbonTab(VIEW_TAB[view], false, opts);
       } else {
