@@ -63,12 +63,16 @@ export interface BookPagesTextDrafts {
   addedSource: string;
 }
 
-/** What each section's reset puts back, by section id: the settings its fields edit. */
+/** The Ornament section edits and resets one layout setting per built-in page kind. */
 export const BOOK_PAGES_RESET_FIELDS = {
-  ornament: {
-    typography: ['divider_ornament'],
-  },
-} as const satisfies Record<string, SettingResetFields>;
+  title_page: { typography: ['title_page_ornament'] },
+  divider_page: { typography: ['divider_ornament'] },
+  end_page: { typography: ['end_page_ornament'] },
+} as const satisfies Record<Exclude<PageDesignTarget['kind'], 'added_page'>, SettingResetFields>;
+
+function ornamentRole(kind: PageDesignTarget['kind']) {
+  return kind === 'added_page' ? null : BOOK_PAGES_RESET_FIELDS[kind].typography[0];
+}
 
 /** The ranges of the numeric rows: the page's own artwork framing, and its ornament. */
 export function bookPagesBounds({ page_artwork, page_ornament }: ContractBounds) {
@@ -80,11 +84,14 @@ export function bookPagesBounds({ page_artwork, page_ornament }: ContractBounds)
  * so only the settings changed from this render are sent, and a pending edit of another row stays.
  */
 export function ornamentPatch(
-  { divider_ornament: before }: BookPagesFormValues,
-  { divider_ornament: after }: Partial<BookPagesFormValues>,
+  values: BookPagesFormValues,
+  change: Partial<BookPagesFormValues>,
 ): TypographyPatch | null {
-  const divider_ornament = after && changedMembers(before, after);
-  return divider_ornament ? { divider_ornament } : null;
+  const role = ornamentRole(values.targetKind);
+  if (!role) return null;
+  const next = change[role];
+  const patch = next && changedMembers(values[role], next);
+  return patch ? { [role]: patch } : null;
 }
 
 /** The page's own state beside the book's layout, which the Ornament section edits. */
@@ -138,7 +145,7 @@ export interface BookPagesOptionsContext {
   onMoveAddedPage: (dir: -1 | 1) => void;
   onRequestRemoveAddedPage: () => void;
   onManageOrnaments: () => void;
-  ornamentReset: OptionsSectionReset;
+  ornamentReset?: OptionsSectionReset;
 }
 
 export type BookPagesSection = OptionsSectionDef<BookPagesFormValues, never, BookPagesView>;
@@ -510,21 +517,22 @@ export function buildBookPagesSections(ctx: BookPagesOptionsContext): readonly B
       ),
   };
 
-  const ornamentSection: BookPagesSection = {
+  const role = ornamentRole(activeTarget.kind);
+  const page = activeTarget.kind.replace('_page', '');
+  const ornamentSection: BookPagesSection | null = role && {
     id: 'ornament',
     label: t('pageDesign.tabOrnament'),
     railTestId: 'book-pages-tab-ornament',
     view: 'page',
-    show: (v) => v.targetKind === 'divider_page',
     items: [
       {
         id: 'ornamentScope',
-        label: t('pageDesign.ornamentScope'),
+        label: t(role === 'divider_ornament' ? 'pageDesign.ornamentScope' : 'pageDesign.ornamentScopeSingle'),
         control: 'info',
         testId: 'page-design-ornament-scope',
       },
       titleOrnamentField<never, BookPagesView>({
-        role: 'divider_ornament',
+        role,
         bounds: bounds.page_ornament,
         ornaments,
         artworkDiagnostics: volumeSettings.artwork_diagnostics ?? [],
@@ -533,45 +541,44 @@ export function buildBookPagesSections(ctx: BookPagesOptionsContext): readonly B
         // The first row states the reason for the whole section; the rows under it only dim.
         off: () =>
           artworkPrints && {
-            text: t('pageDesign.reasonEndReplaced'),
+            text: t('pageDesign.reasonOrnamentReplaced'),
             testId: 'page-design-ornament-reason',
           },
       }),
       {
-        id: 'divider_ornament.show_rule',
-        get: (v) => v.divider_ornament.show_rule,
+        id: `${role}.show_rule`,
+        get: (v) => v[role].show_rule,
         set: (next, v) => ({
-          divider_ornament: { ...v.divider_ornament, show_rule: Boolean(next) },
+          [role]: { ...v[role], show_rule: Boolean(next) },
         }),
-        label: t('pageDesign.dividerRule'),
-        title: t('pageDesign.dividerRuleHint'),
+        label: t('pageDesign.hairlineRule'),
+        title: t('pageDesign.hairlineRuleHint'),
         control: 'switch',
-        testId: 'switch-divider-rule',
+        testId: `switch-${page}-rule`,
         off: (v) => v.artworkPrints,
       },
       {
-        id: 'divider_ornament.gap_mm',
+        id: `${role}.gap_mm`,
         boundKey: 'gap_mm',
-        get: (v) => v.divider_ornament.gap_mm,
+        get: (v) => v[role].gap_mm,
         set: (next, v) => ({
-          divider_ornament: { ...v.divider_ornament, gap_mm: Number(next) },
+          [role]: { ...v[role], gap_mm: Number(next) },
         }),
         label: t('bookOpt.gap'),
         title: t('pageDesign.ornamentGapHint'),
         control: 'number',
         step: 0.5,
         unit: t('unit.mm'),
-        testId: 'input-divider-ornament-gap',
+        testId: `input-${page}-ornament-gap`,
         off: (v) =>
           v.artworkPrints ||
-          (!pageStackHasGap(v.divider_ornament) && {
+          (!pageStackHasGap(v[role]) && {
             text: t('bookOpt.gapStackOnly'),
             tip: t('pageDesign.ornamentGapTip'),
             testId: 'page-design-gap-reason',
           }),
       },
     ],
-    // With the rows off, a reset would change the other dividers and nothing in view.
     reset: artworkPrints ? undefined : ornamentReset,
   };
 
@@ -942,5 +949,5 @@ export function buildBookPagesSections(ctx: BookPagesOptionsContext): readonly B
           ),
   };
 
-  return [textSection, ornamentSection, artworkSection, placementSection];
+  return [textSection, ...(ornamentSection ? [ornamentSection] : []), artworkSection, placementSection];
 }

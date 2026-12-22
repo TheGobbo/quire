@@ -28,7 +28,14 @@ const { t } = createTranslator('en', null);
 const { layout: layoutBounds, page_ornament } = TEST_CONTRACT_BOUNDS;
 
 /** The ranges of a role's rows, and the names its dialog keeps them under. */
+const PAGE_BOUNDS = {
+  own: page_ornament,
+  keyed: (own: { height_mm: NumericBound; opacity: NumericBound }) => own,
+};
 const BOUNDS = {
+  title_page_ornament: PAGE_BOUNDS,
+  divider_ornament: PAGE_BOUNDS,
+  end_page_ornament: PAGE_BOUNDS,
   chapter_heading_ornament: {
     own: {
       height_mm: layoutBounds.chapter_heading_ornament_height_mm,
@@ -38,10 +45,6 @@ const BOUNDS = {
       chapter_heading_ornament_height_mm: own.height_mm,
       chapter_heading_ornament_opacity: own.opacity,
     }),
-  },
-  divider_ornament: {
-    own: page_ornament,
-    keyed: (own: { height_mm: NumericBound; opacity: NumericBound }) => own,
   },
 };
 
@@ -55,7 +58,18 @@ function settingsChange(role: TitleOrnamentRole, settings: Settings, layout: Lay
   return { [role]: { ...layout[role], ...settings } };
 }
 
+const pageIds = (page: string) => ({
+  row: `${page}-ornament`,
+  dpi: `book-pages-${page}-ornament-dpi`,
+  library: 'book-pages-manage-ornaments',
+  emptyCue: { id: 'book-pages-reason-no-ornaments', text: 'None added yet.' },
+  pickReason: `book-pages-reason-${page}-ornament`,
+  opacityReason: 'book-pages-reason-ornament-opacity',
+});
 const IDS = {
+  title_page_ornament: pageIds('title'),
+  divider_ornament: pageIds('divider'),
+  end_page_ornament: pageIds('end'),
   chapter_heading_ornament: {
     row: 'heading-ornament',
     dpi: 'book-opt-heading-ornament-dpi',
@@ -64,17 +78,10 @@ const IDS = {
     pickReason: 'book-opt-reason-heading-ornament',
     opacityReason: 'book-opt-reason-ornament-opacity',
   },
-  divider_ornament: {
-    row: 'divider-ornament',
-    dpi: 'book-pages-divider-ornament-dpi',
-    library: 'book-pages-manage-ornaments',
-    emptyCue: { id: 'book-pages-reason-no-ornaments', text: 'None added yet.' },
-    pickReason: 'book-pages-reason-divider-ornament',
-    opacityReason: 'book-pages-reason-ornament-opacity',
-  },
 } as const;
 
-describe.each(['chapter_heading_ornament', 'divider_ornament'] as const)('%s rows', (role) => {
+const PAGES = ['title_page_ornament', 'divider_ornament', 'end_page_ornament'] as const;
+describe.each(['chapter_heading_ornament', ...PAGES] as const)('%s rows', (role) => {
   const ids = IDS[role];
   const { own: bounds, keyed } = BOUNDS[role];
   const change = (settings: Settings, values: LayoutSpec) => settingsChange(role, settings, values);
@@ -232,9 +239,11 @@ describe('the way to the ornament library', () => {
     return html.includes(IDS[role].library);
   };
 
-  it('stays beside the divider ornament, and shows for the chapter heading only with nothing to pick', () => {
-    expect(shows('divider_ornament', [])).toBe(true);
-    expect(shows('divider_ornament', ['vine'])).toBe(true);
+  it('stays beside page ornaments and shows for the chapter heading only with nothing to pick', () => {
+    for (const role of PAGES) {
+      expect(shows(role, [])).toBe(true);
+      expect(shows(role, ['vine'])).toBe(true);
+    }
     expect(shows('chapter_heading_ornament', [])).toBe(true);
     expect(shows('chapter_heading_ornament', ['vine'])).toBe(false);
   });

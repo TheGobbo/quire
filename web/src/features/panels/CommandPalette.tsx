@@ -733,7 +733,11 @@ export function CommandPalette() {
         label: t('palette.cmd.bookPages.label'),
         group: gDesign,
         hint: t('palette.cmd.bookPages.hint'),
-        keywords: 'book pages title page end page divider dedication epigraph half title credits colophon artwork front matter ornament fleuron rule',
+        keywords: [
+          'book pages title page end page divider dedication epigraph half title credits colophon artwork front matter ornament fleuron rule',
+          t('images.roleTitlePageOrnament'), t('images.roleDividerOrnament'), t('images.roleEndPageOrnament'),
+          t('pageDesign.hairlineRule'),
+        ].join(' '),
         requiresBook: true,
         requiresCapability: 'can_typeset',
         run: () => {

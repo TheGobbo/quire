@@ -51,8 +51,6 @@ async function mount(image: Partial<ImageDiagnostic>, bookPages?: BookPageEntry[
 it.each<[string, Partial<ImageDiagnostic>, string]>([
   ['scene break ornament', { role: 'scene_break' }, 'bookOptions'],
   ['heading ornament', { role: 'chapter_heading_ornament' }, 'bookOptions'],
-  ['title page ornament', { role: 'title_page_ornament' }, 'pageDesign'],
-  ['end page ornament', { role: 'end_page_ornament' }, 'pageDesign'],
   ['drop cap without a chapter', { role: 'drop_cap' }, 'bookOptions'],
   ['title page artwork', { role: 'title_page' }, 'pageDesign'],
   ['divider artwork', { role: 'divider_page', node_id: 1 }, 'pageDesign'],
@@ -61,6 +59,17 @@ it.each<[string, Partial<ImageDiagnostic>, string]>([
   expect(actions).toHaveLength(1);
   act(() => actions[0]!.click());
   expect(store.getState().activeModal?.kind).toBe(dialog);
+  expect(store.getState().ribbonTab).toBe('design');
+});
+
+it.each(['title_page', 'end_page'] as const)('opens the Ornament tab of the %s from its warning', async (kind) => {
+  const { store, actions } = await mount({ role: `${kind}_ornament` });
+  expect(actions).toHaveLength(1);
+  expect(actions[0].getAttribute('aria-label')).toContain('Book Pages · Ornament');
+  act(() => actions[0].click());
+  expect(store.getState().activeModal).toMatchObject({
+    kind: 'pageDesign', target: { kind, openTab: 'ornament' },
+  });
   expect(store.getState().ribbonTab).toBe('design');
 });
 

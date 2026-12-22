@@ -73,8 +73,8 @@ async function expectBackOnOrnament(page: Page) {
   await expect(page.getByTestId('book-pages-tab-ornament')).toHaveAttribute('aria-selected', 'true');
 }
 
-async function pickOrnament(page: Page, name: string) {
-  await page.getByTestId('select-divider-ornament').click();
+async function pickOrnament(page: Page, name: string, target = 'divider') {
+  await page.getByTestId(`select-${target}-ornament`).click();
   await page.getByRole('option', { name, exact: true }).click();
 }
 
@@ -85,7 +85,7 @@ async function setNumber(page: Page, testId: string, value: string) {
 }
 
 /**
- * What the divider preview shows, read from its pixels: the parts from top to bottom, and where
+ * What the page preview shows, read from its pixels: the parts from top to bottom, and where
  * each prints in millimetres from the top of the page. `null` while the page has no image.
  */
 function readPreview(page: Page) {
@@ -122,7 +122,7 @@ function readPreview(page: Page) {
         run = Math.max(run, ink);
       }
       if (art) rows.art.push(y);
-      if (run > 30 * PER_MM) rows.rule.push(y);
+      if (run > 24 * PER_MM) rows.rule.push(y);
       else if (run > 0) rows.title.push(y);
     }
     const span = (ys: number[]) =>
@@ -162,6 +162,66 @@ async function expectAuditClean(page: Page, where: string) {
   });
   expect(audit.belowFoldControls.filter((c) => !c.containerScrollable), where).toEqual([]);
 }
+
+test.describe('ornaments in a book without Parts', () => {
+  for (const [target, title, warning] of [
+    ['title', 'Title Page', 'Title page ornament'],
+    ['end', 'End-of-Book Page', 'End page ornament'],
+  ] as const) {
+    test(`${title} previews and resets its own ornament and opens it from the Inspector`, async ({ page }) => {
+      const id = (name: string) => page.getByTestId(name);
+      await openStudio(page, DESKTOP);
+      await id('input-import-file').setInputFiles({
+        name: 'Fields.md', mimeType: 'text/markdown',
+        buffer: Buffer.from('# Sowing\n\nSeed went down in March.\n\n# Harvest\n\nThe carts were full.'),
+      });
+      await openTab(page, 'design');
+      await id('ribbon-book-pages').click();
+      await id(`book-pages-card-${target}`).click();
+      await expect(page.locator('[data-testid^="book-pages-card-div:"]')).toHaveCount(0);
+      if (target === 'end') await id('page-design-include-switch').click();
+      await id('book-pages-tab-ornament').click();
+      try {
+        const initial = target === 'title' ? ['title'] : ['title', 'rule'];
+        await expectParts(page, initial);
+        await expect(id('page-design-ornament-scope')).toContainText('only to this page');
+        await addOrnament(page, 'lozenge.svg');
+        await pickOrnament(page, 'lozenge', target);
+        await id(`${target}-ornament-position-above`).click();
+        await expectParts(page, ['art', ...initial]);
+        await id(`switch-${target}-rule`).click();
+        await expectParts(page, target === 'title' ? ['art', 'title', 'rule'] : ['art', 'title']);
+        await id('book-pages-reset').click();
+        await expectParts(page, initial);
+        await expect(id('book-pages-reset')).toBeDisabled();
+
+        await addOrnament(page, 'coarse.png', buildSamplePng(40, 12));
+        await pickOrnament(page, 'coarse', target);
+        await expect(id(`book-pages-${target}-ornament-dpi`)).toContainText('DPI');
+        await id('book-pages-close').click();
+        await id('status-inspector-toggle').click();
+        const tab = id('inspector-tab-images');
+        if ((await tab.getAttribute('aria-expanded')) !== 'true') await tab.click();
+        const images = id('inspector-section-images');
+        await expect(images).toContainText(warning);
+        await images.getByRole('button', { name: /Book Pages · Ornament/ }).click();
+        await expect(id('book-pages-active-title')).toHaveText(title);
+        await expectBackOnOrnament(page);
+        await id('book-pages-manage-ornaments').click();
+        await expect(id(`assets-ornament-${target}-page-badge-coarse`)).toBeVisible();
+        await id('remove-ornament-coarse').click();
+        await id('confirm-remove-inuse-asset').click();
+        await expect(id('assets-remove-inuse-confirm')).toBeHidden();
+        await page.keyboard.press('Escape');
+        await expectBackOnOrnament(page);
+        await expect(id(`select-${target}-ornament`)).toContainText('None');
+        await expectParts(page, initial);
+      } finally {
+        await cleanupUploadedOrnaments(page, ['lozenge', 'coarse'], DESKTOP.width);
+      }
+    });
+  }
+});
 
 test.describe('divider page ornaments', () => {
   test('the preview prints the ornament and the rule where each setting puts them', async ({ page }) => {
@@ -243,7 +303,7 @@ test.describe('divider page ornaments', () => {
         'input-divider-ornament-gap',
       ];
       for (const control of controls) await expect(id(control)).toBeDisabled();
-      await expect(id('page-design-ornament-reason')).toHaveText('Artwork replaces the typographic text on this page');
+      await expect(id('page-design-ornament-reason')).toHaveText('Full-page artwork replaces the ornament and rule on this page');
       await expect(id('page-design-ornament-scope')).toBeVisible();
       await expect(id('book-pages-reset')).toHaveCount(0);
       await expectAuditClean(page, 'with artwork');

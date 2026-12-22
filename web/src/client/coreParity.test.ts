@@ -689,11 +689,9 @@ describe('quire-core mirror parity', () => {
     for (const side of ['typography', 'imposition'] as const) {
       expect([...named[side]].filter((key) => !core[side].includes(key)), side).toEqual([]);
     }
-    // What no dialog resets: the body type, which the Design ribbon sets inline, and the ornaments
-    // of the title and end pages, which no dialog shows.
+    // The Design ribbon sets body type inline.
     expect(core.typography.filter((key) => !named.typography.has(key)).sort()).toEqual([
-      'end_page_ornament', 'font_family', 'font_size_pt', 'hyphenate', 'indent_em', 'justify', 'leading_pt',
-      'title_page_ornament', 'widow_orphan_control',
+      'font_family', 'font_size_pt', 'hyphenate', 'indent_em', 'justify', 'leading_pt', 'widow_orphan_control',
     ]);
     expect(core.imposition.filter((key) => !named.imposition.has(key))).toEqual([]);
     // Each setting has one home, so one section resets it.

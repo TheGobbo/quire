@@ -19,11 +19,25 @@ import {
 import { Palette } from '@/ui/icons';
 import styles from './TitleOrnament.module.css';
 
-/**
- * What differs between the ornament of a chapter heading and of a divider page, by the role of its
- * image in core's diagnostics. Both have the same four settings, so both dialogs build their rows
- * with `titleOrnamentField`.
- */
+function pageOrnament(page: 'title' | 'divider' | 'end') {
+  return {
+    label: 'pageDesign.tabOrnament',
+    hint: 'pageDesign.ornamentHint',
+    positionAria: 'pageDesign.ornamentPositionAria',
+    positionHint: 'pageDesign.ornamentPositionHint',
+    heightHint: 'pageDesign.ornamentHeightHint',
+    testId: `${page}-ornament`,
+    dialogTestId: 'book-pages',
+    library: {
+      label: 'pageDesign.manageOrnaments',
+      tip: 'pageDesign.manageOrnamentsTip',
+      testId: 'book-pages-manage-ornaments',
+      always: true,
+    },
+  } as const;
+}
+
+/** Each image role uses its own layout settings and diagnostics. */
 const TITLE_ORNAMENTS = {
   chapter_heading_ornament: {
     label: 'bookOpt.groupArt',
@@ -41,21 +55,9 @@ const TITLE_ORNAMENTS = {
       always: false,
     },
   },
-  divider_ornament: {
-    label: 'pageDesign.tabOrnament',
-    hint: 'pageDesign.ornamentHint',
-    positionAria: 'pageDesign.ornamentPositionAria',
-    positionHint: 'pageDesign.ornamentPositionHint',
-    heightHint: 'pageDesign.ornamentHeightHint',
-    testId: 'divider-ornament',
-    dialogTestId: 'book-pages',
-    library: {
-      label: 'pageDesign.manageOrnaments',
-      tip: 'pageDesign.manageOrnamentsTip',
-      testId: 'book-pages-manage-ornaments',
-      always: true,
-    },
-  },
+  title_page_ornament: pageOrnament('title'),
+  divider_ornament: pageOrnament('divider'),
+  end_page_ornament: pageOrnament('end'),
 } as const;
 
 export type TitleOrnamentRole = keyof typeof TITLE_ORNAMENTS;

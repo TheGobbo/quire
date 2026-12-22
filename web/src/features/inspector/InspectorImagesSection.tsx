@@ -84,10 +84,10 @@ export function InspectorImagesSection({
       label: `${t('pageDesign.dialogTitle')} · ${t('pageDesign.tabArtwork')}`,
       run: () => openBookPages({ ...target, openTab: 'artwork' }),
     });
-    const pageOf = (target: PageDesignTarget) => ({
+    const ornament = (target: PageDesignTarget) => ({
       icon: <Fleuron size={13} />,
-      label: t('pageDesign.dialogTitle'),
-      run: () => openBookPages(target),
+      label: `${t('pageDesign.dialogTitle')} · ${t('pageDesign.tabOrnament')}`,
+      run: () => openBookPages({ ...target, openTab: 'ornament' }),
     });
     // Every divider that prints its title carries the ornament: the first one shows it.
     const dividerOrnament = () => {
@@ -95,11 +95,7 @@ export function InspectorImagesSection({
         if (key.kind !== 'divider_page' || !enabled || inactive_reason) continue;
         if (page.has_artwork && !page.artwork_fallback) continue;
         const { kind, node_id } = key;
-        return {
-          icon: <Fleuron size={13} />,
-          label: `${t('pageDesign.dialogTitle')} · ${t('pageDesign.tabOrnament')}`,
-          run: () => openBookPages({ kind, nodeId: node_id, title, openTab: 'ornament' }),
-        };
+        return ornament({ kind, nodeId: node_id, title });
       }
       return null;
     };
@@ -119,11 +115,11 @@ export function InspectorImagesSection({
       case 'chapter_heading_ornament':
         return option('select-heading-ornament');
       case 'title_page_ornament':
-        return pageOf({ kind: 'title_page' });
+        return ornament({ kind: 'title_page' });
       case 'divider_ornament':
         return dividerOrnament();
       case 'end_page_ornament':
-        return pageOf({ kind: 'end_page' });
+        return ornament({ kind: 'end_page' });
       case 'scene_break':
         return option('select-scene-break-ornament');
       case 'drop_cap':

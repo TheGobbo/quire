@@ -53,13 +53,13 @@ async function open(
   refuse: boolean | QuireError = false,
   compiled = false,
   layout: TypographyPatch = {},
-  dividerPage: Partial<BookPageEntry> = {},
+  page: Partial<BookPageEntry> = {},
 ) {
   const defaults = makeTestVolumeSettings().layout;
   let settings = makeTestVolumeSettings();
   const save = (patch: TypographyPatch) => {
     const next = applyOptimisticTypography(settings, patch);
-    const typography = BOOK_PAGES_RESET_FIELDS.ornament.typography
+    const typography = Object.values(BOOK_PAGES_RESET_FIELDS).flatMap((fields) => fields.typography)
       .filter((key) => changedMembers(defaults[key], next.layout[key]));
     settings = {
       ...next,
@@ -76,8 +76,8 @@ async function open(
   });
   settings.book_pages = [
     leaf(title, 'Title'), leaf(insert, 'Epigraph'), leaf(end, 'End'),
-    { ...leaf({ kind: 'divider_page', node_id: divider.nodeId }, divider.title), ...dividerPage },
-  ];
+    leaf({ kind: 'divider_page', node_id: divider.nodeId }, divider.title),
+  ].map((entry) => entry.key.kind === target.kind ? { ...entry, ...page } : entry);
   const client = createMockClient({
     getVolumeSettings: async () => settings,
     updateNode: async (id, title) => {
@@ -408,22 +408,29 @@ describe('the Ornament section', () => {
     expect(calls('previewChapterSvg').map((c) => [c.args[1], c.args[5]])).toEqual([[1, 'divider_page']]);
   });
 
-  it('stays on and shows the printed page when the artwork of the divider does not load', async () => {
-    const layout = {
-      divider_ornament: ornament, divider_page_assets: { [divider.nodeId]: 'plate.png' },
-    };
-    const covered = await openOrnament(layout, { has_artwork: true });
-    expect(control('input-divider-ornament-height').disabled).toBe(true);
+  it.each([
+    [title, 'title', 'title_page_ornament', { title_page_asset: 'plate.png' }],
+    [divider, 'divider', 'divider_ornament', { divider_page_assets: { [divider.nodeId]: 'plate.png' } }],
+    [end, 'end', 'end_page_ornament', { end_page_asset: 'plate.png' }],
+  ] as const)('shows the printed fallback when the artwork does not load on %s', async (target, id, role, art) => {
+    const layout = { [role]: ornament, ...art };
+    const show = (artwork_fallback: boolean) => open(
+      { ...target, openTab: 'ornament' }, false, false, layout, { has_artwork: true, artwork_fallback },
+    );
+    const input = `input-${id}-ornament-height`;
+    const covered = await show(false);
+    expect(control(input).disabled).toBe(true);
     expect(control('page-design-ornament-reason')).toBeTruthy();
+    expect(document.querySelector('[data-testid="book-pages-reset"]')).toBeNull();
     await act(async () => covered.store.getState().setPageDesignTarget(null));
 
-    const { calls, release } = await openOrnament(layout, { has_artwork: true, artwork_fallback: true });
+    const { calls, release } = await show(true);
     expect(document.querySelector('[data-testid="page-design-ornament-reason"]')).toBeNull();
     const before = image();
     expect(before).toMatch(/^blob:/);
-    await type('input-divider-ornament-height', '21');
+    await type(input, '21');
     await release();
-    expect(calls('setTypography').map((c) => c.args)).toEqual([[1, { divider_ornament: { height_mm: 21 } }]]);
+    expect(calls('setTypography').map((c) => c.args)).toEqual([[1, { [role]: { height_mm: 21 } }]]);
     expect(image()).toMatch(/^blob:/);
     expect(image()).not.toBe(before);
   });
@@ -446,28 +453,35 @@ describe('the Ornament section', () => {
     const { move } = await openOrnament();
     expect(selected('book-pages-tab-ornament')).toBe(true);
     await move(end);
+    expect(selected('book-pages-tab-ornament')).toBe(true);
+    await move(insert);
     expect(document.querySelector('[data-testid="book-pages-tab-ornament"]')).toBeNull();
     expect(selected('book-pages-tab-text')).toBe(true);
     await move({ ...divider });
     expect(selected('book-pages-tab-ornament')).toBe(true);
   });
 
-  it('resets the ornament and the rule together and leaves the rest of the book', async () => {
-    const { store, release, calls } = await openOrnament({
-      divider_ornament: { ...ornament, show_rule: false }, margin_inner_mm: 21,
+  it.each([
+    [title, 'title_page_ornament'], [divider, 'divider_ornament'], [end, 'end_page_ornament'],
+  ] as const)('resets only %s and leaves the other page ornaments intact', async (target, role) => {
+    const { store, release, calls } = await open({ ...target, openTab: 'ornament' }, false, false, {
+      title_page_ornament: { ...ornament, show_rule: true },
+      divider_ornament: { ...ornament, show_rule: false },
+      end_page_ornament: { ...ornament, show_rule: false },
+      margin_inner_mm: 21,
     });
+    const before = store.getState().volumeSettings!.layout;
     const resetDone = () => control('book-pages-reset').matches(':disabled, [aria-disabled="true"]');
     expect(resetDone()).toBe(false);
     await click('book-pages-reset');
     await release();
     expect(calls('resetSettings').map((c) => c.args)).toEqual([[1, {
-      typography: ['divider_ornament'],
+      typography: [role],
       imposition: [],
     }]]);
     expect(resetDone()).toBe(true);
     const { layout } = store.getState().volumeSettings!;
-    expect(layout.divider_ornament).toEqual(makeTestVolumeSettings().layout.divider_ornament);
-    expect(layout.margin_inner_mm).toBe(21);
+    expect(layout).toEqual({ ...before, [role]: makeTestVolumeSettings().layout[role] });
     await click('book-pages-tab-text');
     expect(document.querySelector('[data-testid="book-pages-reset"]')).toBeNull();
   });

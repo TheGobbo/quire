@@ -837,7 +837,9 @@ export function BookPagesDialog() {
       }
     },
     onManageOrnaments: () => void manageOrnaments(),
-    ornamentReset: sectionReset(BOOK_PAGES_RESET_FIELDS.ornament, { onBeforeReset: invalidate }),
+    ornamentReset: activeTarget.kind === 'added_page'
+      ? undefined
+      : sectionReset(BOOK_PAGES_RESET_FIELDS[activeTarget.kind], { onBeforeReset: invalidate }),
   };
 
   const baseMetrics = initialMetrics ?? {

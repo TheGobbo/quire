@@ -14,11 +14,8 @@ into the release tag, which is where the GitHub release notes come from.
 - **Leave pages out of the source page range with `!`.** `!1` prints every page but the cover, `!1, !200`
   drops both covers, and `1-20, !5` takes page 5 out of a range. A range that leaves no page is refused
   with a message that says so.
-- **Put an ornament on your divider pages.** Book Pages has an Ornament section for a divider page. Pick an
-  ornament from your library, print it above, below or behind the title, and set its height, opacity and
-  gap. On a page too small for that height it prints smaller, so it never runs off the page. The thin rule
-  under the title can be turned off there too. These settings style every divider page that has no
-  full-page artwork.
+- **Add ornaments and hairline rules to title, divider, and end pages.** In Book Pages, choose Ornament
+  to place an image above, below, or behind the title. Each page type has its own settings.
 - **The rule under a divider title now prints 4 mm below it,** about 6 mm closer than before. The gap in
   that section moves it.
 - **Book Pages lists the divider of a part with its own introduction before that introduction,** also in a

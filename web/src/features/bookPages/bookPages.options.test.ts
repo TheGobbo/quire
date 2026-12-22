@@ -166,7 +166,8 @@ describe('Book Pages options definition contracts', () => {
       const boundsCheck = verifyOptionsBounds(sections, SAMPLE_BOUNDS);
       expect(boundsCheck.violations).toEqual([]);
       expect(boundsCheck.boundKeys).toEqual([
-        'height_mm', 'opacity', 'gap_mm', 'zoom', 'offset_x', 'offset_y',
+        ...(target.kind === 'added_page' ? [] : ['height_mm', 'opacity', 'gap_mm']),
+        'zoom', 'offset_x', 'offset_y',
       ]);
     }
   });
@@ -178,13 +179,24 @@ describe('Book Pages options definition contracts', () => {
       .toHaveLength(Object.keys(page_artwork).length + Object.keys(page_ornament).length);
   });
 
-  it('sends only the ornament settings that a row changed', () => {
-    const { values } = makeSections(DIVIDER);
-    const { divider_ornament: before } = values;
+  it.each(TARGETS)('sends and resets only the ornament fields for $kind', (target) => {
+    const { sections, values } = makeSections(target);
+    const edited = new Set<string>();
+    walkSectionFields(sections, ({ field, section }) => {
+      if (section.reset && field.control !== 'info') edited.add(field.id.split('.')[0]);
+    });
     expect(ornamentPatch(values, {})).toBeNull();
-    expect(ornamentPatch(values, { divider_ornament: { ...before } })).toBeNull();
-    expect(ornamentPatch(values, { divider_ornament: { ...before, gap_mm: 9, show_rule: false } }))
-      .toEqual({ divider_ornament: { gap_mm: 9, show_rule: false } });
+    if (target.kind === 'added_page') {
+      expect(edited.size).toBe(0);
+      return;
+    }
+    const reset = BOOK_PAGES_RESET_FIELDS[target.kind].typography;
+    expect([...edited]).toEqual(reset);
+    const [role] = reset;
+    const before = values[role];
+    expect(ornamentPatch(values, { [role]: { ...before } })).toBeNull();
+    const change = { gap_mm: 9, show_rule: !before.show_rule };
+    expect(ornamentPatch(values, { [role]: { ...before, ...change } })).toEqual({ [role]: change });
   });
 
   it.each(testCatalogs)('explains every control, naming no select option, in $locale', ({ i18n }) => {
@@ -196,29 +208,17 @@ describe('Book Pages options definition contracts', () => {
     }
   });
 
-  it('offers the Ornament section on divider pages only', () => {
+  it('offers the Ornament section on the three built-in pages', () => {
     const shown = TARGETS.map((target) => {
       const { sections, values } = makeSections(target);
       return sections.filter((s) => !s.show || s.show(values)).map((s) => s.id);
     });
     expect(shown).toEqual([
-      ['text', 'artwork', 'placement'],
+      ['text', 'ornament', 'artwork', 'placement'],
+      ['text', 'ornament', 'artwork', 'placement'],
       ['text', 'ornament', 'artwork', 'placement'],
       ['text', 'artwork', 'placement'],
-      ['text', 'artwork', 'placement'],
     ]);
-  });
-
-  it('resets exactly the settings a section edits', () => {
-    const edited: Record<string, Set<string>> = {};
-    walkSectionFields(makeSections(DIVIDER).sections, ({ field, section }) => {
-      if (!section.reset || field.control === 'info') return;
-      // A page holds its ornament as one setting, and each row edits a member of it.
-      (edited[section.id] ??= new Set()).add(field.id.split('.')[0]);
-    });
-    const reset = Object.entries(BOOK_PAGES_RESET_FIELDS)
-      .map(([id, fields]) => [id, new Set(fields.typography)]);
-    expect(edited).toEqual(Object.fromEntries(reset));
   });
 
   it('uses the book title as fallback text for an untitled Half-Title page without showing an empty-page note', () => {
@@ -300,7 +300,7 @@ describe('the Ornament section of a divider page', () => {
       const { section, byId, enabled } = drawOrnament({ hasArtwork: true, layout });
       expect(enabled()).toEqual([]);
       expect(byId('page-design-ornament-reason')!.textContent)
-        .toBe('Artwork replaces the typographic text on this page');
+        .toBe('Full-page artwork replaces the ornament and rule on this page');
       for (const other of [
         'page-design-gap-reason',
         'book-pages-reason-divider-ornament',

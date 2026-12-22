@@ -17,6 +17,13 @@ record of finished work here. New features go in [docs/IDEAS.md](docs/IDEAS.md).
 
 ## After release
 
+- **Parts with introductory text.** List each Part once in the Contents preview and match its
+  estimated divider page before compilation to the printed page.
+- **Chapter ornament resolution.** Check the DPI estimate for a `SamePage` heading when the
+  preceding chapter ends with a full-page plate.
+- **Empty nested Parts.** Make `preview_chapter` without `page_kind` skip the same empty third-level
+  Part divider that compilation omits.
+
 - **Optional book layout in DOCX export.** Keep editable manuscript export as the default. Add an
   opt-in `include_book_layout` mode with section headers and footers, `PAGE` and `TOC` fields, and
   `oddPage` or `nextPage` chapter breaks. Mark optional front and end matter with `QuireGenerated*`
