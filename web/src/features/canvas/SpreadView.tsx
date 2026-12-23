@@ -868,6 +868,7 @@ function PreviewSpread({ location, isExcluded }: {
     volumeSettings,
     selectedNodeId,
     chapterPreview,
+    previewBusy,
     previewSpreadPage,
     setPreviewSpreadPage,
     selectNode,
@@ -884,6 +885,7 @@ function PreviewSpread({ location, isExcluded }: {
     volumeSettings: s.volumeSettings,
     selectedNodeId: s.selectedNodeId,
     chapterPreview: s.chapterPreview,
+    previewBusy: s.previewBusyLabel !== null,
     previewSpreadPage: s.previewSpreadPage,
     setPreviewSpreadPage: s.setPreviewSpreadPage,
     selectNode: s.selectNode,
@@ -1255,7 +1257,7 @@ function PreviewSpread({ location, isExcluded }: {
           />
         ) : (
           <div className={studioStyles.canvasStage} data-testid="svg-preview-stage">
-            <p className={styles.emptyNote}>{t('canvas.previewEmpty')}</p>
+            {!previewBusy && <p className={styles.emptyNote}>{t('canvas.previewEmpty')}</p>}
           </div>
         )}
       <CanvasPill

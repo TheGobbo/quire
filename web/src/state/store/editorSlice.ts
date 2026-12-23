@@ -833,7 +833,7 @@ export function createEditorSlice(
     const canShow = () => {
       if (rt.disposed || !pickCurrent()) return false;
       const { canvasView, selectedNodeId, structure } = get();
-      if (!view || canvasView !== 'edit') return !isSuperseded();
+      if (pickOnReply || canvasView !== 'edit') return !isSuperseded();
       return selectedNodeId !== null && chapterLocation(structure, selectedNodeId).leafId === nodeId;
     };
     await h.withBusy(
@@ -852,7 +852,7 @@ export function createEditorSlice(
         });
         if (!canShow()) return;
         if (!result?.chapter) {
-          if (view && fallback && !get().activeChapter) selection.showForPick(pick, { chapter: fallback });
+          if (!pickOnReply && fallback && !get().activeChapter) selection.showForPick(pick, { chapter: fallback });
           return;
         }
         const targetPick = pickOnReply
@@ -879,6 +879,7 @@ export function createEditorSlice(
     const activeLeafId = selectedLoc ? selectedLoc.leafId : (s.activeChapter?.node_id ?? null);
     const activeReadingBlock =
       activeLeafId !== null ? (rt.textReadingBlockByNode.get(activeLeafId) ?? 0) : 0;
+    const activeTotalBlocks = s.activeChapter?.node_id === activeLeafId ? s.activeChapter.total_blocks : 1;
     const clampPage = (page: number) =>
       Math.max(1, Math.min(Math.max(1, s.diagnostics?.total_pages ?? 1), Math.round(page)));
     const currentImposedSource = () => {
@@ -993,13 +994,10 @@ export function createEditorSlice(
       }
 
       const nodeId = activeLeafId;
-      const ch = s.activeChapter?.node_id === nodeId ? s.activeChapter : null;
       if (nodeId === null) return;
       const pendingForSpread =
         auth !== null && (auth.kind === 'text' || auth.kind === 'chapter_pick') && !auth.synced.spread;
-      const totalBlocks = Math.max(1, ch?.total_blocks ?? 1);
-      const readingBlock =
-        auth?.kind === 'chapter_pick' ? 0 : (rt.textReadingBlockByNode.get(nodeId) ?? 0);
+      const readingBlock = auth?.kind === 'chapter_pick' ? 0 : activeReadingBlock;
 
       // When compiled diagnostics exist (even while reading PDF bytes are lazily fetched via
       // getCompiledPdf after Print or Low Memory), sync `activeSpreadPage` directly via the
@@ -1058,7 +1056,7 @@ export function createEditorSlice(
       if (samePreviewChapter && s.chapterPreview) {
         if (!pendingForSpread) return;
         const totalPreviewPages = Math.max(1, s.chapterPreview.total_chapter_pages);
-        const targetPage = blockIndexToSpreadPage(readingBlock, totalBlocks, 1, totalPreviewPages);
+        const targetPage = blockIndexToSpreadPage(readingBlock, activeTotalBlocks, 1, totalPreviewPages);
         const winStart = (s.chapterPreview.page_offset ?? 0) + 1;
         const winEnd =
           winStart +
@@ -1077,7 +1075,7 @@ export function createEditorSlice(
         };
       }
 
-      return openPreview(nodeId, readingBlock, totalBlocks);
+      return openPreview(nodeId, readingBlock, activeTotalBlocks);
     }
 
     if (fromView === 'spread' && toView === 'imposed') {
@@ -1231,7 +1229,7 @@ export function createEditorSlice(
         s.selectedNodeId !== null &&
         s.chapterPreview?.node_id !== s.selectedNodeId
       ) {
-        return openPreview(s.selectedNodeId);
+        return openPreview(s.selectedNodeId, activeReadingBlock, activeTotalBlocks);
       }
       return;
     }

@@ -888,22 +888,50 @@ describe('a pick made while earlier work is pending keeps what the screen shows'
     }
   });
 
-  it('keeps the selected chapter when an image change invalidates its spread', async () => {
+  it.each(['view switch', 'page double-click'])(
+    'keeps the chapter selected by a %s when an image change invalidates its spread',
+    async (via) => {
+      const { handle, store, queue } = await openFixtureBook();
+      const state = store.getState;
+      try {
+        void state().compileActiveVolume();
+        await queue.drain();
+        state().setActiveSpreadPage(6);
+        if (via === 'page double-click') void state().jumpToPageChapter(6);
+        else state().switchCanvasView('edit');
+        expect(queue.nextDue()?.name).toBe('readChapter');
+        queue.hold(queue.nextDue()!.index);
+        void state().configureImage('figure.png', { grayscale: true });
+        await queue.drain();
+        expect(state()).toMatchObject({
+          canvasView: 'edit', selectedNodeId: 2, activeChapter: { node_id: 2 },
+          diagnostics: null, pendingTextScrollBlock: null, previewBusyLabel: null,
+        });
+      } finally {
+        handle.dispose();
+      }
+    },
+  );
+
+  it.each(['edit', 'imposed'] as const)('opens a fresh preview from %s at the last reading block', async (from) => {
     const { handle, store, queue } = await openFixtureBook();
     const state = store.getState;
     try {
-      void state().compileActiveVolume();
+      void state().selectNode(2);
       await queue.drain();
-      state().setActiveSpreadPage(6);
-      state().switchCanvasView('edit');
-      expect(queue.nextDue()?.name).toBe('readChapter');
-      queue.hold(queue.nextDue()!.index);
-      void state().configureImage('figure.png', { grayscale: true });
+      void state().selectNode(LONG_CHAPTER, true);
       await queue.drain();
-      expect(state()).toMatchObject({
-        canvasView: 'edit', selectedNodeId: 2, activeChapter: { node_id: 2 },
-        diagnostics: null, pendingTextScrollBlock: null,
+      expect(state().activeChapter?.blocks).toHaveLength(80);
+      state().setTextReadingBlock(state().projectGen, LONG_CHAPTER, 75);
+      state().switchCanvasView(from);
+      expect(state()).toMatchObject({ canvasView: from, diagnostics: null, chapterPreview: { node_id: 2 } });
+      vi.spyOn(state().client!, 'previewChapterSvg').mockResolvedValueOnce({
+        ...makePreview(LONG_CHAPTER), total_chapter_pages: 4, rendered_pages: 4, svgs: Array(4).fill('<svg/>'),
       });
+      state().switchCanvasView('spread');
+      await queue.drain();
+      // Block 75 starts page two of four across 300 blocks, even with only 80 loaded.
+      expect(state()).toMatchObject({ chapterPreview: { node_id: LONG_CHAPTER }, previewSpreadPage: 2 });
     } finally {
       handle.dispose();
     }
@@ -922,6 +950,28 @@ describe('a pick made while earlier work is pending keeps what the screen shows'
       expect(state().pendingTextScrollBlock).toBeNull();
       expect(state().previewBusyLabel).toBeNull();
       expect(state().lastError).not.toBeNull();
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  it('keeps the first window after a page double-click if the target window fails', async () => {
+    const { handle, store, queue } = await openFixtureBook();
+    const state = store.getState;
+    try {
+      void state().selectNode(2);
+      await queue.drain();
+      void state().compileActiveVolume();
+      await queue.drain();
+      const first = readFixtureChapter(LONG_CHAPTER);
+      vi.spyOn(state().client!, 'readChapter')
+        .mockResolvedValueOnce(first)
+        .mockRejectedValueOnce(new Error('Target unavailable'));
+      await state().jumpToPageChapter(3);
+      expect(state()).toMatchObject({
+        canvasView: 'edit', selectedNodeId: LONG_CHAPTER, activeChapter: first,
+        pendingTextScrollBlock: null, previewBusyLabel: null, lastError: 'Target unavailable',
+      });
     } finally {
       handle.dispose();
     }

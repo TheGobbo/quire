@@ -526,6 +526,8 @@ test.describe('Studio landing bookshelf', () => {
     const card = page.getByRole('button', { name: title, exact: true });
     const shortened = card.locator('[data-display]');
     const tip = page.getByTestId('hover-tooltip');
+    // Keep the pointer off the cards as the grid moves under keyboard focus.
+    await page.mouse.move(1, 1);
     for (const dismiss of [true, false]) {
       await page.setViewportSize(DESKTOP);
       await card.press('Shift+Tab');
@@ -535,11 +537,14 @@ test.describe('Studio landing bookshelf', () => {
       await expect(tip).toBeHidden();
       if (dismiss) await page.keyboard.press('Escape');
 
-      await page.setViewportSize(SMALL_PHONE);
-      await expect(card).toBeFocused();
-      await expect(shortened).toBeVisible();
-      if (dismiss) await expect(tip).toBeHidden();
-      else await expect(tip).toHaveText(title);
+      for (const viewport of [SMALL_PHONE, DESKTOP, SMALL_PHONE]) {
+        await page.setViewportSize(viewport);
+        await expect(card).toBeFocused();
+        const narrow = viewport === SMALL_PHONE;
+        await expect(shortened).toBeVisible({ visible: narrow });
+        if (narrow && !dismiss) await expect(tip).toHaveText(title);
+        else await expect(tip).toBeHidden();
+      }
     }
   });
 
