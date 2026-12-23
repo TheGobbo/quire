@@ -2021,10 +2021,13 @@ fn parallel_epub_import_preserves_bare_image_tags_and_inline_data_uris_across_th
             zw.write_all(&png).unwrap();
 
             for i in 0..chapter_count {
-                let body = if i == chapter_count - 1 {
-                    // Bare `<image href="plate.png"/>` outside `<svg>` plus inline data URI.
+                // Exercise bare `<image>` and inline data-URI `<img>` in SEPARATE chapters so
+                // `Tag::Img` cannot mask a missing `Tag::Image` guard in `PARALLEL_HAS_MEDIA`.
+                let body = if i == chapter_count - 2 {
+                    format!(r#"<h1>Chapter {i}</h1><p>Text.</p><image href="plate.png"/>"#)
+                } else if i == chapter_count - 1 {
                     format!(
-                        r#"<h1>Chapter {i}</h1><p>Text.</p><image href="plate.png"/><img src="data:image/png;base64,{data_b64}" alt="inline"/>"#
+                        r#"<h1>Chapter {i}</h1><p>Text.</p><img src="data:image/png;base64,{data_b64}" alt="inline"/>"#
                     )
                 } else {
                     format!(r#"<h1>Chapter {i}</h1><p>Body paragraph {i}.</p>"#)
@@ -2041,24 +2044,28 @@ fn parallel_epub_import_preserves_bare_image_tags_and_inline_data_uris_across_th
             .import(&buf.into_inner())
             .expect("import succeeds across parallel threshold");
         assert_eq!(work.tree.len(), chapter_count);
-        let last = &work.tree[chapter_count - 1];
-        let image_ids: Vec<&AssetId> = last
-            .blocks
-            .iter()
-            .filter_map(|b| match b {
-                Block::Image { asset_id, .. } => Some(asset_id),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(
-            image_ids.len(),
-            2,
-            "both bare <image> and inline data URI must survive at chapter_count={chapter_count}"
-        );
-        for aid in image_ids {
+        for (idx, label) in [
+            (chapter_count - 2, "bare <image>"),
+            (chapter_count - 1, "inline data-URI <img>"),
+        ] {
+            let node = &work.tree[idx];
+            let image_ids: Vec<&AssetId> = node
+                .blocks
+                .iter()
+                .filter_map(|b| match b {
+                    Block::Image { asset_id, .. } => Some(asset_id),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                image_ids.len(),
+                1,
+                "{label} chapter must retain its image at chapter_count={chapter_count}"
+            );
             assert!(
-                work.assets.get(aid).is_some(),
-                "asset {aid:?} must exist in work.assets (not discarded worker storage) at chapter_count={chapter_count}"
+                work.assets.get(image_ids[0]).is_some(),
+                "{label} asset {:?} must exist in work.assets at chapter_count={chapter_count}",
+                image_ids[0]
             );
         }
     }

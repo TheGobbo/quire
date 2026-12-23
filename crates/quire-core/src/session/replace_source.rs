@@ -13,7 +13,6 @@ use crate::importer::budget::{ImportContentBudget, ImportWarningLog};
 use crate::importer::zip_io::ZipBudget;
 use crate::importer::{ImportContext, ImporterRegistry, SniffedSource};
 use crate::model::{Asset, AssetId};
-use crate::policy::MAX_ARCHIVE_TOTAL_BYTES;
 use crate::replace_plan::{
     ApplyReplaceManuscriptArgs, ReplaceManuscriptStageOptions, ReplaceManuscriptStageReport,
     ReplacePlanRequest, build_replace_plan,
@@ -58,10 +57,11 @@ impl QuireSession {
         let input_bytes = bytes.len();
         let res = (|| {
             self.require_editable_work("replace_manuscript_source")?;
-            if bytes.len() > MAX_ARCHIVE_TOTAL_BYTES {
+            let max_archive_total_bytes = self.archive_total_limit_bytes;
+            if bytes.len() > max_archive_total_bytes {
                 return Err(SessionError::InvalidInput(format!(
                     "replacement manuscript exceeds maximum {} MiB limit",
-                    MAX_ARCHIVE_TOTAL_BYTES / (1024 * 1024)
+                    max_archive_total_bytes / (1024 * 1024)
                 )));
             }
             let importer = match registry.sniff(filename, &bytes) {
@@ -74,7 +74,10 @@ impl QuireSession {
             let source_digest = sha256_hex(&bytes);
 
             let mut content_budget = ImportContentBudget::new();
-            let mut zip_budget = ZipBudget::new();
+            let mut zip_budget = ZipBudget::with_limits(
+                max_archive_total_bytes,
+                crate::policy::runtime_max_media_entry_bytes(),
+            );
             let mut warnings = ImportWarningLog::new();
             let mut ctx = ImportContext {
                 filename,
@@ -109,6 +112,7 @@ impl QuireSession {
                     options,
                     referenced_font_bytes,
                     max_undo_asset_bytes: self.max_undo_asset_bytes,
+                    max_archive_total_bytes,
                 },
             )?;
             self.next_batch_seq = next_seq;
@@ -3567,5 +3571,77 @@ mod tests {
             ReplaceMatchEvidence::AmbiguousCandidate
         );
         assert_eq!(stage_i.review_rows[0].decision, ReplaceMatchDecision::Drop);
+    }
+
+    #[test]
+    fn append_and_replace_obey_session_archive_total_limit_not_hardcoded_wasm_cap() {
+        use crate::importer::{AppendOptions, ImporterRegistry, MarkdownImporter};
+        use crate::model::{Asset, AssetId, Block, Inline, LiteraryNode, NodeId, NodeKind, Work};
+
+        let mut reg = ImporterRegistry::new();
+        reg.register(MarkdownImporter);
+
+        let make_heavy_project = |bytes: usize| {
+            let mut work = Work {
+                tree: vec![LiteraryNode {
+                    id: NodeId(1),
+                    kind: NodeKind::Chapter,
+                    title: "One".into(),
+                    blocks: vec![Block::Paragraph {
+                        content: vec![Inline::Text("Hello world.".into())],
+                        align: None,
+                    }],
+                    children: Vec::new(),
+                }],
+                next_node_id: Some(2),
+                ..Default::default()
+            };
+            work.assets.items.insert(
+                AssetId("plate.png".into()),
+                Asset::new("image/png", vec![0u8; bytes]),
+            );
+            Project::from_work(work)
+        };
+
+        // 1. Tight custom limit (1 MiB) must reject appending to a 2 MiB book, while a 10 MiB
+        //    limit accepts appending a small Markdown chapter without hitting a hardcoded ceiling.
+        let mut tight = QuireSession::new().with_archive_total_limit(1024 * 1024);
+        tight.replace_project(make_heavy_project(2 * 1024 * 1024), AssetStore::default());
+        assert!(matches!(
+            tight.append_manuscript_with_registry(
+                &reg,
+                Some("extra.md"),
+                b"# Extra\n\nText.".to_vec(),
+                AppendOptions::default(),
+            ),
+            Err(SessionError::ProjectArchiveFull { max_mib: 1 })
+        ));
+
+        let mut roomy = QuireSession::new().with_archive_total_limit(10 * 1024 * 1024);
+        roomy.replace_project(make_heavy_project(2 * 1024 * 1024), AssetStore::default());
+        let appended = roomy
+            .append_manuscript_with_registry(
+                &reg,
+                Some("extra.md"),
+                b"# Extra\n\nText.".to_vec(),
+                AppendOptions::default(),
+            )
+            .expect("append succeeds within session archive_total_limit_bytes");
+        assert_eq!(appended.chapter_count, 2);
+
+        // 2. Replace Source likewise obeys `session.archive_total_limit_bytes` for staging input
+        //    bytes and planned archive headroom.
+        let mut tight_replace = QuireSession::new().with_archive_total_limit(1024 * 1024);
+        tight_replace.replace_project(make_heavy_project(0), AssetStore::default());
+        let big_md = vec![b'a'; 1024 * 1024 + 64];
+        let err = tight_replace
+            .stage_replace_manuscript(
+                &reg,
+                Some("big.md"),
+                big_md,
+                ReplaceManuscriptStageOptions::default(),
+            )
+            .expect_err("input exceeding session archive_total_limit_bytes must be rejected");
+        assert!(err.to_string().contains("1 MiB"));
     }
 }

@@ -30,7 +30,7 @@ use crate::importer::budget::{ImportContentBudget, ImportWarningLog};
 use crate::importer::zip_io::ZipBudget;
 use crate::importer::{
     AppendOptions, CombineOptions, ImportContext, Importer, ImporterRegistry, ReadSeek,
-    SniffedSource, StructurePolicy, append_into, merge_works, merge_works_fallible,
+    SniffedSource, StructurePolicy, append_into_with_limit, merge_works, merge_works_fallible,
     open_combine_bundle_zip,
 };
 use crate::impose::{
@@ -637,8 +637,12 @@ impl QuireSession {
         };
 
         let res = (|| {
+            let max_archive_total_bytes = self.archive_total_limit_bytes;
             let mut content_budget = ImportContentBudget::new();
-            let mut zip_budget = ZipBudget::new();
+            let mut zip_budget = ZipBudget::with_limits(
+                max_archive_total_bytes,
+                crate::policy::runtime_max_media_entry_bytes(),
+            );
             let mut warnings = ImportWarningLog::new();
             let mut ctx = ImportContext {
                 filename,
@@ -656,7 +660,15 @@ impl QuireSession {
             snapshot.work_meta = self.capture_work_meta_snapshot();
             let result = self
                 .project_mut()
-                .and_then(|project| append_into(project, incoming, options, filename))
+                .and_then(|project| {
+                    append_into_with_limit(
+                        project,
+                        incoming,
+                        options,
+                        filename,
+                        max_archive_total_bytes,
+                    )
+                })
                 .map(|delta| {
                     snapshot.asset_delta.remove_asset_ids = delta.added_asset_ids;
                     snapshot.scope = super::HistoryScope::nodes(delta.added_node_ids);

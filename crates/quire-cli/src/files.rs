@@ -115,6 +115,7 @@ impl std::error::Error for BoundedOutputError {}
 /// releases its reservation via `Drop` on error or panic.
 pub struct BoundedOutputWriter<'a> {
     store: &'a FileStore,
+    session_id: String,
     file: fs::File,
     pos: u64,
     high_water: usize,
@@ -144,6 +145,7 @@ impl<'a> BoundedOutputWriter<'a> {
             .min(self.reserved.saturating_add(max_add))
             .max(needed);
         let delta = desired_total.saturating_sub(self.reserved);
+        let min_delta = needed.saturating_sub(self.reserved);
         let mut evicted_paths = Vec::new();
         {
             let Ok(mut inner) = self.store.inner.lock() else {
@@ -151,11 +153,20 @@ impl<'a> BoundedOutputWriter<'a> {
                 return Err(io::Error::other(BoundedOutputError::LockPoisoned));
             };
             evict_expired(&mut inner, Instant::now(), &mut evicted_paths);
-            let avail = self
+            let mut protected = protected_committed_bytes(&inner, &self.session_id);
+            let mut avail = self
                 .store
                 .max_total_bytes
-                .saturating_sub(inner.inflight_bytes);
-            if needed.saturating_sub(self.reserved) > avail {
+                .saturating_sub(protected.saturating_add(inner.inflight_bytes));
+            if min_delta > avail {
+                forget_missing(&mut inner);
+                protected = protected_committed_bytes(&inner, &self.session_id);
+                avail = self
+                    .store
+                    .max_total_bytes
+                    .saturating_sub(protected.saturating_add(inner.inflight_bytes));
+            }
+            if min_delta > avail {
                 drop(inner);
                 for path in &evicted_paths {
                     let _ = fs::remove_file(path);
@@ -367,6 +378,7 @@ impl FileStore {
         };
         let mut bounded = BoundedOutputWriter {
             store: self,
+            session_id: session_id.to_string(),
             file,
             pos: 0,
             high_water: 0,
@@ -463,7 +475,17 @@ impl FileStore {
             let now = Instant::now();
             evict_expired(&mut inner, now, &mut evicted_paths);
 
-            if inner.inflight_bytes.saturating_add(declared_len) > self.max_total_bytes {
+            // Count unconsumed uploads (which are never evictable) alongside in-flight bytes;
+            // another session's unfetched output may still be fetched before commit, so eviction
+            // of outputs remains deferred to `commit_stored_file_with_inflight`.
+            let mut pinned = unconsumed_upload_bytes(&inner);
+            let mut occupied = pinned.saturating_add(inner.inflight_bytes);
+            if occupied.saturating_add(declared_len) > self.max_total_bytes {
+                forget_missing(&mut inner);
+                pinned = unconsumed_upload_bytes(&inner);
+                occupied = pinned.saturating_add(inner.inflight_bytes);
+            }
+            if occupied.saturating_add(declared_len) > self.max_total_bytes {
                 drop(inner);
                 for path in &evicted_paths {
                     let _ = fs::remove_file(path);
@@ -870,6 +892,34 @@ impl Drop for FileStore {
 /// The most of a store limit that one session's outputs may hold: two thirds, rounded up.
 fn share(limit: usize) -> usize {
     limit - limit / 3
+}
+
+/// Total committed bytes held by unread uploads (never evictable by any session).
+fn unconsumed_upload_bytes(inner: &StoreInner) -> usize {
+    inner
+        .entries
+        .values()
+        .filter(|e| matches!(e.role, FileRole::Upload { consumed: false }))
+        .map(|e| e.size)
+        .sum()
+}
+
+/// Total committed bytes that cannot be evicted to make room for `session_id`:
+/// unread uploads from any session plus unfetched outputs belonging to other sessions.
+/// Keeping streaming admission bounded against `protected + inflight <= max_total_bytes`
+/// prevents a runaway export from exceeding the store's aggregate disk ceiling
+/// before commit-time eviction runs.
+fn protected_committed_bytes(inner: &StoreInner, session_id: &str) -> usize {
+    inner
+        .entries
+        .values()
+        .filter(|e| match e.role {
+            FileRole::Upload { consumed: false } => true,
+            FileRole::Output { fetched: false } => e.session_id != session_id,
+            FileRole::Upload { consumed: true } | FileRole::Output { fetched: true } => false,
+        })
+        .map(|e| e.size)
+        .sum()
 }
 
 /// Picks the entries to evict so `incoming` fits, or `None` when it cannot fit without taking an
@@ -2006,6 +2056,52 @@ mod tests {
             "failed streaming output must delete its temp file, found {} files",
             remaining.len()
         );
+        store.cleanup();
+    }
+
+    #[test]
+    fn bounded_output_writer_accounts_for_protected_committed_uploads() {
+        let store = FileStore::with_limits(8, 32 * 1024).unwrap();
+        // Fill 28 KiB of the 32 KiB cap with a protected (unconsumed) upload.
+        let payload = vec![0x55u8; 28 * 1024];
+        let (_tok, _stored) = store
+            .put_from_writer::<std::io::Error>(
+                "sess-1",
+                "upload.epub",
+                "application/epub+zip",
+                payload.len(),
+                |f| {
+                    f.write_all(&payload)?;
+                    Ok(payload.len())
+                },
+            )
+            .expect("upload fits within 32 KiB cap");
+
+        // Streaming a 16 KiB output must fail BEFORE writing past the remaining 4 KiB headroom.
+        let mut bytes_accepted = 0usize;
+        let Err(err) = store.put_output_from_writer::<(), std::io::Error>(
+            "sess-1",
+            "out.pdf",
+            "application/pdf",
+            |w| {
+                let chunk = vec![0x77u8; 4 * 1024];
+                for _ in 0..4 {
+                    w.write_all(&chunk)?;
+                    bytes_accepted += chunk.len();
+                }
+                Ok(())
+            },
+        ) else {
+            panic!(
+                "streaming output must reject once protected + inflight reaches max_total_bytes"
+            );
+        };
+        assert!(matches!(err, StreamStoreError::Host(HostOpError::Busy(_))));
+        assert!(
+            bytes_accepted <= 4 * 1024,
+            "must stop before exceeding 32 KiB aggregate disk cap (accepted {bytes_accepted} bytes)"
+        );
+        assert_eq!(store.inflight_bytes(), 0);
         store.cleanup();
     }
 }

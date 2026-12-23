@@ -7,7 +7,7 @@ use crate::model::{
     Asset, AssetId, Block, DropCapStyle, LiteraryNode, PageArtworkFraming, PhysicalBook, Project,
     SourceFormat, Work,
 };
-use crate::policy::{MAX_ARCHIVE_TOTAL_BYTES, MAX_REPLACE_REVIEW_ROWS};
+use crate::policy::MAX_REPLACE_REVIEW_ROWS;
 use crate::sha256::{Sha256Hasher, sha256_hex};
 
 use super::nodes::KeptAssets;
@@ -342,7 +342,7 @@ pub(crate) fn plan_assets(
     planned_volumes: &mut [PhysicalBook],
     hashes: &mut AssetHashCaches,
     kept: &KeptAssets,
-    (referenced_font_bytes, max_undo_asset_bytes): (usize, usize),
+    (referenced_font_bytes, max_undo_asset_bytes, max_archive_total_bytes): (usize, usize, usize),
     report: &mut ReplaceManuscriptStageReport,
 ) -> Result<AssetMigration, SessionError> {
     let old_assets = &old_work.assets.items;
@@ -630,10 +630,10 @@ pub(crate) fn plan_assets(
         }
         planned_work_bytes = planned_work_bytes.saturating_add(work_len);
     }
-    if staged_bytes > MAX_ARCHIVE_TOTAL_BYTES {
+    if staged_bytes > max_archive_total_bytes {
         return Err(SessionError::InvalidInput(format!(
             "staged replacement image payload exceeds maximum {} MiB limit",
-            MAX_ARCHIVE_TOTAL_BYTES / (1024 * 1024)
+            max_archive_total_bytes / (1024 * 1024)
         )));
     }
     rewrite_tree_asset_ids(&mut incoming.tree, &ref_remap);
@@ -655,12 +655,12 @@ pub(crate) fn plan_assets(
         .saturating_add(custom_bytes)
         .saturating_add(referenced_font_bytes)
         .saturating_add(4 * 1024 * 1024);
-    if base_used > MAX_ARCHIVE_TOTAL_BYTES {
+    if base_used > max_archive_total_bytes {
         return Err(SessionError::ProjectArchiveFull {
-            max_mib: MAX_ARCHIVE_TOTAL_BYTES / (1024 * 1024),
+            max_mib: max_archive_total_bytes / (1024 * 1024),
         });
     }
-    let mut promo_headroom = MAX_ARCHIVE_TOTAL_BYTES as i64 - base_used as i64;
+    let mut promo_headroom = max_archive_total_bytes as i64 - base_used as i64;
 
     // Layout chrome book assets (`work.assets` shadows `custom_assets` identically to typesetting).
     let (mut promoted_chrome_map, mut promoted_chrome_list, mut cleared_chrome_ids) =

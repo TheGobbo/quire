@@ -224,8 +224,8 @@ pub const fn runtime_max_source_pdf_bytes() -> usize {
     }
 }
 
-/// Active runtime aggregate archive/import byte ceiling (`2 GiB` on 64-bit native, `256 MiB` on
-/// WASM/32-bit).
+/// Active runtime aggregate archive/import byte ceiling (`2,112 MiB` on 64-bit native,
+/// `256 MiB` on WASM/32-bit).
 #[inline]
 pub const fn runtime_max_archive_total_bytes() -> usize {
     #[cfg(all(not(target_arch = "wasm32"), target_pointer_width = "64"))]
@@ -236,6 +236,21 @@ pub const fn runtime_max_archive_total_bytes() -> usize {
     {
         MAX_ARCHIVE_TOTAL_BYTES
     }
+}
+
+/// Raw ZIP framing overhead (local headers, central directory, and deflate headers) allowed above
+/// the aggregate decompressed payload cap when pre-checking `.quire` project archive file sizes.
+///
+/// Calibration: 20,000 entries (`MAX_IMPORT_ZIP_ENTRIES`) with average ~100-byte ZIP headers sum
+/// to ~2 MiB; keeping this slack in core lets adapters reject oversized containers upfront without
+/// duplicating magic overhead constants (Mirror Rule L3).
+pub const ARCHIVE_CONTAINER_OVERHEAD_BYTES: usize = 2 * 1024 * 1024;
+
+/// Active runtime maximum raw `.quire` project container size accepted before ZIP extraction
+/// (`runtime_max_archive_total_bytes() + ARCHIVE_CONTAINER_OVERHEAD_BYTES`).
+#[inline]
+pub const fn runtime_max_archive_container_bytes() -> usize {
+    runtime_max_archive_total_bytes().saturating_add(ARCHIVE_CONTAINER_OVERHEAD_BYTES)
 }
 
 /// Active runtime per-entry binary media ceiling (`256 MiB` on 64-bit native, `64 MiB` on

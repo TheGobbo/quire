@@ -266,6 +266,7 @@ pub(crate) struct ReplacePlanRequest {
     pub(crate) options: ReplaceManuscriptStageOptions,
     pub(crate) referenced_font_bytes: usize,
     pub(crate) max_undo_asset_bytes: usize,
+    pub(crate) max_archive_total_bytes: usize,
 }
 
 /// Titles of the incoming manuscript, numbered as a fresh import of it prints.
@@ -334,7 +335,11 @@ pub(crate) fn build_replace_plan(
         &mut planned_volumes,
         &mut hashes,
         &nodes::kept_leaf_assets(old_work, &node_map.kept_left_out, &node_map.kept_prose),
-        (req.referenced_font_bytes, req.max_undo_asset_bytes),
+        (
+            req.referenced_font_bytes,
+            req.max_undo_asset_bytes,
+            req.max_archive_total_bytes,
+        ),
         &mut report,
     )?;
     // Kept nodes and prose go back after the asset plan, so its renames of incoming pictures
@@ -671,6 +676,7 @@ mod tests {
                 options,
                 referenced_font_bytes: 0,
                 max_undo_asset_bytes: 64 * 1024 * 1024,
+                max_archive_total_bytes: crate::policy::MAX_ARCHIVE_TOTAL_BYTES,
             },
         )
         .expect("build replace plan")
@@ -1143,6 +1149,7 @@ mod tests {
                     options: ReplaceManuscriptStageOptions::default(),
                     referenced_font_bytes: fonts(headroom),
                     max_undo_asset_bytes: 64 * 1024 * 1024,
+                    max_archive_total_bytes: crate::policy::MAX_ARCHIVE_TOTAL_BYTES,
                 },
             )
         };

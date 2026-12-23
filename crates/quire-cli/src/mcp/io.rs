@@ -148,16 +148,54 @@ impl FileInputArg {
     }
 }
 
-/// Streams output directly to a sibling temporary file and atomically renames it into `path` on
-/// success, removing the temporary file if writing or post-write validation fails.
+fn truncate_utf8_prefix(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes {
+        return s;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
+fn create_temp_file(path: &Path, private_mode: bool) -> std::io::Result<File> {
+    let mut opts = OpenOptions::new();
+    opts.write(true).read(true).create_new(true);
+    #[cfg(unix)]
+    if private_mode {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    #[cfg(not(unix))]
+    let _ = private_mode;
+    opts.open(path)
+}
+
+/// Streams output directly to a temporary file and atomically renames it into `path` on success,
+/// removing the temporary file if writing or post-write validation fails.
 ///
 /// Follows existing symlinks (writing to their target rather than unlinking the symlink),
-/// preserves existing file permissions on overwrite, and writes directly to non-regular targets
-/// such as `/dev/stdout` or FIFOs.
+/// creates overwrite staging files with `0o600` permissions before writing any bytes and
+/// preserves existing file permissions on overwrite, keeps temporary filenames well under OS
+/// `NAME_MAX`, and stages non-regular targets (FIFOs, `/dev/stdout`, `/dev/null`) through a
+/// private temporary file first so seek-dependent writers (ZIP/archive) and post-write validation
+/// complete cleanly with an exact reported byte count before publishing to the target.
 pub(super) fn write_output_file_streamed<T>(
     path: &str,
     write_fn: impl FnOnce(&mut BufWriter<File>) -> Result<T, McpToolError>,
 ) -> Result<(u64, T), McpToolError> {
+    struct TempCleanup {
+        path: Option<std::path::PathBuf>,
+    }
+    impl Drop for TempCleanup {
+        fn drop(&mut self) {
+            if let Some(p) = self.path.take() {
+                let _ = fs::remove_file(p);
+            }
+        }
+    }
+
     let raw_target = Path::new(path);
     let resolved_buf;
     let target: &Path = match fs::symlink_metadata(raw_target) {
@@ -182,48 +220,50 @@ pub(super) fn write_output_file_streamed<T>(
         _ => raw_target,
     };
 
-    // Non-regular targets (e.g. `/dev/stdout`, `/dev/null`, FIFOs) cannot be atomically replaced
-    // via rename; stream directly to the opened handle.
     let existing_meta = fs::metadata(target).ok();
     if let Some(ref meta) = existing_meta
-        && !meta.is_file()
+        && meta.is_dir()
     {
-        let file = OpenOptions::new()
-            .write(true)
-            .open(target)
-            .map_err(|e| McpToolError::io_error(format!("write '{path}': {e}")))?;
-        let mut writer = BufWriter::with_capacity(64 * 1024, file);
-        let val = write_fn(&mut writer)?;
-        writer
-            .flush()
-            .map_err(|e| McpToolError::io_error(format!("write '{path}': {e}")))?;
-        let written = writer
-            .into_inner()
-            .ok()
-            .and_then(|f| f.metadata().ok())
-            .map_or(0, |m| m.len());
-        return Ok((written, val));
+        return Err(McpToolError::io_error(format!(
+            "write '{path}': target is a directory"
+        )));
     }
 
-    ensure_parent_dir(&target.to_string_lossy())?;
-    let parent = target
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    let stem = target
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("output");
+    let is_non_regular = existing_meta.as_ref().is_some_and(|meta| !meta.is_file());
+    let (staging_dir, short_stem, private_mode) = if is_non_regular {
+        (std::env::temp_dir(), "quire-stream".to_string(), true)
+    } else {
+        ensure_parent_dir(&target.to_string_lossy())?;
+        let parent = target
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let raw_stem = target
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("output");
+        // Bound stem length so `.{stem}.qtmp-{pid}-{attempt}` never overflows NAME_MAX (255B).
+        let clipped = truncate_utf8_prefix(raw_stem, 32);
+        let stem = if clipped.is_empty() {
+            "output"
+        } else {
+            clipped
+        };
+        // When overwriting an existing file (which may be `0o600`), create the staging file
+        // strictly private (`0o600`) BEFORE streaming any bytes so sensitive content is never
+        // exposed under a looser process umask.
+        (
+            parent.to_path_buf(),
+            stem.to_string(),
+            existing_meta.is_some(),
+        )
+    };
+
     let pid = std::process::id();
     let mut attempt = 0u32;
     let (tmp_path, file) = loop {
-        let candidate = parent.join(format!(".{stem}.quire-tmp-{pid}-{attempt}"));
-        match OpenOptions::new()
-            .write(true)
-            .read(true)
-            .create_new(true)
-            .open(&candidate)
-        {
+        let candidate = staging_dir.join(format!(".{short_stem}.qtmp-{pid}-{attempt}"));
+        match create_temp_file(&candidate, private_mode) {
             Ok(f) => break (candidate, f),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && attempt < 100 => {
                 attempt += 1;
@@ -231,17 +271,7 @@ pub(super) fn write_output_file_streamed<T>(
             Err(e) => return Err(McpToolError::io_error(format!("write '{path}': {e}"))),
         }
     };
-    struct Cleanup {
-        path: Option<std::path::PathBuf>,
-    }
-    impl Drop for Cleanup {
-        fn drop(&mut self) {
-            if let Some(p) = self.path.take() {
-                let _ = fs::remove_file(p);
-            }
-        }
-    }
-    let mut guard = Cleanup {
+    let mut guard = TempCleanup {
         path: Some(tmp_path.clone()),
     };
     let mut writer = BufWriter::with_capacity(64 * 1024, file);
@@ -249,16 +279,37 @@ pub(super) fn write_output_file_streamed<T>(
     writer
         .flush()
         .map_err(|e| McpToolError::io_error(format!("write '{path}': {e}")))?;
-    let file = writer
+    let mut file = writer
         .into_inner()
         .map_err(|e| McpToolError::io_error(format!("write '{path}': {}", e.error())))?;
     let written = file
         .metadata()
         .map_err(|e| McpToolError::io_error(format!("stat '{path}': {e}")))?
         .len();
+
+    if is_non_regular {
+        // Non-regular targets (e.g. `/dev/stdout`, `/dev/null`, FIFOs) cannot be atomically
+        // renamed over; stream the already-validated temp file directly into the target and let
+        // `guard` delete the private staging file on exit.
+        use std::io::{Seek, SeekFrom};
+        file.seek(SeekFrom::Start(0))
+            .map_err(|e| McpToolError::io_error(format!("rewind staged '{path}': {e}")))?;
+        let mut dst = OpenOptions::new()
+            .write(true)
+            .open(target)
+            .map_err(|e| McpToolError::io_error(format!("write '{path}': {e}")))?;
+        let copied = std::io::copy(&mut file, &mut dst)
+            .map_err(|e| McpToolError::io_error(format!("write '{path}': {e}")))?;
+        dst.flush()
+            .map_err(|e| McpToolError::io_error(format!("write '{path}': {e}")))?;
+        drop(file);
+        return Ok((copied.max(written), val));
+    }
+
     drop(file);
     if let Some(meta) = existing_meta {
-        let _ = fs::set_permissions(&tmp_path, meta.permissions());
+        fs::set_permissions(&tmp_path, meta.permissions())
+            .map_err(|e| McpToolError::io_error(format!("restore permissions '{path}': {e}")))?;
     }
     fs::rename(&tmp_path, target)
         .map_err(|e| McpToolError::io_error(format!("write '{path}': {e}")))?;
@@ -703,5 +754,93 @@ mod tests {
         assert_eq!(slug(152.4, 228.6), "152x229mm");
         // Landscape A5 is not the A5 trim.
         assert_eq!(slug(210.0, 148.0), "210x148mm");
+    }
+
+    #[test]
+    fn streamed_output_handles_long_filenames_private_overwrites_and_fifos() {
+        use std::io::{Seek, Write};
+
+        let tmp = std::env::temp_dir().join(format!("quire-mcp-stream-io-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+
+        // 1. Filename near OS 255-byte NAME_MAX succeeds without ENAMETOOLONG.
+        let long_name = format!("{}.pdf", "a".repeat(240));
+        let long_path = tmp.join(&long_name);
+        let (written, ()) = write_output_file_streamed(long_path.to_str().unwrap(), |w| {
+            w.write_all(b"%PDF-1.5\n").unwrap();
+            Ok(())
+        })
+        .expect("244-byte output filename must succeed");
+        assert_eq!(written, 9);
+        assert_eq!(fs::read(&long_path).unwrap(), b"%PDF-1.5\n");
+
+        // 2. Overwriting a private `0o600` file keeps the sibling temp file `0o600` WHILE writing.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{MetadataExt, PermissionsExt};
+            let private_path = tmp.join("secret.pdf");
+            fs::write(&private_path, b"old-secret").unwrap();
+            fs::set_permissions(&private_path, fs::Permissions::from_mode(0o600)).unwrap();
+
+            let tmp_dir_for_check = tmp.clone();
+            let mut saw_temp_mode: Option<u32> = None;
+            let (written, ()) = write_output_file_streamed(private_path.to_str().unwrap(), |w| {
+                w.write_all(&vec![0x42u8; 4096]).unwrap();
+                w.flush().unwrap();
+                for entry in fs::read_dir(&tmp_dir_for_check).unwrap().flatten() {
+                    let name = entry.file_name();
+                    if name.to_string_lossy().contains(".qtmp-") {
+                        saw_temp_mode = Some(entry.metadata().unwrap().mode() & 0o777);
+                    }
+                }
+                Ok(())
+            })
+            .expect("private overwrite succeeds");
+            assert_eq!(written, 4096);
+            assert_eq!(
+                saw_temp_mode,
+                Some(0o600),
+                "sibling temp file must be 0o600 while streaming an overwrite"
+            );
+            assert_eq!(
+                fs::metadata(&private_path).unwrap().mode() & 0o777,
+                0o600,
+                "final overwritten file must retain 0o600 permissions"
+            );
+
+            // 3. FIFO target supports `Seek` inside `write_fn`, reports exact bytes (never 0),
+            //    and never publishes partial bytes when post-write validation fails.
+            let fifo_path = tmp.join("out.fifo");
+            let status = std::process::Command::new("mkfifo")
+                .arg(&fifo_path)
+                .status();
+            assert!(status.is_ok_and(|s| s.success()));
+
+            // 3a. Failing write_fn must fail BEFORE opening/writing to the FIFO.
+            let err = write_output_file_streamed(fifo_path.to_str().unwrap(), |w| {
+                w.write_all(b"partial-invalid").unwrap();
+                Err::<(), _>(McpToolError::invalid_input("validation failed"))
+            })
+            .expect_err("failed write_fn must not block on FIFO or succeed");
+            assert!(err.contains("validation failed"));
+
+            // 3b. Succeeding seek-using write_fn streams exact bytes to the FIFO reader.
+            let fifo_reader_path = fifo_path.clone();
+            let reader = std::thread::spawn(move || fs::read(&fifo_reader_path).unwrap());
+            let (fifo_written, pos_after_write) =
+                write_output_file_streamed(fifo_path.to_str().unwrap(), |w| {
+                    w.write_all(&vec![0x5Au8; 100_000]).unwrap();
+                    let pos = w.stream_position().unwrap();
+                    Ok(pos)
+                })
+                .expect("seekable output to FIFO succeeds");
+            let received = reader.join().unwrap();
+            assert_eq!(pos_after_write, 100_000);
+            assert_eq!(fifo_written, 100_000);
+            assert_eq!(received.len(), 100_000);
+        }
+
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

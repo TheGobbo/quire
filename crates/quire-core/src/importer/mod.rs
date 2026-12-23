@@ -9,8 +9,8 @@ pub mod zip_io;
 pub use crate::model::{MAX_COMBINE_FILES, MAX_COMBINE_INPUT_BYTES};
 pub use combine::{
     AppendDelta, AppendOptions, CombineBundleStream, CombineMode, CombineOptions, append_into,
-    combine_too_large, combine_too_many_files, merge_works, merge_works_fallible,
-    open_combine_bundle_zip,
+    append_into_with_limit, combine_too_large, combine_too_many_files, merge_works,
+    merge_works_fallible, open_combine_bundle_zip,
 };
 pub use markdown::MarkdownImporter;
 pub use outline::{PreambleDecision, StructureDecision, StructurePolicy, TocResolution};

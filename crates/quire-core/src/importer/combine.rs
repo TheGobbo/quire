@@ -834,9 +834,27 @@ fn siblings_at<'a>(work: &'a mut Work, parent: &[usize]) -> &'a mut Vec<Literary
 /// any pre-existing `NodeId` or `NodeId`-keyed layout/volume binding.
 pub fn append_into(
     project: &mut Project,
+    incoming: Work,
+    options: AppendOptions,
+    source_file: Option<&str>,
+) -> Result<AppendDelta, SessionError> {
+    append_into_with_limit(
+        project,
+        incoming,
+        options,
+        source_file,
+        crate::policy::runtime_max_archive_total_bytes(),
+    )
+}
+
+/// Runtime-limit-aware implementation of [`append_into`] so native sessions respect
+/// `QuireSession::archive_total_limit_bytes` (`2,112 MiB` on 64-bit native, `256 MiB` on WASM).
+pub fn append_into_with_limit(
+    project: &mut Project,
     mut incoming: Work,
     options: AppendOptions,
     source_file: Option<&str>,
+    max_archive_total_bytes: usize,
 ) -> Result<AppendDelta, SessionError> {
     let existing_work = project
         .work()
@@ -1005,7 +1023,7 @@ pub fn append_into(
         }
         incoming_asset_bytes = incoming_asset_bytes.checked_add(asset.bytes.len()).ok_or(
             SessionError::ProjectArchiveFull {
-                max_mib: MAX_ARCHIVE_TOTAL_BYTES / (1024 * 1024),
+                max_mib: max_archive_total_bytes / (1024 * 1024),
             },
         )?;
         // Move asset once into `staged_store` without cloning.
@@ -1017,16 +1035,16 @@ pub fn append_into(
         added_asset_ids.push(target_id);
     }
 
-    // Verify book asset bytes stay within `MAX_ARCHIVE_TOTAL_BYTES` (session layer also verifies
-    // full archive headroom including custom assets, fonts, and manifest reserve).
+    // Verify book asset bytes stay within the active archive byte limit (session layer also
+    // verifies full archive headroom including custom assets, fonts, and manifest reserve).
     if existing_work
         .assets
         .total_bytes()
         .saturating_add(incoming_asset_bytes)
-        > MAX_ARCHIVE_TOTAL_BYTES
+        > max_archive_total_bytes
     {
         return Err(SessionError::ProjectArchiveFull {
-            max_mib: MAX_ARCHIVE_TOTAL_BYTES / (1024 * 1024),
+            max_mib: max_archive_total_bytes / (1024 * 1024),
         });
     }
 

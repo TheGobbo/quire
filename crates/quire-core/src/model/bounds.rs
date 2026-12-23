@@ -372,6 +372,10 @@ pub struct ChapterSplitBounds {
     pub text_matches: [crate::structure::ChapterBreakMatch; 6],
 }
 
+/// Active runtime import size bounds:
+/// - `max_source_pdf_bytes`: `128 MiB` on Browser WASM, `2 GiB` on 64-bit native.
+/// - `max_archive_total_bytes`: `256 MiB` on Browser WASM, `2,112 MiB` on 64-bit native.
+/// - `max_archive_container_bytes`: `max_archive_total_bytes` plus `2 MiB` ZIP framing slack.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
@@ -379,12 +383,9 @@ pub struct ImportBounds {
     pub max_combine_files: usize,
     pub max_combine_input_bytes: usize,
     pub max_preset_json_bytes: usize,
-    /// Active runtime maximum source PDF byte size (`128 MiB` on Browser WASM, `2 GiB` on 64-bit native).
     pub max_source_pdf_bytes: usize,
-    /// Active runtime maximum aggregate archive/manuscript byte size (`256 MiB` on Browser WASM, `2 GiB` on 64-bit native).
     pub max_archive_total_bytes: usize,
-    /// Maximum single manifest/entry byte size (`64 MiB`).
-    pub max_archive_entry_bytes: usize,
+    pub max_archive_container_bytes: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -712,7 +713,7 @@ impl ContractBounds {
                 max_preset_json_bytes: crate::policy::MAX_PRESET_JSON_BYTES,
                 max_source_pdf_bytes: crate::policy::runtime_max_source_pdf_bytes(),
                 max_archive_total_bytes: crate::policy::runtime_max_archive_total_bytes(),
-                max_archive_entry_bytes: crate::policy::MAX_ARCHIVE_ENTRY_BYTES,
+                max_archive_container_bytes: crate::policy::runtime_max_archive_container_bytes(),
             },
             chapter_split: ChapterSplitBounds {
                 max_chars: IntBound {

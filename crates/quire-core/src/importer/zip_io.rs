@@ -525,8 +525,8 @@ impl ZipBudget {
         Self::with_limits(MAX_ARCHIVE_TOTAL_BYTES, MAX_ARCHIVE_ENTRY_BYTES)
     }
 
-    /// Creates a budget sized for the active host runtime (`2 GiB` total / `256 MiB` media entry
-    /// on 64-bit native; `256 MiB` / `64 MiB` on `wasm32`).
+    /// Creates a budget sized for the active host runtime (`2,112 MiB` total / `256 MiB` media
+    /// entry on 64-bit native; `256 MiB` / `64 MiB` on `wasm32`).
     pub fn for_runtime() -> Self {
         Self::with_limits(
             crate::policy::runtime_max_archive_total_bytes(),
@@ -556,11 +556,18 @@ impl ZipBudget {
     }
 }
 
-/// Pre-indexed ZIP entry names supporting exact lookup plus Unicode NFC/NFD fallback.
+#[derive(Debug, Clone)]
+struct ZipEntryRef {
+    index: usize,
+    raw_name: String,
+    central_header_start: u64,
+}
+
+/// Pre-indexed ZIP entries mapping canonical NFC normalized paths to the LAST physical
+/// central-directory occurrence (`central_header_start`), resolving `./`, `..`, and Unicode
+/// NFC/NFD aliases consistently without relying on deduplicated raw-name iteration order.
 pub struct ZipIndex {
-    exact: HashSet<String>,
-    by_nfc: HashMap<String, String>,
-    has_non_ascii: bool,
+    entries: HashMap<String, ZipEntryRef>,
 }
 
 impl ZipIndex {
@@ -578,72 +585,92 @@ impl ZipIndex {
                 ),
             ));
         }
-        let mut exact = HashSet::with_capacity(archive.len());
-        let mut by_nfc: HashMap<String, String> = HashMap::new();
+        let mut entries: HashMap<String, ZipEntryRef> = HashMap::with_capacity(archive.len());
         let mut warned_dups: HashSet<String> = HashSet::new();
-        let mut has_non_ascii = false;
-        for name in archive.file_names().flatten() {
-            let owned = name.into_owned();
-            if owned.len() > MAX_IMPORT_PATH_BYTES {
+        for idx in 0..archive.len() {
+            let Some(Ok(name_cow)) = archive.name_for_index(idx) else {
+                continue;
+            };
+            let raw_name = name_cow.into_owned();
+            if raw_name.len() > MAX_IMPORT_PATH_BYTES {
                 return Err(ImportError::ContentLimit(format!(
                     "source exceeds import content limit (maximum {MAX_IMPORT_PATH_BYTES} bytes per archive path); simplify or repack the source archive first"
                 )));
             }
-            let is_ascii = owned.is_ascii();
-            if !is_ascii {
-                has_non_ascii = true;
-            }
-            let normalized = normalize_path_cow(&owned);
-            let same_as_owned = is_ascii && matches!(normalized, std::borrow::Cow::Borrowed(_));
-            if owned.ends_with('/') {
+            if raw_name.ends_with('/') {
                 continue;
             }
-            // Invariant: `exact` and `by_nfc` keys are strictly disjoint, and every canonical path
-            // maps to the LAST occurrence in the archive (matching `zip::ZipArchive` resolution).
-            if same_as_owned {
-                let is_dup = exact.contains(&owned) || by_nfc.remove(&owned).is_some();
-                exact.insert(owned.clone());
-                if is_dup && warned_dups.insert(owned.clone()) {
-                    warnings.push_structured_with(|| {
-                        StructuredWarning::archive_duplicate_entry(short_path(&owned).into_owned())
-                    });
-                }
-                continue;
-            }
-            let norm_nfc: String = if normalized.is_ascii() {
+            // `zip::ZipArchive` deduplicates identical raw filenames in place while keeping the
+            // last physical entry's metadata (including its `central_header_start` byte offset).
+            // Comparing `central_header_start` therefore recovers true central-directory order
+            // even across 3+ entry alias cycles (`a`, `./a`, `a`).
+            let central_header_start = archive
+                .by_index_data(idx)
+                .map(|entry| entry.central_header_start())
+                .unwrap_or(idx as u64);
+            let normalized = normalize_path_cow(&raw_name);
+            let canonical: String = if normalized.is_ascii() {
                 normalized.into_owned()
             } else {
                 normalized.nfc().collect()
             };
-            let is_dup = exact.remove(&norm_nfc) || by_nfc.contains_key(&norm_nfc);
-            if is_dup && warned_dups.insert(norm_nfc.clone()) {
-                warnings.push_structured_with(|| {
-                    StructuredWarning::archive_duplicate_entry(short_path(&owned).into_owned())
-                });
+            let candidate = ZipEntryRef {
+                index: idx,
+                raw_name,
+                central_header_start,
+            };
+            match entries.get_mut(&canonical) {
+                None => {
+                    entries.insert(canonical, candidate);
+                }
+                Some(existing) => {
+                    if warned_dups.insert(canonical) {
+                        let display =
+                            if candidate.central_header_start >= existing.central_header_start {
+                                &candidate.raw_name
+                            } else {
+                                &existing.raw_name
+                            };
+                        warnings.push_structured_with(|| {
+                            StructuredWarning::archive_duplicate_entry(
+                                short_path(display).into_owned(),
+                            )
+                        });
+                    }
+                    if candidate.central_header_start >= existing.central_header_start {
+                        *existing = candidate;
+                    }
+                }
             }
-            by_nfc.insert(norm_nfc, owned);
         }
-        Ok(Self {
-            exact,
-            by_nfc,
-            has_non_ascii,
-        })
+        Ok(Self { entries })
     }
 
-    pub fn resolve<'a>(&'a self, normalized_path: &'a str) -> Option<&'a str> {
+    fn resolve_entry(&self, normalized_path: &str) -> Option<&ZipEntryRef> {
         // Any archive entry in `self` is <= MAX_IMPORT_PATH_BYTES; NFC cannot shrink a valid UTF-8
         // path by more than ~4x, so longer lookups can never match and skip NFC allocation in O(1).
         if normalized_path.len() > MAX_IMPORT_PATH_BYTES * 4 {
             return None;
         }
-        if self.exact.contains(normalized_path) {
-            return Some(normalized_path);
+        if let Some(hit) = self.entries.get(normalized_path) {
+            return Some(hit);
         }
-        if !self.has_non_ascii || normalized_path.is_ascii() {
-            return self.by_nfc.get(normalized_path).map(String::as_str);
+        if normalized_path.is_ascii() {
+            return None;
         }
+        // Handles both non-ASCII NFD->NFC aliases and non-ASCII characters whose NFC form is pure
+        // ASCII (such as U+212A Kelvin Sign `K` -> ASCII `K`).
         let key: String = normalized_path.nfc().collect();
-        self.by_nfc.get(&key).map(String::as_str)
+        self.entries.get(&key)
+    }
+
+    pub fn resolve<'a>(&'a self, normalized_path: &'a str) -> Option<&'a str> {
+        self.resolve_entry(normalized_path)
+            .map(|entry| entry.raw_name.as_str())
+    }
+
+    pub fn resolve_index(&self, normalized_path: &str) -> Option<usize> {
+        self.resolve_entry(normalized_path).map(|entry| entry.index)
     }
 }
 
@@ -667,9 +694,14 @@ pub fn read_zip_into<R: Read + std::io::Seek>(
     budget: &mut ZipBudget,
 ) -> Result<(), ImportError> {
     let normalized = normalize_path_cow(path);
-    let actual_name = zip_index.resolve(&normalized).unwrap_or(&normalized);
+    let idx = zip_index.resolve_index(&normalized).ok_or_else(|| {
+        ImportError::InvalidArchive(format!(
+            "{}: specified file not found in archive",
+            short_path(&normalized)
+        ))
+    })?;
     let file = archive
-        .by_name(actual_name)
+        .by_index(idx)
         .map_err(|e| ImportError::InvalidArchive(format!("{}: {e}", short_path(&normalized))))?;
     let allowed = budget.max_entry_bytes.min(budget.remaining_total);
     // Bound pre-allocation by compressed size so a spoofed header cannot reserve tens of MiB,
@@ -1749,6 +1781,132 @@ mod tests {
         let idx = ZipIndex::build(&archive, &mut warnings).unwrap();
         assert_eq!(warnings.into_structured_vec().len(), 1);
         assert_eq!(idx.resolve("café.xhtml"), Some("cafe\u{0301}.xhtml"));
+
+        // 5. Three-entry alias cycle (`chapter.xhtml`, `./chapter.xhtml`, `chapter.xhtml`):
+        //    `zip::ZipArchive` deduplicates identical raw keys in place while keeping the last
+        //    physical `central_header_start`; the final occurrence (`Prose 2`) must still win.
+        fn ieee_crc32(bytes: &[u8]) -> u32 {
+            let mut crc = 0xFFFF_FFFFu32;
+            for &b in bytes {
+                crc ^= u32::from(b);
+                for _ in 0..8 {
+                    let mask = (crc & 1).wrapping_neg();
+                    crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
+                }
+            }
+            !crc
+        }
+        fn make_raw_stored_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+            let mut raw = Vec::new();
+            let mut cd = Vec::new();
+            for &(name, data) in entries {
+                let nb = name.as_bytes();
+                let crc = ieee_crc32(data);
+                let flags: u16 = if name.is_ascii() { 0 } else { 0x0800 };
+                let local_off = raw.len() as u32;
+                raw.extend_from_slice(b"PK\x03\x04");
+                raw.extend_from_slice(&20u16.to_le_bytes());
+                raw.extend_from_slice(&flags.to_le_bytes());
+                raw.extend_from_slice(&0u16.to_le_bytes());
+                raw.extend_from_slice(&0u32.to_le_bytes());
+                raw.extend_from_slice(&crc.to_le_bytes());
+                raw.extend_from_slice(&(data.len() as u32).to_le_bytes());
+                raw.extend_from_slice(&(data.len() as u32).to_le_bytes());
+                raw.extend_from_slice(&(nb.len() as u16).to_le_bytes());
+                raw.extend_from_slice(&0u16.to_le_bytes());
+                raw.extend_from_slice(nb);
+                raw.extend_from_slice(data);
+
+                cd.extend_from_slice(b"PK\x01\x02");
+                cd.extend_from_slice(&20u16.to_le_bytes());
+                cd.extend_from_slice(&20u16.to_le_bytes());
+                cd.extend_from_slice(&flags.to_le_bytes());
+                cd.extend_from_slice(&0u16.to_le_bytes());
+                cd.extend_from_slice(&0u32.to_le_bytes());
+                cd.extend_from_slice(&crc.to_le_bytes());
+                cd.extend_from_slice(&(data.len() as u32).to_le_bytes());
+                cd.extend_from_slice(&(data.len() as u32).to_le_bytes());
+                cd.extend_from_slice(&(nb.len() as u16).to_le_bytes());
+                cd.extend_from_slice(&0u16.to_le_bytes());
+                cd.extend_from_slice(&0u16.to_le_bytes());
+                cd.extend_from_slice(&0u16.to_le_bytes());
+                cd.extend_from_slice(&0u16.to_le_bytes());
+                cd.extend_from_slice(&0u32.to_le_bytes());
+                cd.extend_from_slice(&local_off.to_le_bytes());
+                cd.extend_from_slice(nb);
+            }
+            let cd_off = raw.len() as u32;
+            let cd_len = cd.len() as u32;
+            let count = entries.len() as u16;
+            raw.extend_from_slice(&cd);
+            raw.extend_from_slice(b"PK\x05\x06");
+            raw.extend_from_slice(&0u16.to_le_bytes());
+            raw.extend_from_slice(&0u16.to_le_bytes());
+            raw.extend_from_slice(&count.to_le_bytes());
+            raw.extend_from_slice(&count.to_le_bytes());
+            raw.extend_from_slice(&cd_len.to_le_bytes());
+            raw.extend_from_slice(&cd_off.to_le_bytes());
+            raw.extend_from_slice(&0u16.to_le_bytes());
+            raw
+        }
+
+        let three_entry = make_raw_stored_zip(&[
+            ("chapter.xhtml", b"Prose 0"),
+            ("./chapter.xhtml", b"Prose 1"),
+            ("chapter.xhtml", b"Prose 2"),
+        ]);
+        let mut archive = ZipArchive::new(std::io::Cursor::new(three_entry)).unwrap();
+        let mut warnings = ImportWarningLog::new();
+        let idx = ZipIndex::build(&archive, &mut warnings).unwrap();
+        assert_eq!(warnings.into_structured_vec().len(), 1);
+        assert_eq!(idx.resolve("chapter.xhtml"), Some("chapter.xhtml"));
+        let mut out = Vec::new();
+        let mut budget = ZipBudget::new();
+        read_zip_into(&mut archive, &idx, "chapter.xhtml", &mut out, &mut budget).unwrap();
+        assert_eq!(out, b"Prose 2");
+
+        // 6. Reverse 3-entry cycle (`./chapter.xhtml`, `chapter.xhtml`, `./chapter.xhtml`) must
+        //    likewise read the final physical occurrence.
+        let reverse_three = make_raw_stored_zip(&[
+            ("./chapter.xhtml", b"Prose 0"),
+            ("chapter.xhtml", b"Prose 1"),
+            ("./chapter.xhtml", b"Prose 2"),
+        ]);
+        let mut archive = ZipArchive::new(std::io::Cursor::new(reverse_three)).unwrap();
+        let mut warnings = ImportWarningLog::new();
+        let idx = ZipIndex::build(&archive, &mut warnings).unwrap();
+        assert_eq!(warnings.into_structured_vec().len(), 1);
+        let mut out = Vec::new();
+        let mut budget = ZipBudget::new();
+        read_zip_into(&mut archive, &idx, "chapter.xhtml", &mut out, &mut budget).unwrap();
+        assert_eq!(out, b"Prose 2");
+
+        // 7. Non-ASCII input whose NFC normalization is pure ASCII (U+212A Kelvin Sign -> `K`)
+        //    must resolve both when colliding with `K.xhtml` and when `K.xhtml` is alone.
+        let kelvin_then_ascii = make_zip(&[
+            ("\u{212A}.xhtml", b"KELVIN", zip::CompressionMethod::Stored),
+            ("K.xhtml", b"ASCII_K", zip::CompressionMethod::Stored),
+        ]);
+        let mut archive = ZipArchive::new(std::io::Cursor::new(kelvin_then_ascii)).unwrap();
+        let mut warnings = ImportWarningLog::new();
+        let idx = ZipIndex::build(&archive, &mut warnings).unwrap();
+        assert_eq!(warnings.into_structured_vec().len(), 1);
+        assert_eq!(idx.resolve("\u{212A}.xhtml"), Some("K.xhtml"));
+        let mut out = Vec::new();
+        let mut budget = ZipBudget::new();
+        read_zip_into(&mut archive, &idx, "\u{212A}.xhtml", &mut out, &mut budget).unwrap();
+        assert_eq!(out, b"ASCII_K");
+
+        let ascii_only = make_zip(&[("K.xhtml", b"ONLY_K", zip::CompressionMethod::Stored)]);
+        let mut archive = ZipArchive::new(std::io::Cursor::new(ascii_only)).unwrap();
+        let mut warnings = ImportWarningLog::new();
+        let idx = ZipIndex::build(&archive, &mut warnings).unwrap();
+        assert!(warnings.into_structured_vec().is_empty());
+        assert_eq!(idx.resolve("\u{212A}.xhtml"), Some("K.xhtml"));
+        let mut out = Vec::new();
+        let mut budget = ZipBudget::new();
+        read_zip_into(&mut archive, &idx, "\u{212A}.xhtml", &mut out, &mut budget).unwrap();
+        assert_eq!(out, b"ONLY_K");
     }
 
     #[test]

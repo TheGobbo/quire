@@ -92,7 +92,10 @@ impl ArchiveRevision {
 enum ShelfPayload<'a> {
     #[cfg(test)]
     Bytes(&'a [u8]),
-    File(&'a Path),
+    File {
+        path: &'a Path,
+        file: &'a mut File,
+    },
 }
 
 struct ShelfArchive<'a> {
@@ -109,9 +112,9 @@ impl<'a> ShelfArchive<'a> {
         }
     }
 
-    fn from_file(path: &'a Path, revision: ArchiveRevision) -> Self {
+    fn from_locked_file(path: &'a Path, file: &'a mut File, revision: ArchiveRevision) -> Self {
         Self {
-            payload: ShelfPayload::File(path),
+            payload: ShelfPayload::File { path, file },
             revision,
         }
     }
@@ -120,11 +123,13 @@ impl<'a> ShelfArchive<'a> {
         self.revision.len as usize
     }
 
-    fn stage_to(&self, target: &Path) -> Result<PendingFile, HostOpError> {
-        match self.payload {
+    fn stage_to(&mut self, target: &Path) -> Result<PendingFile, HostOpError> {
+        match &mut self.payload {
             #[cfg(test)]
             ShelfPayload::Bytes(bytes) => PendingFile::write(target, bytes),
-            ShelfPayload::File(path) => PendingFile::link_or_copy(path, target),
+            ShelfPayload::File { path, file } => {
+                PendingFile::link_or_copy_from_file(path, file, target)
+            }
         }
     }
 }
@@ -206,18 +211,23 @@ impl BookshelfStore {
             .map_err(|e| HostOpError::io(format!("create bookshelf dir: {e}")))?;
         let token = generate_opaque_token().map_err(HostOpError::io)?;
         let staged_path = self.root.join(format!(".stage-{token}.quire"));
+        // Declare cleanup guard BEFORE `staged_file` so reverse drop order always closes and
+        // unlocks `staged_file` before unlinking `staged_path` (required on Windows too).
+        let _stage_guard = StagedTempArchive {
+            path: staged_path.clone(),
+        };
         let mut staged_file = OpenOptions::new()
             .write(true)
             .read(true)
             .create_new(true)
             .open(&staged_path)
             .map_err(|e| HostOpError::io(format!("create bookshelf staging file: {e}")))?;
-        let _stage_guard = StagedTempArchive {
-            path: staged_path.clone(),
-        };
-        // Hold an exclusive lock on the staging file while writing so a sibling process sweeping
-        // abandoned `.stage-*.quire` files on startup never unlinks an in-flight save.
-        let _ = staged_file.try_lock();
+        // Hold an exclusive lock on the staging file all the way through `self.lock(File::lock)`
+        // and `commit_bookshelf_save_at` so a sibling process sweeping abandoned `.stage-*.quire`
+        // files on startup can never unlink an in-flight save in the window before commit.
+        staged_file
+            .try_lock()
+            .map_err(|e| HostOpError::io(format!("lock bookshelf staging file: {e}")))?;
         {
             let mut writer = BufWriter::with_capacity(64 * 1024, &mut staged_file);
             session
@@ -232,9 +242,8 @@ impl BookshelfStore {
             .map_err(|e| HostOpError::io(format!("sync bookshelf staging file: {e}")))?;
         let revision = ArchiveRevision::from_file(&mut staged_file)
             .map_err(|e| HostOpError::io(format!("hash bookshelf staging file: {e}")))?;
-        drop(staged_file);
 
-        let archive = ShelfArchive::from_file(&staged_path, revision);
+        let mut archive = ShelfArchive::from_locked_file(&staged_path, &mut staged_file, revision);
         let _guard = self.lock(File::lock)?;
         let expected = active.filter(|book| project_id.is_none_or(|id| book.matches(id)));
         let pid = match (project_id, expected) {
@@ -264,12 +273,14 @@ impl BookshelfStore {
             authors,
             volume_count,
             total_words,
-            &archive,
+            &mut archive,
             pid,
             label,
             now_unix,
             expected,
         )?;
+        let saved_revision = archive.revision;
+        drop(staged_file);
         self.cover_epoch.fetch_add(1, Ordering::AcqRel);
         if let Ok(mut cache) = self.cover_cache.lock() {
             cache.remove(&entry.project_id);
@@ -277,7 +288,7 @@ impl BookshelfStore {
         let active = ActiveBook {
             project_id: entry.project_id.clone(),
             book_key: entry.book_key.clone(),
-            revision: Some(archive.revision),
+            revision: Some(saved_revision),
         };
         Ok((entry, active))
     }
@@ -548,7 +559,7 @@ fn commit_bookshelf_save_at(
     authors: Vec<String>,
     volume_count: usize,
     total_words: usize,
-    archive: &ShelfArchive<'_>,
+    archive: &mut ShelfArchive<'_>,
     pid: String,
     label: Option<&str>,
     now_unix: u64,
@@ -1279,7 +1290,7 @@ mod tests {
             Vec::new(),
             1,
             0,
-            &ShelfArchive::new(&latest_bytes),
+            &mut ShelfArchive::new(&latest_bytes),
             "book".into(),
             Some("pre-print"),
             sec,
@@ -1322,7 +1333,7 @@ mod tests {
                     Vec::new(),
                     1,
                     rev,
-                    &ShelfArchive::new(payload.as_bytes()),
+                    &mut ShelfArchive::new(payload.as_bytes()),
                     "rapid-book".into(),
                     None,
                     sec,
@@ -1372,7 +1383,7 @@ mod tests {
                     Vec::new(),
                     1,
                     0,
-                    &ShelfArchive::new(&[revision as u8]),
+                    &mut ShelfArchive::new(&[revision as u8]),
                     id.clone(),
                     label,
                     100,
@@ -1538,7 +1549,7 @@ mod tests {
                     Vec::new(),
                     1,
                     10,
-                    &ShelfArchive::new(payload.as_bytes()),
+                    &mut ShelfArchive::new(payload.as_bytes()),
                     "labeled-book".into(),
                     Some(label),
                     sec,
@@ -1588,7 +1599,7 @@ mod tests {
             Vec::new(),
             1,
             10,
-            &ShelfArchive::new(b"V10"),
+            &mut ShelfArchive::new(b"V10"),
             "labeled-book".into(),
             Some("final"),
             sec,
@@ -1764,7 +1775,7 @@ mod tests {
             Vec::new(),
             1,
             10,
-            &ShelfArchive::new(b"V1"),
+            &mut ShelfArchive::new(b"V1"),
             "tag-book".into(),
             Some("   "),
             sec,
@@ -1782,7 +1793,7 @@ mod tests {
             Vec::new(),
             1,
             10,
-            &ShelfArchive::new(b"V2"),
+            &mut ShelfArchive::new(b"V2"),
             "tag-book".into(),
             Some(" \t "),
             sec,
@@ -1800,7 +1811,7 @@ mod tests {
             Vec::new(),
             1,
             10,
-            &ShelfArchive::new(b"V3"),
+            &mut ShelfArchive::new(b"V3"),
             "tag-book".into(),
             Some("日本語"),
             sec,
@@ -1920,7 +1931,7 @@ mod tests {
             vec![],
             1,
             100,
-            &ShelfArchive::new(&v1),
+            &mut ShelfArchive::new(&v1),
             "dedup-book".into(),
             None,
             1_700_000_001,
@@ -1938,7 +1949,7 @@ mod tests {
             vec![],
             1,
             100,
-            &ShelfArchive::new(&v1),
+            &mut ShelfArchive::new(&v1),
             "dedup-book".into(),
             None,
             1_700_000_002,
@@ -1956,7 +1967,7 @@ mod tests {
             vec![],
             1,
             100,
-            &ShelfArchive::new(&v2),
+            &mut ShelfArchive::new(&v2),
             "dedup-book".into(),
             None,
             1_700_000_003,
@@ -1982,7 +1993,7 @@ mod tests {
             vec![],
             1,
             100,
-            &ShelfArchive::new(&v3),
+            &mut ShelfArchive::new(&v3),
             "dedup-book".into(),
             None,
             1_700_000_004,
@@ -2039,6 +2050,56 @@ mod tests {
             !live.exists(),
             "released staging file must be swept on subsequent startup"
         );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn concurrent_startup_sweep_cannot_unlink_save_waiting_for_shelf_lock() {
+        let root = std::env::temp_dir().join(format!(
+            "quire-bookshelf-stage-lock-race-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let store = BookshelfStore::new(root.clone());
+        // Hold the bookshelf exclusive lock so the concurrent save finishes writing & hashing its
+        // staging file and then blocks waiting for the shelf lock.
+        let shelf_lock = store.lock(File::lock).unwrap();
+        let root_for_thread = root.clone();
+        let handle = std::thread::spawn(move || {
+            let store = BookshelfStore::new(root_for_thread);
+            let mut session = sample_session();
+            store.save(&mut session, Some("locked-save"), None, None)
+        });
+
+        // Wait until the staging file appears on disk (bounded poll; no fixed sleep).
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let mut saw_stage = false;
+        while std::time::Instant::now() < deadline {
+            if let Ok(entries) = fs::read_dir(&root)
+                && entries.flatten().any(|e| {
+                    e.file_name()
+                        .to_str()
+                        .is_some_and(|n| n.starts_with(".stage-") && n.ends_with(".quire"))
+                })
+            {
+                saw_stage = true;
+                // Run a second process's startup sweep repeatedly while the save waits for the lock.
+                sweep_abandoned_staging(&root);
+                break;
+            }
+            std::thread::yield_now();
+        }
+        assert!(saw_stage, "expected save() to create a .stage-*.quire file");
+        // Keep sweeping once more right before releasing the shelf lock.
+        sweep_abandoned_staging(&root);
+        drop(shelf_lock);
+
+        let (entry, _active) = handle
+            .join()
+            .expect("save thread did not panic")
+            .expect("save must succeed even when startup sweep runs before shelf lock acquisition");
+        assert_eq!(entry.project_id, "locked-save");
+        assert!(root.join("locked-save").join("current.quire").is_file());
         let _ = fs::remove_dir_all(&root);
     }
 }

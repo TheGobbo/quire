@@ -271,23 +271,49 @@ impl EpubImporter {
                     for (offset, chunk_idref) in
                         opf.spine[spine_idx..max_chunk_end].iter().enumerate()
                     {
-                        actual_chunk_end = spine_idx + offset + 1;
                         let Some(c_item) = opf.manifest.get(chunk_idref) else {
+                            actual_chunk_end = spine_idx + offset + 1;
+                            continue;
+                        };
+                        let Some(zip_entry_idx) = zip_index.resolve_index(&c_item.path) else {
+                            actual_chunk_end = spine_idx + offset + 1;
                             continue;
                         };
                         if !is_xhtml_media_type(&c_item.media_type)
                             || opf.nav_path.as_deref() == Some(c_item.path.as_str())
                             || missing_spine_paths.contains(c_item.path.as_str())
                             || cross_file_footnotes.is_tracked(&c_item.path)
-                            || zip_index.resolve(&c_item.path).is_none()
                             || !chunk_seen_paths.insert(c_item.path.as_str())
                         {
+                            actual_chunk_end = spine_idx + offset + 1;
                             continue;
                         }
                         let c_toc = toc_plan.files.get(c_item.path.as_str());
                         if c_toc.is_some_and(|f| !f.has_unfragmented_toc) {
+                            actual_chunk_end = spine_idx + offset + 1;
                             continue;
                         }
+                        let remaining_chunk = chunk_byte_budget.saturating_sub(chunk_raw_bytes);
+                        // Pre-check declared uncompressed size BEFORE inflating so a large chapter
+                        // (e.g. 40 MiB after a 7 MiB chapter) never overshoots the 8 MiB chunk cap.
+                        let declared_size = archive
+                            .by_index_data(zip_entry_idx)
+                            .map(|entry| entry.size())
+                            .unwrap_or(u64::MAX);
+                        if declared_size > remaining_chunk as u64 {
+                            if jobs.is_empty() {
+                                // This single chapter exceeds the chunk cap: skip parallelizing it
+                                // so the sequential loop reads it once under exact book budgets.
+                                actual_chunk_end = spine_idx + offset + 1;
+                            }
+                            break;
+                        }
+                        // Also clamp `probe_zip_budget` to `remaining_chunk` so even a spoofed ZIP
+                        // header cannot inflate past the chunk cap during speculative pre-reading.
+                        probe_zip_budget.max_entry_bytes =
+                            budget.max_entry_bytes.min(remaining_chunk);
+                        probe_zip_budget.remaining_total =
+                            probe_zip_budget.remaining_total.min(remaining_chunk);
                         let mut entry_bytes = Vec::new();
                         if read_zip_into(
                             &mut archive,
@@ -298,8 +324,12 @@ impl EpubImporter {
                         )
                         .is_err()
                         {
+                            if jobs.is_empty() {
+                                actual_chunk_end = spine_idx + offset + 1;
+                            }
                             break;
                         }
+                        actual_chunk_end = spine_idx + offset + 1;
                         chunk_raw_bytes = chunk_raw_bytes.saturating_add(entry_bytes.len());
                         jobs.push((
                             offset,
@@ -310,6 +340,10 @@ impl EpubImporter {
                         if chunk_raw_bytes >= chunk_byte_budget {
                             break;
                         }
+                    }
+                    // Ensure forward progress if the first eligible item was skipped without jobs.
+                    if actual_chunk_end <= spine_idx {
+                        actual_chunk_end = spine_idx + 1;
                     }
                     let chunk_len = actual_chunk_end - spine_idx;
                     chunk_base_budget = content_budget.clone();

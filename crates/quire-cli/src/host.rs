@@ -289,6 +289,35 @@ impl PendingFile {
         }
     }
 
+    /// Variant of [`Self::link_or_copy`] for an already-open, exclusively locked staging handle so
+    /// the staging lock stays held across commit on both Unix and Windows (where opening a second
+    /// handle for fallback copying would fail with a sharing/lock violation).
+    pub(crate) fn link_or_copy_from_file(
+        source: &Path,
+        source_file: &mut File,
+        target: &Path,
+    ) -> Result<Self, HostOpError> {
+        let seq = ATOMIC_WRITE_SEQ.fetch_add(1, Ordering::Relaxed);
+        let name = target
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("quire-file");
+        let path = target.with_file_name(format!(".{name}.tmp-{}-{seq}", std::process::id()));
+        match fs::hard_link(source, &path) {
+            Ok(()) => Ok(Self {
+                path,
+                target: target.to_path_buf(),
+            }),
+            Err(_) => {
+                use std::io::{Seek, SeekFrom};
+                Self::prepare(target, "tmp", |dst| {
+                    source_file.seek(SeekFrom::Start(0))?;
+                    std::io::copy(source_file, dst).map(|_| ())
+                })
+            }
+        }
+    }
+
     fn copy_as(source: &Path, target: &Path, kind: &str) -> Result<Self, HostOpError> {
         let mut reader =
             File::open(source).map_err(|e| HostOpError::io(format!("open source file: {e}")))?;
