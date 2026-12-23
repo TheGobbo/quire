@@ -833,20 +833,38 @@ export class LocalHttpQuireClient implements QuireClient {
     return new Uint8Array(await resp.arrayBuffer());
   }
 
-  async importManuscript(
+  private async importSourceData(
     filename: string,
-    bytes: Uint8Array,
+    data: Uint8Array | Blob,
     structurePolicy?: StructurePolicy,
   ): Promise<StructureReport> {
-    const uploadId = await this.uploadFile(filename, bytes, true);
+    const uploadId = await this.uploadFile(filename, data, true);
     const args: Record<string, unknown> = { upload_id: uploadId, filename };
     if (structurePolicy) args.structure_policy = structurePolicy;
     return this.callTool<StructureReport>('import_source', args);
   }
 
-  async importPdf(filename: string, bytes: Uint8Array): Promise<StructureReport> {
-    const uploadId = await this.uploadFile(filename, bytes, true);
-    return this.callTool<StructureReport>('import_source', { upload_id: uploadId, filename });
+  importManuscript(
+    filename: string,
+    bytes: Uint8Array,
+    structurePolicy?: StructurePolicy,
+  ): Promise<StructureReport> {
+    return this.importSourceData(filename, bytes, structurePolicy);
+  }
+
+  importManuscriptFile(
+    file: File,
+    structurePolicy?: StructurePolicy,
+  ): Promise<StructureReport> {
+    return this.importSourceData(file.name, file, structurePolicy);
+  }
+
+  importPdf(filename: string, bytes: Uint8Array): Promise<StructureReport> {
+    return this.importSourceData(filename, bytes);
+  }
+
+  importPdfFile(file: File): Promise<StructureReport> {
+    return this.importSourceData(file.name, file);
   }
 
   async importManuscripts(
@@ -1757,6 +1775,11 @@ export class LocalHttpQuireClient implements QuireClient {
 
   async loadProjectArchive(filename: string, bytes: Uint8Array): Promise<StructureReport> {
     const uploadId = await this.uploadFile(filename, bytes, true);
+    return this.callTool<StructureReport>('load_project_archive', { upload_id: uploadId });
+  }
+
+  async loadProjectArchiveFile(file: File): Promise<StructureReport> {
+    const uploadId = await this.uploadFile(file.name, file, true);
     return this.callTool<StructureReport>('load_project_archive', { upload_id: uploadId });
   }
 

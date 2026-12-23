@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { DEFAULT_IMPORT_BOUNDS } from '@/state/store/helpers';
 import {
   combineChoicesChanged,
   combineInputFor,
@@ -31,6 +32,7 @@ describe('CombineImportBody helpers', () => {
     const ok = validateCombineSelection(
       [fakeFile('a.docx', 500), fakeFile('b.md', 500)],
       {
+        ...DEFAULT_IMPORT_BOUNDS,
         max_combine_files: 200,
         max_combine_input_bytes: 256 * 1024 * 1024,
         max_preset_json_bytes: 256 * 1024,
@@ -50,6 +52,7 @@ describe('CombineImportBody helpers', () => {
     const tooMany = validateCombineSelection(
       [fakeFile('1.md'), fakeFile('2.md'), fakeFile('3.md')],
       {
+        ...DEFAULT_IMPORT_BOUNDS,
         max_combine_files: 2,
         max_combine_input_bytes: 1024 * 1024,
         max_preset_json_bytes: 256 * 1024,
@@ -59,6 +62,7 @@ describe('CombineImportBody helpers', () => {
     expect(tooMany.tooManyFiles).toBe(true);
 
     const tooBig = validateCombineSelection([fakeFile('big.docx', 2048)], {
+      ...DEFAULT_IMPORT_BOUNDS,
       max_combine_files: 10,
       max_combine_input_bytes: 1024,
       max_preset_json_bytes: 256 * 1024,

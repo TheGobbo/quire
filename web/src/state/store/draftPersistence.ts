@@ -109,8 +109,14 @@ export function createDraftPersistence(
   const scheduleDraftSnapshot = (title: string, assetBytes?: number) => {
     const { client, memoryProfile } = get();
     if (!client?.info.capabilities.draftRecovery || rt.disposed) return;
-    // Large native archives need a full HTTP download. Leave those to the local library.
-    if (client.info.mode === 'local_native' && (assetBytes ?? 0) >= 4 * 1024 * 1024) return;
+    // Large native books (illustrated EPUBs or pre-typeset PDFs) need a full HTTP download.
+    // Leave those to the local library instead of pulling tens or hundreds of MiB into IndexedDB.
+    if (
+      client.info.mode === 'local_native' &&
+      Math.max(assetBytes ?? 0, rt.openedSourceBytes) >= 4 * 1024 * 1024
+    ) {
+      return;
+    }
     cancelDraftSnapshot();
     const seq = rt.draftWriteSeq;
     if (browserAutosaves()) set({ browserSave: 'pending' });

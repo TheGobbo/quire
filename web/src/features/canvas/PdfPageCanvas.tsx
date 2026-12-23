@@ -59,8 +59,49 @@ async function loadPdfJs() {
   return pdfjsPromise;
 }
 
+interface CachedPdfDoc {
+  source: Uint8Array;
+  maxImageSize: number;
+  task: PDFDocumentLoadingTask;
+  doc: PDFDocumentProxy;
+  numPages: number;
+  skippedImagePages: Set<number>;
+  missingResource: boolean;
+  listeners: Set<() => void>;
+}
+
+const MAX_CACHED_PDF_DOCS = 2;
+const pdfDocCache: CachedPdfDoc[] = [];
+
+function evictPdfDocCache(entry?: CachedPdfDoc) {
+  if (entry) {
+    const idx = pdfDocCache.indexOf(entry);
+    if (idx >= 0) {
+      pdfDocCache.splice(idx, 1);
+      void entry.task.destroy();
+    }
+    return;
+  }
+  while (pdfDocCache.length > MAX_CACHED_PDF_DOCS) {
+    const oldest = pdfDocCache.shift();
+    if (oldest) void oldest.task.destroy();
+  }
+}
+
+function findCachedPdfDoc(source: Uint8Array, maxImageSize: number): CachedPdfDoc | undefined {
+  const idx = pdfDocCache.findIndex(
+    (entry) => entry.source === source && entry.maxImageSize === maxImageSize,
+  );
+  if (idx < 0) return undefined;
+  const [hit] = pdfDocCache.splice(idx, 1);
+  if (hit) pdfDocCache.push(hit);
+  return hit;
+}
+
 export function usePdfDocument(pdfBytes: Uint8Array | null) {
-  const maxImageSize = useStudioSelector((s) => MEMORY_PROFILE_VIEW[s.memoryProfile].maxPdfPixels);
+  const memoryProfile = useStudioSelector((s) => s.memoryProfile);
+  const maxImageSize = MEMORY_PROFILE_VIEW[memoryProfile].maxPdfPixels;
+  const cacheable = memoryProfile !== 'low_memory';
   const [loaded, setLoaded] = useState<{
     source: Uint8Array;
     reload: () => Promise<void>;
@@ -75,9 +116,59 @@ export function usePdfDocument(pdfBytes: Uint8Array | null) {
     if (!pdfBytes || pdfBytes.byteLength === 0) {
       return;
     }
+    if (!cacheable) {
+      // Release any previously cached proxies immediately when entering low-memory mode.
+      while (pdfDocCache.length > 0) {
+        const entry = pdfDocCache.pop();
+        if (entry) void entry.task.destroy();
+      }
+    }
+
     let cancelled = false;
     let activeTask: PDFDocumentLoadingTask | null = null;
-    const load = async () => {
+    let ownedEntry: CachedPdfDoc | null = null;
+    let unsubscribeCached: (() => void) | null = null;
+    const onOnline = () => {
+      void load(true);
+    };
+
+    const attachCached = (entry: CachedPdfDoc, reloadFn: () => Promise<void>) => {
+      const sync = () => {
+        if (cancelled) return;
+        setLoaded({
+          source: pdfBytes,
+          reload: reloadFn,
+          doc: entry.doc,
+          numPages: entry.numPages,
+          error: null,
+          skippedImagePages:
+            entry.skippedImagePages.size > 0 ? new Set(entry.skippedImagePages) : undefined,
+          missingResource: entry.missingResource || undefined,
+        });
+      };
+      entry.listeners.add(sync);
+      unsubscribeCached = () => {
+        entry.listeners.delete(sync);
+      };
+      sync();
+    };
+
+    const load = async (forceReload = false) => {
+      unsubscribeCached?.();
+      unsubscribeCached = null;
+      if (forceReload && ownedEntry) {
+        evictPdfDocCache(ownedEntry);
+        ownedEntry = null;
+      }
+      if (cacheable && !forceReload) {
+        const hit = findCachedPdfDoc(pdfBytes, maxImageSize);
+        if (hit) {
+          ownedEntry = hit;
+          attachCached(hit, () => load(true));
+          return;
+        }
+      }
+
       // Reconnecting replaces the task without unmounting this document.
       let task = activeTask;
       const isCurrent = () => !cancelled && activeTask === task;
@@ -87,6 +178,7 @@ export function usePdfDocument(pdfBytes: Uint8Array | null) {
         if (!sharedPdfWorker) {
           sharedPdfWorker = new pdfjs.PDFWorker();
         }
+        let createdEntry: CachedPdfDoc | null = null;
         // Pass a copy so PDF.js worker transferring the buffer does not detach caller's bytes.
         task = pdfjs.getDocument({
           data: new Uint8Array(pdfBytes),
@@ -95,34 +187,71 @@ export function usePdfDocument(pdfBytes: Uint8Array | null) {
           // PDF.js can cache a blank glyph or image even if the resource later loads.
           // Reopen only that document on reconnect, keeping the view and its zoom mounted.
           BinaryDataFactory: pdfBinaryDataFactory(() => {
+            if (createdEntry) {
+              createdEntry.missingResource = true;
+              for (const fn of createdEntry.listeners) fn();
+            }
             if (!isCurrent()) return;
-            window.addEventListener('online', load, { once: true });
+            window.addEventListener('online', onOnline, { once: true });
             setLoaded((current) => current?.source === pdfBytes && !current.missingResource
               ? { ...current, missingResource: true }
               : current);
           }),
           maxImageSize,
         });
-        void activeTask?.destroy();
+        if (!ownedEntry) {
+          void activeTask?.destroy();
+        }
         activeTask = task;
         const loadedDoc = await task.promise;
-        if (!isCurrent()) return;
-        // A render can succeed without an oversized image. The worker reports
-        // the actual omission, including inline images and rasterized SVGs.
-        task.onImageSizeLimit = (index) => {
-          if (!isCurrent()) return;
-          const page = index + 1;
-          setLoaded((current) => {
-            if (current?.doc !== loadedDoc || current.skippedImagePages?.has(page)) return current;
-            return { ...current, skippedImagePages: new Set(current.skippedImagePages).add(page) };
+        if (!isCurrent()) {
+          void task.destroy();
+          return;
+        }
+        if (cacheable) {
+          const entry: CachedPdfDoc = {
+            source: pdfBytes,
+            maxImageSize,
+            task,
+            doc: loadedDoc,
+            numPages: loadedDoc.numPages,
+            skippedImagePages: new Set(),
+            missingResource: false,
+            listeners: new Set(),
+          };
+          createdEntry = entry;
+          task.onImageSizeLimit = (index) => {
+            const page = index + 1;
+            if (entry.skippedImagePages.has(page)) return;
+            entry.skippedImagePages.add(page);
+            for (const fn of entry.listeners) fn();
+          };
+          pdfDocCache.push(entry);
+          evictPdfDocCache();
+          ownedEntry = entry;
+          attachCached(entry, () => load(true));
+        } else {
+          task.onImageSizeLimit = (index) => {
+            if (!isCurrent()) return;
+            const page = index + 1;
+            setLoaded((current) => {
+              if (current?.doc !== loadedDoc || current.skippedImagePages?.has(page)) return current;
+              return { ...current, skippedImagePages: new Set(current.skippedImagePages).add(page) };
+            });
+          };
+          setLoaded({
+            source: pdfBytes,
+            reload: () => load(true),
+            doc: loadedDoc,
+            numPages: loadedDoc.numPages,
+            error: null,
           });
-        };
-        setLoaded({ source: pdfBytes, reload: load, doc: loadedDoc, numPages: loadedDoc.numPages, error: null });
+        }
       } catch (err) {
         if (isCurrent()) {
           setLoaded({
             source: pdfBytes,
-            reload: load,
+            reload: () => load(true),
             doc: null,
             numPages: 0,
             error: err instanceof Error ? err.message : String(err),
@@ -130,18 +259,20 @@ export function usePdfDocument(pdfBytes: Uint8Array | null) {
         }
       }
     };
-    void load();
+    void load(false);
 
     return () => {
       cancelled = true;
-      window.removeEventListener('online', load);
-      if (activeTask) {
+      window.removeEventListener('online', onOnline);
+      unsubscribeCached?.();
+      unsubscribeCached = null;
+      if (activeTask && (!ownedEntry || ownedEntry.task !== activeTask)) {
         void activeTask.destroy();
       }
       // Drop stale source reference immediately so GC can reclaim large compiled PDFs.
       setLoaded((prev) => (prev?.source === pdfBytes ? null : prev));
     };
-  }, [pdfBytes, maxImageSize]);
+  }, [pdfBytes, maxImageSize, cacheable]);
 
   if (!pdfBytes || loaded?.source !== pdfBytes) {
     return {

@@ -885,6 +885,16 @@ export class WasmWorkerQuireClient implements QuireClient {
     );
   }
 
+  async importManuscriptFile(
+    file: File,
+    structurePolicy?: StructurePolicy,
+  ): Promise<StructureReport> {
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    return this.replacingProject(() =>
+      this.call('importManuscript', [file.name, bytes, structurePolicy], [bytes.buffer]),
+    );
+  }
+
   importManuscripts(
     files: ReadonlyArray<{ filename: string; bytes: Uint8Array }>,
     options?: CombineInput,
@@ -926,6 +936,11 @@ export class WasmWorkerQuireClient implements QuireClient {
   importPdf(filename: string, bytes: Uint8Array): Promise<StructureReport> {
     const copy = new Uint8Array(bytes);
     return this.replacingProject(() => this.call('importPdf', [filename, copy], [copy.buffer]));
+  }
+
+  async importPdfFile(file: File): Promise<StructureReport> {
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    return this.replacingProject(() => this.call('importPdf', [file.name, bytes], [bytes.buffer]));
   }
 
   inspectStructure(offset = 0, limit = 200): Promise<StructureReport> {
@@ -1537,6 +1552,14 @@ export class WasmWorkerQuireClient implements QuireClient {
     const copy = new Uint8Array(bytes);
     return this.replacingProject(
       () => this.call('loadProjectArchive', [copy], [copy.buffer]),
+      true,
+    );
+  }
+
+  async loadProjectArchiveFile(file: File): Promise<StructureReport> {
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    return this.replacingProject(
+      () => this.call('loadProjectArchive', [bytes], [bytes.buffer]),
       true,
     );
   }

@@ -721,6 +721,11 @@ export interface QuireClient {
     bytes: Uint8Array,
     structurePolicy?: StructurePolicy,
   ): Promise<StructureReport>;
+  /** Streaming/zero-copy file import: uploads `File` directly on Native or transfers once on WASM. */
+  importManuscriptFile?(
+    file: File,
+    structurePolicy?: StructurePolicy,
+  ): Promise<StructureReport>;
   importManuscripts(
     files: ReadonlyArray<{ filename: string; bytes: Uint8Array }>,
     options?: CombineInput,
@@ -731,6 +736,8 @@ export interface QuireClient {
     options?: AppendInput,
   ): Promise<StructureReport>;
   importPdf(filename: string, bytes: Uint8Array): Promise<StructureReport>;
+  importPdfFile?(file: File): Promise<StructureReport>;
+  loadProjectArchiveFile?(file: File): Promise<StructureReport>;
   inspectStructure(offset?: number, limit?: number): Promise<StructureReport>;
   getVolumeSettings(volumeId: number): Promise<VolumeSettingsView>;
 

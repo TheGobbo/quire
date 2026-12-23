@@ -36,6 +36,9 @@ describe('L4 Browser WASM and Local Native client parity', () => {
     'checkLibrary',
     'getBookshelfCover',
     'getCompiledPdf',
+    'importManuscriptFile',
+    'importPdfFile',
+    'loadProjectArchiveFile',
     'normalizeFontFilename',
     'onLibraryChange',
     'removeFonts',
@@ -248,6 +251,73 @@ describe('L4 can_typeset: false PDF capability gating parity', () => {
       }
     }
     expect(ungated).toEqual([]);
+  });
+
+  it('rejects oversized browser WASM files upfront without reading bytes while streaming native File uploads directly', async () => {
+    const wasmClient = createMockClient({
+      info: {
+        mode: 'browser_wasm',
+        version: '2026.12.20',
+        capabilities: {
+          bookshelf: false,
+          localAssets: false,
+          localMcp: false,
+          customThemeCss: false,
+          canShutdown: false,
+          draftRecovery: false,
+        },
+      },
+    });
+    const wasmHandle = createStudioStore({ createClient: async () => wasmClient });
+    try {
+      await wasmHandle.store.getState().connectClient();
+      const hugePdf = makeFile('huge.pdf', '%PDF-1.7\n');
+      Object.defineProperty(hugePdf, 'size', { value: 200 * 1024 * 1024 });
+      const readSpy = vi.spyOn(hugePdf, 'arrayBuffer');
+      expect(await wasmHandle.store.getState().importPdf(hugePdf)).toBe(false);
+      expect(readSpy).not.toHaveBeenCalled();
+      expect(wasmHandle.store.getState().lastError).toBeTruthy();
+
+      const hugeEpub = makeFile('huge.epub', 'PK\x03\x04');
+      Object.defineProperty(hugeEpub, 'size', { value: 300 * 1024 * 1024 });
+      const epubSpy = vi.spyOn(hugeEpub, 'arrayBuffer');
+      expect(await wasmHandle.store.getState().importManuscript(hugeEpub)).toBe(false);
+      expect(epubSpy).not.toHaveBeenCalled();
+    } finally {
+      wasmHandle.dispose();
+    }
+
+    const importPdfFile = vi.fn(async (file: File) => {
+      expect(file.name).toBe('gigabyte.pdf');
+      return wasmClient.importPdf(file.name, new Uint8Array());
+    });
+    const nativeClient = createMockClient({
+      info: {
+        mode: 'local_native',
+        version: '2026.12.20',
+        capabilities: {
+          bookshelf: true,
+          localAssets: true,
+          localMcp: true,
+          customThemeCss: true,
+          canShutdown: true,
+          draftRecovery: true,
+        },
+      },
+      importPdfFile,
+    });
+    const nativeHandle = createStudioStore({ createClient: async () => nativeClient });
+    try {
+      await nativeHandle.store.getState().connectClient();
+      const gigabytePdf = makeFile('gigabyte.pdf', '%PDF-1.7\n');
+      Object.defineProperty(gigabytePdf, 'size', { value: 1024 * 1024 * 1024 });
+      const readSpy = vi.spyOn(gigabytePdf, 'arrayBuffer');
+      expect(await nativeHandle.store.getState().importPdf(gigabytePdf)).toBe(true);
+      expect(importPdfFile).toHaveBeenCalledOnce();
+      expect(readSpy).not.toHaveBeenCalled();
+    } finally {
+      nativeHandle.dispose();
+    }
   });
 });
 

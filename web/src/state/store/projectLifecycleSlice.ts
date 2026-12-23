@@ -18,6 +18,7 @@ import {
   TUTORIAL_STEP_COUNT,
 } from '@/features/tutorial/progress';
 import {
+  DEFAULT_IMPORT_BOUNDS,
   STUDIO_READ_CHAPTER_OPTS,
   closeModalPatch,
   currentReport,
@@ -249,6 +250,7 @@ export function createProjectLifecycleSlice(
   });
 
   const resetWorkspaceState = (nextCompileState: CompileState) => {
+    rt.openedSourceBytes = 0;
     resetRuntimeForProjectTransition({ bumpImportSeq: true, savedUndoDepth: 0 });
     deps.browserDraftStore.releaseActiveDoc();
     selection.pick({
@@ -735,19 +737,61 @@ export function createProjectLifecycleSlice(
     }
   };
 
+  const checkBrowserFileSizeLimit = (
+    client: QuireClient,
+    file: File,
+    kind: 'manuscript' | 'pdf' | 'archive',
+  ) => {
+    if (client.info.mode !== 'browser_wasm') return;
+    const bounds = get().structure?.bounds.import ?? DEFAULT_IMPORT_BOUNDS;
+    const limit = kind === 'pdf' ? bounds.max_source_pdf_bytes : bounds.max_archive_total_bytes;
+    if (file.size <= limit) return;
+    const mib = (Math.ceil((file.size / (1024 * 1024)) * 10) / 10).toFixed(1);
+    const maxMib = Math.round(limit / (1024 * 1024));
+    if (kind === 'pdf') {
+      throw new QuireError(
+        `source PDF is too large (${mib} MiB; maximum is ${maxMib} MiB)`,
+        'pdf_import_failed',
+        { reason: 'pdf_too_large', limit },
+      );
+    }
+    if (kind === 'archive') {
+      throw new QuireError(
+        `project archive exceeds size limit (${mib} MiB; maximum is ${maxMib} MiB)`,
+        'archive_failed',
+        { reason: 'archive_size_limit', limit },
+      );
+    }
+    throw new QuireError(
+      `source archive is too large (${mib} MiB; maximum is ${maxMib} MiB)`,
+      'import_failed',
+      { reason: 'import_size_limit', limit },
+    );
+  };
+
   const importSingleFile = (
     file: File,
+    kind: 'manuscript' | 'pdf' | 'archive',
     busyLabel: string,
-    load: (client: QuireClient, bytes: Uint8Array) => Promise<StructureReport>,
+    loadBytes: (client: QuireClient, bytes: Uint8Array) => Promise<StructureReport>,
+    loadFile?: (client: QuireClient, file: File) => Promise<StructureReport> | null,
     onLoaded?: (report: StructureReport) => void,
   ) =>
     enqueueImport(async (isLatest) => {
       const ok = await h.runAction(
         async (client) => {
-          const bytes = await readFileBytes(file, isLatest);
-          if (!bytes || !isLatest()) return false;
-          const report = await load(client, bytes);
+          checkBrowserFileSizeLimit(client, file, kind);
+          let report: StructureReport;
+          const streamed = loadFile?.(client, file) ?? null;
+          if (streamed) {
+            report = await streamed;
+          } else {
+            const bytes = await readFileBytes(file, isLatest);
+            if (!bytes || !isLatest()) return false;
+            report = await loadBytes(client, bytes);
+          }
           if (!isLatest()) return false;
+          rt.openedSourceBytes = file.size;
           set({ recoveredDraft: null, treeLimit: 200, tutorialStep: null });
           if (!(await syncAfterProjectLoad(report, 1)) || !isLatest()) return false;
           onLoaded?.(report);
@@ -762,8 +806,10 @@ export function createProjectLifecycleSlice(
   const importManuscriptDirect = (file: File) =>
     importSingleFile(
       file,
+      'manuscript',
       deps.i18n.t('busy.importEpub', { name: file.name }),
       (client, bytes) => client.importManuscript(file.name, bytes),
+      (client, f) => client.importManuscriptFile ? client.importManuscriptFile(f) : null,
       announceImportedReport,
     );
 
@@ -771,7 +817,7 @@ export function createProjectLifecycleSlice(
   // off. Writing the setting adds an Undo entry; reopening the book from its own archive keeps
   // the setting and starts the history empty, as a saved book would.
   const importTutorialBook = (file: File) =>
-    importSingleFile(file, deps.i18n.t('busy.tutorial'), async (client, bytes) => {
+    importSingleFile(file, 'manuscript', deps.i18n.t('busy.tutorial'), async (client, bytes) => {
       const imported = await client.importManuscript(file.name, bytes);
       const volumeId = imported.volumes[0]?.volume_id;
       if (volumeId === undefined) return imported;
@@ -791,6 +837,7 @@ export function createProjectLifecycleSlice(
           }
           const report = await client.importManuscripts(payload, options);
           if (!isLatest()) return false;
+          rt.openedSourceBytes = files.reduce((sum, f) => sum + f.size, 0);
           set({ recoveredDraft: null, treeLimit: 200, tutorialStep: null });
           if (!(await syncAfterProjectLoad(report, 1)) || !isLatest()) return false;
           announceImportedReport(report);
@@ -805,16 +852,20 @@ export function createProjectLifecycleSlice(
   const importPdfDirect = (file: File) =>
     importSingleFile(
       file,
+      'pdf',
       deps.i18n.t('busy.importPdf', { name: file.name }),
       (client, bytes) => client.importPdf(file.name, bytes),
+      (client, f) => client.importPdfFile ? client.importPdfFile(f) : null,
       announceImportedReport,
     );
 
   const loadArchiveDirect = (file: File) =>
     importSingleFile(
       file,
+      'archive',
       deps.i18n.t('busy.openArchive', { name: file.name }),
       (client, bytes) => client.loadProjectArchive(file.name, bytes),
+      (client, f) => client.loadProjectArchiveFile ? client.loadProjectArchiveFile(f) : null,
       (report) => {
         const loaded = deps.i18n.t('toast.loadedArchive', { title: report.title });
         const toast = openedBookToast(report.structured_warnings, loaded, deps.i18n);

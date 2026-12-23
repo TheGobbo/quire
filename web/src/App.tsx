@@ -23,6 +23,7 @@ import { Ribbon } from '@/features/ribbon/Ribbon';
 import { TutorialProvider, useTutorial } from '@/features/tutorial/TutorialRuntime';
 import { I18nProvider, type LocaleMessages, useI18n } from '@/i18n';
 import { LEFT_PANE_DRAWER_MAX_WIDTH } from '@/state/store/helpers';
+import type { StudioStore } from '@/state/store/types';
 import { StudioProvider, useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
 import { ThemeProvider } from '@/theme/ThemeProvider';
 import {
@@ -841,33 +842,77 @@ function usePinnedPanelWidth(panelId: string, active: boolean) {
   return { controller, onLayoutCommit };
 }
 
+function applyStudioTelemetryAttrs(el: HTMLDivElement | null, s: StudioStore) {
+  if (!el) return;
+  const runtimeMode =
+    s.runtime?.mode ?? (s.route === 'download' ? s.detectedRuntimeMode : null) ?? 'initializing';
+  const hasStructure = s.structure !== null;
+  const hasUnsaved = s.hasUnsavedChanges || s.detachedTextDrafts.length > 0;
+  const textDraftCount = Object.keys(s.textDrafts).length + s.detachedTextDrafts.length;
+  const diagnostics = s.diagnostics;
+  el.setAttribute('data-quire-studio', '');
+  el.setAttribute('data-quire-runtime', runtimeMode);
+  el.setAttribute('data-quire-source-kind', s.structure?.source_kind ?? '');
+  el.setAttribute('data-quire-compile-state', s.compileState);
+  el.setAttribute('data-quire-volume-id', hasStructure ? String(s.activeVolumeId) : '');
+  el.setAttribute('data-quire-unsaved', hasUnsaved ? 'true' : 'false');
+  el.setAttribute('data-quire-text-drafts', String(textDraftCount));
+  el.setAttribute('data-quire-pages', diagnostics ? String(diagnostics.total_pages) : '');
+  el.setAttribute(
+    'data-quire-sheets',
+    diagnostics ? String(diagnostics.signature_plan.total_sheets) : '',
+  );
+  el.setAttribute(
+    'data-quire-signatures',
+    diagnostics ? String(diagnostics.signature_plan.sheets_per_sig.length) : '',
+  );
+  el.setAttribute(
+    'data-quire-blanks',
+    diagnostics ? String(diagnostics.signature_plan.blank_pages) : '',
+  );
+  el.setAttribute(
+    'data-quire-spine-mm',
+    diagnostics ? diagnostics.estimated_spine_mm.toFixed(1) : '',
+  );
+  el.setAttribute(
+    'data-quire-short-trailing',
+    diagnostics ? String(diagnostics.short_trailing_pages.length) : '',
+  );
+  el.setAttribute(
+    'data-quire-widows',
+    diagnostics ? String(diagnostics.widows_and_orphans.length) : '',
+  );
+  el.setAttribute(
+    'data-quire-image-warnings',
+    diagnostics ? String(diagnostics.image_warnings.length) : '',
+  );
+  el.setAttribute('data-quire-page-direction', s.volumeSettings?.layout.page_direction ?? 'ltr');
+  el.setAttribute('data-quire-canvas-view', s.canvasView);
+  el.setAttribute('data-quire-last-toast', s.lastToast ?? '');
+  el.setAttribute('data-quire-last-error', s.lastError ?? '');
+  el.setAttribute('data-quire-dry-run-summary', s.dryRunSummary ?? '');
+  el.setAttribute('data-quire-busy', s.busyLabel ?? '');
+  el.setAttribute(
+    'data-quire-tutorial-step',
+    s.tutorialStep !== null ? String(s.tutorialStep + 1) : '',
+  );
+}
+
 function StudioShell({ onStudioOpen }: { onStudioOpen?: () => void }) {
   const { t, formatNumber } = useI18n();
   const { store, notifyLoadError, handleTutorialChunkError } = useChunkLoadRecovery();
+  const shellRef = useRef<HTMLDivElement | null>(null);
   const {
     ready,
     bootProgress,
     initError,
     serverStopped,
-    runtimeMode,
     route,
     hasStructure,
-    sourceKind,
-    activeVolumeId,
-    hasUnsavedChanges,
-    textDraftCount,
-    pageDirection,
-    compileState,
-    lastError,
-    lastToast,
-    dryRunSummary,
-    diagnostics,
-    canvasView,
     leftPaneOpen,
     isMobileDrawer,
     setLeftPaneOpen,
     fitLeftPaneToWidth,
-    busyLabel,
     tutorialStep,
     phoneKeyBarActive,
     inspectorPeekActive,
@@ -878,31 +923,25 @@ function StudioShell({ onStudioOpen }: { onStudioOpen?: () => void }) {
     bootProgress: s.bootProgress,
     initError: s.initError,
     serverStopped: s.serverStopped,
-    runtimeMode: s.runtime?.mode ?? (s.route === 'download' ? s.detectedRuntimeMode : null) ?? 'initializing',
     route: s.route,
     hasStructure: s.structure !== null,
-    sourceKind: s.structure?.source_kind ?? '',
-    activeVolumeId: s.activeVolumeId,
-    hasUnsavedChanges: s.hasUnsavedChanges || s.detachedTextDrafts.length > 0,
-    textDraftCount: Object.keys(s.textDrafts).length + s.detachedTextDrafts.length,
-    pageDirection: s.volumeSettings?.layout.page_direction ?? 'ltr',
-    compileState: s.compileState,
-    lastError: s.lastError,
-    lastToast: s.lastToast,
-    dryRunSummary: s.dryRunSummary,
-    diagnostics: s.diagnostics,
-    canvasView: s.canvasView,
     leftPaneOpen: s.leftPaneOpen,
     isMobileDrawer: s.leftPaneBeforeNarrowing !== null,
     setLeftPaneOpen: s.setLeftPaneOpen,
     fitLeftPaneToWidth: s.fitLeftPaneToWidth,
-    busyLabel: s.busyLabel,
     tutorialStep: s.tutorialStep,
     phoneKeyBarActive: s.phoneKeyBarActive,
     inspectorPeekActive: s.inspectorPeek !== null,
     importDroppedFiles: s.importDroppedFiles,
     retryConnect: s.retryConnect,
   }));
+
+  useLayoutEffect(() => {
+    applyStudioTelemetryAttrs(shellRef.current, store.getState());
+    return store.subscribe((state) => {
+      applyStudioTelemetryAttrs(shellRef.current, state);
+    });
+  }, [store, initError, serverStopped]);
 
   useEffect(() => {
     if (route === 'studio') onStudioOpen?.();
@@ -989,43 +1028,17 @@ function StudioShell({ onStudioOpen }: { onStudioOpen?: () => void }) {
     );
   }
 
-  const telemetryAttrs = {
-    'data-quire-studio': '',
-    'data-quire-runtime': runtimeMode,
-    'data-quire-source-kind': sourceKind,
-    'data-quire-compile-state': compileState,
-    'data-quire-volume-id': hasStructure ? String(activeVolumeId) : '',
-    'data-quire-unsaved': hasUnsavedChanges ? 'true' : 'false',
-    'data-quire-text-drafts': String(textDraftCount),
-    'data-quire-pages': diagnostics ? String(diagnostics.total_pages) : '',
-    'data-quire-sheets': diagnostics ? String(diagnostics.signature_plan.total_sheets) : '',
-    'data-quire-signatures': diagnostics
-      ? String(diagnostics.signature_plan.sheets_per_sig.length)
-      : '',
-    'data-quire-blanks': diagnostics ? String(diagnostics.signature_plan.blank_pages) : '',
-    'data-quire-spine-mm': diagnostics ? diagnostics.estimated_spine_mm.toFixed(1) : '',
-    'data-quire-short-trailing': diagnostics
-      ? String(diagnostics.short_trailing_pages.length)
-      : '',
-    'data-quire-widows': diagnostics ? String(diagnostics.widows_and_orphans.length) : '',
-    'data-quire-image-warnings': diagnostics ? String(diagnostics.image_warnings.length) : '',
-    'data-quire-page-direction': pageDirection,
-    'data-quire-canvas-view': canvasView,
-    'data-quire-last-toast': lastToast ?? '',
-    'data-quire-last-error': lastError ?? '',
-    'data-quire-dry-run-summary': dryRunSummary ?? '',
-    'data-quire-busy': busyLabel ?? '',
-    'data-quire-tutorial-step': tutorialStep !== null ? String(tutorialStep + 1) : '',
-  };
-
   if (serverStopped) {
+    const stoppedState = store.getState();
+    const stoppedDraftCount =
+      Object.keys(stoppedState.textDrafts).length + stoppedState.detachedTextDrafts.length;
     return (
-      <div className={styles.studioShell} data-testid="server-stopped-view" {...telemetryAttrs}>
+      <div ref={shellRef} className={styles.studioShell} data-testid="server-stopped-view">
         <DetachedTextDrafts />
         <div className={styles.welcomeWrap} style={{ textAlign: 'center' }}>
           <h1 className={styles.welcomeTitle}>{t('app.name')}</h1>
           <p className={styles.welcomeBody}>
-            {t(textDraftCount > 0 ? 'topbar.quitWithDrafts' : 'topbar.quitDone')}
+            {t(stoppedDraftCount > 0 ? 'topbar.quitWithDrafts' : 'topbar.quitDone')}
           </p>
         </div>
       </div>
@@ -1033,7 +1046,7 @@ function StudioShell({ onStudioOpen }: { onStudioOpen?: () => void }) {
   }
 
   return (
-    <div className={styles.studioShell} {...telemetryAttrs} {...pageTurnFocus}>
+    <div ref={shellRef} className={styles.studioShell} {...pageTurnFocus}>
       <DetachedTextDrafts />
       {route === 'download' ? (
         <>

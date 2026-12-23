@@ -34,31 +34,44 @@ export function StatusBar() {
     setDismissedOversize,
     setSignaturesDialogOpen,
     canvasView,
-    activeChapter,
-    textDrafts,
+    textDraftCount,
+    hasUnloadedDraft,
     jumpToTextDraft,
-  } = useStudioShallow((s) => ({
-    structure: s.structure,
-    isPdfProject: s.isPdfProject,
-    activeVolumeId: s.activeVolumeId,
-    volumeSettings: s.volumeSettings,
-    diagnostics: s.diagnostics,
-    chapterPreview: s.chapterPreview,
-    imposedOutput: selectCurrentSheets(s),
-    images: s.images,
-    compileState: s.compileState,
-    inspectorOpen: s.inspectorOpen,
-    setInspectorOpen: s.setInspectorOpen,
-    openInspector: s.openInspector,
-    busyLabel: s.busyLabel,
-    dismissedOversize: s.dismissedOversize,
-    setDismissedOversize: s.setDismissedOversize,
-    setSignaturesDialogOpen: s.setSignaturesDialogOpen,
-    canvasView: s.canvasView,
-    activeChapter: s.activeChapter,
-    textDrafts: s.textDrafts,
-    jumpToTextDraft: s.jumpToTextDraft,
-  }));
+  } = useStudioShallow((s) => {
+    const draftKeys = Object.keys(s.textDrafts);
+    const activeChapter = s.activeChapter;
+    const hasUnloadedDraft = draftKeys.some((key) => {
+      const target = parseDraftKey(key);
+      return (
+        !target ||
+        !activeChapter ||
+        target.nodeId !== activeChapter.node_id ||
+        !containsBlock(activeChapter, target.blockIndex)
+      );
+    });
+    return {
+      structure: s.structure,
+      isPdfProject: s.isPdfProject,
+      activeVolumeId: s.activeVolumeId,
+      volumeSettings: s.volumeSettings,
+      diagnostics: s.diagnostics,
+      chapterPreview: s.chapterPreview,
+      imposedOutput: selectCurrentSheets(s),
+      images: s.images,
+      compileState: s.compileState,
+      inspectorOpen: s.inspectorOpen,
+      setInspectorOpen: s.setInspectorOpen,
+      openInspector: s.openInspector,
+      busyLabel: s.busyLabel,
+      dismissedOversize: s.dismissedOversize,
+      setDismissedOversize: s.setDismissedOversize,
+      setSignaturesDialogOpen: s.setSignaturesDialogOpen,
+      canvasView: s.canvasView,
+      textDraftCount: draftKeys.length,
+      hasUnloadedDraft,
+      jumpToTextDraft: s.jumpToTextDraft,
+    };
+  });
   const oversize = useOversizeInfo();
   const isPhone = usePhoneLayout();
 
@@ -110,13 +123,6 @@ export function StatusBar() {
   ).length;
   const warningTally = statusWarningTally(engineWarnCount, imageWarnings.length, tp);
   const warningCount = warningTally.total;
-  const draftKeys = Object.keys(textDrafts);
-  const textDraftCount = draftKeys.length;
-  const hasUnloadedDraft = draftKeys.some((key) => {
-    const target = parseDraftKey(key);
-    return !target || !activeChapter || target.nodeId !== activeChapter.node_id ||
-      !containsBlock(activeChapter, target.blockIndex);
-  });
   const showDraftsPill =
     Boolean(structure) &&
     !isPdfProject &&
