@@ -21,7 +21,8 @@ use crate::structure::{
 use crate::trace::Stopwatch;
 use crate::typeset::{
     ChapterPreview, CompileOptions, MemoryProfile, PreviewFormat, PreviewPageKind,
-    compile_book_with_cache, preview_added_page_with_cache, preview_divider_page_with_cache, preview_special_page_with_cache, shared_library,
+    compile_book_with_cache, preview_added_page_with_cache, preview_divider_page_with_cache,
+    preview_special_page_with_cache, shared_library,
 };
 
 use super::{

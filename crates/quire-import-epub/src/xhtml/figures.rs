@@ -325,8 +325,10 @@ impl ImageImporter<'_, '_> {
                     let id_str = format!("embedded/data-image-{:04}.{ext}", *self.data_uri_seq);
                     let asset_id = match maybe_dims {
                         Some(dims)
-                            if matches!(dims, quire_core::images::ImageIntrinsicDims::Svg { .. })
-                                || dims.check_pixels().is_err() =>
+                            if matches!(
+                                dims,
+                                quire_core::images::ImageIntrinsicDims::Svg { .. }
+                            ) || dims.check_pixels().is_err() =>
                         {
                             self.assets
                                 .insert_with_dims(id_str, mime, img_bytes, Ok(dims))

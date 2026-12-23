@@ -1541,6 +1541,36 @@ fn encode_fast_png(img: &DynamicImage) -> Option<Vec<u8>> {
     Some(out.into_inner())
 }
 
+fn encode_print_jpeg(img: &DynamicImage) -> Option<Vec<u8>> {
+    let (w, h) = (img.width() as usize, img.height() as usize);
+    let mut out = Vec::with_capacity((w * h / 6).max(1024));
+    let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 92);
+    match img {
+        DynamicImage::ImageLuma8(gray) => {
+            encoder
+                .encode(
+                    gray.as_raw(),
+                    gray.width(),
+                    gray.height(),
+                    image::ExtendedColorType::L8,
+                )
+                .ok()?;
+        }
+        DynamicImage::ImageRgb8(rgb) => {
+            encoder
+                .encode(
+                    rgb.as_raw(),
+                    rgb.width(),
+                    rgb.height(),
+                    image::ExtendedColorType::Rgb8,
+                )
+                .ok()?;
+        }
+        _ => return None,
+    }
+    Some(out)
+}
+
 /// Applies B&W laser grayscale conversion (compositing alpha over white paper) and
 /// brightness/contrast levels cleanup while preserving channel compactness.
 /// Returns `(mime, bytes)` ready for Typst embedding.
@@ -1549,14 +1579,14 @@ pub fn prepare_image_for_print(asset: &Asset, spec: &ImageSpec) -> (String, Vec<
         spec.grayscale || (spec.contrast - 1.0).abs() > 1e-3 || spec.brightness.abs() > 1e-3;
 
     if !needs_processing || asset.mime.eq_ignore_ascii_case("image/svg+xml") {
-        return (asset.mime.clone(), asset.bytes.clone());
+        return (asset.mime.clone(), asset.bytes.to_vec());
     }
 
     if check_image_preview(&asset.mime, &asset.bytes).is_err() {
-        return (asset.mime.clone(), asset.bytes.clone());
+        return (asset.mime.clone(), asset.bytes.to_vec());
     }
     let Ok(img) = image::load_from_memory(&asset.bytes) else {
-        return (asset.mime.clone(), asset.bytes.clone());
+        return (asset.mime.clone(), asset.bytes.to_vec());
     };
 
     let contrast = spec.contrast.clamp(0.1, 5.0) as f32;
@@ -1639,10 +1669,19 @@ pub fn prepare_image_for_print(asset: &Asset, spec: &ImageSpec) -> (String, Vec<
         DynamicImage::ImageRgba8(rgba)
     };
 
+    let is_jpeg_source = asset.mime.eq_ignore_ascii_case("image/jpeg")
+        || asset.mime.eq_ignore_ascii_case("image/jpg");
+    if is_jpeg_source
+        && !processed.color().has_alpha()
+        && let Some(jpeg) = encode_print_jpeg(&processed)
+    {
+        return ("image/jpeg".to_string(), jpeg);
+    }
+
     if let Some(png) = encode_fast_png(&processed) {
         ("image/png".to_string(), png)
     } else {
-        (asset.mime.clone(), asset.bytes.clone())
+        (asset.mime.clone(), asset.bytes.to_vec())
     }
 }
 
@@ -2453,5 +2492,34 @@ mod tests {
             ),
             Ok(ImageIntrinsicDims::Svg { .. })
         ));
+    }
+
+    #[test]
+    fn jpeg_grayscale_preparation_stays_jpeg_and_compact() {
+        let mut rgb = image::RgbImage::new(128, 128);
+        for (x, y, px) in rgb.enumerate_pixels_mut() {
+            *px = image::Rgb([
+                ((x * 17 + y * 31) & 0xFF) as u8,
+                ((x * 23 + y * 13) & 0xFF) as u8,
+                ((x * 7 + y * 29) & 0xFF) as u8,
+            ]);
+        }
+        let mut src_jpeg = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut src_jpeg, 85)
+            .encode_image(&image::DynamicImage::ImageRgb8(rgb))
+            .unwrap();
+        let asset = crate::model::Asset::new("image/jpeg", src_jpeg);
+        let (mime, out) = super::prepare_image_for_print(
+            &asset,
+            &crate::model::ImageSpec {
+                grayscale: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(mime, "image/jpeg");
+        assert_eq!(
+            image::load_from_memory(&out).unwrap().color(),
+            image::ColorType::L8
+        );
     }
 }

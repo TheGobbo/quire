@@ -1524,7 +1524,7 @@ mod tests {
                         image::ImageFormat::WebP => encode(&pixels(i), image::ImageFormat::Png),
                         _ => proj.work().unwrap().assets.items[&AssetId(old_id(i))]
                             .bytes
-                            .clone(),
+                            .to_vec(),
                     };
                     inc_assets.insert(name.as_str(), "image/png", bytes);
                     inc_tree.push(leaf(

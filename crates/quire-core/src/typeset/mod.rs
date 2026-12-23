@@ -186,10 +186,21 @@ impl MemoryProfile {
     }
 
     pub(crate) const fn max_prepared_asset_cache_bytes(self) -> usize {
-        match self {
-            Self::LowMemory => 0,
-            Self::Balanced => 24 * 1024 * 1024,
-            Self::Fast => 64 * 1024 * 1024,
+        #[cfg(target_arch = "wasm32")]
+        {
+            match self {
+                Self::LowMemory => 0,
+                Self::Balanced => 48 * 1024 * 1024,
+                Self::Fast => 128 * 1024 * 1024,
+            }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            match self {
+                Self::LowMemory => 0,
+                Self::Balanced => 128 * 1024 * 1024,
+                Self::Fast => 256 * 1024 * 1024,
+            }
         }
     }
 
@@ -711,7 +722,9 @@ impl CachedChapterPreviewDoc {
         if !self.was_truncated {
             return true;
         }
-        let slice_end = self.approx_page_base.saturating_add(self.document.pages().len());
+        let slice_end = self
+            .approx_page_base
+            .saturating_add(self.document.pages().len());
         let target_end = page_offset
             .saturating_add(max_pages.clamp(1, 32))
             .min(self.total_chapter_pages);
@@ -793,10 +806,7 @@ impl CachedChapterPreviewDoc {
                 let end_1 = NonZeroUsize::new((local_offset + limit).min(slice_pages.max(1)));
                 let pdf_options = PdfOptions {
                     ident: Smart::Auto,
-                    creator: Smart::Custom(Some(format!(
-                        "Quire {}",
-                        crate::model::QUIRE_VERSION
-                    ))),
+                    creator: Smart::Custom(Some(format!("Quire {}", crate::model::QUIRE_VERSION))),
                     page_ranges: Some(PageRanges::new(vec![start_1..=end_1])),
                     tagged: false,
                     ..PdfOptions::default()
@@ -1752,7 +1762,15 @@ pub(crate) fn compile_book_with_cache(
         options,
         asset_cache,
     )?;
+    encode_compiled_pdf(document, diagnostics, warnings, options.memory_profile)
+}
 
+pub(crate) fn encode_compiled_pdf(
+    document: PagedDocument,
+    diagnostics: BookDiagnostics,
+    warnings: Vec<String>,
+    memory_profile: MemoryProfile,
+) -> Result<CompiledBook, TypesetError> {
     let pdf_options = PdfOptions {
         ident: Smart::Auto,
         creator: Smart::Custom(Some(format!("Quire {}", crate::model::QUIRE_VERSION))),
@@ -1770,7 +1788,7 @@ pub(crate) fn compile_book_with_cache(
 
     let typst_compile_pages = document.pages().len();
     drop(document);
-    options.memory_profile.evict_typst_cache();
+    memory_profile.evict_typst_cache();
     let pdf_bytes = pdf_res?;
     Ok(CompiledBook {
         pdf_bytes,
@@ -1862,7 +1880,7 @@ pub fn compile_document_with_options(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn compile_document_with_cache(
+pub(crate) fn compile_document_with_cache(
     work: &Work,
     book: &PhysicalBook,
     fonts: &FontRegistry,

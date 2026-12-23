@@ -1,5 +1,4 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::hash::{Hash, Hasher};
 
 use typst::foundations::Bytes;
 
@@ -122,19 +121,13 @@ struct PreparedAssetCacheKey {
     fade_opacity_bits: Option<u64>,
 }
 
-fn hash_bytes_fast(bytes: &[u8]) -> u64 {
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    bytes.len().hash(&mut h);
-    bytes.hash(&mut h);
-    h.finish()
-}
-
-/// Bounded cache for print-prepared and faded image `Bytes` across repeated compiles and previews
-/// within a session so grayscale/levels/faded raster assets are not re-decoded and re-encoded on
-/// unrelated typography tweaks.
+/// Bounded LRU cache for print-prepared and faded image `Bytes` across repeated compiles and
+/// previews within a session so grayscale/levels/faded raster assets are not re-decoded and
+/// re-encoded on unrelated typography tweaks.
 #[derive(Debug, Default)]
 pub(crate) struct PreparedAssetCache {
-    entries: HashMap<PreparedAssetCacheKey, (String, Bytes)>,
+    entries: HashMap<PreparedAssetCacheKey, (String, Bytes, u64)>,
+    seq: u64,
     total_bytes: usize,
     max_bytes: usize,
 }
@@ -143,6 +136,7 @@ impl PreparedAssetCache {
     pub(crate) fn new(max_bytes: usize) -> Self {
         Self {
             entries: HashMap::new(),
+            seq: 0,
             total_bytes: 0,
             max_bytes,
         }
@@ -150,9 +144,7 @@ impl PreparedAssetCache {
 
     pub(crate) fn set_max_bytes(&mut self, max_bytes: usize) {
         self.max_bytes = max_bytes;
-        if self.total_bytes > self.max_bytes {
-            self.clear();
-        }
+        self.evict_to_fit(0);
     }
 
     pub(crate) fn clear(&mut self) {
@@ -160,25 +152,50 @@ impl PreparedAssetCache {
         self.total_bytes = 0;
     }
 
-    fn get(&self, key: &PreparedAssetCacheKey) -> Option<(String, Bytes)> {
-        self.entries
-            .get(key)
-            .map(|(mime, bytes)| (mime.clone(), bytes.clone()))
+    fn next_seq(&mut self) -> u64 {
+        self.seq = self.seq.wrapping_add(1);
+        self.seq
+    }
+
+    fn get(&mut self, key: &PreparedAssetCacheKey) -> Option<(String, Bytes)> {
+        let next = self.next_seq();
+        let entry = self.entries.get_mut(key)?;
+        entry.2 = next;
+        Some((entry.0.clone(), entry.1.clone()))
+    }
+
+    fn evict_to_fit(&mut self, incoming: usize) {
+        if self.max_bytes == 0 {
+            self.clear();
+            return;
+        }
+        while self.total_bytes.saturating_add(incoming) > self.max_bytes && !self.entries.is_empty()
+        {
+            let Some(oldest_key) = self
+                .entries
+                .iter()
+                .min_by_key(|(_, (_, _, used))| *used)
+                .map(|(k, _)| k.clone())
+            else {
+                break;
+            };
+            if let Some((_, old, _)) = self.entries.remove(&oldest_key) {
+                self.total_bytes = self.total_bytes.saturating_sub(old.len());
+            }
+        }
     }
 
     fn insert(&mut self, key: PreparedAssetCacheKey, mime: String, bytes: Bytes) {
         if self.max_bytes == 0 || bytes.len() > self.max_bytes {
             return;
         }
-        if let Some((_, old)) = self.entries.remove(&key) {
+        if let Some((_, old, _)) = self.entries.remove(&key) {
             self.total_bytes = self.total_bytes.saturating_sub(old.len());
         }
-        if self.total_bytes.saturating_add(bytes.len()) > self.max_bytes {
-            // Simple bounded clear keeps insertion O(1) and prevents unbounded session growth.
-            self.clear();
-        }
+        self.evict_to_fit(bytes.len());
+        let used = self.next_seq();
         self.total_bytes = self.total_bytes.saturating_add(bytes.len());
-        self.entries.insert(key, (mime, bytes));
+        self.entries.insert(key, (mime, bytes, used));
     }
 }
 
@@ -275,10 +292,14 @@ fn prepare_virtual_assets_bytes_with_prefix(
     let mut seq = 0usize;
 
     #[cfg(not(target_arch = "wasm32"))]
+    let mut precomputed_processed: HashMap<AssetId, (String, Bytes)> = HashMap::new();
+
+    #[cfg(not(target_arch = "wasm32"))]
     {
         use rayon::prelude::*;
         let mut to_probe: Vec<&Asset> = Vec::new();
         let mut seen: HashSet<&AssetId> = HashSet::new();
+        let mut eligible: Vec<(&AssetId, &Asset, &ImageSpec)> = Vec::new();
         for store in [work_assets, extra_assets] {
             for (id, asset) in &store.items {
                 if !seen.insert(id) {
@@ -296,12 +317,60 @@ fn prepare_virtual_assets_bytes_with_prefix(
                 if !asset.has_cached_intrinsic_dims() {
                     to_probe.push(asset);
                 }
+                eligible.push((id, asset, spec));
             }
         }
         if to_probe.len() > 1 {
             to_probe.par_iter().for_each(|asset| {
                 let _ = asset.cached_intrinsic_dims();
             });
+        }
+        // Run uncached grayscale/levels raster transforms in parallel across cores while keeping
+        // downstream virtual-path numbering (`seq`) completely deterministic.
+        let mut to_process: Vec<(&AssetId, &Asset, &ImageSpec, Option<PreparedAssetCacheKey>)> =
+            Vec::new();
+        for (id, asset, spec) in eligible {
+            if asset.cached_intrinsic_dims().is_err() {
+                continue;
+            }
+            let needs_processing = (spec.grayscale
+                || (spec.contrast - 1.0).abs() > 1e-3
+                || spec.brightness.abs() > 1e-3)
+                && !asset.mime.eq_ignore_ascii_case("image/svg+xml");
+            if !needs_processing {
+                continue;
+            }
+            let key = cache.as_ref().map(|_| PreparedAssetCacheKey {
+                asset_id: id.clone(),
+                raw_len: asset.bytes.len(),
+                raw_hash: asset.fast_hash(),
+                grayscale: spec.grayscale,
+                contrast_bits: spec.contrast.to_bits(),
+                brightness_bits: spec.brightness.to_bits(),
+                fade_opacity_bits: None,
+            });
+            if let (Some(c), Some(k)) = (cache.as_deref_mut(), key.as_ref())
+                && let Some(hit) = c.get(k)
+            {
+                precomputed_processed.insert(id.clone(), hit);
+                continue;
+            }
+            to_process.push((id, asset, spec, key));
+        }
+        if to_process.len() > 1 {
+            let results: Vec<(AssetId, Option<PreparedAssetCacheKey>, String, Bytes)> = to_process
+                .into_par_iter()
+                .map(|(id, asset, spec, key)| {
+                    let (m, raw_vec) = prepare_image_for_print(asset, spec);
+                    (id.clone(), key, m, Bytes::new(raw_vec))
+                })
+                .collect();
+            for (id, key, m, b) in results {
+                if let (Some(c), Some(k)) = (cache.as_deref_mut(), key) {
+                    c.insert(k, m.clone(), b.clone());
+                }
+                precomputed_processed.insert(id, (m, b));
+            }
         }
     }
 
@@ -333,34 +402,43 @@ fn prepare_virtual_assets_bytes_with_prefix(
                 && !asset.mime.eq_ignore_ascii_case("image/svg+xml");
             let wants_fade = faded_ornament == Some(id);
             let raw_hash = if cache.is_some() && (needs_processing || wants_fade) {
-                Some(hash_bytes_fast(&asset.bytes))
+                Some(asset.fast_hash())
             } else {
                 None
             };
             let (mime, bytes): (String, Bytes) = if needs_processing {
-                let key = raw_hash.map(|h| PreparedAssetCacheKey {
-                    asset_id: id.clone(),
-                    raw_len: asset.bytes.len(),
-                    raw_hash: h,
-                    grayscale: spec.grayscale,
-                    contrast_bits: spec.contrast.to_bits(),
-                    brightness_bits: spec.brightness.to_bits(),
-                    fade_opacity_bits: None,
-                });
-                if let (Some(c), Some(k)) = (cache.as_deref(), key.as_ref())
-                    && let Some(hit) = c.get(k)
-                {
-                    hit
+                #[cfg(not(target_arch = "wasm32"))]
+                let precomputed = precomputed_processed.remove(id);
+                #[cfg(target_arch = "wasm32")]
+                let precomputed: Option<(String, Bytes)> = None;
+                if let Some(ready) = precomputed {
+                    ready
                 } else {
-                    let (m, raw_vec) = prepare_image_for_print(asset, spec);
-                    let b = Bytes::new(raw_vec);
-                    if let (Some(c), Some(k)) = (cache.as_deref_mut(), key) {
-                        c.insert(k, m.clone(), b.clone());
+                    let key = raw_hash.map(|h| PreparedAssetCacheKey {
+                        asset_id: id.clone(),
+                        raw_len: asset.bytes.len(),
+                        raw_hash: h,
+                        grayscale: spec.grayscale,
+                        contrast_bits: spec.contrast.to_bits(),
+                        brightness_bits: spec.brightness.to_bits(),
+                        fade_opacity_bits: None,
+                    });
+                    if let (Some(c), Some(k)) = (cache.as_deref_mut(), key.as_ref())
+                        && let Some(hit) = c.get(k)
+                    {
+                        hit
+                    } else {
+                        let (m, raw_vec) = prepare_image_for_print(asset, spec);
+                        let b = Bytes::new(raw_vec);
+                        if let (Some(c), Some(k)) = (cache.as_deref_mut(), key) {
+                            c.insert(k, m.clone(), b.clone());
+                        }
+                        (m, b)
                     }
-                    (m, b)
                 }
             } else {
-                (asset.mime.clone(), Bytes::new(asset.bytes.clone()))
+                // O(1) Arc refcount bump via `SharedBytes` (zero byte copies on unmodified images).
+                (asset.mime.clone(), asset.bytes.to_typst_bytes())
             };
             let effective_mime = sniff_safe_image_mime(bytes.as_slice()).unwrap_or(&mime);
             let ext = image_mime_to_ext(effective_mime);
@@ -377,7 +455,8 @@ fn prepare_virtual_assets_bytes_with_prefix(
                     brightness_bits: spec.brightness.to_bits(),
                     fade_opacity_bits: Some(layout.chapter_heading_ornament_opacity.to_bits()),
                 });
-                let faded_entry = if let (Some(c), Some(k)) = (cache.as_deref(), fade_key.as_ref())
+                let faded_entry = if let (Some(c), Some(k)) =
+                    (cache.as_deref_mut(), fade_key.as_ref())
                     && let Some(hit) = c.get(k)
                 {
                     Some(hit)

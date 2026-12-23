@@ -782,22 +782,21 @@ pub(crate) fn generate_typst_source_with_options(
     )
   ]
   if has-rest {{
-    let rest-content = []
+    let rest-parts = ()
     let need-space = false
     for i in range(idx, tokens.len()) {{
       if tokens.at(i) == none {{
-        rest-content = rest-content + linebreak()
+        rest-parts.push(linebreak())
         need-space = false
       }} else {{
         if need-space and tokens.at(i).at(2) {{
-          rest-content = rest-content + [ ] + shown(i, -1)
-        }} else {{
-          rest-content = rest-content + shown(i, -1)
+          rest-parts.push([ ])
         }}
+        rest-parts.push(shown(i, -1))
         need-space = true
       }}
     }}
-    par(first-line-indent: 0pt, justify: {justify})[#rest-content]
+    par(first-line-indent: 0pt, justify: {justify})[#rest-parts.join()]
   }}
 }})
 
@@ -816,24 +815,25 @@ pub(crate) fn generate_typst_source_with_options(
       n += 1
     }}
   }}
-  let body = []
+  let body-parts = ()
   let need-space = false
   for i in range(tokens.len()) {{
     let tok = tokens.at(i)
     if tok == none {{
-      body = body + linebreak()
+      body-parts.push(linebreak())
       need-space = false
       continue
     }}
-    if need-space and tok.at(2) {{ body = body + [ ] }}
-    body = body + (if i < n {{ lead(tok.at(1)) }} else {{ tok.at(1) }}) + tok.at(3)
+    if need-space and tok.at(2) {{ body-parts.push([ ]) }}
+    body-parts.push(if i < n {{ lead(tok.at(1)) }} else {{ tok.at(1) }})
+    body-parts.push(tok.at(3))
     need-space = true
     if words == 0 and i + 1 == n and n < tokens.len() and tokens.at(n) != none {{
-      body = body + linebreak(justify: {justify})
+      body-parts.push(linebreak(justify: {justify}))
       need-space = false
     }}
   }}
-  par(first-line-indent: 0pt)[#body]
+  par(first-line-indent: 0pt)[#body-parts.join()]
 }})
 
 // Full-page custom artwork helper (bleed places on trim box; margins places inside page margins).

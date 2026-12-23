@@ -27,30 +27,159 @@ pub struct NodeId(pub u32);
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 pub struct AssetId(pub String);
 
+/// Arc-backed immutable byte buffer for binary book assets, allowing O(1) cloning across
+/// Typst compilation, preview windows, HTTP responses, and undo snapshots.
+#[derive(Clone, PartialEq, Eq)]
+pub struct SharedBytes(typst::foundations::Bytes);
+
+impl Default for SharedBytes {
+    fn default() -> Self {
+        Self(typst::foundations::Bytes::new(&[] as &[u8]))
+    }
+}
+
+impl SharedBytes {
+    pub fn from_vec(bytes: Vec<u8>) -> Self {
+        Self(typst::foundations::Bytes::new(bytes))
+    }
+
+    pub fn from_typst_bytes(bytes: typst::foundations::Bytes) -> Self {
+        Self(bytes)
+    }
+
+    pub fn as_slice(&self) -> &[u8] {
+        self.0.as_slice()
+    }
+
+    pub fn to_typst_bytes(&self) -> typst::foundations::Bytes {
+        self.0.clone()
+    }
+
+    pub fn into_typst_bytes(self) -> typst::foundations::Bytes {
+        self.0
+    }
+}
+
+impl std::ops::Deref for SharedBytes {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        self.0.as_slice()
+    }
+}
+
+impl AsRef<[u8]> for SharedBytes {
+    fn as_ref(&self) -> &[u8] {
+        self.0.as_slice()
+    }
+}
+
+impl std::fmt::Debug for SharedBytes {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("SharedBytes").field(&self.0.len()).finish()
+    }
+}
+
+impl From<Vec<u8>> for SharedBytes {
+    fn from(bytes: Vec<u8>) -> Self {
+        Self::from_vec(bytes)
+    }
+}
+
+impl From<&[u8]> for SharedBytes {
+    fn from(bytes: &[u8]) -> Self {
+        Self::from_vec(bytes.to_vec())
+    }
+}
+
+impl From<typst::foundations::Bytes> for SharedBytes {
+    fn from(bytes: typst::foundations::Bytes) -> Self {
+        Self::from_typst_bytes(bytes)
+    }
+}
+
+impl PartialEq<Vec<u8>> for SharedBytes {
+    fn eq(&self, other: &Vec<u8>) -> bool {
+        self.as_slice() == other.as_slice()
+    }
+}
+
+impl PartialEq<SharedBytes> for Vec<u8> {
+    fn eq(&self, other: &SharedBytes) -> bool {
+        self.as_slice() == other.as_slice()
+    }
+}
+
+impl PartialEq<[u8]> for SharedBytes {
+    fn eq(&self, other: &[u8]) -> bool {
+        self.as_slice() == other
+    }
+}
+
+impl PartialEq<&[u8]> for SharedBytes {
+    fn eq(&self, other: &&[u8]) -> bool {
+        self.as_slice() == *other
+    }
+}
+
+impl PartialEq<SharedBytes> for &[u8] {
+    fn eq(&self, other: &SharedBytes) -> bool {
+        *self == other.as_slice()
+    }
+}
+
+impl<const N: usize> PartialEq<[u8; N]> for SharedBytes {
+    fn eq(&self, other: &[u8; N]) -> bool {
+        self.as_slice() == other.as_slice()
+    }
+}
+
+impl<const N: usize> PartialEq<&[u8; N]> for SharedBytes {
+    fn eq(&self, other: &&[u8; N]) -> bool {
+        self.as_slice() == other.as_slice()
+    }
+}
+
+impl<const N: usize> PartialEq<SharedBytes> for [u8; N] {
+    fn eq(&self, other: &SharedBytes) -> bool {
+        self.as_slice() == other.as_slice()
+    }
+}
+
+impl<const N: usize> PartialEq<SharedBytes> for &[u8; N] {
+    fn eq(&self, other: &SharedBytes) -> bool {
+        self.as_slice() == other.as_slice()
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Asset {
     pub mime: String,
     #[serde(skip)]
-    pub bytes: Vec<u8>,
+    pub bytes: SharedBytes,
     #[serde(skip)]
     intrinsic_dims: OnceLock<Result<crate::images::ImageIntrinsicDims, String>>,
+    #[serde(skip)]
+    fast_hash: OnceLock<u64>,
 }
 
 impl Asset {
-    pub fn new(mime: impl Into<String>, bytes: Vec<u8>) -> Self {
+    pub fn new(mime: impl Into<String>, bytes: impl Into<SharedBytes>) -> Self {
         Self {
             mime: mime.into(),
-            bytes,
+            bytes: bytes.into(),
             intrinsic_dims: OnceLock::new(),
+            fast_hash: OnceLock::new(),
         }
     }
 
     pub fn with_intrinsic_dims(
         mime: impl Into<String>,
-        bytes: Vec<u8>,
+        bytes: impl Into<SharedBytes>,
         dims: Result<crate::images::ImageIntrinsicDims, String>,
     ) -> Self {
         let mime = mime.into();
+        let bytes = bytes.into();
         let cell = OnceLock::new();
         // Importers may supply header-only dimensions. A cache hit must never
         // let an oversized raster reach Typst without the same admission check.
@@ -65,13 +194,26 @@ impl Asset {
             mime,
             bytes,
             intrinsic_dims: cell,
+            fast_hash: OnceLock::new(),
         }
     }
 
-    /// Replaces the raw bytes and clears any cached intrinsic dimensions.
-    pub fn set_bytes(&mut self, bytes: Vec<u8>) {
-        self.bytes = bytes;
+    /// Replaces the raw bytes and clears any cached intrinsic dimensions and content hash.
+    pub fn set_bytes(&mut self, bytes: impl Into<SharedBytes>) {
+        self.bytes = bytes.into();
         self.intrinsic_dims = OnceLock::new();
+        self.fast_hash = OnceLock::new();
+    }
+
+    /// Cached non-cryptographic content hash for session asset-processing caches.
+    pub fn fast_hash(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        *self.fast_hash.get_or_init(|| {
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            self.bytes.len().hash(&mut h);
+            self.bytes.as_slice().hash(&mut h);
+            h.finish()
+        })
     }
 
     /// Returns cached intrinsic image dimensions (or decode error), decoding at most once.
@@ -137,9 +279,10 @@ impl AssetStore {
         &mut self,
         id: impl Into<String>,
         mime: impl Into<String>,
-        bytes: Vec<u8>,
+        bytes: impl Into<SharedBytes>,
     ) -> AssetId {
         let key = AssetId(id.into());
+        let bytes = bytes.into();
         let mime = crate::images::sanitize_mime_type(&mime.into(), &bytes);
         self.items.insert(key.clone(), Asset::new(mime, bytes));
         key
@@ -149,10 +292,11 @@ impl AssetStore {
         &mut self,
         id: impl Into<String>,
         mime: impl Into<String>,
-        bytes: Vec<u8>,
+        bytes: impl Into<SharedBytes>,
         dims: Result<crate::images::ImageIntrinsicDims, String>,
     ) -> AssetId {
         let key = AssetId(id.into());
+        let bytes = bytes.into();
         let mime = crate::images::sanitize_mime_type(&mime.into(), &bytes);
         self.items
             .insert(key.clone(), Asset::with_intrinsic_dims(mime, bytes, dims));

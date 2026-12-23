@@ -295,9 +295,10 @@ impl QuireSession {
                     .map(|w| w.message.clone())
                     .collect();
 
-                let volumes = summarize_volumes_with_metrics(project, 1.0, &own_words, |node, l| {
-                    metrics_guard.raw_pages_for(node, l)
-                });
+                let volumes =
+                    summarize_volumes_with_metrics(project, 1.0, &own_words, |node, l| {
+                        metrics_guard.raw_pages_for(node, l)
+                    });
                 let boilerplate_candidates: Vec<BoilerplateCandidate> = leaves
                     .iter()
                     .filter_map(|node| {

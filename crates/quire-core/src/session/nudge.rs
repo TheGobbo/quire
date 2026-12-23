@@ -9,7 +9,7 @@ use crate::model::{ChapterStart, LayoutSpec, NodeId, PhysicalBook};
 use crate::trace::Stopwatch;
 use crate::typeset::{
     CompileOptions, CompiledBook, MemoryProfile, compile_book_with_cache,
-    markup::body_leading_gap_pt, shared_library,
+    compile_document_with_cache, encode_compiled_pdf, markup::body_leading_gap_pt, shared_library,
 };
 
 use super::layout_ops::append_unassigned_chapter_warning;
@@ -273,9 +273,13 @@ impl QuireSession {
         );
         let mut structured_warnings = Vec::new();
         let mut compiled = None;
+        let mut accepted_diagnostics: Option<BookDiagnostics> = None;
         if !actions.is_empty() {
-            let mut candidate = self.compile_nudge_candidate(volume_id, actions.iter())?;
-            let shorter = shorter_chapters(&spans, &candidate.diagnostics);
+            // Trial passes compile to a Typst `PagedDocument` without running `typst_pdf::pdf`,
+            // avoiding 1-3 wasted full PDF encodings on discarded candidates or LowMemory dry runs.
+            let (mut doc, mut diag, mut warns) =
+                self.compile_nudge_trial(volume_id, actions.iter())?;
+            let shorter = shorter_chapters(&spans, &diag);
             for action in &mut actions {
                 action.resolved = shorter.contains(&action.node_id);
             }
@@ -284,36 +288,49 @@ impl QuireSession {
             // once, then decline the group if it no longer works instead of compiling per chapter.
             let mut stable = selected > 0;
             if selected > 0 && selected < actions.len() {
-                drop(candidate);
-                candidate =
-                    self.compile_nudge_candidate(volume_id, actions.iter().filter(|a| a.resolved))?;
-                let shorter = shorter_chapters(&spans, &candidate.diagnostics);
+                drop(doc);
+                self.memory_profile.evict_typst_cache();
+                (doc, diag, warns) =
+                    self.compile_nudge_trial(volume_id, actions.iter().filter(|a| a.resolved))?;
+                let shorter = shorter_chapters(&spans, &diag);
                 stable = actions
                     .iter()
                     .all(|a| !a.resolved || shorter.contains(&a.node_id));
             }
-            let after = &candidate.diagnostics;
-            let improves = after.short_trailing_pages.len() < before.short_trailing_pages.len();
+            let improves = diag.short_trailing_pages.len() < before.short_trailing_pages.len();
             if same_page && !improves {
                 structured_warnings.push(StructuredWarning::nudge_same_page_skipped(
                     before.short_trailing_pages.len(),
-                    after.short_trailing_pages.len(),
+                    diag.short_trailing_pages.len(),
                 ));
             }
             if stable
                 && improves
-                && after.total_pages <= before.total_pages
-                && after.signature_plan.total_sheets <= before.signature_plan.total_sheets
-                && !adds_print_damage(&before, after)
+                && diag.total_pages <= before.total_pages
+                && diag.signature_plan.total_sheets <= before.signature_plan.total_sheets
+                && !adds_print_damage(&before, &diag)
             {
-                compiled = Some(candidate);
+                if self.memory_profile == MemoryProfile::LowMemory {
+                    drop(doc);
+                    self.memory_profile.evict_typst_cache();
+                    accepted_diagnostics = Some(diag);
+                } else {
+                    let book = encode_compiled_pdf(doc, diag, warns, self.memory_profile)?;
+                    compiled = Some(book);
+                }
             } else {
+                drop(doc);
+                self.memory_profile.evict_typst_cache();
                 for action in &mut actions {
                     action.resolved = false;
                 }
             }
         }
-        let after = compiled.as_ref().map_or(&before, |c| &c.diagnostics);
+        let after = compiled
+            .as_ref()
+            .map(|c| &c.diagnostics)
+            .or(accepted_diagnostics.as_ref())
+            .unwrap_or(&before);
         Ok(CachedNudgePreview {
             report: NudgeReport {
                 dry_run: true,
@@ -336,6 +353,42 @@ impl QuireSession {
             max_tracking_em,
             compiled,
         })
+    }
+
+    fn compile_nudge_trial<'a>(
+        &mut self,
+        volume_id: u32,
+        changes: impl Iterator<Item = &'a NudgeAction>,
+    ) -> Result<(typst_layout::PagedDocument, BookDiagnostics, Vec<String>), SessionError> {
+        let project = self.project.as_ref().ok_or(SessionError::NoProject)?;
+        let mut candidate = project
+            .volume(volume_id)
+            .ok_or(SessionError::VolumeNotFound(volume_id))?
+            .clone();
+        apply_adjustments(&mut candidate, changes);
+        let work = project
+            .work()
+            .ok_or(SessionError::UnsupportedForPdf("nudge_trailing_pages"))?;
+        let continued = project.containers_continued_in(volume_id);
+        let numbers = project.chapter_numbers();
+        let (doc, mut diag, warnings) = compile_document_with_cache(
+            work,
+            &candidate,
+            &self.fonts,
+            &project.custom_assets,
+            &project.image_overrides,
+            &candidate.imposition,
+            &CompileOptions {
+                library: shared_library(),
+                memory_profile: self.memory_profile,
+                max_actual_pages_override: self.effective_compile_limits().2,
+                continued_containers: &continued,
+                chapter_numbers: &numbers,
+            },
+            Some(&mut self.prepared_asset_cache),
+        )?;
+        append_unassigned_chapter_warning(project, &self.exclusions.ids, &mut diag);
+        Ok((doc, diag, warnings))
     }
 
     fn compile_nudge_candidate<'a>(

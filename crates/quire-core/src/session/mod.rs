@@ -1447,7 +1447,7 @@ impl QuireSession {
             if self
                 .archive_fonts
                 .values()
-                .any(|e| e.bytes.as_slice() == font_asset.bytes)
+                .any(|e| e.bytes.as_slice() == font_asset.bytes.as_slice())
             {
                 continue;
             }
@@ -1463,12 +1463,14 @@ impl QuireSession {
                         face_count: 0,
                         families_lower: Vec::new(),
                         parsed: FontRegistry::new(),
-                        bytes: typst::foundations::Bytes::new(font_asset.bytes),
+                        bytes: font_asset.bytes.into_typst_bytes(),
                     },
                 );
                 continue;
             }
-            if let Some(entry) = self.parsed_font_entry(font_asset.mime, font_asset.bytes, digest) {
+            if let Some(entry) =
+                self.parsed_font_entry(font_asset.mime, font_asset.bytes.to_vec(), digest)
+            {
                 self.archive_fonts
                     .insert(BookFontKey::embedded(id.0), entry);
             }

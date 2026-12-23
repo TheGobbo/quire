@@ -8,13 +8,14 @@ const EXAMPLES_PER_KIND: usize = 6;
 pub(crate) fn check(nodes: &[&LiteraryNode], warnings: &mut Vec<StructuredWarning>) {
     let mut long = EXAMPLES_PER_KIND;
     let mut missing = EXAMPLES_PER_KIND;
+    let mut scratch = String::new();
     for node in nodes {
         for (block_index, block) in node.blocks.iter().enumerate() {
             if long == 0 && missing == 0 {
                 return;
             }
             let mut hints = Hints::default();
-            hints.scan(block);
+            hints.scan(block, &mut scratch);
             let node_id = node.id.0;
             let mut emit = |message, detail| {
                 warnings.push(
@@ -62,15 +63,51 @@ struct Hints {
 }
 
 impl Hints {
-    fn scan(&mut self, block: &Block) {
+    fn scan(&mut self, block: &Block, scratch: &mut String) {
         match block {
             Block::Preformatted { .. } | Block::Image { .. } | Block::SceneBreak => (),
             Block::BlockQuote(children) => {
                 for child in children {
-                    self.scan(child);
+                    self.scan(child, scratch);
                 }
             }
-            _ => self.scan_text(&block.plain_text()),
+            Block::Paragraph { content, .. } | Block::Heading { content, .. } => {
+                if let [crate::model::Inline::Text(s)] = content.as_slice() {
+                    self.scan_text(s);
+                } else {
+                    scratch.clear();
+                    for inline in content {
+                        inline.plain_text(scratch);
+                    }
+                    self.scan_text(scratch);
+                }
+            }
+            Block::List { items, .. } => {
+                for item in items {
+                    if let [crate::model::Inline::Text(s)] = item.as_slice() {
+                        self.scan_text(s);
+                    } else {
+                        scratch.clear();
+                        for inline in item {
+                            inline.plain_text(scratch);
+                        }
+                        self.scan_text(scratch);
+                    }
+                }
+            }
+            Block::Table { headers, rows } => {
+                for cell in headers.iter().chain(rows.iter().flatten()) {
+                    if let [crate::model::Inline::Text(s)] = cell.as_slice() {
+                        self.scan_text(s);
+                    } else {
+                        scratch.clear();
+                        for inline in cell {
+                            inline.plain_text(scratch);
+                        }
+                        self.scan_text(scratch);
+                    }
+                }
+            }
         }
     }
 

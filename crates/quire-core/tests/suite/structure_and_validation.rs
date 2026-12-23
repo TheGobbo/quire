@@ -5893,7 +5893,7 @@ mod replace_source_properties {
             .assets
             .items
             .iter()
-            .map(|(id, a)| (id.0.clone(), a.mime.clone(), a.bytes.clone()))
+            .map(|(id, a)| (id.0.clone(), a.mime.clone(), a.bytes.to_vec()))
             .collect();
         serde_json::to_vec(&WorkPayload {
             work: work.clone(),
@@ -6679,13 +6679,13 @@ mod replace_source_properties {
                 .assets
                 .items
                 .iter()
-                .map(|(k, v)| (k.clone(), v.bytes.clone()))
+                .map(|(k, v)| (k.clone(), v.bytes.to_vec()))
                 .collect();
             let before_custom_assets: BTreeMap<AssetId, Vec<u8>> = project
                 .custom_assets
                 .items
                 .iter()
-                .map(|(k, v)| (k.clone(), v.bytes.clone()))
+                .map(|(k, v)| (k.clone(), v.bytes.to_vec()))
                 .collect();
 
             // Mutate a copy of old_work to trigger a realistic mix of exact matches, renames,
@@ -6843,13 +6843,13 @@ mod replace_source_properties {
                     .assets
                     .items
                     .iter()
-                    .map(|(k, v)| (k.clone(), v.bytes.clone()))
+                    .map(|(k, v)| (k.clone(), v.bytes.to_vec()))
                     .collect();
                 let undone_custom_assets: BTreeMap<AssetId, Vec<u8>> = undone
                     .custom_assets
                     .items
                     .iter()
-                    .map(|(k, v)| (k.clone(), v.bytes.clone()))
+                    .map(|(k, v)| (k.clone(), v.bytes.to_vec()))
                     .collect();
                 assert_eq!(undone_work_assets, before_work_assets);
                 assert_eq!(undone_custom_assets, before_custom_assets);

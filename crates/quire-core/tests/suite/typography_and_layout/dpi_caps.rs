@@ -270,7 +270,7 @@ fn replacement_review_tracks_the_lowest_printed_dpi_across_books() {
             .map(|(asset, filename)| StagedBatchFileInput {
                 filename,
                 bytes: if asset == id("nested") || asset == id("unused") {
-                    work.assets.get(&asset).unwrap().bytes.clone()
+                    work.assets.get(&asset).unwrap().bytes.to_vec()
                 } else {
                     common::make_png(120, 900)
                 },

@@ -379,7 +379,7 @@ mod tests {
             .assets
             .items
             .iter()
-            .map(|(id, a)| (id.0.clone(), a.mime.clone(), a.bytes.clone()))
+            .map(|(id, a)| (id.0.clone(), a.mime.clone(), a.bytes.to_vec()))
             .collect();
         serde_json::to_vec(&TestWorkFixture {
             work: work.clone(),

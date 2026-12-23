@@ -278,7 +278,7 @@ fn settings_lost(before: &Project, after: &Project) -> Vec<String> {
             .filter(|(_, spec)| **spec != ImageSpec::default())
             .filter_map(|(id, spec)| {
                 let asset = work.assets.get(id)?;
-                Some((asset.bytes.clone(), format!("{spec:?}")))
+                Some((asset.bytes.to_vec(), format!("{spec:?}")))
             })
             .collect()
     };
