@@ -484,6 +484,29 @@ test.describe('Exit Doors manuscript export (EPUB, DOCX, Markdown, Typst)', () =
 test.describe('Format help on touch screens', () => {
   test.use({ hasTouch: true });
 
+  test('choosing Word keeps the format cards in place until the layout switch changes', async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await openStudio(page, { width: 320, height: 640 });
+    const title = 'Pocket edition';
+    await importEpubFromWelcome(page, 'pocket.epub', buildSampleEpub({ title, chapters: 2 }), title);
+    await dismissVisibleNotices(page);
+    await openTab(page, 'file');
+    await page.getByTestId('ribbon-export').tap();
+    const first = page.getByTestId('export-format-quire');
+    const word = page.getByTestId('export-format-docx');
+    await expect(first).toBeInViewport({ ratio: 1 });
+    await word.tap();
+    await expect(word).toBeChecked();
+    await expect(first).toBeInViewport({ ratio: 1 });
+    const layout = page.getByTestId('export-opt-book-layout');
+    const note = page.getByTestId('export-manuscript-note');
+    for (const checked of [true, false]) {
+      await layout.tap();
+      await expect(layout).toBeChecked({ checked });
+      await expect(note).toBeInViewport({ ratio: 1 });
+    }
+  });
+
   for (const { code: locale } of SUPPORTED_LOCALES) {
     test(`DOCX and its Format Guide keep the selection and fit at each width in ${locale}`, async ({ page }) => {
       await page.addInitScript((code) => localStorage.setItem('quire.locale', code), locale);
@@ -510,9 +533,7 @@ test.describe('Format help on touch screens', () => {
           const where = `${locale} ${theme} at ${width}`;
           await expect(button).toBeInViewport({ ratio: 1 });
           await expect(id('export-manuscript-submit')).toBeInViewport({ ratio: 1 });
-          await expect(note).toBeInViewport({ ratio: 1 });
           await expect(layout).not.toBeChecked();
-          expectCleanAudit(await auditLayout(page), `clean DOCX ${where}`);
           await layout.click();
           await expect(layout).toBeChecked();
           await expect(note).toContainText('LibreOffice');
@@ -532,7 +553,11 @@ test.describe('Format help on touch screens', () => {
           await expect(id('export-format-docx')).toHaveAttribute('aria-checked', 'true');
           await expect(layout).toBeChecked();
           await layout.click();
+          await expect(layout).not.toBeChecked();
           await expect(note).toContainText('Typst');
+          await expect(note).toBeInViewport({ ratio: 1 });
+          await expect(layout).toBeInViewport({ ratio: 1 });
+          expectCleanAudit(await auditLayout(page), `clean DOCX ${where}`);
         }
       }
       await page.keyboard.press('Escape');

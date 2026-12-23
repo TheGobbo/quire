@@ -149,7 +149,7 @@ export function HoverTipLayer() {
   useEffect(() => {
     let timer: number | null = null;
     let autoDismissTimer: number | null = null;
-    let labelWatch: MutationObserver | undefined;
+    let stopWatchingLabel: (() => void) | undefined;
     let activeTarget: Element | null = null;
     let suppressedTarget: Element | null = null;
     // A held touch can outlast the tooltip. Suppress its click, never the next tap.
@@ -185,8 +185,8 @@ export function HoverTipLayer() {
 
     const clear = () => {
       cancelTouchPress();
-      labelWatch?.disconnect();
-      labelWatch = undefined;
+      stopWatchingLabel?.();
+      stopWatchingLabel = undefined;
       if (timer !== null) {
         window.clearTimeout(timer);
         timer = null;
@@ -384,15 +384,21 @@ export function HoverTipLayer() {
           if (label.hasAttribute('data-q-tip')) showFor(label);
           else hide();
         };
-        labelWatch = new MutationObserver(syncLabelTip);
+        const labelWatch = new MutationObserver(syncLabelTip);
         labelWatch.observe(label, { attributes: true, attributeFilter: ['data-q-tip'] });
+        // A title can stay truncated while its card moves across the grid.
+        window.addEventListener('resize', syncLabelTip);
+        stopWatchingLabel = () => {
+          labelWatch.disconnect();
+          window.removeEventListener('resize', syncLabelTip);
+        };
         syncLabelTip();
       });
     };
 
     const onFocusOut = (e: FocusEvent) => {
       cancelAnimationFrame(focusFrame);
-      if (!activeTarget && !labelWatch) return;
+      if (!activeTarget && !stopWatchingLabel) return;
       const related = e.relatedTarget instanceof Node ? e.relatedTarget : null;
       if (related && activeTarget?.contains(related)) return;
       clear();

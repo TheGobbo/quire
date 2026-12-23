@@ -72,7 +72,10 @@ describe('Export dialog', () => {
     act(() => toggle.click());
     expect(note()).toContain('chapter breaks');
     expect(note()).toContain('Reading PDF');
-    expect(note()).toContain('Tools > Update > Indexes');
+    expect(note()).toContain('added');
+    expect(note()).toContain('If you include Contents');
+    expect(note()).toContain('Tools > Update > Indexes and Tables');
+    expect(note()).not.toContain('Book 1');
     if (!layout) {
       act(() => toggle.click());
       expect(note()).toBe(clean);
@@ -81,6 +84,41 @@ describe('Export dialog', () => {
     expect(client.exportManuscript).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ format: 'docx', include_book_layout: layout }),
     );
+  });
+
+  it('names the first book only when its layout applies to the whole Word export', async () => {
+    const { store, choose, byTestId } = await openExport('manuscript');
+    const structure = store.getState().structure!;
+    const volumes = [1, 2].map((id) => ({
+      ...structure.volumes[0], volume_id: id, node_ids: [id], first_node: id, last_node: id,
+    }));
+    act(() => store.setState({ structure: { ...structure, volumes }, activeVolumeId: 2 }));
+    const note = () => byTestId('export-manuscript-note')!.textContent;
+    choose('docx');
+    expect(note()).not.toContain('Book 1');
+    act(() => byTestId('export-opt-book-layout')!.click());
+    expect(note()).toContain('Book 1');
+    act(() => byTestId('export-scope-volume')!.click());
+    expect(note()).not.toContain('Book 1');
+    act(() => byTestId('export-scope-work')!.click());
+    expect(note()).toContain('Book 1');
+    choose('epub');
+    expect(note()).not.toContain('Book 1');
+  });
+
+  it('announces the Word export choice separately from the full instructions', async () => {
+    const { choose, byTestId } = await openExport('manuscript');
+    choose('docx');
+    const note = byTestId('export-manuscript-note')!;
+    const status = byTestId('export-manuscript-body')!.querySelector('[role="status"]')!;
+    expect(note.closest('[role="status"]')).toBeNull();
+    expect(status.textContent).toBe('Clean Word manuscript.');
+    act(() => byTestId('export-opt-book-layout')!.click());
+    expect(status.textContent).toBe('Word manuscript with book layout.');
+    expect(note.querySelectorAll('p').length).toBeGreaterThan(1);
+    expect(note.textContent).toContain('LibreOffice');
+    act(() => byTestId('export-opt-book-layout')!.click());
+    expect(status.textContent).toBe('Clean Word manuscript.');
   });
 
   it('keeps the book layout switch and its value exclusive to DOCX', async () => {

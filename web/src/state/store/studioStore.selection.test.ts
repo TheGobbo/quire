@@ -913,7 +913,33 @@ describe('a pick made while earlier work is pending keeps what the screen shows'
     },
   );
 
-  it.each(['edit', 'imposed'] as const)('opens a fresh preview from %s at the last reading block', async (from) => {
+  it.each(['unchanged', 'manual scroll'])('a delayed page jump respects later Text navigation (%s)', async (intent) => {
+    const { handle, state, queue } = await pageBeyondText();
+    try {
+      void state().compileActiveVolume();
+      await queue.drain();
+      const chapter = state().activeChapter!;
+      const read = state().jumpToPageChapter(3);
+      await queue.settle();
+      expect(queue.nextDue()?.name).toBe('readChapter');
+      queue.hold(queue.nextDue()!.index);
+      expect(state().activeChapter).toBe(chapter);
+      if (intent === 'manual scroll') state().setTextReadingBlock(state().projectGen, chapter.node_id, 12);
+      await queue.drain();
+      await read;
+      if (intent === 'manual scroll') {
+        expect(state().activeChapter).toBe(chapter);
+        expect(state().pendingTextScrollBlock).toBeNull();
+      } else {
+        expect(state().activeChapter?.blocks[150]?.index).toBe(150);
+        expect(state().pendingTextScrollBlock).toMatchObject({ nodeId: LONG_CHAPTER, blockIndex: 150 });
+      }
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  it.each(['edit', 'imposed'] as const)('opens a fresh or cached preview from %s at the last reading block', async (from) => {
     const { handle, store, queue } = await openFixtureBook();
     const state = store.getState;
     try {
@@ -932,6 +958,18 @@ describe('a pick made while earlier work is pending keeps what the screen shows'
       await queue.drain();
       // Block 75 starts page two of four across 300 blocks, even with only 80 loaded.
       expect(state()).toMatchObject({ chapterPreview: { node_id: LONG_CHAPTER }, previewSpreadPage: 2 });
+
+      const preview = state().chapterPreview;
+      for (const [block, page] of [[0, 1], [75, 2]]) {
+        state().switchCanvasView('edit');
+        await queue.drain();
+        state().setTextReadingBlock(state().projectGen, LONG_CHAPTER, block);
+        state().switchCanvasView(from);
+        state().switchCanvasView('spread');
+        await queue.drain();
+        expect(state().chapterPreview).toBe(preview);
+        expect(state().previewSpreadPage).toBe(page);
+      }
     } finally {
       handle.dispose();
     }
@@ -1147,7 +1185,7 @@ describe('a pick made while earlier work is pending keeps what the screen shows'
     }
   });
 
-  it('a group made in Text shows its divider on Spread until the reader moves into its opening chapter', async () => {
+  it.each(['edit', 'imposed'] as const)('returns from %s to a Part divider until its chapter is scrolled', async (from) => {
     const { handle, s, queue } = await openForGrouping();
     try {
       s().switchCanvasView('edit');
@@ -1157,7 +1195,7 @@ describe('a pick made while earlier work is pending keeps what the screen shows'
       await grouped;
       expect(s()).toMatchObject({ canvasView: 'edit', selectedNodeId: CREATED_NODE, activeChapter: { node_id: 3 } });
 
-      // The Manuscript tab works in Text; Spread then shows the Part, as a pick on Spread does.
+      s().switchCanvasView(from);
       s().switchCanvasView('spread');
       await queue.drain();
       expect(s()).toMatchObject({ selectedNodeId: CREATED_NODE, chapterPreview: { node_id: CREATED_NODE } });
@@ -1166,6 +1204,7 @@ describe('a pick made while earlier work is pending keeps what the screen shows'
       s().switchCanvasView('edit');
       await queue.drain();
       s().setTextReadingBlock(s().projectGen, 3, 2);
+      s().switchCanvasView(from);
       s().switchCanvasView('spread');
       await queue.drain();
       expect(s()).toMatchObject({ selectedNodeId: CREATED_NODE, chapterPreview: { node_id: 3 } });

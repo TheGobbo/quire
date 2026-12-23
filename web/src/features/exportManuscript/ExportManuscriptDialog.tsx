@@ -89,14 +89,14 @@ export function ExportManuscriptDialog() {
     report: ManuscriptDownload;
   } | null>(null);
 
-  const noteRef = useRef<HTMLParagraphElement>(null);
+  const docxNote = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
-    if (formState.format !== 'docx' || !noteRef.current) return;
-    scrollElementIntoContainer(noteRef.current);
-    // On a short screen the focused format card and the note may not fit together.
-    const focused = noteRef.current.closest('[data-q-slot="options-sheet"]')?.querySelector(':focus-visible');
+    if (!docxNote.current) return;
+    scrollElementIntoContainer(docxNote.current);
+    // On a short screen the focused switch and the note may not fit together.
+    const focused = docxNote.current.closest('[data-q-slot="options-sheet"]')?.querySelector(':focus-visible');
     if (focused) scrollElementIntoContainer(focused);
-  }, [formState.format, formState.includeBookLayout, isPhone]);
+  }, [formState.includeBookLayout]);
 
   if (!open || !structure) return null;
 
@@ -151,9 +151,12 @@ export function ExportManuscriptDialog() {
     }
   };
 
-  const noteKey = format === 'docx' && currentState.includeBookLayout
-    ? 'exportManuscript.note.docxLayout'
-    : NOTE_KEY[format];
+  const docx = format === 'docx';
+  const bookLayout = docx && currentState.includeBookLayout;
+  const noteKey = bookLayout ? 'exportManuscript.note.docxLayout' : NOTE_KEY[format];
+  const layoutBook = bookLayout && currentState.scope === 'work' && volumes.length > 1
+    ? t('pane.volBadge', { id: volumes[0].volume_id })
+    : null;
 
   const sections = buildExportManuscriptSections({
     t,
@@ -166,10 +169,21 @@ export function ExportManuscriptDialog() {
     submitting,
     renderNotes: () => (
       <>
+        {docx && (
+          <span className="q-sr-only" role="status">
+            {t(bookLayout ? 'exportManuscript.status.docxLayout' : 'exportManuscript.status.docx')}
+          </span>
+        )}
         {noteKey && (
-          <p ref={noteRef} className={styles.transparencyNote} role="status" data-testid="export-manuscript-note">
-            {t(noteKey)}
-          </p>
+          <div
+            ref={docx ? docxNote : null}
+            className={styles.transparencyNote}
+            role={docx ? undefined : 'status'}
+            data-testid="export-manuscript-note"
+          >
+            {layoutBook && <p>{t('exportManuscript.note.docxFirstBook', { book: layoutBook })}</p>}
+            {t(noteKey).split('\n').map((paragraph) => <p key={paragraph}>{paragraph}</p>)}
+          </div>
         )}
         {textDraftCount > 0 && (
           <p className={styles.draftNotice} role="status" data-testid="export-manuscript-drafts-note">

@@ -216,14 +216,23 @@ describe('translated Studio catalogs', () => {
   });
 
   it('connects the DOCX option to the Format Guide and explains pagination in every locale', () => {
+    const updateMenu: Record<string, string> = {
+      en: 'Tools > Update > Indexes and Tables',
+      'pt-BR': 'Ferramentas > Atualizar > Índices e sumários',
+      es: 'Herramientas > Actualizar > Índices y tablas',
+      fr: 'Outils > Actualiser > Index et Tables',
+      de: 'Extras > Aktualisieren > Verzeichnisse',
+    };
     for (const [code, raw] of studio) {
       const catalog = raw as Record<string, string>;
-      expect(catalog['canvas.formatGuideEditableDetails'], code).toContain('{option}');
+      const guide = catalog['canvas.formatGuideEditableDetails'];
+      expect(guide, code).toContain('{option}');
+      expect(guide, code).toContain('Affinity Publisher');
       const note = catalog['exportManuscript.note.docxLayout'];
-      for (const name of ['.docx', 'Word', 'LibreOffice', 'Affinity', 'PDF']) {
+      for (const name of ['.docx', 'Word', 'LibreOffice', 'PDF', updateMenu[code]]) {
         expect(note, code).toContain(name);
       }
-      expect(note, code).toMatch(/ > .+ > /);
+      expect(note, code).not.toContain('Affinity');
       expect(catalog['exportManuscript.note.docx'], code).not.toContain(' > ');
     }
   });

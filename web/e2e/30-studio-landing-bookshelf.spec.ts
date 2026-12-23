@@ -13,6 +13,7 @@ import {
   readDraftMetas,
   seedBrowserShelfEntries,
   settleAnimations,
+  settleRibbon,
   TUTORIAL_STEP_COUNT,
   waitForDraftSaved,
 } from './helpers';
@@ -546,6 +547,35 @@ test.describe('Studio landing bookshelf', () => {
         else await expect(tip).toBeHidden();
       }
     }
+  });
+
+  test('a focused shelf label keeps its tooltip anchored when the title stays truncated on resize', async ({ page }) => {
+    await openStudio(page, DESKTOP);
+    const title = 'Observations at sunrise on the eastern shore of the Atlantic';
+    await saveBook(page, title, 1);
+    const card = page.getByRole('button', { name: title, exact: true });
+    const label = card.locator('[data-q-slot="filename"]');
+    const tip = page.getByTestId('hover-tooltip');
+    await page.mouse.move(1, 1);
+    await card.press('Shift+Tab');
+    await page.keyboard.press('Tab');
+
+    for (const viewport of [DESKTOP, COMPACT, DESKTOP]) {
+      await page.setViewportSize(viewport);
+      await expect(card).toBeFocused();
+      await expect(label).toHaveAttribute('data-q-tip', title);
+      await expect(tip).toHaveText(title);
+      await expect(tip).toBeInViewport({ ratio: 1 });
+      await expect.poll(async () => {
+        const box = (await label.boundingBox())!;
+        const hint = (await tip.boundingBox())!;
+        return Math.abs(box.x + box.width / 2 - hint.x - hint.width / 2);
+      }).toBeLessThanOrEqual(1);
+    }
+    await page.keyboard.press('Escape');
+    await page.setViewportSize(COMPACT);
+    await settleRibbon(page);
+    await expect(tip).toBeHidden();
   });
 
   test('chapter rows reveal the original title without adding a tab stop or hiding a distinguishing word', async ({ page }) => {

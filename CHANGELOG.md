@@ -45,10 +45,11 @@ into the release tag, which is where the GitHub release notes come from.
 - **Include book layout in a Word export.** Studio exports a clean, editable `.docx` by default. In
   Export, choose Word manuscript and turn on Include book layout to carry over chapter breaks,
   running heads, page numbers, contents and the book’s title, added, divider and end pages. MCP
-  `export_manuscript` takes `include_book_layout` for the same option. Word asks to update fields on
-  opening to fill in Contents page numbers. In LibreOffice, use Tools > Update > Indexes. Editors
-  reflow the text. Export a Reading PDF for the exact page breaks in Spread. On re-import, Quire
-  skips the pages and running heads it generated.
+  `export_manuscript` takes `include_book_layout` for the same option. For a project split into
+  several books, Full Book uses Book 1’s layout settings. If you include Contents, accept Word’s
+  prompt to update fields when you open the file to fill in page numbers. In LibreOffice, use
+  Tools > Update > Indexes and Tables. Both editors reflow the text. Export a Reading PDF for the
+  exact page breaks in Spread. On re-import, Quire skips the pages and running heads it generated.
 - **Word import keeps the paragraphs you set to the left.** Where their style is justified or centred, they
   lost that alignment when most of the document had it.
 - **Word import numbers lists and headings that use a named list style.** Those lists came in with bullets,

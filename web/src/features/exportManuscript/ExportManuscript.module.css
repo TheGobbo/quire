@@ -106,7 +106,8 @@
 }
 
 .transparencyNote {
-  margin: 0;
+  display: grid;
+  gap: var(--q-space-2);
   padding: var(--q-space-2) var(--q-space-3);
   border-radius: var(--q-radius-sm);
   border: 1px solid var(--q-border-subtle);
@@ -114,7 +115,10 @@
   color: var(--q-ink-secondary);
   font-size: var(--q-text-xs);
   line-height: 1.45;
-  white-space: pre-line;
+}
+
+.transparencyNote > p {
+  margin: 0;
 }
 
 .draftNotice {
