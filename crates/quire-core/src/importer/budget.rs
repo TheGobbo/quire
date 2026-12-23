@@ -209,7 +209,7 @@ impl ImportWarningLog {
 /// Incremental content budget shared across files/sections during manuscript import.
 /// Enforced during streaming parse so pathological inputs abort before accumulating
 /// gigabytes of `Block`/`Inline` AST nodes.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct ImportContentBudget {
     nodes: usize,
     blocks: usize,
@@ -310,38 +310,62 @@ impl ImportContentBudget {
         Ok(())
     }
 
-    /// Merges a worker's isolated per-chapter budget delta into `self` in deterministic spine
-    /// order, enforcing every cumulative limit identically to sequential parsing.
-    pub fn merge_delta(&mut self, delta: &Self) -> Result<(), ImportError> {
-        if delta.nodes > 0 {
-            self.add_nodes(delta.nodes)?;
+    /// Returns `true` when at least half of each primary AST/DOM budget remains available,
+    /// allowing bounded parallel spine chunking without risking aggregate over-allocation.
+    pub fn has_parallel_headroom(&self) -> bool {
+        self.xml_elements <= MAX_IMPORT_XML_ELEMENTS / 2
+            && self.text_bytes <= MAX_IMPORT_TEXT_BYTES / 2
+            && self.blocks <= MAX_IMPORT_BLOCKS / 2
+            && self.nodes <= MAX_IMPORT_NODES / 2
+            && self.words <= MAX_IMPORT_WORDS / 2
+            && self.inlines <= MAX_IMPORT_INLINES / 2
+    }
+
+    /// Merges a worker's consumption (measured relative to the `base` snapshot passed to the
+    /// worker) into `self` in deterministic spine order, enforcing every cumulative limit
+    /// identically to sequential parsing.
+    pub fn merge_since(&mut self, base: &Self, worker_end: &Self) -> Result<(), ImportError> {
+        let d_nodes = worker_end.nodes.saturating_sub(base.nodes);
+        let d_blocks = worker_end.blocks.saturating_sub(base.blocks);
+        let d_inlines = worker_end.inlines.saturating_sub(base.inlines);
+        let d_words = worker_end.words.saturating_sub(base.words);
+        let d_xml = worker_end.xml_elements.saturating_sub(base.xml_elements);
+        let d_text = worker_end.text_bytes.saturating_sub(base.text_bytes);
+        let d_spine = worker_end.spine_work.saturating_sub(base.spine_work);
+        let d_path = worker_end.path_work.saturating_sub(base.path_work);
+        let d_steps = worker_end.inline_steps.saturating_sub(base.inline_steps);
+        let d_css = worker_end
+            .complex_css_work
+            .saturating_sub(base.complex_css_work);
+        if d_nodes > 0 {
+            self.add_nodes(d_nodes)?;
         }
-        if delta.blocks > 0 {
-            self.add_blocks(delta.blocks)?;
+        if d_blocks > 0 {
+            self.add_blocks(d_blocks)?;
         }
-        if delta.inlines > 0 {
-            self.add_inlines(delta.inlines)?;
+        if d_inlines > 0 {
+            self.add_inlines(d_inlines)?;
         }
-        if delta.words > 0 {
-            self.add_words(delta.words)?;
+        if d_words > 0 {
+            self.add_words(d_words)?;
         }
-        if delta.xml_elements > 0 {
-            self.add_xml_elements(delta.xml_elements)?;
+        if d_xml > 0 {
+            self.add_xml_elements(d_xml)?;
         }
-        if delta.text_bytes > 0 {
-            self.add_text_bytes(delta.text_bytes)?;
+        if d_text > 0 {
+            self.add_text_bytes(d_text)?;
         }
-        if delta.spine_work > 0 {
-            self.add_spine_work(delta.spine_work)?;
+        if d_spine > 0 {
+            self.add_spine_work(d_spine)?;
         }
-        if delta.path_work > 0 {
-            self.add_path_work(delta.path_work)?;
+        if d_path > 0 {
+            self.add_path_work(d_path)?;
         }
-        if delta.inline_steps > 0 {
-            self.add_inline_steps(delta.inline_steps)?;
+        if d_steps > 0 {
+            self.add_inline_steps(d_steps)?;
         }
-        if delta.complex_css_work > 0 {
-            self.meter_complex_css(delta.complex_css_work);
+        if d_css > 0 {
+            self.meter_complex_css(d_css);
         }
         Ok(())
     }

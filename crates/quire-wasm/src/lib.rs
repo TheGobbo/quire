@@ -462,7 +462,8 @@ impl WasmQuireSession {
     pub fn new() -> Self {
         install_panic_hook();
         Self {
-            inner: QuireSession::new(),
+            inner: QuireSession::new()
+                .with_archive_total_limit(quire_core::policy::MAX_ARCHIVE_TOTAL_BYTES),
             last_imposed: None,
         }
     }
@@ -1289,7 +1290,8 @@ mod tests {
         drop(project);
 
         let mut session = WasmQuireSession {
-            inner: QuireSession::new(),
+            inner: QuireSession::new()
+                .with_archive_total_limit(quire_core::policy::MAX_ARCHIVE_TOTAL_BYTES),
             last_imposed: None,
         };
         session

@@ -4380,7 +4380,6 @@ fn toc_preview_image_diagnostics_and_missing_glyphs_cover_added_pages() {
 
 #[test]
 fn custom_asset_headroom_accounts_for_replacement_and_returns_project_archive_full() {
-    use quire_core::archive::MAX_ARCHIVE_TOTAL_BYTES;
     use quire_core::error::ErrorCode;
     use quire_core::model::{AddedPageKind, AddedPagePosition, AssetId};
 
@@ -4421,16 +4420,17 @@ fn custom_asset_headroom_accounts_for_replacement_and_returns_project_archive_fu
             .contains(&art_id)
     );
 
-    // Exceeding MAX_ARCHIVE_TOTAL_BYTES returns typed ErrorCode::ProjectArchiveFull.
+    // Exceeding the active runtime archive ceiling returns typed ErrorCode::ProjectArchiveFull.
+    let runtime_cap = quire_core::policy::runtime_max_archive_total_bytes();
     let err = sess
-        .check_custom_asset_headroom(&AssetId("new-huge".into()), MAX_ARCHIVE_TOTAL_BYTES + 1)
+        .check_custom_asset_headroom(&AssetId("new-huge".into()), runtime_cap + 1)
         .expect_err("over-cap asset must be rejected");
     assert_eq!(err.code(), ErrorCode::ProjectArchiveFull);
     assert!(matches!(err, SessionError::ProjectArchiveFull { .. }));
 
     // Replacing existing referenced asset subtracts its old bytes from headroom calculation.
     let err_same_cap = sess
-        .check_custom_asset_headroom(&art_id, MAX_ARCHIVE_TOTAL_BYTES)
+        .check_custom_asset_headroom(&art_id, runtime_cap)
         .expect_err("still exceeds cap because project JSON + base bytes > 0");
     assert_eq!(err_same_cap.code(), ErrorCode::ProjectArchiveFull);
     sess.check_custom_asset_headroom(&art_id, 8192)

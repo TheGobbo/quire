@@ -1,7 +1,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::fmt::Write as _;
 use std::fs::{self, OpenOptions};
-use std::io::Write as _;
+use std::io::{self, SeekFrom, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -87,6 +87,134 @@ fn store_full() -> HostOpError {
          session closes"
             .into(),
     )
+}
+
+#[derive(Debug)]
+enum BoundedOutputError {
+    FileLimit,
+    StoreFull,
+    LockPoisoned,
+}
+
+impl std::fmt::Display for BoundedOutputError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::FileLimit => write!(f, "artifact exceeds maximum size ({MAX_FILE_BYTES} bytes)"),
+            Self::StoreFull => write!(f, "temporary file storage is full"),
+            Self::LockPoisoned => write!(f, "file store lock poisoned"),
+        }
+    }
+}
+
+impl std::error::Error for BoundedOutputError {}
+
+/// Bounded `Write + Seek` file handle used by [`FileStore::put_output_from_writer`].
+///
+/// Tracks the file's written high-water mark, enforces `MAX_FILE_BYTES` BEFORE writing past the
+/// ceiling, incrementally reserves `FileStore::inflight_bytes` against `max_total_bytes`, and
+/// releases its reservation via `Drop` on error or panic.
+pub struct BoundedOutputWriter<'a> {
+    store: &'a FileStore,
+    file: fs::File,
+    pos: u64,
+    high_water: usize,
+    reserved: usize,
+    limit_error: Option<HostOpError>,
+}
+
+impl<'a> BoundedOutputWriter<'a> {
+    fn ensure_capacity(&mut self, needed_end: u64) -> io::Result<()> {
+        if needed_end > MAX_FILE_BYTES as u64 {
+            let err = HostOpError::invalid_input(format!(
+                "artifact exceeds maximum size ({MAX_FILE_BYTES} bytes)"
+            ));
+            self.limit_error = Some(err);
+            return Err(io::Error::other(BoundedOutputError::FileLimit));
+        }
+        let needed = needed_end as usize;
+        if needed <= self.reserved {
+            return Ok(());
+        }
+        // Reserve in 4 MiB quanta (clamped to MAX_FILE_BYTES) to avoid taking the store mutex
+        // on every small write while keeping over-reservation bounded.
+        const QUANTUM: usize = 4 * 1024 * 1024;
+        let target = needed.next_multiple_of(QUANTUM).min(MAX_FILE_BYTES);
+        let max_add = self.store.max_total_bytes.saturating_sub(self.reserved);
+        let desired_total = target
+            .min(self.reserved.saturating_add(max_add))
+            .max(needed);
+        let delta = desired_total.saturating_sub(self.reserved);
+        let mut evicted_paths = Vec::new();
+        {
+            let Ok(mut inner) = self.store.inner.lock() else {
+                self.limit_error = Some(HostOpError::io("file store lock poisoned"));
+                return Err(io::Error::other(BoundedOutputError::LockPoisoned));
+            };
+            evict_expired(&mut inner, Instant::now(), &mut evicted_paths);
+            let avail = self
+                .store
+                .max_total_bytes
+                .saturating_sub(inner.inflight_bytes);
+            if needed.saturating_sub(self.reserved) > avail {
+                drop(inner);
+                for path in &evicted_paths {
+                    let _ = fs::remove_file(path);
+                }
+                self.limit_error = Some(store_full());
+                return Err(io::Error::other(BoundedOutputError::StoreFull));
+            }
+            let grant = delta.min(avail);
+            inner.inflight_bytes = inner.inflight_bytes.saturating_add(grant);
+            self.reserved = self.reserved.saturating_add(grant);
+        }
+        for path in &evicted_paths {
+            let _ = fs::remove_file(path);
+        }
+        Ok(())
+    }
+
+    fn take_reserved(&mut self) -> usize {
+        std::mem::take(&mut self.reserved)
+    }
+}
+
+impl Drop for BoundedOutputWriter<'_> {
+    fn drop(&mut self) {
+        if self.reserved > 0
+            && let Ok(mut inner) = self.store.inner.lock()
+        {
+            inner.inflight_bytes = inner.inflight_bytes.saturating_sub(self.reserved);
+            self.reserved = 0;
+        }
+    }
+}
+
+impl io::Write for BoundedOutputWriter<'_> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let Some(next_end) = self.pos.checked_add(buf.len() as u64) else {
+            self.limit_error = Some(HostOpError::invalid_input(format!(
+                "artifact exceeds maximum size ({MAX_FILE_BYTES} bytes)"
+            )));
+            return Err(io::Error::other(BoundedOutputError::FileLimit));
+        };
+        self.ensure_capacity(next_end)?;
+        let n = self.file.write(buf)?;
+        self.pos = self.pos.saturating_add(n as u64);
+        self.high_water = self.high_water.max(self.pos as usize);
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.file.flush()
+    }
+}
+
+impl io::Seek for BoundedOutputWriter<'_> {
+    fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+        let next = self.file.seek(pos)?;
+        self.pos = next;
+        Ok(next)
+    }
 }
 
 impl FileStore {
@@ -200,12 +328,15 @@ impl FileStore {
 
     /// Streams a generated output artifact (such as a 1 GiB imposed PDF or signatures ZIP)
     /// directly into a private temporary file on disk without buffering the output in RAM.
+    ///
+    /// Enforces `MAX_FILE_BYTES` and `max_total_bytes` incrementally via [`BoundedOutputWriter`]
+    /// so runaway exports fail immediately instead of exhausting disk space.
     pub fn put_output_from_writer<T, E>(
         &self,
         session_id: &str,
         filename: &str,
         content_type: &str,
-        write_fn: impl FnOnce(&mut fs::File) -> Result<T, E>,
+        write_fn: impl FnOnce(&mut BoundedOutputWriter<'_>) -> Result<T, E>,
     ) -> Result<(String, StoredFile, T), StreamStoreError<E>> {
         self.ensure_root().map_err(StreamStoreError::Host)?;
         let safe_name = sanitize_download_filename(filename);
@@ -213,7 +344,7 @@ impl FileStore {
             .map_err(HostOpError::io)
             .map_err(StreamStoreError::Host)?;
         let disk_path = self.root.join(&token);
-        let mut file = OpenOptions::new()
+        let file = OpenOptions::new()
             .write(true)
             .read(true)
             .create_new(true)
@@ -234,26 +365,46 @@ impl FileStore {
         let mut temp_guard = TempFileGuard {
             path: Some(disk_path.clone()),
         };
-        let value = match write_fn(&mut file) {
+        let mut bounded = BoundedOutputWriter {
+            store: self,
+            file,
+            pos: 0,
+            high_water: 0,
+            reserved: 0,
+            limit_error: None,
+        };
+        let value = match write_fn(&mut bounded) {
             Ok(v) => v,
             Err(err) => {
-                drop(file);
+                let host_err = bounded.limit_error.take();
+                drop(bounded);
+                if let Some(limit_err) = host_err {
+                    return Err(StreamStoreError::Host(limit_err));
+                }
                 return Err(StreamStoreError::Source(err));
             }
         };
-        let meta = file.metadata().map_err(|e| {
+        if let Some(limit_err) = bounded.limit_error.take() {
+            drop(bounded);
+            return Err(StreamStoreError::Host(limit_err));
+        }
+        let meta = bounded.file.metadata().map_err(|e| {
             StreamStoreError::Host(HostOpError::io(format!("stat output file: {e}")))
         })?;
-        drop(file);
+        let reserved = bounded.take_reserved();
+        drop(bounded);
         let written = usize::try_from(meta.len()).unwrap_or(usize::MAX);
         if written > MAX_FILE_BYTES {
+            if let Ok(mut inner) = self.inner.lock() {
+                inner.inflight_bytes = inner.inflight_bytes.saturating_sub(reserved);
+            }
             return Err(StreamStoreError::Host(HostOpError::invalid_input(format!(
                 "artifact exceeds maximum size ({} bytes)",
                 MAX_FILE_BYTES
             ))));
         }
         let (tok, stored) = self
-            .commit_stored_file(
+            .commit_stored_file_with_inflight(
                 token,
                 StoredFile {
                     session_id: session_id.to_string(),
@@ -264,6 +415,7 @@ impl FileStore {
                     created_at: Instant::now(),
                     role: FileRole::Output { fetched: false },
                 },
+                reserved,
             )
             .map_err(StreamStoreError::Host)?;
         temp_guard.path = None;
@@ -1809,5 +1961,51 @@ mod tests {
         prune_stale_temp_dirs(store.root_dir());
         assert!(!live.exists());
         let _ = fs::remove_dir_all(&unlocked_fresh);
+    }
+
+    #[test]
+    fn bounded_output_writer_rejects_mid_stream_and_releases_inflight_reservation() {
+        let store = FileStore::with_limits(8, 32 * 1024).unwrap();
+        let mut chunks_written = 0usize;
+        let Err(err) = store.put_output_from_writer::<(), std::io::Error>(
+            "sess-1",
+            "oversize.zip",
+            "application/zip",
+            |w| {
+                let chunk = vec![0xABu8; 8 * 1024];
+                for _ in 0..16 {
+                    w.write_all(&chunk)?;
+                    chunks_written += 1;
+                }
+                Ok(())
+            },
+        ) else {
+            panic!("stream exceeding store total budget must fail mid-write");
+        };
+        assert!(
+            matches!(err, StreamStoreError::Host(HostOpError::Busy(_))),
+            "expected Busy store-full error, got: {err:?}"
+        );
+        assert!(
+            chunks_written <= 4,
+            "must stop before exceeding 32 KiB store cap (wrote {chunks_written} x 8 KiB chunks)"
+        );
+        assert_eq!(
+            store.inflight_bytes(),
+            0,
+            "failed streaming output must release all inflight bytes via RAII"
+        );
+        // No leaked temporary files remain on disk (only .owner.lock).
+        let remaining: Vec<_> = fs::read_dir(store.root_dir())
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name() != OWNER_LOCK_FILE)
+            .collect();
+        assert!(
+            remaining.is_empty(),
+            "failed streaming output must delete its temp file, found {} files",
+            remaining.len()
+        );
+        store.cleanup();
     }
 }

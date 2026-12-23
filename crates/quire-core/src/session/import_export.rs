@@ -246,7 +246,7 @@ impl ExportFontOptions {
             include_bundled_fonts: false,
             skip_bundled_default_in_system: true,
             initial_projected_bytes,
-            max_total_bytes: MAX_ARCHIVE_TOTAL_BYTES,
+            max_total_bytes: crate::policy::runtime_max_archive_total_bytes(),
             for_typst_bundle: false,
         }
     }
@@ -1524,7 +1524,7 @@ impl QuireSession {
             cache.sync_gen(self.work_gen);
             cache.work_json_bytes
         });
-        let (cap, computed_work_bytes) = EditCapacity::project_with_work_bytes(
+        let (cap, computed_work_bytes) = EditCapacity::project_with_work_bytes_and_limit(
             project,
             volumes,
             &assets,
@@ -1532,6 +1532,7 @@ impl QuireSession {
             exclusions,
             asset_bytes.saturating_add(font_bytes),
             cached_work_bytes,
+            self.archive_total_limit_bytes,
         );
         if let Some(work_bytes) = computed_work_bytes
             && cached_work_bytes.is_none()

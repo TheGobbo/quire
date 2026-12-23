@@ -23,7 +23,6 @@ const CHECKPOINT_WINDOW: usize = 8;
 const AUTO_TAG: &str = "auto";
 const MAX_COVER_CACHE_ENTRIES: usize = 64;
 static SLUG_FALLBACK_SEQ: AtomicU64 = AtomicU64::new(1);
-static STAGING_SEQ: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BookshelfEntry {
@@ -140,18 +139,33 @@ impl Drop for StagedTempArchive {
     }
 }
 
-type CoverCacheEntry = (u64, u128, Option<Vec<u8>>);
+#[derive(Clone, PartialEq, Eq)]
+struct CoverCacheKey {
+    book_key: String,
+    len: u64,
+    mtime_ns: u128,
+    #[cfg(unix)]
+    dev_ino: (u64, u64),
+}
+
+struct CoverCacheEntry {
+    key: CoverCacheKey,
+    png: Option<Vec<u8>>,
+}
 
 /// Persistent `.quire`-backed local Bookshelf bound to an injected root directory.
 pub struct BookshelfStore {
     root: PathBuf,
+    cover_epoch: AtomicU64,
     cover_cache: Mutex<HashMap<String, CoverCacheEntry>>,
 }
 
 impl BookshelfStore {
     pub fn new(root: PathBuf) -> Self {
+        sweep_abandoned_staging(&root);
         Self {
             root,
+            cover_epoch: AtomicU64::new(0),
             cover_cache: Mutex::new(HashMap::new()),
         }
     }
@@ -190,10 +204,8 @@ impl BookshelfStore {
         }
         fs::create_dir_all(&self.root)
             .map_err(|e| HostOpError::io(format!("create bookshelf dir: {e}")))?;
-        let seq = STAGING_SEQ.fetch_add(1, Ordering::Relaxed);
-        let staged_path = self
-            .root
-            .join(format!(".stage-{}-{seq}.quire", std::process::id()));
+        let token = generate_opaque_token().map_err(HostOpError::io)?;
+        let staged_path = self.root.join(format!(".stage-{token}.quire"));
         let mut staged_file = OpenOptions::new()
             .write(true)
             .read(true)
@@ -203,6 +215,9 @@ impl BookshelfStore {
         let _stage_guard = StagedTempArchive {
             path: staged_path.clone(),
         };
+        // Hold an exclusive lock on the staging file while writing so a sibling process sweeping
+        // abandoned `.stage-*.quire` files on startup never unlinks an in-flight save.
+        let _ = staged_file.try_lock();
         {
             let mut writer = BufWriter::with_capacity(64 * 1024, &mut staged_file);
             session
@@ -255,6 +270,7 @@ impl BookshelfStore {
             now_unix,
             expected,
         )?;
+        self.cover_epoch.fetch_add(1, Ordering::AcqRel);
         if let Ok(mut cache) = self.cover_cache.lock() {
             cache.remove(&entry.project_id);
         }
@@ -352,46 +368,74 @@ impl BookshelfStore {
     }
 
     /// Seek the cover inside the saved archive without opening a live project or loading
-    /// the manuscript and its other images. Results are cached in memory keyed by
-    /// `current.quire`'s `(len, mtime)` so repeated Landing loads serve thumbnails in O(1).
+    /// the manuscript and its other images. Results are cached in memory keyed by book identity,
+    /// file size, modification timestamp, and (on Unix) device/inode so repeated Landing loads
+    /// serve thumbnails in O(1) without serving stale artwork after overwrites or concurrent saves.
     pub fn cover(
         &self,
         project_id: &str,
         book_key: Option<&str>,
     ) -> Result<Option<Vec<u8>>, HostOpError> {
         validate_slug_id(project_id, "project_id")?;
+        let epoch_before = self.cover_epoch.load(Ordering::Acquire);
         let opened = {
             let _guard = self.lock(File::lock_shared)?;
-            if book_key.is_some() {
-                checked_book_key(&self.root, project_id, book_key)?;
-            }
+            let resolved_book_key = checked_book_key(&self.root, project_id, book_key)?;
             let path = self.root.join(project_id).join("current.quire");
-            File::open(path).ok().and_then(|file| {
-                let meta = file.metadata().ok()?;
-                let mtime_ns = meta
-                    .modified()
-                    .ok()
-                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                    .map_or(0, |d| d.as_nanos());
-                Some((file, meta.len(), mtime_ns))
+            File::open(path).ok().map(|file| {
+                let cache_key = (|| {
+                    let meta = file.metadata().ok()?;
+                    let mtime_ns = meta
+                        .modified()
+                        .ok()?
+                        .duration_since(UNIX_EPOCH)
+                        .ok()?
+                        .as_nanos();
+                    #[cfg(unix)]
+                    let dev_ino = {
+                        use std::os::unix::fs::MetadataExt;
+                        (meta.dev(), meta.ino())
+                    };
+                    Some(CoverCacheKey {
+                        book_key: resolved_book_key.unwrap_or_default(),
+                        len: meta.len(),
+                        mtime_ns,
+                        #[cfg(unix)]
+                        dev_ino,
+                    })
+                })();
+                (file, cache_key)
             })
         };
-        let Some((file, len, mtime_ns)) = opened else {
+        let Some((file, cache_key)) = opened else {
             return Ok(None);
         };
-        if let Ok(cache) = self.cover_cache.lock()
-            && let Some((c_len, c_mtime, cached)) = cache.get(project_id)
-            && *c_len == len
-            && *c_mtime == mtime_ns
+        if let Some(ref key) = cache_key
+            && let Ok(cache) = self.cover_cache.lock()
+            && let Some(entry) = cache.get(project_id)
+            && entry.key == *key
         {
-            return Ok(cached.clone());
+            return Ok(entry.png.clone());
         }
         let png = quire_core::archive::shelf_cover_png(file);
-        if let Ok(mut cache) = self.cover_cache.lock() {
-            if cache.len() >= MAX_COVER_CACHE_ENTRIES && !cache.contains_key(project_id) {
-                cache.clear();
+        if let Some(key) = cache_key
+            && self.cover_epoch.load(Ordering::Acquire) == epoch_before
+            && let Ok(mut cache) = self.cover_cache.lock()
+        {
+            // Re-verify epoch under the cache lock so a concurrent save/delete cannot be
+            // overwritten by an older cover decode finishing late.
+            if self.cover_epoch.load(Ordering::Acquire) == epoch_before {
+                if cache.len() >= MAX_COVER_CACHE_ENTRIES && !cache.contains_key(project_id) {
+                    cache.clear();
+                }
+                cache.insert(
+                    project_id.to_owned(),
+                    CoverCacheEntry {
+                        key,
+                        png: png.clone(),
+                    },
+                );
             }
-            cache.insert(project_id.to_owned(), (len, mtime_ns, png.clone()));
         }
         Ok(png)
     }
@@ -402,10 +446,42 @@ impl BookshelfStore {
             checked_book_key(&self.root, project_id, book_key)?;
         }
         let deleted = delete_from_bookshelf_in(&self.root, project_id)?;
-        if deleted && let Ok(mut cache) = self.cover_cache.lock() {
-            cache.remove(project_id);
+        if deleted {
+            self.cover_epoch.fetch_add(1, Ordering::AcqRel);
+            if let Ok(mut cache) = self.cover_cache.lock() {
+                cache.remove(project_id);
+            }
         }
         Ok(deleted)
+    }
+}
+
+/// Removes orphaned `.stage-*.quire` temp files left behind by a crashed save.
+/// Skips any staging file currently locked by an active concurrent save.
+fn sweep_abandoned_staging(root: &Path) {
+    let Ok(entries) = fs::read_dir(root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if !name.starts_with(".stage-") || !name.ends_with(".quire") {
+            continue;
+        }
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if !meta.file_type().is_file() {
+            continue;
+        }
+        if let Ok(file) = OpenOptions::new().write(true).open(&path)
+            && file.try_lock().is_ok()
+        {
+            drop(file);
+            let _ = fs::remove_file(&path);
+        }
     }
 }
 
@@ -1923,6 +1999,46 @@ mod tests {
             v2
         );
 
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn startup_sweeps_abandoned_staging_files_and_keeps_live_locked_ones() {
+        let root = std::env::temp_dir().join(format!(
+            "quire-bookshelf-stage-sweep-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+
+        let abandoned = root.join(".stage-deadbeef.quire");
+        fs::write(&abandoned, b"abandoned").unwrap();
+
+        let live = root.join(".stage-live1234.quire");
+        let live_file = OpenOptions::new()
+            .write(true)
+            .read(true)
+            .create_new(true)
+            .open(&live)
+            .unwrap();
+        live_file.try_lock().unwrap();
+
+        let _store = BookshelfStore::new(root.clone());
+        assert!(
+            !abandoned.exists(),
+            "abandoned unlocked .stage-*.quire must be removed at startup"
+        );
+        assert!(
+            live.exists(),
+            "actively locked .stage-*.quire must survive startup sweep"
+        );
+
+        drop(live_file);
+        let _store2 = BookshelfStore::new(root.clone());
+        assert!(
+            !live.exists(),
+            "released staging file must be swept on subsequent startup"
+        );
         let _ = fs::remove_dir_all(&root);
     }
 }

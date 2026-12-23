@@ -787,6 +787,8 @@ fn prepare_sheets_overlay<'a>(
         let (off_x, off_y) = spec.side_offset_mm(side.is_back);
         let (off_x, off_y) = (off_x * MM_TO_PT, off_y * MM_TO_PT);
 
+        // Each side's translation acts in its own upright reading frame
+        // (+X right, +Y up when viewing that side upright).
         ops.push_str("q\n");
         if rotate_180 {
             let _ = writeln!(
@@ -805,6 +807,7 @@ fn prepare_sheets_overlay<'a>(
             };
             let f = &forms_by_source[&src_idx];
 
+            // Keep /PL and /PR names for Folio (preserves clean readability and test compatibility).
             let xobj_name = if spec.format == ImpositionFormat::Folio {
                 if cell.col == 0 {
                     "PL".to_string()
@@ -829,6 +832,8 @@ fn prepare_sheets_overlay<'a>(
             let clip_x = placed.clip_x * MM_TO_PT;
             let clip_y = placed.clip_y * MM_TO_PT;
             let [a, b, c, d, tx, ty] = placement_matrix(turns, scale * f.source.unit, w, h);
+            // Decimal Display preserves nonzero coefficients at every scale; fixed precision can
+            // round a large source's transform to zero.
             let _ = writeln!(
                 ops,
                 "q {clip_x:.4} {clip_y:.4} {cell_w:.4} {cell_h:.4} re W n {a} {b} {c} {d} {} {} cm /{xobj_name} Do Q",
@@ -837,6 +842,9 @@ fn prepare_sheets_overlay<'a>(
             );
         }
 
+        // Vector print marks (fold ticks, trim corner ticks, spine bounds, stepped collation,
+        // sewing stations) use the document's modal reference dimensions (`ref_placed_w/h`) so
+        // mixed-page-size PDFs keep consistent marks across every sheet and signature.
         draw_print_marks(
             &mut ops,
             &job.guides.spec,

@@ -1722,7 +1722,7 @@ impl QuireSession {
                 && new_text
                     .as_ref()
                     .is_some_and(|s| s.len() <= crate::edit::MAX_MARKUP_BYTES);
-            let (mut edit_res, did_text_change, capacity, block_json_delta) = self
+            let ((mut edit_res, did_text_change, capacity, block_json_delta), verified) = self
                 .checked_text_edit_with_cache_mode(
                     false,
                     true,
@@ -1732,16 +1732,12 @@ impl QuireSession {
                         let ProjectSource::Literary(work) = &mut project.source else {
                             unreachable!("editable work checked")
                         };
-                        let before_block_bytes = work
-                            .find_node(node_id)
-                            .and_then(|n| n.blocks.get(block_index))
-                            .map(json_bytes);
                         let value = if std::mem::take(&mut retry_possible) {
                             new_text.clone()
                         } else {
                             new_text.take()
                         };
-                        let (report, changed) = edit_block_text_with_detail(
+                        let (report, changed, growth) = edit_block_text_with_detail(
                             work,
                             &project.image_overrides,
                             node_id,
@@ -1751,24 +1747,12 @@ impl QuireSession {
                             align,
                             &mut capacity,
                         )?;
-                        let delta = if report.changed {
-                            let after_block_bytes = work
-                                .find_node(node_id)
-                                .and_then(|n| n.blocks.get(block_index))
-                                .map(json_bytes);
-                            match (before_block_bytes, after_block_bytes) {
-                                (Some(before), Some(after)) => Some(after - before),
-                                _ => None,
-                            }
-                        } else {
-                            Some(0)
-                        };
-                        Ok(((report, changed, capacity, delta), false))
+                        Ok(((report, changed, capacity, Some(growth)), false))
                     },
                 )?;
             text_changed = did_text_change;
             if edit_res.changed {
-                self.invalidate_node_metrics(node_id, block_json_delta);
+                self.invalidate_node_metrics(node_id, block_json_delta, verified);
                 self.invalidate_compiled_all();
                 // Only previously embedded fallback families can change the required files.
                 if self.archive_fonts.is_empty() {
@@ -2182,7 +2166,6 @@ impl QuireSession {
         };
         #[cfg(not(target_arch = "wasm32"))]
         {
-            use rayon::prelude::*;
             let uncached: Vec<&Asset> = if let Some(ids) = replacements {
                 ids.iter()
                     .filter_map(|id| work.assets.get(id))
@@ -2199,9 +2182,15 @@ impl QuireSession {
                     .collect()
             };
             if uncached.len() > 1 {
-                uncached.par_iter().for_each(|asset| {
-                    let _ = asset.cached_intrinsic_dims();
-                });
+                let parallel = self.memory_profile != crate::typeset::MemoryProfile::LowMemory;
+                let _ = crate::images::par_map_rgba_budgeted(
+                    uncached,
+                    parallel,
+                    |asset| crate::images::estimate_decoded_rgba_bytes(asset),
+                    |asset| {
+                        let _ = asset.cached_intrinsic_dims();
+                    },
+                );
             }
         }
         if let Some(ids) = replacements {

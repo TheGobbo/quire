@@ -679,7 +679,7 @@ pub(crate) struct SourceObjects {
 }
 
 impl SourceObjects {
-    fn capture(doc: &Document) -> Self {
+    pub(crate) fn capture(doc: &Document) -> Self {
         // ISO 32000-1 §12.7.2. Retaining /AcroForm itself would also retain fields
         // and page references outside the requested signature.
         let needs_appearances = doc

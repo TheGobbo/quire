@@ -2732,7 +2732,7 @@ fn replace_text_enforces_whole_project_archive_growth_budget() {
         }],
         ..Work::default()
     };
-    let tight_overhead = crate::policy::MAX_ARCHIVE_TOTAL_BYTES - 50_000;
+    let tight_overhead = crate::policy::runtime_max_archive_total_bytes() - 50_000;
     let err = replace_text_with_budget(
         &mut small_work,
         &mut BTreeMap::new(),
@@ -3129,7 +3129,7 @@ fn shared_caption_copies_check_capacity_and_archive_growth_before_any_edits() {
                 let extra = if overflow {
                     0
                 } else {
-                    crate::policy::MAX_ARCHIVE_TOTAL_BYTES - 1
+                    crate::policy::runtime_max_archive_total_bytes() - 1
                 };
                 let scope = Some(&[NodeId(2)][..]);
                 let err = if smart {

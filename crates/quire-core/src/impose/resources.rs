@@ -8,10 +8,14 @@
 //! 117 MiB -> 1.84 GiB across 15 signatures).
 //!
 //! Invariant: we scan every `/Name` token appearing in the page's decoded `/Contents` stream(s)
-//! and transitively across referenced Form XObjects, Type3 `/CharProcs`, Tiling Patterns, and
-//! printable annotation appearance streams, bounded by `MAX_PAGE_CONTENT_DECOMPRESS_BYTES`. If
-//! any stream fails to decode or exceeds the decompression budget, we fail open and return the
-//! unmodified `/Resources` so no visible ink, font, or color space is ever dropped.
+//! and transitively across referenced Form XObjects, Type3 `/CharProcs`, Tiling Patterns,
+//! `/ExtGState` `/SMask` groups, and printable annotation appearance streams, bounded by
+//! `MAX_PAGE_CONTENT_DECOMPRESS_BYTES`. `/ColorSpace` and `/ProcSet` are preserved untouched so
+//! implicit default color spaces (`/DefaultGray`, `/DefaultRGB`, `/DefaultCMYK`) and color-space
+//! names referenced from image/shading dictionaries are never dropped. If any stream fails to
+//! decode, exceeds the decompression budget, contains unsupported syntax (such as inline images
+//! `BI .. ID .. EI` or unterminated strings), or has an unresolved reference, we fail open and
+//! return `None` so the unmodified `/Resources` stays intact and no visible ink or color is lost.
 
 use std::collections::{HashSet, VecDeque};
 
@@ -21,13 +25,16 @@ use crate::pdf::SourceObjects;
 use crate::pdf::contents::decode_stream_bounded;
 use crate::policy::MAX_PAGE_CONTENT_DECOMPRESS_BYTES;
 
-const RESOURCE_SUBDICT_KEYS: &[&[u8]] = &[
+/// Resource sub-dictionaries whose entries are invoked only via explicit `/Name` tokens in
+/// content streams (or transitively from scanned child streams). `/ColorSpace` is intentionally
+/// excluded so implicit `/DefaultGray`/`/DefaultRGB`/`/DefaultCMYK` and image-dict `/ColorSpace`
+/// name lookups are always preserved.
+const PRUNABLE_SUBDICT_KEYS: &[&[u8]] = &[
     b"XObject",
     b"Font",
     b"ExtGState",
     b"Pattern",
     b"Shading",
-    b"ColorSpace",
     b"Properties",
 ];
 
@@ -35,8 +42,8 @@ const RESOURCE_SUBDICT_KEYS: &[&[u8]] = &[
 /// streams and `extra_streams` (e.g., flattened annotation appearance streams).
 ///
 /// Returns `Some(Object::Dictionary(pruned))` when every inspected content stream decoded cleanly
-/// and pruning removed at least one unused entry; returns `None` to signal the caller to keep
-/// `resources_obj` untouched (fail-open).
+/// and pruning removed enough unreferenced bulk to justify rewriting; returns `None` to signal the
+/// caller to keep `resources_obj` untouched (fail-open).
 pub(crate) fn prune_shared_page_resources(
     doc: &Document,
     page_id: ObjectId,
@@ -47,9 +54,9 @@ pub(crate) fn prune_shared_page_resources(
     let (_, res_val) = doc.dereference(resources_obj).ok()?;
     let res_dict = res_val.as_dict().ok()?;
 
-    // Quick check: only prune when at least one resource sub-dictionary holds > 1 entry.
+    // Quick check: only prune when at least one prunable sub-dictionary holds > 1 entry.
     let mut total_entries = 0usize;
-    for &cat in RESOURCE_SUBDICT_KEYS {
+    for &cat in PRUNABLE_SUBDICT_KEYS {
         if let Ok(sub) = res_dict.get(cat)
             && let Ok((_, Object::Dictionary(d))) = doc.dereference(sub)
         {
@@ -65,7 +72,7 @@ pub(crate) fn prune_shared_page_resources(
     let mut visited_streams: HashSet<ObjectId> = HashSet::new();
     let mut pending_streams: VecDeque<ObjectId> = VecDeque::new();
 
-    // 1. Scan the page's own /Contents streams.
+    // 1. Scan the page's own /Contents streams. Any broken reference fails open (`return None`).
     fn resolve_content<'a>(
         doc: &'a Document,
         objects: &SourceObjects,
@@ -80,18 +87,17 @@ pub(crate) fn prune_shared_page_resources(
     }
     let page_dict = doc.get_dictionary(page_id).ok()?;
     if let Ok(contents_obj) = page_dict.get(b"Contents") {
-        match resolve_content(doc, objects, contents_obj) {
-            Some((_, Object::Null)) | None => {}
-            Some((opt_id, Object::Stream(st))) => {
+        match resolve_content(doc, objects, contents_obj)? {
+            (_, Object::Null) => {}
+            (opt_id, Object::Stream(st)) => {
                 if let Some(id) = opt_id {
                     visited_streams.insert(id);
                 }
                 scan_stream_bytes(doc, st, &mut budget, &mut used_names)?;
             }
-            Some((_, Object::Array(items))) => {
+            (_, Object::Array(items)) => {
                 for item in items {
-                    let Some((opt_id, Object::Stream(st))) = resolve_content(doc, objects, item)
-                    else {
+                    let (opt_id, Object::Stream(st)) = resolve_content(doc, objects, item)? else {
                         // Unexpected/corrupt member -> fail open.
                         return None;
                     };
@@ -113,9 +119,10 @@ pub(crate) fn prune_shared_page_resources(
         pending_streams.push_back(id);
     }
 
-    // 3. Fixed-point closure: if a referenced XObject (Form), Pattern (Tiling), or Type3 Font
-    //    (/CharProcs) lacks its own complete /Resources (or shares the page's), scan its stream(s)
-    //    too so transitive resource names stay retained.
+    // 3. Fixed-point closure: if a referenced XObject (Form), Pattern (Tiling), Type3 Font
+    //    (/CharProcs), or ExtGState (/SMask -> /G) lacks its own `/Resources` (missing or null),
+    //    scan its stream(s) too so transitive resource names stay retained. Any unresolved
+    //    reference fails open (`return None`).
     let mut scanned_resource_entries: HashSet<(u8, Vec<u8>)> = HashSet::new();
     loop {
         // Drain any pending indirect streams first.
@@ -134,49 +141,61 @@ pub(crate) fn prune_shared_page_resources(
         for name in snapshot {
             // Check XObjects (Form XObjects).
             if scanned_resource_entries.insert((0, name.clone()))
-                && let Some(obj) = lookup_resource_entry(doc, res_dict, b"XObject", &name)
-                && let Ok((opt_id, Object::Stream(st))) = doc.dereference(obj)
-                && st.dict.get(b"Subtype").and_then(Object::as_name).ok() == Some(b"Form")
-                && !st.dict.has(b"Resources")
+                && let Some(obj) = lookup_resource_entry(doc, res_dict, b"XObject", &name)?
             {
-                if let Some(id) = opt_id {
-                    if !visited_streams.contains(&id) {
-                        pending_streams.push_back(id);
+                let (opt_id, target) = doc.dereference(obj).ok()?;
+                if let Object::Stream(st) = target
+                    && deref_optional_name(doc, &st.dict, b"Subtype")?.as_deref() == Some(b"Form")
+                    && !has_own_resources(doc, &st.dict)?
+                {
+                    if let Some(id) = opt_id {
+                        if !visited_streams.contains(&id) {
+                            pending_streams.push_back(id);
+                            added_work = true;
+                        }
+                    } else {
+                        scan_stream_bytes(doc, st, &mut budget, &mut used_names)?;
                         added_work = true;
                     }
-                } else {
-                    scan_stream_bytes(doc, st, &mut budget, &mut used_names)?;
-                    added_work = true;
                 }
             }
             // Check Tiling Patterns (PatternType 1).
             if scanned_resource_entries.insert((1, name.clone()))
-                && let Some(obj) = lookup_resource_entry(doc, res_dict, b"Pattern", &name)
-                && let Ok((opt_id, Object::Stream(st))) = doc.dereference(obj)
-                && st.dict.get(b"PatternType").and_then(Object::as_i64).ok() == Some(1)
-                && !st.dict.has(b"Resources")
+                && let Some(obj) = lookup_resource_entry(doc, res_dict, b"Pattern", &name)?
             {
-                if let Some(id) = opt_id {
-                    if !visited_streams.contains(&id) {
-                        pending_streams.push_back(id);
+                let (opt_id, target) = doc.dereference(obj).ok()?;
+                if let Object::Stream(st) = target
+                    && deref_optional_i64(doc, &st.dict, b"PatternType")? == Some(1)
+                    && !has_own_resources(doc, &st.dict)?
+                {
+                    if let Some(id) = opt_id {
+                        if !visited_streams.contains(&id) {
+                            pending_streams.push_back(id);
+                            added_work = true;
+                        }
+                    } else {
+                        scan_stream_bytes(doc, st, &mut budget, &mut used_names)?;
                         added_work = true;
                     }
-                } else {
-                    scan_stream_bytes(doc, st, &mut budget, &mut used_names)?;
-                    added_work = true;
                 }
             }
             // Check Type3 Fonts (/CharProcs).
             if scanned_resource_entries.insert((2, name.clone()))
-                && let Some(obj) = lookup_resource_entry(doc, res_dict, b"Font", &name)
-                && let Ok((_, Object::Dictionary(fdict))) = doc.dereference(obj)
-                && fdict.get(b"Subtype").and_then(Object::as_name).ok() == Some(b"Type3")
-                && !fdict.has(b"Resources")
-                && let Ok(cp_obj) = fdict.get(b"CharProcs")
-                && let Ok((_, Object::Dictionary(cp_dict))) = doc.dereference(cp_obj)
+                && let Some(obj) = lookup_resource_entry(doc, res_dict, b"Font", &name)?
             {
-                for (_, glyph_ref) in cp_dict.iter() {
-                    if let Ok((opt_id, Object::Stream(st))) = doc.dereference(glyph_ref) {
+                let (_, target) = doc.dereference(obj).ok()?;
+                if let Object::Dictionary(fdict) = target
+                    && deref_optional_name(doc, fdict, b"Subtype")?.as_deref() == Some(b"Type3")
+                    && !has_own_resources(doc, fdict)?
+                {
+                    let cp_obj = fdict.get(b"CharProcs").ok()?;
+                    let (_, Object::Dictionary(cp_dict)) = doc.dereference(cp_obj).ok()? else {
+                        return None;
+                    };
+                    for (_, glyph_ref) in cp_dict.iter() {
+                        let (opt_id, Object::Stream(st)) = doc.dereference(glyph_ref).ok()? else {
+                            return None;
+                        };
                         if let Some(id) = opt_id {
                             if !visited_streams.contains(&id) {
                                 pending_streams.push_back(id);
@@ -189,13 +208,43 @@ pub(crate) fn prune_shared_page_resources(
                     }
                 }
             }
+            // Check ExtGState soft-mask transparency groups (`/SMask << /G <Form> >>`).
+            if scanned_resource_entries.insert((3, name.clone()))
+                && let Some(obj) = lookup_resource_entry(doc, res_dict, b"ExtGState", &name)?
+            {
+                let (_, target) = doc.dereference(obj).ok()?;
+                if let Object::Dictionary(gs_dict) = target
+                    && let Ok(smask_obj) = gs_dict.get(b"SMask")
+                {
+                    let (_, smask_val) = doc.dereference(smask_obj).ok()?;
+                    if let Object::Dictionary(smask_dict) = smask_val
+                        && let Ok(g_obj) = smask_dict.get(b"G")
+                    {
+                        let (opt_id, Object::Stream(st)) = doc.dereference(g_obj).ok()? else {
+                            return None;
+                        };
+                        if !has_own_resources(doc, &st.dict)? {
+                            if let Some(id) = opt_id {
+                                if !visited_streams.contains(&id) {
+                                    pending_streams.push_back(id);
+                                    added_work = true;
+                                }
+                            } else {
+                                scan_stream_bytes(doc, st, &mut budget, &mut used_names)?;
+                                added_work = true;
+                            }
+                        }
+                    }
+                }
+            }
         }
         if !added_work && pending_streams.is_empty() {
             break;
         }
     }
 
-    // 4. Construct pruned /Resources dictionary keeping only used entries.
+    // 4. Construct pruned /Resources dictionary keeping only used entries in prunable categories
+    //    while preserving `/ColorSpace`, `/ProcSet`, and any non-standard keys untouched.
     //    Only rewrite the shared dictionary when pruning actually sheds meaningful bulk (>= 4 KiB
     //    of unreferenced indirect streams or >= 16 dropped entries), so tiny shared/sentinel
     //    resource dictionaries stay shared by reference and preserve pre-existing names.
@@ -206,7 +255,7 @@ pub(crate) fn prune_shared_page_resources(
     let mut dropped_entries = 0usize;
     let mut dropped_stream_bytes = 0usize;
     for (k, v) in res_dict.iter() {
-        if RESOURCE_SUBDICT_KEYS.contains(&k.as_slice()) {
+        if PRUNABLE_SUBDICT_KEYS.contains(&k.as_slice()) {
             let Ok((_, Object::Dictionary(sub_dict))) = doc.dereference(v) else {
                 pruned.set(k.clone(), v.clone());
                 continue;
@@ -227,7 +276,7 @@ pub(crate) fn prune_shared_page_resources(
                 pruned.set(k.clone(), Object::Dictionary(filtered));
             }
         } else {
-            // Preserve /ProcSet and any non-standard keys untouched.
+            // Preserve /ColorSpace, /ProcSet, and any non-standard keys untouched.
             pruned.set(k.clone(), v.clone());
         }
     }
@@ -235,6 +284,45 @@ pub(crate) fn prune_shared_page_resources(
     (dropped_entries >= MIN_PRUNE_DROPPED_ENTRIES
         || dropped_stream_bytes >= MIN_PRUNE_DROPPED_STREAM_BYTES)
         .then_some(Object::Dictionary(pruned))
+}
+
+fn deref_optional_name(doc: &Document, dict: &Dictionary, key: &[u8]) -> Option<Option<Vec<u8>>> {
+    let Ok(val) = dict.get(key) else {
+        return Some(None);
+    };
+    let (_, resolved) = doc.dereference(val).ok()?;
+    match resolved {
+        Object::Name(n) => Some(Some(n.clone())),
+        Object::Null => Some(None),
+        _ => None,
+    }
+}
+
+fn deref_optional_i64(doc: &Document, dict: &Dictionary, key: &[u8]) -> Option<Option<i64>> {
+    let Ok(val) = dict.get(key) else {
+        return Some(None);
+    };
+    let (_, resolved) = doc.dereference(val).ok()?;
+    match resolved {
+        Object::Integer(n) => Some(Some(*n)),
+        Object::Null => Some(None),
+        _ => None,
+    }
+}
+
+/// Returns `Some(true)` when `dict` defines a non-null `/Resources` dictionary of its own,
+/// `Some(false)` when `/Resources` is absent or null (so it inherits the enclosing page's
+/// `/Resources`), and `None` when `/Resources` is malformed or dangling (fail-open).
+fn has_own_resources(doc: &Document, dict: &Dictionary) -> Option<bool> {
+    let Ok(val) = dict.get(b"Resources") else {
+        return Some(false);
+    };
+    let (_, resolved) = doc.dereference(val).ok()?;
+    match resolved {
+        Object::Null => Some(false),
+        Object::Dictionary(_) => Some(true),
+        _ => None,
+    }
 }
 
 fn estimate_resource_stream_bytes(doc: &Document, obj: &Object) -> usize {
@@ -269,17 +357,23 @@ fn estimate_resource_stream_bytes(doc: &Document, obj: &Object) -> usize {
     }
 }
 
+/// Looks up `name` in `res_dict[category]`. Returns `None` (fail open) if the category sub-dict
+/// exists as a dangling/non-dictionary object; returns `Some(None)` if absent.
 fn lookup_resource_entry<'a>(
     doc: &'a Document,
     res_dict: &'a Dictionary,
     category: &[u8],
     name: &[u8],
-) -> Option<&'a Object> {
-    let sub = res_dict.get(category).ok()?;
-    let (_, Object::Dictionary(d)) = doc.dereference(sub).ok()? else {
-        return None;
+) -> Option<Option<&'a Object>> {
+    let Ok(sub) = res_dict.get(category) else {
+        return Some(None);
     };
-    d.get(name).ok()
+    let (_, resolved) = doc.dereference(sub).ok()?;
+    match resolved {
+        Object::Null => Some(None),
+        Object::Dictionary(d) => Some(d.get(name).ok()),
+        _ => None,
+    }
 }
 
 fn scan_stream_bytes(
@@ -290,13 +384,19 @@ fn scan_stream_bytes(
 ) -> Option<()> {
     let decoded = decode_stream_bounded(doc, stream, *budget)?;
     *budget = budget.saturating_sub(decoded.len());
-    scan_pdf_names(&decoded, out);
+    if !scan_pdf_names(&decoded, out) {
+        return None;
+    }
     Some(())
 }
 
 /// Scans a decoded PDF content stream and extracts every `/Name` token (decoding `#XX` hex
 /// escapes per ISO 32000-1 §7.3.5), skipping comments and string literals.
-fn scan_pdf_names(bytes: &[u8], out: &mut HashSet<Vec<u8>>) {
+///
+/// Returns `false` (triggering fail-open in the caller) if the stream contains unsupported
+/// inline-image syntax (`BI`), or an unterminated literal/hex string so arbitrary binary bytes
+/// can never hide subsequent resource references.
+fn scan_pdf_names(bytes: &[u8], out: &mut HashSet<Vec<u8>>) -> bool {
     let len = bytes.len();
     let mut i = 0usize;
     while i < len {
@@ -314,7 +414,12 @@ fn scan_pdf_names(bytes: &[u8], out: &mut HashSet<Vec<u8>>) {
                 let mut depth = 1usize;
                 while i < len && depth > 0 {
                     match bytes[i] {
-                        b'\\' => i = (i + 2).min(len),
+                        b'\\' => {
+                            if i + 1 >= len {
+                                return false;
+                            }
+                            i += 2;
+                        }
                         b'(' => {
                             depth += 1;
                             i += 1;
@@ -326,16 +431,23 @@ fn scan_pdf_names(bytes: &[u8], out: &mut HashSet<Vec<u8>>) {
                         _ => i += 1,
                     }
                 }
+                if depth != 0 {
+                    return false;
+                }
             }
-            b'<' if i + 1 < len && bytes[i + 1] != b'<' => {
+            b'<' if i + 1 < len && bytes[i + 1] == b'<' => {
+                i += 2;
+            }
+            b'<' => {
                 // Hex string literal `<...>` (not dictionary `<<`).
                 i += 1;
                 while i < len && bytes[i] != b'>' {
                     i += 1;
                 }
-                if i < len {
-                    i += 1;
+                if i >= len {
+                    return false;
                 }
+                i += 1;
             }
             b'/' => {
                 i += 1;
@@ -352,9 +464,22 @@ fn scan_pdf_names(bytes: &[u8], out: &mut HashSet<Vec<u8>>) {
                     }
                 }
             }
+            b if !is_pdf_ws_or_delim(b) => {
+                let start = i;
+                i += 1;
+                while i < len && !is_pdf_ws_or_delim(bytes[i]) {
+                    i += 1;
+                }
+                // Inline image operator (`BI .. ID <arbitrary binary bytes> EI`): fail open so
+                // raw pixel bytes (such as `0x28` '(') are never misread as PDF syntax.
+                if &bytes[start..i] == b"BI" {
+                    return false;
+                }
+            }
             _ => i += 1,
         }
     }
+    true
 }
 
 fn is_pdf_ws_or_delim(b: u8) -> bool {
@@ -408,16 +533,186 @@ fn unescape_pdf_name(raw: &[u8]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use lopdf::{Dictionary, Object, Stream, dictionary};
 
     #[test]
     fn name_scanner_skips_strings_and_comments_and_decodes_hex_escapes() {
         let stream = b"q % /IgnoredComment\n(Text with /NotAName \\) still) Tj\n/F#31 12 Tf /Im0 Do /GS1 gs Q\n";
         let mut names = HashSet::new();
-        scan_pdf_names(stream, &mut names);
+        assert!(scan_pdf_names(stream, &mut names));
         assert!(names.contains(b"F1".as_slice()));
         assert!(names.contains(b"Im0".as_slice()));
         assert!(names.contains(b"GS1".as_slice()));
         assert!(!names.contains(b"IgnoredComment".as_slice()));
         assert!(!names.contains(b"NotAName".as_slice()));
+    }
+
+    #[test]
+    fn name_scanner_fails_open_on_inline_image_and_unterminated_strings() {
+        let mut names = HashSet::new();
+        assert!(!scan_pdf_names(
+            b"q BI /W 1 /H 1 /BPC 8 /CS /G ID ( EI Q\nBT /F1 12 Tf (PRINT ME) Tj ET",
+            &mut names,
+        ));
+        assert!(!scan_pdf_names(b"q BI/W 1/H 1 ID ( EI Q", &mut names));
+        assert!(!scan_pdf_names(b"BT (unterminated /F1", &mut names));
+        assert!(!scan_pdf_names(b"BT <4142 /F1", &mut names));
+        // Identifiers containing "BI" as a substring are normal tokens, not the BI operator.
+        assert!(scan_pdf_names(b"/BI0 Do BIT /F1 12 Tf", &mut names));
+        assert!(names.contains(b"F1".as_slice()));
+    }
+
+    fn make_base_doc_with_unused_image() -> (Document, ObjectId, ObjectId, ObjectId) {
+        let mut doc = Document::with_version("1.5");
+        let font_id = doc.add_object(dictionary! {
+            "Type" => "Font",
+            "Subtype" => "Type1",
+            "BaseFont" => "Helvetica",
+        });
+        let unused_img_id = doc.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Image",
+                "Width" => 10,
+                "Height" => 10,
+            },
+            vec![0xAA; 6000],
+        ));
+        let pages_id = doc.new_object_id();
+        (doc, font_id, unused_img_id, pages_id)
+    }
+
+    #[test]
+    fn pruning_fails_open_on_inline_image_preserving_following_font() {
+        let (mut doc, font_id, unused_img_id, pages_id) = make_base_doc_with_unused_image();
+        let content_id = doc.add_object(Stream::new(
+            Dictionary::new(),
+            b"q BI /W 1 /H 1 /BPC 8 /CS /G ID ( EI Q\nBT /F1 12 Tf 40 80 Td (PRINT ME) Tj ET"
+                .to_vec(),
+        ));
+        let res_id = doc.add_object(dictionary! {
+            "Font" => dictionary! { "F1" => font_id },
+            "XObject" => dictionary! { "Unused" => unused_img_id },
+        });
+        let page_id = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "Contents" => content_id,
+            "Resources" => res_id,
+        });
+        doc.objects.insert(
+            pages_id,
+            Object::Dictionary(
+                dictionary! { "Type" => "Pages", "Kids" => vec![page_id.into()], "Count" => 1 },
+            ),
+        );
+        let objects = SourceObjects::capture(&doc);
+        assert!(
+            prune_shared_page_resources(&doc, page_id, &Object::Reference(res_id), &[], &objects)
+                .is_none(),
+            "inline image content must fail open and keep unmodified /Resources"
+        );
+    }
+
+    #[test]
+    fn pruning_tracks_form_xobjects_with_indirect_subtype_or_null_resources() {
+        for use_null_resources in [false, true] {
+            let (mut doc, font_id, unused_img_id, pages_id) = make_base_doc_with_unused_image();
+            let subtype_id = doc.add_object(Object::Name(b"Form".to_vec()));
+            let mut form_dict = dictionary! {
+                "Type" => "XObject",
+                "Subtype" => subtype_id,
+                "BBox" => vec![0.into(), 0.into(), 100.into(), 100.into()],
+            };
+            if use_null_resources {
+                form_dict.set("Resources", Object::Null);
+            }
+            let form_id = doc.add_object(Stream::new(
+                form_dict,
+                b"BT /F1 12 Tf (HELLO) Tj ET".to_vec(),
+            ));
+            let content_id = doc.add_object(Stream::new(Dictionary::new(), b"/Fm0 Do".to_vec()));
+            let res_id = doc.add_object(dictionary! {
+                "Font" => dictionary! { "F1" => font_id },
+                "XObject" => dictionary! { "Fm0" => form_id, "Unused" => unused_img_id },
+            });
+            let page_id = doc.add_object(dictionary! {
+                "Type" => "Page",
+                "Parent" => pages_id,
+                "Contents" => content_id,
+                "Resources" => res_id,
+            });
+            doc.objects.insert(
+                pages_id,
+                Object::Dictionary(
+                    dictionary! { "Type" => "Pages", "Kids" => vec![page_id.into()], "Count" => 1 },
+                ),
+            );
+            let objects = SourceObjects::capture(&doc);
+            let pruned = prune_shared_page_resources(
+                &doc,
+                page_id,
+                &Object::Reference(res_id),
+                &[],
+                &objects,
+            )
+            .expect("unused 6 KiB image should trigger pruning");
+            let pruned_dict = pruned.as_dict().unwrap();
+            let fonts = pruned_dict.get(b"Font").unwrap().as_dict().unwrap();
+            assert!(
+                fonts.has(b"F1"),
+                "Form XObject font /F1 must be retained (null_resources={use_null_resources})"
+            );
+            let xobjs = pruned_dict.get(b"XObject").unwrap().as_dict().unwrap();
+            assert!(xobjs.has(b"Fm0"));
+            assert!(!xobjs.has(b"Unused"));
+        }
+    }
+
+    #[test]
+    fn pruning_preserves_colorspace_subdict_including_default_rgb() {
+        let (mut doc, font_id, unused_img_id, pages_id) = make_base_doc_with_unused_image();
+        let cal_rgb = Object::Array(vec![
+            Object::Name(b"CalRGB".to_vec()),
+            Object::Dictionary(dictionary! {
+                "WhitePoint" => vec![0.9505.into(), 1.0.into(), 1.089.into()],
+            }),
+        ]);
+        let content_id = doc.add_object(Stream::new(
+            Dictionary::new(),
+            b"0.2 0.4 0.6 rg 10 10 80 80 re f BT /F1 12 Tf (OK) Tj ET".to_vec(),
+        ));
+        let res_id = doc.add_object(dictionary! {
+            "Font" => dictionary! { "F1" => font_id },
+            "XObject" => dictionary! { "Unused" => unused_img_id },
+            "ColorSpace" => dictionary! { "DefaultRGB" => cal_rgb },
+        });
+        let page_id = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "Contents" => content_id,
+            "Resources" => res_id,
+        });
+        doc.objects.insert(
+            pages_id,
+            Object::Dictionary(
+                dictionary! { "Type" => "Pages", "Kids" => vec![page_id.into()], "Count" => 1 },
+            ),
+        );
+        let objects = SourceObjects::capture(&doc);
+        let pruned =
+            prune_shared_page_resources(&doc, page_id, &Object::Reference(res_id), &[], &objects)
+                .expect("unused 6 KiB image should trigger pruning");
+        let cs = pruned
+            .as_dict()
+            .unwrap()
+            .get(b"ColorSpace")
+            .unwrap()
+            .as_dict()
+            .unwrap();
+        assert!(
+            cs.has(b"DefaultRGB"),
+            "/ColorSpace including implicit /DefaultRGB must never be pruned"
+        );
     }
 }

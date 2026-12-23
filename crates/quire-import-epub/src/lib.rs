@@ -227,6 +227,12 @@ impl EpubImporter {
 
         #[cfg(not(target_arch = "wasm32"))]
         const PARALLEL_SPINE_CHUNK: usize = 128;
+        // Cap aggregate raw XHTML bytes in flight across one parallel chunk to 8 MiB. Since even
+        // the smallest XML tag (`<a>`) is >= 3 bytes, 8 MiB bounds total DOM elements across all
+        // workers combined to <= ~2.8M (well under the 5M book cap) while keeping typical 3,000-ch
+        // books (~12 KiB/ch -> ~1.5 MiB per 128-ch chunk) at full parallelism.
+        #[cfg(not(target_arch = "wasm32"))]
+        const MAX_PARALLEL_CHUNK_BYTES: usize = 8 * 1024 * 1024;
         #[cfg(not(target_arch = "wasm32"))]
         struct PreparsedSlot {
             read_bytes: usize,
@@ -235,94 +241,118 @@ impl EpubImporter {
         #[cfg(not(target_arch = "wasm32"))]
         let parallel_enabled = !has_drm_encryption && opf.spine.len() >= 16;
         #[cfg(not(target_arch = "wasm32"))]
-        let mut chunk_start = 0usize;
+        let mut active_chunk_start = 0usize;
+        #[cfg(not(target_arch = "wasm32"))]
+        let mut next_chunk_start = 0usize;
+        #[cfg(not(target_arch = "wasm32"))]
+        let mut chunk_base_budget = ImportContentBudget::new();
         #[cfg(not(target_arch = "wasm32"))]
         let mut chunk_slots: Vec<Option<PreparsedSlot>> = Vec::new();
 
         for (spine_idx, idref) in opf.spine.iter().enumerate() {
             #[cfg(not(target_arch = "wasm32"))]
-            if parallel_enabled && spine_idx == chunk_start {
-                use rayon::prelude::*;
-                let chunk_end = (chunk_start + PARALLEL_SPINE_CHUNK).min(opf.spine.len());
-                let chunk_len = chunk_end - chunk_start;
-                let mut jobs: Vec<(usize, &str, String, Vec<u8>)> = Vec::with_capacity(chunk_len);
-                let mut chunk_seen_paths: HashSet<&str> = HashSet::with_capacity(chunk_len);
-                let mut probe_zip_budget = ZipBudget {
-                    remaining_total: budget.remaining_total,
-                    max_total_bytes: budget.max_total_bytes,
-                    max_entry_bytes: budget.max_entry_bytes,
-                };
-                for (offset, chunk_idref) in opf.spine[chunk_start..chunk_end].iter().enumerate() {
-                    let Some(c_item) = opf.manifest.get(chunk_idref) else {
-                        continue;
-                    };
-                    if !is_xhtml_media_type(&c_item.media_type)
-                        || opf.nav_path.as_deref() == Some(c_item.path.as_str())
-                        || missing_spine_paths.contains(c_item.path.as_str())
-                        || cross_file_footnotes.is_tracked(&c_item.path)
-                        || zip_index.resolve(&c_item.path).is_none()
-                        || !chunk_seen_paths.insert(c_item.path.as_str())
-                    {
-                        continue;
-                    }
-                    let c_toc = toc_plan.files.get(c_item.path.as_str());
-                    if c_toc.is_some_and(|f| !f.has_unfragmented_toc) {
-                        continue;
-                    }
-                    let mut entry_bytes = Vec::new();
-                    if read_zip_into(
-                        &mut archive,
-                        &zip_index,
-                        &c_item.path,
-                        &mut entry_bytes,
-                        &mut probe_zip_budget,
-                    )
-                    .is_err()
-                    {
-                        break;
-                    }
-                    jobs.push((
-                        offset,
-                        c_item.path.as_str(),
-                        parent_dir(&c_item.path),
-                        entry_bytes,
-                    ));
-                }
-                let book_title_ref = work.metadata.title.as_str();
-                let manifest_css_ref = &css_styles.rules;
-                let toc_files_ref = &toc_plan.files;
-                let parsed_jobs: Vec<(usize, PreparsedSlot)> = jobs
-                    .into_par_iter()
-                    .map(|(offset, path, file_dir, entry_bytes)| {
-                        let read_bytes = entry_bytes.len();
-                        let c_toc = toc_files_ref.get(path);
-                        let has_unfrag = c_toc.is_some_and(|f| f.has_unfragmented_toc);
-                        let use_frag = c_toc.is_some_and(|f| !f.frag_splits.is_empty());
-                        let result = preparse_spine_chapter(
-                            entry_bytes,
-                            path,
-                            &file_dir,
-                            SectionToc {
-                                default_title: c_toc.map_or("", |f| f.default_title),
-                                book_title: book_title_ref,
-                                has_multiple_spine_files,
-                                fragment_splits: c_toc.map(|f| &f.frag_splits).filter(|_| use_frag),
-                                has_unfragmented_toc: has_unfrag,
-                                allow_leading_continuation: false,
-                                skip_reading_system_navs: false,
-                            },
-                            manifest_css_ref,
-                            opf_is_rtl,
-                        );
-                        (offset, PreparsedSlot { read_bytes, result })
-                    })
-                    .collect();
+            if parallel_enabled && spine_idx == next_chunk_start {
                 chunk_slots.clear();
-                chunk_slots.resize_with(chunk_len, || None);
-                for (offset, slot) in parsed_jobs {
-                    chunk_slots[offset] = Some(slot);
+                active_chunk_start = spine_idx;
+                if content_budget.has_parallel_headroom() {
+                    use rayon::prelude::*;
+                    let max_chunk_end = (spine_idx + PARALLEL_SPINE_CHUNK).min(opf.spine.len());
+                    let mut jobs: Vec<(usize, &str, String, Vec<u8>)> = Vec::new();
+                    let mut chunk_seen_paths: HashSet<&str> = HashSet::new();
+                    let mut chunk_raw_bytes = 0usize;
+                    let mut actual_chunk_end = spine_idx;
+                    let mut probe_zip_budget = ZipBudget {
+                        remaining_total: budget.remaining_total,
+                        max_total_bytes: budget.max_total_bytes,
+                        max_entry_bytes: budget.max_entry_bytes,
+                    };
+                    for (offset, chunk_idref) in
+                        opf.spine[spine_idx..max_chunk_end].iter().enumerate()
+                    {
+                        actual_chunk_end = spine_idx + offset + 1;
+                        let Some(c_item) = opf.manifest.get(chunk_idref) else {
+                            continue;
+                        };
+                        if !is_xhtml_media_type(&c_item.media_type)
+                            || opf.nav_path.as_deref() == Some(c_item.path.as_str())
+                            || missing_spine_paths.contains(c_item.path.as_str())
+                            || cross_file_footnotes.is_tracked(&c_item.path)
+                            || zip_index.resolve(&c_item.path).is_none()
+                            || !chunk_seen_paths.insert(c_item.path.as_str())
+                        {
+                            continue;
+                        }
+                        let c_toc = toc_plan.files.get(c_item.path.as_str());
+                        if c_toc.is_some_and(|f| !f.has_unfragmented_toc) {
+                            continue;
+                        }
+                        let mut entry_bytes = Vec::new();
+                        if read_zip_into(
+                            &mut archive,
+                            &zip_index,
+                            &c_item.path,
+                            &mut entry_bytes,
+                            &mut probe_zip_budget,
+                        )
+                        .is_err()
+                        {
+                            break;
+                        }
+                        chunk_raw_bytes = chunk_raw_bytes.saturating_add(entry_bytes.len());
+                        jobs.push((
+                            offset,
+                            c_item.path.as_str(),
+                            parent_dir(&c_item.path),
+                            entry_bytes,
+                        ));
+                        if chunk_raw_bytes >= MAX_PARALLEL_CHUNK_BYTES {
+                            break;
+                        }
+                    }
+                    let chunk_len = actual_chunk_end - spine_idx;
+                    chunk_base_budget = content_budget.clone();
+                    let base_budget_ref = &chunk_base_budget;
+                    let book_title_ref = work.metadata.title.as_str();
+                    let manifest_css_ref = &css_styles.rules;
+                    let toc_files_ref = &toc_plan.files;
+                    let parsed_jobs: Vec<(usize, PreparsedSlot)> = jobs
+                        .into_par_iter()
+                        .map(|(offset, path, file_dir, entry_bytes)| {
+                            let read_bytes = entry_bytes.len();
+                            let c_toc = toc_files_ref.get(path);
+                            let has_unfrag = c_toc.is_some_and(|f| f.has_unfragmented_toc);
+                            let use_frag = c_toc.is_some_and(|f| !f.frag_splits.is_empty());
+                            let result = preparse_spine_chapter(
+                                entry_bytes,
+                                path,
+                                &file_dir,
+                                SectionToc {
+                                    default_title: c_toc.map_or("", |f| f.default_title),
+                                    book_title: book_title_ref,
+                                    has_multiple_spine_files,
+                                    fragment_splits: c_toc
+                                        .map(|f| &f.frag_splits)
+                                        .filter(|_| use_frag),
+                                    has_unfragmented_toc: has_unfrag,
+                                    allow_leading_continuation: false,
+                                    skip_reading_system_navs: false,
+                                },
+                                manifest_css_ref,
+                                opf_is_rtl,
+                                base_budget_ref,
+                            );
+                            (offset, PreparsedSlot { read_bytes, result })
+                        })
+                        .collect();
+                    chunk_slots.resize_with(chunk_len, || None);
+                    for (offset, slot) in parsed_jobs {
+                        chunk_slots[offset] = Some(slot);
+                    }
+                    next_chunk_start = actual_chunk_end;
+                } else {
+                    // Tight remaining book budget: finish sequentially for exact per-element accounting.
+                    next_chunk_start = opf.spine.len();
                 }
-                chunk_start = chunk_end;
             }
             let Some(item) = opf.manifest.get(idref) else {
                 if let Some(remote_href) = opf.remote_manifest_ids.get(idref) {
@@ -366,8 +396,8 @@ impl EpubImporter {
             let (pre_lowered, pre_scanned) = {
                 let mut pre_lowered = None;
                 let mut pre_scanned = None;
-                let preparsed_slot = if parallel_enabled {
-                    let slot_idx = spine_idx % PARALLEL_SPINE_CHUNK;
+                let preparsed_slot = if parallel_enabled && !chunk_slots.is_empty() {
+                    let slot_idx = spine_idx.saturating_sub(active_chunk_start);
                     chunk_slots.get_mut(slot_idx).and_then(Option::take)
                 } else {
                     None
@@ -385,7 +415,7 @@ impl EpubImporter {
                     }
                     budget.remaining_total -= pre.read_bytes;
                     let (preparsed_doc, local_budget, local_warnings) = pre.result?;
-                    content_budget.merge_delta(&local_budget)?;
+                    content_budget.merge_since(&chunk_base_budget, &local_budget)?;
                     import_warnings.merge_from(local_warnings, None);
                     match preparsed_doc {
                         PreparsedSpineDoc::Lowered { sections, meta } => {

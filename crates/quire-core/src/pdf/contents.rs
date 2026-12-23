@@ -280,6 +280,7 @@ pub(crate) fn page_stream_borrowed<'a>(
         )));
     };
     if streams.peek().is_none() {
+        // Keep compressed bytes and their original decoding metadata intact without re-encoding.
         let mut dict = Dictionary::new();
         for key in [b"Filter".as_slice(), b"DecodeParms"] {
             if let Ok(value) = first.dict.get(key) {
@@ -292,6 +293,8 @@ pub(crate) fn page_stream_borrowed<'a>(
         });
     }
 
+    // ISO 32000-1 Table 30 permits a stream boundary between any two tokens, even between
+    // operands and their operator. Keep one graphics state and the source order across members.
     let mut merged = Vec::new();
     let mut budget = MAX_PAGE_CONTENT_DECOMPRESS_BYTES;
     let mut skipped = 0;
@@ -309,6 +312,8 @@ pub(crate) fn page_stream_borrowed<'a>(
                 return Err(ImposeError::PageContentLimit { page: number });
             }
             Err(_) => {
+                // Charge the largest decoded prefix observed so a repeated broken member cannot
+                // repeatedly inflate up to the full page limit.
                 budget -= peak;
                 skipped += 1;
             }

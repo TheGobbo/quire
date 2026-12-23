@@ -1467,6 +1467,72 @@ pub fn validate_image_intrinsic_dims(
     validate_raster(mime, bytes).map_err(|e| e.to_string())
 }
 
+/// Estimates the peak decoded RGBA buffer footprint of `asset` using only header probing
+/// (falling back to 64 MiB for unknown payloads) so parallel native image loops can bound
+/// simultaneous decoded pixel memory instead of multiplying peak RAM by CPU core count.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn estimate_decoded_rgba_bytes(asset: &Asset) -> usize {
+    const FALLBACK_BYTES: usize = 64 * 1024 * 1024;
+    if asset.mime.eq_ignore_ascii_case("image/svg+xml") {
+        return asset.bytes.len().saturating_mul(4).max(1024 * 1024);
+    }
+    match probe_image_intrinsic_dims(&asset.mime, &asset.bytes) {
+        Ok(dims) => dims
+            .raster_px()
+            .map(|(w, h)| (w as usize).saturating_mul(h as usize).saturating_mul(4))
+            .unwrap_or(FALLBACK_BYTES),
+        Err(_) => FALLBACK_BYTES,
+    }
+}
+
+/// Runs `work` over `items` in parallel batches bounded by an estimated aggregate decoded-RGBA
+/// byte ceiling (`256 MiB` per batch), or strictly sequentially when `parallel` is `false`
+/// (e.g. under `MemoryProfile::LowMemory`).
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn par_map_rgba_budgeted<T, R, W, F>(
+    items: Vec<T>,
+    parallel: bool,
+    weight_of: W,
+    work: F,
+) -> Vec<R>
+where
+    T: Send,
+    R: Send,
+    W: Fn(&T) -> usize,
+    F: Fn(T) -> R + Sync,
+{
+    const MAX_CONCURRENT_RGBA_BYTES: usize = 256 * 1024 * 1024;
+    if !parallel || items.len() <= 1 {
+        return items.into_iter().map(work).collect();
+    }
+    use rayon::prelude::*;
+    let mut out = Vec::with_capacity(items.len());
+    let mut batch: Vec<T> = Vec::new();
+    let mut batch_bytes = 0usize;
+    for item in items {
+        let w = weight_of(&item);
+        if !batch.is_empty() && batch_bytes.saturating_add(w) > MAX_CONCURRENT_RGBA_BYTES {
+            let chunk = std::mem::take(&mut batch);
+            if chunk.len() == 1 {
+                out.extend(chunk.into_iter().map(&work));
+            } else {
+                out.par_extend(chunk.into_par_iter().map(&work));
+            }
+            batch_bytes = 0;
+        }
+        batch_bytes = batch_bytes.saturating_add(w);
+        batch.push(item);
+    }
+    if !batch.is_empty() {
+        if batch.len() == 1 {
+            out.extend(batch.into_iter().map(&work));
+        } else {
+            out.par_extend(batch.into_par_iter().map(&work));
+        }
+    }
+    out
+}
+
 /// Verifies that raw image bytes can actually be decoded cleanly (catching truncated PNGs,
 /// garbage JPEGs, unsupported CMYK JPEGs, and malformed SVGs before Typst compile).
 /// Returns `Ok(Some((w, h)))` for valid raster images, `Ok(None)` for valid SVG, or `Err(reason)`.

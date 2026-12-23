@@ -108,6 +108,16 @@ impl<'a> PdfOverlay<'a> {
         version: &str,
         out: &mut W,
     ) -> Result<(), ImposeError> {
+        self.write_to_with_base_offset(trailer, version, out, 0)
+    }
+
+    fn write_to_with_base_offset<W: Write>(
+        &self,
+        trailer: &Dictionary,
+        version: &str,
+        out: &mut W,
+        initial_offset: u64,
+    ) -> Result<(), ImposeError> {
         let mut remap: HashMap<ObjectId, u32> = HashMap::with_capacity(256);
         let mut order: Vec<ObjectId> = Vec::with_capacity(256);
         let mut queue: VecDeque<ObjectId> = VecDeque::with_capacity(256);
@@ -120,6 +130,7 @@ impl<'a> PdfOverlay<'a> {
             enqueue_object_refs(v, &mut queue, 0);
         }
 
+        let mut estimated_stream_bytes = initial_offset;
         while let Some(id) = queue.pop_front() {
             if remap.contains_key(&id) {
                 continue;
@@ -133,8 +144,16 @@ impl<'a> PdfOverlay<'a> {
             remap.insert(id, new_num);
             order.push(id);
             match resolved {
-                ResolvedObj::Object(obj) => enqueue_object_refs(obj, &mut queue, 0),
-                ResolvedObj::BorrowedStream { dict, .. } => {
+                ResolvedObj::Object(obj) => {
+                    if let Object::Stream(st) = obj {
+                        estimated_stream_bytes =
+                            estimated_stream_bytes.saturating_add(st.content.len() as u64);
+                    }
+                    enqueue_object_refs(obj, &mut queue, 0);
+                }
+                ResolvedObj::BorrowedStream { dict, content } => {
+                    estimated_stream_bytes =
+                        estimated_stream_bytes.saturating_add(content.len() as u64);
                     for (_, v) in dict.iter() {
                         enqueue_object_refs(v, &mut queue, 0);
                     }
@@ -142,8 +161,15 @@ impl<'a> PdfOverlay<'a> {
             }
         }
 
-        let pdf_version = if version.is_empty() { "1.5" } else { version };
-        let mut w = CountingWriter::new(out);
+        // Cross-reference streams (used when offsets exceed the 10-digit classic XRef ceiling of
+        // 9.31 GiB) require PDF 1.5+. Bump the declared header only when output can approach it.
+        let pdf_version =
+            if version.is_empty() || (estimated_stream_bytes > 9_000_000_000 && version < "1.5") {
+                "1.5"
+            } else {
+                version
+            };
+        let mut w = CountingWriter::with_base_offset(out, initial_offset);
         w.write_all(b"%PDF-")?;
         w.write_all(pdf_version.as_bytes())?;
         w.write_all(b"\n%\xE2\xE3\xCF\xD3\n")?;
@@ -317,8 +343,8 @@ struct CountingWriter<W> {
 }
 
 impl<W: Write> CountingWriter<W> {
-    fn new(inner: W) -> Self {
-        Self { inner, pos: 0 }
+    fn with_base_offset(inner: W, pos: u64) -> Self {
+        Self { inner, pos }
     }
 }
 
@@ -571,5 +597,108 @@ mod tests {
         )
         .unwrap();
         assert_eq!(out, b"(Hello \\(world\\) \\\\ \\r\\n end)");
+    }
+
+    #[test]
+    fn xref_switches_from_classic_table_to_pdf15_stream_across_ten_digit_boundary() {
+        let mut base = Document::with_version("1.4");
+        let pages_id = base.new_object_id();
+        let page_id = base.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => Object::Reference(pages_id),
+            "MediaBox" => vec![0.into(), 0.into(), 200.into(), 300.into()],
+        });
+        base.objects.insert(
+            pages_id,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Kids" => vec![Object::Reference(page_id)],
+                "Count" => 1,
+            }),
+        );
+        let catalog_id = base.add_object(dictionary! {
+            "Type" => "Catalog",
+            "Pages" => Object::Reference(pages_id),
+        });
+        base.trailer.set("Root", Object::Reference(catalog_id));
+        base.trailer.set(
+            "ID",
+            Object::Array(vec![
+                Object::String(b"01234567".to_vec(), StringFormat::Hexadecimal),
+                Object::String(b"89abcdef".to_vec(), StringFormat::Hexadecimal),
+            ]),
+        );
+
+        let overlay = PdfOverlay::new(&base);
+
+        // Below 10-digit threshold -> classic xref table, keeps declared PDF 1.4.
+        let mut classic = Vec::new();
+        overlay
+            .write_to_with_base_offset(&base.trailer, &base.version, &mut classic, 0)
+            .unwrap();
+        let classic_str = String::from_utf8_lossy(&classic);
+        assert!(classic_str.starts_with("%PDF-1.4\n"));
+        assert!(classic_str.contains("\nxref\n0 4\n"));
+        assert!(classic_str.contains("/Size 4"));
+        assert!(classic_str.contains("/Root 1 0 R"));
+        assert!(classic_str.contains("/ID["));
+
+        // Past 10-digit threshold (9_999_999_999) -> PDF 1.5 XRef stream with 8-byte u64 offsets.
+        let base_off: u64 = 10_000_000_000;
+        let mut stream_out = Vec::new();
+        overlay
+            .write_to_with_base_offset(&base.trailer, &base.version, &mut stream_out, base_off)
+            .unwrap();
+        let stream_str = String::from_utf8_lossy(&stream_out);
+        assert!(
+            stream_str.starts_with("%PDF-1.5\n"),
+            "PDF 1.5 XRef stream must declare at least %PDF-1.5"
+        );
+        assert!(stream_str.contains("4 0 obj\n<</Type/XRef/Size 5/W[1 8 2]/Filter/FlateDecode"));
+        assert!(stream_str.contains("/Root 1 0 R"));
+        assert!(stream_str.contains("/ID["));
+
+        // Parse startxref and verify it matches the exact self-entry offset in the XRef stream.
+        let startxref_marker = b"\nstartxref\n";
+        let sx_pos = stream_out
+            .windows(startxref_marker.len())
+            .rposition(|w| w == startxref_marker)
+            .expect("startxref marker");
+        let after_sx = &stream_out[sx_pos + startxref_marker.len()..];
+        let eof_pos = after_sx
+            .iter()
+            .position(|&b| b == b'\n')
+            .expect("newline after startxref");
+        let startxref: u64 = std::str::from_utf8(&after_sx[..eof_pos])
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!(startxref > 9_999_999_999);
+
+        // Decompress the FlateDecode XRef stream and inspect all 5 x 11-byte entries.
+        let stream_marker = b">>\nstream\n";
+        let s_pos = stream_out
+            .windows(stream_marker.len())
+            .rposition(|w| w == stream_marker)
+            .expect("stream start");
+        let end_marker = b"\nendstream\n";
+        let e_pos = stream_out
+            .windows(end_marker.len())
+            .rposition(|w| w == end_marker)
+            .expect("stream end");
+        let compressed = &stream_out[s_pos + stream_marker.len()..e_pos];
+        let mut dec = flate2::read::ZlibDecoder::new(compressed);
+        let mut raw = Vec::new();
+        std::io::Read::read_to_end(&mut dec, &mut raw).expect("decompress xref stream");
+        assert_eq!(raw.len(), 5 * 11, "5 entries x 11 bytes (/W [1 8 2])");
+        // Entry 0: free head (type 0, off 0, gen 65535).
+        assert_eq!(raw[0], 0);
+        assert_eq!(u16::from_be_bytes([raw[9], raw[10]]), 65535);
+        // Entry 4: XRef stream self-entry must equal startxref.
+        let self_entry = &raw[4 * 11..5 * 11];
+        assert_eq!(self_entry[0], 1);
+        let self_off = u64::from_be_bytes(self_entry[1..9].try_into().unwrap());
+        assert_eq!(self_off, startxref);
+        assert_eq!(u16::from_be_bytes([self_entry[9], self_entry[10]]), 0);
     }
 }

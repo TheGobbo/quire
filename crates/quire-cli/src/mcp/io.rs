@@ -150,12 +150,62 @@ impl FileInputArg {
 
 /// Streams output directly to a sibling temporary file and atomically renames it into `path` on
 /// success, removing the temporary file if writing or post-write validation fails.
+///
+/// Follows existing symlinks (writing to their target rather than unlinking the symlink),
+/// preserves existing file permissions on overwrite, and writes directly to non-regular targets
+/// such as `/dev/stdout` or FIFOs.
 pub(super) fn write_output_file_streamed<T>(
     path: &str,
     write_fn: impl FnOnce(&mut BufWriter<File>) -> Result<T, McpToolError>,
 ) -> Result<(u64, T), McpToolError> {
-    ensure_parent_dir(path)?;
-    let target = Path::new(path);
+    let raw_target = Path::new(path);
+    let resolved_buf;
+    let target: &Path = match fs::symlink_metadata(raw_target) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            if let Ok(canon) = fs::canonicalize(raw_target) {
+                resolved_buf = canon;
+                resolved_buf.as_path()
+            } else if let Ok(link_target) = fs::read_link(raw_target) {
+                resolved_buf = if link_target.is_absolute() {
+                    link_target
+                } else {
+                    raw_target
+                        .parent()
+                        .unwrap_or_else(|| Path::new("."))
+                        .join(link_target)
+                };
+                resolved_buf.as_path()
+            } else {
+                raw_target
+            }
+        }
+        _ => raw_target,
+    };
+
+    // Non-regular targets (e.g. `/dev/stdout`, `/dev/null`, FIFOs) cannot be atomically replaced
+    // via rename; stream directly to the opened handle.
+    let existing_meta = fs::metadata(target).ok();
+    if let Some(ref meta) = existing_meta
+        && !meta.is_file()
+    {
+        let file = OpenOptions::new()
+            .write(true)
+            .open(target)
+            .map_err(|e| McpToolError::io_error(format!("write '{path}': {e}")))?;
+        let mut writer = BufWriter::with_capacity(64 * 1024, file);
+        let val = write_fn(&mut writer)?;
+        writer
+            .flush()
+            .map_err(|e| McpToolError::io_error(format!("write '{path}': {e}")))?;
+        let written = writer
+            .into_inner()
+            .ok()
+            .and_then(|f| f.metadata().ok())
+            .map_or(0, |m| m.len());
+        return Ok((written, val));
+    }
+
+    ensure_parent_dir(&target.to_string_lossy())?;
     let parent = target
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -207,6 +257,9 @@ pub(super) fn write_output_file_streamed<T>(
         .map_err(|e| McpToolError::io_error(format!("stat '{path}': {e}")))?
         .len();
     drop(file);
+    if let Some(meta) = existing_meta {
+        let _ = fs::set_permissions(&tmp_path, meta.permissions());
+    }
     fs::rename(&tmp_path, target)
         .map_err(|e| McpToolError::io_error(format!("write '{path}': {e}")))?;
     guard.path = None;

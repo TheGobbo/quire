@@ -1089,6 +1089,7 @@ pub(crate) fn preview_chapter_window_with_doc_cache(
         &preview_book.layout,
         Some(&needed),
         asset_cache,
+        memory_profile != MemoryProfile::LowMemory,
     );
 
     let display_title =
@@ -1262,6 +1263,7 @@ pub(crate) fn preview_divider_page_with_cache(
         &preview_book.layout,
         Some(&needed),
         asset_cache,
+        memory_profile != MemoryProfile::LowMemory,
     );
 
     let container_display_title = work.resolved_node_title(
@@ -1418,6 +1420,7 @@ pub(crate) fn preview_special_page_with_cache(
         &preview_book.layout,
         Some(&needed),
         asset_cache,
+        memory_profile != MemoryProfile::LowMemory,
     );
 
     let zero_heading_tracking = volume_zero_heading_tracking(work, book);
@@ -1568,6 +1571,7 @@ pub(crate) fn preview_added_page_with_cache(
         &book.layout,
         Some(&needed),
         asset_cache,
+        memory_profile != MemoryProfile::LowMemory,
     );
 
     let zero_heading_tracking = volume_zero_heading_tracking(work, book);
@@ -1923,6 +1927,7 @@ pub(crate) fn compile_document_with_cache(
         &book.layout,
         Some(&needed_assets),
         asset_cache,
+        memory_profile != MemoryProfile::LowMemory,
     );
 
     let zero_heading_tracking = volume_zero_heading_tracking(work, book);

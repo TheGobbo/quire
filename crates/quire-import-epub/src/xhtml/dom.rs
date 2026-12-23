@@ -874,8 +874,7 @@ impl Builder {
         }
         if tag == Tag::Style {
             self.dom.parallel_flags |= PARALLEL_HAS_STYLE;
-        } else if tag == Tag::Img
-            || tag == Tag::Svg
+        } else if matches!(tag, Tag::Img | Tag::Image | Tag::Svg)
             || (tag == Tag::Other && (name == "image" || name == "imagedata"))
         {
             self.dom.parallel_flags |= PARALLEL_HAS_MEDIA;

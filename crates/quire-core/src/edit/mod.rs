@@ -677,7 +677,7 @@ pub fn edit_block_text_with(
         align_patch,
         &mut capacity,
     )
-    .map(|(res, _)| res)
+    .map(|(res, _, _)| res)
     .map_err(EditError::into_message)
 }
 
@@ -857,9 +857,9 @@ fn masked_caption_warning(asset_id: &AssetId, reason: CaptionMaskReason) -> Stru
     }
 }
 
-/// Internal variant returning `(result, text_changed)` so session undo history can label
-/// alignment-only edits `"edit_block_align"` even when `new_text` matches the existing text,
-/// and warn when an edited source caption is masked by an active `caption_override`.
+/// Internal variant returning `(result, text_changed, block_json_delta)` so session undo history
+/// can label alignment-only edits `"edit_block_align"` and update `WorkMetricsCache` without
+/// re-serializing the old and new blocks a second time.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn edit_block_text_with_detail(
     work: &mut Work,
@@ -870,7 +870,7 @@ pub(crate) fn edit_block_text_with_detail(
     format: TextFormat,
     align_patch: Option<BlockAlignPatch>,
     capacity: &mut crate::archive::EditCapacity,
-) -> Result<(EditBlockResult, bool), EditError> {
+) -> Result<(EditBlockResult, bool, i64), EditError> {
     if new_text.is_none() && align_patch.is_none() {
         return Err(EditError::InvalidInput(
             "edit_block requires at least one of 'new_text' or 'align'".into(),
@@ -960,8 +960,9 @@ pub(crate) fn edit_block_text_with_detail(
             ));
         }
     };
+    let mut growth = 0i64;
     if text_changed || align_changed {
-        let growth = crate::archive::json_bytes(&candidate) - crate::archive::json_bytes(block);
+        growth = crate::archive::json_bytes(&candidate) - crate::archive::json_bytes(block);
         *capacity = capacity.after(growth).map_err(EditError::ArchiveFull)?;
         *block = candidate;
     }
@@ -981,6 +982,7 @@ pub(crate) fn edit_block_text_with_detail(
             warnings,
         },
         text_changed,
+        growth,
     ))
 }
 

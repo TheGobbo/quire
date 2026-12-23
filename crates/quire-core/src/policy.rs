@@ -194,13 +194,16 @@ pub const MAX_ARCHIVE_TOTAL_BYTES: usize = 256 * 1024 * 1024;
 /// 2 GiB cleanly while 32-bit Browser WASM remains capped at `MAX_SOURCE_PDF_BYTES` (128 MiB).
 pub const NATIVE_MAX_SOURCE_PDF_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
-/// Maximum aggregate archive / illustrated manuscript byte budget on 64-bit native hosts (2 GiB).
+/// Maximum aggregate archive / illustrated manuscript byte budget on 64-bit native hosts
+/// (`2,112 MiB` = `2 GiB` source/media ceiling + `64 MiB` `project.json` manifest headroom).
 ///
 /// Calibration: text/XML content remains capped at `MAX_IMPORT_TEXT_BYTES` (48 MiB) and
-/// `project.json` manifests at `MAX_ARCHIVE_ENTRY_BYTES` (64 MiB); this widens only aggregate
-/// binary media and PDF storage on 64-bit native hosts while Browser WASM remains capped at
-/// `MAX_ARCHIVE_TOTAL_BYTES` (256 MiB).
-pub const NATIVE_MAX_ARCHIVE_TOTAL_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+/// `project.json` manifests at `MAX_ARCHIVE_ENTRY_BYTES` (64 MiB); adding 64 MiB above
+/// `NATIVE_MAX_SOURCE_PDF_BYTES` ensures a 2 GiB source PDF can always save its `.quire`
+/// archive with a nonempty manifest, matching `FileStore`'s 2,112 MiB single-artifact limit.
+/// Browser WASM remains capped at `MAX_ARCHIVE_TOTAL_BYTES` (256 MiB).
+pub const NATIVE_MAX_ARCHIVE_TOTAL_BYTES: u64 =
+    2 * 1024 * 1024 * 1024 + MAX_ARCHIVE_ENTRY_BYTES as u64;
 
 /// Maximum single binary media asset entry accepted on 64-bit native hosts (256 MiB).
 ///

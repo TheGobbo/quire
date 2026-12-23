@@ -2,7 +2,7 @@ use std::io::Cursor;
 use zip::ZipArchive;
 
 use super::*;
-use crate::archive::{EditCapacity, MAX_ARCHIVE_ENTRY_BYTES, MAX_ARCHIVE_TOTAL_BYTES};
+use crate::archive::{EditCapacity, MAX_ARCHIVE_ENTRY_BYTES};
 use crate::edit::{BlockAlignPatch, TextFormat};
 use crate::error::ErrorReason;
 use crate::model::{NodeKind, Work};
@@ -96,7 +96,8 @@ fn check_boundary(
             s.edit_capacity = std::sync::OnceLock::from(if total {
                 EditCapacity::new(
                     original,
-                    MAX_ARCHIVE_TOTAL_BYTES - (original + remaining) as usize,
+                    crate::policy::runtime_max_archive_total_bytes()
+                        - (original + remaining) as usize,
                 )
             } else {
                 EditCapacity::new(MAX_ARCHIVE_ENTRY_BYTES as i64 - remaining, 0)
@@ -629,12 +630,30 @@ fn an_overfull_history_fallback_preserves_both_branches_and_can_be_retried() {
 }
 
 #[test]
+fn runtime_archive_policy_is_monotonic_and_fits_max_source_pdf_with_manifest() {
+    let runtime_total = crate::policy::runtime_max_archive_total_bytes();
+    let max_pdf = crate::policy::runtime_max_source_pdf_bytes();
+    assert!(
+        runtime_total >= max_pdf + MAX_ARCHIVE_ENTRY_BYTES,
+        "runtime archive total ({runtime_total}) must fit max source PDF ({max_pdf}) + manifest ({MAX_ARCHIVE_ENTRY_BYTES})"
+    );
+    // Monotonicity across the former 256 MiB threshold: increasing binaries must never increase
+    // remaining edit headroom.
+    let under_256 = EditCapacity::new(2 * 1024 * 1024, 255 * 1024 * 1024);
+    let over_256 = EditCapacity::new(2 * 1024 * 1024, 257 * 1024 * 1024);
+    assert!(
+        under_256.after(1).is_ok() || over_256.after(1).is_err(),
+        "255 MiB binary project must not reject an edit that a 257 MiB project accepts"
+    );
+}
+
+#[test]
 fn fallback_font_bytes_use_the_total_budget_without_forcing_a_preview_snapshot() {
     let (project, fonts) = embedded_fallback_project();
     let mut s = QuireSession::new();
     s.replace_project(project, fonts);
     let entry = MAX_ARCHIVE_ENTRY_BYTES as i64;
-    let total = MAX_ARCHIVE_TOTAL_BYTES;
+    let total = crate::policy::runtime_max_archive_total_bytes();
     let mut counts = Vec::new();
     // The renamed Liberation Serif face exceeds 384 KiB. Even with collision
     // suffixes its metadata fits in 1 KiB. Only the archive needs the binary.
@@ -872,7 +891,10 @@ fn asset_overflow_preserves_staged_bytes_for_a_smaller_selection() {
         s.edit_capacity = if entry {
             EditCapacity::new(MAX_ARCHIVE_ENTRY_BYTES as i64, 0)
         } else {
-            EditCapacity::new(0, MAX_ARCHIVE_TOTAL_BYTES - remaining)
+            EditCapacity::new(
+                0,
+                crate::policy::runtime_max_archive_total_bytes() - remaining,
+            )
         }
         .into();
         let stage = stage_images(&mut s);

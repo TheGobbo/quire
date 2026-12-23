@@ -124,8 +124,12 @@ impl QuireSession {
         apply: impl FnMut(&mut super::Project, bool, EditCapacity) -> Result<(T, bool), EditError>,
     ) -> Result<T, SessionError> {
         self.checked_text_edit_with_cache_mode(dry_run, false, snapshot, capture, apply)
+            .map(|(output, _)| output)
     }
 
+    /// Runs a capacity-checked text edit. The returned `bool` is `true` when fallback-font
+    /// verification re-measured the full archive capacity (already refreshing `WorkMetricsCache`
+    /// with the post-edit `work_json_bytes`).
     pub(super) fn checked_text_edit_with_cache_mode<T>(
         &mut self,
         dry_run: bool,
@@ -133,7 +137,7 @@ impl QuireSession {
         snapshot: &mut Option<ProjectSnapshot>,
         capture: impl Fn(&Self) -> Option<ProjectSnapshot>,
         mut apply: impl FnMut(&mut super::Project, bool, EditCapacity) -> Result<(T, bool), EditError>,
-    ) -> Result<T, SessionError> {
+    ) -> Result<(T, bool), SessionError> {
         let before = self.edit_archive_capacity()?;
         let reserve = self.reserve_fallbacks(self.project()?, before);
         if !dry_run {
@@ -187,7 +191,7 @@ impl QuireSession {
             }
             result?;
         }
-        Ok(output)
+        Ok((output, verify))
     }
 
     pub(super) fn begin_edit(

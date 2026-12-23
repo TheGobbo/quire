@@ -414,6 +414,7 @@ pub struct QuireSession {
     undo_stack: VecDeque<HistoryEntry>,
     redo_stack: VecDeque<HistoryEntry>,
     max_undo_asset_bytes: usize,
+    archive_total_limit_bytes: usize,
     traces: TraceBuffer,
 }
 
@@ -478,8 +479,16 @@ impl QuireSession {
             undo_stack: VecDeque::with_capacity(MAX_UNDO_DEPTH),
             redo_stack: VecDeque::with_capacity(MAX_UNDO_DEPTH),
             max_undo_asset_bytes: MAX_UNDO_ASSET_BYTES,
+            archive_total_limit_bytes: crate::policy::runtime_max_archive_total_bytes(),
             traces: TraceBuffer::default(),
         }
+    }
+
+    /// Configures the session's aggregate archive/edit byte ceiling (used by `quire-wasm` to
+    /// enforce the Browser WASM 256 MiB cap even when tested on 64-bit native hosts).
+    pub fn with_archive_total_limit(mut self, limit_bytes: usize) -> Self {
+        self.archive_total_limit_bytes = limit_bytes;
+        self
     }
 
     pub fn state_version(&self) -> u64 {
@@ -557,11 +566,13 @@ impl QuireSession {
     }
 
     /// Invalidates cached metrics for a single edited node (plus any ancestor containers) and
-    /// adjusts the cached `work_json_bytes` by `block_json_delta` so unchanged chapters stay warm.
+    /// adjusts the cached `work_json_bytes` by `work_json_delta` (skipped when `keep_work_json`
+    /// is `true` because a fallback-verify pass already cached the exact post-edit size).
     pub(super) fn invalidate_node_metrics(
         &mut self,
         node_id: NodeId,
         work_json_delta: Option<i64>,
+        keep_work_json: bool,
     ) {
         let work_gen = self.work_gen;
         let container_ids: Vec<NodeId> = self
@@ -589,9 +600,11 @@ impl QuireSession {
             for cid in container_ids {
                 cache.nodes.remove(&cid);
             }
-            match (cache.work_json_bytes, work_json_delta) {
-                (Some(prev), Some(delta)) => cache.work_json_bytes = Some(prev + delta),
-                _ => cache.work_json_bytes = None,
+            if !keep_work_json {
+                match (cache.work_json_bytes, work_json_delta) {
+                    (Some(prev), Some(delta)) => cache.work_json_bytes = Some(prev + delta),
+                    _ => cache.work_json_bytes = None,
+                }
             }
         }
     }
@@ -2141,7 +2154,7 @@ impl QuireSession {
         res
     }
 
-    /// Computes remaining project archive headroom (bytes) below `MAX_ARCHIVE_TOTAL_BYTES`
+    /// Computes remaining project archive headroom (bytes) below the active runtime archive ceiling
     /// after accounting for book assets, referenced custom assets, referenced fonts, and a 4 MiB
     /// manifest reserve.
     pub fn project_archive_headroom_bytes(&self) -> Result<i64, SessionError> {
@@ -2164,11 +2177,11 @@ impl QuireSession {
             .saturating_add(custom_bytes)
             .saturating_add(font_bytes)
             .saturating_add(manifest_headroom);
-        Ok(crate::archive::MAX_ARCHIVE_TOTAL_BYTES as i64 - used as i64)
+        Ok(self.archive_total_limit_bytes as i64 - used as i64)
     }
 
-    /// Validates that adding `delta_bytes` to the active project stays within
-    /// `MAX_ARCHIVE_TOTAL_BYTES` (returns remaining headroom after delta).
+    /// Validates that adding `delta_bytes` to the active project stays within the active runtime
+    /// archive ceiling (returns remaining headroom after delta).
     pub(super) fn check_project_archive_headroom(
         &self,
         delta_bytes: i64,
@@ -2176,7 +2189,7 @@ impl QuireSession {
         let headroom = self.project_archive_headroom_bytes()?;
         if delta_bytes > headroom {
             return Err(SessionError::ProjectArchiveFull {
-                max_mib: crate::archive::MAX_ARCHIVE_TOTAL_BYTES / (1024 * 1024),
+                max_mib: self.archive_total_limit_bytes / (1024 * 1024),
             });
         }
         Ok(headroom - delta_bytes)

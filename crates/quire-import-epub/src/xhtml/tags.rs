@@ -529,7 +529,10 @@ pub(super) fn element_marks(dom: &Dom, n: NodeId) -> u16 {
     }
     if matches!(tag, Tag::Header | Tag::Section | Tag::Footer | Tag::Div) {
         let footer = id.eq_ignore_ascii_case("pg-footer")
-            || (id.len() >= 10 && id[..10].eq_ignore_ascii_case("pg-footer-"))
+            || id
+                .as_bytes()
+                .get(..10)
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"pg-footer-"))
             || id.eq_ignore_ascii_case("pg-end-separator")
             || (pg && (has(class, &["pgfooter"]) || tag == Tag::Footer));
         let header =
@@ -737,4 +740,30 @@ pub(super) fn is_reading_system_nav(dom: &Dom, n: NodeId) -> bool {
                 v.split_whitespace()
                     .any(|tok| matches!(&*ascii_lowercase(tok), "toc" | "landmarks" | "page-list"))
             })
+}
+
+#[cfg(test)]
+mod tests {
+    use quire_core::importer::Importer;
+    use quire_core::importer::budget::ImportContentBudget;
+
+    #[test]
+    fn unicode_element_ids_crossing_byte_10_never_panic() {
+        // Byte 10 lands mid-codepoint in each id below; parsing must not slice on non-UTF-8 bounds.
+        let html = r#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Unicode IDs</title></head><body>
+            <section id="abcdefghié"><p>Accented section.</p></section>
+            <div id="chapitre-é-un"><p>French chapter.</p></div>
+            <header id="第一章第一節"><p>CJK header.</p></header>
+            <footer id="章节测试"><p>CJK footer.</p></footer>
+            <div id="PG-FOOTER-99"><p>*** END OF THE PROJECT GUTENBERG EBOOK ***</p></div>
+        </body></html>"#;
+        let mut budget = ImportContentBudget::new();
+        let built =
+            super::super::dom::build(html, "ch.xhtml", &mut budget).expect("parse unicode ids");
+        assert!(built.error.is_none());
+        let work = crate::HtmlImporter
+            .import(html.as_bytes())
+            .expect("standalone HTML import succeeds on non-ASCII element ids");
+        assert!(work.total_words() > 0);
+    }
 }

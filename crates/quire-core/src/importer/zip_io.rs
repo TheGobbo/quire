@@ -1,5 +1,5 @@
 use std::collections::{HashMap, HashSet};
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{BufReader, Read, Seek, SeekFrom};
 
 use base64::Engine as _;
 use unicode_normalization::UnicodeNormalization;
@@ -56,168 +56,12 @@ pub fn has_zip_magic(bytes: &[u8]) -> bool {
 /// Runs BEFORE `ZipArchive::new` so a spoofed 1,000,000-entry EOCD or oversized entry path is
 /// rejected in O(1) memory, and disambiguates `.quire`, `.epub`, `.docx`, `.odt`, and generic
 /// `.zip` containers with zero payload decompression.
+///
+/// Delegates to [`sniff_zip_container_reader`] over a [`std::io::Cursor`] so byte-slice (WASM)
+/// and disk-backed (Native) imports execute the exact same central-directory walker.
 pub fn sniff_zip_container(bytes: &[u8]) -> Result<ZipContainerKind, ZipSniffError> {
-    if !has_zip_magic(bytes) {
-        return Err(ZipSniffError::NotZip);
-    }
-    if bytes.len() < 22 {
-        return Err(ZipSniffError::Malformed);
-    }
-
-    // Locate the last structurally valid End-of-Central-Directory record in the trailing window.
-    // Tolerates trailing NUL/CRLF/padding bytes after the EOCD (matching `zip::ZipArchive`)
-    // by requiring `eocd_end <= bytes.len()` and verifying the central directory bounds sit inside
-    // `0..=eocd` (and start with `PK\x01\x02` when non-empty).
-    let scan_start = bytes.len().saturating_sub(MAX_EOCD_SCAN_BYTES);
-    let mut parsed_eocd: Option<(usize, u64, usize, usize)> = None;
-    let mut i = bytes.len() - 22;
-    loop {
-        if bytes.get(i..i + 4) == Some(b"PK\x05\x06") {
-            match parse_eocd_candidate(bytes, i) {
-                Ok(Some(candidate)) => {
-                    parsed_eocd = Some(candidate);
-                    break;
-                }
-                Ok(None) => {}
-                Err(err) => return Err(err),
-            }
-        }
-        if i == scan_start {
-            break;
-        }
-        i -= 1;
-    }
-    let (_eocd, _total_entries, mut pos, cd_end) = parsed_eocd.ok_or(ZipSniffError::Malformed)?;
-
-    let mut has_project_json = false;
-    let mut has_epub_container = false;
-    let mut has_epub_mimetype = false;
-    let mut has_odt_mimetype = false;
-    let mut has_word_document = false;
-    let mut has_content_types = false;
-    let mut has_root_rels = false;
-    let mut has_word_prefix = false;
-    let mut has_non_word_ooxml_prefix = false;
-    let mut has_combine_manifest = false;
-    let mut has_manuscript_md = false;
-    let mut root_md_count = 0usize;
-    let mut has_non_bundle_file = false;
-    let mut entry_count = 0usize;
-
-    while pos < cd_end {
-        let Some(hdr_end) = pos.checked_add(46) else {
-            return Err(ZipSniffError::Malformed);
-        };
-        if hdr_end > cd_end || bytes.get(pos..pos + 4) != Some(b"PK\x01\x02") {
-            return Err(ZipSniffError::Malformed);
-        }
-        entry_count += 1;
-        if entry_count > MAX_IMPORT_ZIP_ENTRIES {
-            return Err(ZipSniffError::TooManyEntries(entry_count as u64));
-        }
-        let compression_method = u16::from_le_bytes([bytes[pos + 10], bytes[pos + 11]]);
-        let comp_size = u32::from_le_bytes([
-            bytes[pos + 20],
-            bytes[pos + 21],
-            bytes[pos + 22],
-            bytes[pos + 23],
-        ]);
-        let uncomp_size = u32::from_le_bytes([
-            bytes[pos + 24],
-            bytes[pos + 25],
-            bytes[pos + 26],
-            bytes[pos + 27],
-        ]);
-        let name_len = usize::from(u16::from_le_bytes([bytes[pos + 28], bytes[pos + 29]]));
-        let extra_len = usize::from(u16::from_le_bytes([bytes[pos + 30], bytes[pos + 31]]));
-        let comment_len = usize::from(u16::from_le_bytes([bytes[pos + 32], bytes[pos + 33]]));
-        let local_header_offset = u32::from_le_bytes([
-            bytes[pos + 42],
-            bytes[pos + 43],
-            bytes[pos + 44],
-            bytes[pos + 45],
-        ]);
-
-        if name_len > MAX_IMPORT_PATH_BYTES {
-            return Err(ZipSniffError::PathTooLong);
-        }
-        let name_end = hdr_end
-            .checked_add(name_len)
-            .ok_or(ZipSniffError::Malformed)?;
-        let next_pos = name_end
-            .checked_add(extra_len)
-            .and_then(|n| n.checked_add(comment_len))
-            .ok_or(ZipSniffError::Malformed)?;
-        if next_pos > cd_end {
-            return Err(ZipSniffError::Malformed);
-        }
-
-        let raw_name = &bytes[hdr_end..name_end];
-        let name = strip_leading_slash_dot(raw_name);
-
-        if cd_path_eq(name, b"project.json") {
-            has_project_json = true;
-        } else if cd_path_eq(name, b"META-INF/container.xml") {
-            has_epub_container = true;
-        } else if cd_path_eq(name, b"word/document.xml") {
-            has_word_document = true;
-        } else if cd_path_eq(name, b"[Content_Types].xml") {
-            has_content_types = true;
-        } else if cd_path_eq(name, b"_rels/.rels") {
-            has_root_rels = true;
-        } else if cd_path_eq(name, b"0000-manifest.json") {
-            has_combine_manifest = true;
-        } else if cd_path_eq(name, b"mimetype") {
-            // Only inspect uncompressed Stored `mimetype` payload (strictly zero decompression).
-            if compression_method == 0
-                && comp_size == uncomp_size
-                && comp_size <= 128
-                && let Some(payload) =
-                    read_stored_mimetype_payload(bytes, local_header_offset, comp_size)
-            {
-                if payload == b"application/epub+zip" {
-                    has_epub_mimetype = true;
-                } else if payload.starts_with(b"application/vnd.oasis.opendocument.") {
-                    has_odt_mimetype = true;
-                }
-            }
-        }
-        if cd_path_starts_with(name, b"word/") {
-            has_word_prefix = true;
-        } else if cd_path_starts_with(name, b"xl/") || cd_path_starts_with(name, b"ppt/") {
-            has_non_word_ooxml_prefix = true;
-        }
-        classify_md_bundle_cd_entry(
-            name,
-            &mut has_manuscript_md,
-            &mut root_md_count,
-            &mut has_non_bundle_file,
-        );
-
-        pos = next_pos;
-    }
-
-    if has_epub_container || has_epub_mimetype {
-        Ok(ZipContainerKind::Epub)
-    } else if has_word_document
-        || (has_content_types && has_word_prefix)
-        || (has_content_types
-            && has_root_rels
-            && !has_non_word_ooxml_prefix
-            && zip_has_wordprocessingml_content_type(bytes))
-    {
-        Ok(ZipContainerKind::Docx)
-    } else if has_project_json {
-        Ok(ZipContainerKind::QuireArchive)
-    } else if has_odt_mimetype {
-        Ok(ZipContainerKind::OpenDocument)
-    } else if !has_combine_manifest
-        && (has_manuscript_md || (root_md_count == 1 && !has_non_bundle_file))
-    {
-        Ok(ZipContainerKind::MarkdownBundle)
-    } else {
-        Ok(ZipContainerKind::OtherZip)
-    }
+    let mut cur = std::io::Cursor::new(bytes);
+    sniff_zip_container_reader(&mut cur, bytes.len() as u64)
 }
 
 /// Bounded fallback check for valid OPC Word packages whose `officeDocument` part lives outside
@@ -244,18 +88,16 @@ fn zip_has_wordprocessingml_content_type_reader<R: Read + Seek + ?Sized>(reader:
         || text.contains("wordprocessingml.template.main+xml")
 }
 
-fn zip_has_wordprocessingml_content_type(bytes: &[u8]) -> bool {
-    let mut cur = std::io::Cursor::new(bytes);
-    zip_has_wordprocessingml_content_type_reader(&mut cur)
-}
-
-/// Streaming equivalent of [`sniff_zip_container`] that inspects only the magic header, trailing
-/// EOCD window, and central directory slice without reading the full file into memory.
+/// Streaming ZIP EOCD + central-directory pre-check and container classifier.
+///
+/// Inspects only the 4-byte magic header, trailing EOCD window, and central-directory entries
+/// one by one (skipping extra fields and entry comments via seek without materializing the full
+/// central directory in RAM) so both WASM byte slices and 1 GiB+ disk-backed archives classify
+/// identically in O(1) memory.
 pub fn sniff_zip_container_reader<R: Read + Seek + ?Sized>(
     reader: &mut R,
     file_len: u64,
 ) -> Result<ZipContainerKind, ZipSniffError> {
-    const MAX_CD_READ_BYTES: u64 = 32 * 1024 * 1024;
     if file_len < 4 {
         return Err(ZipSniffError::NotZip);
     }
@@ -377,18 +219,6 @@ pub fn sniff_zip_container_reader<R: Read + Seek + ?Sized>(
         i -= 1;
     }
     let (cd_offset, cd_size) = found.ok_or(ZipSniffError::Malformed)?;
-    if cd_size > MAX_CD_READ_BYTES {
-        return Err(ZipSniffError::PathTooLong);
-    }
-    let mut cd = vec![0u8; cd_size as usize];
-    if cd_size > 0 {
-        reader
-            .seek(SeekFrom::Start(cd_offset))
-            .map_err(|_| ZipSniffError::Malformed)?;
-        reader
-            .read_exact(&mut cd)
-            .map_err(|_| ZipSniffError::Malformed)?;
-    }
 
     let mut has_project_json = false;
     let mut has_epub_container = false;
@@ -404,85 +234,113 @@ pub fn sniff_zip_container_reader<R: Read + Seek + ?Sized>(
     let mut root_md_count = 0usize;
     let mut has_non_bundle_file = false;
     let mut entry_count = 0usize;
+    // Defer any stored `mimetype` local-header read until after the buffered CD walk so the
+    // sequential BufReader never flushes its buffer mid-walk.
+    let mut stored_mimetype_loc: Option<(u32, u32)> = None;
 
-    let mut pos = 0usize;
-    let cd_end = cd.len();
-    while pos < cd_end {
-        let Some(hdr_end) = pos.checked_add(46) else {
-            return Err(ZipSniffError::Malformed);
-        };
-        if hdr_end > cd_end || cd.get(pos..pos + 4) != Some(b"PK\x01\x02") {
-            return Err(ZipSniffError::Malformed);
-        }
-        entry_count += 1;
-        if entry_count > MAX_IMPORT_ZIP_ENTRIES {
-            return Err(ZipSniffError::TooManyEntries(entry_count as u64));
-        }
-        let compression_method = u16::from_le_bytes([cd[pos + 10], cd[pos + 11]]);
-        let comp_size =
-            u32::from_le_bytes([cd[pos + 20], cd[pos + 21], cd[pos + 22], cd[pos + 23]]);
-        let uncomp_size =
-            u32::from_le_bytes([cd[pos + 24], cd[pos + 25], cd[pos + 26], cd[pos + 27]]);
-        let name_len = usize::from(u16::from_le_bytes([cd[pos + 28], cd[pos + 29]]));
-        let extra_len = usize::from(u16::from_le_bytes([cd[pos + 30], cd[pos + 31]]));
-        let comment_len = usize::from(u16::from_le_bytes([cd[pos + 32], cd[pos + 33]]));
-        let local_header_offset =
-            u32::from_le_bytes([cd[pos + 42], cd[pos + 43], cd[pos + 44], cd[pos + 45]]);
-        if name_len > MAX_IMPORT_PATH_BYTES {
-            return Err(ZipSniffError::PathTooLong);
-        }
-        let name_end = hdr_end
-            .checked_add(name_len)
-            .ok_or(ZipSniffError::Malformed)?;
-        let next_pos = name_end
-            .checked_add(extra_len)
-            .and_then(|n| n.checked_add(comment_len))
-            .ok_or(ZipSniffError::Malformed)?;
-        if next_pos > cd_end {
-            return Err(ZipSniffError::Malformed);
-        }
-        let name = strip_leading_slash_dot(&cd[hdr_end..name_end]);
-        if cd_path_eq(name, b"project.json") {
-            has_project_json = true;
-        } else if cd_path_eq(name, b"META-INF/container.xml") {
-            has_epub_container = true;
-        } else if cd_path_eq(name, b"word/document.xml") {
-            has_word_document = true;
-        } else if cd_path_eq(name, b"[Content_Types].xml") {
-            has_content_types = true;
-        } else if cd_path_eq(name, b"_rels/.rels") {
-            has_root_rels = true;
-        } else if cd_path_eq(name, b"0000-manifest.json") {
-            has_combine_manifest = true;
-        } else if cd_path_eq(name, b"mimetype")
-            && compression_method == 0
-            && comp_size == uncomp_size
-            && comp_size <= 128
-            && local_header_offset != u32::MAX
-            && let Some(payload) = read_stored_mimetype_payload_reader(
-                reader,
-                u64::from(local_header_offset),
-                comp_size,
-            )
-        {
-            if payload == b"application/epub+zip" {
-                has_epub_mimetype = true;
-            } else if payload.starts_with(b"application/vnd.oasis.opendocument.") {
-                has_odt_mimetype = true;
+    if cd_size > 0 {
+        reader
+            .seek(SeekFrom::Start(cd_offset))
+            .map_err(|_| ZipSniffError::Malformed)?;
+        let mut cd_reader = BufReader::with_capacity(64 * 1024, &mut *reader);
+        let mut pos = 0u64;
+        let mut hdr = [0u8; 46];
+        let mut name_buf: Vec<u8> = Vec::with_capacity(256);
+
+        while pos < cd_size {
+            let Some(hdr_end) = pos.checked_add(46) else {
+                return Err(ZipSniffError::Malformed);
+            };
+            if hdr_end > cd_size {
+                return Err(ZipSniffError::Malformed);
             }
+            cd_reader
+                .read_exact(&mut hdr)
+                .map_err(|_| ZipSniffError::Malformed)?;
+            if &hdr[..4] != b"PK\x01\x02" {
+                return Err(ZipSniffError::Malformed);
+            }
+            entry_count += 1;
+            if entry_count > MAX_IMPORT_ZIP_ENTRIES {
+                return Err(ZipSniffError::TooManyEntries(entry_count as u64));
+            }
+            let compression_method = u16::from_le_bytes([hdr[10], hdr[11]]);
+            let comp_size = u32::from_le_bytes([hdr[20], hdr[21], hdr[22], hdr[23]]);
+            let uncomp_size = u32::from_le_bytes([hdr[24], hdr[25], hdr[26], hdr[27]]);
+            let name_len = usize::from(u16::from_le_bytes([hdr[28], hdr[29]]));
+            let extra_len = u64::from(u16::from_le_bytes([hdr[30], hdr[31]]));
+            let comment_len = u64::from(u16::from_le_bytes([hdr[32], hdr[33]]));
+            let local_header_offset = u32::from_le_bytes([hdr[42], hdr[43], hdr[44], hdr[45]]);
+            if name_len > MAX_IMPORT_PATH_BYTES {
+                return Err(ZipSniffError::PathTooLong);
+            }
+            let name_end = hdr_end
+                .checked_add(name_len as u64)
+                .ok_or(ZipSniffError::Malformed)?;
+            let skip_len = extra_len
+                .checked_add(comment_len)
+                .ok_or(ZipSniffError::Malformed)?;
+            let next_pos = name_end
+                .checked_add(skip_len)
+                .ok_or(ZipSniffError::Malformed)?;
+            if next_pos > cd_size {
+                return Err(ZipSniffError::Malformed);
+            }
+
+            name_buf.resize(name_len, 0);
+            cd_reader
+                .read_exact(&mut name_buf)
+                .map_err(|_| ZipSniffError::Malformed)?;
+            if skip_len > 0 {
+                cd_reader
+                    .seek_relative(skip_len as i64)
+                    .map_err(|_| ZipSniffError::Malformed)?;
+            }
+
+            let name = strip_leading_slash_dot(&name_buf);
+            if cd_path_eq(name, b"project.json") {
+                has_project_json = true;
+            } else if cd_path_eq(name, b"META-INF/container.xml") {
+                has_epub_container = true;
+            } else if cd_path_eq(name, b"word/document.xml") {
+                has_word_document = true;
+            } else if cd_path_eq(name, b"[Content_Types].xml") {
+                has_content_types = true;
+            } else if cd_path_eq(name, b"_rels/.rels") {
+                has_root_rels = true;
+            } else if cd_path_eq(name, b"0000-manifest.json") {
+                has_combine_manifest = true;
+            } else if cd_path_eq(name, b"mimetype")
+                && compression_method == 0
+                && comp_size == uncomp_size
+                && comp_size <= 128
+            {
+                stored_mimetype_loc = Some((local_header_offset, comp_size));
+            }
+            if cd_path_starts_with(name, b"word/") {
+                has_word_prefix = true;
+            } else if cd_path_starts_with(name, b"xl/") || cd_path_starts_with(name, b"ppt/") {
+                has_non_word_ooxml_prefix = true;
+            }
+            classify_md_bundle_cd_entry(
+                name,
+                &mut has_manuscript_md,
+                &mut root_md_count,
+                &mut has_non_bundle_file,
+            );
+            pos = next_pos;
         }
-        if cd_path_starts_with(name, b"word/") {
-            has_word_prefix = true;
-        } else if cd_path_starts_with(name, b"xl/") || cd_path_starts_with(name, b"ppt/") {
-            has_non_word_ooxml_prefix = true;
+    }
+
+    if let Some((local_header_offset, comp_size)) = stored_mimetype_loc
+        && let Some(payload) =
+            read_stored_mimetype_payload_reader(reader, local_header_offset, comp_size, file_len)
+    {
+        if payload == b"application/epub+zip" {
+            has_epub_mimetype = true;
+        } else if payload.starts_with(b"application/vnd.oasis.opendocument.") {
+            has_odt_mimetype = true;
         }
-        classify_md_bundle_cd_entry(
-            name,
-            &mut has_manuscript_md,
-            &mut root_md_count,
-            &mut has_non_bundle_file,
-        );
-        pos = next_pos;
     }
 
     let kind = if has_epub_container || has_epub_mimetype {
@@ -512,10 +370,12 @@ pub fn sniff_zip_container_reader<R: Read + Seek + ?Sized>(
 
 fn read_stored_mimetype_payload_reader<R: Read + Seek + ?Sized>(
     reader: &mut R,
-    local_header_offset: u64,
+    local_header_offset: u32,
     comp_size: u32,
+    file_len: u64,
 ) -> Option<Vec<u8>> {
-    reader.seek(SeekFrom::Start(local_header_offset)).ok()?;
+    let (lh, lh_end) = checked_local_header_bounds(local_header_offset, 30, file_len)?;
+    reader.seek(SeekFrom::Start(lh)).ok()?;
     let mut header = [0u8; 30];
     reader.read_exact(&mut header).ok()?;
     if &header[..4] != b"PK\x03\x04" {
@@ -523,10 +383,11 @@ fn read_stored_mimetype_payload_reader<R: Read + Seek + ?Sized>(
     }
     let lh_name_len = u64::from(u16::from_le_bytes([header[26], header[27]]));
     let lh_extra_len = u64::from(u16::from_le_bytes([header[28], header[29]]));
-    let data_start = local_header_offset
-        .checked_add(30)?
-        .checked_add(lh_name_len)?
-        .checked_add(lh_extra_len)?;
+    let data_start = lh_end.checked_add(lh_name_len)?.checked_add(lh_extra_len)?;
+    let data_end = data_start.checked_add(u64::from(comp_size))?;
+    if data_end > file_len {
+        return None;
+    }
     reader.seek(SeekFrom::Start(data_start)).ok()?;
     let mut buf = vec![0u8; comp_size as usize];
     reader.read_exact(&mut buf).ok()?;
@@ -592,154 +453,24 @@ fn ends_with_ascii_ci(name: &[u8], suffix: &[u8]) -> bool {
     name.len() >= suffix.len() && name[name.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
 }
 
-/// Validates a candidate EOCD at `eocd` and returns `Ok(Some((eocd, total_entries, cd_offset, cd_end)))`
-/// when structurally plausible, `Ok(None)` when a false-positive `PK\x05\x06` signature should be
-/// skipped, or `Err(ZipSniffError::TooManyEntries(_))` when a valid EOCD exceeds the entry budget.
-fn parse_eocd_candidate(
-    bytes: &[u8],
-    eocd: usize,
-) -> Result<Option<(usize, u64, usize, usize)>, ZipSniffError> {
-    let comment_len = usize::from(u16::from_le_bytes([bytes[eocd + 20], bytes[eocd + 21]]));
-    let Some(eocd_end) = eocd
-        .checked_add(22)
-        .and_then(|n| n.checked_add(comment_len))
-    else {
-        return Ok(None);
-    };
-    if eocd_end > bytes.len() {
-        return Ok(None);
-    }
-
-    let entries_16 = u16::from_le_bytes([bytes[eocd + 10], bytes[eocd + 11]]);
-    let cd_size_32 = u32::from_le_bytes([
-        bytes[eocd + 12],
-        bytes[eocd + 13],
-        bytes[eocd + 14],
-        bytes[eocd + 15],
-    ]);
-    let cd_offset_32 = u32::from_le_bytes([
-        bytes[eocd + 16],
-        bytes[eocd + 17],
-        bytes[eocd + 18],
-        bytes[eocd + 19],
-    ]);
-
-    let mut total_entries = u64::from(entries_16);
-    let mut cd_size = u64::from(cd_size_32);
-    let mut cd_offset = u64::from(cd_offset_32);
-    let entries_needs_z64 = entries_16 == u16::MAX;
-    let cd_size_needs_z64 = cd_size_32 == u32::MAX;
-    let cd_offset_needs_z64 = cd_offset_32 == u32::MAX;
-    let needs_zip64 = entries_needs_z64 || cd_size_needs_z64 || cd_offset_needs_z64;
-
-    // Only consult the ZIP64 EOCD Locator when the standard EOCD holds a 0xFFFF / 0xFFFF_FFFF
-    // sentinel, and only override the fields that actually requested ZIP64 indirection.
-    if needs_zip64 {
-        let mut found_zip64 = false;
-        if let Some(loc) = eocd.checked_sub(20)
-            && bytes.get(loc..loc + 4) == Some(b"PK\x06\x07")
-        {
-            let z64_off = u64::from_le_bytes([
-                bytes[loc + 8],
-                bytes[loc + 9],
-                bytes[loc + 10],
-                bytes[loc + 11],
-                bytes[loc + 12],
-                bytes[loc + 13],
-                bytes[loc + 14],
-                bytes[loc + 15],
-            ]);
-            if let Some(z) = usize::try_from(z64_off).ok()
-                && let Some(z_end) = z.checked_add(56)
-                && let Some(z64) = bytes.get(z..z_end)
-                && &z64[..4] == b"PK\x06\x06"
-            {
-                if entries_needs_z64 {
-                    total_entries = u64::from_le_bytes([
-                        z64[32], z64[33], z64[34], z64[35], z64[36], z64[37], z64[38], z64[39],
-                    ]);
-                }
-                if cd_size_needs_z64 {
-                    cd_size = u64::from_le_bytes([
-                        z64[40], z64[41], z64[42], z64[43], z64[44], z64[45], z64[46], z64[47],
-                    ]);
-                }
-                if cd_offset_needs_z64 {
-                    cd_offset = u64::from_le_bytes([
-                        z64[48], z64[49], z64[50], z64[51], z64[52], z64[53], z64[54], z64[55],
-                    ]);
-                }
-                found_zip64 = true;
-            }
-        }
-        if !found_zip64 {
-            return Ok(None);
-        }
-    }
-
-    if total_entries > MAX_IMPORT_ZIP_ENTRIES as u64 {
-        return Err(ZipSniffError::TooManyEntries(total_entries));
-    }
-
-    let Some(cd_end_u64) = cd_offset.checked_add(cd_size) else {
-        return Ok(None);
-    };
-    if cd_end_u64 > eocd as u64 {
-        return Ok(None);
-    }
-    let Ok(cd_start) = usize::try_from(cd_offset) else {
-        return Ok(None);
-    };
-    let Ok(cd_end) = usize::try_from(cd_end_u64) else {
-        return Ok(None);
-    };
-    if cd_size > 0 {
-        let Some(sig_end) = cd_start.checked_add(4) else {
-            return Ok(None);
-        };
-        if bytes.get(cd_start..sig_end) != Some(b"PK\x01\x02") {
-            return Ok(None);
-        }
-    }
-    Ok(Some((eocd, total_entries, cd_start, cd_end)))
-}
-
 /// Overflow-safe bounds check for a 32-bit ZIP local-file-header offset on both 32-bit (`wasm32`)
 /// and 64-bit targets. Returns `Some((lh, lh_end))` only when `offset + header_len` does not
-/// overflow `u32` or `usize` and sits inside `0..=buf_len`.
+/// overflow `u32` and sits inside `0..=file_len`.
 fn checked_local_header_bounds(
     local_header_offset: u32,
     header_len: u32,
-    buf_len: usize,
-) -> Option<(usize, usize)> {
+    file_len: u64,
+) -> Option<(u64, u64)> {
     if local_header_offset == u32::MAX {
         return None;
     }
     let end_u32 = local_header_offset.checked_add(header_len)?;
-    let start = usize::try_from(local_header_offset).ok()?;
-    let end = start.checked_add(usize::try_from(header_len).ok()?)?;
-    if usize::try_from(end_u32).ok()? != end || end > buf_len {
+    let start = u64::from(local_header_offset);
+    let end = u64::from(end_u32);
+    if end > file_len {
         return None;
     }
     Some((start, end))
-}
-
-fn read_stored_mimetype_payload(
-    bytes: &[u8],
-    local_header_offset: u32,
-    comp_size: u32,
-) -> Option<&[u8]> {
-    let (lh, lh_end) = checked_local_header_bounds(local_header_offset, 30, bytes.len())?;
-    let header = bytes.get(lh..lh_end)?;
-    if header.get(..4) != Some(b"PK\x03\x04") {
-        return None;
-    }
-    let lh_name_len = usize::from(u16::from_le_bytes([header[26], header[27]]));
-    let lh_extra_len = usize::from(u16::from_le_bytes([header[28], header[29]]));
-    let comp_len = usize::try_from(comp_size).ok()?;
-    let data_start = lh_end.checked_add(lh_name_len)?.checked_add(lh_extra_len)?;
-    let data_end = data_start.checked_add(comp_len)?;
-    bytes.get(data_start..data_end).map(|p| p.trim_ascii())
 }
 
 fn strip_leading_slash_dot(mut name: &[u8]) -> &[u8] {
@@ -864,16 +595,18 @@ impl ZipIndex {
             }
             let normalized = normalize_path_cow(&owned);
             let same_as_owned = is_ascii && matches!(normalized, std::borrow::Cow::Borrowed(_));
+            if owned.ends_with('/') {
+                continue;
+            }
+            // Invariant: `exact` and `by_nfc` keys are strictly disjoint, and every canonical path
+            // maps to the LAST occurrence in the archive (matching `zip::ZipArchive` resolution).
             if same_as_owned {
-                if !owned.ends_with('/') {
-                    let is_dup = by_nfc.contains_key(&owned) || !exact.insert(owned.clone());
-                    if is_dup && warned_dups.insert(owned.clone()) {
-                        warnings.push_structured_with(|| {
-                            StructuredWarning::archive_duplicate_entry(
-                                short_path(&owned).into_owned(),
-                            )
-                        });
-                    }
+                let is_dup = exact.contains(&owned) || by_nfc.remove(&owned).is_some();
+                exact.insert(owned.clone());
+                if is_dup && warned_dups.insert(owned.clone()) {
+                    warnings.push_structured_with(|| {
+                        StructuredWarning::archive_duplicate_entry(short_path(&owned).into_owned())
+                    });
                 }
                 continue;
             }
@@ -882,15 +615,11 @@ impl ZipIndex {
             } else {
                 normalized.nfc().collect()
             };
-            if !owned.ends_with('/') {
-                let is_dup = !exact.insert(owned.clone())
-                    || exact.contains(&norm_nfc)
-                    || by_nfc.contains_key(&norm_nfc);
-                if is_dup && warned_dups.insert(norm_nfc.clone()) {
-                    warnings.push_structured_with(|| {
-                        StructuredWarning::archive_duplicate_entry(short_path(&owned).into_owned())
-                    });
-                }
+            let is_dup = exact.remove(&norm_nfc) || by_nfc.contains_key(&norm_nfc);
+            if is_dup && warned_dups.insert(norm_nfc.clone()) {
+                warnings.push_structured_with(|| {
+                    StructuredWarning::archive_duplicate_entry(short_path(&owned).into_owned())
+                });
             }
             by_nfc.insert(norm_nfc, owned);
         }
@@ -1956,5 +1685,135 @@ mod tests {
             Some(crate::error::ErrorReason::ImportSizeLimit)
         );
         assert!(over.to_string().contains("source archive is too large"));
+    }
+
+    #[test]
+    fn zip_index_resolves_last_alias_in_both_orders_and_avoids_false_nfc_duplicates() {
+        // 1. Single NFC non-ASCII filename must NOT emit a duplicate warning.
+        let single_nfc = make_zip(&[("café.xhtml", b"ok", zip::CompressionMethod::Stored)]);
+        let archive = ZipArchive::new(std::io::Cursor::new(single_nfc)).expect("open zip");
+        let mut warnings = ImportWarningLog::new();
+        let idx = ZipIndex::build(&archive, &mut warnings).expect("build index");
+        assert!(
+            warnings.into_structured_vec().is_empty(),
+            "single NFC entry must not trigger archive_duplicate_entry"
+        );
+        assert_eq!(idx.resolve("café.xhtml"), Some("café.xhtml"));
+        assert_eq!(idx.resolve("cafe\u{0301}.xhtml"), Some("café.xhtml"));
+
+        // 2. `./chapter.xhtml` followed by `chapter.xhtml` must resolve to `chapter.xhtml` (last).
+        let alias_then_canon = make_zip(&[
+            ("./chapter.xhtml", b"WRONG", zip::CompressionMethod::Stored),
+            ("chapter.xhtml", b"CORRECT", zip::CompressionMethod::Stored),
+        ]);
+        let mut archive = ZipArchive::new(std::io::Cursor::new(alias_then_canon)).unwrap();
+        let mut warnings = ImportWarningLog::new();
+        let idx = ZipIndex::build(&archive, &mut warnings).unwrap();
+        assert_eq!(warnings.into_structured_vec().len(), 1);
+        assert_eq!(idx.resolve("chapter.xhtml"), Some("chapter.xhtml"));
+        let mut out = Vec::new();
+        let mut budget = ZipBudget::new();
+        read_zip_into(&mut archive, &idx, "chapter.xhtml", &mut out, &mut budget).unwrap();
+        assert_eq!(out, b"CORRECT");
+
+        // 3. `chapter.xhtml` followed by `./chapter.xhtml` must resolve to `./chapter.xhtml` (last).
+        let canon_then_alias = make_zip(&[
+            ("chapter.xhtml", b"WRONG", zip::CompressionMethod::Stored),
+            (
+                "./chapter.xhtml",
+                b"CORRECT",
+                zip::CompressionMethod::Stored,
+            ),
+        ]);
+        let mut archive = ZipArchive::new(std::io::Cursor::new(canon_then_alias)).unwrap();
+        let mut warnings = ImportWarningLog::new();
+        let idx = ZipIndex::build(&archive, &mut warnings).unwrap();
+        assert_eq!(warnings.into_structured_vec().len(), 1);
+        assert_eq!(idx.resolve("chapter.xhtml"), Some("./chapter.xhtml"));
+        let mut out = Vec::new();
+        let mut budget = ZipBudget::new();
+        read_zip_into(&mut archive, &idx, "chapter.xhtml", &mut out, &mut budget).unwrap();
+        assert_eq!(out, b"CORRECT");
+
+        // 4. NFC + NFD duplicate emits exactly one warning and resolves to the last occurrence.
+        let nfc_nfd = make_zip(&[
+            ("café.xhtml", b"FIRST", zip::CompressionMethod::Stored),
+            (
+                "cafe\u{0301}.xhtml",
+                b"SECOND",
+                zip::CompressionMethod::Stored,
+            ),
+        ]);
+        let archive = ZipArchive::new(std::io::Cursor::new(nfc_nfd)).unwrap();
+        let mut warnings = ImportWarningLog::new();
+        let idx = ZipIndex::build(&archive, &mut warnings).unwrap();
+        assert_eq!(warnings.into_structured_vec().len(), 1);
+        assert_eq!(idx.resolve("café.xhtml"), Some("cafe\u{0301}.xhtml"));
+    }
+
+    #[test]
+    fn sniff_zip_container_handles_large_central_directory_comments_identically() {
+        // Build a valid stored ZIP with 600 entries x 60 KiB entry comments (~36 MiB CD,
+        // exceeding the former 32 MiB reader-only cliff).
+        let mut raw = Vec::with_capacity(37 * 1024 * 1024);
+        let mut cd = Vec::with_capacity(37 * 1024 * 1024);
+        let comment = vec![b'x'; 60 * 1024];
+        let mut add_entry = |name: &[u8], data: &[u8], cmt: &[u8]| {
+            let local_off = raw.len() as u32;
+            raw.extend_from_slice(b"PK\x03\x04");
+            raw.extend_from_slice(&20u16.to_le_bytes());
+            raw.extend_from_slice(&0u16.to_le_bytes());
+            raw.extend_from_slice(&0u16.to_le_bytes());
+            raw.extend_from_slice(&0u32.to_le_bytes());
+            raw.extend_from_slice(&0u32.to_le_bytes());
+            raw.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            raw.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            raw.extend_from_slice(&(name.len() as u16).to_le_bytes());
+            raw.extend_from_slice(&0u16.to_le_bytes());
+            raw.extend_from_slice(name);
+            raw.extend_from_slice(data);
+
+            cd.extend_from_slice(b"PK\x01\x02");
+            cd.extend_from_slice(&20u16.to_le_bytes());
+            cd.extend_from_slice(&20u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u32.to_le_bytes());
+            cd.extend_from_slice(&0u32.to_le_bytes());
+            cd.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            cd.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            cd.extend_from_slice(&(name.len() as u16).to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&(cmt.len() as u16).to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u32.to_le_bytes());
+            cd.extend_from_slice(&local_off.to_le_bytes());
+            cd.extend_from_slice(name);
+            cd.extend_from_slice(cmt);
+        };
+        add_entry(b"META-INF/container.xml", b"<container/>", b"");
+        for i in 0..600 {
+            let name = format!("ch_{i:04}.xhtml");
+            add_entry(name.as_bytes(), b"<p>ok</p>", &comment);
+        }
+        let cd_offset = raw.len() as u32;
+        let cd_size = cd.len() as u32;
+        raw.extend_from_slice(&cd);
+        raw.extend_from_slice(b"PK\x05\x06");
+        raw.extend_from_slice(&0u16.to_le_bytes());
+        raw.extend_from_slice(&0u16.to_le_bytes());
+        raw.extend_from_slice(&601u16.to_le_bytes());
+        raw.extend_from_slice(&601u16.to_le_bytes());
+        raw.extend_from_slice(&cd_size.to_le_bytes());
+        raw.extend_from_slice(&cd_offset.to_le_bytes());
+        raw.extend_from_slice(&0u16.to_le_bytes());
+
+        assert!(cd_size > 35 * 1024 * 1024);
+        let slice_res = sniff_zip_container(&raw);
+        let reader_res =
+            sniff_zip_container_reader(&mut std::io::Cursor::new(&raw), raw.len() as u64);
+        assert_eq!(slice_res, Ok(ZipContainerKind::Epub));
+        assert_eq!(reader_res, Ok(ZipContainerKind::Epub));
     }
 }

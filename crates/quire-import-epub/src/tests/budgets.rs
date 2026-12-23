@@ -1975,3 +1975,91 @@ fn every_document_is_charged_once_whatever_the_early_build_cache_kept() {
         }
     }
 }
+
+#[test]
+fn parallel_epub_import_preserves_bare_image_tags_and_inline_data_uris_across_thresholds() {
+    use base64::Engine as _;
+    use std::io::Write;
+
+    // Minimal valid 1x1 red PNG (68 bytes).
+    let png: Vec<u8> = vec![
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90,
+        0x77, 0x53, 0xDE, 0x00, 0x00, 0x00, 0x0C, 0x49, 0x44, 0x41, 0x54, 0x08, 0xD7, 0x63, 0xF8,
+        0xCF, 0xC0, 0x00, 0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xDD, 0x8D, 0xB0, 0x00, 0x00, 0x00,
+        0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+    ];
+    let data_b64 = base64::engine::general_purpose::STANDARD.encode(&png);
+
+    // Exercise below (15), at (16), and past (129) the parallel spine threshold and 128-chapter chunk.
+    for chapter_count in [15usize, 16, 129] {
+        let mut buf = Cursor::new(Vec::new());
+        {
+            let mut zw = zip::ZipWriter::new(&mut buf);
+            let opts = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored);
+            zw.start_file("META-INF/container.xml", opts).unwrap();
+            zw.write_all(
+                br#"<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#,
+            )
+            .unwrap();
+            let mut manifest =
+                String::from(r#"<item id="plate" href="plate.png" media-type="image/png"/>"#);
+            let mut spine = String::new();
+            for i in 0..chapter_count {
+                manifest.push_str(&format!(
+                    r#"<item id="c{i}" href="ch{i}.xhtml" media-type="application/xhtml+xml"/>"#
+                ));
+                spine.push_str(&format!(r#"<itemref idref="c{i}"/>"#));
+            }
+            let opf = format!(
+                r#"<?xml version="1.0"?><package version="3.0" xmlns="http://www.idpf.org/2007/opf"><metadata><dc:title xmlns:dc="http://purl.org/dc/elements/1.1/">ParallelMedia{chapter_count}</dc:title></metadata><manifest>{manifest}</manifest><spine>{spine}</spine></package>"#
+            );
+            zw.start_file("OEBPS/content.opf", opts).unwrap();
+            zw.write_all(opf.as_bytes()).unwrap();
+            zw.start_file("OEBPS/plate.png", opts).unwrap();
+            zw.write_all(&png).unwrap();
+
+            for i in 0..chapter_count {
+                let body = if i == chapter_count - 1 {
+                    // Bare `<image href="plate.png"/>` outside `<svg>` plus inline data URI.
+                    format!(
+                        r#"<h1>Chapter {i}</h1><p>Text.</p><image href="plate.png"/><img src="data:image/png;base64,{data_b64}" alt="inline"/>"#
+                    )
+                } else {
+                    format!(r#"<h1>Chapter {i}</h1><p>Body paragraph {i}.</p>"#)
+                };
+                let xhtml = format!(
+                    r#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Ch {i}</title></head><body>{body}</body></html>"#
+                );
+                zw.start_file(format!("OEBPS/ch{i}.xhtml"), opts).unwrap();
+                zw.write_all(xhtml.as_bytes()).unwrap();
+            }
+            zw.finish().unwrap();
+        }
+        let work = EpubImporter
+            .import(&buf.into_inner())
+            .expect("import succeeds across parallel threshold");
+        assert_eq!(work.tree.len(), chapter_count);
+        let last = &work.tree[chapter_count - 1];
+        let image_ids: Vec<&AssetId> = last
+            .blocks
+            .iter()
+            .filter_map(|b| match b {
+                Block::Image { asset_id, .. } => Some(asset_id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            image_ids.len(),
+            2,
+            "both bare <image> and inline data URI must survive at chapter_count={chapter_count}"
+        );
+        for aid in image_ids {
+            assert!(
+                work.assets.get(aid).is_some(),
+                "asset {aid:?} must exist in work.assets (not discarded worker storage) at chapter_count={chapter_count}"
+            );
+        }
+    }
+}

@@ -238,6 +238,7 @@ pub(crate) fn prepare_virtual_assets_bytes(
     layout: &LayoutSpec,
     filter: Option<&HashSet<AssetId>>,
     cache: Option<&mut PreparedAssetCache>,
+    parallel_enabled: bool,
 ) -> PreparedAssetsBytesBundle {
     prepare_virtual_assets_bytes_with_prefix(
         work_assets,
@@ -247,6 +248,7 @@ pub(crate) fn prepare_virtual_assets_bytes(
         filter,
         "/assets/",
         cache,
+        parallel_enabled,
     )
 }
 
@@ -266,6 +268,7 @@ pub(crate) fn prepare_virtual_assets_with_prefix(
         filter,
         asset_prefix,
         None,
+        true,
     );
     let virtual_files = vbytes
         .into_iter()
@@ -274,6 +277,7 @@ pub(crate) fn prepare_virtual_assets_with_prefix(
     (virtual_files, prepared, bad_assets)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn prepare_virtual_assets_bytes_with_prefix(
     work_assets: &AssetStore,
     extra_assets: &AssetStore,
@@ -282,7 +286,10 @@ fn prepare_virtual_assets_bytes_with_prefix(
     filter: Option<&HashSet<AssetId>>,
     asset_prefix: &str,
     mut cache: Option<&mut PreparedAssetCache>,
+    parallel_enabled: bool,
 ) -> PreparedAssetsBytesBundle {
+    #[cfg(target_arch = "wasm32")]
+    let _ = parallel_enabled;
     let layout_artwork: HashSet<&AssetId> = layout.layout_artwork_assets().into_iter().collect();
     let faded_ornament = layout.chapter_heading_ornament_asset.as_ref().filter(|_| {
         layout.chapter_heading_ornament_position == ChapterHeadingOrnamentPosition::Behind
@@ -298,7 +305,6 @@ fn prepare_virtual_assets_bytes_with_prefix(
 
     #[cfg(not(target_arch = "wasm32"))]
     {
-        use rayon::prelude::*;
         let mut to_probe: Vec<&Asset> = Vec::new();
         let mut seen: HashSet<&AssetId> = HashSet::new();
         let mut eligible: Vec<(&AssetId, &Asset, &ImageSpec)> = Vec::new();
@@ -323,12 +329,17 @@ fn prepare_virtual_assets_bytes_with_prefix(
             }
         }
         if to_probe.len() > 1 {
-            to_probe.par_iter().for_each(|asset| {
-                let _ = asset.cached_intrinsic_dims();
-            });
+            let _ = crate::images::par_map_rgba_budgeted(
+                to_probe,
+                parallel_enabled,
+                |asset| crate::images::estimate_decoded_rgba_bytes(asset),
+                |asset| {
+                    let _ = asset.cached_intrinsic_dims();
+                },
+            );
         }
-        // Run uncached grayscale/levels raster transforms in parallel across cores while keeping
-        // downstream virtual-path numbering (`seq`) completely deterministic.
+        // Run uncached grayscale/levels raster transforms in RGBA-budgeted batches across cores
+        // (or sequentially in Low Memory mode) while keeping virtual-path numbering deterministic.
         let mut to_process: Vec<(&AssetId, &Asset, &ImageSpec, Option<PreparedAssetCacheKey>)> =
             Vec::new();
         for (id, asset, spec) in eligible {
@@ -360,13 +371,19 @@ fn prepare_virtual_assets_bytes_with_prefix(
             to_process.push((id, asset, spec, key));
         }
         if to_process.len() > 1 {
-            let results: Vec<(AssetId, Option<PreparedAssetCacheKey>, String, Bytes)> = to_process
-                .into_par_iter()
-                .map(|(id, asset, spec, key)| {
-                    let (m, raw_vec) = prepare_image_for_print(asset, spec);
-                    (id.clone(), key, m, Bytes::new(raw_vec))
-                })
-                .collect();
+            // Transforming a raster allocates both decoded source and converted buffer (~2x RGBA).
+            let results: Vec<(AssetId, Option<PreparedAssetCacheKey>, String, Bytes)> =
+                crate::images::par_map_rgba_budgeted(
+                    to_process,
+                    parallel_enabled,
+                    |(_, asset, _, _)| {
+                        crate::images::estimate_decoded_rgba_bytes(asset).saturating_mul(2)
+                    },
+                    |(id, asset, spec, key)| {
+                        let (m, raw_vec) = prepare_image_for_print(asset, spec);
+                        (id.clone(), key, m, Bytes::new(raw_vec))
+                    },
+                );
             for (id, key, m, b) in results {
                 if let (Some(c), Some(k)) = (cache.as_deref_mut(), key) {
                     c.insert(k, m.clone(), b.clone());

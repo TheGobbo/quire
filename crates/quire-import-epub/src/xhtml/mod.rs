@@ -375,8 +375,9 @@ pub(crate) enum PreparsedSpineDoc {
     Scanned(Box<ScannedDoc>),
 }
 
-/// Parses a single EPUB spine document on a worker thread (native only) using isolated local
-/// budget/warnings that the caller merges in deterministic spine order.
+/// Parses a single EPUB spine document on a worker thread (native only) starting from a snapshot
+/// of the book's remaining `base_budget` so no worker can ever exceed the book's remaining limit,
+/// with isolated warnings that the caller merges in deterministic spine order.
 #[cfg(not(target_arch = "wasm32"))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn preparse_spine_chapter(
@@ -386,8 +387,9 @@ pub(crate) fn preparse_spine_chapter(
     toc: SectionToc<'_>,
     manifest_css_rules: &CssRules,
     book_is_rtl: bool,
+    base_budget: &ImportContentBudget,
 ) -> Result<(PreparsedSpineDoc, ImportContentBudget, ImportWarningLog), ImportError> {
-    let mut local_budget = ImportContentBudget::new();
+    let mut local_budget = base_budget.clone();
     let mut local_warnings = ImportWarningLog::new();
     let xhtml = quire_core::importer::zip_io::decode_xml_bytes_owned(
         raw_bytes,

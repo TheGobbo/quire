@@ -199,14 +199,16 @@ impl<'a> ExportManifest<'a> {
 pub(crate) struct EditCapacity {
     manifest_left: i64,
     pub(crate) archive_left: i64,
+    total_limit: usize,
 }
 
 impl EditCapacity {
     pub(crate) fn new(manifest: i64, binary: usize) -> Self {
-        Self {
-            manifest_left: MAX_ARCHIVE_ENTRY_BYTES as i64 - manifest,
-            archive_left: MAX_ARCHIVE_TOTAL_BYTES as i64 - manifest - binary as i64,
-        }
+        Self::with_total_limit(
+            manifest,
+            binary,
+            crate::policy::runtime_max_archive_total_bytes(),
+        )
     }
 
     #[cfg(test)]
@@ -233,6 +235,7 @@ impl EditCapacity {
     /// Exact equivalent of [`Self::project`] that reuses a cached `serde_json` byte length for
     /// `project.source`'s `Work` when supplied, avoiding re-serializing multi-megabyte chapter
     /// trees across volume, split, imposition, typography, and undo/redo operations.
+    #[cfg(test)]
     pub(crate) fn project_with_work_bytes(
         project: &Project,
         volumes: &[PhysicalBook],
@@ -242,24 +245,33 @@ impl EditCapacity {
         extra_bytes: usize,
         cached_work_json_bytes: Option<i64>,
     ) -> (Self, Option<i64>) {
+        Self::project_with_work_bytes_and_limit(
+            project,
+            volumes,
+            custom_assets,
+            custom_fonts,
+            exclusions,
+            extra_bytes,
+            cached_work_json_bytes,
+            crate::policy::runtime_max_archive_total_bytes(),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn project_with_work_bytes_and_limit(
+        project: &Project,
+        volumes: &[PhysicalBook],
+        custom_assets: &AssetStore,
+        custom_fonts: &AssetStore,
+        exclusions: &ChapterExclusions,
+        extra_bytes: usize,
+        cached_work_json_bytes: Option<i64>,
+        total_limit: usize,
+    ) -> (Self, Option<i64>) {
         let work = archive_work(project);
         let (manifest_bytes, work_bytes_out) = match (&project.source, cached_work_json_bytes) {
-            (ProjectSource::Literary(live_work), Some(work_bytes)) => {
-                let empty_work = Work::default();
-                let mut shell = ExportManifest::new(
-                    project,
-                    &empty_work,
-                    custom_assets,
-                    custom_fonts,
-                    exclusions,
-                );
-                shell.volumes = volumes;
-                let _ = live_work;
-                let total = json_bytes(&shell) - empty_work_json_bytes() + work_bytes;
-                (total, Some(work_bytes))
-            }
-            (ProjectSource::Literary(live_work), None) => {
-                let work_bytes = json_bytes(live_work);
+            (ProjectSource::Literary(live_work), cached_work_bytes) => {
+                let work_bytes = cached_work_bytes.unwrap_or_else(|| json_bytes(live_work));
                 let empty_work = Work::default();
                 let mut shell = ExportManifest::new(
                     project,
@@ -284,22 +296,17 @@ impl EditCapacity {
             .total_bytes()
             .saturating_add(extra_bytes)
             .saturating_add(project.source_pdf_bytes().map_or(0, <[u8]>::len));
-        let cap = if binary > MAX_ARCHIVE_TOTAL_BYTES {
-            Self::with_total_limit(
-                manifest_bytes,
-                binary,
-                crate::policy::runtime_max_archive_total_bytes(),
-            )
-        } else {
-            Self::new(manifest_bytes, binary)
-        };
-        (cap, work_bytes_out)
+        (
+            Self::with_total_limit(manifest_bytes, binary, total_limit),
+            work_bytes_out,
+        )
     }
 
     fn with_total_limit(manifest: i64, binary: usize, total_limit: usize) -> Self {
         Self {
             manifest_left: MAX_ARCHIVE_ENTRY_BYTES as i64 - manifest,
             archive_left: total_limit as i64 - manifest - binary as i64,
+            total_limit,
         }
     }
 
@@ -307,6 +314,7 @@ impl EditCapacity {
         Self {
             manifest_left: self.manifest_left - manifest,
             archive_left: self.archive_left - manifest - binary,
+            total_limit: self.total_limit,
         }
     }
 
@@ -318,7 +326,7 @@ impl EditCapacity {
         if entry >= total {
             (entry, MAX_ARCHIVE_ENTRY_BYTES)
         } else {
-            (total, MAX_ARCHIVE_TOTAL_BYTES)
+            (total, self.total_limit)
         }
     }
 
