@@ -3,10 +3,17 @@ use crate::model::{Block, Inline, NodeKind};
 
 pub fn normalize_inlines(mut inlines: Vec<Inline>) -> Vec<Inline> {
     if let Some(Inline::Text(first)) = inlines.first_mut() {
-        *first = first.trim_start().to_string();
+        let trimmed_len = first.trim_start().len();
+        if trimmed_len != first.len() {
+            let cut = first.len() - trimmed_len;
+            first.drain(..cut);
+        }
     }
     if let Some(Inline::Text(last)) = inlines.last_mut() {
-        *last = last.trim_end().to_string();
+        let trimmed_len = last.trim_end().len();
+        if trimmed_len != last.len() {
+            last.truncate(trimmed_len);
+        }
     }
     inlines.retain(|i| !matches!(i, Inline::Text(s) if s.is_empty()));
     inlines
@@ -555,21 +562,57 @@ pub fn is_collapsible_ws(ch: char) -> bool {
 }
 
 pub fn collapse_inline_ws(s: &str) -> String {
+    let bytes = s.as_bytes();
+    // Fast scan: if every byte is printable ASCII (0x20..=0x7E) with no consecutive spaces,
+    // return a single memcpy without per-char UTF-8 decoding.
+    let mut prev_space = false;
+    let mut all_clean_ascii = true;
+    for &b in bytes {
+        if b == b' ' {
+            if prev_space {
+                all_clean_ascii = false;
+                break;
+            }
+            prev_space = true;
+        } else if (0x21..=0x7E).contains(&b) {
+            prev_space = false;
+        } else {
+            all_clean_ascii = false;
+            break;
+        }
+    }
+    if all_clean_ascii {
+        return s.to_string();
+    }
+
     let mut out = String::with_capacity(s.len());
     let mut prev_ws = false;
-    for ch in s.chars() {
+    let mut run_start = 0usize;
+    for (idx, ch) in s.char_indices() {
         if is_invisible_junk(ch) {
-            continue;
-        }
-        if is_collapsible_ws(ch) {
-            if !prev_ws {
-                out.push(' ');
+            if run_start < idx {
+                out.push_str(&s[run_start..idx]);
+            }
+            run_start = idx + ch.len_utf8();
+        } else if is_collapsible_ws(ch) {
+            if ch == ' ' && !prev_ws {
                 prev_ws = true;
+            } else {
+                if run_start < idx {
+                    out.push_str(&s[run_start..idx]);
+                }
+                if !prev_ws {
+                    out.push(' ');
+                    prev_ws = true;
+                }
+                run_start = idx + ch.len_utf8();
             }
         } else {
-            out.push(ch);
             prev_ws = false;
         }
+    }
+    if run_start < s.len() {
+        out.push_str(&s[run_start..]);
     }
     out
 }

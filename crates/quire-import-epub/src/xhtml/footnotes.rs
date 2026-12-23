@@ -107,6 +107,20 @@ impl CrossFileFootnotes {
         Some(doc)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn is_tracked(&self, path: &str) -> bool {
+        self.cached_files.contains_key(path)
+            || self.charged_early.contains(path)
+            || self.consumed.contains_key(path)
+            || self.scanned_paths.contains(path)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn mark_parsed_empty(&mut self, path: &str) {
+        self.scanned_paths.insert(path.to_string());
+        self.parsed_paths.insert(path.to_string());
+    }
+
     /// Whether `path` was built and charged before its spine turn, and the cache did not keep
     /// it. Ends that state: a later spine turn of the same path is charged as usual.
     pub(crate) fn take_charged_early(&mut self, path: &str) -> bool {

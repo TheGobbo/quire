@@ -180,12 +180,19 @@ pub(super) fn line_has_content(run: &[Inline]) -> bool {
 /// whitespace at both edges of the run but keeps the no-break spaces that indent its first line.
 pub(super) fn trim_indented_run_edges(mut inlines: Vec<Inline>) -> Vec<Inline> {
     if let Some(Inline::Text(first)) = inlines.first_mut() {
-        *first = first
+        let trimmed_len = first
             .trim_start_matches(|c: char| c.is_whitespace() && c != '\u{a0}')
-            .to_string();
+            .len();
+        if trimmed_len != first.len() {
+            let cut = first.len() - trimmed_len;
+            first.drain(..cut);
+        }
     }
     if let Some(Inline::Text(last)) = inlines.last_mut() {
-        *last = last.trim_end().to_string();
+        let trimmed_len = last.trim_end().len();
+        if trimmed_len != last.len() {
+            last.truncate(trimmed_len);
+        }
     }
     inlines.retain(|i| !matches!(i, Inline::Text(s) if s.is_empty()));
     inlines

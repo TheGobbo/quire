@@ -94,6 +94,10 @@ const PRUNED: u8 = 8;
 const COPY: u8 = 16;
 const FLAGS_MASK: u8 = 0x1F;
 const KIND_SHIFT: u8 = 5;
+/// Bitmask flags tracking whether a DOM touches external archive media, `<style>`, or `<a href>`.
+const PARALLEL_HAS_MEDIA: u8 = 1;
+const PARALLEL_HAS_STYLE: u8 = 2;
+const PARALLEL_HAS_ANCHOR_HREF: u8 = 4;
 /// Name keys from here on index `Dom::names`; below it they are known tags.
 const OTHER_NAMES: u32 = Tag::Other as u32;
 
@@ -163,6 +167,8 @@ pub(super) struct Dom {
     /// `<html>` and non-self-closed `<body>` elements recorded in document order so `read_head`
     /// never rescans the full body DOM.
     doc_meta_nodes: Vec<NodeId>,
+    /// Bitmask of `PARALLEL_HAS_*` flags observed while building this DOM.
+    parallel_flags: u8,
 }
 
 pub(super) struct Children<'d> {
@@ -207,7 +213,12 @@ impl Dom {
             attrs: Vec::with_capacity((xhtml_len / 128).clamp(8, 1024)),
             names: Vec::new(),
             doc_meta_nodes: Vec::with_capacity(2),
+            parallel_flags: 0,
         }
+    }
+
+    pub(super) fn is_parallel_lower_safe(&self) -> bool {
+        self.parallel_flags == 0
     }
 
     pub(super) fn shrink_to_fit(&mut self) {
@@ -839,8 +850,13 @@ impl Builder {
         }
         let name_id = self.name_key(tag, &name);
         let attr_start = self.dom.attrs.len() as u32;
+        let mut anchor_has_href = false;
         for attr in e.attributes().with_checks(false).flatten() {
-            let key = self.dom.push_str(attr.key.as_ref());
+            let key_str = attr.key.as_ref();
+            if tag == Tag::A && (key_str == "href" || local_name(key_str) == "href") {
+                anchor_has_href = true;
+            }
+            let key = self.dom.push_str(key_str);
             let raw = attr.value.as_ref();
             let value = if !raw.as_bytes().contains(&b'&') {
                 self.dom.push_str(raw)
@@ -851,6 +867,17 @@ impl Builder {
                 }
             };
             self.dom.attrs.push(Attr { key, value });
+        }
+        if anchor_has_href {
+            self.dom.parallel_flags |= PARALLEL_HAS_ANCHOR_HREF;
+        }
+        if tag == Tag::Style {
+            self.dom.parallel_flags |= PARALLEL_HAS_STYLE;
+        } else if tag == Tag::Img
+            || tag == Tag::Svg
+            || (tag == Tag::Other && (name == "image" || name == "imagedata"))
+        {
+            self.dom.parallel_flags |= PARALLEL_HAS_MEDIA;
         }
         let attr_len = self.dom.attrs.len() as u32 - attr_start;
         let flags = if self_closed { SELF_CLOSED } else { 0 };

@@ -361,6 +361,91 @@ pub(crate) struct SectionToc<'b> {
     pub(crate) skip_reading_system_navs: bool,
 }
 
+/// Result of worker-thread parallel pre-parsing of one EPUB spine XHTML file on native targets.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) enum PreparsedSpineDoc {
+    /// Chapter had no images, `<style>`, `<a href>`, footnote definitions, or complex CSS rules,
+    /// so it was fully lowered on the worker thread.
+    Lowered {
+        sections: Vec<ParsedSection>,
+        meta: XhtmlDocMeta,
+    },
+    /// Chapter needs archive/asset/footnote/origin state from the sequential loop, so only DOM
+    /// construction and footnote indexing ran in parallel.
+    Scanned(Box<ScannedDoc>),
+}
+
+/// Parses a single EPUB spine document on a worker thread (native only) using isolated local
+/// budget/warnings that the caller merges in deterministic spine order.
+#[cfg(not(target_arch = "wasm32"))]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn preparse_spine_chapter(
+    raw_bytes: Vec<u8>,
+    source_path: &str,
+    file_dir: &str,
+    toc: SectionToc<'_>,
+    manifest_css_rules: &CssRules,
+    book_is_rtl: bool,
+) -> Result<(PreparsedSpineDoc, ImportContentBudget, ImportWarningLog), ImportError> {
+    let mut local_budget = ImportContentBudget::new();
+    let mut local_warnings = ImportWarningLog::new();
+    let xhtml = quire_core::importer::zip_io::decode_xml_bytes_owned(
+        raw_bytes,
+        source_path,
+        &mut local_warnings,
+    );
+    let built = dom::build(&xhtml, source_path, &mut local_budget)?;
+    drop(xhtml);
+    if let Some(err) = built.error {
+        return Err(ImportError::Parse(err));
+    }
+    let index = index_footnotes(&built.dom, source_path, file_dir, &mut local_budget)?;
+    let can_lower_in_parallel = built.dom.is_parallel_lower_safe()
+        && index.defs.is_empty()
+        && manifest_css_rules.complex_rules.is_empty();
+    let scanned = ScannedDoc { built, index };
+    if !can_lower_in_parallel {
+        return Ok((
+            PreparsedSpineDoc::Scanned(Box::new(scanned)),
+            local_budget,
+            local_warnings,
+        ));
+    }
+
+    let mut dummy_origin = OriginAllocator::new();
+    let mut local_css_cache = ComplexCssRuleCache::default();
+    let mut dummy_assets = quire_core::model::AssetStore::default();
+    let mut dummy_seen = HashMap::new();
+    let mut dummy_failed = HashSet::new();
+    let mut dummy_seq = 0usize;
+    let mut dummy_links = HashMap::new();
+    let (sections, meta) = parse_xhtml_sections(
+        SpineDoc::Scanned(Box::new(scanned)),
+        source_path,
+        file_dir,
+        toc,
+        false,
+        manifest_css_rules,
+        &mut dummy_origin,
+        &mut local_css_cache,
+        book_is_rtl,
+        ImageSource::Standalone,
+        None,
+        &mut local_budget,
+        &mut dummy_assets,
+        &mut dummy_seen,
+        &mut dummy_failed,
+        &mut dummy_seq,
+        &mut dummy_links,
+        &mut local_warnings,
+    )?;
+    Ok((
+        PreparsedSpineDoc::Lowered { sections, meta },
+        local_budget,
+        local_warnings,
+    ))
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn parse_xhtml_sections<'b, 'a>(
     doc: SpineDoc,

@@ -41,6 +41,8 @@ use xhtml::{
     finalize_pending_nodes_with_alignment, parse_xhtml_sections, push_outline_items,
     strip_duplicate_leading_headings, upgrade_lightbox_thumbnails,
 };
+#[cfg(not(target_arch = "wasm32"))]
+use xhtml::{PreparsedSpineDoc, preparse_spine_chapter};
 
 // The class Quire's EPUB export puts on the `<section>` and the contents entry of a node with no
 // title of its own. That node's `<title>` and contents label hold a display fallback such as
@@ -195,7 +197,103 @@ impl Importer for EpubImporter {
         let mut reopened_formatting_files = 0usize;
         let mut unclosed_note_defs_at_eof = 0usize;
 
+        #[cfg(not(target_arch = "wasm32"))]
+        const PARALLEL_SPINE_CHUNK: usize = 128;
+        #[cfg(not(target_arch = "wasm32"))]
+        struct PreparsedSlot {
+            read_bytes: usize,
+            result: Result<(PreparsedSpineDoc, ImportContentBudget, ImportWarningLog), ImportError>,
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        let parallel_enabled = !has_drm_encryption && opf.spine.len() >= 16;
+        #[cfg(not(target_arch = "wasm32"))]
+        let mut chunk_start = 0usize;
+        #[cfg(not(target_arch = "wasm32"))]
+        let mut chunk_slots: Vec<Option<PreparsedSlot>> = Vec::new();
+
         for (spine_idx, idref) in opf.spine.iter().enumerate() {
+            #[cfg(not(target_arch = "wasm32"))]
+            if parallel_enabled && spine_idx == chunk_start {
+                use rayon::prelude::*;
+                let chunk_end = (chunk_start + PARALLEL_SPINE_CHUNK).min(opf.spine.len());
+                let chunk_len = chunk_end - chunk_start;
+                let mut jobs: Vec<(usize, &str, String, Vec<u8>)> = Vec::with_capacity(chunk_len);
+                let mut chunk_seen_paths: HashSet<&str> = HashSet::with_capacity(chunk_len);
+                let mut probe_zip_budget = ZipBudget {
+                    remaining_total: budget.remaining_total,
+                };
+                for (offset, chunk_idref) in opf.spine[chunk_start..chunk_end].iter().enumerate() {
+                    let Some(c_item) = opf.manifest.get(chunk_idref) else {
+                        continue;
+                    };
+                    if !is_xhtml_media_type(&c_item.media_type)
+                        || opf.nav_path.as_deref() == Some(c_item.path.as_str())
+                        || missing_spine_paths.contains(c_item.path.as_str())
+                        || cross_file_footnotes.is_tracked(&c_item.path)
+                        || zip_index.resolve(&c_item.path).is_none()
+                        || !chunk_seen_paths.insert(c_item.path.as_str())
+                    {
+                        continue;
+                    }
+                    let c_toc = toc_plan.files.get(c_item.path.as_str());
+                    if c_toc.is_some_and(|f| !f.has_unfragmented_toc) {
+                        continue;
+                    }
+                    let mut entry_bytes = Vec::new();
+                    if read_zip_into(
+                        &mut archive,
+                        &zip_index,
+                        &c_item.path,
+                        &mut entry_bytes,
+                        &mut probe_zip_budget,
+                    )
+                    .is_err()
+                    {
+                        break;
+                    }
+                    jobs.push((
+                        offset,
+                        c_item.path.as_str(),
+                        parent_dir(&c_item.path),
+                        entry_bytes,
+                    ));
+                }
+                let book_title_ref = work.metadata.title.as_str();
+                let manifest_css_ref = &css_styles.rules;
+                let toc_files_ref = &toc_plan.files;
+                let parsed_jobs: Vec<(usize, PreparsedSlot)> = jobs
+                    .into_par_iter()
+                    .map(|(offset, path, file_dir, entry_bytes)| {
+                        let read_bytes = entry_bytes.len();
+                        let c_toc = toc_files_ref.get(path);
+                        let has_unfrag = c_toc.is_some_and(|f| f.has_unfragmented_toc);
+                        let use_frag = c_toc.is_some_and(|f| !f.frag_splits.is_empty());
+                        let result = preparse_spine_chapter(
+                            entry_bytes,
+                            path,
+                            &file_dir,
+                            SectionToc {
+                                default_title: c_toc.map_or("", |f| f.default_title),
+                                book_title: book_title_ref,
+                                has_multiple_spine_files,
+                                fragment_splits: c_toc.map(|f| &f.frag_splits).filter(|_| use_frag),
+                                has_unfragmented_toc: has_unfrag,
+                                allow_leading_continuation: false,
+                                skip_reading_system_navs: false,
+                            },
+                            manifest_css_ref,
+                            opf_is_rtl,
+                        );
+                        (offset, PreparsedSlot { read_bytes, result })
+                    })
+                    .collect();
+                chunk_slots.clear();
+                chunk_slots.resize_with(chunk_len, || None);
+                for (offset, slot) in parsed_jobs {
+                    chunk_slots[offset] = Some(slot);
+                }
+                chunk_start = chunk_end;
+            }
             let Some(item) = opf.manifest.get(idref) else {
                 if let Some(remote_href) = opf.remote_manifest_ids.get(idref) {
                     content_budget.add_spine_work(remote_href.len().max(1))?;
@@ -225,47 +323,6 @@ impl Importer for EpubImporter {
                 continue;
             }
 
-            let doc = if let Some(scanned) = cross_file_footnotes.take_cached_file(&item.path) {
-                SpineDoc::Scanned(Box::new(scanned))
-            } else {
-                raw_buf.clear();
-                if missing_spine_paths.contains(item.path.as_str()) {
-                    continue;
-                }
-                if zip_index.resolve(&item.path).is_none() {
-                    missing_spine_paths.insert(item.path.as_str());
-                    import_warnings.push_structured_with(|| {
-                        StructuredWarning::epub_missing_spine_file(
-                            short_path(&item.path).into_owned(),
-                        )
-                    });
-                    continue;
-                }
-                // A document built before its turn that the cache could not keep was charged
-                // then; building it again charges nothing.
-                let charged = cross_file_footnotes.take_charged_early(&item.path);
-                let mut spare = ZipBudget::new();
-                let zip_budget = if charged { &mut spare } else { &mut *budget };
-                if let Err(err) = read_zip_into(
-                    &mut archive,
-                    &zip_index,
-                    &item.path,
-                    &mut raw_buf,
-                    zip_budget,
-                ) {
-                    if has_drm_encryption && !matches!(err, ImportError::SizeLimit(_)) {
-                        return Err(ImportError::Drm);
-                    }
-                    return Err(err);
-                }
-                let xhtml = decode_xml_bytes(&raw_buf, &item.path, import_warnings);
-                if charged {
-                    SpineDoc::build_spare(&xhtml, &item.path)?
-                } else {
-                    SpineDoc::Text(xhtml)
-                }
-            };
-            let file_dir = parent_dir(&item.path);
             let file_toc = toc_plan.files.get(item.path.as_str());
             let is_nav_document = opf.nav_path.as_deref() == Some(item.path.as_str());
             // A navigation document that no TOC entry points into holds only what surrounds
@@ -274,55 +331,146 @@ impl Importer for EpubImporter {
 
             let has_unfragmented_toc = file_toc.is_some_and(|f| f.has_unfragmented_toc);
             let use_fragment_splits = file_toc.is_some_and(|f| !f.frag_splits.is_empty());
-            // A file the TOC points into, but not at its start, continues the node before it.
-            let allow_leading_continuation = file_toc.is_some()
-                && !has_unfragmented_toc
-                && pending_nodes
-                    .last()
-                    .is_some_and(PendingNode::accepts_leading_continuation);
 
-            let (sections, doc_meta) = match parse_xhtml_sections(
-                doc,
-                &item.path,
-                &file_dir,
-                SectionToc {
-                    default_title: file_toc.map_or("", |f| f.default_title),
-                    book_title: &work.metadata.title,
-                    has_multiple_spine_files,
-                    fragment_splits: file_toc
-                        .map(|f| &f.frag_splits)
-                        .filter(|_| use_fragment_splits),
-                    has_unfragmented_toc,
-                    allow_leading_continuation,
-                    skip_reading_system_navs: is_nav_document,
-                },
-                false,
-                &css_styles.rules,
-                &mut origin_alloc,
-                &mut shared_css_cache,
-                opf_is_rtl,
-                ImageSource::Zip {
-                    archive: &mut archive,
-                    zip_index: &zip_index,
-                    zip_budget: budget,
-                    manifest_by_path: &opf.manifest_by_path,
-                },
-                Some(&mut cross_file_footnotes),
-                content_budget,
-                &mut work.assets,
-                &mut seen_assets,
-                &mut failed_assets,
-                &mut data_uri_seq,
-                &mut linked_image_targets,
-                import_warnings,
-            ) {
-                Ok(parsed) => parsed,
-                // Only XML parse failures are plausible DRM corruption; never mask content-budget
-                // or decompressed-size rejections as DRM errors.
-                Err(ImportError::Parse(_)) if has_drm_encryption => {
-                    return Err(ImportError::Drm);
+            #[cfg(not(target_arch = "wasm32"))]
+            let (pre_lowered, pre_scanned) = {
+                let mut pre_lowered = None;
+                let mut pre_scanned = None;
+                let preparsed_slot = if parallel_enabled {
+                    let slot_idx = spine_idx % PARALLEL_SPINE_CHUNK;
+                    chunk_slots.get_mut(slot_idx).and_then(Option::take)
+                } else {
+                    None
+                };
+                if let Some(pre) = preparsed_slot
+                    && !cross_file_footnotes.is_tracked(&item.path)
+                {
+                    if pre.read_bytes > budget.remaining_total {
+                        budget.remaining_total = 0;
+                        return Err(ImportError::SizeLimit(format!(
+                            "{}: archive exceeds aggregate decompressed size limit ({} bytes total)",
+                            short_path(&item.path),
+                            quire_core::policy::MAX_ARCHIVE_TOTAL_BYTES
+                        )));
+                    }
+                    budget.remaining_total -= pre.read_bytes;
+                    let (preparsed_doc, local_budget, local_warnings) = pre.result?;
+                    content_budget.merge_delta(&local_budget)?;
+                    import_warnings.merge_from(local_warnings, None);
+                    match preparsed_doc {
+                        PreparsedSpineDoc::Lowered { sections, meta } => {
+                            cross_file_footnotes.mark_parsed_empty(&item.path);
+                            pre_lowered = Some((sections, meta));
+                        }
+                        PreparsedSpineDoc::Scanned(scanned) => {
+                            pre_scanned = Some(SpineDoc::Scanned(scanned));
+                        }
+                    }
                 }
-                Err(err) => return Err(err),
+                (pre_lowered, pre_scanned)
+            };
+            #[cfg(target_arch = "wasm32")]
+            let (pre_lowered, pre_scanned): (
+                Option<(Vec<xhtml::ParsedSection>, xhtml::XhtmlDocMeta)>,
+                Option<SpineDoc>,
+            ) = (None, None);
+
+            let (sections, doc_meta) = if let Some(pair) = pre_lowered {
+                pair
+            } else {
+                let doc = if let Some(scanned) = pre_scanned {
+                    scanned
+                } else if let Some(scanned) = cross_file_footnotes.take_cached_file(&item.path) {
+                    SpineDoc::Scanned(Box::new(scanned))
+                } else {
+                    raw_buf.clear();
+                    if missing_spine_paths.contains(item.path.as_str()) {
+                        continue;
+                    }
+                    if zip_index.resolve(&item.path).is_none() {
+                        missing_spine_paths.insert(item.path.as_str());
+                        import_warnings.push_structured_with(|| {
+                            StructuredWarning::epub_missing_spine_file(
+                                short_path(&item.path).into_owned(),
+                            )
+                        });
+                        continue;
+                    }
+                    // A document built before its turn that the cache could not keep was charged
+                    // then; building it again charges nothing.
+                    let charged = cross_file_footnotes.take_charged_early(&item.path);
+                    let mut spare = ZipBudget::new();
+                    let zip_budget = if charged { &mut spare } else { &mut *budget };
+                    if let Err(err) = read_zip_into(
+                        &mut archive,
+                        &zip_index,
+                        &item.path,
+                        &mut raw_buf,
+                        zip_budget,
+                    ) {
+                        if has_drm_encryption && !matches!(err, ImportError::SizeLimit(_)) {
+                            return Err(ImportError::Drm);
+                        }
+                        return Err(err);
+                    }
+                    let xhtml = decode_xml_bytes(&raw_buf, &item.path, import_warnings);
+                    if charged {
+                        SpineDoc::build_spare(&xhtml, &item.path)?
+                    } else {
+                        SpineDoc::Text(xhtml)
+                    }
+                };
+                let file_dir = parent_dir(&item.path);
+                // A file the TOC points into, but not at its start, continues the node before it.
+                let allow_leading_continuation = file_toc.is_some()
+                    && !has_unfragmented_toc
+                    && pending_nodes
+                        .last()
+                        .is_some_and(PendingNode::accepts_leading_continuation);
+
+                match parse_xhtml_sections(
+                    doc,
+                    &item.path,
+                    &file_dir,
+                    SectionToc {
+                        default_title: file_toc.map_or("", |f| f.default_title),
+                        book_title: &work.metadata.title,
+                        has_multiple_spine_files,
+                        fragment_splits: file_toc
+                            .map(|f| &f.frag_splits)
+                            .filter(|_| use_fragment_splits),
+                        has_unfragmented_toc,
+                        allow_leading_continuation,
+                        skip_reading_system_navs: is_nav_document,
+                    },
+                    false,
+                    &css_styles.rules,
+                    &mut origin_alloc,
+                    &mut shared_css_cache,
+                    opf_is_rtl,
+                    ImageSource::Zip {
+                        archive: &mut archive,
+                        zip_index: &zip_index,
+                        zip_budget: budget,
+                        manifest_by_path: &opf.manifest_by_path,
+                    },
+                    Some(&mut cross_file_footnotes),
+                    content_budget,
+                    &mut work.assets,
+                    &mut seen_assets,
+                    &mut failed_assets,
+                    &mut data_uri_seq,
+                    &mut linked_image_targets,
+                    import_warnings,
+                ) {
+                    Ok(parsed) => parsed,
+                    // Only XML parse failures are plausible DRM corruption; never mask content-budget
+                    // or decompressed-size rejections as DRM errors.
+                    Err(ImportError::Parse(_)) if has_drm_encryption => {
+                        return Err(ImportError::Drm);
+                    }
+                    Err(err) => return Err(err),
+                }
             };
             if doc_meta.has_vertical_style {
                 any_vertical_css = true;

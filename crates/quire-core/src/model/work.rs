@@ -743,12 +743,35 @@ pub struct ScriptWordCounter {
 
 impl ScriptWordCounter {
     pub fn push(&mut self, text: &str) {
+        if text.is_ascii() {
+            for &b in text.as_bytes() {
+                if b.is_ascii_whitespace() {
+                    if self.in_token {
+                        self.end_token();
+                    }
+                    continue;
+                }
+                self.in_token = true;
+                if !self.other_alnum && b.is_ascii_alphanumeric() {
+                    self.other_alnum = true;
+                }
+            }
+            return;
+        }
         for ch in text.chars() {
             if ch.is_whitespace() {
-                self.end_token();
+                if self.in_token {
+                    self.end_token();
+                }
                 continue;
             }
             self.in_token = true;
+            if ch.is_ascii() {
+                if !self.other_alnum && ch.is_ascii_alphanumeric() {
+                    self.other_alnum = true;
+                }
+                continue;
+            }
             match ch as u32 {
                 0x3040..=0x30FF
                 | 0x3400..=0x4DBF

@@ -296,13 +296,53 @@ impl ImportContentBudget {
     }
 
     pub fn add_xml_element(&mut self) -> Result<(), ImportError> {
-        let next = self.xml_elements.saturating_add(1);
+        self.add_xml_elements(1)
+    }
+
+    pub fn add_xml_elements(&mut self, count: usize) -> Result<(), ImportError> {
+        let next = self.xml_elements.saturating_add(count);
         if next > MAX_IMPORT_XML_ELEMENTS {
             return Err(ImportError::ContentLimit(format!(
                 "source exceeds import content limit (maximum {MAX_IMPORT_XML_ELEMENTS} XML elements); simplify or split the source first"
             )));
         }
         self.xml_elements = next;
+        Ok(())
+    }
+
+    /// Merges a worker's isolated per-chapter budget delta into `self` in deterministic spine
+    /// order, enforcing every cumulative limit identically to sequential parsing.
+    pub fn merge_delta(&mut self, delta: &Self) -> Result<(), ImportError> {
+        if delta.nodes > 0 {
+            self.add_nodes(delta.nodes)?;
+        }
+        if delta.blocks > 0 {
+            self.add_blocks(delta.blocks)?;
+        }
+        if delta.inlines > 0 {
+            self.add_inlines(delta.inlines)?;
+        }
+        if delta.words > 0 {
+            self.add_words(delta.words)?;
+        }
+        if delta.xml_elements > 0 {
+            self.add_xml_elements(delta.xml_elements)?;
+        }
+        if delta.text_bytes > 0 {
+            self.add_text_bytes(delta.text_bytes)?;
+        }
+        if delta.spine_work > 0 {
+            self.add_spine_work(delta.spine_work)?;
+        }
+        if delta.path_work > 0 {
+            self.add_path_work(delta.path_work)?;
+        }
+        if delta.inline_steps > 0 {
+            self.add_inline_steps(delta.inline_steps)?;
+        }
+        if delta.complex_css_work > 0 {
+            self.meter_complex_css(delta.complex_css_work);
+        }
         Ok(())
     }
 
