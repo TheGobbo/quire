@@ -1483,15 +1483,11 @@ fn session_wrapper_drops_panicked_and_poisoned_sessions_on_every_route() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
     let (mut server_side, _) = listener.accept().unwrap();
-    let outcome = with_session(
-        &mut server_side,
-        &state,
-        &sid,
-        &srv,
-        None,
-        |_server| -> u32 { std::panic::resume_unwind(Box::new("handler panic")) },
-    );
-    assert!(matches!(outcome, Ok(None)), "{outcome:?}");
+    let outcome = with_session(&state, &sid, &srv, |_server| -> u32 {
+        std::panic::resume_unwind(Box::new("handler panic"))
+    });
+    let rejection = outcome.expect_err("a panic turns the request down");
+    rejection.write(&mut server_side, None).unwrap();
     drop(server_side);
     let mut resp = String::new();
     client.read_to_string(&mut resp).unwrap();
@@ -1510,16 +1506,10 @@ fn session_wrapper_drops_panicked_and_poisoned_sessions_on_every_route() {
 
     // A closure that returns normally yields its value and keeps the session.
     let (ok_sid, ok_srv) = state.create_session().unwrap();
-    let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-    let (mut server_side, _) = listener.accept().unwrap();
-    let outcome = with_session(&mut server_side, &state, &ok_sid, &ok_srv, None, |server| {
+    let outcome = with_session(&state, &ok_sid, &ok_srv, |server| {
         server.session.has_project()
     });
-    assert_eq!(outcome, Ok(Some(false)));
-    drop(server_side);
-    let mut silent = String::new();
-    client.read_to_string(&mut silent).unwrap();
-    assert!(silent.is_empty(), "a successful call writes nothing itself");
+    assert!(matches!(outcome, Ok(false)));
     assert!(state.get_session(&ok_sid).is_some());
 
     // 2. Every route that touches a session applies the same policy to a poisoned lock.

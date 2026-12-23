@@ -2,9 +2,10 @@ use std::borrow::Cow;
 use std::io::{self, Read, Write};
 use std::net::TcpStream;
 
+use serde::Serialize;
 use serde_json::json;
 
-use quire_core::error::{SessionError, StructuredError};
+use quire_core::error::{ErrorCode, SessionError};
 
 use crate::embedded_ui;
 
@@ -16,6 +17,9 @@ use super::security::STUDIO_HTML_CSP;
 const COALESCE_BODY_MAX_BYTES: usize = 64 * 1024;
 /// Chunk buffer size used when streaming files to an HTTP response socket.
 const STREAM_COPY_BUF_BYTES: usize = 64 * 1024;
+
+pub(super) const JSON_CONTENT_TYPE: &str = "application/json; charset=utf-8";
+const PLAIN_CONTENT_TYPE: &str = "text/plain; charset=utf-8";
 
 /// Optional HTTP response headers applied on top of baseline security headers.
 #[derive(Default, Clone, Copy)]
@@ -30,93 +34,123 @@ pub(super) struct ResponseOptions<'a> {
     pub keep_alive: bool,
 }
 
-pub(super) fn write_session_error(
-    stream: &mut TcpStream,
-    err: &SessionError,
-    session_id: Option<&str>,
-    cors_origin: Option<&str>,
-) -> Result<(), String> {
-    write_structured_error(stream, err.to_structured(), session_id, cors_origin)
+/// A request the server turns down. The connection writes it, adds the CORS header and closes, so
+/// a handler only says what went wrong.
+#[derive(Debug)]
+pub(super) struct Rejection {
+    status: &'static str,
+    content_type: &'static str,
+    body: String,
+    session_id: Option<String>,
+    headers_only: bool,
 }
 
-/// Writes a 400 with the same fields as MCP `_meta.quire_error`, the message under `error`.
-pub(super) fn write_structured_error(
-    stream: &mut TcpStream,
-    se: StructuredError,
-    session_id: Option<&str>,
-    cors_origin: Option<&str>,
-) -> Result<(), String> {
-    write_structured_error_value(stream, json!(se), session_id, cors_origin)
-}
-
-/// Writes a 400 from any serialized structured error payload (`StructuredError` or
-/// `McpStructuredError`), placing `message` under `error` for HTTP clients.
-pub(super) fn write_structured_error_value(
-    stream: &mut TcpStream,
-    mut payload: serde_json::Value,
-    session_id: Option<&str>,
-    cors_origin: Option<&str>,
-) -> Result<(), String> {
-    if let Some(obj) = payload.as_object_mut()
-        && let Some(message) = obj.remove("message")
-    {
-        obj.insert("error".into(), message);
+impl Rejection {
+    /// A JSON error with a stable `code` that clients can match on.
+    pub(super) fn new(status: &'static str, code: &str, message: &str) -> Self {
+        Self::json(status, &json!({ "error": message, "code": code }))
     }
-    write_json(stream, "400 Bad Request", &payload, session_id, cors_origin)
-}
 
-pub(super) fn write_json(
-    stream: &mut TcpStream,
-    status: &str,
-    payload: &serde_json::Value,
-    session_id: Option<&str>,
-    cors_origin: Option<&str>,
-) -> Result<(), String> {
-    write_json_opts(
-        stream,
-        status,
-        payload,
-        ResponseOptions {
-            session_id,
+    pub(super) fn invalid_input(message: &str) -> Self {
+        Self::new("400 Bad Request", ErrorCode::InvalidInput.as_str(), message)
+    }
+
+    /// A 400 with the same fields as MCP `_meta.quire_error`, the message under `error`.
+    pub(super) fn structured(error: &impl Serialize) -> Self {
+        let mut payload = json!(error);
+        if let Some(obj) = payload.as_object_mut()
+            && let Some(message) = obj.remove("message")
+        {
+            obj.insert("error".into(), message);
+        }
+        Self::json("400 Bad Request", &payload)
+    }
+
+    pub(super) fn json(status: &'static str, payload: &serde_json::Value) -> Self {
+        Self::with_body(status, JSON_CONTENT_TYPE, payload.to_string())
+    }
+
+    pub(super) fn plain(status: &'static str, message: &str) -> Self {
+        Self::with_body(status, PLAIN_CONTENT_TYPE, message.into())
+    }
+
+    fn with_body(status: &'static str, content_type: &'static str, body: String) -> Self {
+        Self {
+            status,
+            content_type,
+            body,
+            session_id: None,
+            headers_only: false,
+        }
+    }
+
+    /// Echoes the session the request was sent for.
+    pub(super) fn in_session(mut self, session_id: &str) -> Self {
+        self.session_id = Some(session_id.into());
+        self
+    }
+
+    /// Leaves the body out when the request was a `HEAD`.
+    pub(super) fn for_method(mut self, method: &str) -> Self {
+        self.headers_only = method == "HEAD";
+        self
+    }
+
+    pub(super) fn write(
+        &self,
+        stream: &mut TcpStream,
+        cors_origin: Option<&str>,
+    ) -> Result<(), String> {
+        let opts = ResponseOptions {
+            content_type: Some(self.content_type),
+            session_id: self.session_id.as_deref(),
             cors_origin,
             ..Default::default()
-        },
-    )
+        };
+        if self.headers_only {
+            write_head_response(stream, self.status, self.body.len() as u64, opts)
+        } else {
+            write_response(stream, self.status, self.body.as_bytes(), opts)
+        }
+    }
 }
 
-pub(super) fn write_json_opts(
+impl From<&SessionError> for Rejection {
+    fn from(err: &SessionError) -> Self {
+        Self::structured(&err.to_structured())
+    }
+}
+
+/// Why a handler stopped without answering.
+pub(super) enum HandlerError {
+    Rejected(Box<Rejection>),
+    /// The socket failed, so no answer can reach the client.
+    Socket(String),
+}
+
+impl From<Rejection> for HandlerError {
+    fn from(rejection: Rejection) -> Self {
+        Self::Rejected(Box::new(rejection))
+    }
+}
+
+impl From<String> for HandlerError {
+    fn from(err: String) -> Self {
+        Self::Socket(err)
+    }
+}
+
+/// Answers 200 with `payload`.
+pub(super) fn write_json(
     stream: &mut TcpStream,
-    status: &str,
     payload: &serde_json::Value,
     opts: ResponseOptions<'_>,
 ) -> Result<(), String> {
-    let bytes = serde_json::to_vec(payload).map_err(|e| e.to_string())?;
-    write_response(
-        stream,
-        status,
-        &bytes,
-        ResponseOptions {
-            content_type: Some("application/json; charset=utf-8"),
-            ..opts
-        },
-    )
-}
-
-pub(super) fn write_plain(
-    stream: &mut TcpStream,
-    status: &str,
-    body: &[u8],
-    opts: ResponseOptions<'_>,
-) -> Result<(), String> {
-    write_response(
-        stream,
-        status,
-        body,
-        ResponseOptions {
-            content_type: Some("text/plain; charset=utf-8"),
-            ..opts
-        },
-    )
+    let opts = ResponseOptions {
+        content_type: Some(JSON_CONTENT_TYPE),
+        ..opts
+    };
+    write_response(stream, "200 OK", payload.to_string().as_bytes(), opts)
 }
 
 pub(super) fn write_response(
@@ -155,6 +189,20 @@ pub(super) fn write_head_response(
         .write_all(header.as_bytes())
         .map_err(|e| e.to_string())?;
     stream.flush().map_err(|e| e.to_string())
+}
+
+/// Answers 200 with `body`, or with its headers alone when the request was a `HEAD`.
+pub(super) fn write_body(
+    stream: &mut TcpStream,
+    method: &str,
+    body: &[u8],
+    opts: ResponseOptions<'_>,
+) -> Result<(), String> {
+    if method == "HEAD" {
+        write_head_response(stream, "200 OK", body.len() as u64, opts)
+    } else {
+        write_response(stream, "200 OK", body, opts)
+    }
 }
 
 /// Streams exactly `len` bytes from `file` to `stream` using a 64 KiB buffer. Returns
@@ -199,8 +247,7 @@ pub(super) fn write_embedded_asset(
     stream: &mut TcpStream,
     method: &str,
     asset: &embedded_ui::EmbeddedAsset,
-    cors_origin: Option<&str>,
-    keep_alive: bool,
+    opts: ResponseOptions<'_>,
 ) -> Result<(), String> {
     let opts = ResponseOptions {
         content_type: Some(asset.content_type),
@@ -213,15 +260,9 @@ pub(super) fn write_embedded_asset(
             .content_type
             .starts_with("text/html")
             .then_some(STUDIO_HTML_CSP),
-        cors_origin,
-        keep_alive,
-        ..Default::default()
+        ..opts
     };
-    if method == "HEAD" {
-        write_head_response(stream, "200 OK", asset.bytes.len() as u64, opts)
-    } else {
-        write_response(stream, "200 OK", asset.bytes, opts)
-    }
+    write_body(stream, method, asset.bytes, opts)
 }
 
 /// Formats a strict-ASCII RFC 6266 / RFC 5987 `Content-Disposition` header value.
