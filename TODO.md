@@ -10,8 +10,9 @@ record of finished work here. New features go in [docs/IDEAS.md](docs/IDEAS.md).
 - **Print the proof.** Calibration sheet, a Folio, and an Octavo on real printers.
 - **Back on Android.** In Chrome on a real phone, press Back while a dialog refuses to close, then again.
   `useBackDismiss.ts` adds the history entry back without a tap, which Chrome may skip.
-- **Chapter spacing test under load.** `spacingPractice.test.tsx` passed its 15-second limit while other
-  builds ran. Profile it, and keep the same limit and coverage.
+- **Slow tests under load.** While other builds ran, `spacingPractice.test.tsx` passed its 15-second limit,
+  and "has nothing to apply while the ticked changes undo each other" in `TextDiffReviewBody.test.tsx` its
+  60-second one (about 25 seconds on a quiet machine). Profile them, and keep the same limits and coverage.
 
 ## After release
 
