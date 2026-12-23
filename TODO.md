@@ -5,6 +5,13 @@ record of finished work here. New features go in [docs/IDEAS.md](docs/IDEAS.md).
 
 ## Before release
 
+- **Find & Replace says nothing matches.** Import `# Needle`, `First`, `Needle` as paragraphs, search
+  `Needle` with Ctrl+F, and open Replace. The empty replacement would leave the chapter title empty, so the
+  core refuses the whole preview (`title` in `edit/replace.rs`). The dialog then shows "No matching changes."
+  and a toast that names "node 1". Show the matches, and say which title cannot be left empty. The browser
+  test `06-craft-editors.spec.ts:1548` leaves the tab before the preview runs, so it fails only on a busy
+  machine. Make it wait for the preview.
+
 ## Release checks
 
 - **Print the proof.** Calibration sheet, a Folio, and an Octavo on real printers.
@@ -28,6 +35,10 @@ record of finished work here. New features go in [docs/IDEAS.md](docs/IDEAS.md).
   commits (`layoutSlice.ts`), as the full sheets PDF already is.
 - **Manuscript tools for MCP.** Defer `set_nodes_excluded`, `split_paragraph`, `join_paragraph` and
   `move_figure` until both transports have room in the `tools/list` byte budget.
+
+- **`HEAD` errors with a body.** `HEAD /api/asset` without a session, `HEAD /api/info` (404), and a
+  cross-origin `HEAD` (403) send the error text after the headers, which HTTP forbids. `Rejection::for_method`
+  leaves it out, but only some routes call it. Apply it where `router.rs` writes every rejection.
 
 - **Tutorial targets.** Open the tutorial on a phone and follow a step into the chapter drawer.
   Replace the remaining `data-testid` lookups in tutorial targeting with explicit tutorial targets.
