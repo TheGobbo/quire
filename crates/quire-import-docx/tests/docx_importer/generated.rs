@@ -640,6 +640,160 @@ fn docx_a_field_that_is_no_contents_list_is_the_writers_however_its_name_is_spli
     }
 }
 
+/// No generated list starts in a field that the writer began after its title. A field in there is the
+/// writer's from its beginning, whatever its name starts with and wherever its parts stand, so each end
+/// closes the field that it belongs to.
+#[test]
+fn docx_a_field_inside_one_of_the_writers_is_the_writers_under_a_title_too() {
+    let title = styled("QuireGeneratedToc", &run("Contents"));
+    let kept = prose("Kept.");
+    // Each way to split the parts starts at another level.
+    let in_lines = |split: usize, lines: &[String]| -> String {
+        (lines.iter().enumerate())
+            .map(|(at, line)| {
+                styled(
+                    &format!("TOC{}", (split + at) % CONTENTS_ENTRIES.len() + 1),
+                    line,
+                )
+            })
+            .chain([kept.clone()])
+            .collect()
+    };
+    for (outer, [begin, instr, separate, words, end]) in fields_of_the_writer() {
+        for name in ["", "T", "TO", "TOC", "TOCX"] {
+            let name_part = format!("<w:r><w:instrText>{name}</w:instrText></w:r>");
+            let inner = [
+                BEGIN.to_string(),
+                name_part,
+                SEPARATE.to_string(),
+                format!("{}{END}", run("Inner")),
+            ];
+            let named = format!("{begin}{instr}");
+            let rest = format!("{words}{end}");
+            // The field inside stands in the instruction of the one around it, or in its result.
+            for (first, last) in [
+                (named.clone(), format!("{separate}{rest}")),
+                (format!("{named}{separate}"), rest.clone()),
+            ] {
+                let mut parts = vec![first.clone()];
+                parts.extend(inner.clone());
+                parts.push(last);
+                for (split, lines) in split_over_lines(&parts).iter().enumerate() {
+                    let own = in_lines(split, lines);
+                    let what = format!("{name:?} in {outer}: {lines:?}");
+                    assert_field_is_whole(outer, &own);
+                    assert_same_book(&format!("{title}{own}"), &own, &what);
+                }
+                // The one around it can begin above the title too. A field right under the title can be
+                // a list then, also one that lost all but its beginning.
+                if matches!(name, "T" | "TO" | "TOCX") {
+                    let above = styled("Normal", &first);
+                    for (split, lines) in split_over_lines(&parts[1..]).iter().enumerate() {
+                        let below = in_lines(split, lines);
+                        let what = format!("{name:?} below {first}: {lines:?}");
+                        let own = format!("{above}{below}");
+                        assert_field_is_whole(outer, &own);
+                        assert_same_book(&format!("{above}{title}{below}"), &own, &what);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The tracked changes in a line without any part of a field are the writer's, wherever a field that
+/// nothing has named yet goes on. Those around a piece of its name are the field's. Those beside one
+/// are too, once the whole name tells that the field is Quire's.
+#[test]
+fn docx_a_tracked_change_beside_a_field_without_a_name_is_reported() {
+    let title = |instr: &str| styled("QuireGeneratedToc", &format!("{}{instr}", run("Contents")));
+    let instr = |text: &str| format!("<w:r><w:instrText>{text}</w:instrText></w:r>");
+    let typed = |element: &str| inserted(&format!("<w:r><w:{element}/></w:r>"));
+    let deletion =
+        r#"<w:del w:id="8" w:author="ed"><w:r><w:delText>Gone</w:delText></w:r></w:del>"#;
+    let begun = styled("QuireGeneratedToc1", BEGIN);
+    let line = |content: &str| styled("TOC1", content);
+    let kept = prose("Kept.");
+    let list_goes_on = format!("{SEPARATE}{}{END}", entry("Landfall", "5"));
+    // The books can differ in a break, since a line with nothing else is a blank one in a list.
+    let assert_same_warnings = |with: &str, clean: &str, what: &str| {
+        for ((place, read), (_, clean)) in in_every_text(with).iter().zip(&in_every_text(clean)) {
+            assert_eq!(
+                read.import_warnings, clean.import_warnings,
+                "{what} in {place}"
+            );
+            assert!(
+                format!("{:?}", read.tree).contains("Kept."),
+                "{what} in {place}"
+            );
+        }
+    };
+    for (what, own, changes) in [
+        ("a tab", typed("tab"), (1, 0)),
+        ("a space", inserted(&run(" ")), (1, 0)),
+        ("a line break", typed("br"), (1, 0)),
+        ("a carriage return", typed("cr"), (1, 0)),
+        ("a soft hyphen", typed("softHyphen"), (1, 0)),
+        ("nothing", inserted(""), (1, 0)),
+        ("a deletion", deletion.to_string(), (0, 1)),
+        (
+            "a break and a deletion",
+            format!("{}{deletion}", typed("br")),
+            (1, 1),
+        ),
+    ] {
+        let clean = format!("{}{kept}", line(&own));
+        for (place, work) in in_every_text(&clean) {
+            assert_eq!(tracked_changes(&work), changes, "{what} in {place}");
+        }
+        let mut lists = Vec::new();
+        for piece in ["T", "TO", "TOC"] {
+            let piece = instr(piece);
+            for below in [
+                title(&piece),
+                styled("QuireGeneratedToc1", &piece),
+                line(&piece),
+                line(&inserted(&piece)),
+            ] {
+                lists.push(format!("{begun}{}{below}", line(&own)));
+                lists.push(format!("{begun}{}{below}{below}", line(&own)));
+            }
+        }
+        // So are they where the field turns out to be a list, or has tracked changes of its own.
+        for begun in [
+            format!("{}{begun}", title("")),
+            format!("{}{}", title(""), line(BEGIN)),
+            format!("{}{}", title(""), line(&inserted(BEGIN))),
+        ] {
+            for name in [
+                line(&format!("{}{list_goes_on}", inserted(&instr("TOC")))),
+                format!(
+                    "{}{}",
+                    line(&inserted(&instr("T"))),
+                    line(&format!("{}{list_goes_on}", inserted(&instr("OC"))))
+                ),
+            ] {
+                lists.push(format!("{begun}{}{name}", line(&own)));
+            }
+        }
+        for list in &lists {
+            assert_same_warnings(&format!("{list}{kept}"), &clean, &format!("{what}: {list}"));
+        }
+
+        // In the line of a piece, the whole name tells.
+        if what != "nothing" {
+            for piece in ["T", "TO"] {
+                let beside = line(&format!("{own}{}", inserted(&instr(piece))));
+                let with = format!("{begun}{beside}{kept}");
+                assert_same_warnings(&with, &clean, &format!("{what} beside {piece}"));
+            }
+        }
+        let named = line(&format!("{own}{}{list_goes_on}", inserted(&instr("TOC"))));
+        let with = format!("{begun}{named}{kept}");
+        assert_same_warnings(&with, &kept, &format!("{what} in a list"));
+    }
+}
+
 /// The tracked changes around the start of a generated list are Quire's. Those that come before it in
 /// its line, or in a line above it, are the writer's, whatever they are around.
 #[test]
@@ -722,31 +876,25 @@ fn docx_a_tracked_change_before_a_generated_list_is_reported() {
 }
 
 /// `lines` as those of a field that begins in a line of Quire's. Each line after it keeps the style
-/// that Quire gave it or, where `may_be_words` allows that, has the one that Word gives it, in every
-/// combination, at all nine levels.
-fn lines_that_word_may_have_set(
-    lines: &[String],
-    may_be_words: impl Fn(&str) -> bool,
-) -> Vec<String> {
-    let is_words = |set_by_word: usize, at: usize| at > 0 && set_by_word >> (at - 1) & 1 == 1;
+/// that Quire gave it or has the one that Word gives it, in every combination, at all nine levels.
+/// Every paragraph comes with whether Word set it.
+fn lines_that_word_may_have_set(lines: &[String]) -> Vec<Vec<(bool, String)>> {
     (0..1_usize << (lines.len() - 1))
-        .filter(|set_by_word| {
-            (lines.iter().enumerate())
-                .all(|(at, line)| !is_words(*set_by_word, at) || may_be_words(line))
-        })
         .map(|set_by_word| {
             let styled_line = |(at, line): (usize, &String)| {
                 let level = (at + set_by_word) % CONTENTS_ENTRIES.len() + 1;
-                let family = if is_words(set_by_word, at) {
-                    "TOC"
-                } else {
-                    "QuireGeneratedToc"
-                };
-                styled(&format!("{family}{level}"), line)
+                let is_words = at > 0 && set_by_word >> (at - 1) & 1 == 1;
+                let family = if is_words { "TOC" } else { "QuireGeneratedToc" };
+                (is_words, styled(&format!("{family}{level}"), line))
             };
             lines.iter().enumerate().map(styled_line).collect()
         })
         .collect()
+}
+
+/// The text of paragraphs that come with who set them.
+fn joined(paragraphs: &[(bool, String)]) -> String {
+    paragraphs.iter().map(|(_, line)| line.as_str()).collect()
 }
 
 /// `lines` in a contents list of Quire's, which starts in the first of them and ends below them.
@@ -790,11 +938,23 @@ fn assert_field_is_whole(outer: &str, clean: &str) {
     }
 }
 
+/// Asserts that the book has nothing of a page number or a link in `clean`.
+fn assert_hides_generated_words(clean: &str) {
+    for (place, work) in in_every_text(clean) {
+        for block in work.tree.iter().flat_map(|node| &node.blocks) {
+            let text = format!("{block:?}");
+            let is_shown = text.contains('7') || text.contains("Landfall");
+            assert!(!is_shown, "{place}: {text}");
+        }
+    }
+}
+
 /// A field of Quire's can come apart over its paragraphs inside one of the writer's, which goes on to
 /// an end of its own. Each end closes the field that it belongs to. A line that Word set goes on with
 /// a contents list and all that is in it, with a field that has no instruction yet, and with any other
 /// one only by a part that the writer's cannot have. After a field of Quire's that lost its end, that
-/// line and the manuscript are the writer's.
+/// line and the manuscript are the writer's, and what Quire's own lines still have of the field is
+/// not.
 #[test]
 fn docx_a_generated_field_inside_one_of_the_writers_leaves_that_one_as_it_is() {
     let page = field_parts("PAGE", "7");
@@ -804,7 +964,8 @@ fn docx_a_generated_field_inside_one_of_the_writers_leaves_that_one_as_it_is() {
         .flat_map(|child| split_over_lines(child))
         .collect();
     let mut whole: Vec<String> = (split.iter())
-        .flat_map(|lines| lines_that_word_may_have_set(&in_a_list(lines), |_| true))
+        .flat_map(|lines| lines_that_word_may_have_set(&in_a_list(lines)))
+        .map(|lines| joined(&lines))
         .collect();
     // An empty paragraph and the end of a section can come between the parts.
     let section = r#"<w:pPr><w:pStyle w:val="QuireGeneratedPageBreak"/><w:sectPr/></w:pPr>"#;
@@ -828,14 +989,25 @@ fn docx_a_generated_field_inside_one_of_the_writers_leaves_that_one_as_it_is() {
         styled("QuireGeneratedToc1", &page[..3].concat()),
         styled("QuireGeneratedToc1", &page[3..].concat())
     ));
-    let on_its_own = |writers_has_result: bool| -> Vec<String> {
-        let is_known = |line: &str| {
-            line.starts_with("<w:r><w:instrText")
-                || line.starts_with(END)
-                || writers_has_result && line.starts_with(SEPARATE)
+    // The child outside a list, and what of its lines is the writer's. That is every line that Word
+    // set from the first one on that starts with something the child cannot have there.
+    let on_its_own = |writers_has_result: bool| -> Vec<(String, String)> {
+        let is_the_childs = |line: &str| {
+            let (_, content) = line.split_once("</w:pPr>").expect("a style");
+            content.starts_with("<w:r><w:instrText")
+                || content.starts_with(END)
+                || writers_has_result && content.starts_with(SEPARATE)
         };
         (split.iter())
-            .flat_map(|lines| lines_that_word_may_have_set(lines, is_known))
+            .flat_map(|lines| lines_that_word_may_have_set(lines))
+            .map(|lines| {
+                let mut writers = lines.clone();
+                let first =
+                    (lines.iter()).position(|(is_words, line)| *is_words && !is_the_childs(line));
+                writers.drain(..first.unwrap_or(lines.len()));
+                writers.retain(|(is_words, _)| *is_words);
+                (joined(&lines), joined(&writers))
+            })
             .collect()
     };
     // The number of parts that a child without an end still has, and its lines.
@@ -878,7 +1050,23 @@ fn docx_a_generated_field_inside_one_of_the_writers_leaves_that_one_as_it_is() {
                 assert_field_is_whole(outer, &clean);
                 let clean = in_every_text(&clean).map(|(_, work)| book(&work));
                 let mut inside = whole.clone();
-                inside.extend(on_its_own(at >= 3));
+                for (child, writers) in on_its_own(at >= 3) {
+                    if writers.is_empty() {
+                        inside.push(child);
+                        continue;
+                    }
+                    let own = format!("{before}{writers}{after}");
+                    let what = format!("{outer} in {style} at {at}: {child}");
+                    assert_same_book(&format!("{before}{child}{after}"), &own, &what);
+                    // An end in a line of the writer's is that of the writer's field, and so is a
+                    // separator, also where the field has no name yet.
+                    if !writers.contains(END) && (at > 1 || !writers.contains(SEPARATE)) {
+                        assert_field_is_whole(outer, &own);
+                        if outer == "INDEX" {
+                            assert_hides_generated_words(&own);
+                        }
+                    }
+                }
                 // No list starts in an instruction.
                 if at >= 3 {
                     inside.extend(lists.clone());
@@ -898,6 +1086,79 @@ fn docx_a_generated_field_inside_one_of_the_writers_leaves_that_one_as_it_is() {
                         assert_eq!(&book(read), clean, "{what}");
                     }
                 }
+            }
+        }
+    }
+}
+
+/// Where the writer has something in a field of Quire's, that field is over. The parts that Quire's own
+/// paragraphs still have of it are no parts of the field of the writer's around it, however many
+/// fields were in one another there. A part in any other paragraph is.
+#[test]
+fn docx_the_rest_of_a_broken_generated_field_is_no_part_of_the_writers() {
+    let generated = |content: &str| styled("QuireGeneratedToc2", content);
+    let page = field_parts("PAGE", "7");
+    let nested = |depth: usize| {
+        let link = instruction(r#"HYPERLINK \l "_Toc1""#);
+        format!("{BEGIN}{link}{SEPARATE}").repeat(depth)
+    };
+    let words = [
+        ("a line of contents", styled("TOC3", &run("Anchor, 4"))),
+        ("the manuscript", styled("Normal", &run("Anchor, 4"))),
+    ];
+    for (outer, parts) in fields_of_the_writer() {
+        for at in 1..parts.len() {
+            let before = styled("Normal", &parts[..at].concat());
+            let after = format!(
+                "{}{}",
+                styled("Normal", &parts[at..].concat()),
+                prose("Kept.")
+            );
+            for (place, words) in &words {
+                let clean = format!("{before}{words}{after}");
+                assert_field_is_whole(outer, &clean);
+                let mut children: Vec<(String, String)> = (1..page.len())
+                    .map(|parts| page.split_at(parts))
+                    .map(|(open, rest)| (open.concat(), rest.concat()))
+                    .collect();
+                for depth in [2, 40] {
+                    children.push((nested(depth), END.repeat(depth)));
+                    // Quire goes on with a whole field before the ends, and with more ends than one.
+                    let link = format!("{}{}{END}", nested(1), run("Landfall"));
+                    children.push((nested(depth), format!("{link}{}", END.repeat(depth))));
+                }
+                for (open, rest) in &children {
+                    let what = format!("{outer} at {at}, {place} after {open}, then {rest}");
+                    let with = format!(
+                        "{before}{}{words}{}{after}",
+                        generated(open),
+                        generated(rest)
+                    );
+                    assert_same_book(&with, &clean, &what);
+                }
+                // The parts can come in lines of their own too.
+                let ends = generated(END).repeat(40);
+                let with = format!("{before}{}{words}{ends}{after}", generated(&nested(40)));
+                assert_same_book(&with, &clean, &format!("{outer} at {at}, {place}"));
+            }
+        }
+        let before = styled("Normal", &parts[..3].concat());
+        let after = format!(
+            "{}{}",
+            styled("Normal", &parts[3..].concat()),
+            prose("Kept.")
+        );
+        for (place, words) in &words {
+            // Each field has one end. Another one is read as if the fields had not been there. So is
+            // the first one in the manuscript.
+            for more in [String::new(), generated(END)] {
+                let ends = if more.is_empty() { 0 } else { 3 };
+                let ends = generated(&END.repeat(ends));
+                let with = format!(
+                    "{before}{}{words}{ends}{more}{after}",
+                    generated(&nested(3))
+                );
+                assert_same_book(&with, &format!("{before}{words}{more}{after}"), place);
             }
         }
     }

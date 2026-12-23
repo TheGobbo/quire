@@ -47,6 +47,9 @@ struct ActiveField {
     began_in: usize,
     /// The number of the last paragraph with a part of the field itself, not only of one inside it.
     seen_in: usize,
+    /// How many of Quire's fields inside this one, which is the writer's, were closed without their
+    /// end. The paragraphs of Quire's that follow can still have the rest of each.
+    retired_generated: usize,
     around: Around,
 }
 
@@ -185,6 +188,14 @@ pub(super) struct Markup {
 }
 
 impl Markup {
+    fn add(&mut self, other: Self) {
+        self.insertions += other.insertions;
+        self.deletions += other.deletions;
+        self.links += other.links;
+        self.bidi_overrides += other.bidi_overrides;
+        self.has_rtl |= other.has_rtl;
+    }
+
     fn count(self, stats: &mut DocxStats) {
         stats.track_insertions = stats.track_insertions.saturating_add(self.insertions);
         stats.track_deletions = stats.track_deletions.saturating_add(self.deletions);
@@ -193,6 +204,48 @@ impl Markup {
             .bidi_overrides_flattened
             .saturating_add(self.bidi_overrides);
         stats.dir_rtl_seen |= self.has_rtl;
+    }
+}
+
+/// The markup where a generated contents list can start or go on, which is counted once it turns out
+/// to be the writer's.
+#[derive(Debug, Default)]
+struct HeldMarkup {
+    /// Since the last thing that came, so around the next one.
+    next: Markup,
+    /// Around spaces and deletions in this paragraph, since the last part of a field in it.
+    beside: Markup,
+    /// Up to the last part of a field that nothing has named yet. It belongs to the list if the field
+    /// is one, and to the writer otherwise.
+    of_field: Markup,
+    /// The number of the paragraph with the first of `of_field`.
+    field_from: usize,
+}
+
+impl HeldMarkup {
+    /// Notes a space or a deletion. The markup so far is around that, and not around what comes next.
+    fn pass(&mut self) {
+        self.beside.add(std::mem::take(&mut self.next));
+    }
+
+    /// Leaves the markup of the paragraph with this number to a field that has a part in it.
+    fn give_to_field(&mut self, paragraph: usize) {
+        if self.of_field == Markup::default() {
+            self.field_from = paragraph;
+        }
+        self.pass();
+        self.of_field.add(std::mem::take(&mut self.beside));
+    }
+
+    /// Counts the markup since the last part of a field in the paragraph.
+    fn count_beside(&mut self, stats: &mut DocxStats) {
+        self.pass();
+        std::mem::take(&mut self.beside).count(stats);
+    }
+
+    fn count(&mut self, stats: &mut DocxStats) {
+        self.count_beside(stats);
+        std::mem::take(&mut self.of_field).count(stats);
     }
 }
 
@@ -218,7 +271,8 @@ impl Markup {
 /// text in that line. It keeps its place among the open ones for an end that comes first, and for a
 /// separator that nothing else can have, so that these do not go to a field of the writer's around it.
 /// It has lost its end, and closes without one, where the line or the manuscript has something of the
-/// writer's, or a part that the field of the writer's around it still lacks.
+/// writer's, or a part that the field of the writer's around it still lacks. What a generated
+/// paragraph has of it after that is no part of the writer's field either.
 #[derive(Default)]
 pub(crate) struct OpenFields {
     open: Vec<ActiveField>,
@@ -246,10 +300,7 @@ pub(crate) struct OpenFields {
     /// changes.
     has_closed_broken: bool,
     /// The markup since the last thing of the writer's, where a generated contents list can start.
-    /// It belongs to the list if one does, and to the writer otherwise.
-    held: Markup,
-    /// The number of the paragraph with the first of `held`.
-    held_from: usize,
+    held: HeldMarkup,
 }
 
 impl OpenFields {
@@ -304,6 +355,12 @@ impl OpenFields {
         })
     }
 
+    /// Whether a field of the writer's is open that begins after the title of the last list. The list
+    /// under that title does not start in there.
+    fn in_writers_since_title(&self) -> bool {
+        (self.around().writers).is_some_and(|index| Some(self.open[index].began_in) > self.title)
+    }
+
     /// Whether markup that comes next, outside what Quire generated, may be around a part of a field
     /// of Quire's.
     fn may_be_around_generated(&self) -> bool {
@@ -327,12 +384,9 @@ impl OpenFields {
         if self.in_generated() {
             return;
         }
-        if self.held == Markup::default() {
-            self.held_from = self.number;
-        }
-        note(&mut self.held);
+        note(&mut self.held.next);
         if !self.may_be_around_generated() {
-            self.count_held(stats);
+            self.held.count(stats);
         }
     }
 
@@ -342,19 +396,22 @@ impl OpenFields {
         self.report(stats, |markup| markup.deletions += 1);
         if self.paragraph != ParagraphKind::ContentsEntry || !self.is_undecided() {
             self.meet_writer(stats);
+        } else {
+            self.held.pass();
         }
-    }
-
-    fn count_held(&mut self, stats: &mut DocxStats) {
-        std::mem::take(&mut self.held).count(stats);
     }
 
     /// Notes that something comes next that shows nothing itself: spaces, or a part of a field of the
     /// writer's. The markup before it is the writer's too, unless Quire generated it or a field that
     /// nothing has named yet will tell.
     fn meet_writers_markup(&mut self, stats: &mut DocxStats) {
-        if !self.in_generated() && !self.is_undecided() {
-            self.count_held(stats);
+        if self.in_generated() {
+            return;
+        }
+        if self.is_undecided() {
+            self.held.pass();
+        } else {
+            self.held.count(stats);
         }
     }
 
@@ -370,7 +427,7 @@ impl OpenFields {
             let number = self.number;
             self.close_generated(|field| field.seen_in < number);
         }
-        self.count_held(stats);
+        self.held.count(stats);
     }
 
     /// Notes that a field of the writer's comes next. The first one of the manuscript ends a
@@ -430,7 +487,10 @@ impl OpenFields {
     fn begin(&mut self, stats: &mut DocxStats) {
         let owner = if self.in_generated() {
             Owner::Quire
-        } else if self.paragraph == ParagraphKind::ContentsEntry && self.follows_title {
+        } else if self.paragraph == ParagraphKind::ContentsEntry
+            && self.follows_title
+            && !self.in_writers_since_title()
+        {
             Owner::Unknown
         } else {
             self.meet_writers_field(stats);
@@ -442,12 +502,23 @@ impl OpenFields {
             result: None,
             began_in: self.number,
             seen_in: self.number,
+            retired_generated: 0,
             around: self.around(),
         });
     }
 
     fn separate(&mut self, stats: &mut DocxStats) {
+        // The name before a separator is whole. A field that it makes the writer's did not lose its
+        // end. One without any name can still be a list that did.
+        if (self.open.last()).is_some_and(|top| {
+            top.owner == Owner::Unknown && !top.instr.is_empty() && !names_contents(&top.instr)
+        }) {
+            self.settle_owner(stats);
+        }
         self.pass_over_broken(Part::Separator);
+        if self.is_of_retired(Part::Separator) {
+            return;
+        }
         if let Some(top) = self.open.last_mut().filter(|top| top.result.is_none()) {
             let kind = classify_field_instr(&top.instr);
             top.result = Some(kind);
@@ -460,6 +531,9 @@ impl OpenFields {
 
     fn end(&mut self, stats: &mut DocxStats) {
         self.pass_over_broken(Part::End);
+        if self.is_of_retired(Part::End) {
+            return;
+        }
         let owner = self.settle_owner(stats);
         if let Some(ended) = self.open.pop()
             && owner == Owner::Writer
@@ -473,6 +547,9 @@ impl OpenFields {
     /// Reads the text of a `w:instrText`.
     pub(super) fn read_instr(&mut self, text: &str, stats: &mut DocxStats) {
         self.pass_over_broken(Part::Instruction);
+        if self.is_of_retired(Part::Instruction) {
+            return;
+        }
         let Some(top) = self.open.last_mut().filter(|top| top.result.is_none()) else {
             return;
         };
@@ -480,9 +557,12 @@ impl OpenFields {
         top.seen_in = self.number;
         if !top.is_undecided() {
             self.settle_owner(stats);
-        } else if top.owner == Owner::Quire && self.held_from >= top.began_in {
-            // The markup is around a piece of the name, which is Quire's whatever it goes on to be.
-            self.held = Markup::default();
+        } else {
+            if top.owner == Owner::Quire {
+                // The piece of the name is Quire's whatever it goes on to be, with what is around it.
+                self.held.next = Markup::default();
+            }
+            self.held.give_to_field(self.number);
         }
     }
 
@@ -523,8 +603,23 @@ impl OpenFields {
             if !is_writers && (can_have_it(top) || !top.around.takes_instr) {
                 break;
             }
-            self.open.pop();
+            self.retire_innermost();
         }
+    }
+
+    /// Whether this next part, which no field of Quire's is open for, is left of one that was closed
+    /// without its end. Only a generated paragraph tells that. The end is the last part of a field.
+    fn is_of_retired(&mut self, part: Part) -> bool {
+        if !matches!(self.paragraph, ParagraphKind::Generated { .. }) {
+            return false;
+        }
+        let Some(writers) = (self.open.last_mut()).filter(|top| top.retired_generated > 0) else {
+            return false;
+        };
+        if part == Part::End {
+            writers.retired_generated -= 1;
+        }
+        true
     }
 
     /// Whether the innermost field is a generated contents list by the time that `part` comes. More
@@ -558,9 +653,11 @@ impl OpenFields {
         if is_list {
             self.follows_title = false;
         }
-        // The markup came around a part of this field, unless a field before it held the markup.
-        if is_list || self.held_from >= top.began_in {
-            self.held = Markup::default();
+        // The markup came around a part of this field, unless it belongs to a field before this one.
+        let held = std::mem::take(&mut self.held);
+        if !is_list && held.field_from < top.began_in {
+            self.held.of_field = held.of_field;
+            self.held.field_from = held.field_from;
         }
         Owner::Quire
     }
@@ -613,7 +710,12 @@ impl OpenFields {
                 self.stop_list();
             }
             if !self.is_undecided() {
-                self.count_held(stats);
+                self.held.count(stats);
+            } else if (self.open.last()).is_some_and(|field| field.seen_in == number) {
+                self.held.give_to_field(number);
+            } else {
+                // A part that comes later stands beside nothing of this paragraph.
+                self.held.count_beside(stats);
             }
         }
         if ends_section || is_of_the_book {
@@ -637,7 +739,7 @@ impl OpenFields {
     pub(crate) fn enter_cell(&mut self, stats: &mut DocxStats) -> Self {
         self.stop_list();
         self.follows_title = false;
-        self.count_held(stats);
+        self.held.count(stats);
         let cell = Self {
             is_hidden: self.hides(),
             ..Self::default()
@@ -680,7 +782,7 @@ impl OpenFields {
     fn leave_generated(&mut self, stats: &mut DocxStats) {
         self.close_generated(|_| true);
         self.follows_title = false;
-        self.count_held(stats);
+        self.held.count(stats);
     }
 
     /// Closes the fields that lost their end, wherever they are among the open ones. Those of the
@@ -688,15 +790,26 @@ impl OpenFields {
     fn close_generated(&mut self, has_lost_its_end: impl Fn(&ActiveField) -> bool) {
         let mut kept = Vec::new();
         while self.around().generated.is_some()
-            && let Some(field) = self.open.pop()
+            && let Some(field) = self.open.last()
         {
-            if field.owner == Owner::Writer || !has_lost_its_end(&field) {
-                kept.push(field);
+            if field.owner != Owner::Writer && has_lost_its_end(field) {
+                self.retire_innermost();
+            } else {
+                kept.extend(self.open.pop());
             }
         }
         while let Some(mut field) = kept.pop() {
             field.around = self.around();
             self.open.push(field);
+        }
+    }
+
+    /// Closes the innermost field, one of Quire's that lost its end.
+    fn retire_innermost(&mut self) {
+        if let Some(field) = self.open.pop()
+            && let Some(index) = field.around.writers
+        {
+            self.open[index].retired_generated += 1;
         }
     }
 }
