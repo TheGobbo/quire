@@ -1395,6 +1395,7 @@ fn mcp_docx_combine_http_stored_bundle_and_append_manuscript() {
 #[test]
 fn mcp_export_manuscript_http_stdio_and_pdf_gating() {
     use super::encode_base64;
+    use quire_core::export::{ExportManuscriptArgs, ExportManuscriptFormat};
 
     let (tmp, host) = temp_mcp_host("wave4e-export");
     let mut srv = McpServer::with_host(host, false);
@@ -1490,6 +1491,44 @@ fn mcp_export_manuscript_http_stdio_and_pdf_gating() {
         .expect("stdio export markdown");
     assert_eq!(stdio_ok["filename_ext"], "md");
     assert!(fs::read_to_string(&out_md).unwrap().contains("Chapter One"));
+
+    // Both transports hand `include_book_layout` to core, which uses it for `.docx` alone.
+    for (fmt, format, ext) in [
+        ("docx", ExportManuscriptFormat::Docx, "docx"),
+        ("epub", ExportManuscriptFormat::Epub, "epub"),
+        ("markdown", ExportManuscriptFormat::Markdown, "md"),
+        ("typst_bundle", ExportManuscriptFormat::TypstBundle, "zip"),
+    ] {
+        let stamp = "2026-12-22T00:00:00Z";
+        let [clean, laid_out] = [false, true].map(|include_book_layout| {
+            let args = ExportManuscriptArgs {
+                include_book_layout,
+                modified_utc: Some(stamp.into()),
+                ..ExportManuscriptArgs::new(format)
+            };
+            srv.session.export_manuscript(&args).expect("export").bytes
+        });
+        assert_eq!(clean != laid_out, fmt == "docx", "{fmt}");
+
+        let mut args = json!({ "format": fmt, "include_book_layout": true, "modified_utc": stamp });
+        let over_http = srv
+            .dispatch_tool("export_manuscript", &args, Some(&http_ctx))
+            .expect("export a book layout over HTTP");
+        let url = over_http["download_url"].as_str().expect("download_url");
+        let stored = files
+            .get_for_session(url.rsplit('/').next().unwrap(), "quire-w4e")
+            .expect("stored file");
+        assert!(
+            fs::read(&stored.path).unwrap() == laid_out,
+            "{fmt} over HTTP"
+        );
+
+        let path = tmp.join(format!("layout.{ext}"));
+        args["output_path"] = json!(path.to_string_lossy());
+        srv.dispatch_tool("export_manuscript", &args, None)
+            .expect("export a book layout over stdio");
+        assert!(fs::read(&path).unwrap() == laid_out, "{fmt} over stdio");
+    }
 
     // 3b. Over stdio, writing a Markdown `.zip` image bundle to a `.md` path fails cleanly with InvalidInput.
     const TINY_PNG: &[u8] = &[

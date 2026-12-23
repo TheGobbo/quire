@@ -1,3 +1,5 @@
+mod generated;
+
 use std::io::{Cursor, Write};
 
 use quire_core::diagnostics::{ImportSplitRule, WarningDetail};

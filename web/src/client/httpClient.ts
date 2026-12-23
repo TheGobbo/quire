@@ -1612,6 +1612,9 @@ export class LocalHttpQuireClient implements QuireClient {
     if (args.include_hidden_images !== undefined) {
       payload.include_hidden_images = args.include_hidden_images;
     }
+    if (args.include_book_layout !== undefined) {
+      payload.include_book_layout = args.include_book_layout;
+    }
     if (args.modified_utc !== undefined && args.modified_utc !== null) {
       payload.modified_utc = args.modified_utc;
     }

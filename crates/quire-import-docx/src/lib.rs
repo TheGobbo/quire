@@ -261,7 +261,7 @@ impl Importer for DocxImporter {
                     ctx.zip_budget,
                     ctx.warnings,
                 )?;
-                if header_footer_has_content(&xml, &hf_path, ctx.content_budget)? {
+                if header_footer_has_content(&xml, &hf_path, &styles, ctx.content_budget)? {
                     headers_footers_count = headers_footers_count.saturating_add(1);
                 }
             }

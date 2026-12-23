@@ -2178,6 +2178,10 @@ include_system_fonts: boolean,
  */
 include_hidden_images: boolean, 
 /**
+ * Lay a `.docx` out as the printed book: title, contents, added, divider and end pages, running heads, page numbers and chapter openings. Those extra pages are left out again on import (default: `false`).
+ */
+include_book_layout: boolean, 
+/**
  * Optional RFC 3339 UTC timestamp (`YYYY-MM-DDTHH:MM:SSZ`) for package metadata; omitted uses a deterministic core timestamp.
  */
 modified_utc?: string | null, };

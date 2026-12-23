@@ -711,6 +711,9 @@ pub(super) struct ExportManuscriptMcpArgs {
     pub(super) include_system_fonts: bool,
     #[serde(default)]
     pub(super) include_hidden_images: bool,
+    /// DOCX only: add title, contents and end pages, running heads and page numbers.
+    #[serde(default)]
+    pub(super) include_book_layout: bool,
     /// `YYYY-MM-DDTHH:MM:SSZ`.
     #[serde(default)]
     pub(super) modified_utc: Option<String>,

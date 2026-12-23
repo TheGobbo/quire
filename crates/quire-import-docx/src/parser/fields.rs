@@ -90,6 +90,24 @@ pub(super) fn flush_unterminated_fields(
     }
 }
 
+/// Follows the fields of a paragraph that a book layout generated, which the book gets nothing
+/// from. `open` counts those that start in it. One that has no end there is forgotten, so it can
+/// never hide the text after it, and only the end of a field from before reaches `stack`.
+pub(super) fn follow_generated_fld_char(
+    e: &BytesStart<'_>,
+    open: &mut usize,
+    stack: &mut Vec<ActiveField>,
+    stats: &mut DocxStats,
+) -> Result<(), ImportError> {
+    match attr_value(e, b"fldCharType")?.as_deref() {
+        Some("begin") => *open += 1,
+        Some("end") if *open > 0 => *open -= 1,
+        Some(_) if *open == 0 => handle_fld_char(e, stack, stats)?,
+        _ => {}
+    }
+    Ok(())
+}
+
 pub(super) fn handle_fld_char(
     e: &BytesStart<'_>,
     stack: &mut Vec<ActiveField>,

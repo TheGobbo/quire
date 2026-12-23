@@ -14,7 +14,10 @@ use quire_core::importer::{ImportError, ImportStructureReason};
 use quire_core::model::{Block, Inline, TAB_STOP_COLUMNS, TextAlign};
 use quire_core::policy::MAX_NESTING_DEPTH;
 
-use super::fields::{FieldKind, classify_field_instr, count_field, field_suppresses_output};
+use super::fields::{
+    FieldKind, classify_field_instr, count_field, field_suppresses_output,
+    follow_generated_fld_char,
+};
 use super::runs::{
     count_non_footnote_inline_nodes, extract_omath_text, inlines_plain_text,
     inlines_plain_text_without_footnotes, parse_run,
@@ -70,6 +73,8 @@ pub(super) struct ParsedParaRaw {
     has_vml_hr: bool,
     has_page_or_column_break: bool,
     para_mark_deleted: bool,
+    /// The paragraph belongs to a book layout around the manuscript, so it holds nothing here.
+    is_generated: bool,
     pub(super) inlines: Vec<Inline>,
     pub(super) images: Vec<Block>,
 }
@@ -115,6 +120,9 @@ pub(super) fn parse_body_paragraph<R: Read + std::io::Seek>(
 ) -> Result<bool, ImportError> {
     let started_suppressed = field_suppresses_output(&ctx.field_stack);
     let mut raw = parse_raw_paragraph(reader, depth, ctx)?;
+    if raw.is_generated {
+        return Ok(false);
+    }
     if (started_suppressed || field_suppresses_output(&ctx.field_stack))
         && raw.inlines.is_empty()
         && raw.images.is_empty()
@@ -593,7 +601,8 @@ pub(super) fn parse_raw_paragraph<R: Read + std::io::Seek>(
                                     && (r.p_pr.r_pr.bold.is_some()
                                         || r.p_pr.r_pr.bold_cs.is_some()
                                         || r.p_pr.r_pr.italic.is_some()
-                                        || r.p_pr.r_pr.italic_cs.is_some())
+                                        || r.p_pr.r_pr.italic_cs.is_some()
+                                        || r.p_pr.r_pr.caps.is_some())
                                 {
                                     // Heading paragraph styles visually style the whole heading (e.g. bold
                                     // Heading 2 or italic Heading 6); only run/character-level formatting
@@ -603,6 +612,10 @@ pub(super) fn parse_raw_paragraph<R: Read + std::io::Seek>(
                                     stripped.bold_cs = None;
                                     stripped.italic = None;
                                     stripped.italic_cs = None;
+                                    // The case of a Quire title is a setting of the book.
+                                    if r.quire_style.is_some() {
+                                        stripped.caps = None;
+                                    }
                                     Cow::Owned(stripped)
                                 } else {
                                     match r {
@@ -725,6 +738,16 @@ pub(super) fn parse_raw_paragraph<R: Read + std::io::Seek>(
                             in_p_pr_r_pr = false;
                             in_num_pr = false;
                             in_p_bdr = false;
+                            out.is_generated = out
+                                .style_id
+                                .as_deref()
+                                .is_some_and(|id| styles.is_generated(id));
+                            if out.is_generated {
+                                out.inlines.clear();
+                                out.images.clear();
+                                skip_generated_runs(reader, depth, para_depth, ctx)?;
+                                break;
+                            }
                         }
                         _ => {}
                     }
@@ -752,6 +775,56 @@ pub(super) fn parse_raw_paragraph<R: Read + std::io::Seek>(
         }
     }
     Ok(out)
+}
+
+/// Reads past the runs of a paragraph that a book layout generated. Nothing in it is counted, so
+/// no warning speaks of a page number or a picture that the manuscript never had.
+fn skip_generated_runs<R: Read + std::io::Seek>(
+    reader: &mut Reader<&[u8]>,
+    depth: &mut usize,
+    para_depth: usize,
+    ctx: &mut DocxParseContext<'_, R>,
+) -> Result<(), ImportError> {
+    let mut open_fields = 0;
+    loop {
+        let event = reader
+            .read_event()
+            .map_err(|err| ImportError::Parse(format_bounded_display(ctx.part_path, &err)))?;
+        match &event {
+            Event::Start(e) | Event::Empty(e) => {
+                if *depth + 1 > MAX_NESTING_DEPTH {
+                    return Err(ImportError::invalid_structure(
+                        ImportStructureReason::DocxStructure,
+                        format!(
+                            "{}: XML nesting exceeds maximum depth of {MAX_NESTING_DEPTH}",
+                            ctx.part_path
+                        ),
+                    ));
+                }
+                ctx.content_budget.add_xml_element()?;
+                if local_name(e.name().into_inner()) == b"fldChar" {
+                    follow_generated_fld_char(
+                        e,
+                        &mut open_fields,
+                        &mut ctx.field_stack,
+                        ctx.stats,
+                    )?;
+                }
+                if matches!(event, Event::Start(_)) {
+                    *depth += 1;
+                }
+            }
+            Event::End(_) => {
+                *depth = depth.saturating_sub(1);
+                if *depth < para_depth {
+                    break;
+                }
+            }
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 fn apply_para_prop_tag(

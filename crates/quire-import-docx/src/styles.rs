@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
 
+use quire_core::export::docx::GENERATED_STYLE_PREFIX;
 use quire_core::importer::budget::{ImportContentBudget, format_bounded_display};
 use quire_core::importer::{ImportError, ImportStructureReason};
 use quire_core::model::{NodeKind, TextAlign};
@@ -124,6 +125,15 @@ pub(crate) fn classify_quire_style(raw: &str) -> Option<QuireStyle> {
         "quirealignright" => Some(QuireStyle::Align(TextAlign::Right)),
         _ => None,
     }
+}
+
+/// Whether `raw` is the ID or the name of a style that a book layout adds around the manuscript.
+/// Word makes a new ID from the name when it saves, so the spaces and the case do not count.
+fn names_generated_style(raw: &str) -> bool {
+    let mut letters = raw.bytes().filter(u8::is_ascii_alphanumeric);
+    GENERATED_STYLE_PREFIX
+        .bytes()
+        .all(|b| letters.next().is_some_and(|l| l.eq_ignore_ascii_case(&b)))
 }
 
 fn normalize_style_key_buf<'a>(raw: &str, buf: &'a mut [u8; 32]) -> Option<&'a str> {
@@ -472,6 +482,16 @@ impl StyleSheet {
         }
         apply_style_name_roles(target_id, &mut out);
         Cow::Owned(out)
+    }
+
+    /// Whether the style puts a paragraph around the manuscript, not in it. A style that is only
+    /// based on such a style is one the writer made, and its text is the writer's.
+    pub(crate) fn is_generated(&self, style_id: &str) -> bool {
+        names_generated_style(style_id)
+            || self
+                .styles
+                .get(style_id)
+                .is_some_and(|style| names_generated_style(&style.name))
     }
 
     /// Resolves a character style's `rPr` in O(1) by borrowing the precomputed entry.

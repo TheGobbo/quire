@@ -4,6 +4,7 @@ import { makeTestVolumeSettings } from '@/state/store/testFixtures';
 import { buildStoredZip, isSessionExpiredError, LocalHttpQuireClient } from './httpClient';
 import {
   BeforeCommandError,
+  type ExportManuscriptInput,
   type ImpositionPreviewResult,
   isPatternFault,
   QuireError,
@@ -1544,6 +1545,52 @@ describe('LocalHttpQuireClient', () => {
         { name: 'save_project_archive', include_system_fonts: true },
       ]);
 
+      await client.dispose();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('sends every option of a manuscript export, and none that was left out', async () => {
+    const seenArgs: unknown[] = [];
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith('/api/files/tok-export')) return new Response(new Uint8Array([1]));
+      if (init?.method === 'DELETE') return new Response(null, { status: 204 });
+      const req = JSON.parse(String(init?.body ?? '{}')) as {
+        method: string;
+        params?: { arguments?: unknown };
+      };
+      if (req.method === 'initialize') {
+        return jsonResponse({ result: {} }, 200, { 'Mcp-Session-Id': 'sid-export' });
+      }
+      seenArgs.push(req.params?.arguments);
+      return jsonResponse(
+        toolReply({
+          format: 'docx',
+          filename_ext: 'docx',
+          mime_type: 'application/octet-stream',
+          download_url: '/api/files/tok-export',
+        }),
+      );
+    });
+    try {
+      const client = makeClient();
+      await client.init();
+      // `Required` stops the build when core gains an option that this test does not send.
+      const every: Required<ExportManuscriptInput> = {
+        format: 'docx',
+        scope: 'volume',
+        volume_id: 2,
+        include_excluded: true,
+        bundle_images: false,
+        include_system_fonts: false,
+        include_hidden_images: true,
+        include_book_layout: true,
+        modified_utc: '2026-12-22T00:00:00Z',
+      };
+      await client.exportManuscript(every);
+      await client.exportManuscript({ format: 'docx' });
+      expect(seenArgs).toEqual([every, { format: 'docx' }]);
       await client.dispose();
     } finally {
       vi.unstubAllGlobals();

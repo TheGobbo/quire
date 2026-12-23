@@ -44,7 +44,7 @@ pub(crate) use assets::{
 };
 pub(super) use assets::{collect_needed_assets, collect_page_needed_assets};
 use assets::{format_framed_image_box, format_page_art_content};
-pub(super) use craft::chapter_label;
+pub(crate) use craft::chapter_label;
 use craft::{
     Opening, SmallCaps, accent_paint, case_expr, fill_arg, rule_stroke, small_caps_preamble,
 };
@@ -53,8 +53,10 @@ use drop_cap::render_opening;
 pub(crate) use drop_cap::{opening_letter, printed_initial};
 pub(crate) use title_stack::unwrapped_ornament_height_mm;
 use title_stack::{
-    PageWords, PrintedOrnament, TitleParts, centered, centered_page, divider_title_size_pt,
-    heading_gap_mm, heading_prints_rule, heading_title_size_pt, page_stack, title_stack,
+    PageWords, PrintedOrnament, TitleParts, centered, centered_page, page_stack, title_stack,
+};
+pub(crate) use title_stack::{
+    divider_title_size_pt, heading_gap_mm, heading_prints_rule, heading_title_size_pt,
 };
 
 /// Label of the metadata that records the innermost container a recto running head names.
@@ -65,7 +67,7 @@ const PART_TITLE_LABEL: &str = "quire-part-title";
 const HEADER_ASCENT_PCT: f64 = 28.0;
 const FOOTER_DESCENT_PCT: f64 = 32.0;
 /// A folio set on its own line, in the footer or in a head without running text.
-const FOLIO_SIZE_PT: f64 = 8.5;
+pub(crate) const FOLIO_SIZE_PT: f64 = 8.5;
 /// The line box's bottom edge below the baseline, as the text rules set it.
 const LINE_BOX_DESCENT_EM: f64 = 0.28;
 /// The highest ink a running head prints above its baseline. An accented

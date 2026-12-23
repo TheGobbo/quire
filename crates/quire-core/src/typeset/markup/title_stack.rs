@@ -144,13 +144,13 @@ pub(super) fn title_stack(
 }
 
 /// The gap between the parts of a chapter heading.
-pub(super) fn heading_gap_mm(layout: &LayoutSpec) -> f64 {
+pub(crate) fn heading_gap_mm(layout: &LayoutSpec) -> f64 {
     layout
         .chapter_ornament_gap_mm
         .clamp(CHAPTER_ORNAMENT_GAP_MIN_MM, CHAPTER_ORNAMENT_GAP_MAX_MM)
 }
 
-pub(super) fn heading_title_size_pt(layout: &LayoutSpec) -> f64 {
+pub(crate) fn heading_title_size_pt(layout: &LayoutSpec) -> f64 {
     layout
         .chapter_title_size_pt
         .clamp(CHAPTER_TITLE_SIZE_MIN_PT, CHAPTER_TITLE_SIZE_MAX_PT)
@@ -158,7 +158,7 @@ pub(super) fn heading_title_size_pt(layout: &LayoutSpec) -> f64 {
 
 /// Whether a chapter heading prints the ornamental rule. An ornament below the title takes its
 /// place.
-pub(super) fn heading_prints_rule(
+pub(crate) fn heading_prints_rule(
     layout: &LayoutSpec,
     ornament: Option<ChapterHeadingOrnamentPosition>,
 ) -> bool {
@@ -167,7 +167,7 @@ pub(super) fn heading_prints_rule(
 }
 
 /// The size a divider prints its title at. `level` is `1` for an outermost container.
-pub(super) fn divider_title_size_pt(level: usize) -> f64 {
+pub(crate) fn divider_title_size_pt(level: usize) -> f64 {
     if level == 1 { 18.0 } else { 16.0 }
 }
 

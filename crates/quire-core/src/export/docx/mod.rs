@@ -2,7 +2,10 @@
 //!
 //! Produces a clean `.docx` targeting Microsoft Word, Google Docs, LibreOffice Writer, Apple Pages,
 //! Affinity Publisher, and lossless Quire round-trip via `Quire*` local-evidence styles and direct
-//! `<w:outlineLvl>` depth markers.
+//! `<w:outlineLvl>` depth markers. The file is a clean manuscript unless the caller asks for
+//! [`book_layout`], which lays the same manuscript out as the printed book.
+
+mod book_layout;
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -17,7 +20,7 @@ use crate::error::SessionError;
 use crate::images::{ImageIntrinsicDims, MAX_IMAGE_PIXELS, fit_contain_f64};
 use crate::model::bounds::BOUNDS;
 use crate::model::{
-    AssetId, Inline, LayoutSpec, NodeKind, OrderedListStyle, PageDirection, Project,
+    Asset, AssetId, Inline, LayoutSpec, NodeKind, OrderedListStyle, PageDirection, Project,
     SourceWritingMode, TextAlign, Work,
 };
 
@@ -29,6 +32,11 @@ use super::{
     reads_back_as_scene_break, resolve_export_blocks, resolve_export_selection,
     resolve_modified_utc,
 };
+use book_layout::{BookStyles, MarginPart};
+
+/// How the ID of every paragraph style starts that a book layout adds around the manuscript. The
+/// importer leaves such paragraphs out, so the manuscript comes back without them.
+pub const GENERATED_STYLE_PREFIX: &str = "QuireGenerated";
 
 const MM_TO_TWIPS: f64 = 56.6929133858;
 const MM_TO_EMU: f64 = 36_000.0;
@@ -63,10 +71,26 @@ struct DocxMediaEntry<'a> {
     is_svg: bool,
 }
 
+/// How a book layout sets one block. The default leaves it all to the block's style.
+#[derive(Clone, Copy, Default)]
+struct BlockFlow {
+    /// Stay on the page of the next paragraph.
+    keep_next: bool,
+    /// Start flush, as the first paragraph of a chapter does.
+    no_indent: bool,
+}
+
+impl BlockFlow {
+    fn keep_next_xml(self) -> &'static str {
+        if self.keep_next { "<w:keepNext/>" } else { "" }
+    }
+}
+
 struct DocxBuildCtx<'a> {
     work: &'a Work,
     project: &'a Project,
     layout: &'a LayoutSpec,
+    book_layout: bool,
     include_hidden_images: bool,
     is_rtl: bool,
     ruby_lid: String,
@@ -133,14 +157,23 @@ impl<'a> DocxBuildCtx<'a> {
         Ok(rid)
     }
 
+    /// Puts a picture of the manuscript in the file and returns its place in `media`.
     fn register_image(&mut self, asset_id: &AssetId) -> Result<Option<usize>, SessionError> {
+        self.register_asset(asset_id, self.work.assets.get(asset_id))
+    }
+
+    fn register_asset(
+        &mut self,
+        asset_id: &AssetId,
+        asset: Option<&'a Asset>,
+    ) -> Result<Option<usize>, SessionError> {
         if let Some(&idx) = self.media_by_asset.get(asset_id) {
             return Ok(Some(idx));
         }
         if self.warned_omitted_assets.contains(asset_id) {
             return Ok(None);
         }
-        let Some(asset) = self.work.assets.get(asset_id) else {
+        let Some(asset) = asset else {
             self.record_omitted_image(asset_id, "missing from project assets");
             return Ok(None);
         };
@@ -280,12 +313,7 @@ impl<'a> DocxBuildCtx<'a> {
         for node in nodes {
             let outline_lvl = depth.min(8);
             if !node.children.is_empty() {
-                let style_id = match node.kind {
-                    NodeKind::Book => "QuireBook",
-                    NodeKind::Volume => "QuireVolume",
-                    _ => "QuirePart",
-                };
-                self.emit_structural_heading(style_id, outline_lvl, node.title)?;
+                self.emit_structural_heading(structural_style_id(node), outline_lvl, node.title)?;
                 if !node.blocks.is_empty() {
                     let resolved = resolve_export_blocks(
                         node.node_id,
@@ -296,17 +324,12 @@ impl<'a> DocxBuildCtx<'a> {
                     );
                     let container_heading_level = depth + 1;
                     for blk in &resolved {
-                        self.emit_block(blk, container_heading_level, false)?;
+                        self.emit_block(blk, container_heading_level, false, BlockFlow::default())?;
                     }
                 }
                 self.emit_nodes(&node.children, depth + 1)?;
             } else {
-                let style_id = match node.kind {
-                    NodeKind::FrontMatter => "QuireFrontMatter",
-                    NodeKind::BackMatter => "QuireBackMatter",
-                    _ => "QuireChapter",
-                };
-                self.emit_structural_heading(style_id, outline_lvl, node.title)?;
+                self.emit_structural_heading(structural_style_id(node), outline_lvl, node.title)?;
                 let resolved = resolve_export_blocks(
                     node.node_id,
                     node.blocks,
@@ -316,7 +339,7 @@ impl<'a> DocxBuildCtx<'a> {
                 );
                 let chapter_heading_level = depth + 1;
                 for blk in &resolved {
-                    self.emit_block(blk, chapter_heading_level, false)?;
+                    self.emit_block(blk, chapter_heading_level, false, BlockFlow::default())?;
                 }
             }
         }
@@ -355,7 +378,9 @@ impl<'a> DocxBuildCtx<'a> {
         blk: &ExportBlock<'a>,
         chapter_heading_level: usize,
         in_quote: bool,
+        flow: BlockFlow,
     ) -> Result<(), SessionError> {
+        let keep_next = flow.keep_next_xml();
         match blk {
             ExportBlock::Paragraph { content, align } => {
                 let is_literal_sb = !in_quote && reads_back_as_scene_break(content);
@@ -374,10 +399,13 @@ impl<'a> DocxBuildCtx<'a> {
                 let before = self.body_xml.len();
                 let _ = write!(
                     self.body_xml,
-                    "<w:p><w:pPr><w:pStyle w:val=\"{style_id}\"/>"
+                    "<w:p><w:pPr><w:pStyle w:val=\"{style_id}\"/>{keep_next}"
                 );
                 if self.is_rtl {
                     self.body_xml.push_str("<w:bidi/>");
+                }
+                if flow.no_indent && matches!(style_id, "Normal" | "QuireLiteralParagraph") {
+                    self.body_xml.push_str("<w:ind w:firstLine=\"0\"/>");
                 }
                 if (in_quote || is_literal_sb)
                     && let Some(a) = align
@@ -393,8 +421,10 @@ impl<'a> DocxBuildCtx<'a> {
             }
             ExportBlock::Preformatted { content, .. } => {
                 let before = self.body_xml.len();
-                self.body_xml
-                    .push_str("<w:p><w:pPr><w:pStyle w:val=\"SourceCode\"/>");
+                let _ = write!(
+                    self.body_xml,
+                    "<w:p><w:pPr><w:pStyle w:val=\"SourceCode\"/>{keep_next}"
+                );
                 if self.is_rtl {
                     self.body_xml.push_str("<w:bidi/>");
                 }
@@ -416,7 +446,11 @@ impl<'a> DocxBuildCtx<'a> {
             } => {
                 let lvl = (*level).clamp(2, 6);
                 let word_lvl = chapter_heading_level + usize::from(lvl.saturating_sub(1).max(1));
-                let (style_id, direct_outline): (String, Option<usize>) = if word_lvl <= 6 {
+                let (style_id, direct_outline): (String, Option<usize>) = if self.book_layout {
+                    // The outline levels of these styles are below any that the contents pages
+                    // list, which name chapters and not the headings inside them.
+                    (format!("QuireHeading{lvl}"), None)
+                } else if word_lvl <= 6 {
                     (format!("Heading{word_lvl}"), None)
                 } else {
                     (format!("QuireHeading{lvl}"), Some((word_lvl - 1).min(8)))
@@ -424,7 +458,7 @@ impl<'a> DocxBuildCtx<'a> {
                 let before = self.body_xml.len();
                 let _ = write!(
                     self.body_xml,
-                    "<w:p><w:pPr><w:pStyle w:val=\"{style_id}\"/>"
+                    "<w:p><w:pPr><w:pStyle w:val=\"{style_id}\"/>{keep_next}"
                 );
                 if self.is_rtl {
                     self.body_xml.push_str("<w:bidi/>");
@@ -453,13 +487,13 @@ impl<'a> DocxBuildCtx<'a> {
                 let before = self.body_xml.len();
                 let _ = writeln!(
                     self.body_xml,
-                    "<w:p><w:pPr><w:pStyle w:val=\"QuireSceneBreak\"/></w:pPr><w:r><w:t xml:space=\"preserve\">{glyph}</w:t></w:r></w:p>"
+                    "<w:p><w:pPr><w:pStyle w:val=\"QuireSceneBreak\"/>{keep_next}</w:pPr><w:r><w:t xml:space=\"preserve\">{glyph}</w:t></w:r></w:p>"
                 );
                 self.check_xml_growth(before)?;
             }
             ExportBlock::BlockQuote(inner) => {
                 for child in inner {
-                    self.emit_block(child, chapter_heading_level, true)?;
+                    self.emit_block(child, chapter_heading_level, true, BlockFlow::default())?;
                 }
             }
             ExportBlock::List {
@@ -582,59 +616,20 @@ impl<'a> DocxBuildCtx<'a> {
                 let Some(media_idx) = self.register_image(asset_id)? else {
                     return Ok(());
                 };
-                let docpr_id = self.alloc_docpr_id();
-                let media_rel = self.media[media_idx].rel_id.clone();
-                let media_name = self.media[media_idx].filename.clone();
-                let cx = self.media[media_idx].width_emu;
-                let cy = self.media[media_idx].height_emu;
-                let is_svg = self.media[media_idx].is_svg;
-                let descr_attr = if alt.trim().is_empty() {
-                    String::new()
-                } else {
-                    format!(" descr=\"{}\"", escape_xml_attr(alt))
-                };
-
-                let blip_xml = if is_svg {
-                    let png_rid = self.svg_placeholder_rel_id.clone().unwrap_or_default();
-                    format!(
-                        "<a:blip r:embed=\"{png_rid}\">\
-                           <a:extLst>\
-                             <a:ext uri=\"{{96DAC541-7B7A-43D3-8B79-37D633B846F1}}\">\
-                               <asvg:svgBlip xmlns:asvg=\"http://schemas.microsoft.com/office/drawing/2016/SVG/main\" r:embed=\"{media_rel}\"/>\
-                             </a:ext>\
-                           </a:extLst>\
-                         </a:blip>"
-                    )
-                } else {
-                    format!("<a:blip r:embed=\"{media_rel}\"/>")
-                };
-
                 let fig_before = self.body_xml.len();
+                let keep_figure = if self.book_layout && caption.is_some() {
+                    "<w:keepNext/>"
+                } else {
+                    keep_next
+                };
+                let (cx, cy) = (
+                    self.media[media_idx].width_emu,
+                    self.media[media_idx].height_emu,
+                );
+                let drawing = self.inline_drawing_xml(media_idx, cx, cy, alt, None);
                 let _ = writeln!(
                     self.body_xml,
-                    "<w:p><w:pPr><w:pStyle w:val=\"QuireFigure\"/></w:pPr><w:r><w:drawing>\
-                     <wp:inline distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\">\
-                       <wp:extent cx=\"{cx}\" cy=\"{cy}\"/>\
-                       <wp:docPr id=\"{docpr_id}\" name=\"{}\"{descr_attr}/>\
-                       <a:graphic xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\">\
-                         <a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/picture\">\
-                           <pic:pic xmlns:pic=\"http://schemas.openxmlformats.org/drawingml/2006/picture\">\
-                             <pic:nvPicPr>\
-                               <pic:cNvPr id=\"{docpr_id}\" name=\"{}\"/>\
-                               <pic:cNvPicPr/>\
-                             </pic:nvPicPr>\
-                             <pic:blipFill>{blip_xml}<a:stretch><a:fillRect/></a:stretch></pic:blipFill>\
-                             <pic:spPr>\
-                               <a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"{cx}\" cy=\"{cy}\"/></a:xfrm>\
-                               <a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom>\
-                             </pic:spPr>\
-                           </pic:pic>\
-                         </a:graphicData>\
-                       </a:graphic>\
-                     </wp:inline>\
-                     </w:drawing></w:r></w:p>",
-                    escape_xml_attr(&media_name),
-                    escape_xml_attr(&media_name),
+                    "<w:p><w:pPr><w:pStyle w:val=\"QuireFigure\"/>{keep_figure}</w:pPr><w:r>{drawing}</w:r></w:p>"
                 );
                 if let Some(cap) = caption {
                     if self.total_bytes_budget.saturating_add(cap.len()) > self.max_total_bytes {
@@ -642,8 +637,10 @@ impl<'a> DocxBuildCtx<'a> {
                             max_mib: MAX_ARCHIVE_TOTAL_BYTES / (1024 * 1024),
                         });
                     }
-                    self.body_xml
-                        .push_str("<w:p><w:pPr><w:pStyle w:val=\"Caption\"/>");
+                    let _ = write!(
+                        self.body_xml,
+                        "<w:p><w:pPr><w:pStyle w:val=\"Caption\"/>{keep_next}"
+                    );
                     if self.is_rtl {
                         self.body_xml.push_str("<w:bidi/>");
                     }
@@ -656,6 +653,73 @@ impl<'a> DocxBuildCtx<'a> {
             }
         }
         Ok(())
+    }
+
+    /// The `w:drawing` of a registered image, `cx` by `cy` EMU and faded to `opacity`.
+    fn inline_drawing_xml(
+        &mut self,
+        media_idx: usize,
+        cx: i64,
+        cy: i64,
+        alt: &str,
+        opacity: Option<f64>,
+    ) -> String {
+        let docpr_id = self.alloc_docpr_id();
+        let entry = &self.media[media_idx];
+        let media_rel = &entry.rel_id;
+        let media_name = escape_xml_attr(&entry.filename);
+        let descr_attr = if alt.trim().is_empty() {
+            String::new()
+        } else {
+            format!(" descr=\"{}\"", escape_xml_attr(alt))
+        };
+        let fade = opacity
+            .map(|o| {
+                format!(
+                    "<a:alphaModFix amt=\"{}\"/>",
+                    (o * 100_000.0).round() as u32
+                )
+            })
+            .unwrap_or_default();
+        let blip_xml = if entry.is_svg {
+            let png_rid = self.svg_placeholder_rel_id.as_deref().unwrap_or_default();
+            format!(
+                "<a:blip r:embed=\"{png_rid}\">\
+                   {fade}<a:extLst>\
+                     <a:ext uri=\"{{96DAC541-7B7A-43D3-8B79-37D633B846F1}}\">\
+                       <asvg:svgBlip xmlns:asvg=\"http://schemas.microsoft.com/office/drawing/2016/SVG/main\" r:embed=\"{media_rel}\"/>\
+                     </a:ext>\
+                   </a:extLst>\
+                 </a:blip>"
+            )
+        } else if fade.is_empty() {
+            format!("<a:blip r:embed=\"{media_rel}\"/>")
+        } else {
+            format!("<a:blip r:embed=\"{media_rel}\">{fade}</a:blip>")
+        };
+        format!(
+            "<w:drawing>\
+             <wp:inline distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\">\
+               <wp:extent cx=\"{cx}\" cy=\"{cy}\"/>\
+               <wp:docPr id=\"{docpr_id}\" name=\"{media_name}\"{descr_attr}/>\
+               <a:graphic xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\">\
+                 <a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/picture\">\
+                   <pic:pic xmlns:pic=\"http://schemas.openxmlformats.org/drawingml/2006/picture\">\
+                     <pic:nvPicPr>\
+                       <pic:cNvPr id=\"{docpr_id}\" name=\"{media_name}\"/>\
+                       <pic:cNvPicPr/>\
+                     </pic:nvPicPr>\
+                     <pic:blipFill>{blip_xml}<a:stretch><a:fillRect/></a:stretch></pic:blipFill>\
+                     <pic:spPr>\
+                       <a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"{cx}\" cy=\"{cy}\"/></a:xfrm>\
+                       <a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom>\
+                     </pic:spPr>\
+                   </pic:pic>\
+                 </a:graphicData>\
+               </a:graphic>\
+             </wp:inline>\
+             </w:drawing>"
+        )
     }
 
     fn emit_inlines(
@@ -882,6 +946,18 @@ fn emit_text_run(
     charge_export_bytes(used_bytes, max_total_bytes, out.len() - before)
 }
 
+/// The style that brings a node back with its kind.
+fn structural_style_id(node: &ExportNode<'_>) -> &'static str {
+    match (node.children.is_empty(), node.kind) {
+        (false, NodeKind::Book) => "QuireBook",
+        (false, NodeKind::Volume) => "QuireVolume",
+        (false, _) => "QuirePart",
+        (true, NodeKind::FrontMatter) => "QuireFrontMatter",
+        (true, NodeKind::BackMatter) => "QuireBackMatter",
+        (true, _) => "QuireChapter",
+    }
+}
+
 fn jc_val(align: TextAlign) -> &'static str {
     match align {
         TextAlign::Left => "left",
@@ -906,6 +982,7 @@ fn build_content_types_xml(
     media: &[DocxMediaEntry<'_>],
     has_svg_placeholder: bool,
     has_footnotes: bool,
+    margin_parts: &[MarginPart],
 ) -> String {
     let mut exts: BTreeMap<String, &'static str> = BTreeMap::new();
     for m in media {
@@ -938,6 +1015,14 @@ fn build_content_types_xml(
     if has_footnotes {
         out.push_str(
             "  <Override PartName=\"/word/footnotes.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml\"/>\n",
+        );
+    }
+    for part in margin_parts {
+        let _ = writeln!(
+            out,
+            "  <Override PartName=\"/word/{}\" ContentType=\"{}\"/>",
+            part.filename,
+            part.kind.content_type()
         );
     }
     out.push_str("</Types>\n");
@@ -1010,11 +1095,72 @@ fn run_fonts_xml(family: &str) -> String {
     )
 }
 
+/// The styles of the clean manuscript's titles and of its subheadings below `Heading6`.
+fn clean_title_styles_xml(containerized: bool, natural_jc: &str, title_fonts: &str) -> String {
+    let title_r_pr = if title_fonts.is_empty() {
+        String::new()
+    } else {
+        format!("<w:rPr>{title_fonts}</w:rPr>")
+    };
+    let leaf_base = if containerized {
+        "Heading2"
+    } else {
+        "Heading1"
+    };
+    format!(
+        "<w:style w:type=\"paragraph\" w:styleId=\"QuireBook\">\n\
+             <w:name w:val=\"QuireBook\"/><w:basedOn w:val=\"Heading1\"/>\n\
+             <w:pPr><w:ind w:firstLine=\"0\"/><w:jc w:val=\"{natural_jc}\"/></w:pPr>{title_r_pr}\n\
+           </w:style>\n\
+           <w:style w:type=\"paragraph\" w:styleId=\"QuireVolume\">\n\
+             <w:name w:val=\"QuireVolume\"/><w:basedOn w:val=\"Heading2\"/>\n\
+             <w:pPr><w:ind w:firstLine=\"0\"/><w:jc w:val=\"{natural_jc}\"/></w:pPr>{title_r_pr}\n\
+           </w:style>\n\
+           <w:style w:type=\"paragraph\" w:styleId=\"QuirePart\">\n\
+             <w:name w:val=\"QuirePart\"/><w:basedOn w:val=\"Heading1\"/>\n\
+             <w:pPr><w:ind w:firstLine=\"0\"/><w:jc w:val=\"{natural_jc}\"/></w:pPr>{title_r_pr}\n\
+           </w:style>\n\
+           <w:style w:type=\"paragraph\" w:styleId=\"QuireFrontMatter\">\n\
+             <w:name w:val=\"QuireFrontMatter\"/><w:basedOn w:val=\"{leaf_base}\"/>\n\
+             <w:pPr><w:ind w:firstLine=\"0\"/><w:jc w:val=\"{natural_jc}\"/></w:pPr>{title_r_pr}\n\
+           </w:style>\n\
+           <w:style w:type=\"paragraph\" w:styleId=\"QuireChapter\">\n\
+             <w:name w:val=\"QuireChapter\"/><w:basedOn w:val=\"{leaf_base}\"/>\n\
+             <w:pPr><w:ind w:firstLine=\"0\"/><w:jc w:val=\"{natural_jc}\"/></w:pPr>{title_r_pr}\n\
+           </w:style>\n\
+           <w:style w:type=\"paragraph\" w:styleId=\"QuireBackMatter\">\n\
+             <w:name w:val=\"QuireBackMatter\"/><w:basedOn w:val=\"{leaf_base}\"/>\n\
+             <w:pPr><w:ind w:firstLine=\"0\"/><w:jc w:val=\"{natural_jc}\"/></w:pPr>{title_r_pr}\n\
+           </w:style>\n\
+           <w:style w:type=\"paragraph\" w:styleId=\"QuireHeading2\">\n\
+             <w:name w:val=\"QuireHeading2\"/><w:basedOn w:val=\"Heading6\"/>\n\
+             <w:pPr><w:ind w:firstLine=\"0\"/><w:jc w:val=\"{natural_jc}\"/><w:outlineLvl w:val=\"6\"/></w:pPr>\n\
+           </w:style>\n\
+           <w:style w:type=\"paragraph\" w:styleId=\"QuireHeading3\">\n\
+             <w:name w:val=\"QuireHeading3\"/><w:basedOn w:val=\"Heading6\"/>\n\
+             <w:pPr><w:ind w:firstLine=\"0\"/><w:jc w:val=\"{natural_jc}\"/><w:outlineLvl w:val=\"6\"/></w:pPr>\n\
+           </w:style>\n\
+           <w:style w:type=\"paragraph\" w:styleId=\"QuireHeading4\">\n\
+             <w:name w:val=\"QuireHeading4\"/><w:basedOn w:val=\"Heading6\"/>\n\
+             <w:pPr><w:ind w:firstLine=\"0\"/><w:jc w:val=\"{natural_jc}\"/><w:outlineLvl w:val=\"6\"/></w:pPr>\n\
+           </w:style>\n\
+           <w:style w:type=\"paragraph\" w:styleId=\"QuireHeading5\">\n\
+             <w:name w:val=\"QuireHeading5\"/><w:basedOn w:val=\"Heading6\"/>\n\
+             <w:pPr><w:ind w:firstLine=\"0\"/><w:jc w:val=\"{natural_jc}\"/><w:outlineLvl w:val=\"7\"/></w:pPr>\n\
+           </w:style>\n\
+           <w:style w:type=\"paragraph\" w:styleId=\"QuireHeading6\">\n\
+             <w:name w:val=\"QuireHeading6\"/><w:basedOn w:val=\"Heading6\"/>\n\
+             <w:pPr><w:ind w:firstLine=\"0\"/><w:jc w:val=\"{natural_jc}\"/><w:outlineLvl w:val=\"8\"/></w:pPr>\n\
+           </w:style>\n"
+    )
+}
+
 fn build_styles_xml(
     layout: &LayoutSpec,
     lang: Option<&str>,
     containerized: bool,
     is_rtl: bool,
+    book: Option<&BookStyles>,
 ) -> String {
     let body_half_pt = (layout.font_size_pt * 2.0).round().clamp(14.0, 48.0) as u32;
     let code_half_pt = (layout.font_size_pt * 1.8).round().clamp(12.0, 44.0) as u32;
@@ -1050,11 +1196,6 @@ fn build_styles_xml(
     // hold the subheadings inside a chapter, which stay in the body font, so the styles that only
     // ever hold a title carry it.
     let title_fonts = run_fonts_xml(layout.chapter_heading_font.as_deref().unwrap_or_default());
-    let title_r_pr = if title_fonts.is_empty() {
-        String::new()
-    } else {
-        format!("<w:rPr>{title_fonts}</w:rPr>")
-    };
     let lang_xml = lang
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -1063,10 +1204,13 @@ fn build_styles_xml(
             format!("<w:lang w:val=\"{esc}\" w:eastAsia=\"{esc}\" w:bidi=\"{esc}\"/>")
         })
         .unwrap_or_default();
-    let leaf_base = if containerized {
-        "Heading2"
-    } else {
-        "Heading1"
+    let clean_titles;
+    let (title_styles, generated_styles) = match book {
+        Some(book) => (book.titles.as_str(), book.generated.as_str()),
+        None => {
+            clean_titles = clean_title_styles_xml(containerized, natural_jc, &title_fonts);
+            (clean_titles.as_str(), "")
+        }
     };
 
     format!(
@@ -1110,50 +1254,7 @@ fn build_styles_xml(
              <w:pPr><w:keepNext/><w:spacing w:before=\"140\" w:after=\"60\"/><w:ind w:firstLine=\"0\"/><w:jc w:val=\"{natural_jc}\"/><w:outlineLvl w:val=\"5\"/></w:pPr>\n\
              <w:rPr><w:i/><w:sz w:val=\"20\"/><w:szCs w:val=\"20\"/></w:rPr>\n\
            </w:style>\n\
-           <w:style w:type=\"paragraph\" w:styleId=\"QuireBook\">\n\
-             <w:name w:val=\"QuireBook\"/><w:basedOn w:val=\"Heading1\"/>\n\
-             <w:pPr><w:ind w:firstLine=\"0\"/><w:jc w:val=\"{natural_jc}\"/></w:pPr>{title_r_pr}\n\
-           </w:style>\n\
-           <w:style w:type=\"paragraph\" w:styleId=\"QuireVolume\">\n\
-             <w:name w:val=\"QuireVolume\"/><w:basedOn w:val=\"Heading2\"/>\n\
-             <w:pPr><w:ind w:firstLine=\"0\"/><w:jc w:val=\"{natural_jc}\"/></w:pPr>{title_r_pr}\n\
-           </w:style>\n\
-           <w:style w:type=\"paragraph\" w:styleId=\"QuirePart\">\n\
-             <w:name w:val=\"QuirePart\"/><w:basedOn w:val=\"Heading1\"/>\n\
-             <w:pPr><w:ind w:firstLine=\"0\"/><w:jc w:val=\"{natural_jc}\"/></w:pPr>{title_r_pr}\n\
-           </w:style>\n\
-           <w:style w:type=\"paragraph\" w:styleId=\"QuireFrontMatter\">\n\
-             <w:name w:val=\"QuireFrontMatter\"/><w:basedOn w:val=\"{leaf_base}\"/>\n\
-             <w:pPr><w:ind w:firstLine=\"0\"/><w:jc w:val=\"{natural_jc}\"/></w:pPr>{title_r_pr}\n\
-           </w:style>\n\
-           <w:style w:type=\"paragraph\" w:styleId=\"QuireChapter\">\n\
-             <w:name w:val=\"QuireChapter\"/><w:basedOn w:val=\"{leaf_base}\"/>\n\
-             <w:pPr><w:ind w:firstLine=\"0\"/><w:jc w:val=\"{natural_jc}\"/></w:pPr>{title_r_pr}\n\
-           </w:style>\n\
-           <w:style w:type=\"paragraph\" w:styleId=\"QuireBackMatter\">\n\
-             <w:name w:val=\"QuireBackMatter\"/><w:basedOn w:val=\"{leaf_base}\"/>\n\
-             <w:pPr><w:ind w:firstLine=\"0\"/><w:jc w:val=\"{natural_jc}\"/></w:pPr>{title_r_pr}\n\
-           </w:style>\n\
-           <w:style w:type=\"paragraph\" w:styleId=\"QuireHeading2\">\n\
-             <w:name w:val=\"QuireHeading2\"/><w:basedOn w:val=\"Heading6\"/>\n\
-             <w:pPr><w:ind w:firstLine=\"0\"/><w:jc w:val=\"{natural_jc}\"/><w:outlineLvl w:val=\"6\"/></w:pPr>\n\
-           </w:style>\n\
-           <w:style w:type=\"paragraph\" w:styleId=\"QuireHeading3\">\n\
-             <w:name w:val=\"QuireHeading3\"/><w:basedOn w:val=\"Heading6\"/>\n\
-             <w:pPr><w:ind w:firstLine=\"0\"/><w:jc w:val=\"{natural_jc}\"/><w:outlineLvl w:val=\"6\"/></w:pPr>\n\
-           </w:style>\n\
-           <w:style w:type=\"paragraph\" w:styleId=\"QuireHeading4\">\n\
-             <w:name w:val=\"QuireHeading4\"/><w:basedOn w:val=\"Heading6\"/>\n\
-             <w:pPr><w:ind w:firstLine=\"0\"/><w:jc w:val=\"{natural_jc}\"/><w:outlineLvl w:val=\"6\"/></w:pPr>\n\
-           </w:style>\n\
-           <w:style w:type=\"paragraph\" w:styleId=\"QuireHeading5\">\n\
-             <w:name w:val=\"QuireHeading5\"/><w:basedOn w:val=\"Heading6\"/>\n\
-             <w:pPr><w:ind w:firstLine=\"0\"/><w:jc w:val=\"{natural_jc}\"/><w:outlineLvl w:val=\"7\"/></w:pPr>\n\
-           </w:style>\n\
-           <w:style w:type=\"paragraph\" w:styleId=\"QuireHeading6\">\n\
-             <w:name w:val=\"QuireHeading6\"/><w:basedOn w:val=\"Heading6\"/>\n\
-             <w:pPr><w:ind w:firstLine=\"0\"/><w:jc w:val=\"{natural_jc}\"/><w:outlineLvl w:val=\"8\"/></w:pPr>\n\
-           </w:style>\n\
+         {title_styles}\
            <w:style w:type=\"paragraph\" w:styleId=\"QuireAlignLeft\">\n\
              <w:name w:val=\"QuireAlignLeft\"/><w:basedOn w:val=\"Normal\"/>\n\
              <w:pPr><w:ind w:firstLine=\"0\"/><w:jc w:val=\"left\"/></w:pPr>\n\
@@ -1211,6 +1312,7 @@ fn build_styles_xml(
              <w:name w:val=\"footnote reference\"/>\n\
              <w:rPr><w:vertAlign w:val=\"superscript\"/></w:rPr>\n\
            </w:style>\n\
+         {generated_styles}\
          </w:styles>\n"
     )
 }
@@ -1337,6 +1439,7 @@ fn build_doc_rels_xml(
     media: &[DocxMediaEntry<'_>],
     svg_placeholder_rel_id: Option<&str>,
     has_footnotes: bool,
+    margin_parts: &[MarginPart],
 ) -> String {
     let mut out = format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n\
@@ -1365,6 +1468,15 @@ fn build_doc_rels_xml(
             escape_xml_attr(&m.filename)
         );
     }
+    for part in margin_parts {
+        let _ = writeln!(
+            out,
+            "  <Relationship Id=\"{}\" Type=\"{}\" Target=\"{}\"/>",
+            part.rel_id,
+            part.kind.relationship_type(),
+            part.filename
+        );
+    }
     out.push_str("</Relationships>\n");
     out
 }
@@ -1377,63 +1489,161 @@ xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawin
 
 const DOCUMENT_XML_FOOTER: &str = "</w:body>\n</w:document>\n";
 
-/// Makes the section margins inner and outer ones: even pages swap left and right.
-const SETTINGS_XML: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n\
+/// `w:mirrorMargins` makes the section margins inner and outer ones: even pages swap left and
+/// right. `after_margins` holds the settings that CT_Settings orders after it.
+fn build_settings_xml(after_margins: &str) -> String {
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n\
 <w:settings xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">\n\
 <w:mirrorMargins/>\n\
-</w:settings>\n";
-
-fn build_sect_pr_xml(
-    layout: &LayoutSpec,
-    is_rtl: bool,
-    is_vertical_rl: bool,
-    binding: ExportBinding,
-) -> String {
-    let pg_w =
-        ((layout.trim_width_mm * MM_TO_TWIPS).round() as u32).clamp(1440, MAX_DOCX_PAGE_TWIPS);
-    let pg_h =
-        ((layout.trim_height_mm * MM_TO_TWIPS).round() as u32).clamp(1440, MAX_DOCX_PAGE_TWIPS);
-    let max_h_mar = pg_w.saturating_sub(720) / 2;
-    let max_v_mar = pg_h.saturating_sub(720) / 2;
-    let mar_top =
-        ((layout.margin_top_mm * MM_TO_TWIPS).round() as u32).clamp(144, max_v_mar.max(144));
-    let mar_bottom =
-        ((layout.margin_bottom_mm * MM_TO_TWIPS).round() as u32).clamp(144, max_v_mar.max(144));
-    let mar_inner =
-        ((layout.margin_inner_mm * MM_TO_TWIPS).round() as u32).clamp(144, max_h_mar.max(144));
-    let mar_outer =
-        ((layout.margin_outer_mm * MM_TO_TWIPS).round() as u32).clamp(144, max_h_mar.max(144));
-    // These are the margins of page 1, which `SETTINGS_XML` swaps on even pages. Page 1 has the
-    // spine on its left, or on its right in a book bound on the right, as in print.
-    let (mar_left, mar_right) = match binding.side {
-        PageDirection::Ltr => (mar_inner, mar_outer),
-        PageDirection::Rtl => (mar_outer, mar_inner),
-    };
-    // Strict ECMA-376 CT_SectPr child order: pgSz -> pgMar -> textDirection -> bidi -> rtlGutter.
-    let text_dir_xml = if is_vertical_rl {
-        "<w:textDirection w:val=\"tbRl\"/>"
-    } else {
-        ""
-    };
-    let bidi_xml = if is_rtl { "<w:bidi/>" } else { "" };
-    let rtl_gutter_xml = match binding.side {
-        PageDirection::Rtl => "<w:rtlGutter/>",
-        PageDirection::Ltr if !binding.follows_text => "<w:rtlGutter w:val=\"0\"/>",
-        PageDirection::Ltr => "",
-    };
-
-    format!(
-        "<w:sectPr>\
-           <w:pgSz w:w=\"{pg_w}\" w:h=\"{pg_h}\"/>\
-           <w:pgMar w:top=\"{mar_top}\" w:right=\"{mar_right}\" w:bottom=\"{mar_bottom}\" w:left=\"{mar_left}\" w:header=\"720\" w:footer=\"720\" w:gutter=\"0\"/>\
-           {text_dir_xml}\
-           {bidi_xml}\
-           {rtl_gutter_xml}\
-         </w:sectPr>\n"
+{after_margins}\
+</w:settings>\n"
     )
 }
 
-/// Exports a literary project as a clean, book-subset styled `.docx` archive.
+/// What the parts beside the body take from the way it was laid out.
+struct BodyFrame {
+    margin_parts: Vec<MarginPart>,
+    styles: Option<BookStyles>,
+    settings_xml: String,
+    /// The `w:sectPr` of the last section, which ends the body.
+    last_sect_pr_xml: String,
+}
+
+/// What a section of a book layout sets apart from its pages, as `w:sectPr` children.
+#[derive(Default)]
+struct SectionProps {
+    /// `w:headerReference` and `w:footerReference`.
+    margin_refs: String,
+    /// `w:type`: the break before the section.
+    start: &'static str,
+    /// `w:vAlign`.
+    vertical_align: &'static str,
+    /// `w:titlePg`.
+    title_page: &'static str,
+}
+
+/// The pages of the whole file: trim, margins and the way the text runs, in twips.
+struct PageSetup {
+    width: u32,
+    height: u32,
+    top: u32,
+    right: u32,
+    bottom: u32,
+    left: u32,
+    /// From the edges of the page to its running head and to its page number.
+    header: u32,
+    footer: u32,
+    is_rtl: bool,
+    is_vertical_rl: bool,
+    binding: ExportBinding,
+}
+
+impl PageSetup {
+    fn new(
+        layout: &LayoutSpec,
+        is_rtl: bool,
+        is_vertical_rl: bool,
+        binding: ExportBinding,
+    ) -> Self {
+        let page_twips =
+            |mm: f64| ((mm * MM_TO_TWIPS).round() as u32).clamp(1440, MAX_DOCX_PAGE_TWIPS);
+        let (width, height) = (
+            page_twips(layout.trim_width_mm),
+            page_twips(layout.trim_height_mm),
+        );
+        let margin_twips = |mm: f64, page: u32| {
+            ((mm * MM_TO_TWIPS).round() as u32).clamp(144, (page.saturating_sub(720) / 2).max(144))
+        };
+        let inner = margin_twips(layout.margin_inner_mm, width);
+        let outer = margin_twips(layout.margin_outer_mm, width);
+        // These are the margins of page 1, which `w:mirrorMargins` swaps on even pages. Page 1 has
+        // the spine on its left, or on its right in a book bound on the right, as in print.
+        let (left, right) = match binding.side {
+            PageDirection::Ltr => (inner, outer),
+            PageDirection::Rtl => (outer, inner),
+        };
+        Self {
+            width,
+            height,
+            top: margin_twips(layout.margin_top_mm, height),
+            right,
+            bottom: margin_twips(layout.margin_bottom_mm, height),
+            left,
+            header: 720,
+            footer: 720,
+            is_rtl,
+            is_vertical_rl,
+            binding,
+        }
+    }
+
+    fn text_width(&self) -> u32 {
+        self.width.saturating_sub(self.left + self.right)
+    }
+
+    fn text_height(&self) -> u32 {
+        self.height.saturating_sub(self.top + self.bottom)
+    }
+
+    /// The length of a line of the body, which runs down the page in vertical text.
+    fn line_length(&self) -> u32 {
+        if self.is_vertical_rl {
+            self.text_height()
+        } else {
+            self.text_width()
+        }
+    }
+
+    /// The room that the lines of a page fill, one after the other.
+    fn text_depth(&self) -> u32 {
+        if self.is_vertical_rl {
+            self.text_width()
+        } else {
+            self.text_height()
+        }
+    }
+
+    /// The `w:sectPr` of a section, with its children in the order of ECMA-376 CT_SectPr.
+    fn sect_pr_xml(&self, section: &SectionProps) -> String {
+        let text_dir_xml = if self.is_vertical_rl {
+            "<w:textDirection w:val=\"tbRl\"/>"
+        } else {
+            ""
+        };
+        let bidi_xml = if self.is_rtl { "<w:bidi/>" } else { "" };
+        let rtl_gutter_xml = match self.binding.side {
+            PageDirection::Rtl => "<w:rtlGutter/>",
+            PageDirection::Ltr if !self.binding.follows_text => "<w:rtlGutter w:val=\"0\"/>",
+            PageDirection::Ltr => "",
+        };
+        format!(
+            "<w:sectPr>\
+               {}{}\
+               <w:pgSz w:w=\"{}\" w:h=\"{}\"/>\
+               <w:pgMar w:top=\"{}\" w:right=\"{}\" w:bottom=\"{}\" w:left=\"{}\" w:header=\"{}\" w:footer=\"{}\" w:gutter=\"0\"/>\
+               {}{}\
+               {text_dir_xml}\
+               {bidi_xml}\
+               {rtl_gutter_xml}\
+             </w:sectPr>\n",
+            section.margin_refs,
+            section.start,
+            self.width,
+            self.height,
+            self.top,
+            self.right,
+            self.bottom,
+            self.left,
+            self.header,
+            self.footer,
+            section.vertical_align,
+            section.title_page,
+        )
+    }
+}
+
+/// Exports a literary project as a book-subset styled `.docx` archive.
 pub fn export_docx(
     project: &Project,
     args: &ExportManuscriptArgs,
@@ -1479,6 +1689,7 @@ fn export_docx_with_budget(
         work,
         project,
         layout: selection.layout,
+        book_layout: args.include_book_layout,
         include_hidden_images: args.include_hidden_images,
         is_rtl,
         ruby_lid,
@@ -1502,23 +1713,41 @@ fn export_docx_with_budget(
         ordered_list_nums: Vec::new(),
     };
 
-    ctx.emit_nodes(&selection.nodes, 0)?;
+    let page = PageSetup::new(ctx.layout, is_rtl, is_vertical_rl, binding);
+    let frame = if args.include_book_layout {
+        ctx.emit_book(&selection.nodes, &title, args, page)?
+    } else {
+        ctx.emit_nodes(&selection.nodes, 0)?;
+        BodyFrame {
+            margin_parts: Vec::new(),
+            styles: None,
+            settings_xml: build_settings_xml(""),
+            last_sect_pr_xml: page.sect_pr_xml(&SectionProps::default()),
+        }
+    };
 
     let has_footnotes = !ctx.footnotes.is_empty();
     let content_types = build_content_types_xml(
         &ctx.media,
         ctx.svg_placeholder_bytes.is_some(),
         has_footnotes,
+        &frame.margin_parts,
     );
     let root_rels = build_root_rels_xml();
     let core_xml = build_core_xml(&title, &work.metadata.authors, lang, &modified_utc);
-    let styles_xml = build_styles_xml(ctx.layout, lang, containerized, is_rtl);
+    let styles_xml = build_styles_xml(
+        ctx.layout,
+        lang,
+        containerized,
+        is_rtl,
+        frame.styles.as_ref(),
+    );
     let doc_rels = build_doc_rels_xml(
         &ctx.media,
         ctx.svg_placeholder_rel_id.as_deref(),
         has_footnotes,
+        &frame.margin_parts,
     );
-    let sect_pr_xml = build_sect_pr_xml(ctx.layout, is_rtl, is_vertical_rl, binding);
 
     let mut zip = BoundedZipWriter::with_limit(max_total_bytes);
     zip.write_deflated("[Content_Types].xml", content_types.as_bytes())?;
@@ -1527,17 +1756,20 @@ fn export_docx_with_budget(
     zip.write_deflated("word/styles.xml", styles_xml.as_bytes())?;
     let numbering_xml = build_numbering_xml(&ctx.ordered_list_nums);
     zip.write_deflated("word/numbering.xml", numbering_xml.as_bytes())?;
-    zip.write_deflated("word/settings.xml", SETTINGS_XML.as_bytes())?;
+    zip.write_deflated("word/settings.xml", frame.settings_xml.as_bytes())?;
     zip.write_deflated("word/_rels/document.xml.rels", doc_rels.as_bytes())?;
     zip.write_deflated_slices(
         "word/document.xml",
         &[
             DOCUMENT_XML_HEADER.as_bytes(),
             ctx.body_xml.as_bytes(),
-            sect_pr_xml.as_bytes(),
+            frame.last_sect_pr_xml.as_bytes(),
             DOCUMENT_XML_FOOTER.as_bytes(),
         ],
     )?;
+    for part in &frame.margin_parts {
+        zip.write_deflated(&format!("word/{}", part.filename), part.xml.as_bytes())?;
+    }
     // Release body_xml immediately before building footnotes or writing media.
     ctx.body_xml = String::new();
     if has_footnotes {
@@ -1610,7 +1842,7 @@ mod tests {
         WorkMetadata,
     };
 
-    fn make_rgb_image(w: u32, h: u32, fmt: ImageFormat) -> Vec<u8> {
+    pub(super) fn make_rgb_image(w: u32, h: u32, fmt: ImageFormat) -> Vec<u8> {
         let mut img = image::RgbImage::new(w, h);
         for (x, y, p) in img.enumerate_pixels_mut() {
             *p = image::Rgb([(x % 251) as u8, (y % 251) as u8, ((x + y) % 251) as u8]);
@@ -1664,7 +1896,7 @@ mod tests {
         ORDER.iter().position(|&name| name == tag)
     }
 
-    fn assert_strict_ppr_order(xml: &str, part_name: &str) {
+    pub(super) fn assert_strict_ppr_order(xml: &str, part_name: &str) {
         let mut rest = xml;
         while let Some(start) = rest.find("<w:pPr>") {
             let after_open = &rest[start + "<w:pPr>".len()..];
@@ -2253,15 +2485,19 @@ mod tests {
         }
     }
 
-    const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+    pub(super) const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 
     /// Every part of an exported book, by its name in the package.
     fn export_parts(project: &Project) -> BTreeMap<String, Vec<u8>> {
-        let res = export_docx(
-            project,
-            &ExportManuscriptArgs::new(ExportManuscriptFormat::Docx),
-        )
-        .expect("export docx");
+        let args = ExportManuscriptArgs::new(ExportManuscriptFormat::Docx);
+        export_parts_with(project, &args)
+    }
+
+    pub(super) fn export_parts_with(
+        project: &Project,
+        args: &ExportManuscriptArgs,
+    ) -> BTreeMap<String, Vec<u8>> {
+        let res = export_docx(project, args).expect("export docx");
         let mut za = ZipArchive::new(Cursor::new(res.bytes)).expect("open docx");
         (0..za.len())
             .map(|i| {
@@ -2273,20 +2509,23 @@ mod tests {
             .collect()
     }
 
-    fn part<'a>(parts: &'a BTreeMap<String, Vec<u8>>, name: &str) -> roxmltree::Document<'a> {
+    pub(super) fn part<'a>(
+        parts: &'a BTreeMap<String, Vec<u8>>,
+        name: &str,
+    ) -> roxmltree::Document<'a> {
         let bytes = parts.get(name).unwrap_or_else(|| panic!("no {name}"));
         roxmltree::Document::parse(std::str::from_utf8(bytes).expect("UTF-8 part"))
             .unwrap_or_else(|e| panic!("{name}: {e}"))
     }
 
-    fn w_child<'a, 'i>(
+    pub(super) fn w_child<'a, 'i>(
         node: roxmltree::Node<'a, 'i>,
         tag: &str,
     ) -> Option<roxmltree::Node<'a, 'i>> {
         node.children().find(|n| n.has_tag_name((W, tag)))
     }
 
-    fn w_val<'a>(node: roxmltree::Node<'a, '_>, tag: &str) -> Option<&'a str> {
+    pub(super) fn w_val<'a>(node: roxmltree::Node<'a, '_>, tag: &str) -> Option<&'a str> {
         w_child(node, tag)?.attribute((W, "val"))
     }
 
@@ -2306,7 +2545,7 @@ mod tests {
             .collect()
     }
 
-    fn style<'a, 'i>(
+    pub(super) fn style<'a, 'i>(
         styles: &'a roxmltree::Document<'i>,
         style_id: &str,
     ) -> roxmltree::Node<'a, 'i> {
@@ -2316,11 +2555,11 @@ mod tests {
             .unwrap_or_else(|| panic!("style {style_id} is not defined"))
     }
 
-    fn text(s: &str) -> Vec<Inline> {
+    pub(super) fn text(s: &str) -> Vec<Inline> {
         vec![Inline::Text(s.into())]
     }
 
-    fn node(
+    pub(super) fn node(
         id: u32,
         kind: NodeKind,
         blocks: Vec<Block>,
@@ -2377,7 +2616,7 @@ mod tests {
 
     /// A book without containers and one nested as deep as the title styles go, whose containers
     /// hold text of their own.
-    fn flat_and_nested_books() -> [Project; 2] {
+    pub(super) fn flat_and_nested_books() -> [Project; 2] {
         let book = |tree: Vec<LiteraryNode>, assets: AssetStore| {
             Project::from_work(Work {
                 tree,
@@ -2439,8 +2678,13 @@ mod tests {
         });
         let [flat, nested] = flat_and_nested_books();
 
-        for project in [plain, with_svg, flat, nested] {
-            let parts = export_parts(&project);
+        for (project, include_book_layout) in [plain, with_svg, flat, nested]
+            .into_iter()
+            .flat_map(|project| [(project.clone(), false), (project, true)])
+        {
+            let mut args = ExportManuscriptArgs::new(ExportManuscriptFormat::Docx);
+            args.include_book_layout = include_book_layout;
+            let parts = export_parts_with(&project, &args);
             let types = part(&parts, "[Content_Types].xml");
             let types: Vec<(&str, &str)> = types
                 .root_element()
@@ -2477,13 +2721,16 @@ mod tests {
                     continue;
                 }
                 let (covers, kind, expected_type) = match target.strip_suffix(".xml") {
-                    Some(kind) => (
-                        format!("/word/{target}"),
-                        kind,
-                        format!(
-                            "application/vnd.openxmlformats-officedocument.wordprocessingml.{kind}+xml"
-                        ),
-                    ),
+                    Some(stem) => {
+                        let kind = stem.trim_end_matches(|c: char| c.is_ascii_digit());
+                        (
+                            format!("/word/{target}"),
+                            kind,
+                            format!(
+                                "application/vnd.openxmlformats-officedocument.wordprocessingml.{kind}+xml"
+                            ),
+                        )
+                    }
                     None => (
                         target.rsplit('.').next().unwrap_or_default().to_string(),
                         "image",
@@ -2705,7 +2952,7 @@ mod tests {
                     widow_orphan_control,
                     ..LayoutSpec::default()
                 };
-                let xml = build_styles_xml(&layout, None, false, false);
+                let xml = build_styles_xml(&layout, None, false, false, None);
                 assert_strict_ppr_order(&xml, "word/styles.xml");
                 let styles = roxmltree::Document::parse(&xml).expect("styles.xml");
                 let normal = w_child(style(&styles, "Normal"), "pPr").expect("Normal w:pPr");

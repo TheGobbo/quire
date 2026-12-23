@@ -67,6 +67,27 @@ fn replacing_with_own_export_keeps_the_book() {
     assert_none(invariants::replacing_with_own_export_keeps_the_book);
 }
 
+/// The pages, running heads and labels that a book layout adds are not in the manuscript, so the
+/// file comes back as the clean one does, with the same warnings.
+#[test]
+fn a_book_layout_comes_back_as_the_clean_file_does() {
+    for (name, book) in books::all() {
+        for chapters in [Chapters::Printed, Chapters::All] {
+            let [clean, laid_out] = [Format::Docx, Format::DocxBook]
+                .map(|format| trip::chain(&book, &[format], chapters).project);
+            let (clean, laid_out) = (
+                clean.work().expect("literary"),
+                laid_out.work().expect("literary"),
+            );
+            assert_same_book(clean, laid_out);
+            assert_eq!(
+                laid_out.structured_import_warnings, clean.structured_import_warnings,
+                "{name} {chapters:?}"
+            );
+        }
+    }
+}
+
 /// What the writer typed as text is never read as a scene break. Markdown has no mark that tells
 /// the two apart.
 #[test]

@@ -16,6 +16,8 @@ use quire_core::importer::zip_io::{
 use quire_core::importer::{ImportError, ImportStructureReason};
 use quire_core::policy::MAX_NESTING_DEPTH;
 
+use crate::styles::{MAX_STYLE_ID_BYTES, StyleSheet};
+
 /// Maximum attribute value byte length decoded by `attr_value` (`L5`/`L8`).
 /// Strictly larger than `MAX_IMPORT_PATH_BYTES` (2048) so oversized OPC target paths still
 /// trigger `resolve_opc_target`'s explicit path-limit error.
@@ -819,15 +821,20 @@ pub(crate) fn count_comments_xml(
     Ok(count)
 }
 
-/// Returns `true` when a header or footer XML part contains any non-whitespace text or drawing.
+/// Returns `true` when a header or footer XML part contains any non-whitespace text or drawing
+/// that Quire did not generate.
 pub(crate) fn header_footer_has_content(
     xml: &str,
     part_path: &str,
+    styles: &StyleSheet,
     content_budget: &mut ImportContentBudget,
 ) -> Result<bool, ImportError> {
     let mut reader = Reader::from_str(xml);
     let mut in_text = false;
     let mut depth = 0usize;
+    let mut para_depth = 0usize;
+    // The depth of the generated paragraph that is being read.
+    let mut generated: Option<usize> = None;
     loop {
         match reader.read_event() {
             Ok(Event::Start(e)) => {
@@ -841,20 +848,26 @@ pub(crate) fn header_footer_has_content(
                     ));
                 }
                 content_budget.add_xml_element()?;
-                let loc = local_name(e.name().into_inner());
-                if loc == b"t" {
-                    in_text = true;
-                } else if matches!(loc, b"drawing" | b"imagedata" | b"blip") {
-                    return Ok(true);
+                match local_name(e.name().into_inner()) {
+                    _ if generated.is_some() => {}
+                    b"p" => para_depth = depth,
+                    b"t" => in_text = true,
+                    b"pStyle" if names_generated_paragraph(&e, styles)? => {
+                        generated = Some(para_depth);
+                    }
+                    b"drawing" | b"imagedata" | b"blip" => return Ok(true),
+                    _ => {}
                 }
             }
             Ok(Event::Empty(e)) => {
                 content_budget.add_xml_element()?;
-                if matches!(
-                    local_name(e.name().into_inner()),
-                    b"drawing" | b"imagedata" | b"blip"
-                ) {
-                    return Ok(true);
+                match local_name(e.name().into_inner()) {
+                    _ if generated.is_some() => {}
+                    b"pStyle" if names_generated_paragraph(&e, styles)? => {
+                        generated = Some(para_depth);
+                    }
+                    b"drawing" | b"imagedata" | b"blip" => return Ok(true),
+                    _ => {}
                 }
             }
             Ok(Event::Text(e)) if in_text => {
@@ -867,6 +880,9 @@ pub(crate) fn header_footer_has_content(
                 if local_name(e.name().into_inner()) == b"t" {
                     in_text = false;
                 }
+                if generated.is_some_and(|start| depth < start) {
+                    generated = None;
+                }
             }
             Ok(Event::Eof) => break,
             Err(_) => break,
@@ -874,6 +890,11 @@ pub(crate) fn header_footer_has_content(
         }
     }
     Ok(false)
+}
+
+fn names_generated_paragraph(e: &BytesStart<'_>, styles: &StyleSheet) -> Result<bool, ImportError> {
+    let id = attr_id(e, b"val", MAX_STYLE_ID_BYTES)?;
+    Ok(id.is_some_and(|id| styles.is_generated(&id)))
 }
 
 /// Checks whether the DOCX package contains a VBA macro project part (`word/vbaProject.bin`).

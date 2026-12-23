@@ -41,6 +41,11 @@ into the release tag, which is where the GitHub release notes come from.
   code, keeps your line spacing with no extra gap between paragraphs, and follows the widow guard. Inner and outer
   margins change sides on facing pages, and a scene break shows your own characters. Word shows your fonts
   only where they are installed.
+- **MCP `export_manuscript` can lay a Word file out as the book.** With `include_book_layout`, the `.docx` gets
+  the title, contents, added, divider and end pages, the running heads and page numbers, and the chapter
+  openings of the printed book. Replace Source leaves those pages out again, so the text comes back as from
+  the plain file. Word breaks pages in other places than the PDF, and it asks to fill in the page numbers of
+  the contents when you open the file.
 - **Word import keeps the paragraphs you set to the left.** Where their style is justified or centred, they
   lost that alignment when most of the document had it.
 - **Word import numbers lists and headings that use a named list style.** Those lists came in with bullets,

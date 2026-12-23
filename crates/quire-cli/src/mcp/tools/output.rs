@@ -687,6 +687,7 @@ impl McpServer {
             bundle_images: parsed.bundle_images,
             include_system_fonts: parsed.include_system_fonts,
             include_hidden_images: parsed.include_hidden_images,
+            include_book_layout: parsed.include_book_layout,
             modified_utc,
         };
         let (

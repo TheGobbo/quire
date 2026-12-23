@@ -18,6 +18,7 @@ pub use preset::{
 
 use std::collections::{BTreeMap, HashSet};
 use std::io::{Cursor, Write};
+use std::ops::Range;
 
 use serde::{Deserialize, Serialize};
 use zip::write::SimpleFileOptions;
@@ -92,6 +93,9 @@ pub struct ExportManuscriptArgs {
     /// Include illustrations marked `ImagePlacement::Hidden` in manuscript exports (default: `false`).
     #[serde(default)]
     pub include_hidden_images: bool,
+    /// Lay a `.docx` out as the printed book: title, contents, added, divider and end pages, running heads, page numbers and chapter openings. Those extra pages are left out again on import (default: `false`).
+    #[serde(default)]
+    pub include_book_layout: bool,
     /// Optional RFC 3339 UTC timestamp (`YYYY-MM-DDTHH:MM:SSZ`) for package metadata; omitted uses a deterministic core timestamp.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-rs", ts(optional = nullable))]
@@ -108,6 +112,7 @@ impl ExportManuscriptArgs {
             bundle_images: true,
             include_system_fonts: true,
             include_hidden_images: false,
+            include_book_layout: false,
             modified_utc: None,
         }
     }
@@ -354,6 +359,27 @@ pub(crate) fn resolve_export_blocks<'a>(
     include_hidden_images: bool,
     hidden_images_omitted: &mut usize,
 ) -> Vec<ExportBlock<'a>> {
+    resolve_export_blocks_with_source(
+        node_id,
+        blocks,
+        image_overrides,
+        include_hidden_images,
+        hidden_images_omitted,
+    )
+    .into_iter()
+    .map(|(_, block)| block)
+    .collect()
+}
+
+/// [`resolve_export_blocks`], each block with the indices in `blocks` that it holds: one, or two
+/// for an image that took in its paired caption.
+pub(crate) fn resolve_export_blocks_with_source<'a>(
+    node_id: NodeId,
+    blocks: &'a [Block],
+    image_overrides: &BTreeMap<AssetId, ImageSpec>,
+    include_hidden_images: bool,
+    hidden_images_omitted: &mut usize,
+) -> Vec<(Range<usize>, ExportBlock<'a>)> {
     resolve_export_blocks_inner(
         node_id,
         &[],
@@ -371,16 +397,20 @@ fn resolve_export_blocks_inner<'a>(
     image_overrides: &BTreeMap<AssetId, ImageSpec>,
     include_hidden_images: bool,
     hidden_images_omitted: &mut usize,
-) -> Vec<ExportBlock<'a>> {
+) -> Vec<(Range<usize>, ExportBlock<'a>)> {
     let mut out = Vec::with_capacity(blocks.len());
     let mut idx = 0usize;
     while idx < blocks.len() {
+        let one = idx..idx + 1;
         match &blocks[idx] {
             Block::Paragraph { content, align } => {
-                out.push(ExportBlock::Paragraph {
-                    content,
-                    align: *align,
-                });
+                out.push((
+                    one,
+                    ExportBlock::Paragraph {
+                        content,
+                        align: *align,
+                    },
+                ));
                 idx += 1;
             }
             Block::Heading {
@@ -388,15 +418,18 @@ fn resolve_export_blocks_inner<'a>(
                 content,
                 align,
             } => {
-                out.push(ExportBlock::Heading {
-                    level: *level,
-                    content,
-                    align: *align,
-                });
+                out.push((
+                    one,
+                    ExportBlock::Heading {
+                        level: *level,
+                        content,
+                        align: *align,
+                    },
+                ));
                 idx += 1;
             }
             Block::SceneBreak => {
-                out.push(ExportBlock::SceneBreak);
+                out.push((one, ExportBlock::SceneBreak));
                 idx += 1;
             }
             Block::BlockQuote(inner) => {
@@ -412,7 +445,8 @@ fn resolve_export_blocks_inner<'a>(
                     hidden_images_omitted,
                 );
                 if !resolved.is_empty() {
-                    out.push(ExportBlock::BlockQuote(resolved));
+                    let inner = resolved.into_iter().map(|(_, block)| block).collect();
+                    out.push((one, ExportBlock::BlockQuote(inner)));
                 }
                 idx += 1;
             }
@@ -422,16 +456,19 @@ fn resolve_export_blocks_inner<'a>(
                 start,
                 list_style,
             } => {
-                out.push(ExportBlock::List {
-                    ordered: *ordered,
-                    items,
-                    start: *start,
-                    list_style: *list_style,
-                });
+                out.push((
+                    one,
+                    ExportBlock::List {
+                        ordered: *ordered,
+                        items,
+                        start: *start,
+                        list_style: *list_style,
+                    },
+                ));
                 idx += 1;
             }
             Block::Table { headers, rows } => {
-                out.push(ExportBlock::Table { headers, rows });
+                out.push((one, ExportBlock::Table { headers, rows }));
                 idx += 1;
             }
             Block::Preformatted { content, language } => {
@@ -440,7 +477,7 @@ fn resolve_export_blocks_inner<'a>(
                 let language = language
                     .as_deref()
                     .filter(|l| crate::model::code_language_hint(l).as_deref() == Some(*l));
-                out.push(ExportBlock::Preformatted { content, language });
+                out.push((one, ExportBlock::Preformatted { content, language }));
                 idx += 1;
             }
             Block::Image { asset_id, alt, .. } => {
@@ -473,11 +510,15 @@ fn resolve_export_blocks_inner<'a>(
                                 .filter(|s| !s.is_empty())
                         }
                     };
-                    out.push(ExportBlock::Image {
-                        asset_id,
-                        alt,
-                        caption,
-                    });
+                    let held = 1 + usize::from(consumed_caption);
+                    out.push((
+                        idx..idx + held,
+                        ExportBlock::Image {
+                            asset_id,
+                            alt,
+                            caption,
+                        },
+                    ));
                 }
                 idx += if consumed_caption { 2 } else { 1 };
             }

@@ -24,11 +24,10 @@ record of finished work here. New features go in [docs/IDEAS.md](docs/IDEAS.md).
 - **Empty nested Parts.** Make `preview_chapter` without `page_kind` skip the same empty third-level
   Part divider that compilation omits.
 
-- **Optional book layout in DOCX export.** Keep editable manuscript export as the default. Add an
-  opt-in `include_book_layout` mode with section headers and footers, `PAGE` and `TOC` fields, and
-  `oddPage` or `nextPage` chapter breaks. Mark optional front and end matter with `QuireGenerated*`
-  styles so reimport skips those pages. Allow for different pagination in Word and LibreOffice.
-  Check the tight MCP `tools/list` byte budget on both transports before exposing the option.
+- **Book layout option in the Export dialog.** Core and MCP `export_manuscript` take `include_book_layout`
+  for Word files, and nothing in Studio sets it. Add the switch and its text. Say there that Word and
+  LibreOffice break pages in other places than the printed book, and that the contents get their page
+  numbers when Word updates the field.
 
 - **Print files made during a reset.** On Local Native, Studio fetches a signature PDF, the signatures ZIP, a
   test print and the calibration sheet after the engine made them. A print settings reset that commits in
@@ -111,7 +110,7 @@ record of finished work here. New features go in [docs/IDEAS.md](docs/IDEAS.md).
   lines start, which is the right-hand one. Quire writes and reads `left` and `right` as plain sides. Its own
   files come back unchanged, but LibreOffice shows their titles, subheadings and lists on the wrong side, and
   a file that follows the standard comes in mirrored. Change the export (`natural_jc` and `jc_val` in
-  `export/docx.rs`) and the import (`RawJc::to_text_align`) together, and keep reading files exported before.
+  `export/docx/mod.rs`) and the import (`RawJc::to_text_align`) together, and keep reading files exported before.
 - **Word lists that share a definition.** Two `w:num`s over one `w:abstractNum` count on from each other in
   LibreOffice. Quire counts each on its own, so the heading after Chapter 1 can be Chapter 1 again
   (`NumberingTracker`).

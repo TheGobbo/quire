@@ -1,12 +1,14 @@
 //! Made-up books that hold every feature a trip could lose.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Cursor;
 
 use quire_core::importer::postprocess::collapse_title_ws;
 use quire_core::model::{
-    AssetStore, Block, ImagePlacement, ImageRotation, ImageSpec, Inline, LiteraryNode, NodeId,
-    NodeKind, OrderedListStyle, PageDirection, Project, SourceWritingMode, TextAlign, Work,
-    WorkMetadata,
+    AddedPage, AddedPageKind, AddedPagePosition, AssetStore, Block, ChapterHeadingOrnamentPosition,
+    ChapterLabelMode, ImagePlacement, ImageRotation, ImageSpec, Inline, LiteraryNode, NodeId,
+    NodeKind, OrderedListStyle, PageArtworkFraming, PageDirection, PageNumberPosition, Project,
+    RunningHeadRecto, SourceWritingMode, TextAlign, TextCase, Work, WorkMetadata,
 };
 
 fn png(w: u32, h: u32, rgb: [u8; 3]) -> Vec<u8> {
@@ -353,6 +355,86 @@ pub fn every_feature() -> Project {
     project
 }
 
+fn keep_every_block(nodes: &[LiteraryNode], kept: &mut BTreeMap<NodeId, BTreeSet<usize>>) {
+    for node in nodes {
+        if !node.blocks.is_empty() {
+            kept.insert(node.id, (0..node.blocks.len()).collect());
+        }
+        keep_every_block(&node.children, kept);
+    }
+}
+
+/// `book` with every setting on that adds words, art or a look around the manuscript: title,
+/// contents, added and end pages, running heads, chapter labels, ornaments and title case.
+fn dressed(mut book: Project) -> Project {
+    let rose = book
+        .custom_assets
+        .insert("rose.png", "image/png", png(24, 12, [160, 30, 60]));
+    let work = book.work().expect("literary");
+    let divided = work.tree.iter().find(|n| !n.children.is_empty());
+    let after_title = divided.map_or(AddedPagePosition::AfterTitle, |n| {
+        AddedPagePosition::AfterDivider { node_id: n.id }
+    });
+    let mut kept = BTreeMap::new();
+    keep_every_block(&work.tree, &mut kept);
+    let volume = &mut book.volumes[0];
+    volume.subtitle = Some("With all its pages".into());
+    volume.toc.enabled = true;
+    volume.toc.depth = 3;
+
+    let layout = &mut volume.layout;
+    layout.include_title_page = true;
+    layout.include_end_page = true;
+    layout.running_headers = true;
+    layout.running_head_case = TextCase::SmallCaps;
+    layout.running_head_recto = RunningHeadRecto::PartAndChapter;
+    layout.page_number_position = PageNumberPosition::BottomOuter;
+    layout.hyphenate = true;
+    layout.chapter_label_mode = ChapterLabelMode::LabeledNumber;
+    layout.chapter_title_case = TextCase::Uppercase;
+    layout.accent_color = Some("#8A1C1C".into());
+    layout.chapter_heading_ornament_asset = Some(rose.clone());
+    layout.chapter_heading_ornament_position = ChapterHeadingOrnamentPosition::Below;
+    layout.divider_ornament.asset = Some(rose.clone());
+    layout.divider_ornament.show_rule = true;
+    layout.end_page_asset = Some(rose);
+    let page = |id: &str, kind: AddedPageKind, position, text: &str| AddedPage {
+        id: id.into(),
+        kind,
+        position,
+        starts_on: kind.default_starts_on(),
+        name: format!("The {id} page"),
+        heading: Some("Chapter 99".into()),
+        text: Some(text.into()),
+        source: Some("A source".into()),
+        asset_id: None,
+        framing: PageArtworkFraming::default(),
+        list_in_contents: true,
+        enabled: true,
+    };
+    use AddedPageKind::{BlankLeaf, Credits, Dedication, Epigraph, HalfTitle};
+    layout.added_pages = vec![
+        page("half", HalfTitle, AddedPagePosition::BeforeTitle, ""),
+        page("credits", Credits, AddedPagePosition::AfterTitle, "© Quire"),
+        page(
+            "dedication",
+            Dedication,
+            AddedPagePosition::BeforeContents,
+            "For A.",
+        ),
+        page("blank", BlankLeaf, AddedPagePosition::AfterContents, ""),
+        page("epigraph", Epigraph, after_title, "* * *\n\nTwo\nlines"),
+        page(
+            "last",
+            Credits,
+            AddedPagePosition::BeforeEnd,
+            "The last word.",
+        ),
+    ];
+    layout.keep_with_next_blocks = kept;
+    book
+}
+
 /// A right-to-left Arabic book.
 pub fn right_to_left() -> Project {
     let work = Work {
@@ -563,7 +645,9 @@ pub const EVERY_FEATURE: &str = "every-feature";
 pub fn all() -> Vec<(&'static str, Project)> {
     vec![
         (EVERY_FEATURE, every_feature()),
+        ("dressed", dressed(every_feature())),
         ("right-to-left", right_to_left()),
+        ("dressed-right-to-left", dressed(right_to_left())),
         (
             "right-bound",
             bound_on(PageDirection::Rtl, "en", SourceWritingMode::HorizontalLtr),
