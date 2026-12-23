@@ -640,6 +640,13 @@ export function IllustrationsStage({
     paddingBlock: `${Math.max(topSpace, handleRoom)}px ${Math.max(bottomSpace, handleRoom)}px`,
     paddingInline: `${startSpace - SCROLLBAR_ROOM + handleRoom}px ${endSpace - SCROLLBAR_ROOM + handleRoom}px`,
   };
+  // Keep the fitted page's gutters scrollable from the first zoom step. Otherwise
+  // a page that still fits along one axis recentres there instead of following the pointer.
+  if (view === 'page' && zoomState.mode === 'stepped' && relativeZoom > 1) {
+    const blockGap = (availableHeight - pagePt.height * pageFitScale) / 2;
+    contentPad.paddingBlock = `${topSpace + blockGap}px ${bottomSpace + blockGap}px`;
+    contentPad.paddingInline = (stageW - pagePt.width * pageFitScale) / 2;
+  }
   // A crop that already shows the whole picture has nowhere to move, so a press pans the viewport.
   const cropMovable = !cropDisabled && (crop.canMoveX || crop.canMoveY);
 
