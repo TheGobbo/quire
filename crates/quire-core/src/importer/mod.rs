@@ -172,7 +172,8 @@ pub trait Importer: Send + Sync {
         let cap = usize::try_from(len)
             .unwrap_or(0)
             .min(ctx.zip_budget.max_total_bytes);
-        let mut bytes = Vec::with_capacity(cap);
+        // Reserve `+ 1` so `read_to_end`'s trailing EOF probe does not double the allocation.
+        let mut bytes = Vec::with_capacity(cap.saturating_add(1));
         let max_read = (ctx.zip_budget.max_total_bytes as u64).saturating_add(1);
         reader
             .take(max_read)
@@ -342,6 +343,48 @@ impl ImporterRegistry {
         filename: Option<&str>,
         bytes: &[u8],
     ) -> Result<SniffedSource<'a>, SniffRejection> {
+        self.sniff_core(filename, bytes, || sniff_zip_container(bytes))
+    }
+
+    /// Streaming counterpart of [`Self::sniff`] for disk-backed files: inspects only the file
+    /// header (and ZIP central directory via tail seeks) without reading a 1 GiB container into
+    /// memory first.
+    ///
+    /// Shares the exact classification logic of [`Self::sniff`] so byte-slice (WASM) and
+    /// disk-backed (Native) imports produce identical dispatch and rejection outcomes.
+    pub fn sniff_reader(
+        &self,
+        filename: Option<&str>,
+        reader: &mut dyn ReadSeek,
+        file_len: u64,
+    ) -> Result<SniffedSource<'_>, SniffRejection> {
+        // Read 64 KiB + 4 bytes (even, > 64 KiB) so `is_decodable_text_bytes`'s 64 KiB prefix
+        // validator sees `check_len < body.len()` on files larger than 64 KiB and tolerates a
+        // multi-byte UTF-8 character straddling the 64 KiB boundary.
+        const HEAD_SAMPLE_BYTES: usize = 64 * 1024 + 4;
+        if file_len == 0 {
+            return self.sniff(filename, &[]);
+        }
+        let sample_len = usize::try_from(file_len)
+            .unwrap_or(HEAD_SAMPLE_BYTES)
+            .min(HEAD_SAMPLE_BYTES);
+        let mut head = vec![0u8; sample_len];
+        if reader.seek(SeekFrom::Start(0)).is_err() || reader.read_exact(&mut head).is_err() {
+            return self.sniff(filename, &[]);
+        }
+        let res = self.sniff_core(filename, &head, || {
+            sniff_zip_container_reader(reader, file_len)
+        });
+        let _ = reader.seek(SeekFrom::Start(0));
+        res
+    }
+
+    fn sniff_core<'a>(
+        &'a self,
+        filename: Option<&str>,
+        bytes: &[u8],
+        sniff_zip: impl FnOnce() -> Result<ZipContainerKind, ZipSniffError>,
+    ) -> Result<SniffedSource<'a>, SniffRejection> {
         let ext = filename.and_then(|n| self.declared_extension(n));
         let filename_display = filename.unwrap_or("uploaded file");
 
@@ -446,7 +489,7 @@ impl ImporterRegistry {
         // 6. ZIP containers (strict constant-memory EOCD pre-check + zero-decompression CD scan).
         let ext_is_zip_format = matches!(ext.as_deref(), Some("epub" | "docx"));
         if has_zip_magic(bytes) || ext_is_zip_format {
-            match sniff_zip_container(bytes) {
+            match sniff_zip() {
                 Ok(ZipContainerKind::QuireArchive) => {
                     return Err(SniffRejection {
                         op: "import_source",
@@ -703,273 +746,6 @@ impl ImporterRegistry {
                 "unsupported source format for '{filename_display}' (supports {list})"
             ),
         })
-    }
-    /// Streaming counterpart of [`Self::sniff`] for disk-backed files: inspects only the file
-    /// header (and ZIP central directory via tail seeks) without reading a 1 GiB container into
-    /// memory first.
-    pub fn sniff_reader(
-        &self,
-        filename: Option<&str>,
-        reader: &mut dyn ReadSeek,
-        file_len: u64,
-    ) -> Result<SniffedSource<'_>, SniffRejection> {
-        const HEAD_SAMPLE_BYTES: usize = 64 * 1024;
-        if file_len == 0 {
-            return self.sniff(filename, &[]);
-        }
-        let sample_len = (file_len as usize).min(HEAD_SAMPLE_BYTES);
-        let mut head = vec![0u8; sample_len];
-        if reader.seek(SeekFrom::Start(0)).is_err() || reader.read_exact(&mut head).is_err() {
-            return self.sniff(filename, &[]);
-        }
-        let ext = filename.and_then(file_extension_lower);
-        let filename_display = filename
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or("source");
-        // For non-ZIP inputs (PDF, HTML, MD, TXT, DOC, ODT, QUIRE), the 64 KiB sample suffices
-        // unless a text extension needs full-file UTF-8 validation (handled inside the importer
-        // after checking size limits).
-        let ext_is_zip_format = matches!(ext.as_deref(), Some("epub" | "docx"));
-        if has_zip_magic(&head) || ext_is_zip_format {
-            // Fast-reject `.quire`, `.docm`, `.doc`, `.odt` before scanning any ZIP entries.
-            if matches!(ext.as_deref(), Some("quire" | "docm" | "doc" | "odt"))
-                || (head.len() >= 4 && &head[..4] == OLE2_MAGIC)
-            {
-                return self.sniff(filename, &head);
-            }
-            return self.classify_zip_sniff_result(
-                filename_display,
-                ext.as_deref(),
-                sniff_zip_container_reader(reader, file_len),
-            );
-        }
-        let _ = reader.seek(SeekFrom::Start(0));
-        self.sniff(filename, &head)
-    }
-
-    fn classify_zip_sniff_result(
-        &self,
-        filename_display: &str,
-        ext: Option<&str>,
-        sniffed: Result<ZipContainerKind, ZipSniffError>,
-    ) -> Result<SniffedSource<'_>, SniffRejection> {
-        match sniffed {
-            Ok(ZipContainerKind::QuireArchive) => Err(SniffRejection {
-                op: "import_source",
-                reason: Some(ErrorReason::QuireAsSource),
-                trace_message: "source ZIP is a .quire project archive, not a source book"
-                    .to_string(),
-                user_message: format!(
-                    "file '{filename_display}' is a .quire project archive and cannot be imported as a source book; open it as a project archive instead"
-                ),
-            }),
-            Ok(ZipContainerKind::OpenDocument) => {
-                let hint = self.manuscript_convert_hint();
-                Err(SniffRejection {
-                    op: "import_source",
-                    reason: Some(ErrorReason::OdtUnsupported),
-                    trace_message: "OpenDocument (.odt) archive is not supported directly"
-                        .to_string(),
-                    user_message: format!(
-                        "unsupported source format for '{filename_display}': OpenDocument (.odt) files are not supported directly; export as {hint} first"
-                    ),
-                })
-            }
-            Ok(ZipContainerKind::Epub) => {
-                if matches!(ext, None | Some("epub"))
-                    && let Some(imp) = self.find_by_format_id("epub")
-                {
-                    return Ok(SniffedSource::Literary(imp));
-                }
-                if ext == Some("docx") {
-                    return Err(SniffRejection {
-                        op: "import_source",
-                        reason: Some(ErrorReason::DocxIsEpub),
-                        trace_message:
-                            "source file named .docx is an EPUB archive, not a Word document"
-                                .to_string(),
-                        user_message: format!(
-                            "file '{filename_display}' is named .docx but is an EPUB archive; rename it to .epub"
-                        ),
-                    });
-                }
-                let list = self.format_list();
-                Err(SniffRejection {
-                    op: "import_source",
-                    reason: Some(ErrorReason::UnsupportedFormat),
-                    trace_message: format!("unsupported source format (supports {list})"),
-                    user_message: format!(
-                        "unsupported source format for '{filename_display}' (supports {list})"
-                    ),
-                })
-            }
-            Ok(ZipContainerKind::Docx) => {
-                if matches!(ext, None | Some("docx")) {
-                    if let Some(imp) = self.find_by_format_id("docx") {
-                        return Ok(SniffedSource::Literary(imp));
-                    }
-                    let list = self.format_list();
-                    return Err(SniffRejection {
-                        op: "import_source",
-                        reason: Some(ErrorReason::DocxNotEnabled),
-                        trace_message: "Word (.docx) importer is not registered in this build"
-                            .to_string(),
-                        user_message: format!(
-                            "unsupported source format for '{filename_display}': Word (.docx) import is not enabled in this build (supports {list}); export as .epub, .html, or .md first"
-                        ),
-                    });
-                }
-                if ext == Some("epub") {
-                    return Err(SniffRejection {
-                        op: "import_source",
-                        reason: None,
-                        trace_message:
-                            "source file named .epub is a Word (.docx) archive, not an EPUB"
-                                .to_string(),
-                        user_message: format!(
-                            "file '{filename_display}' is named .epub but is a Word (.docx) archive; rename it to .docx"
-                        ),
-                    });
-                }
-                let list = self.format_list();
-                Err(SniffRejection {
-                    op: "import_source",
-                    reason: Some(ErrorReason::UnsupportedFormat),
-                    trace_message: format!("unsupported source format (supports {list})"),
-                    user_message: format!(
-                        "unsupported source format for '{filename_display}' (supports {list})"
-                    ),
-                })
-            }
-            Ok(ZipContainerKind::MarkdownBundle) => {
-                if ext == Some("epub") {
-                    return Err(SniffRejection {
-                        op: "import_source",
-                        reason: Some(ErrorReason::NotZip),
-                        trace_message: "source file named .epub is not a valid ZIP/EPUB archive"
-                            .to_string(),
-                        user_message: format!(
-                            "file '{filename_display}' is named .epub but is not a valid ZIP/EPUB archive"
-                        ),
-                    });
-                }
-                if ext == Some("docx") {
-                    return Err(SniffRejection {
-                        op: "import_source",
-                        reason: Some(ErrorReason::InvalidDocx),
-                        trace_message:
-                            "source file named .docx is not a valid Word (.docx) archive"
-                                .to_string(),
-                        user_message: format!(
-                            "file '{filename_display}' is named .docx but is not a valid Word (.docx) archive"
-                        ),
-                    });
-                }
-                if matches!(ext, None | Some("md" | "markdown"))
-                    && let Some(imp) = self.find_by_format_id("md")
-                {
-                    return Ok(SniffedSource::Literary(imp));
-                }
-                let list = self.format_list();
-                Err(SniffRejection {
-                    op: "import_source",
-                    reason: Some(ErrorReason::UnsupportedFormat),
-                    trace_message: format!("unsupported source format (supports {list})"),
-                    user_message: format!(
-                        "unsupported source format for '{filename_display}' (supports {list})"
-                    ),
-                })
-            }
-            Ok(ZipContainerKind::OtherZip) => {
-                if ext == Some("epub") {
-                    return Err(SniffRejection {
-                        op: "import_source",
-                        reason: Some(ErrorReason::NotZip),
-                        trace_message: "source file named .epub is not a valid ZIP/EPUB archive"
-                            .to_string(),
-                        user_message: format!(
-                            "file '{filename_display}' is named .epub but is not a valid ZIP/EPUB archive"
-                        ),
-                    });
-                }
-                if ext == Some("docx") {
-                    return Err(SniffRejection {
-                        op: "import_source",
-                        reason: Some(ErrorReason::InvalidDocx),
-                        trace_message:
-                            "source file named .docx is not a valid Word (.docx) archive"
-                                .to_string(),
-                        user_message: format!(
-                            "file '{filename_display}' is named .docx but is not a valid Word (.docx) archive"
-                        ),
-                    });
-                }
-                let list = self.format_list();
-                Err(SniffRejection {
-                    op: "import_source",
-                    reason: Some(ErrorReason::UnsupportedFormat),
-                    trace_message: format!("unsupported source format (supports {list})"),
-                    user_message: format!(
-                        "unsupported source format for '{filename_display}' (supports {list})"
-                    ),
-                })
-            }
-            Err(ZipSniffError::TooManyEntries(count)) => Err(SniffRejection {
-                op: "import_source",
-                reason: Some(ErrorReason::ContentLimit),
-                trace_message: format!(
-                    "ZIP archive exceeds import content limit ({count} ZIP entries; maximum {MAX_IMPORT_ZIP_ENTRIES})"
-                ),
-                user_message: format!(
-                    "file '{filename_display}' exceeds import content limit ({count} ZIP entries; maximum {MAX_IMPORT_ZIP_ENTRIES}); split or simplify the archive first"
-                ),
-            }),
-            Err(ZipSniffError::PathTooLong) => Err(SniffRejection {
-                op: "import_source",
-                reason: Some(ErrorReason::ContentLimit),
-                trace_message:
-                    "ZIP archive exceeds import content limit (archive entry path too long)"
-                        .to_string(),
-                user_message: format!(
-                    "file '{filename_display}' exceeds import content limit (archive entry path too long); simplify or repack the archive first"
-                ),
-            }),
-            Err(ZipSniffError::Malformed | ZipSniffError::NotZip) => {
-                if ext == Some("epub") {
-                    return Err(SniffRejection {
-                        op: "import_source",
-                        reason: Some(ErrorReason::NotZip),
-                        trace_message: "source file named .epub is not a valid ZIP/EPUB archive"
-                            .to_string(),
-                        user_message: format!(
-                            "file '{filename_display}' is named .epub but is not a valid ZIP/EPUB archive"
-                        ),
-                    });
-                }
-                if ext == Some("docx") {
-                    return Err(SniffRejection {
-                        op: "import_source",
-                        reason: Some(ErrorReason::InvalidDocx),
-                        trace_message:
-                            "source file named .docx is not a valid Word (.docx) archive"
-                                .to_string(),
-                        user_message: format!(
-                            "file '{filename_display}' is named .docx but is not a valid Word (.docx) archive"
-                        ),
-                    });
-                }
-                let list = self.format_list();
-                Err(SniffRejection {
-                    op: "import_source",
-                    reason: Some(ErrorReason::UnsupportedFormat),
-                    trace_message: format!("unsupported source format (supports {list})"),
-                    user_message: format!(
-                        "unsupported source format for '{filename_display}' (supports {list})"
-                    ),
-                })
-            }
-        }
     }
 }
 
@@ -1397,5 +1173,73 @@ mod tests {
                 suffix.len()
             );
         }
+    }
+
+    #[test]
+    fn sniff_reader_matches_sniff_across_formats_and_utf8_boundary() {
+        let reg = ImporterRegistry::new()
+            .with_importer(StubEpubImporter)
+            .with_builtin_text_importers();
+        let md_bundle = make_zip(&[(
+            "book.md",
+            b"# Chapter 1\n\nHello.\n",
+            zip::CompressionMethod::Deflated,
+        )]);
+        let epub = stub_epub_bytes();
+        // >64 KiB UTF-8 text with a 3-byte char (`—` = E2 80 94) straddling byte 65536.
+        let mut split_utf8 = vec![b'a'; 64 * 1024 - 1];
+        split_utf8.extend_from_slice("—tail\n".as_bytes());
+
+        let cases: &[(&str, Option<&str>, &[u8])] = &[
+            ("md-zip bundle", Some("novel_md.zip"), &md_bundle),
+            ("dotted epub name", Some("Report v1.2"), &epub),
+            ("epub", Some("book.epub"), &epub),
+            ("epub renamed txt", Some("book.txt"), &epub),
+            ("pdf", Some("book.pdf"), b"%PDF-1.7\n%%EOF\n"),
+            ("empty md", Some("empty.md"), b""),
+            ("split utf8 64k boundary", Some("big.txt"), &split_utf8),
+            ("quire archive", Some("book.quire"), &epub),
+            ("legacy doc", Some("old.doc"), b"\xD0\xCF\x11\xE0rest"),
+        ];
+
+        for (label, name, bytes) in cases {
+            let by_slice = reg.sniff(*name, bytes);
+            let mut cursor = std::io::Cursor::new(*bytes);
+            let by_reader = reg.sniff_reader(*name, &mut cursor, bytes.len() as u64);
+            match (by_slice, by_reader) {
+                (Ok(SniffedSource::Pdf), Ok(SniffedSource::Pdf)) => {}
+                (Ok(SniffedSource::Literary(a)), Ok(SniffedSource::Literary(b))) => {
+                    assert_eq!(a.format_id(), b.format_id(), "format mismatch for {label}");
+                }
+                (Err(a), Err(b)) => {
+                    assert_eq!(a.reason, b.reason, "error reason mismatch for {label}");
+                    assert_eq!(
+                        a.user_message, b.user_message,
+                        "error message mismatch for {label}"
+                    );
+                }
+                (a, b) => panic!(
+                    "sniff/sniff_reader diverged for {label}: slice={} reader={}",
+                    a.is_ok(),
+                    b.is_ok()
+                ),
+            }
+        }
+        assert!(matches!(
+            reg.sniff_reader(
+                Some("novel_md.zip"),
+                &mut std::io::Cursor::new(&md_bundle),
+                md_bundle.len() as u64,
+            ),
+            Ok(SniffedSource::Literary(i)) if i.format_id() == "md"
+        ));
+        assert!(matches!(
+            reg.sniff_reader(
+                Some("big.txt"),
+                &mut std::io::Cursor::new(&split_utf8),
+                split_utf8.len() as u64,
+            ),
+            Ok(SniffedSource::Literary(i)) if i.format_id() == "txt"
+        ));
     }
 }

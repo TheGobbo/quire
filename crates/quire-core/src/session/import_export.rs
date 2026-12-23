@@ -456,7 +456,8 @@ impl QuireSession {
                 reader
                     .seek(SeekFrom::Start(0))
                     .map_err(|e| SessionError::InvalidInput(format!("read source PDF: {e}")))?;
-                let mut bytes = Vec::with_capacity(file_len as usize);
+                // Reserve `+ 1` so `read_to_end`'s trailing EOF probe does not double a 1 GiB Vec.
+                let mut bytes = Vec::with_capacity((file_len as usize).saturating_add(1));
                 reader
                     .take((max_pdf as u64).saturating_add(1))
                     .read_to_end(&mut bytes)
