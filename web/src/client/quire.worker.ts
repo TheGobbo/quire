@@ -1,6 +1,7 @@
 /// <reference lib="webworker" />
 import initWasm, {
   WasmQuireSession,
+  contract_import_bounds_json,
   find_colliding_asset_name,
   font_bytes_digest,
   font_mime_for_name,
@@ -521,7 +522,12 @@ async function handleCall(
       cachedDefaultFonts.push(buf);
       session.add_font_bytes(buf);
     }
-    return { value: { version: quire_version() } };
+    return {
+      value: {
+        version: quire_version(),
+        importBounds: JSON.parse(contract_import_bounds_json()),
+      },
+    };
   }
 
   const s = requireSession();

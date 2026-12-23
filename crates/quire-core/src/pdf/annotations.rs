@@ -235,32 +235,37 @@ fn field_attribute<'a, T>(
     }
 }
 
-/// Collects the indirect `/AP /N` appearance stream `ObjectId`s of printable annotations on
-/// `page_id` so shared `/Resources` pruning scans their streams before building pruned resources.
-pub(crate) fn collect_annot_ap_stream_ids(
-    doc: &Document,
+/// Collects every printable annotation's normal `/AP /N` appearance stream on `page_id`
+/// (including appearances that declare an empty or partial `/Resources` dictionary, since PDF
+/// renderers fall back to enclosing page resources when a child dictionary omits a key) so
+/// shared `/Resources` pruning scans their streams before building pruned page resources.
+///
+/// Returns `None` (triggering fail-open in the caller) if a printable annotation uses a direct
+/// inline appearance stream without an `ObjectId` or references an object outside `objects.ids`.
+pub(crate) fn collect_annot_ap_streams<'a>(
+    doc: &'a Document,
     page_id: ObjectId,
     objects: &SourceObjects,
-) -> Vec<ObjectId> {
+) -> Option<Vec<(Option<ObjectId>, &'a lopdf::Stream)>> {
     let ids = &objects.ids;
     let Some(annots_obj) = doc
         .get_dictionary(page_id)
         .ok()
         .and_then(|d| d.get(b"Annots").ok())
     else {
-        return Vec::new();
+        return Some(Vec::new());
     };
     let annot_items = match annots_obj {
         Object::Array(items) => items.as_slice(),
         Object::Reference(r) if ids.contains(r) => {
             match doc.get_object(*r).and_then(Object::as_array) {
                 Ok(items) => items.as_slice(),
-                Err(_) => return Vec::new(),
+                Err(_) => return None,
             }
         }
-        _ => return Vec::new(),
+        _ => return None,
     };
-    let mut ap_ids = Vec::new();
+    let mut ap_streams = Vec::new();
     for item in annot_items {
         let annot_dict = match item {
             Object::Dictionary(d) => d,
@@ -277,14 +282,21 @@ pub(crate) fn collect_annot_ap_stream_ids(
         if (flags & 4) == 0 || (flags & 2) != 0 {
             continue;
         }
-        if let Some(NormalAppearance::Form(form_obj)) = normal_appearance(doc, annot_dict, ids)
-            && let Ok((Some(ap_id), Object::Stream(st))) = doc.dereference(&form_obj)
-            && non_null_entry(doc, &st.dict, b"Resources").is_none()
-        {
-            ap_ids.push(ap_id);
+        if let Some(NormalAppearance::Form(form_obj)) = normal_appearance(doc, annot_dict, ids) {
+            let Ok((Some(ap_id), _)) = doc.dereference(&form_obj) else {
+                // Direct inline stream or dangling reference: fail open so pruning keeps `/Resources`.
+                return None;
+            };
+            if !ids.contains(&ap_id) {
+                return None;
+            }
+            let Ok(Object::Stream(st)) = doc.get_object(ap_id) else {
+                return None;
+            };
+            ap_streams.push((Some(ap_id), st));
         }
     }
-    ap_ids
+    Some(ap_streams)
 }
 
 #[allow(clippy::too_many_arguments)]

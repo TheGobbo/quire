@@ -214,6 +214,7 @@ export function createMockClient(
       canShutdown: false,
       draftRecovery: false,
     },
+    importBounds: { ...TEST_CONTRACT_BOUNDS.import },
   };
 
   const defaults: QuireClient = {

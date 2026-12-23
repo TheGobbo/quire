@@ -1313,47 +1313,32 @@ describe('quire-core mirror parity', () => {
     expect(sniffDroppedFileKind('sample.pdf', enc('PK\x03\x04'))).toBe('pdf');
   });
 
-  it('keeps DEFAULT_IMPORT_BOUNDS and MANUSCRIPT_ACCEPT aligned with core bounds and DOCX support', () => {
+  it('keeps DEFAULT_IMPORT_BOUNDS and startup bounds wiring aligned with core', () => {
     const boundsRust = readRust('crates/quire-core/src/model/bounds.rs');
     const policyRust = readRust('crates/quire-core/src/policy.rs');
+    const wasmRust = readRust('crates/quire-wasm/src/lib.rs');
+    const routerRust = readRust('crates/quire-cli/src/http/router.rs');
     const maxFilesMatch = /pub const MAX_COMBINE_FILES:\s*usize\s*=\s*([\d_]+);/.exec(boundsRust);
     const maxBytesMatch =
       /pub const MAX_ARCHIVE_TOTAL_BYTES:\s*usize\s*=\s*(\d+)\s*\*\s*1024\s*\*\s*1024;/.exec(
         policyRust,
       );
-    const overheadMatch =
-      /pub const ARCHIVE_CONTAINER_OVERHEAD_BYTES:\s*usize\s*=\s*(\d+)\s*\*\s*1024\s*\*\s*1024;/.exec(
-        policyRust,
-      );
     const maxPresetMatch = /pub const MAX_PRESET_JSON_BYTES:\s*usize\s*=\s*(\d+)\s*\*\s*1024;/.exec(
       policyRust,
     );
-    const maxPdfMatch =
-      /pub const MAX_SOURCE_PDF_BYTES:\s*usize\s*=\s*(\d+)\s*\*\s*1024\s*\*\s*1024;/.exec(
-        readRust('crates/quire-core/src/model/imposition.rs'),
-      );
     expect(boundsRust).toContain(
       'pub const MAX_COMBINE_INPUT_BYTES: usize = crate::policy::MAX_ARCHIVE_TOTAL_BYTES;',
     );
     expect(maxFilesMatch).not.toBeNull();
     expect(maxBytesMatch).not.toBeNull();
-    expect(overheadMatch).not.toBeNull();
     expect(maxPresetMatch).not.toBeNull();
-    expect(maxPdfMatch).not.toBeNull();
     expect(DEFAULT_IMPORT_BOUNDS.max_combine_files).toBe(parseRustNumber(maxFilesMatch![1]!));
     expect(DEFAULT_IMPORT_BOUNDS.max_combine_input_bytes).toBe(
       Number(maxBytesMatch![1]!) * 1024 * 1024,
     );
     expect(DEFAULT_IMPORT_BOUNDS.max_preset_json_bytes).toBe(Number(maxPresetMatch![1]!) * 1024);
-    expect(DEFAULT_IMPORT_BOUNDS.max_source_pdf_bytes).toBe(
-      Number(maxPdfMatch![1]!) * 1024 * 1024,
-    );
-    expect(DEFAULT_IMPORT_BOUNDS.max_archive_total_bytes).toBe(
-      Number(maxBytesMatch![1]!) * 1024 * 1024,
-    );
-    expect(DEFAULT_IMPORT_BOUNDS.max_archive_container_bytes).toBe(
-      (Number(maxBytesMatch![1]!) + Number(overheadMatch![1]!)) * 1024 * 1024,
-    );
+    expect(wasmRust).toContain('pub fn contract_import_bounds_json()');
+    expect(routerRust).toContain('"import_bounds": quire_core::model::ContractBounds::current().import');
     expect(MANUSCRIPT_ACCEPT).toContain('.docx');
     expect(MANUSCRIPT_ACCEPT).toContain(
       'application/vnd.openxmlformats-officedocument.wordprocessingml.document',

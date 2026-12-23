@@ -80,7 +80,7 @@ export function naturalSortFiles(files: readonly File[], locale: string): File[]
 
 export function validateCombineSelection(
   files: readonly File[],
-  bounds: ImportBounds = DEFAULT_IMPORT_BOUNDS,
+  bounds: Pick<ImportBounds, 'max_combine_files' | 'max_combine_input_bytes' | 'max_preset_json_bytes'> = DEFAULT_IMPORT_BOUNDS,
 ): CombineValidation {
   let totalBytes = 0;
   const unsupportedFiles: File[] = [];
@@ -133,7 +133,7 @@ export interface CombineImportBodyProps {
   onModeChange: (next: CombineMode) => void;
   structurePolicy: StructurePolicy;
   onStructurePolicyChange: (next: StructurePolicy) => void;
-  importBounds: ImportBounds;
+  importBounds: Pick<ImportBounds, 'max_combine_files' | 'max_combine_input_bytes' | 'max_preset_json_bytes'>;
   disabled?: boolean;
 }
 

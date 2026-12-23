@@ -7,7 +7,7 @@ import type {
 } from '@/client/types';
 import { useDirtyGuard, useDirtyState } from '@/features/useDirtyGuard';
 import { useI18n } from '@/i18n';
-import { checkBrowserImportFileSize, DEFAULT_IMPORT_BOUNDS } from '@/state/store/helpers';
+import { checkBrowserImportFileSize } from '@/state/store/helpers';
 import { useStudioShallow } from '@/state/studioStore';
 import { QButton, QDialog, usePhoneLayout, useSingleFlightDryRun } from '@/ui';
 import { Check } from '@/ui/icons';
@@ -36,6 +36,7 @@ export function ReplaceSourceDialog() {
     open,
     projectGen,
     clientMode,
+    startupImportBounds,
     structure,
     canTypeset,
     textDraftCount,
@@ -48,6 +49,7 @@ export function ReplaceSourceDialog() {
     open: s.activeModal?.kind === 'replaceSource',
     projectGen: s.projectGen,
     clientMode: s.client?.info.mode,
+    startupImportBounds: s.client?.info.importBounds,
     structure: s.structure,
     canTypeset: s.capabilities.can_typeset,
     textDraftCount: Object.keys(s.textDrafts).length,
@@ -189,7 +191,7 @@ export function ReplaceSourceDialog() {
     if (applying) return;
     // Preflight Browser WASM file size BEFORE reading hundreds of MiB into RAM.
     try {
-      const bounds = structure?.bounds.import ?? DEFAULT_IMPORT_BOUNDS;
+      const bounds = structure?.bounds.import ?? startupImportBounds;
       checkBrowserImportFileSize(clientMode, bounds, file, 'manuscript');
     } catch (err) {
       pushToast('danger', humanizeError(err, t).message);

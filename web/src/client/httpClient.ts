@@ -38,6 +38,7 @@ import {
   type ImpositionPreviewQuery,
   type ImpositionPreviewResult,
   type ImpositionSpec,
+  type ImportBounds,
   type LibraryChange,
   type LiteraryMergeResult,
   type LocalAssetListing,
@@ -107,6 +108,7 @@ interface RawApiInfo {
   custom_theme_css_present?: boolean;
   custom_theme_css_path?: string | null;
   local_mcp_url?: string;
+  import_bounds?: ImportBounds;
 }
 
 // Shutdown is acknowledged before the server drains connections. Allow a slow tunnel,
@@ -426,6 +428,7 @@ export class LocalHttpQuireClient implements QuireClient {
         `${typeof window !== 'undefined' ? window.location.origin : this.baseUrl}/mcp`,
       customThemeCssPresent: Boolean(raw?.custom_theme_css_present),
       customThemeCssPath: raw?.custom_theme_css_path ?? null,
+      ...(raw?.import_bounds ? { importBounds: raw.import_bounds } : {}),
     };
   }
 

@@ -1148,6 +1148,8 @@ export interface StoreInternals {
       historyEvicted?: boolean;
       /** Re-read a failed structural refresh without counting the same edit twice. */
       recovery?: boolean;
+      /** Replace `openedSourceBytes` from the refreshed report's live `asset_bytes` (whole-book mutations/history). */
+      resetOpenedSourceBytes?: boolean;
       selectResult?: { started: SelectionPick; nodeId: number };
       changedChapters?: readonly number[];
       fallbackNodeId?: number | null;

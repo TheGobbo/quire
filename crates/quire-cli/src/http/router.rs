@@ -881,7 +881,8 @@ fn handle_info(
         "active_mcp_sessions": state.session_count(),
         "mcp_url": request_mcp_url,
         "upload_url": format!("{base_url}/api/upload"),
-        "local_mcp_url": endpoints.local_mcp_url
+        "local_mcp_url": endpoints.local_mcp_url,
+        "import_bounds": quire_core::model::ContractBounds::current().import
     });
     write_json_opts(stream, "200 OK", &payload, reply.ok_opts())?;
     Ok(reply.ok_action())

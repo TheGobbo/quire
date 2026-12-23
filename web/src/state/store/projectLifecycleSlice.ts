@@ -19,7 +19,6 @@ import {
 } from '@/features/tutorial/progress';
 import {
   checkBrowserImportFileSize,
-  DEFAULT_IMPORT_BOUNDS,
   STUDIO_READ_CHAPTER_OPTS,
   closeModalPatch,
   currentReport,
@@ -515,8 +514,18 @@ export function createProjectLifecycleSlice(
     }
     const latest = currentReport(get().structure, report);
     if (!current() || !latest) return null;
+    const prevAssetBytes = get().structure?.asset_bytes;
     report = latest;
     const stillLatest = () => current() && (get().structure?.state_version ?? 0) <= report.state_version;
+    // Keep native crash-recovery suppression synchronized with live manuscript size whenever a
+    // whole-book replacement, append, undo/redo, or unconfirmed-write reconciliation changes it.
+    if (
+      report.source_kind !== 'pdf' &&
+      (opts?.resetOpenedSourceBytes ||
+        (prevAssetBytes !== undefined && report.asset_bytes !== prevAssetBytes))
+    ) {
+      rt.openedSourceBytes = report.asset_bytes ?? 0;
+    }
 
     // Reconcile the active book and selected node only once the report arrives, so picks made
     // while the structure was read stay intact.
@@ -744,7 +753,7 @@ export function createProjectLifecycleSlice(
     file: File,
     kind: 'manuscript' | 'pdf' | 'archive',
   ) => {
-    const bounds = get().structure?.bounds.import ?? DEFAULT_IMPORT_BOUNDS;
+    const bounds = get().structure?.bounds.import ?? client.info.importBounds;
     checkBrowserImportFileSize(client.info.mode, bounds, file, kind);
   };
 
@@ -1078,7 +1087,19 @@ export function createProjectLifecycleSlice(
           checkBrowserFileSizeLimit(client, file, 'manuscript');
           const bytes = await readFileBytes(file, current);
           if (!bytes || !current()) return false;
-          const report = await h.writeBook(client, () => client.appendManuscript(file.name, bytes, options));
+          // Cancel any armed draft timer before mutating so an older timer cannot fire mid-append
+          // and snapshot an enlarged manuscript under the previous title.
+          h.cancelDraftSnapshot();
+          let report: StructureReport;
+          try {
+            report = await h.writeBook(client, () => client.appendManuscript(file.name, bytes, options));
+          } catch (err) {
+            const st = get().structure;
+            if (!outcomeUnknown(err) && st && get().projectGen === gen && get().hasUnsavedChanges) {
+              h.scheduleDraftSnapshot(st.title, st.asset_bytes);
+            }
+            throw err;
+          }
           if (gen !== get().projectGen) return false;
           if (report.undo_depth !== prevUndoDepth + 1) {
             rt.savedUndoDepth = null;
@@ -1177,6 +1198,9 @@ export function createProjectLifecycleSlice(
       const ok = await h.whileBooksChange(() =>
         h.runAction(
           async (client) => {
+            // Cancel any armed draft timer before mutating so a timer from before this replacement
+            // cannot fire mid-flight and export an enlarged manuscript under the previous title.
+            h.cancelDraftSnapshot();
             let report: StructureReport;
             try {
               // The engine can accept a new manuscript even when the reply is lost.
@@ -1195,6 +1219,10 @@ export function createProjectLifecycleSlice(
                 }
               });
             } catch (err) {
+              if (!outcomeUnknown(err) && get().projectGen === genAtStart && get().hasUnsavedChanges) {
+                const st = get().structure;
+                if (st) h.scheduleDraftSnapshot(st.title, st.asset_bytes);
+              }
               if (err instanceof QuireError) {
                 errorCode = err.code;
                 // Stale preview auto-restages cleanly in ReplaceSourceDialog with an inline notice.

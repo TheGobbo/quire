@@ -5910,4 +5910,122 @@ describe('createStudioStore (boot concurrency & PDF fetch elision)', () => {
       vi.useRealTimers();
     }
   });
+
+  it('re-enables native crash-recovery drafts after lost-reply Replace Source reconciliation and Undo', async () => {
+    vi.useFakeTimers();
+    try {
+      // 1. Lost-reply Replace Source reconciling 33 MiB -> 0 B re-enables recovery drafts.
+      for (const code of ['network_error', 'request_timeout', 'invalid_response', 'internal'] as const) {
+        const { browserDraftStore } = browserStorage(`lost-replace-${code}`);
+        const saveSpy = vi.spyOn(browserDraftStore, 'save');
+        const smallReport = makeEpubReport({ title: 'Compact After Lost Reply', asset_bytes: 0, state_version: 2 });
+        const client = createShelfClient({
+          importManuscript: vi.fn(async () => makeEpubReport({ title: 'Heavy Original', asset_bytes: 33 * 1024 * 1024, state_version: 1 })),
+          applyReplaceManuscript: vi.fn(async () => {
+            throw new QuireError('Reply lost', code);
+          }),
+          inspectStructure: vi.fn(async () => smallReport),
+          exportProjectArchive: vi.fn(async () => new Uint8Array([0x50, 0x4b, 0x05, 0x06])),
+        });
+        client.info.capabilities.draftRecovery = true;
+        const handle = createStudioStore({
+          createClient: async () => client,
+          browserDraftStore,
+          localStorage: null,
+          sessionStorage: null,
+          triggerDownload: vi.fn(),
+        });
+        try {
+          const state = () => handle.store.getState();
+          await state().connectClient();
+          const heavyFile = makeFile('heavy.epub', [0x50, 0x4b, 0x03, 0x04]);
+          Object.defineProperty(heavyFile, 'size', { value: 33 * 1024 * 1024 });
+          await state().importManuscript(heavyFile);
+          await vi.advanceTimersByTimeAsync(6000);
+          expect(saveSpy).not.toHaveBeenCalled();
+
+          await state().applyReplaceManuscript({
+            stage_id: 'replace-lost',
+            expected_state_version: 1,
+            source_digest: 'b'.repeat(64),
+          });
+          await vi.advanceTimersByTimeAsync(2000);
+          expect(saveSpy, `recovery draft must resume after ${code} reconciliation`).toHaveBeenCalled();
+        } finally {
+          handle.dispose();
+        }
+      }
+
+      // 2. Replacing a small manuscript with a 67 MiB revision suppresses drafts (cancelling any
+      //    armed pre-enlargement timer), and Undo immediately re-enables recovery drafts.
+      for (const delayMs of [0, 700, 1399]) {
+        const { browserDraftStore } = browserStorage(`enlarge-undo-${delayMs}`);
+        const saveSpy = vi.spyOn(browserDraftStore, 'save');
+        const smallInitial = makeEpubReport({ title: 'Small 8 MiB', asset_bytes: 8 * 1024 * 1024, state_version: 1, undo_depth: 0 });
+        const enlarged = makeEpubReport({ title: 'Huge 67 MiB', asset_bytes: 67 * 1024 * 1024, state_version: 2, undo_depth: 1 });
+        const undone = makeEpubReport({ title: 'Small 8 MiB', asset_bytes: 8 * 1024 * 1024, state_version: 3, undo_depth: 0 });
+        let current = smallInitial;
+        const client = createShelfClient({
+          importManuscript: vi.fn(async () => {
+            current = smallInitial;
+            return current;
+          }),
+          applyReplaceManuscript: vi.fn(async () => {
+            current = enlarged;
+            return current;
+          }),
+          undo: vi.fn(async () => {
+            current = undone;
+            return {
+              reverted_action: 'replace_manuscript_source',
+              remaining_undo_depth: 0,
+              redo_depth: 1,
+              scope: { affects_text: true, node_ids: null },
+              warnings: [],
+              structured_warnings: [],
+            };
+          }),
+          inspectStructure: vi.fn(async () => current),
+          exportProjectArchive: vi.fn(async () => new Uint8Array([0x50, 0x4b, 0x05, 0x06])),
+        });
+        client.info.capabilities.draftRecovery = true;
+        const handle = createStudioStore({
+          createClient: async () => client,
+          browserDraftStore,
+          localStorage: null,
+          sessionStorage: null,
+          triggerDownload: vi.fn(),
+        });
+        try {
+          const state = () => handle.store.getState();
+          await state().connectClient();
+          const smallFile = makeFile('small.epub', [0x50, 0x4b, 0x03, 0x04]);
+          Object.defineProperty(smallFile, 'size', { value: 8 * 1024 * 1024 });
+          await state().importManuscript(smallFile);
+
+          // Advance part of the 1,400 ms timer, then enlarge via Replace Source.
+          await vi.advanceTimersByTimeAsync(delayMs);
+          await state().applyReplaceManuscript({
+            stage_id: 'replace-big',
+            expected_state_version: 1,
+            source_digest: 'c'.repeat(64),
+          });
+          await vi.advanceTimersByTimeAsync(6000);
+          expect(
+            saveSpy,
+            `armed timer at delay=${delayMs}ms must be cancelled instead of exporting 67 MiB book`,
+          ).not.toHaveBeenCalled();
+
+          // Undo restores the 8 MiB book and immediately re-enables crash-recovery drafts.
+          await state().undo();
+          await vi.advanceTimersByTimeAsync(2000);
+          expect(saveSpy, `undo after delay=${delayMs}ms must re-enable recovery`).toHaveBeenCalled();
+        } finally {
+          handle.dispose();
+        }
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

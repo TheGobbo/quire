@@ -619,17 +619,18 @@ export function createEditorSlice(
             (!affectedNodeIds || affectedNodeIds.includes(textSelection.nodeId))) {
           set({ textSelection: null });
         }
-        const report = await internals.refreshStructureAndSettings(undefined, get().treeLimit, {
-          fromHistory: true,
-          historyEvicted,
-        });
-        if (!report || gen !== get().projectGen) return;
-        if (
+        const isWholeBookAssetChange =
           actionName === 'replace_book_asset' ||
           actionName === 'replace_book_asset_batch' ||
           actionName === 'append_manuscript' ||
-          actionName === 'replace_manuscript_source'
-        ) {
+          actionName === 'replace_manuscript_source';
+        const report = await internals.refreshStructureAndSettings(undefined, get().treeLimit, {
+          fromHistory: true,
+          historyEvicted,
+          resetOpenedSourceBytes: isWholeBookAssetChange,
+        });
+        if (!report || gen !== get().projectGen) return;
+        if (isWholeBookAssetChange) {
           set((s) => ({ assetVersion: s.assetVersion + 1 }));
         }
         if (scope.affects_text) {

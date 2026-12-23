@@ -1175,13 +1175,18 @@ pub(crate) fn resolve_page_resources_for_overlay(
     };
     let is_shared_res = owner != page_id
         || matches!(res_obj, Object::Reference(rid) if shared_resource_ids.contains(rid));
-    if is_subset && is_shared_res {
-        let ap_ids = annotations::collect_annot_ap_stream_ids(doc, page_id, objects);
-        if let Some(pruned) = crate::impose::resources::prune_shared_page_resources(
-            doc, page_id, res_obj, &ap_ids, objects,
-        ) {
-            return Ok(pruned);
-        }
+    if is_subset
+        && is_shared_res
+        && let Some(ap_streams) = annotations::collect_annot_ap_streams(doc, page_id, objects)
+        && let Some(pruned) = crate::impose::resources::prune_shared_page_resources(
+            doc,
+            page_id,
+            res_obj,
+            &ap_streams,
+            objects,
+        )
+    {
+        return Ok(pruned);
     }
     if owner != page_id && matches!(res_obj, Object::Dictionary(d) if !d.is_empty()) {
         let hoisted_id = *hoisted_parent_resources

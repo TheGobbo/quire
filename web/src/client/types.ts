@@ -20,6 +20,7 @@ import type {
   ImpositionPreviewResult,
   ImpositionPatch,
   ImpositionSpec,
+  ImportBounds,
   ImageDiagnostic,
   ImageDpiCapsReport,
   ImageSpec,
@@ -701,6 +702,8 @@ export interface RuntimeInfo {
   localMcpUrl?: string;
   customThemeCssPresent?: boolean;
   customThemeCssPath?: string | null;
+  /** Runtime import bounds exported directly by `quire-core` at startup (before the first book opens). */
+  importBounds?: ImportBounds;
 }
 
 export interface AssetBinary {

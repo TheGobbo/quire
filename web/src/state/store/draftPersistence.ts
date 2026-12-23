@@ -119,6 +119,9 @@ export function createDraftPersistence(
       client.info.mode === 'local_native' &&
       ((isPdf && sourceBytes >= 4 * 1024 * 1024) || sourceBytes >= 32 * 1024 * 1024)
     ) {
+      // Cancel any previously armed timer (and invalidate an in-flight write via draftWriteSeq)
+      // so an enlarged manuscript never exports under an earlier smaller book's title.
+      cancelDraftSnapshot();
       return;
     }
     cancelDraftSnapshot();

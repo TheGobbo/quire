@@ -97,7 +97,7 @@ export function createWriteRecovery(
     try {
       const refreshed = await internals.refreshStructureAndSettings(
         undefined, get().treeLimit, nodeId === undefined
-          ? { fromHistory: true, historyEvicted: true }
+          ? { fromHistory: true, historyEvicted: true, resetOpenedSourceBytes: true }
           : { changedChapters: [nodeId] },
       );
       if (current(gen) && keepTargets && (!refreshed ||

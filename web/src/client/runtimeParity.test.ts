@@ -8,7 +8,7 @@ import { createStudioStore } from '@/state/store/createStudioStore';
 import { createMockClient, makeFile } from '@/state/store/testHarness';
 import { buildPagePaperSections } from '@/features/pagePaper/pagePaper.options';
 import { defaultTranslator } from '@/i18n';
-import { makeTestVolumeSettings } from '@/state/store/testFixtures';
+import { makeTestVolumeSettings, TEST_CONTRACT_BOUNDS } from '@/state/store/testFixtures';
 import { walkShownFields } from '@/ui/options/useOptionsState';
 
 const SRC_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -266,6 +266,7 @@ describe('L4 can_typeset: false PDF capability gating parity', () => {
           canShutdown: false,
           draftRecovery: false,
         },
+        importBounds: { ...TEST_CONTRACT_BOUNDS.import },
       },
     });
     const wasmHandle = createStudioStore({ createClient: async () => wasmClient });

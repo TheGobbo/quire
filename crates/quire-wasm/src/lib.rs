@@ -172,6 +172,14 @@ pub fn quire_version() -> String {
     QUIRE_VERSION.to_string()
 }
 
+/// Active runtime import size bounds from `quire-core` (`ImportBounds` JSON) so Browser WASM
+/// preflight checks share the authoritative Rust contract before the first book opens.
+#[wasm_bindgen]
+pub fn contract_import_bounds_json() -> String {
+    serde_json::to_string(&quire_core::model::ContractBounds::current().import)
+        .expect("import bounds serialize to JSON")
+}
+
 /// Every setting `reset_settings` takes, by patch field name, as `SettingFields` JSON.
 #[wasm_bindgen]
 pub fn resettable_settings() -> String {

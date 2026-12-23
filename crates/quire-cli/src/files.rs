@@ -12,13 +12,10 @@ pub(crate) use quire_core::library_rules::{
 
 use crate::host::HostOpError;
 
-/// Maximum size of a single stored upload/download artifact.
-/// On 64-bit native hosts, accommodates 2 GiB PDF/illustrated EPUB sources and signature exports
-/// plus ZIP framing (`2,112 MiB`). On 32-bit hosts, remains bounded at `272 MiB`.
-#[cfg(target_pointer_width = "64")]
-pub const MAX_FILE_BYTES: usize = 2 * 1024 * 1024 * 1024 + 64 * 1024 * 1024;
-#[cfg(not(target_pointer_width = "64"))]
-pub const MAX_FILE_BYTES: usize = 272 * 1024 * 1024;
+/// Maximum size of a single stored upload/download artifact, derived directly from core policy
+/// (`2,114 MiB` on 64-bit native = 2 GiB source + 64 MiB manifest + 2 MiB ZIP container slack;
+/// `258 MiB` on 32-bit hosts) so transport and core container limits never disagree.
+pub const MAX_FILE_BYTES: usize = quire_core::policy::runtime_max_archive_container_bytes();
 /// Maximum number of stored temporary artifacts before oldest entries are evicted.
 pub const MAX_STORED_FILES: usize = 256;
 /// Maximum aggregate bytes kept on disk in the temporary store (`4 GiB` on 64-bit native,
@@ -780,7 +777,9 @@ impl FileStore {
     }
 
     /// Stream an upload (or stored file) with its filename and byte length without buffering it
-    /// into RAM first. Only a successful read marks an upload as consumed.
+    /// into RAM first. Keeps the upload protected against eviction while the read is in flight,
+    /// and marks it consumed as soon as the consumer attempt finishes (whether accepted or
+    /// rejected as malformed) so failed imports cannot permanently pin shared store capacity.
     pub fn read_file_with_meta_for_session<T, E>(
         &self,
         token: &str,
@@ -800,7 +799,7 @@ impl FileStore {
             Ok(f) => f,
             Err(e) => return Err(map_host_err(HostOpError::io(format!("open upload: {e}")))),
         };
-        let result = read(&entry, file)?;
+        let result = read(&entry, file);
         if let Ok(mut inner) = self.inner.lock()
             && let Some(stored) = inner.entries.get_mut(token)
             && stored.session_id == session_id
@@ -808,7 +807,7 @@ impl FileStore {
         {
             stored.role = FileRole::Upload { consumed: true };
         }
-        Ok(result)
+        result
     }
 
     /// Stream an upload into its final buffers. Only a successful read lowers its eviction priority.
@@ -2102,6 +2101,54 @@ mod tests {
             "must stop before exceeding 32 KiB aggregate disk cap (accepted {bytes_accepted} bytes)"
         );
         assert_eq!(store.inflight_bytes(), 0);
+        store.cleanup();
+    }
+
+    #[test]
+    fn failed_streamed_import_releases_upload_eviction_pin() {
+        let store = FileStore::with_limits(4, 16 * 1024).unwrap();
+        let bad_payload = vec![0xDEu8; 4 * 1024];
+        // Fill all 4 file slots and all 16 KiB with malformed uploads whose streamed parse fails.
+        for i in 0..4 {
+            let sid = format!("bad-sess-{i}");
+            let (tok, _) = store
+                .put_from_writer::<std::io::Error>(
+                    &sid,
+                    "malformed.quire",
+                    "application/octet-stream",
+                    bad_payload.len(),
+                    |f| {
+                        f.write_all(&bad_payload)?;
+                        Ok(bad_payload.len())
+                    },
+                )
+                .expect("upload accepted");
+            let err = store.read_file_with_meta_for_session::<(), &str>(
+                &tok,
+                &sid,
+                |_| "host",
+                |_entry, _file| Err("malformed archive"),
+            );
+            assert_eq!(err, Err("malformed archive"));
+        }
+
+        // Because the failed parse attempts released their eviction pins, a new session's valid
+        // upload must evict a failed upload cleanly instead of failing with Busy.
+        let good_payload = vec![0x42u8; 4 * 1024];
+        let (tok_good, stored_good) = store
+            .put_from_writer::<std::io::Error>(
+                "good-sess",
+                "valid.epub",
+                "application/epub+zip",
+                good_payload.len(),
+                |f| {
+                    f.write_all(&good_payload)?;
+                    Ok(good_payload.len())
+                },
+            )
+            .expect("valid upload must succeed after rejected uploads release eviction pins");
+        assert_eq!(stored_good.size, good_payload.len());
+        assert!(store.get_for_session(&tok_good, "good-sess").is_some());
         store.cleanup();
     }
 }

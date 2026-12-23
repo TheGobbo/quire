@@ -397,7 +397,7 @@ pub(crate) fn prune_shared_page_resources(
     doc: &Document,
     page_id: ObjectId,
     resources_obj: &Object,
-    extra_stream_ids: &[ObjectId],
+    extra_streams: &[(Option<ObjectId>, &Stream)],
     objects: &SourceObjects,
 ) -> Option<Object> {
     let (res_opt_id, res_val) = doc.dereference(resources_obj).ok()?;
@@ -462,15 +462,14 @@ pub(crate) fn prune_shared_page_resources(
         key: root_entry.key,
         dict: root_entry.dict,
     }];
-    for &sid in extra_stream_ids {
-        if !objects.ids.contains(&sid) {
+    for &(opt_id, st) in extra_streams {
+        if let Some(sid) = opt_id
+            && !objects.ids.contains(&sid)
+        {
             return None;
         }
-        let Ok(Object::Stream(st)) = doc.get_object(sid) else {
-            return None;
-        };
         let ap_scope = state.extend_scope(&root_scope, &st.dict)?;
-        state.enqueue_stream(Some(sid), st, ap_scope)?;
+        state.enqueue_stream(opt_id, st, ap_scope)?;
     }
 
     // 3. Linear worklist closure across all reachable streams and resource scopes.
@@ -1175,5 +1174,81 @@ mod tests {
             cs.has(b"DefaultRGB"),
             "/ColorSpace including implicit /DefaultRGB must never be pruned"
         );
+    }
+
+    #[test]
+    fn pruning_preserves_page_resources_referenced_by_printable_annotations_with_partial_resources()
+    {
+        let (mut doc, font_id, unused_img_id, pages_id) = make_base_doc_with_unused_image();
+        let ink_id = doc.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Image",
+                "Width" => 4,
+                "Height" => 4,
+            },
+            vec![0xFF; 48],
+        ));
+        let ap_id = doc.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Form",
+                "BBox" => vec![0.into(), 0.into(), 100.into(), 100.into()],
+                "Resources" => Dictionary::new(),
+            },
+            b"q /Ink Do Q".to_vec(),
+        ));
+        let annot_id = doc.add_object(dictionary! {
+            "Type" => "Annot",
+            "Subtype" => "Stamp",
+            "F" => 4,
+            "Rect" => vec![10.into(), 10.into(), 110.into(), 110.into()],
+            "AP" => dictionary! { "N" => ap_id },
+        });
+        let content_id = doc.add_object(Stream::new(
+            Dictionary::new(),
+            b"BT /F1 12 Tf (BODY) Tj ET".to_vec(),
+        ));
+        let res_id = doc.add_object(dictionary! {
+            "Font" => dictionary! { "F1" => font_id },
+            "XObject" => dictionary! { "Ink" => ink_id, "Unused" => unused_img_id },
+        });
+        let page_id = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "Contents" => content_id,
+            "Resources" => res_id,
+            "Annots" => vec![annot_id.into()],
+        });
+        doc.objects.insert(
+            pages_id,
+            Object::Dictionary(
+                dictionary! { "Type" => "Pages", "Kids" => vec![page_id.into()], "Count" => 1 },
+            ),
+        );
+        let objects = SourceObjects::capture(&doc);
+        let ap_streams = crate::pdf::annotations::collect_annot_ap_streams(&doc, page_id, &objects)
+            .expect("indirect appearance stream collected");
+        assert_eq!(ap_streams.len(), 1);
+        let pruned = prune_shared_page_resources(
+            &doc,
+            page_id,
+            &Object::Reference(res_id),
+            &ap_streams,
+            &objects,
+        )
+        .expect("unused 6 KiB image should trigger pruning");
+        let xobjs = pruned
+            .as_dict()
+            .unwrap()
+            .get(b"XObject")
+            .unwrap()
+            .as_dict()
+            .unwrap();
+        assert!(
+            xobjs.has(b"Ink"),
+            "page image /Ink referenced by printable Stamp with empty /Resources must be retained"
+        );
+        assert!(!xobjs.has(b"Unused"));
     }
 }

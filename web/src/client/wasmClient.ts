@@ -586,10 +586,14 @@ export class WasmWorkerQuireClient implements QuireClient {
         this.spawnWorker();
       }
       const [res, saved] = await Promise.all([
-        this.rawCall<{ version: string }>('init'),
+        this.rawCall<{ version: string; importBounds?: RuntimeInfo['importBounds'] }>('init'),
         loadBrowserAssets().catch(() => []),
       ]);
-      this.info = { ...this.info, version: res.version };
+      this.info = {
+        ...this.info,
+        version: res.version,
+        ...(res.importBounds ? { importBounds: res.importBounds } : {}),
+      };
       if (this.memoryProfile !== 'balanced' || this.maxCompilePagesOverride !== null) {
         const limits: SetSessionLimitsArgs = {
           memory_profile: this.memoryProfile,

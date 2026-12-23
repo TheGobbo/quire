@@ -17,7 +17,7 @@ import {
 
 interface CombineImportModalProps {
   initialFiles: readonly File[];
-  importBounds: ImportBounds;
+  importBounds: Pick<ImportBounds, 'max_combine_files' | 'max_combine_input_bytes' | 'max_preset_json_bytes'>;
   hiddenByConfirm: boolean;
   closeCombineImport: () => void;
   importManuscripts: (files: File[], options?: CombineInput) => Promise<boolean>;
@@ -164,7 +164,7 @@ export function CombineImportDialog() {
   } = useStudioShallow((s) => ({
     pendingCombineFiles: s.pendingCombineFiles,
     pendingReplaceOpen: s.pendingReplace !== null,
-    importBounds: s.structure?.bounds.import ?? DEFAULT_IMPORT_BOUNDS,
+    importBounds: s.structure?.bounds.import ?? s.client?.info.importBounds ?? DEFAULT_IMPORT_BOUNDS,
     closeCombineImport: s.closeCombineImport,
     importManuscripts: s.importManuscripts,
   }));

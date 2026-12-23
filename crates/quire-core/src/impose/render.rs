@@ -1205,11 +1205,35 @@ fn page_to_form_xobject_in_overlay<'a>(
         add_base_form(overlay, form_stream, true)
     } else {
         let base_id = add_base_form(overlay, form_stream, false);
-        let mut xobjs = Dictionary::new();
-        xobjs.set("QBase", Object::Reference(base_id));
-        let mut ops = String::from("q /QBase Do Q\n");
-        let mut wrapper_res = Dictionary::new();
+        // Seed the wrapper Form's `/Resources` from the page's effective resources (matching
+        // `pdf.rs` reading-sample flattening) so printable annotations with empty or partial own
+        // `/Resources` still see enclosing page resources via fallback while preserving local
+        // shadowing inside the appearance stream.
+        let mut wrapper_res = overlay
+            .dereference_dict(&resources)
+            .cloned()
+            .unwrap_or_default();
+        let mut xobjs = wrapper_res
+            .get(b"XObject")
+            .ok()
+            .and_then(|obj| overlay.dereference_dict(obj))
+            .cloned()
+            .unwrap_or_default();
+        let base_name = if !xobjs.has(b"QBase") {
+            "QBase".to_string()
+        } else {
+            let mut idx = 0usize;
+            loop {
+                let candidate = format!("QBase{idx}");
+                if !xobjs.has(candidate.as_bytes()) {
+                    break candidate;
+                }
+                idx += 1;
+            }
+        };
+        xobjs.set(base_name.as_bytes(), Object::Reference(base_id));
         wrapper_res.set("XObject", Object::Dictionary(xobjs));
+        let mut ops = format!("q /{base_name} Do Q\n");
         printable_annots.paint(doc, &mut wrapper_res, &mut ops)?;
         let mut wrapper = fast_compressed_stream(Dictionary::new(), ops.into_bytes());
         wrapper.dict.set("Type", Object::Name(b"XObject".to_vec()));
@@ -1646,5 +1670,125 @@ mod tests {
         );
         let parsed = Document::load_mem(&sig1.pdf_bytes).expect("valid signature 1 PDF");
         assert_eq!(parsed.get_pages().len(), 2);
+    }
+
+    #[test]
+    fn imposed_annotation_wrapper_preserves_page_resources_for_partial_resource_appearances() {
+        // Printable Stamp annotation declares empty `/Resources <<>>` and invokes page-level
+        // `/Ink Do` alongside 16 unused images. Both full imposition and single-signature export
+        // must keep `/Ink` reachable in the wrapper Form's enclosing `/Resources`.
+        let mut doc = Document::with_version("1.5");
+        let pages_id = doc.new_object_id();
+        let ink_id = doc.add_object(Object::Stream(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Image",
+                "Width" => 4,
+                "Height" => 4,
+                "ColorSpace" => "DeviceRGB",
+                "BitsPerComponent" => 8,
+            },
+            vec![0xFF; 48],
+        )));
+        let mut xobjects = Dictionary::new();
+        xobjects.set("Ink", Object::Reference(ink_id));
+        for k in 0..16usize {
+            let uid = doc.add_object(Object::Stream(Stream::new(
+                dictionary! {
+                    "Type" => "XObject",
+                    "Subtype" => "Image",
+                    "Width" => 2,
+                    "Height" => 2,
+                    "ColorSpace" => "DeviceGray",
+                    "BitsPerComponent" => 8,
+                },
+                vec![0x80; 600],
+            )));
+            xobjects.set(format!("Unused{k}"), Object::Reference(uid));
+        }
+        let ap_id = doc.add_object(Object::Stream(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Form",
+                "BBox" => vec![0.into(), 0.into(), 100.into(), 100.into()],
+                "Resources" => Dictionary::new(),
+            },
+            b"q 100 0 0 100 0 0 cm /Ink Do Q".to_vec(),
+        )));
+        let annot_id = doc.add_object(Object::Dictionary(dictionary! {
+            "Type" => "Annot",
+            "Subtype" => "Stamp",
+            "F" => 4,
+            "Rect" => vec![20.into(), 20.into(), 120.into(), 120.into()],
+            "AP" => dictionary! { "N" => Object::Reference(ap_id) },
+        }));
+        let content_id = doc.add_object(Object::Stream(Stream::new(
+            Dictionary::new(),
+            b"q Q".to_vec(),
+        )));
+        let mut page_ids = Vec::new();
+        for idx in 0..8usize {
+            let mut pdict = dictionary! {
+                "Type" => "Page",
+                "Parent" => Object::Reference(pages_id),
+                "MediaBox" => vec![0.into(), 0.into(), 420.into(), 595.into()],
+                "Contents" => Object::Reference(content_id),
+            };
+            if idx == 0 {
+                pdict.set("Annots", vec![Object::Reference(annot_id)]);
+            }
+            page_ids.push(doc.add_object(Object::Dictionary(pdict)));
+        }
+        doc.objects.insert(
+            pages_id,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Kids" => Object::Array(page_ids.iter().copied().map(Object::Reference).collect()),
+                "Count" => 8,
+                "Resources" => dictionary! { "XObject" => Object::Dictionary(xobjects) },
+            }),
+        );
+        let catalog_id = doc.add_object(Object::Dictionary(dictionary! {
+            "Type" => "Catalog",
+            "Pages" => Object::Reference(pages_id),
+        }));
+        doc.trailer.set("Root", Object::Reference(catalog_id));
+
+        let mut raw_pdf = Vec::new();
+        doc.save_to(&mut raw_pdf).unwrap();
+        let loaded = load_pdf_for_imposition(&raw_pdf).unwrap();
+        let spec = ImpositionSpec {
+            sheets_per_signature: 1,
+            balance_signatures: false,
+            ..ImpositionSpec::default()
+        };
+
+        for sig in [None, Some(1)] {
+            let out = impose_loaded_pdf_with_options(&loaded, &spec, DEFAULT_PAPER_CALIPER_MM, sig)
+                .unwrap();
+            let parsed = Document::load_mem(&out.pdf_bytes).expect("valid imposed PDF");
+            let has_wrapper_with_ink = parsed.objects.values().any(|obj| {
+                let Ok(st) = obj.as_stream() else {
+                    return false;
+                };
+                let Ok(res) = st.dict.get(b"Resources") else {
+                    return false;
+                };
+                let Ok((_, Object::Dictionary(res_dict))) = parsed.dereference(res) else {
+                    return false;
+                };
+                let Ok(xobj) = res_dict.get(b"XObject") else {
+                    return false;
+                };
+                let Ok((_, Object::Dictionary(xdict))) = parsed.dereference(xobj) else {
+                    return false;
+                };
+                xdict.has(b"QBase") && xdict.has(b"QAnn0") && xdict.has(b"Ink")
+            });
+            assert!(
+                has_wrapper_with_ink,
+                "imposed wrapper Form must retain enclosing /Ink alongside /QBase and /QAnn0 (sig={sig:?})"
+            );
+        }
     }
 }
