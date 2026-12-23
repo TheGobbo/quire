@@ -170,6 +170,7 @@ test.describe('SEO Static Landing Page & Route Split', () => {
 
     const viewports = [
       // At 760x700 the hero is one column and the stage follows the copy below the fold.
+      { width: 1920, height: 1080, stageAboveFold: true, copyAboveFold: true },
       { width: 1366, height: 768, stageAboveFold: true, copyAboveFold: true },
       { width: 1024, height: 768, stageAboveFold: true, copyAboveFold: true },
       { width: 760, height: 700, stageAboveFold: false, copyAboveFold: false },
@@ -208,7 +209,12 @@ test.describe('SEO Static Landing Page & Route Split', () => {
           stageControls: stageEl?.querySelectorAll('button, a, input, [role="slider"], [tabindex]').length ?? 0,
           blurred,
           hasEndpaper: !!document.querySelector('.hero-band.q-ground-endpaper'),
+          masthead: box(document.querySelector('header.masthead')),
+          mastheadIn: box(document.querySelector('.masthead-in')),
           band: box(document.querySelector('.hero-band')),
+          faq: box(document.querySelector('.faq')),
+          footer: box(document.querySelector('footer.foot')),
+          footGroups: Array.from(document.querySelectorAll('footer.foot .foot-group')).map((el) => box(el)!),
           stage: box(stageEl),
           copy: ['h1', '.lead', '.note'].map((s) => box(document.querySelector(s))),
           ctas: ['landing-open-studio', 'landing-download-app'].map((id) =>
@@ -218,6 +224,33 @@ test.describe('SEO Static Landing Page & Route Split', () => {
         };
       });
       const label = `${width}x${height}`;
+
+      // The hero bench plate stays inside the content column and shares its horizontal bounds with
+      // the FAQ column and masthead, while the footer hairline spans the full viewport like masthead.
+      expect(Math.abs(layout.band!.x - layout.faq!.x), `${label}: hero band aligns with FAQ left`).toBeLessThanOrEqual(1);
+      expect(
+        Math.abs(layout.band!.right - layout.faq!.right),
+        `${label}: hero band aligns with FAQ right`,
+      ).toBeLessThanOrEqual(1);
+      expect(
+        Math.abs(layout.band!.right - layout.mastheadIn!.right),
+        `${label}: hero band aligns with masthead content right`,
+      ).toBeLessThanOrEqual(1);
+      expect(
+        Math.abs(layout.footer!.width - layout.masthead!.width),
+        `${label}: footer matches masthead width`,
+      ).toBeLessThanOrEqual(1);
+      expect(layout.footGroups, `${label}: footer splits product and project links`).toHaveLength(2);
+      expect(
+        Math.abs(layout.footGroups[0]!.x - layout.mastheadIn!.x),
+        `${label}: footer left group aligns with masthead left`,
+      ).toBeLessThanOrEqual(1);
+      if (width >= 1024) {
+        expect(
+          Math.abs(layout.footGroups[1]!.right - layout.mastheadIn!.right),
+          `${label}: footer right group aligns with masthead right`,
+        ).toBeLessThanOrEqual(1);
+      }
 
       // The spread sits above and to the left of the imposed sheet, overlapping only a corner so
       // both plates remain clearly visible and stay inside the bench band.
