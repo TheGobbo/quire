@@ -661,7 +661,7 @@ pub(crate) fn css_rule_limit_warning(source_path: &str) -> StructuredWarning {
 }
 
 /// The first token of a declaration value, lowercased, and whether it is `!important`.
-fn decl_value_token(raw: &str) -> (String, bool) {
+pub(crate) fn decl_value_token(raw: &str) -> (String, bool) {
     let lowered_full = raw.trim().to_ascii_lowercase();
     let (val_part, important) = match lowered_full.split_once('!') {
         Some((v, rest)) => (
@@ -677,15 +677,14 @@ fn decl_value_token(raw: &str) -> (String, bool) {
 /// The winning declaration of `prop` in a declaration list: a later one replaces an earlier
 /// one unless only the earlier one is `!important`.
 fn find_decl<T>(
-    declarations: &str,
+    style: &str,
     prop: &str,
     parse: impl Fn(&str) -> Option<(T, bool)>,
 ) -> Option<(T, bool)> {
-    let stripped = strip_css_comments(declarations);
+    let stripped = strip_css_comments(style);
     let mut found: Option<(T, bool)> = None;
-    for decl in stripped.split(';') {
-        if let Some((name, val)) = decl.split_once(':')
-            && name.trim().eq_ignore_ascii_case(prop)
+    for (name, val) in declarations(&stripped) {
+        if name.eq_ignore_ascii_case(prop)
             && let Some((parsed, imp)) = parse(val)
             && found.as_ref().is_none_or(|(_, prev_imp)| imp || !prev_imp)
         {
@@ -766,34 +765,17 @@ pub(crate) fn parse_display_decl(declarations: &str) -> Option<(Option<CssDispla
     })
 }
 
-/// Parses CSS inline `style="direction: rtl | ltr"` respecting `!important` cascade precedence.
+/// The direction a declaration list sets.
 pub(crate) fn parse_inline_style_direction(style: &str) -> Option<TextDirection> {
-    let stripped = strip_css_comments(style);
-    let mut found: Option<(TextDirection, bool)> = None;
-    for decl in stripped.split(';') {
-        let Some((prop, val)) = decl.split_once(':') else {
-            continue;
-        };
-        if !prop.trim().eq_ignore_ascii_case("direction") {
-            continue;
-        }
-        let lowered = val.trim().to_ascii_lowercase();
-        let (val_part, imp) = match lowered.split_once('!') {
-            Some((v, rest)) => (
-                v.trim(),
-                rest.split_whitespace().next() == Some("important"),
-            ),
-            None => (lowered.as_str(), false),
-        };
-        let dir = match val_part.split_whitespace().next().unwrap_or("") {
+    let found = find_decl(style, "direction", |raw| {
+        let (first_tok, important) = decl_value_token(raw);
+        let dir = match first_tok.as_str() {
             "rtl" => TextDirection::Rtl,
             "ltr" => TextDirection::Ltr,
-            _ => continue,
+            _ => return None,
         };
-        if found.is_none_or(|(_, prev_imp)| imp || !prev_imp) {
-            found = Some((dir, imp));
-        }
-    }
+        Some((dir, important))
+    });
     found.map(|(dir, _)| dir)
 }
 
@@ -823,37 +805,8 @@ pub(crate) fn parse_css_rules(
             break;
         }
         let sel_start = i;
-        let mut quote: Option<u8> = None;
-        while i < bytes.len() {
-            let b = bytes[i];
-            if let Some(q) = quote {
-                if b == b'\\' {
-                    i = (i + 2).min(bytes.len());
-                    continue;
-                }
-                if b == q {
-                    quote = None;
-                }
-                i += 1;
-                continue;
-            }
-            if b == b'\\' {
-                if let Some((_, next_i)) = decode_css_escape(&stripped, i + 1) {
-                    i = next_i;
-                } else {
-                    i = (i + 1).min(bytes.len());
-                }
-                continue;
-            }
-            if b == b'"' || b == b'\'' {
-                quote = Some(b);
-                i += 1;
-                continue;
-            }
-            if b == b'{' || b == b';' {
-                break;
-            }
-            i += 1;
+        while i < bytes.len() && !matches!(bytes[i], b'{' | b';') {
+            i = css_unit_end(&stripped, i);
         }
         if i >= bytes.len() {
             break;
@@ -864,31 +817,17 @@ pub(crate) fn parse_css_rules(
             continue;
         }
         let selector_list = stripped[sel_start..i].trim();
-        // Advance through the matching `{ ... }` block tracking nested braces and quoted strings.
+        // Advance through the matching `{ ... }` block.
         i += 1;
         let body_start = i;
         let mut depth = 1usize;
-        let mut body_quote: Option<u8> = None;
         while i < bytes.len() && depth > 0 {
-            let b = bytes[i];
-            if let Some(q) = body_quote {
-                if b == b'\\' {
-                    i = (i + 2).min(bytes.len());
-                    continue;
-                }
-                if b == q {
-                    body_quote = None;
-                }
-                i += 1;
-                continue;
-            }
-            match b {
-                b'"' | b'\'' => body_quote = Some(b),
+            match bytes[i] {
                 b'{' => depth += 1,
                 b'}' => depth -= 1,
                 _ => {}
             }
-            i += 1;
+            i = css_unit_end(&stripped, i);
         }
         if depth != 0 || selector_list.starts_with('@') {
             continue;
@@ -945,47 +884,18 @@ pub(crate) fn parse_css_rules(
     }
 }
 
-/// Splits a CSS selector list on unescaped top-level `,` separators while honoring `\` escapes
-/// and quoted strings (e.g., `.a\,b, .c` -> `[".a\\,b", " .c"]`).
+/// Splits a CSS selector list on its `,` separators, which an escape (`.a\,b`) or a string holds
+/// none of.
 fn split_selector_list(selector_list: &str) -> Vec<&str> {
-    let bytes = selector_list.as_bytes();
     let mut out = Vec::new();
-    let mut start = 0usize;
-    let mut i = 0usize;
-    let mut quote: Option<u8> = None;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if let Some(q) = quote {
-            if b == b'\\' {
-                i = (i + 2).min(bytes.len());
-                continue;
-            }
-            if b == q {
-                quote = None;
-            }
-            i += 1;
-            continue;
-        }
-        if b == b'\\' {
-            if let Some((_, next_i)) = decode_css_escape(selector_list, i + 1) {
-                i = next_i;
-            } else {
-                i += 1;
-            }
-            continue;
-        }
-        if b == b'"' || b == b'\'' {
-            quote = Some(b);
-            i += 1;
-            continue;
-        }
-        if b == b',' {
+    let (mut start, mut i) = (0, 0);
+    while i < selector_list.len() {
+        let end = css_unit_end(selector_list, i);
+        if selector_list.as_bytes()[i] == b',' {
             out.push(&selector_list[start..i]);
-            i += 1;
-            start = i;
-            continue;
+            start = end;
         }
-        i += 1;
+        i = end;
     }
     out.push(&selector_list[start..]);
     out
@@ -1207,45 +1117,170 @@ fn parse_selector(
     Some((ancestors, subject))
 }
 
+/// Whether `css`, a stylesheet or a declaration list, sets vertical text anywhere, inside `@media`
+/// too.
 pub(crate) fn css_declares_vertical_rl(css: &str) -> bool {
+    const PROPERTIES: &[&str] = &["writing-mode", "-epub-writing-mode", "-webkit-writing-mode"];
     let stripped = strip_css_comments(css);
-    let low = stripped.to_ascii_lowercase();
-    for decl in low.split([';', '{', '}']) {
-        if let Some((prop, val)) = decl.split_once(':') {
-            let p = prop.trim();
-            if matches!(
-                p,
-                "writing-mode" | "-epub-writing-mode" | "-webkit-writing-mode"
-            ) {
-                let first_tok = val
-                    .split_whitespace()
-                    .next()
-                    .unwrap_or("")
-                    .trim_end_matches("!important");
-                if matches!(first_tok, "vertical-rl" | "tb-rl") {
-                    return true;
+    let every_rule = Declarations {
+        rest: &stripped,
+        in_blocks: true,
+    };
+    every_rule.into_iter().any(|(name, value)| {
+        PROPERTIES.iter().any(|p| name.eq_ignore_ascii_case(p))
+            && matches!(decl_value_token(value).0.as_str(), "vertical-rl" | "tb-rl")
+    })
+}
+
+/// The declarations of a list, such as a `style` attribute or the block of a rule, each as its name
+/// and its value.
+///
+/// A `;` ends a declaration unless it is inside a string, a `url()`, or brackets. The text comes
+/// from `strip_css_comments`, so the only comments in a value are the empty ones between two tokens.
+pub(crate) fn declarations(list: &str) -> Declarations<'_> {
+    Declarations {
+        rest: list,
+        in_blocks: false,
+    }
+}
+
+pub(crate) struct Declarations<'c> {
+    rest: &'c str,
+    /// The text is a whole stylesheet, where the braces of a rule end a declaration too.
+    in_blocks: bool,
+}
+
+impl<'c> Iterator for Declarations<'c> {
+    type Item = (&'c str, &'c str);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        while !self.rest.is_empty() {
+            let text = self.rest;
+            let (mut at, mut depth, mut colon) = (0, 0usize, None);
+            while let Some(&b) = text.as_bytes().get(at) {
+                match b {
+                    b'{' | b'}' if self.in_blocks => break,
+                    b';' if depth == 0 => break,
+                    b':' if depth == 0 && colon.is_none() => colon = Some(at),
+                    b'(' | b'[' | b'{' => depth += 1,
+                    b')' | b']' | b'}' => depth = depth.saturating_sub(1),
+                    _ => {}
                 }
+                at = css_unit_end(text, at);
+            }
+            self.rest = text.get(at + 1..).unwrap_or_default();
+            if let Some(colon) = colon {
+                return Some((text[..colon].trim(), &text[colon + 1..at]));
             }
         }
+        None
     }
-    false
+}
+
+fn is_name_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_') || !b.is_ascii()
+}
+
+/// The end of the piece of `css` that starts at `at`: a whole string, comment, name with its
+/// escapes, or unquoted `url()`, or else one character. Punctuation inside one of those ends
+/// nothing around it.
+fn css_unit_end(css: &str, at: usize) -> usize {
+    let bytes = css.as_bytes();
+    let escape_end = |at: usize| decode_css_escape(css, at + 1).map_or(at + 1, |(_, end)| end);
+    match bytes[at] {
+        quote @ (b'"' | b'\'') => {
+            let mut i = at + 1;
+            while let Some(&b) = bytes.get(i) {
+                i = match b {
+                    b'\\' if css[i + 1..].starts_with("\r\n") => i + 3,
+                    b'\\' if css[i + 1..].starts_with(['\n', '\r', '\x0C']) => i + 2,
+                    b'\\' => escape_end(i),
+                    // A string without its closing quote ends with its line.
+                    b'\n' | b'\r' | b'\x0C' => return i,
+                    b if b == quote => return i + 1,
+                    _ => i + 1,
+                };
+            }
+            i
+        }
+        b'/' if css[at..].starts_with("/*") => {
+            let end = css[at + 2..].find("*/");
+            end.map_or(css.len(), |len| at + 2 + len + 2)
+        }
+        b if b == b'\\' || is_name_byte(b) => {
+            let mut i = at;
+            while let Some(&b) = bytes.get(i) {
+                i = match b {
+                    b'\\' => escape_end(i),
+                    b if is_name_byte(b) => i + 1,
+                    _ => break,
+                };
+            }
+            let is_url = css[at..i].eq_ignore_ascii_case("url") && bytes.get(i) == Some(&b'(');
+            let holds_string = || css[i + 1..].trim_start().starts_with(['"', '\'']);
+            if is_url && !holds_string() {
+                while let Some(&b) = bytes.get(i) {
+                    match b {
+                        b')' => return i + 1,
+                        b'\\' => i = escape_end(i),
+                        _ => i += 1,
+                    }
+                }
+            }
+            i
+        }
+        _ => at + 1,
+    }
 }
 
 /// `css` without its comments, copied only when it has one.
-fn strip_css_comments(css: &str) -> Cow<'_, str> {
+///
+/// A comment separates the tokens around it: `nor/**/mal` is two names, not one, and
+/// `.a/**/.b` is still one selector, as a comment is not a space. So one stays, as `/**/`, where
+/// its two sides would otherwise read as a single token.
+pub(crate) fn strip_css_comments(css: &str) -> Cow<'_, str> {
     if !css.contains("/*") {
         return Cow::Borrowed(css);
     }
     let mut out = String::with_capacity(css.len());
-    let mut rest = css;
-    while let Some(start) = rest.find("/*") {
-        out.push_str(&rest[..start]);
-        if let Some(end) = rest[start + 2..].find("*/") {
-            rest = &rest[start + 2 + end + 2..];
+    let (mut at, mut after_name) = (0, false);
+    while at < css.len() {
+        let mut end = css_unit_end(css, at);
+        if css[at..].starts_with("/*") {
+            while css[end..].starts_with("/*") {
+                end = css_unit_end(css, end);
+            }
+            if joins_token(&out, after_name, &css.as_bytes()[end..]) {
+                out.push_str(EMPTY_COMMENT);
+                after_name = false;
+            }
         } else {
-            return Cow::Owned(out);
+            out.push_str(&css[at..end]);
+            let first = css.as_bytes()[at];
+            after_name = first == b'\\' || is_name_byte(first);
         }
+        at = end;
     }
-    out.push_str(rest);
     Cow::Owned(out)
+}
+
+/// What `strip_css_comments` leaves of a comment between two tokens.
+const EMPTY_COMMENT: &str = "/**/";
+
+/// Whether `after` would go on with the last token of `before`, which is a name or a number when
+/// `after_name` says so.
+fn joins_token(before: &str, after_name: bool, after: &[u8]) -> bool {
+    let is_number = match after {
+        [b'.', next, ..] => next.is_ascii_digit(),
+        [next, ..] => next.is_ascii_digit(),
+        [] => false,
+    };
+    match after.first() {
+        None => false,
+        Some(b'*') => before.ends_with('/'),
+        Some(&next) if after_name => {
+            is_number || is_name_byte(next) || matches!(next, b'\\' | b'%' | b'(' | b'+')
+        }
+        Some(_) => is_number && before.ends_with(['+', '.']),
+    }
 }

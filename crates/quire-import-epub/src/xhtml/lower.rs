@@ -10,7 +10,8 @@
 //! flow:
 //!
 //! - A heading, list, table, or blockquote inside a list item ends the list; later items of
-//!   that list read as paragraphs.
+//!   that list read as paragraphs. After an item that is a note staying in the text, or one of an
+//!   explicit notes container, the list goes on with the next number instead.
 //! - Nested tables flatten into the cell of the outer one. Text between rows becomes
 //!   paragraphs beside the table.
 //! - A `<table>` its end tag never closed ends at the first heading, paragraph, list, rule,
@@ -42,7 +43,7 @@ use quire_core::importer::postprocess::{
 use quire_core::importer::zip_io::resolve_href;
 use quire_core::model::{Block, Inline, LastLineMeasure, OrderedListStyle, TextDirection};
 
-use crate::css::{OriginId, WhiteSpace};
+use crate::css::{OriginId, WhiteSpace, declarations, strip_css_comments};
 
 use super::align::{
     AlignEntry, AlignSource, AncestorStack, BookCss, ComplexCssRuleCache, ComplexMatch,
@@ -53,7 +54,7 @@ use super::dom::{Dom, NodeId, ROOT};
 use super::figures::{ImageImporter, ImageSource, attach_figure_caption, format_caption_blocks};
 use super::footnotes::{
     Answered, CrossFileFootnotes, FootnoteIndex, MAX_NOTEREF_LABEL_BYTES, NamedNote, NoteDefs,
-    NotePass, ScannedDoc, TakenNote, strip_leading_note_marker,
+    NotePass, TakenNote, may_cite_note, strip_leading_note_marker,
 };
 use super::head::{Head, MAX_HTML_TITLE_BYTES, element_dir, push_bounded_utf8};
 use super::note_links::{
@@ -151,7 +152,8 @@ struct TextLine {
     has_text: bool,
     /// Images met after text on it.
     images_after_text: usize,
-    /// Images with text on both sides. They go below the text and are counted for the user.
+    /// Images with text on both sides of the same line. They go below the text and are counted for
+    /// the user.
     interrupting_images: usize,
 }
 
@@ -159,6 +161,12 @@ impl TextLine {
     fn saw_text(&mut self) {
         self.has_text = true;
         self.interrupting_images += std::mem::take(&mut self.images_after_text);
+    }
+
+    /// The line ended. Images at its end interrupt nothing, whatever the next line holds.
+    fn end(&mut self) {
+        self.has_text = false;
+        self.images_after_text = 0;
     }
 
     /// `count` images arrived. On a line of their own they interrupt nothing.
@@ -740,6 +748,9 @@ struct Entered {
     display_block: bool,
     wrappers: Wrappers,
     pre: Option<Pre>,
+    /// The number of the list item that the element is, when the list goes on after it whatever it
+    /// holds.
+    resumed_item: Option<u32>,
     /// `Lowerer::shown` before the element.
     shown_before: usize,
 }
@@ -905,6 +916,12 @@ impl Lowerer<'_, '_> {
         }
         let annotation = self.enter_ruby(n, ctx, &mut inner, &mut owned, sc)?;
         let (lowered, nested_table) = self.open_element(n, tag, ctx, &mut inner, &mut owned, sc)?;
+        let is_kept_note =
+            tag == Tag::Li && (ctx.in_notes || self.notes.defs.is_rich(n)) && !sc.has_table();
+        let resumed_item = sc
+            .list()
+            .filter(|_| is_kept_note)
+            .map(|list| list.state.next_ordinal);
         let pre = if resolved.is_pre_block {
             Some(self.enter_pre(n, sc)?)
         } else {
@@ -921,6 +938,7 @@ impl Lowerer<'_, '_> {
             display_block: resolved.display_block,
             wrappers,
             pre,
+            resumed_item,
             shown_before,
         }))
     }
@@ -959,6 +977,9 @@ impl Lowerer<'_, '_> {
                 self.flush_text_block()?;
             }
             self.end_tag(tag, false, &mut sc.with(&mut owned))?;
+        }
+        if let Some(item) = open.resumed_item {
+            resume_list(item, sc);
         }
         if open.display_block && self.pre_flow.is_none() {
             self.pending_line = PendingLine::default();
@@ -1912,7 +1933,7 @@ impl Lowerer<'_, '_> {
     /// The text after this starts a new line of the open run.
     fn end_line(&mut self, sc: &mut Scope<'_>) {
         if let Some(line) = self.text_line(sc) {
-            line.has_text = false;
+            line.end();
         }
     }
 
@@ -2642,7 +2663,11 @@ impl Lowerer<'_, '_> {
                     return self.plain_note_anchor(n, ctx, path, note, sc);
                 }
                 Some(NamedNote::Rich(note)) => {
-                    if is_noteref || self.note_marker(n, ctx, sc).is_some() {
+                    if is_noteref
+                        || self
+                            .note_marker(n, ctx, sc)
+                            .is_some_and(|marker| self.answers(path, note, &marker))
+                    {
                         self.cite_rich_note(path, note);
                     }
                 }
@@ -2712,7 +2737,7 @@ impl Lowerer<'_, '_> {
             }
             let is_noteref = dom.marked(n, mark::NOTEREF);
             let is_citation = is_noteref || self.notes.citations.contains_key(&n);
-            let may_cite_note = is_citation || path.to_ascii_lowercase().contains("note");
+            let may_cite_note = may_cite_note(is_citation, &path);
             if may_cite_note {
                 self.scan_note_file(&path)?;
             }
@@ -2720,7 +2745,7 @@ impl Lowerer<'_, '_> {
                 let places = places.get_or_insert_with(|| places_by_id(dom, &self.notes.places));
                 let reference = Reference {
                     source: self.input.base.file,
-                    places,
+                    place_of: &|id| places.get(id).copied(),
                     node: n,
                     citing: self.notes.citations.get(&n),
                 };
@@ -2740,21 +2765,23 @@ impl Lowerer<'_, '_> {
         let Some(cross) = self.notes.cross.as_deref_mut() else {
             return Ok(());
         };
-        if cross.has_read(target_path) {
-            return Ok(());
-        }
-        let Some(target_xhtml) = self.images.read_archive_xhtml(target_path, self.warnings)? else {
-            return Ok(());
-        };
         let mut css = BookCss {
             rules: self.input.manifest_css_rules,
             cache: self.shared_css_cache,
         };
         let base = self.input.base.beside(target_path);
-        let doc = ScannedDoc::build(&target_xhtml, base, &mut css, self.budget, self.warnings)?;
-        drop(target_xhtml);
-        cross.store(target_path, doc);
-        Ok(())
+        let source = &mut self.images.source;
+        cross.read_note_file(base, source, &mut css, self.budget, self.warnings)
+    }
+
+    /// Whether a plain link here with the text `marker` can cite `note` of the file `path`, or of
+    /// this document.
+    fn answers(&self, path: Option<&str>, note: NodeId, marker: &str) -> bool {
+        let proof = match (path, self.notes.cross.as_deref()) {
+            (Some(path), Some(cross)) => cross.proof(path, note),
+            _ => self.notes.defs.proof(note),
+        };
+        proof.is_some_and(|proof| proof.answers(marker))
     }
 
     /// A copy of `note` of the file `path`, or of this document, for a reference here.
@@ -2806,11 +2833,7 @@ impl Lowerer<'_, '_> {
         let Some(marker) = self.note_marker(n, ctx, sc) else {
             return Ok(AnchorAction::Prose);
         };
-        let def = match (path, self.notes.cross.as_deref()) {
-            (Some(path), Some(cross)) => cross.def(path, note),
-            _ => self.notes.defs.get(note),
-        };
-        if !def.is_some_and(|def| def.answers(&marker)) {
+        if !self.answers(path, note, &marker) {
             return Ok(AnchorAction::Prose);
         }
         let Some(taken) = self.take_note(path, note)? else {
@@ -2880,6 +2903,20 @@ impl Lowerer<'_, '_> {
         self.counts.notes.emptied = emptied;
         Ok((sections, self.counts))
     }
+}
+
+/// Opens the list around `item` again when something in that item ended it: a table, a heading, or
+/// another list. The next item takes the next number, whether `item` left one in the list or not.
+fn resume_list(item: u32, sc: &mut Scope<'_>) {
+    let Some(list) = sc.list.as_deref_mut().filter(|list| !list.open) else {
+        return;
+    };
+    let next = list.state.next_ordinal.max(item.saturating_add(1));
+    *list = List::new(ListState {
+        start: list.state.ordered.then_some(next),
+        next_ordinal: next,
+        ..list.state
+    });
 }
 
 /// Where the label of note reference `n` ends when its own `</a>` never closed it, so the
@@ -2992,16 +3029,10 @@ fn parse_ordinal(raw: &str) -> Option<u32> {
 }
 
 fn inline_list_style_type(dom: &Dom, n: NodeId) -> Option<OrderedListStyle> {
-    let style_raw = dom.attr(n, "style")?;
-    for decl in style_raw.split(';') {
-        if let Some((k, v)) = decl.split_once(':')
-            && k.trim().eq_ignore_ascii_case("list-style-type")
-            && let Some(parsed) = OrderedListStyle::from_css_list_style_type(v)
-        {
-            return Some(parsed);
-        }
-    }
-    None
+    let style = strip_css_comments(dom.attr(n, "style")?);
+    declarations(&style)
+        .filter(|(name, _)| name.eq_ignore_ascii_case("list-style-type"))
+        .find_map(|(_, value)| OrderedListStyle::from_css_list_style_type(value))
 }
 
 /// Ends the line of `run`. A space at the end of the line goes, as a reader drops it.

@@ -2137,7 +2137,7 @@
   "warn.epubMissingImage": "Image \"{image}\" referenced in \"{path}\" is missing or cannot be read offline.",
   "warn.epubRemoteSpineItemOmitted": "EPUB reading-order item \"{idref}\" references external resource \"{url}\", which is not fetched offline and was skipped.",
   "warn.epubComplexCssBudgetReached": "Complex CSS selectors in \"{path}\" reached the safety limit; for the remaining elements, rules that combine classes or name surrounding elements no longer set alignment, italics, or bold. Other styles still apply.",
-  "warn.epubCssRuleLimitReached": "The CSS rules in \"{path}\" reached the stylesheet limit; further rules were skipped, including new properties for selectors already read, so some alignment, italics, or bold may be missing. Rules already read and inline styles still apply.",
+  "warn.epubCssRuleLimitReached": "The CSS rules in \"{path}\" reached the stylesheet limit; further rules may be skipped, including new properties for selectors already read, so some alignment, italics, or bold may be missing. Rules already read and inline styles still apply.",
   "warn.epubWarningsOmitted.one": "{count} additional import warning was omitted.",
   "warn.epubWarningsOmitted.other": "{count} additional import warnings were omitted.",
   "warn.bookRtlDirectionMismatch": "Book {id} uses a right-to-left language ({lang}). Check the text and binding directions.",

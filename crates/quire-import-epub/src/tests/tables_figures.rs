@@ -284,6 +284,9 @@ fn images_inside_sentences_are_counted_in_one_notice_per_book() {
         format!("A<br/>{img}<br/>B"),
         format!("A<br/><em> </em><b>\n</b>{img}<br/>B"),
         format!(r#"A<span style="display: block">{img}</span>B"#),
+        // At the end of its line, with the next line after it.
+        format!(r#"<span style="display: block">A{img}</span>B"#),
+        format!("A{img}<br/>B"),
         format!(
             "A{}B",
             img.replace("<img ", r#"<img style="display: block" "#)
@@ -312,7 +315,9 @@ fn images_inside_sentences_are_counted_in_one_notice_per_book() {
     assert_eq!(moved(&work), [] as [usize; 0]);
     // Text on both sides of it on one line is a sentence, also after an earlier line.
     let work = import([
-        &format!("<h1>One</h1><ul><li>A<br/>B {img} C</li></ul><h2>A<br/>B {img} C</h2>"),
+        &format!(
+            "<h1>One</h1><ul><li>A {img}<br/>B {img} C</li></ul><h2>A {img}<br/>B {img} C</h2>"
+        ),
         "<h1>Two</h1>",
     ]);
     assert_eq!(moved(&work), [2]);

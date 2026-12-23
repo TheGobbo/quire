@@ -22,24 +22,29 @@ use quire_core::policy::MAX_CACHED_NOTE_DOM_BYTES;
 
 use super::align::{BookCss, FontScope, FontWalk, Sheets};
 use super::dom::{Built, Dom, NodeId, ROOT};
+use super::figures::ImageSource;
 use super::note_links::{
-    self, Back, Citing, DocBase, Evidence, LinkTarget, MAX_BACKLINKS, NoteBlock, NoteLinks,
-    NoteProof, Place, Reference, find_by_fragment, is_return_text, link_target, marker_key,
-    reference_marker,
+    self, Back, Citing, DocBase, Evidence, LinkTarget, MAX_BACKLINKS, NoteLinks, NoteProof, Place,
+    Reference, find_by_fragment, is_return_text, link_target, reference_marker,
 };
+use super::push_styled_text;
 use super::ruby::{RubyText, is_ruby_root};
 use super::tags::{Tag, mark};
-use super::{UnprintedNotes, push_styled_text};
+
+mod rich;
+
+pub(super) use rich::may_cite_note;
+use rich::{Cite, FarLink, NoteCites, RichNote, RichState};
 
 /// The text of a note and what is known about it.
 pub(super) struct FootnoteDef {
-    /// The marker the note starts with (`NoteBlock::marker`).
-    marker: Option<String>,
     proof: NoteProof,
     lead: Lead,
     text: NoteText,
     /// The size of the whole text, charged for every copy before it is made.
     size: NoteSize,
+    /// The rich notes that its text cites.
+    cites: NoteCites,
 }
 
 /// The marker link that opens a note, as in `<a href="#ref1">1</a> Text`.
@@ -98,14 +103,6 @@ pub(super) struct CleanNote {
 }
 
 impl FootnoteDef {
-    /// Whether a plain link with the marker `label` can cite this note: not when the note
-    /// starts with another marker.
-    pub(super) fn answers(&self, label: &str) -> bool {
-        self.marker
-            .as_deref()
-            .is_none_or(|marker| marker == marker_key(label))
-    }
-
     /// Whether the note has no note markup of its own.
     pub(super) fn is_inferred(&self) -> bool {
         !matches!(self.proof.evidence, Evidence::Markup)
@@ -134,8 +131,7 @@ impl FootnoteDef {
                 parts.capacity() * size_of::<Part>() + inlines.sum::<usize>()
             }
         };
-        let marker = self.marker.as_ref().map_or(0, String::capacity);
-        text + marker + self.proof.heap_bytes()
+        text + self.proof.heap_bytes() + self.cites.heap_bytes()
     }
 }
 
@@ -147,6 +143,12 @@ fn tree_bytes<T>(len: usize) -> usize {
         0 => 0,
         _ => (len / 5 + 1) * (11 * size_of::<T>() + LINKS),
     }
+}
+
+/// The bytes of a table of strings by their text.
+fn names_bytes<T>(table: &BTreeMap<String, T>) -> usize {
+    let names = table.keys().map(String::capacity);
+    tree_bytes::<(String, T)>(table.len()) + names.sum::<usize>()
 }
 
 /// The bytes a hash map with room for `capacity` entries takes: a byte of its own for each bucket,
@@ -176,7 +178,9 @@ pub(super) struct NoteDefs {
     defs: BTreeMap<NodeId, FootnoteDef>,
     /// The notes that read in place for what they hold (`NoteLinks::rich`). A reference to one
     /// stays text.
-    rich: BTreeMap<NodeId, NoteProof>,
+    rich: BTreeMap<NodeId, RichNote>,
+    /// Where the ids around the `NoteCites::far` links stand, for the links back to those.
+    far_places: BTreeMap<String, Place>,
 }
 
 impl NoteDefs {
@@ -193,9 +197,17 @@ impl NoteDefs {
         self.rich.contains_key(&note)
     }
 
-    fn proof(&self, note: NodeId) -> Option<&NoteProof> {
+    pub(super) fn proof(&self, note: NodeId) -> Option<&NoteProof> {
         let def = self.defs.get(&note).map(|def| &def.proof);
-        def.or_else(|| self.rich.get(&note))
+        def.or_else(|| self.rich.get(&note).map(|rich| &rich.proof))
+    }
+
+    /// Whether `note` is one for the references in its own file with the marker `label`. An
+    /// explicit `noteref` has none to compare.
+    fn answers_here(&self, note: NodeId, label: Option<&str>) -> bool {
+        self.proof(note).is_some_and(|proof| {
+            !proof.is_missing() && label.is_none_or(|label| proof.answers(label))
+        })
     }
 
     /// Whether `note` is one for the references in its own file.
@@ -211,16 +223,21 @@ impl NoteDefs {
             .retain(|_, note| defs.contains_key(note) || rich.contains_key(note));
     }
 
+    /// The bytes of the tables and of all they hold.
     fn heap_bytes(&self) -> usize {
-        let names = self.names.keys().map(String::capacity);
         let defs = self.defs.values().map(FootnoteDef::heap_bytes);
-        let rich = self.rich.values().map(NoteProof::heap_bytes);
-        tree_bytes::<(String, NodeId)>(self.names.len())
-            + names.sum::<usize>()
+        let rich = self.rich.values().map(RichNote::heap_bytes);
+        names_bytes(&self.names)
             + tree_bytes::<(NodeId, FootnoteDef)>(self.defs.len())
             + defs.sum::<usize>()
-            + tree_bytes::<(NodeId, NoteProof)>(self.rich.len())
+            + tree_bytes::<(NodeId, RichNote)>(self.rich.len())
             + rich.sum::<usize>()
+            + names_bytes(&self.far_places)
+    }
+
+    /// The bytes of the notes behind an `Rc`, its two counts included.
+    fn shared_bytes(&self) -> usize {
+        2 * size_of::<usize>() + size_of::<Self>() + self.heap_bytes()
     }
 }
 
@@ -284,9 +301,10 @@ impl ScannedDoc {
         Ok(Self { built, index })
     }
 
-    /// The bytes that go when the document does. Its notes stay with the cache.
+    /// The bytes that go when the document does. A `NoteFile` that shares its notes counts those.
     fn bytes(&self) -> usize {
-        size_of::<Self>() + self.built.dom.heap_bytes() + self.index.heap_bytes()
+        let error = self.built.error.as_ref().map_or(0, String::capacity);
+        size_of::<Self>() + self.built.dom.heap_bytes() + error + self.index.heap_bytes()
     }
 }
 
@@ -316,15 +334,11 @@ struct NoteState {
     is_taken: bool,
     /// It left the flow of its file.
     has_moved: bool,
-}
-
-/// What became of one rich note of a file.
-#[derive(Clone, Copy, Default)]
-struct RichState {
-    /// A reference names it.
-    is_cited: bool,
-    /// Its content is in the book.
-    is_printed: bool,
+    /// `reach_unprinted` followed the links in it.
+    is_reached: bool,
+    /// A link that `reach_unprinted` followed names it and has its marker, whether anything proved
+    /// it a note or not.
+    is_named: bool,
 }
 
 /// What lowering one document did with the notes in it.
@@ -373,12 +387,11 @@ impl NoteFile {
     /// keeps of them was counted before it came.
     fn most_bytes(&self) -> usize {
         let (defs, rich) = (self.notes.defs.len(), self.notes.rich.len());
-        // A rich note may also wait in `CrossFileFootnotes::unprinted`.
-        size_of::<NoteDefs>()
-            + self.notes.heap_bytes()
+        // Any note may also wait for `reach_unprinted`.
+        self.notes.shared_bytes()
             + tree_bytes::<(NodeId, NoteState)>(defs + rich)
             + tree_bytes::<(NodeId, RichState)>(rich)
-            + tree_bytes::<NodeId>(rich)
+            + tree_bytes::<NodeId>(defs + rich)
     }
 
     /// Whether a reference in another file can take `note` now. The text of a file the spine has
@@ -404,7 +417,7 @@ impl NoteFile {
     }
 
     /// Records that the spine has passed the file, and lets go of the notes that no later
-    /// reference can take.
+    /// reference can take, and of the links in those that stay, which lowering followed.
     fn finish(&mut self, pass: &NotePass) {
         self.is_printed = true;
         self.print_rich(&pass.printed_rich);
@@ -418,6 +431,10 @@ impl NoteFile {
         if let Some(notes) = Rc::get_mut(&mut self.notes) {
             let has_moved = |note| states.get(&note).is_some_and(|state| state.has_moved);
             notes.retain(|note, def| !def.is_inferred() || has_moved(note));
+            notes.rich.values_mut().for_each(RichNote::forget_links);
+            if notes.defs.values().all(|def| def.cites.far.is_empty()) {
+                notes.far_places = BTreeMap::new();
+            }
             states.retain(|&note, _| notes.proof(note).is_some());
         }
     }
@@ -461,9 +478,10 @@ pub(super) struct TakenNote {
 /// read stay for the references after it, and the built document for when the spine reaches that
 /// file, within `MAX_CACHED_NOTE_DOM_BYTES` for all of them. Whatever is to be kept is measured
 /// first: notes take the place of documents, and what still does not fit is not kept. A document
-/// built early is charged to `ZipBudget` and the content budget then; when the cache cannot keep
-/// it, a later build of the same document uses spare budgets, so every document is charged once
-/// whatever the cache kept.
+/// shares its notes with the cache, so it is kept only when they are. A document built early is
+/// charged to `ZipBudget` and the content budget then; when the cache cannot keep it, a later build
+/// of the same document uses spare budgets, so every document is charged once whatever the cache
+/// kept.
 ///
 /// Every key is a canonical archive path (`ZipIndex::canonical_path`).
 #[derive(Default)]
@@ -477,7 +495,8 @@ pub(crate) struct CrossFileFootnotes {
     cached_docs: BTreeMap<String, (usize, Box<ScannedDoc>)>,
     cached_bytes: usize,
     /// The rich notes that a reference named and nothing printed, of the files that the spine has
-    /// not passed. Those that are left after the spine are of files outside the reading order.
+    /// not passed. Those that are left after the spine are of files outside the reading order, and
+    /// `reach_unprinted` takes them.
     unprinted: BTreeMap<String, BTreeSet<NodeId>>,
     /// The rich notes kept of files whose notes the cache did not hold.
     kept_rich_unheld: usize,
@@ -504,12 +523,36 @@ impl CrossFileFootnotes {
         self.files.contains_key(path)
     }
 
+    /// Builds and indexes the document `base` names the first time a reference leads into it.
+    pub(crate) fn read_note_file(
+        &mut self,
+        base: DocBase<'_>,
+        source: &mut ImageSource<'_, '_>,
+        css: &mut BookCss<'_>,
+        budget: &mut ImportContentBudget,
+        warnings: &mut ImportWarningLog,
+    ) -> Result<(), ImportError> {
+        if !self.has_read(base.file)
+            && let Some(xhtml) = source.read_xhtml(base.file, warnings)?
+        {
+            let doc = ScannedDoc::build(&xhtml, base, css, budget, warnings)?;
+            self.store(base.file, doc);
+        }
+        Ok(())
+    }
+
     /// Takes the notes of a document built before its spine turn, and keeps the document for that
     /// turn when it fits beside what is held already.
     pub(super) fn store(&mut self, path: &str, doc: ScannedDoc) {
         self.record(path).is_charged_early = true;
-        self.hold_notes(path, NoteFile::new(Rc::clone(&doc.index.notes)));
-        let bytes = doc.bytes();
+        let notes = &doc.index.notes;
+        let mut bytes = doc.bytes();
+        if notes.names.is_empty() {
+            // No `NoteFile` keeps them, so what they take goes with the document.
+            bytes += notes.shared_bytes();
+        } else if !self.hold_notes(path, NoteFile::new(Rc::clone(notes))) {
+            return;
+        }
         if self.has_room(bytes) && !self.cached_docs.contains_key(path) {
             self.cached_bytes += bytes;
             self.cached_docs
@@ -595,10 +638,19 @@ impl CrossFileFootnotes {
         for &note in &pass.cited_rich {
             self.cite_rich(path, note);
         }
+        debug_assert!(
+            self.unprinted.is_empty(),
+            "every note after the book is known before one of them prints"
+        );
     }
 
     fn notes_of(&self, path: &str) -> Option<&NoteFile> {
         self.files.get(path)?.notes.as_ref()
+    }
+
+    /// What makes `note` of file `path` a note.
+    pub(super) fn proof(&self, path: &str, note: NodeId) -> Option<&NoteProof> {
+        self.notes_of(path)?.notes.proof(note)
     }
 
     fn notes_mut(&mut self, path: &str) -> Option<&mut NoteFile> {
@@ -635,10 +687,6 @@ impl CrossFileFootnotes {
         }
         let def = file.notes.get(note)?;
         file.is_open(note, def).then_some(NamedNote::Note(note))
-    }
-
-    pub(super) fn def(&self, path: &str, note: NodeId) -> Option<&FootnoteDef> {
-        self.notes_of(path)?.notes.get(note)
     }
 
     /// A copy of `note` of file `path` for a reference in another file. `budget` pays for every
@@ -698,13 +746,6 @@ impl CrossFileFootnotes {
                 .or_default()
                 .insert(note);
         }
-    }
-
-    /// One file that the spine never reached, with the rich notes of it that references name and
-    /// nothing printed. Each note comes once.
-    pub(crate) fn next_unprinted(&mut self) -> Option<UnprintedNotes> {
-        let (path, notes) = self.unprinted.pop_first()?;
-        Some(UnprintedNotes { path, notes })
     }
 
     /// How many rich notes that a reference names are in the book, in place.
@@ -983,6 +1024,7 @@ struct Indexer<'d, 'b> {
     base: DocBase<'b>,
     content_budget: &'b mut ImportContentBudget,
     defs: BTreeMap<NodeId, FootnoteDef>,
+    rich: BTreeMap<NodeId, RichNote>,
     /// The notes that explicit references in the text name.
     noterefs: BTreeSet<NodeId>,
     /// The plain links whose text reads as a marker, each with the note it names and its text.
@@ -1005,6 +1047,8 @@ struct NoteRefs {
 struct BodyScope {
     font: FontScope,
     table: TableScope,
+    /// The nearest rich note around the text.
+    rich: Option<NodeId>,
 }
 
 /// Where the text of an element stands in the table around it. A marker between the cells is stray
@@ -1054,6 +1098,8 @@ struct DefText {
     /// What came before it.
     parts: Vec<Part>,
     refs: Vec<NoteRef>,
+    /// The links in it that may cite a note of another file.
+    far: Vec<FarLink>,
     lead: Option<Back>,
     /// The note holds text other than whitespace, as `str::trim` and the cleanup of the finished
     /// note count it. Text reaches `buf` only through `DefText::append`, which reads only what
@@ -1140,10 +1186,13 @@ pub(super) fn index_footnotes(
     fonts: FontWalk<'_>,
     content_budget: &mut ImportContentBudget,
 ) -> Result<FootnoteIndex, ImportError> {
+    let mut links = note_links::survey(dom, base, title, content_budget)?;
+    let rich = std::mem::take(&mut links.rich).into_iter();
     let mut ix = Indexer {
         dom,
         fonts,
-        links: note_links::survey(dom, base, title, content_budget)?,
+        rich: rich.map(|(n, proof)| (n, RichNote::new(proof))).collect(),
+        links,
         base,
         content_budget,
         defs: BTreeMap::new(),
@@ -1156,6 +1205,7 @@ pub(super) fn index_footnotes(
     let Indexer {
         links,
         defs,
+        rich,
         noterefs,
         plain_refs,
         note_refs_order,
@@ -1165,13 +1215,15 @@ pub(super) fn index_footnotes(
     let notes = NoteDefs {
         names: links.names,
         defs,
-        rich: links.rich,
+        far_places: BTreeMap::new(),
+        rich,
+    };
+    let notes = NoteDefs {
+        far_places: rich::far_places(dom, &links.places, &notes),
+        ..notes
     };
     let answers = |note: NodeId, label: Option<&str>| {
-        notes.is_proven_here(note)
-            && notes
-                .get(note)
-                .is_some_and(|def| label.is_none_or(|label| def.answers(label)))
+        notes.defs.contains_key(&note) && notes.answers_here(note, label)
     };
     let mut referenced: BTreeSet<NodeId> = noterefs
         .into_iter()
@@ -1227,17 +1279,48 @@ pub(super) fn index_footnotes(
 }
 
 impl Indexer<'_, '_> {
-    /// The note of this document that link `n` names.
-    fn cited_note(&mut self, n: NodeId) -> Result<Option<NodeId>, ImportError> {
-        let Some(href) = self.dom.attr(n, "href").filter(|href| href.contains('#')) else {
+    /// The note that link `n` in the text of `scope` cites, when it is an explicit `noteref` or its
+    /// text reads as a marker.
+    fn read_link(&mut self, n: NodeId, scope: BodyScope) -> Result<Option<Cite>, ImportError> {
+        let dom = self.dom;
+        let Some(href) = dom.attr(n, "href").filter(|href| href.contains('#')) else {
             return Ok(None);
         };
         let target = link_target(href, self.base, self.content_budget)?;
-        let Some(LinkTarget::Here(fragment)) = target else {
+        let label = if dom.marked(n, mark::NOTEREF) {
+            None
+        } else if scope.table.is_between_cells() {
             return Ok(None);
+        } else {
+            let Some(text) = reference_marker(dom, n, scope.font.style.sup) else {
+                return Ok(None);
+            };
+            Some(text)
         };
-        let names = &self.links.names;
-        Ok(find_by_fragment(fragment, |id| names.get(id).copied()))
+        Ok(match target {
+            Some(LinkTarget::Here(fragment)) => {
+                let names = &self.links.names;
+                let note = find_by_fragment(fragment, |id| names.get(id).copied());
+                note.map(|note| Cite::Here((note, label)))
+            }
+            Some(LinkTarget::File { path, fragment }) if !fragment.is_empty() => {
+                Some(Cite::Far(FarLink {
+                    node: n,
+                    path,
+                    fragment: fragment.to_string(),
+                    label,
+                    citing: self.links.citations.get(&n).cloned(),
+                }))
+            }
+            _ => None,
+        })
+    }
+
+    /// Records what a link in the text of `scope` cites for the rich note around it, if any.
+    fn cite_from_rich(&mut self, scope: BodyScope, cite: &Cite) {
+        if let Some(around) = scope.rich.and_then(|n| self.rich.get_mut(&n)) {
+            around.cites.push(cite.clone());
+        }
     }
 
     fn walk_body(&mut self, n: NodeId, scope: BodyScope) -> Result<(), ImportError> {
@@ -1251,8 +1334,9 @@ impl Indexer<'_, '_> {
                 continue;
             }
             if dom.self_closed(c) {
+                // It shows nothing, so no rich note around it cites anything with it.
                 if dom.marked(c, mark::NOTEREF)
-                    && let Some(note) = self.cited_note(c)?
+                    && let Some(Cite::Here((note, _))) = self.read_link(c, scope)?
                 {
                     self.noterefs.insert(note);
                 }
@@ -1262,24 +1346,28 @@ impl Indexer<'_, '_> {
             let inner = BodyScope {
                 font,
                 table: scope.table.enter(dom, c),
+                rich: RichNote::enter(&mut self.rich, c, scope.rich),
             };
-            if let Some(block) = self.links.blocks.remove(&c) {
-                let is_proven = !block.proof.is_missing();
-                self.index_def(c, block, font.around_note())?;
+            if let Some(proof) = self.links.blocks.remove(&c) {
+                let is_proven = !proof.is_missing();
+                // What an unproven one cites is read with the text around it below.
+                let rich = scope.rich.filter(|_| is_proven);
+                self.index_def(c, proof, font.around_note(), rich)?;
                 if is_proven {
                     self.fonts.leave(entered);
                     continue;
                 }
             }
             if tag == Tag::A
-                && let Some(note) = self.cited_note(c)?
+                && let Some(cite) = self.read_link(c, scope)?
             {
-                if dom.marked(c, mark::NOTEREF) {
-                    self.noterefs.insert(note);
-                } else if !scope.table.is_between_cells()
-                    && let Some(text) = reference_marker(dom, c, scope.font.style.sup)
-                {
-                    self.plain_refs.push((note, text));
+                self.cite_from_rich(scope, &cite);
+                match cite {
+                    Cite::Here((note, None)) => {
+                        self.noterefs.insert(note);
+                    }
+                    Cite::Here((note, Some(label))) => self.plain_refs.push((note, label)),
+                    Cite::Far(_) => {}
                 }
             }
             self.walk_body(c, inner)?;
@@ -1288,21 +1376,35 @@ impl Indexer<'_, '_> {
         Ok(())
     }
 
-    /// Indexes note `n`, whose text starts in `font`. The references in a note that nothing
-    /// proves yet count where the block is read, not here.
+    /// Indexes note `n`, whose text starts in `font`, inside the rich note `rich` if any. The
+    /// references in a note that nothing proves yet count where the block is read, not here.
     fn index_def(
         &mut self,
         n: NodeId,
-        block: NoteBlock,
+        proof: NoteProof,
         font: FontScope,
+        rich: Option<NodeId>,
     ) -> Result<(), ImportError> {
-        let NoteBlock { marker, proof } = block;
         let mut def = DefText::default();
-        self.walk_def(n, font, &mut def)?;
+        let scope = BodyScope {
+            font,
+            rich,
+            ..BodyScope::default()
+        };
+        self.walk_def(n, scope, &mut def)?;
         def.end_part(None);
         let DefText {
-            parts, refs, lead, ..
+            parts,
+            refs,
+            far,
+            lead,
+            ..
         } = def;
+        let cites_rich = refs.iter().filter(|(note, _)| self.rich.contains_key(note));
+        let cites = NoteCites {
+            here: cites_rich.cloned().collect(),
+            far,
+        };
         let is_unclosed = self.dom.open_at_eof(n);
         if is_unclosed {
             self.unclosed_eof_defs = self.unclosed_eof_defs.saturating_add(1);
@@ -1333,7 +1435,6 @@ impl Indexer<'_, '_> {
         self.defs.insert(
             n,
             FootnoteDef {
-                marker,
                 proof,
                 lead: match lead {
                     None => Lead::None,
@@ -1345,6 +1446,7 @@ impl Indexer<'_, '_> {
                 },
                 text,
                 size,
+                cites,
             },
         );
         Ok(())
@@ -1353,14 +1455,14 @@ impl Indexer<'_, '_> {
     fn walk_def(
         &mut self,
         n: NodeId,
-        scope: FontScope,
+        scope: BodyScope,
         def: &mut DefText,
     ) -> Result<(), ImportError> {
         let dom = self.dom;
         for c in dom.children(n) {
             if dom.is_text(c) {
-                let budget = &mut *self.content_budget;
-                def.append(|buf| push_styled_text(buf, dom.text(c), scope.style, budget))?;
+                let (style, budget) = (scope.font.style, &mut *self.content_budget);
+                def.append(|buf| push_styled_text(buf, dom.text(c), style, budget))?;
                 continue;
             }
             if dom.pruned(c) {
@@ -1375,8 +1477,8 @@ impl Indexer<'_, '_> {
                     }
                     Tag::Hr => push_footnote_block_break(def, self.content_budget)?,
                     Tag::A if dom.marked(c, mark::NOTEREF) => {
-                        if let Some(note) = self.cited_note(c)? {
-                            def.refs.push((note, None));
+                        if let Some(Cite::Here(cited)) = self.read_link(c, scope)? {
+                            def.refs.push(cited);
                         }
                     }
                     _ => {}
@@ -1396,26 +1498,26 @@ impl Indexer<'_, '_> {
                 }
                 _ => {}
             }
-            let (font, entered) = self.fonts.enter(dom, c, scope, self.content_budget);
+            let (font, entered) = self.fonts.enter(dom, c, scope.font, self.content_budget);
+            let inner = BodyScope { font, ..scope };
             if let Some(Back {
                 is_marker: false,
                 backlink: backlink @ Some(_),
             }) = back
             {
                 def.end_part(None);
-                self.walk_def(c, font, def)?;
+                self.walk_def(c, inner, def)?;
                 def.end_part(backlink);
                 self.fonts.leave(entered);
                 continue;
             }
-            let mut plain_ref: Option<NoteRef> = None;
             if tag == Tag::A
-                && let Some(note) = self.cited_note(c)?
+                && let Some(cite) = self.read_link(c, scope)?
             {
-                if dom.marked(c, mark::NOTEREF) {
-                    def.refs.push((note, None));
-                } else if let Some(text) = reference_marker(dom, c, scope.style.sup) {
-                    plain_ref = Some((note, Some(text)));
+                self.cite_from_rich(scope, &cite);
+                match cite {
+                    Cite::Here(cited) => def.refs.push(cited),
+                    Cite::Far(link) => def.far.push(link),
                 }
             }
             if is_ruby_root(dom, c) {
@@ -1432,12 +1534,11 @@ impl Indexer<'_, '_> {
                     self.content_budget.add_inlines(1)?;
                     def.buf.push(Inline::LineBreak);
                 }
-                self.walk_def(c, font, def)?;
+                self.walk_def(c, inner, def)?;
                 if block && !tag.is_void() {
                     push_footnote_block_break(def, self.content_budget)?;
                 }
             }
-            def.refs.extend(plain_ref);
             self.fonts.leave(entered);
         }
         Ok(())
@@ -1807,6 +1908,12 @@ mod tests {
             format!(r##"<a href="{long}.xhtml#{long}">↩</a>"##).repeat(20)
         );
         let rich_links_back = links_back.replace("Note.", r#"Note.<img src="a.png"/>"#);
+        let rich_citing = |link: &str| {
+            format!(
+                r##"<aside epub:type="footnote" id="r">Rich.<img src="a.png"/>{}</aside>"##,
+                link.repeat(GROWTH / 3)
+            )
+        };
         for (what, body) in [
             (
                 "text",
@@ -1831,6 +1938,14 @@ mod tests {
             ),
             ("links back", links_back),
             ("links back of a rich note", rich_links_back),
+            (
+                "references in a rich note to one of its file",
+                rich_citing(r##"<a epub:type="noteref" href="#r">1</a>"##),
+            ),
+            (
+                "references in a rich note to another file",
+                rich_citing(r##"x<sup><a id="i" href="b2.xhtml#n">1</a></sup>"##),
+            ),
             (
                 "blocks a reference may prove",
                 format!(
@@ -1864,15 +1979,92 @@ mod tests {
 
     const FILES: usize = 14;
 
+    /// Every byte that `cross` keeps alive, counted from what it holds and not from its own sums.
+    /// The notes behind one `Rc` count once, whoever holds them.
+    fn reachable_bytes(cross: &CrossFileFootnotes) -> usize {
+        let mut counted = BTreeSet::new();
+        let mut shared = |notes: &Rc<NoteDefs>| {
+            let is_new = counted.insert(Rc::as_ptr(notes) as usize);
+            if is_new { notes.shared_bytes() } else { 0 }
+        };
+        let mut bytes = tree_bytes::<(String, FileRecord)>(cross.files.len())
+            + tree_bytes::<(String, (usize, Box<ScannedDoc>))>(cross.cached_docs.len())
+            + tree_bytes::<(String, BTreeSet<NodeId>)>(cross.unprinted.len());
+        for (path, record) in &cross.files {
+            bytes += path.capacity();
+            if let Some(file) = &record.notes {
+                bytes += shared(&file.notes)
+                    + tree_bytes::<(NodeId, NoteState)>(file.states.len())
+                    + tree_bytes::<(NodeId, RichState)>(file.rich.len());
+            }
+        }
+        for (path, (_, doc)) in &cross.cached_docs {
+            let error = doc.built.error.as_ref().map_or(0, String::capacity);
+            bytes += path.capacity()
+                + size_of::<ScannedDoc>()
+                + doc.built.dom.heap_bytes()
+                + error
+                + doc.index.heap_bytes()
+                + shared(&doc.index.notes);
+        }
+        for (path, notes) in &cross.unprinted {
+            bytes += path.capacity() + tree_bytes::<NodeId>(notes.len());
+        }
+        bytes
+    }
+
+    /// Asserts that `cross` holds no more than it counts, and counts no more than its limit.
+    fn assert_within_limit(cross: &CrossFileFootnotes) {
+        let (reachable, held) = (reachable_bytes(cross), cross.held_bytes());
+        assert!(reachable <= held, "{reachable} held against {held} counted");
+        assert!(held <= MAX_CACHED_NOTE_DOM_BYTES, "{held} counted");
+    }
+
     /// A cache that got the same `body` as `FILES` files, checked against its limit after each.
     fn filled_cache(body: &str) -> CrossFileFootnotes {
         let mut cross = CrossFileFootnotes::default();
         for i in 0..FILES {
             let path = format!("n{i:02}.xhtml");
             cross.store(&path, scan(&path, body));
-            assert!(cross.has_read(&path) && cross.held_bytes() <= MAX_CACHED_NOTE_DOM_BYTES);
+            assert!(cross.has_read(&path));
+            assert_within_limit(&cross);
         }
         cross
+    }
+
+    /// A document keeps the notes that it shares with the cache alive. So one whose notes do not fit
+    /// is not kept either, also when it would fit without them, and one without notes counts whole.
+    #[test]
+    fn a_document_is_kept_only_with_its_notes() {
+        let small_notes = (0..4_000)
+            .map(|i| format!(r##"<aside epub:type="footnote" id="i{i}">Note.</aside>"##))
+            .collect::<String>();
+        let doc = scan("d.xhtml", &small_notes);
+        let (document, notes) = (
+            doc.bytes(),
+            NoteFile::new(Rc::clone(&doc.index.notes)).most_bytes(),
+        );
+        assert!(document < notes, "{document} against {notes}");
+        // One long note leaves room for the document and not for its notes.
+        let room = (document + notes) / 2;
+        let text = "w".repeat(MAX_CACHED_NOTE_DOM_BYTES - room);
+        let long_note = format!(r##"<aside epub:type="footnote" id="n">{text}</aside>"##);
+        let mut cross = CrossFileFootnotes::default();
+        cross.store("a.xhtml", scan("a.xhtml", &long_note));
+        assert!(cross.named_note("a.xhtml", "n").is_some() && cross.cached_docs.is_empty());
+        assert!(cross.has_room(document) && !cross.has_room(notes));
+        cross.store("d.xhtml", doc);
+        assert_within_limit(&cross);
+        assert!(cross.has_read("d.xhtml") && cross.cached_docs.is_empty());
+        assert!(
+            cross.take_charged_early("d.xhtml"),
+            "its turn builds it again"
+        );
+
+        // Without notes there is nothing to share.
+        cross.store("e.xhtml", scan("e.xhtml", "<p>Prose.</p>"));
+        assert_within_limit(&cross);
+        assert!(cross.cached_docs.contains_key("e.xhtml"));
     }
 
     /// How many files of a `filled_cache` still have their document, and how many their notes.
@@ -1920,7 +2112,7 @@ mod tests {
             let cross = filled_cache(&body);
             let (docs, notes) = held(&cross);
             assert!(
-                docs < 3,
+                docs < 4,
                 "{what}: {docs} documents fit in what the notes left"
             );
             assert!((4..FILES).contains(&notes), "{what}: {notes} fit");
@@ -1969,12 +2161,12 @@ mod tests {
             }
         }
         let file = cross.notes_of("n.xhtml").expect("the notes fit");
-        let kept = size_of::<NoteDefs>()
-            + file.notes.heap_bytes()
+        let kept = file.notes.shared_bytes()
             + tree_bytes::<(NodeId, NoteState)>(file.states.len())
             + tree_bytes::<(NodeId, RichState)>(file.rich.len())
             + tree_bytes::<NodeId>(cross.unprinted["n.xhtml"].len());
         assert!(kept <= file.bytes && file.bytes <= counted);
+        assert_within_limit(&cross);
         assert_eq!(cross.note_bytes, counted);
 
         let doc = cross
@@ -1991,6 +2183,9 @@ mod tests {
             assert_eq!(cross.named_note("n.xhtml", &id).is_some(), is_kept, "{id}");
         }
         assert_eq!(cross.kept_rich_notes(), NOTES);
-        assert!(cross.next_unprinted().is_none());
+        let after_the_book = cross
+            .reach_unprinted(|_, _| Ok(()))
+            .expect("nothing to read");
+        assert!(after_the_book.is_empty());
     }
 }

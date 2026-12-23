@@ -2137,7 +2137,7 @@
   "warn.epubMissingImage": "A imagem \"{image}\" referenciada em \"{path}\" está ausente ou não pode ser lida offline.",
   "warn.epubRemoteSpineItemOmitted": "O item \"{idref}\" da ordem de leitura do EPUB aponta para o recurso externo \"{url}\", que não é baixado offline e foi ignorado.",
   "warn.epubComplexCssBudgetReached": "Os seletores CSS complexos em \"{path}\" atingiram o limite de segurança; nos elementos restantes, regras que combinam classes ou citam os elementos ao redor não definem mais alinhamento, itálico nem negrito. Os outros estilos continuam valendo.",
-  "warn.epubCssRuleLimitReached": "As regras CSS em \"{path}\" atingiram o limite da folha de estilos; as regras seguintes foram ignoradas, inclusive propriedades novas para seletores já lidos, e pode faltar algum alinhamento, itálico ou negrito. As regras já lidas e os estilos definidos no próprio elemento continuam valendo.",
+  "warn.epubCssRuleLimitReached": "As regras CSS em \"{path}\" atingiram o limite da folha de estilos; as regras seguintes podem ser ignoradas, inclusive propriedades novas para seletores já lidos, e pode faltar algum alinhamento, itálico ou negrito. As regras já lidas e os estilos definidos no próprio elemento continuam valendo.",
   "warn.epubWarningsOmitted.one": "{count} aviso adicional de importação foi omitido.",
   "warn.epubWarningsOmitted.other": "{count} avisos adicionais de importação foram omitidos.",
   "warn.bookRtlDirectionMismatch": "O idioma do livro {id} é lido da direita para a esquerda ({lang}). Confira a direção do texto e o lado da encadernação.",

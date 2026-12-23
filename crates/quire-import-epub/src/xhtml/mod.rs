@@ -62,8 +62,8 @@ impl SpineDoc {
     }
 }
 
-/// The rich notes of one file outside the reading order that references name. Nothing else of the
-/// file is in the book, so its notes are lowered on their own.
+/// The rich notes of one file outside the reading order that print after the book, none of them
+/// inside another. Nothing else of the file is in the book, so its notes are lowered on their own.
 pub(crate) struct UnprintedNotes {
     pub(crate) path: String,
     notes: BTreeSet<dom::NodeId>,

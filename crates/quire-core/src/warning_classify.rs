@@ -1675,7 +1675,7 @@ impl StructuredWarning {
         Self::new(
             WarningCode::General,
             format!(
-                "{path}: CSS rule limit reached; further stylesheet rules were skipped, including new properties for selectors already read, so some alignment, italics, or bold may be missing; rules already read and inline styles still apply"
+                "{path}: CSS rule limit reached; further stylesheet rules may be skipped, including new properties for selectors already read, so some alignment, italics, or bold may be missing; rules already read and inline styles still apply"
             ),
             Some(WarningDetail::EpubCssRuleLimitReached { path }),
         )

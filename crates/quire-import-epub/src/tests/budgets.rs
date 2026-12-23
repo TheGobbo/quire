@@ -1775,6 +1775,46 @@ fn import_time_grows_linearly_with_every_hostile_shape() {
                 )
             },
         ),
+        (
+            "empty anchors between empty sections with an id",
+            &[],
+            |n| {
+                hostile_doc(
+                    "",
+                    &format!(
+                        r#"<p>x</p>{}"#,
+                        r#"<a id="a"></a><section id="s"></section>"#.repeat(48 * n)
+                    ),
+                )
+            },
+        ),
+        ("links back to a paragraph full of pictures", &[], |n| {
+            hostile_doc(
+                "",
+                &format!(
+                    r##"<p id="p">{}</p>{}"##,
+                    r##"x<input/><sup><a href="#n">1</a></sup>"##.repeat(4 * n),
+                    r##"<p id="n"><a href="#p">2</a> Another marker.</p>"##.repeat(4 * n)
+                ),
+            )
+        }),
+        ("groups of notes in one container", &[], |n| {
+            let groups: String = (0..n)
+                .map(|i| {
+                    format!(
+                        r##"<h2>A</h2><h3>B</h3><p id="r{i}">x<a epub:type="noteref" href="#n{i}">1</a></p><h3>C</h3><aside epub:type="footnote" id="n{i}">Note.</aside>"##
+                    )
+                })
+                .collect();
+            hostile_doc(
+                "",
+                &format!(r#"<h1>Notes</h1><section epub:type="endnotes">{groups}</section>"#),
+            )
+        }),
+        ("comments between the names of a stylesheet", &[], |n| {
+            let css = format!(".a/**/b{} {{ font: x/**/y; }}", "/**/.c".repeat(8 * n));
+            hostile_doc(&format!("<style>{css}</style>"), "<p>x</p>")
+        }),
         ("font values of nothing but separators", &[], |n| {
             let value = "/,".repeat(8 * n);
             hostile_doc(
@@ -1949,6 +1989,90 @@ fn toc_parent_lookup_time_grows_linearly_with_nesting_depth() {
     }
 }
 
+fn xml_elements(budget: &budget::ImportContentBudget) -> usize {
+    let debug = format!("{budget:?}");
+    let rest = &debug[debug.find("xml_elements: ").expect("a counted field") + 14..];
+    rest[..rest.find(',').unwrap()].parse().unwrap()
+}
+
+/// However many notes a file outside the reading order prints, and however far apart the links that
+/// name them are, the file is read, built, and charged once.
+#[test]
+fn a_file_outside_the_reading_order_is_charged_once_for_all_its_notes() {
+    use quire_core::importer::{ImportContext, StructurePolicy};
+
+    const NOTES: usize = 300;
+    let page = |body: String| {
+        format!(
+            r#"<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>T</title></head><body>{body}</body></html>"#
+        )
+    };
+    // Each note names the one after it, in its own file or in the other. The same books with links
+    // that lead nowhere print the first note only.
+    let notes = |file: usize, crosses: bool, is_chain: bool| -> String {
+        (0..NOTES)
+            .filter(|i| !crosses || i % 2 == file)
+            .map(|i| {
+                let target = match crosses {
+                    true => format!("n{}.xhtml", 1 - file),
+                    false => format!("n{file}.xhtml"),
+                };
+                let id = if is_chain { i + 1 } else { NOTES + 9 };
+                format!(
+                    r##"<aside epub:type="footnote" id="n{i:03}"><pre>{i}</pre><a epub:type="noteref" href="{target}#n{id:03}">*</a></aside>"##
+                )
+            })
+            .collect()
+    };
+    let opf = r#"<?xml version="1.0"?><package version="3.0" xmlns="http://www.idpf.org/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>Chain</dc:title><dc:language>en</dc:language></metadata><manifest><item id="a" href="a.xhtml" media-type="application/xhtml+xml"/><item id="n0" href="n0.xhtml" media-type="application/xhtml+xml"/><item id="n1" href="n1.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="a"/></spine></package>"#;
+    for crosses in [false, true] {
+        let [chain, alone] = [true, false].map(|is_chain| {
+            let chapter = page(
+                r##"<p>Text<a epub:type="noteref" href="n0.xhtml#n000">1</a><a epub:type="noteref" href="n1.xhtml#x">2</a>.</p>"##.into(),
+            );
+            let files = [0, 1].map(|file| page(notes(file, crosses, is_chain)));
+            let epub = build_epub(&[
+                ("OEBPS/content.opf", opf.as_bytes()),
+                ("OEBPS/a.xhtml", chapter.as_bytes()),
+                ("OEBPS/n0.xhtml", files[0].as_bytes()),
+                ("OEBPS/n1.xhtml", files[1].as_bytes()),
+            ]);
+            let mut content_budget = budget::ImportContentBudget::new();
+            let mut zip_budget = zip_io::ZipBudget::new();
+            let work = EpubImporter
+                .import_with_context(
+                    &epub,
+                    &mut ImportContext {
+                        filename: None,
+                        structure_policy: StructurePolicy::Auto,
+                        content_budget: &mut content_budget,
+                        zip_budget: &mut zip_budget,
+                        warnings: &mut budget::ImportWarningLog::new(),
+                    },
+                )
+                .expect("the book imports");
+            let mut archive = zip::ZipArchive::new(Cursor::new(&epub)).unwrap();
+            let read: usize = (0..archive.len())
+                .map(|i| archive.by_index(i).unwrap().size() as usize)
+                .sum();
+            let charged = zip_io::ZipBudget::new().remaining_total - zip_budget.remaining_total;
+            assert_eq!(charged, read, "crosses={crosses} chain={is_chain}");
+            let printed: Vec<String> = work.tree[1..]
+                .iter()
+                .flat_map(|node| &node.blocks)
+                .filter(|b| matches!(b, Block::Preformatted { .. }))
+                .map(Block::plain_text)
+                .collect();
+            (xml_elements(&content_budget), printed)
+        });
+        assert_eq!(chain.0, alone.0, "crosses={crosses}");
+        assert_eq!(alone.1, ["0"]);
+        let mut numbers: Vec<usize> = chain.1.iter().map(|text| text.parse().unwrap()).collect();
+        numbers.sort_unstable();
+        assert_eq!(numbers, (0..NOTES).collect::<Vec<_>>(), "crosses={crosses}");
+    }
+}
+
 /// Every archive entry an import reads is charged to the archive budget once, and every XML
 /// element once, whether a document was built before its spine turn (for the TOC structure or
 /// for a note reference into it) and whether the cache of such documents could keep it. The
@@ -1994,12 +2118,6 @@ fn every_document_is_charged_once_whatever_the_early_build_cache_kept() {
             ("OEBPS/first.xhtml".into(), first.into_bytes()),
             ("OEBPS/notes.xhtml".into(), notes.into_bytes()),
         ]
-    }
-
-    fn xml_elements(budget: &budget::ImportContentBudget) -> usize {
-        let debug = format!("{budget:?}");
-        let rest = &debug[debug.find("xml_elements: ").expect("a counted field") + 14..];
-        rest[..rest.find(',').unwrap()].parse().unwrap()
     }
 
     let large = "w".repeat(quire_core::policy::MAX_CACHED_NOTE_DOM_BYTES + 1024);

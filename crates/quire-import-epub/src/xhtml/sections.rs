@@ -41,6 +41,18 @@ pub(crate) struct SectionInput<'b> {
     pub(crate) book_is_rtl: bool,
 }
 
+/// A note that left a container, as a mark between the blocks that stay.
+struct NoteMark {
+    /// The number of blocks before it.
+    at: usize,
+    note: NodeId,
+    /// A reference took it.
+    is_taken: bool,
+    /// The highest level of the headings over it that went. A heading that stays before the mark and
+    /// is of that level or below ended at the one that went, so it does not cover the note.
+    cut: Option<u8>,
+}
+
 /// One TOC-split part of an explicit `epub:type="footnotes|endnotes"` container.
 struct NotesChunk {
     blocks: Vec<Block>,
@@ -66,81 +78,115 @@ impl NotesChunk {
             fragment_split,
         }
     }
-
-    fn has_note(&self, is_wanted: impl Fn(&NodeId) -> bool) -> bool {
-        self.notes.iter().any(|(_, note)| is_wanted(note))
-    }
 }
 
 /// What the notes of an explicit container left of one of its chunks.
-#[derive(Clone, Copy, Default)]
 struct Settled {
+    blocks: Vec<Block>,
+    origins: Vec<BlockAlignOrigin>,
+    /// Its notes, where they stood among the blocks that are left.
+    notes: Vec<NoteMark>,
+    fragment_split: Option<(String, String)>,
     /// Nothing is left of the chunk, so it starts no section.
     is_dropped: bool,
-    /// A heading went with the notes under it.
-    lost_heading: bool,
+    /// How many headings went with the notes under them.
+    removed: usize,
+}
+
+impl Settled {
+    fn is_bare(&self) -> bool {
+        self.blocks.iter().all(is_rule) && self.notes.iter().all(|note| note.is_taken)
+    }
+}
+
+fn is_rule(block: &Block) -> bool {
+    matches!(block, Block::SceneBreak)
+}
+
+/// How many `blocks` there are without the rules. Only headings among them ever leave a container.
+fn count_besides_rules(blocks: &[Block]) -> usize {
+    blocks.iter().filter(|block| !is_rule(block)).count()
 }
 
 /// Takes out of the chunks of a closed container the headings that the notes `referenced` leave
 /// behind. A heading covers what follows it across chunks, as in the rest of the text (`Flow`), so
 /// the headings beside those of the notes stay with what is under them.
-fn settle_container(chunks: &mut [NotesChunk], referenced: &BTreeSet<NodeId>) -> Vec<Settled> {
-    let mut settled = vec![Settled::default(); chunks.len()];
-    let is_taken = |note: &NodeId| referenced.contains(note);
-    if !chunks.iter().any(|c| c.has_note(is_taken)) {
-        return settled;
-    }
-    let is_rule = |b: &Block| matches!(b, Block::SceneBreak);
-    let headings = |c: &NotesChunk| c.blocks.iter().filter(|b| !is_rule(b)).count();
-    let headings_before: Vec<usize> = chunks.iter().map(headings).collect();
+fn settle_container(chunks: Vec<NotesChunk>, referenced: &BTreeSet<NodeId>) -> Vec<Settled> {
     let mut flow = Flow {
-        is_container: true,
+        in_container: true,
         ..Flow::default()
     };
     // The chunk each block of `flow` is from. Blocks leave `flow` only at its end.
     let mut chunk_of = Vec::new();
-    for (i, chunk) in chunks.iter_mut().enumerate() {
+    let mut note_counts = Vec::with_capacity(chunks.len());
+    let mut settled = Vec::with_capacity(chunks.len());
+    for (i, mut chunk) in chunks.into_iter().enumerate() {
         sync_origins(&chunk.blocks, &mut chunk.origins);
-        let blocks = std::mem::take(&mut chunk.blocks);
-        let origins = std::mem::take(&mut chunk.origins);
-        let mut notes = chunk.notes.iter().peekable();
-        for (at, (block, origin)) in blocks.into_iter().zip(origins).enumerate() {
-            while let Some((_, note)) = notes.next_if(|(before, _)| *before <= at) {
-                flow.pass_note(is_taken(note));
+        note_counts.push(chunk.notes.len());
+        settled.push(Settled {
+            blocks: Vec::new(),
+            origins: Vec::new(),
+            notes: Vec::new(),
+            fragment_split: chunk.fragment_split,
+            is_dropped: false,
+            removed: count_besides_rules(&chunk.blocks),
+        });
+        let mut notes = chunk.notes.into_iter().peekable();
+        let blocks = chunk.blocks.into_iter().zip(chunk.origins);
+        for (at, (block, origin)) in blocks.enumerate() {
+            while let Some((_, note)) = notes.next_if(|&(before, _)| before <= at) {
+                flow.mark_note(note, referenced.contains(&note));
             }
             flow.append(block, origin);
             chunk_of.truncate(flow.blocks.len() - 1);
             chunk_of.push(i);
         }
         for (_, note) in notes {
-            flow.pass_note(is_taken(note));
+            flow.mark_note(note, referenced.contains(&note));
         }
     }
     flow.end();
-    let mut only_frames_notes = vec![true; chunks.len()];
+    let has_taken_notes = flow.marks.iter().any(|mark| mark.is_taken);
+    let mut only_frames_notes = vec![true; settled.len()];
     let left = flow.blocks.into_iter().zip(flow.origins);
     for (at, ((block, origin), i)) in left.zip(chunk_of).enumerate() {
         only_frames_notes[i] &= is_rule(&block) || flow.emptied.contains(&at);
-        chunks[i].blocks.push(block);
-        chunks[i].origins.push(origin);
+        settled[i].blocks.push(block);
+        settled[i].origins.push(origin);
+    }
+    // A mark never stands before the blocks that are left of an earlier chunk.
+    let mut marks = flow.marks.into_iter();
+    let mut blocks_before = 0;
+    for (chunk, count) in settled.iter_mut().zip(note_counts) {
+        let notes = marks.by_ref().take(count);
+        chunk.notes = notes
+            .map(|mark| NoteMark {
+                at: mark.at - blocks_before,
+                ..mark
+            })
+            .collect();
+        blocks_before += chunk.blocks.len();
+        chunk.removed -= count_besides_rules(&chunk.blocks);
+    }
+    if !has_taken_notes {
+        return settled;
     }
 
-    let is_bare =
-        |c: &NotesChunk| c.blocks.iter().all(is_rule) && !c.has_note(|note| !is_taken(note));
-    let is_all_bare = chunks.iter().all(is_bare);
-    for (i, chunk) in chunks.iter().enumerate() {
-        settled[i].lost_heading = headings(chunk) < headings_before[i];
-        settled[i].is_dropped = is_all_bare
-            || (is_bare(chunk) && (settled[i].lost_heading || chunk.has_note(is_taken)));
+    let is_all_bare = settled.iter().all(Settled::is_bare);
+    for chunk in &mut settled {
+        let lost_something = chunk.removed > 0 || chunk.notes.iter().any(|note| note.is_taken);
+        chunk.is_dropped = is_all_bare || (chunk.is_bare() && lost_something);
     }
     // The heading of the whole container, before the first part that the contents list names,
     // would go to the text before the container.
-    let starts_section = |i: usize| !settled[i].is_dropped && chunks[i].fragment_split.is_some();
-    if chunks[0].notes.is_empty() && only_frames_notes[0] && (1..chunks.len()).any(starts_section) {
-        settled[0] = Settled {
-            is_dropped: true,
-            lost_heading: headings_before[0] > 0,
-        };
+    let starts_section = |chunk: &Settled| !chunk.is_dropped && chunk.fragment_split.is_some();
+    if settled[0].notes.is_empty()
+        && only_frames_notes[0]
+        && settled[1..].iter().any(starts_section)
+    {
+        let first = &mut settled[0];
+        first.is_dropped = true;
+        first.removed += count_besides_rules(&first.blocks);
     }
     settled
 }
@@ -172,6 +218,8 @@ struct OpenHeading {
     at: usize,
     level: u8,
     is_notes_title: bool,
+    /// It stands in the explicit notes container that is being read, or joined to the text around it.
+    in_container: bool,
     /// A note that a reference took stood under it.
     held_notes: bool,
 }
@@ -184,7 +232,8 @@ struct OpenHeading {
 /// notes container every heading over notes counts as such a heading.
 #[derive(Default)]
 struct Flow {
-    is_container: bool,
+    /// The blocks and notes that come now are of an explicit notes container.
+    in_container: bool,
     blocks: Vec<Block>,
     origins: Vec<BlockAlignOrigin>,
     open: Vec<OpenHeading>,
@@ -196,6 +245,8 @@ struct Flow {
     notes_came_last: bool,
     /// Headings taken out with what was under them.
     removed: usize,
+    /// The notes that `mark_note` was given, in order.
+    marks: Vec<NoteMark>,
 }
 
 impl Flow {
@@ -210,11 +261,12 @@ impl Flow {
             }
         };
         if let Some(level) = level {
-            self.end_headings(level);
+            self.end_headings(|heading| heading.level >= level);
             self.open.push(OpenHeading {
                 at: self.blocks.len(),
                 level,
                 is_notes_title,
+                in_container: self.in_container,
                 held_notes: false,
             });
         }
@@ -241,17 +293,34 @@ impl Flow {
         }
     }
 
-    /// Ends the open headings of `level` and below, and takes out a heading of notes among them
-    /// that its notes left with nothing but headings under it.
-    fn end_headings(&mut self, level: u8) {
-        while let Some(heading) = self.open.pop_if(|h| h.level >= level) {
+    /// Passes `note` and keeps its place among the blocks.
+    fn mark_note(&mut self, note: NodeId, is_taken: bool) {
+        self.pass_note(is_taken);
+        self.marks.push(NoteMark {
+            at: self.blocks.len(),
+            note,
+            is_taken,
+            cut: None,
+        });
+    }
+
+    /// Ends the open headings that `ends` names, from the last one on, and takes out a heading of
+    /// notes among them that its notes left with nothing but headings under it.
+    fn end_headings(&mut self, ends: impl Fn(&OpenHeading) -> bool) {
+        while let Some(heading) = self.open.pop_if(|heading| ends(heading)) {
             if !heading.held_notes {
                 continue;
             }
-            if (heading.is_notes_title || self.is_container) && self.content_end <= heading.at {
+            if (heading.is_notes_title || heading.in_container) && self.content_end <= heading.at {
                 self.blocks.truncate(heading.at);
                 self.origins.truncate(heading.at);
                 self.emptied.split_off(&heading.at);
+                // Open headings differ in level, so a mark moves here once for each level at most.
+                let under = self.marks.iter_mut().rev();
+                for mark in under.take_while(|mark| mark.at > heading.at) {
+                    mark.at = heading.at;
+                    mark.cut = Some(heading.level);
+                }
                 self.removed += 1;
                 self.notes_came_last = true;
             } else if is_shell_block(&self.blocks[heading.at]) {
@@ -262,13 +331,49 @@ impl Flow {
 
     /// Ends every heading, and drops the rule above the notes that came last.
     fn end(&mut self) {
-        self.end_headings(0);
+        self.end_headings(|_| true);
         if self.notes_came_last {
             while matches!(self.blocks.last(), Some(Block::SceneBreak)) {
                 self.blocks.pop();
             }
             self.origins.truncate(self.blocks.len());
+            let len = self.blocks.len();
+            let after = self.marks.iter_mut().rev();
+            for mark in after.take_while(|mark| mark.at > len) {
+                mark.at = len;
+            }
         }
+    }
+
+    /// Adds what is left of a chunk of an explicit container, its blocks and its notes in the order
+    /// of the document, so each note counts for the headings that were over it.
+    fn join(&mut self, chunk: Settled) {
+        self.removed += chunk.removed;
+        self.in_container = true;
+        let mut notes = chunk.notes.into_iter().peekable();
+        let blocks = if chunk.is_dropped {
+            Vec::new()
+        } else {
+            chunk.blocks
+        };
+        for (at, (block, origin)) in blocks.into_iter().zip(chunk.origins).enumerate() {
+            while let Some(note) = notes.next_if(|note| note.at <= at) {
+                self.join_note(&note);
+            }
+            self.append(block, origin);
+        }
+        notes.for_each(|note| self.join_note(&note));
+        self.in_container = false;
+        for heading in &mut self.open {
+            heading.in_container = false;
+        }
+    }
+
+    fn join_note(&mut self, note: &NoteMark) {
+        if let Some(level) = note.cut {
+            self.end_headings(|heading| heading.in_container && heading.level >= level);
+        }
+        self.pass_note(note.is_taken);
     }
 }
 
@@ -615,17 +720,18 @@ impl Sections {
         closed_by_end_tag: bool,
         budget: &mut ImportContentBudget,
     ) -> Result<(), ImportError> {
-        let Some(NotesBuffer { mut chunks, .. }) = self.notes.take() else {
+        let Some(NotesBuffer { chunks, .. }) = self.notes.take() else {
             return Ok(());
         };
-        let settled = settle_container(&mut chunks, referenced);
-        if settled.iter().all(|s| s.is_dropped) {
+        let settled = settle_container(chunks, referenced);
+        if settled.iter().all(|chunk| chunk.is_dropped) {
             self.discarded_notes_container = true;
         }
-        for (chunk, settled) in chunks.into_iter().zip(settled) {
-            if let Some((frag_id, frag_title)) = chunk.fragment_split {
-                if settled.is_dropped {
-                    self.emptied_notes += 1;
+        for mut chunk in settled {
+            if let Some((frag_id, frag_title)) = chunk.fragment_split.take() {
+                if chunk.is_dropped {
+                    // The section goes with its heading. Any other heading in it counts too.
+                    self.emptied_notes += chunk.removed.max(1);
                     continue;
                 }
                 if !self.flow.blocks.is_empty() {
@@ -639,19 +745,11 @@ impl Sections {
                 self.discarded_notes_container = false;
                 self.matched_any_fragment = true;
             }
-            self.flow.removed += usize::from(settled.lost_heading);
-            // The headings around the container stand over its notes too.
-            for (_, note) in &chunk.notes {
-                self.flow.pass_note(referenced.contains(note));
+            if !chunk.is_dropped {
+                self.skipped_notes
+                    .extend(chunk.notes.iter().map(|note| note.note));
             }
-            if settled.is_dropped {
-                continue;
-            }
-            for (block, origin) in chunk.blocks.into_iter().zip(chunk.origins) {
-                self.flow.append(block, origin);
-            }
-            self.skipped_notes
-                .extend(chunk.notes.into_iter().map(|(_, note)| note));
+            self.flow.join(chunk);
         }
         Ok(())
     }

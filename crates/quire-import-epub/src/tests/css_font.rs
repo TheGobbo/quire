@@ -136,6 +136,52 @@ fn font_declarations_reduce_to_italic_and_bold() {
         ("font-style: italic; font: calc() serif", ON, None),
         ("font-weight: bold; font: 1em serif?", None, ON),
         ("/* font-style: italic */ font-weight: 700", None, ON),
+        // A `;` in a string, a `url()`, or brackets is part of its declaration.
+        ("font: bold 1em \"Foo;Bar\", serif", OFF, ON),
+        ("font-family: \"Foo;font-style:italic\"", None, None),
+        (
+            "font-family: 'a;font-weight:bold;b'; font-style: italic",
+            ON,
+            None,
+        ),
+        ("font-family: \"a\\\";font-style:italic\"", None, None),
+        (
+            "src: url(data:x;font-style:italic); font-weight: 700",
+            None,
+            ON,
+        ),
+        ("src: url(a/*b); font-style: italic; c: url(d*/e)", ON, None),
+        ("--a: (x;font-style:italic); font-weight: 700", None, ON),
+        (
+            "content: \"/*\"; font-style: italic; quotes: \"*/\"",
+            ON,
+            None,
+        ),
+        // A string without its closing quote ends with its line.
+        ("content: \"a\n; font-style: italic", ON, None),
+        // A comment is no part of a name or a number, and it is not a space.
+        ("font-style: italic; font-style: nor/**/mal", ON, None),
+        ("font-style: italic; font-/**/style: normal", ON, None),
+        ("font-weight: bold; font-weight: 4/* */00", None, ON),
+        ("font-weight: bold; font-weight: 40/**/.5", None, ON),
+        (
+            "font-style/**/:/**/italic/**/!/**/important/**/",
+            Some((Some(true), true)),
+            None,
+        ),
+        (
+            "font:/**/italic/**/bold/**/1em/**//**/1.4/**/serif",
+            None,
+            None,
+        ),
+        (
+            "font:/**/italic/**/bold/**/1em/**///**/1.4/**/serif",
+            ON,
+            ON,
+        ),
+        ("font: bold calc(1em/**/+/**/2px) serif", None, None),
+        ("font: bold calc(1em /* a */ + /* b */ 2px) serif", OFF, ON),
+        ("font: bold calc/**/(1em) serif", None, None),
     ] {
         assert_eq!(
             parse_font_decls(decls),
@@ -227,6 +273,22 @@ fn stylesheet_classes_style_spans_and_paragraphs() {
             ".p.p .x { font-style: normal } .p .x { font-style: italic }",
             r#"<div class="p"><p><span class="x">upright</span></p></div>"#,
             "upright",
+        ),
+        // A comment between two parts of a selector is not a space, and it joins no names.
+        (
+            ".a/**/.b { font-style: italic }",
+            r#"<p><span class="a b">both</span> <span class="a">x <span class="b">inside</span></span></p>"#,
+            "_both_ x inside",
+        ),
+        (
+            ".a/**/b { font-style: italic } .c/* , */ { font-weight: bold }",
+            r#"<p><span class="ab">one</span> <span class="c">two</span></p>"#,
+            "one *two*",
+        ),
+        (
+            ".q::before { content: \"} .z { /*\" } .z { font-style: italic }",
+            r#"<p><span class="z">after</span></p>"#,
+            "_after_",
         ),
         // The more specific rule wins whichever comes first; at equal specificity the last wins.
         (
@@ -435,6 +497,38 @@ fn a_ruby_takes_its_own_face() {
     assert_eq!(
         styled(css, "", &note),
         [format!("Text{{{expected}}}.").as_str()]
+    );
+}
+
+/// Past a cap a new selector is skipped. A selector already read can still take a new property when
+/// it combines classes, and not when it is a single class, so the warning says that rules may be
+/// skipped.
+#[test]
+fn a_known_selector_past_a_cap_takes_new_properties_only_when_it_is_complex() {
+    use crate::css::{
+        CssRules, MAX_COMPLEX_CSS_RULES, MAX_SIMPLE_CSS_RULES, OriginAllocator, parse_css_rules,
+    };
+
+    let read = |selector: fn(usize) -> String, cap: usize| {
+        let sheet: String = (0..cap)
+            .map(|i| format!("{} {{ font-style: italic }}\n", selector(i)))
+            .chain([0, cap].map(|i| format!("{} {{ font-weight: bold }}\n", selector(i))))
+            .collect();
+        let mut rules = CssRules::default();
+        parse_css_rules(&sheet, &mut rules, None, &mut OriginAllocator::new());
+        assert!(rules.take_rule_cap_reached());
+        rules
+    };
+    let simple = read(|i| format!(".c{i}"), MAX_SIMPLE_CSS_RULES);
+    assert_eq!(simple.italic.classes.len(), MAX_SIMPLE_CSS_RULES);
+    assert!(simple.bold.classes.is_empty());
+    let complex = read(|i| format!(".c{i} p"), MAX_COMPLEX_CSS_RULES);
+    let bold: Vec<usize> = (0..complex.complex_rules.len())
+        .filter(|&i| complex.complex_rules[i].bold.is_some())
+        .collect();
+    assert_eq!(
+        (complex.complex_rules.len(), bold),
+        (MAX_COMPLEX_CSS_RULES, vec![0])
     );
 }
 

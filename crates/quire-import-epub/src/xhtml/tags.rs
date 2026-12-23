@@ -5,6 +5,8 @@ use std::borrow::Cow;
 
 use quire_core::model::NodeKind;
 
+use crate::css::{decl_value_token, declarations, strip_css_comments};
+
 use super::dom::{Dom, NodeId};
 
 /// Every element the importer treats specially, in the order of `TAGS`, which is sorted by name.
@@ -792,17 +794,11 @@ fn is_hidden_element(dom: &Dom, n: NodeId) -> bool {
         }
         if k.eq_ignore_ascii_case("style") && !seen_style {
             seen_style = true;
-            let v = ascii_lowercase(value);
-            for decl in v.split(';') {
-                if let Some((prop, val)) = decl.split_once(':')
-                    && prop.trim() == "display"
-                    && val
-                        .split_whitespace()
-                        .next()
-                        .is_some_and(|tok| tok == "none" || tok == "none!important")
-                {
-                    return true;
-                }
+            let is_none = |(name, value): (&str, &str)| {
+                name.eq_ignore_ascii_case("display") && decl_value_token(value).0 == "none"
+            };
+            if declarations(&strip_css_comments(value)).any(is_none) {
+                return true;
             }
         }
     }

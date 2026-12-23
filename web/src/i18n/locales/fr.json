@@ -2137,7 +2137,7 @@
   "warn.epubMissingImage": "L’image « {image} » référencée dans « {path} » est absente ou illisible hors ligne.",
   "warn.epubRemoteSpineItemOmitted": "L’élément « {idref} » de l’ordre de lecture EPUB renvoie à la ressource externe « {url} », qui n’est pas téléchargée hors ligne et a été ignorée.",
   "warn.epubComplexCssBudgetReached": "Les sélecteurs CSS complexes dans « {path} » ont atteint la limite de sécurité ; pour les éléments suivants, les règles qui combinent des classes ou nomment les éléments englobants ne définissent plus l’alignement, l’italique ni le gras. Les autres styles s’appliquent toujours.",
-  "warn.epubCssRuleLimitReached": "Les règles CSS dans « {path} » ont atteint la limite de la feuille de style ; les règles suivantes ont été ignorées, y compris les nouvelles propriétés de sélecteurs déjà lus, et il peut manquer des alignements, de l’italique ou du gras. Les règles déjà lues et les styles définis sur l’élément lui-même s’appliquent toujours.",
+  "warn.epubCssRuleLimitReached": "Les règles CSS dans « {path} » ont atteint la limite de la feuille de style ; les règles suivantes peuvent être ignorées, y compris les nouvelles propriétés de sélecteurs déjà lus, et il peut manquer des alignements, de l’italique ou du gras. Les règles déjà lues et les styles définis sur l’élément lui-même s’appliquent toujours.",
   "warn.epubWarningsOmitted.one": "{count} avertissement d’importation supplémentaire a été omis.",
   "warn.epubWarningsOmitted.other": "{count} avertissements d’importation supplémentaires ont été omis.",
   "warn.bookRtlDirectionMismatch": "La langue du livre {id} se lit de droite à gauche ({lang}). Vérifiez le sens du texte et le côté de la reliure.",

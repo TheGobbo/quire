@@ -231,32 +231,32 @@ pub(super) struct ImageImporter<'b, 'a> {
     pub(super) linked_image_targets: &'b mut HashMap<AssetId, String>,
 }
 
-impl ImageImporter<'_, '_> {
+impl ImageSource<'_, '_> {
     /// Reads and decodes a sibling XHTML/HTML archive member strictly within `zip_budget` for
     /// cross-file note resolution. Returns `Ok(None)` for non-ZIP imports, missing entries, or
     /// non-XHTML/HTML media types.
-    pub(super) fn read_archive_xhtml(
+    pub(super) fn read_xhtml(
         &mut self,
-        normalized_path: &str,
+        path: &str,
         import_warnings: &mut ImportWarningLog,
     ) -> Result<Option<String>, ImportError> {
-        let ImageSource::Zip {
+        let Self::Zip {
             archive,
             zip_index,
             zip_budget,
             manifest_by_path,
-        } = &mut self.source
+        } = self
         else {
             return Ok(None);
         };
-        if zip_index.resolve(normalized_path).is_none() {
+        if zip_index.resolve(path).is_none() {
             return Ok(None);
         }
         let is_xhtml = manifest_by_path
-            .get(normalized_path)
+            .get(path)
             .map(|mt| is_xhtml_media_type(mt))
             .unwrap_or_else(|| {
-                let lower = normalized_path.to_ascii_lowercase();
+                let lower = path.to_ascii_lowercase();
                 lower.ends_with(".xhtml")
                     || lower.ends_with(".html")
                     || lower.ends_with(".htm")
@@ -266,14 +266,12 @@ impl ImageImporter<'_, '_> {
             return Ok(None);
         }
         let mut raw = Vec::new();
-        read_zip_into(archive, zip_index, normalized_path, &mut raw, zip_budget)?;
-        Ok(Some(decode_xml_bytes(
-            &raw,
-            normalized_path,
-            import_warnings,
-        )))
+        read_zip_into(archive, zip_index, path, &mut raw, zip_budget)?;
+        Ok(Some(decode_xml_bytes(&raw, path, import_warnings)))
     }
+}
 
+impl ImageImporter<'_, '_> {
     /// Appends the image an `<img>` or SVG `<image>` element points at to `blocks`.
     pub(super) fn push_image(
         &mut self,

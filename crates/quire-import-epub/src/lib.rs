@@ -540,9 +540,26 @@ impl Importer for EpubImporter {
 
         // A file outside the reading order prints nothing of its own, so a note there that a
         // reference names and that cannot move into the text gets a place after the book. The notes
-        // of one such file can name more of them, there or in other files.
-        let mut unprinted_nodes: HashMap<String, usize> = HashMap::new();
-        while let Some(unprinted) = cross_file_footnotes.next_unprinted() {
+        // of one such file can name more of them, there or in other files, so all are known before
+        // the first one prints, and each file is lowered once.
+        let after_the_book = cross_file_footnotes.reach_unprinted(|cross, path| {
+            cross.read_note_file(
+                DocBase::of_member(path, &zip_index),
+                &mut ImageSource::Zip {
+                    archive: &mut archive,
+                    zip_index: &zip_index,
+                    zip_budget: budget,
+                    manifest_by_path: &opf.manifest_by_path,
+                },
+                &mut BookCss {
+                    rules: &css_styles.rules,
+                    cache: &mut shared_css_cache,
+                },
+                content_budget,
+                import_warnings,
+            )
+        })?;
+        for unprinted in after_the_book {
             let base = DocBase::of_member(&unprinted.path, &zip_index);
             let mut css = BookCss {
                 rules: &css_styles.rules,
@@ -588,34 +605,28 @@ impl Importer for EpubImporter {
             )?;
             images_moved_out_of_text += doc_meta.images_moved_out_of_text;
             notes += doc_meta.notes;
-            for sec in sections.into_iter().filter(|sec| !sec.blocks.is_empty()) {
-                let idx = match unprinted_nodes.get(&unprinted.path) {
-                    Some(&idx) => idx,
-                    None => {
-                        let title = if sec.title.is_empty() {
-                            "Notes".to_string()
-                        } else {
-                            sec.title
-                        };
-                        content_budget.add_nodes(1)?;
-                        content_budget.add_text_bytes(title.len())?;
-                        unprinted_nodes.insert(unprinted.path.clone(), pending_nodes.len());
-                        pending_nodes.push(PendingNode {
-                            kind: NodeKind::BackMatter,
-                            title,
-                            blocks: Vec::new(),
-                            align_origins: Vec::new(),
-                            has_quire_chapter_title: false,
-                            container_id: None,
-                            self_container_id: None,
-                            toc_entry: false,
-                        });
-                        pending_nodes.len() - 1
-                    }
-                };
-                pending_nodes[idx].blocks.extend(sec.blocks);
-                pending_nodes[idx].align_origins.extend(sec.align_origins);
+            let (mut blocks, mut align_origins) = (Vec::new(), Vec::new());
+            for sec in sections {
+                blocks.extend(sec.blocks);
+                align_origins.extend(sec.align_origins);
             }
+            if blocks.is_empty() {
+                continue;
+            }
+            content_budget.add_nodes(1)?;
+            // The notes take no title from their file, which was never part of the book. One such as
+            // "Contents" would leave them out of the default volume, and Quire labels a section
+            // without a title in the language of the book.
+            pending_nodes.push(PendingNode {
+                kind: NodeKind::BackMatter,
+                title: String::new(),
+                blocks,
+                align_origins,
+                has_quire_chapter_title: false,
+                container_id: None,
+                self_container_id: None,
+                toc_entry: false,
+            });
         }
         notes.rich = cross_file_footnotes.kept_rich_notes();
 

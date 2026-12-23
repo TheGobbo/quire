@@ -8,7 +8,7 @@
 
 use quire_core::policy::MAX_NESTING_DEPTH;
 
-use super::strip_css_comments;
+use super::{EMPTY_COMMENT, declarations, strip_css_comments};
 
 /// Whether a declaration turns italic or bold on or off, or `None` for `inherit`, with its
 /// `!important` flag.
@@ -24,19 +24,15 @@ pub(crate) struct FontDecls {
 /// The italics and boldness a declaration list sets through `font-style`, `font-weight`, and the
 /// `font` shorthand. A later declaration replaces an earlier one unless only the earlier one is
 /// `!important`.
-pub(crate) fn parse_font_decls(declarations: &str) -> FontDecls {
+pub(crate) fn parse_font_decls(style: &str) -> FontDecls {
     fn set(slot: &mut Option<FontDecl>, value: Option<bool>, important: bool) {
         if important || slot.is_none_or(|(_, earlier)| !earlier) {
             *slot = Some((value, important));
         }
     }
     let mut font = FontDecls::default();
-    let stripped = strip_css_comments(declarations);
-    for decl in stripped.split(';') {
-        let Some((name, value)) = decl.split_once(':') else {
-            continue;
-        };
-        let name = name.trim();
+    let stripped = strip_css_comments(style);
+    for (name, value) in declarations(&stripped) {
         let (is_style, is_weight) = (
             name.eq_ignore_ascii_case("font-style"),
             name.eq_ignore_ascii_case("font-weight"),
@@ -95,7 +91,10 @@ struct Cursor<'v> {
 
 impl<'v> Cursor<'v> {
     fn take(&mut self) -> Token<'v> {
-        let text = trim_space(self.rest);
+        let mut text = trim_space(self.rest);
+        while let Some(after) = text.strip_prefix(EMPTY_COMMENT) {
+            text = trim_space(after);
+        }
         let (token, len) = match text.as_bytes().first() {
             None => (Token::End, 0),
             Some(b'/') => (Token::Slash, 1),
@@ -132,13 +131,15 @@ fn trim_space(text: &str) -> &str {
     text.trim_start_matches(|c: char| c.is_ascii_whitespace())
 }
 
-/// The bytes of the string `text` opens with, its quotes included.
+/// The bytes of the string `text` opens with, its quotes included. A line break ends no string that
+/// it does not leave open.
 fn quoted_len(text: &str, quote: u8) -> Option<usize> {
     let bytes = text.as_bytes();
     let mut at = 1;
     loop {
         match *bytes.get(at)? {
             b'\\' => at += 2,
+            b'\n' | b'\r' | b'\x0c' => return None,
             b if b == quote => return Some(at + 1),
             _ => at += 1,
         }
@@ -309,11 +310,18 @@ struct Math<'v> {
 }
 
 impl<'v> Math<'v> {
+    /// Skips spaces and comments, and returns whether a space was among them.
     fn skip_space(&mut self) -> bool {
-        let text = trim_space(self.rest);
-        let skipped = text.len() < self.rest.len();
-        self.rest = text;
-        skipped
+        let mut skipped = false;
+        loop {
+            let text = trim_space(self.rest);
+            skipped |= text.len() < self.rest.len();
+            let after_comment = text.strip_prefix(EMPTY_COMMENT);
+            self.rest = after_comment.unwrap_or(text);
+            if after_comment.is_none() {
+                return skipped;
+            }
+        }
     }
 
     fn eat(&mut self, c: char) -> bool {
