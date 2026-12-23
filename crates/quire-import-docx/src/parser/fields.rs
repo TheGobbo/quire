@@ -688,9 +688,10 @@ impl OpenFields {
     /// generated paragraph tells that.
     ///
     /// A field that nothing has named yet can have what the closed ones cannot. One of Quire's that is
-    /// open takes its own parts first. If it waited for more, it would take in what the writer has next.
+    /// open takes its own parts first, and so does one that this part makes a contents list. If it waited
+    /// for more, it would take in what the writer has next.
     fn is_of_retired(&mut self, part: Part) -> bool {
-        if !self.in_generated_paragraph() {
+        if !self.in_generated_paragraph() || self.names_list_before(part) {
             return false;
         }
         let Some(top) = self.open.last_mut() else {

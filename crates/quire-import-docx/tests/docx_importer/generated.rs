@@ -1402,7 +1402,7 @@ fn docx_a_generated_field_that_breaks_in_one_without_an_owner_leaves_that_one_as
 
 /// A list that a broken field of Quire's stands in, above its name or its separator, is a list like any
 /// other. Its own end closes it, so the line after that is the writer's, whether or not the end of the
-/// broken field comes too.
+/// broken field comes too. That holds for a list that has no more than its name as well.
 #[test]
 fn docx_a_generated_list_ends_with_its_field_after_one_that_breaks_before_its_separator() {
     let title = styled("QuireGeneratedToc", &run("Contents"));
@@ -1426,6 +1426,17 @@ fn docx_a_generated_list_ends_with_its_field_after_one_that_breaks_before_its_se
                 lists.push(format!("{title}{begin}{broken}{rest}{more}"));
             }
         }
+        for name in ["TOC", "TOC "].map(name_of_field) {
+            for named in [
+                line(&name),
+                line(&format!("{name}{SEPARATE}")),
+                format!("{}{}", line(&name), line(SEPARATE)),
+                format!("{}{}", line(&name), own(SEPARATE)),
+                format!("{}{}{more}", line(&name), own(&first)),
+            ] {
+                lists.push(format!("{title}{}{broken}{named}", line(BEGIN)));
+            }
+        }
     }
     let own_line = line(&run("A line of the writer"));
     let after = format!("{own_line}{}", prose("The boat came in at dawn."));
@@ -1434,11 +1445,11 @@ fn docx_a_generated_list_ends_with_its_field_after_one_that_breaks_before_its_se
             assert_same_book(&format!("{list}{end}{after}"), &after, list);
         }
         for (outer, parts) in fields_of_the_writer() {
-            let before = styled("Normal", &parts[..3].concat());
             for style in ["Normal", "TOC1"] {
-                for at in [3, 4] {
-                    let text = parts[3..at].concat();
-                    let before = format!("{before}{}", styled("Normal", &text));
+                for at in [2, 3, 4] {
+                    let (open, text) = parts[..at].split_at(at.min(3));
+                    let before = [open, text].map(|parts| styled("Normal", &parts.concat()));
+                    let before = before.concat();
                     let rest = styled(style, &parts[at..].concat());
                     let clean = format!("{before}{rest}{}", prose("Kept."));
                     assert_field_is_whole(outer, &clean);
@@ -1569,13 +1580,19 @@ fn docx_generated_fields_that_break_leave_no_trace_at_any_line_of_the_writers() 
             let (open, rest) = field.split_at(1 + rng.range(field.len()));
             let at = 1 + rng.range(lines.len());
             generated[at].push_str(&styled("QuireGeneratedToc1", &open.concat()));
-            // The rest comes before the writer's next field, which would be the innermost one there.
+            // The rest comes before the writer's next field, which would be the innermost one there. It
+            // does not come between the pieces of `TOCX`: the first one is the name of a list, which
+            // would have the end that comes next.
             let until = (at..lines.len())
                 .find(|&line| lines[line].contains(BEGIN))
                 .unwrap_or(lines.len());
             if !rest.is_empty() && rng.bool_pct(70) {
                 let at = at + rng.range(until - at + 1);
-                generated[at].push_str(&styled("QuireGeneratedToc2", &rest.concat()));
+                let splits_name =
+                    (lines.get(at)).is_some_and(|line| line.starts_with(&name_of_field("X")));
+                if !splits_name {
+                    generated[at].push_str(&styled("QuireGeneratedToc2", &rest.concat()));
+                }
             }
         }
         let title = styled("QuireGeneratedToc", &run("Contents"));
