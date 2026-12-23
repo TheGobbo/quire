@@ -114,6 +114,7 @@
   color: var(--q-ink-secondary);
   font-size: var(--q-text-xs);
   line-height: 1.45;
+  white-space: pre-line;
 }
 
 .draftNotice {

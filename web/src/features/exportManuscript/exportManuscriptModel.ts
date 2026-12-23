@@ -39,6 +39,7 @@ export interface ExportManuscriptFormState<F extends ExportChoice = ExportChoice
   bundleImages: boolean;
   includeSystemFonts: boolean;
   includeHiddenImages: boolean;
+  includeBookLayout: boolean;
 }
 
 export function resolveEffectiveScope(
@@ -61,6 +62,9 @@ export function buildExportPayload(
     payload.volume_id = state.volumeId;
   } else {
     payload.include_excluded = state.includeExcluded;
+  }
+  if (state.format === 'docx') {
+    payload.include_book_layout = state.includeBookLayout;
   }
   if (state.format === 'markdown') {
     payload.bundle_images = state.bundleImages;

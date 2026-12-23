@@ -28,6 +28,7 @@ const baseState: ExportManuscriptFormState<ExportManuscriptFormat> = {
   bundleImages: true,
   includeSystemFonts: true,
   includeHiddenImages: false,
+  includeBookLayout: false,
 };
 
 function volume(id: number): VolumeEstimate {
@@ -73,6 +74,7 @@ const PAYLOAD_FIELD: Record<string, keyof ExportManuscriptInput> = {
   volumeId: 'volume_id',
   includeExcluded: 'include_excluded',
   includeHiddenImages: 'include_hidden_images',
+  includeBookLayout: 'include_book_layout',
   bundleImages: 'bundle_images',
   includeSystemFonts: 'include_system_fonts',
 };
@@ -186,6 +188,7 @@ describe('Export Manuscript definition contract', () => {
       'export-volume-select',
       'export-opt-include-excluded',
       'export-opt-include-hidden',
+      'export-opt-book-layout',
       'export-opt-bundle-images',
       'export-opt-system-fonts',
     ]) {

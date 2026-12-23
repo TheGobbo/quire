@@ -74,7 +74,10 @@ export function FormatGuideDialog({ onOpenChange }: { onOpenChange: (open: boole
           <h4>{t('canvas.formatGuideLayout')}</h4>
           <p>{t('canvas.formatGuideLayoutDetails')}</p>
           <h4>{t('canvas.formatGuideEditable')}</h4>
-          <p>{t('canvas.formatGuideEditableDetails')}</p>
+          <p>
+            {t('canvas.formatGuideEditableDetails', { option: t('exportManuscript.includeBookLayout') })}{' '}
+            {t('exportManuscript.bookLayoutReimport')}
+          </p>
         </section>
       </div>
     </QDialog>

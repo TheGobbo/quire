@@ -2,10 +2,12 @@ import { SUPPORTED_LOCALES } from '../src/i18n/registry';
 import { expect, type Page, test } from './test';
 import { buildSampleEpub, buildSamplePdf, extractZipEntries } from './fixtures';
 import {
+  chooseExport,
   dismissVisibleNotices,
   expectBackLayerReleased,
   importEpubFromWelcome,
   importPdfFromWelcome,
+  openOptionsSection,
   openStudio,
   openTab,
   readDownloadBuffer,
@@ -225,6 +227,73 @@ test.describe('Exit Doors manuscript export (EPUB, DOCX, Markdown, Typst)', () =
     expect(readme).toContain('0.15.1');
   });
 
+  test('only an opted-in Word file contains generated pages, running heads and Contents fields', async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await openStudio(page);
+    const title = 'Two Word editions';
+    await importEpubFromWelcome(page, 'editions.epub', buildSampleEpub({ title, chapters: 2 }), title);
+    const id = (name: string) => page.getByTestId(name);
+    await openTab(page, 'design');
+    await id('btn-more-typeset-options').click();
+    await openOptionsSection(page, 'pages');
+    await id('switch-toc-enabled').click();
+    await expect(id('book-preview-toc-heading')).toBeVisible();
+    await id('typeset-craft-dialog').getByRole('button', { name: 'Close Book Options' }).click();
+
+    const layout = id('export-opt-book-layout');
+    const dialog = id('export-manuscript-dialog');
+    for (const exit of ['cancel', 'escape'] as const) {
+      await chooseExport(page, 'docx');
+      await expect(layout).not.toBeChecked();
+      await layout.click();
+      await expect(layout).toBeChecked();
+      if (exit === 'cancel') await id('export-manuscript-close').click();
+      else await page.keyboard.press('Escape');
+      await expect(dialog).toBeHidden();
+    }
+
+    for (const include of [true, false]) {
+      const submit = await chooseExport(page, 'docx');
+      await expect(layout).toHaveAccessibleName('Include book layout');
+      await expect(layout).not.toBeChecked();
+      await layout.click();
+      await expect(layout).toBeChecked();
+      if (!include) await layout.click();
+      await expect(layout).toBeChecked({ checked: include });
+      const [download] = await Promise.all([page.waitForEvent('download'), submit.click()]);
+      await expect(dialog).toBeHidden();
+      const entries = extractZipEntries(await readDownloadBuffer(download));
+      const xml = (path: string) => entries.find(({ name }) => name === path)!.data.toString('utf8');
+      const document = xml('word/document.xml');
+      expect(document).toContain('Folio 1');
+      const margins = entries.filter(({ name }) => /^word\/(header|footer)\d+\.xml$/.test(name));
+      expect(margins.some(({ name }) => name.startsWith('word/header'))).toBe(include);
+      expect(margins.some(({ data }) => data.includes(' PAGE '))).toBe(include);
+      expect(document.includes('<w:headerReference')).toBe(include);
+      expect(document.includes(' TOC ')).toBe(include);
+      expect(xml('word/settings.xml').includes('<w:updateFields')).toBe(include);
+      expect(xml('word/styles.xml').includes('QuireGeneratedHeader')).toBe(include);
+    }
+  });
+
+  test('DOCX guidance keeps the keyboard target in view on a short screen', async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await openStudio(page, { width: 844, height: 390 });
+    const title = 'A short screen';
+    await importEpubFromWelcome(page, 'screen.epub', buildSampleEpub({ title, chapters: 2 }), title);
+    await openTab(page, 'file');
+    await page.getByTestId('ribbon-export').click();
+    await page.getByTestId('export-format-epub').press('ArrowRight');
+    const card = page.getByTestId('export-format-docx');
+    await expect(card).toBeFocused();
+    await expect(card).toBeInViewport({ ratio: 1 });
+    const layout = page.getByTestId('export-opt-book-layout');
+    await layout.press('Space');
+    await expect(layout).toBeChecked();
+    await expect(layout).toBeFocused();
+    await expect(layout).toBeInViewport({ ratio: 1 });
+  });
+
   test('each new export report scrolls into the phone sheet without taking keyboard focus', async ({ page }) => {
     await page.addInitScript(() => localStorage.setItem('quire.locale', 'de'));
     await page.emulateMedia({ reducedMotion: 'reduce' });
@@ -430,6 +499,8 @@ test.describe('Format help on touch screens', () => {
       const note = id('export-manuscript-note');
       await expect(note).toContainText('PDF');
       await expect(note).toContainText('Typst');
+      const layout = id('export-opt-book-layout');
+      const layoutLabel = await layout.getAttribute('aria-label');
       const button = id('export-manuscript-format-guide');
       const guide = id('welcome-format-guide');
       for (const width of [1366, 1024, 390]) {
@@ -440,17 +511,28 @@ test.describe('Format help on touch screens', () => {
           await expect(button).toBeInViewport({ ratio: 1 });
           await expect(id('export-manuscript-submit')).toBeInViewport({ ratio: 1 });
           await expect(note).toBeInViewport({ ratio: 1 });
-          expectCleanAudit(await auditLayout(page), `export ${where}`);
+          await expect(layout).not.toBeChecked();
+          expectCleanAudit(await auditLayout(page), `clean DOCX ${where}`);
+          await layout.click();
+          await expect(layout).toBeChecked();
+          await expect(note).toContainText('LibreOffice');
+          await expect(note).toBeInViewport({ ratio: 1 });
+          await expect(layout).toBeInViewport({ ratio: 1 });
+          expectCleanAudit(await auditLayout(page), `book layout ${where}`);
           await button.click();
           await expect(guide).toBeVisible();
           await expect(guide.getByRole('heading', { level: 3 })).toHaveCount(2);
           await expect(guide).toContainText('LibreOffice');
+          await expect(guide).toContainText(layoutLabel!);
           expectCleanAudit(await auditLayout(page), `guide ${where}`);
           if (width === 390 && theme === 'dark') await page.goBack();
           else await page.keyboard.press('Escape');
           await expect(guide).toHaveCount(0);
           await expect(button).toBeFocused();
           await expect(id('export-format-docx')).toHaveAttribute('aria-checked', 'true');
+          await expect(layout).toBeChecked();
+          await layout.click();
+          await expect(note).toContainText('Typst');
         }
       }
       await page.keyboard.press('Escape');

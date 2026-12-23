@@ -24,11 +24,6 @@ record of finished work here. New features go in [docs/IDEAS.md](docs/IDEAS.md).
 - **Empty nested Parts.** Make `preview_chapter` without `page_kind` skip the same empty third-level
   Part divider that compilation omits.
 
-- **Book layout option in the Export dialog.** Core and MCP `export_manuscript` take `include_book_layout`
-  for Word files, and nothing in Studio sets it. Add the switch and its text. Say there that Word and
-  LibreOffice break pages in other places than the printed book, and that the contents get their page
-  numbers when Word updates the field.
-
 - **Print files made during a reset.** On Local Native, Studio fetches a signature PDF, the signatures ZIP, a
   test print and the calibration sheet after the engine made them. A print settings reset that commits in
   between lets the old file download under the new settings' name. Retire those renders when `resetSettings`
@@ -99,6 +94,10 @@ record of finished work here. New features go in [docs/IDEAS.md](docs/IDEAS.md).
   - Stem buckets, a resolver comment, an NBSP edge run, and the Hebrew language code.
   - Neon's four Lows: caption raw compare, empty Emphasis, edge-trim asymmetry, and duplicate picture-only
     WebP chapters that do not pair after Word.
+  - In a body table cell, a line break in a generated contents paragraph can survive DOCX re-import
+    as a stray break (`tables.rs`).
+  - Inside an `INDEX` field, a parent `TOC` instruction can interrupt a malformed `PAGE` field before
+    its separator or end. The DOCX importer can then assign a later separator or end to the wrong field.
 - **Typing in an exported Word file.** The styles of a plain manuscript file do not name the style of the next
   paragraph (`w:next`), so Enter after a chapter title starts another one. A file with the book layout has it
   for titles. The scene-break style lacks it in both files. The import then takes every paragraph in that style

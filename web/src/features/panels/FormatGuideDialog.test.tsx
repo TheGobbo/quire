@@ -79,6 +79,8 @@ async function mount(owner: 'export-manuscript' | 'replace-source' | 'settings')
     const guide = control('welcome-format-guide');
     expect(guide.textContent).toContain('Importing manuscripts');
     expect(guide.textContent).toContain('Exporting your book');
+    expect(guide.textContent).toContain('Include book layout');
+    expect(guide.textContent).toContain('On re-import');
     await escape();
     expect(store.getState().formatGuideOpen).toBe(false);
     expect(guide.isConnected).toBe(false);
@@ -91,12 +93,13 @@ async function mount(owner: 'export-manuscript' | 'replace-source' | 'settings')
 }
 
 describe('Escape closes only the Format Guide', () => {
-  it('preserves the export format and scope', async () => {
+  it('preserves the export format, scope and book layout choice', async () => {
     const { openAndDismissGuide } = await mount('export-manuscript');
     act(() => control('export-format-docx').click());
     act(() => control('export-scope-volume').click());
+    act(() => control('export-opt-book-layout').click());
     await openAndDismissGuide();
-    for (const id of ['export-format-docx', 'export-scope-volume']) {
+    for (const id of ['export-format-docx', 'export-scope-volume', 'export-opt-book-layout']) {
       expect(control(id).getAttribute('aria-checked')).toBe('true');
     }
   });

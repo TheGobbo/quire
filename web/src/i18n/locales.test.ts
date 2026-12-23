@@ -206,9 +206,25 @@ describe('translated Studio catalogs', () => {
       const section = code === 'en'
         ? 'front and back matter'
         : catalog['bookOpt.sectionBookPages'].toLocaleLowerCase(code);
-      for (const key of ['canvas.formatGuideLayoutDetails', 'exportManuscript.note.docx']) {
+      for (const key of [
+        'canvas.formatGuideLayoutDetails', 'exportManuscript.bookLayoutReimport',
+        'exportManuscript.note.docx', 'exportManuscript.note.docxLayout',
+      ]) {
         expect(catalog[key].toLocaleLowerCase(code), `${code} ${key}`).toContain(section);
       }
+    }
+  });
+
+  it('connects the DOCX option to the Format Guide and explains pagination in every locale', () => {
+    for (const [code, raw] of studio) {
+      const catalog = raw as Record<string, string>;
+      expect(catalog['canvas.formatGuideEditableDetails'], code).toContain('{option}');
+      const note = catalog['exportManuscript.note.docxLayout'];
+      for (const name of ['.docx', 'Word', 'LibreOffice', 'Affinity', 'PDF']) {
+        expect(note, code).toContain(name);
+      }
+      expect(note, code).toMatch(/ > .+ > /);
+      expect(catalog['exportManuscript.note.docx'], code).not.toContain(' > ');
     }
   });
 

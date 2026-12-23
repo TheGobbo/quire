@@ -21,6 +21,7 @@ const baseState: ExportManuscriptFormState<ExportManuscriptFormat> = {
   bundleImages: true,
   includeSystemFonts: false,
   includeHiddenImages: true,
+  includeBookLayout: true,
 };
 
 describe('Export Manuscript model', () => {
@@ -52,6 +53,7 @@ describe('Export Manuscript model', () => {
       format: 'docx',
       scope: 'volume',
       volume_id: 2,
+      include_book_layout: true,
       include_hidden_images: true,
     });
 

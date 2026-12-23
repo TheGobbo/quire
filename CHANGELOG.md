@@ -36,16 +36,19 @@ into the release tag, which is where the GitHub release notes come from.
   For imported PDFs, the Design tab is disabled, so use Print to change the paper size and page fit.
 - **Open the Format Guide** from the bookshelf, Help in Settings, the command palette, Export or
   Replace Source. It explains what Quire keeps on import. Export points to Reading PDF and Typst
-  source for the exact Spread layout and to Word for an editable manuscript.
+  source for the exact Spread layout. The guide explains both Word export options and what Quire
+  skips when you bring the manuscript back.
 - **Word export carries over your text styles.** The file requests your fonts for text, chapter titles and
   code, keeps your line spacing with no extra gap between paragraphs, and follows the widow guard. Inner and outer
   margins change sides on facing pages, and a scene break shows your own characters. Word shows your fonts
   only where they are installed.
-- **MCP `export_manuscript` can lay a Word file out as the book.** With `include_book_layout`, the `.docx` gets
-  the title, contents, added, divider and end pages, the running heads and page numbers, and the chapter
-  openings of the printed book. Replace Source leaves those pages out again, so the text comes back as from
-  the plain file. Word breaks pages in other places than the PDF, and it asks to fill in the page numbers of
-  the contents when you open the file.
+- **Include book layout in a Word export.** Studio exports a clean, editable `.docx` by default. In
+  Export, choose Word manuscript and turn on Include book layout to carry over chapter breaks,
+  running heads, page numbers, contents and the book’s title, added, divider and end pages. MCP
+  `export_manuscript` takes `include_book_layout` for the same option. Word asks to update fields on
+  opening to fill in Contents page numbers. In LibreOffice, use Tools > Update > Indexes. Editors
+  reflow the text. Export a Reading PDF for the exact page breaks in Spread. On re-import, Quire
+  skips the pages and running heads it generated.
 - **Word import keeps the paragraphs you set to the left.** Where their style is justified or centred, they
   lost that alignment when most of the document had it.
 - **Word import numbers lists and headings that use a named list style.** Those lists came in with bullets,

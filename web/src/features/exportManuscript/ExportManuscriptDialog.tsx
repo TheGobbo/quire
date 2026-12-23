@@ -1,10 +1,10 @@
-import { useMemo, useState } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { countReportWarnings } from '@/client/humanizeError';
 import { FormatGuideButton } from '@/features/panels/FormatGuideDialog';
 import { type MessageKey, useI18n } from '@/i18n';
 import type { ManuscriptDownload } from '@/state/store/types';
 import { useStudioShallow } from '@/state/studioStore';
-import { QButton, QOptionsDialog, usePhoneLayout } from '@/ui';
+import { QButton, QOptionsDialog, scrollElementIntoContainer, usePhoneLayout } from '@/ui';
 import { Download } from '@/ui/icons';
 import { buildExportManuscriptSections } from './exportManuscript.options';
 import styles from './ExportManuscript.module.css';
@@ -81,12 +81,22 @@ export function ExportManuscriptDialog() {
     bundleImages: true,
     includeSystemFonts: true,
     includeHiddenImages: false,
+    includeBookLayout: false,
   }));
   const [submitting, setSubmitting] = useState(false);
   const [reportEntry, setReportEntry] = useState<{
     gen: number;
     report: ManuscriptDownload;
   } | null>(null);
+
+  const noteRef = useRef<HTMLParagraphElement>(null);
+  useLayoutEffect(() => {
+    if (formState.format !== 'docx' || !noteRef.current) return;
+    scrollElementIntoContainer(noteRef.current);
+    // On a short screen the focused format card and the note may not fit together.
+    const focused = noteRef.current.closest('[data-q-slot="options-sheet"]')?.querySelector(':focus-visible');
+    if (focused) scrollElementIntoContainer(focused);
+  }, [formState.format, formState.includeBookLayout, isPhone]);
 
   if (!open || !structure) return null;
 
@@ -141,7 +151,9 @@ export function ExportManuscriptDialog() {
     }
   };
 
-  const noteKey = NOTE_KEY[format];
+  const noteKey = format === 'docx' && currentState.includeBookLayout
+    ? 'exportManuscript.note.docxLayout'
+    : NOTE_KEY[format];
 
   const sections = buildExportManuscriptSections({
     t,
@@ -155,7 +167,7 @@ export function ExportManuscriptDialog() {
     renderNotes: () => (
       <>
         {noteKey && (
-          <p className={styles.transparencyNote} data-testid="export-manuscript-note">
+          <p ref={noteRef} className={styles.transparencyNote} role="status" data-testid="export-manuscript-note">
             {t(noteKey)}
           </p>
         )}
