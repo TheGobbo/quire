@@ -685,6 +685,12 @@ fn an_inline_display_hides_an_element_only_when_none_wins() {
         ("display:none; display:inherit", false),
         ("display:none; display:revert", false),
         ("display:none; display:var(--shown)", false),
+        ("display:none; display:VAR( --shown, block )", false),
+        ("display:none; display:block var(--shown)", false),
+        ("display:none; display:myvar(bogus)", true),
+        ("display:none; display:-var(bogus)", true),
+        ("display:none; display:\"var(--shown)\"", true),
+        ("display:none; display:évar(bogus)", true),
         ("display:block!important; display:none", false),
         ("display:none!bogus", false),
         ("display:none!important bogus", false),
@@ -705,6 +711,155 @@ fn an_inline_display_hides_an_element_only_when_none_wins() {
             vec!["Before.", "Visible", "After."]
         };
         assert_eq!(block_texts(&blocks), expected, "{style}");
+    }
+}
+
+/// The words of a `display` value say how the element stands in the text around it: a block parts
+/// the words beside it, an inline box does not, and a box without an outer kind is what its inner
+/// one makes it. Any other value changes nothing.
+#[test]
+fn the_words_of_a_display_value_part_the_text_or_not() {
+    for (value, is_block) in [
+        ("block", true),
+        ("list-item", true),
+        ("block flow", true),
+        ("block flow-root", true),
+        ("flow-root block", true),
+        ("block flex", true),
+        ("block ruby", true),
+        ("block flow list-item", true),
+        ("list-item flow", true),
+        ("flow-root list-item", true),
+        ("inline", false),
+        ("inline flow", false),
+        ("inline flow-root", false),
+        ("inline grid", false),
+        ("table inline", false),
+        ("inline list-item", false),
+        ("inline flow list-item", false),
+        ("run-in", false),
+        ("run-in flow", false),
+        ("ruby", false),
+        ("block block", false),
+        ("block inline", false),
+        ("flex list-item", false),
+        ("block bogus", false),
+    ] {
+        let expected = if is_block {
+            "one two three"
+        } else {
+            "onetwothree"
+        };
+        let css = format!(".box {{ display: {value}; }}");
+        for (css, attr) in [
+            ("", format!(r#"style="display: {value}""#)),
+            (css.as_str(), r#"class="box""#.to_string()),
+        ] {
+            let html = format!(
+                r#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Box</title></head><body><p>one<span {attr}>two</span>three</p></body></html>"#
+            );
+            let work = import_styled_chapter(css, &html);
+            assert_eq!(
+                block_texts(&work.tree[0].blocks),
+                [expected],
+                "{attr} {css}"
+            );
+        }
+    }
+}
+
+/// `white-space` names how spaces collapse and how lines wrap in one word or in two, in any order.
+/// Both spellings of a value read alike, and one with a word too many leaves the value before it.
+#[test]
+fn both_spellings_of_white_space_read_alike() {
+    let read = |value: &str| {
+        import_chapter_blocks(&format!(
+            "<p style=\"white-space: {value}\">one  two\nthree</p>"
+        ))
+    };
+    let (normal, pre, pre_wrap, pre_line) = (
+        read("normal"),
+        read("pre"),
+        read("pre-wrap"),
+        read("pre-line"),
+    );
+    for (i, a) in [&normal, &pre, &pre_wrap, &pre_line]
+        .into_iter()
+        .enumerate()
+    {
+        for b in [&normal, &pre, &pre_wrap, &pre_line]
+            .into_iter()
+            .skip(i + 1)
+        {
+            assert_ne!(a, b);
+        }
+    }
+    for (values, expected) in [
+        (
+            &[
+                "nowrap",
+                "wrap",
+                "collapse",
+                "collapse wrap",
+                "nowrap collapse",
+                "collapse balance",
+                "pretty",
+            ][..],
+            &normal,
+        ),
+        (&["preserve nowrap", "nowrap preserve"], &pre),
+        (
+            &[
+                "preserve",
+                "preserve wrap",
+                "wrap preserve",
+                "PRESERVE STABLE",
+                "break-spaces",
+                "break-spaces nowrap",
+                "preserve/**/wrap",
+            ],
+            &pre_wrap,
+        ),
+        (
+            &[
+                "preserve-breaks",
+                "preserve-breaks nowrap",
+                "wrap preserve-breaks",
+            ],
+            &pre_line,
+        ),
+    ] {
+        for value in values {
+            assert_eq!(&read(value), expected, "{value}");
+            let important = format!("{value} !important; white-space: normal");
+            assert_eq!(&read(&important), expected, "{important}");
+        }
+    }
+    // Spaces stay, and a newline is one of them.
+    for value in ["preserve-spaces", "nowrap preserve-spaces"] {
+        assert_eq!(
+            block_texts(&read(value)),
+            ["one\u{a0} two three"],
+            "{value}"
+        );
+    }
+    for wrong in [
+        "bogus",
+        "normal wrap",
+        "pre nowrap",
+        "pre-wrap preserve",
+        "wrap nowrap",
+        "preserve collapse",
+        "preserve wrap bogus",
+        "preserve inherit",
+        "preserve wrap!bogus",
+        "",
+    ] {
+        assert_eq!(
+            read(&format!("pre-line; white-space: {wrong}")),
+            pre_line,
+            "{wrong}"
+        );
     }
 }
 

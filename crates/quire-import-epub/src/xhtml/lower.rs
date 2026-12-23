@@ -29,6 +29,7 @@
 //! line break. Newlines are held until the next visible text, so newlines at the start or end of
 //! an element add nothing, and a block boundary drops them.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 
@@ -290,6 +291,8 @@ struct ListState {
 struct List {
     open: bool,
     state: ListState,
+    /// Images stand between the items so far and the next one, which starts a list of its own.
+    split_before_next: bool,
     items: Vec<Vec<Inline>>,
     item: Option<Slot>,
     beside: Beside,
@@ -300,9 +303,31 @@ impl List {
         Self {
             open: true,
             state,
+            split_before_next: false,
             items: Vec::new(),
             item: None,
             beside: Beside::default(),
+        }
+    }
+
+    /// The last `images` blocks beside the list stood on their own after its last item, so they go
+    /// out between that item and the next.
+    fn split_at_images(&mut self, images: usize) {
+        if self.items.is_empty() {
+            return;
+        }
+        let own = self.beside.blocks.iter_mut().rev().take(images);
+        own.for_each(|(is_leading, ..)| *is_leading = false);
+        self.split_before_next = true;
+    }
+
+    /// The items so far as a finished block.
+    fn take_block(&mut self) -> Block {
+        let items = std::mem::take(&mut self.items);
+        if self.state.ordered {
+            Block::ordered_list(items, self.state.start, self.state.style)
+        } else {
+            Block::list(false, items)
         }
     }
 }
@@ -1024,8 +1049,19 @@ impl Lowerer<'_, '_> {
         match tag {
             Tag::A => match self.anchor_action(n, ctx, sc)? {
                 AnchorAction::Note => {
-                    let lowered = unclosed_label_end(dom, n).map_or(Lowered::None, Lowered::From);
-                    return Ok((lowered, false));
+                    let is_marker = || reference_marker(dom, n, ctx.font.style.sup).is_some();
+                    let rest = unclosed_label_end(dom, n);
+                    match ctx.ruby {
+                        // The base keeps a label with more text after it in the same element.
+                        Some(RubyMode::Base) if rest.is_some() => {}
+                        Some(RubyMode::Base) => {
+                            let is_marker = is_marker();
+                            inner.ruby = Some(RubyMode::Label { is_marker });
+                        }
+                        // An annotation keeps its words, whatever they cite.
+                        Some(RubyMode::Annotation) if !is_marker() => {}
+                        _ => return Ok((rest.map_or(Lowered::None, Lowered::From), false)),
+                    }
                 }
                 AnchorAction::Link(idx) => inner.link = Some(idx),
                 AnchorAction::Prose => {}
@@ -1068,7 +1104,7 @@ impl Lowerer<'_, '_> {
             Tag::Li if !sc.has_table() => {
                 if sc.has_list() {
                     self.close_list_item(sc)?;
-                    self.apply_list_item_value(n, sc)?;
+                    self.start_list_item(n, sc)?;
                     if let Some(list) = sc.list() {
                         list.item = Some(Slot {
                             literal: dom.marked(n, mark::LITERAL),
@@ -1232,7 +1268,10 @@ impl Lowerer<'_, '_> {
         sc: &mut Scope<'_>,
     ) -> Result<(), ImportError> {
         self.budget.add_text_words(txt)?;
-        let txt = normalize_newlines(txt);
+        let mut txt = normalize_newlines(txt);
+        if ctx.white_space == WhiteSpace::PreserveSpaces {
+            txt = Cow::Owned(txt.replace(['\n', '\t'], " "));
+        }
         let mut pieces = txt.split('\n').peekable();
         let mut first = true;
         while let Some(piece) = pieces.next() {
@@ -2014,9 +2053,13 @@ impl Lowerer<'_, '_> {
             return Ok(());
         }
         if let Some(list) = sc.list() {
+            let images = emitted.len();
             for image in emitted {
                 list.beside
                     .push_image(list.item.as_mut(), image, on_own_line);
+            }
+            if images > 0 && list.item.is_none() {
+                list.split_at_images(images);
             }
             return Ok(());
         }
@@ -2198,32 +2241,28 @@ impl Lowerer<'_, '_> {
         }
     }
 
-    /// Applies the number of an ordered list item, when its `value` or `ListState::resume_at` sets
-    /// one: on the first item it moves the list start; on a later item that breaks the count it ends
-    /// the list so far, with what stands beside it, and starts a new one there.
-    fn apply_list_item_value(&mut self, n: NodeId, sc: &mut Scope<'_>) -> Result<(), ImportError> {
+    /// Starts item `n` of the open list. Its number is its `value`, else `ListState::resume_at`, else
+    /// the next one. The first item gives the list its start. A later one that breaks the count, or
+    /// that follows images of their own, ends the list so far, with what stands beside it, and
+    /// starts a new one with its number.
+    fn start_list_item(&mut self, n: NodeId, sc: &mut Scope<'_>) -> Result<(), ImportError> {
         let Some(list) = sc.list() else {
             return Ok(());
         };
-        if !list.state.ordered {
-            return Ok(());
-        }
+        let follows_images = std::mem::take(&mut list.split_before_next);
         let resume_at = list.state.resume_at.take();
         let value = self.dom.attr(n, "value").and_then(parse_ordinal);
-        let Some(val) = value.or(resume_at) else {
-            return Ok(());
-        };
+        let next = list.state.next_ordinal;
+        let number = value.or(resume_at).filter(|_| list.state.ordered);
+        list.state.next_ordinal = number.unwrap_or(next);
         if list.items.is_empty() {
-            list.state.start = Some(val);
-        } else if val != list.state.next_ordinal {
-            let items = std::mem::take(&mut list.items);
+            list.state.start = number.or(list.state.start);
+        } else if follows_images || list.state.next_ordinal != next {
+            let block = list.take_block();
             let beside = std::mem::take(&mut list.beside);
-            let blk = Block::ordered_list(items, list.state.start, list.state.style);
-            list.state.start = Some(val);
-            list.state.next_ordinal = val;
-            return self.push_beside(beside, Some(blk));
+            list.state.start = list.state.ordered.then_some(list.state.next_ordinal);
+            return self.push_beside(beside, Some(block));
         }
-        list.state.next_ordinal = val;
         Ok(())
     }
 
@@ -2248,13 +2287,11 @@ impl Lowerer<'_, '_> {
             if list.state.ordered {
                 list.state.next_ordinal = list.state.next_ordinal.saturating_add(1);
             }
-        } else if images > 0 && list.state.ordered {
-            list.state.resume_at = Some(list.state.next_ordinal.saturating_add(1));
-            // The list breaks here, so its images go out after the items before it.
-            if !list.items.is_empty() {
-                let own = list.beside.blocks.iter_mut().rev().take(images);
-                own.for_each(|(is_leading, ..)| *is_leading = false);
+        } else if images > 0 {
+            if list.state.ordered {
+                list.state.resume_at = Some(list.state.next_ordinal.saturating_add(1));
             }
+            list.split_at_images(images);
         }
         Ok(())
     }
@@ -2271,17 +2308,10 @@ impl Lowerer<'_, '_> {
             return Ok(None);
         };
         list.open = false;
-        let items = std::mem::take(&mut list.items);
         let beside = std::mem::take(&mut list.beside);
         let state = list.state;
-        let emitted_items = !items.is_empty();
-        let block = emitted_items.then(|| {
-            if state.ordered {
-                Block::ordered_list(items, state.start, state.style)
-            } else {
-                Block::list(false, items)
-            }
-        });
+        let emitted_items = !list.items.is_empty();
+        let block = emitted_items.then(|| list.take_block());
         self.push_beside(beside, block)?;
         Ok(Some((state, open_item, emitted_items)))
     }
@@ -2645,7 +2675,9 @@ impl Lowerer<'_, '_> {
         let is_external = is_external_href(trimmed_href);
         let is_noteref = dom.marked(n, mark::NOTEREF);
 
-        if !is_external
+        // A link around a note that prints on its own is not in the book, so it cites nothing.
+        if ctx.is_selected
+            && !is_external
             && let Some((raw_file_part, frag)) = trimmed_href.split_once('#')
             && !frag.is_empty()
         {
@@ -2685,6 +2717,7 @@ impl Lowerer<'_, '_> {
                         self.cite_rich_note(path, note);
                     }
                 }
+                Some(NamedNote::Printed) => {}
                 None => {
                     if is_noteref && target.is_some() {
                         let src_s = short_path(self.input.base.file).into_owned();
@@ -2857,8 +2890,8 @@ impl Lowerer<'_, '_> {
         Ok(AnchorAction::Note)
     }
 
-    /// Emits a note where its reference stands. A leading marker in the note that repeats the
-    /// reference label is removed.
+    /// Emits a note where its reference stands, or after the ruby pair around that. A leading marker
+    /// in the note that repeats the reference label is removed.
     fn emit_note(
         &mut self,
         note: TakenNote,
@@ -2872,10 +2905,13 @@ impl Lowerer<'_, '_> {
         {
             strip_leading_note_marker(&mut inlines, label, note.has_marker_link);
         }
+        let note = Inline::Footnote(inlines);
+        if let Some(open) = sc.ruby.as_deref_mut() {
+            open.text.push_note(note);
+            return Ok(());
+        }
         self.begin_para_for_inline_object(align, sc);
-        sc.run()
-            .unwrap_or(&mut self.text.inlines)
-            .push(Inline::Footnote(inlines));
+        sc.run().unwrap_or(&mut self.text.inlines).push(note);
         self.mark_inline_target_visible(sc);
         Ok(())
     }

@@ -1,6 +1,8 @@
 //! Ruby annotations, from `<ruby>` markup or from `<span class="ruby">` containers whose child
 //! spans carry `rb`, `rt`, and `rp` classes.
 
+use std::ops::Range;
+
 use quire_core::importer::ImportError;
 use quire_core::importer::budget::ImportContentBudget;
 use quire_core::importer::postprocess::collapse_title_ws;
@@ -60,14 +62,31 @@ pub(super) fn role(dom: &Dom, n: NodeId) -> Role {
 #[derive(Default)]
 pub(super) struct RubyText {
     base: String,
+    /// The labels of the note references in `base`, in order.
+    labels: Vec<Label>,
     rt: String,
     pairs: Vec<(String, String)>,
+    /// The notes cited so far, each with the place in `pairs` of the pair that cites it. A ruby
+    /// holds only text, so each stands right after that pair.
+    notes: Vec<(usize, Inline)>,
+}
+
+/// The text of a note reference in the base of a ruby annotation.
+struct Label {
+    /// Its bytes in `RubyText::base`.
+    bytes: Range<usize>,
+    is_marker: bool,
 }
 
 /// Where text inside a ruby annotation goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Mode {
     Base,
+    /// The base, as the label of a note reference.
+    Label {
+        /// It reads as a note marker, not as a word.
+        is_marker: bool,
+    },
     Annotation,
     Parenthesis,
 }
@@ -139,9 +158,40 @@ impl RubyText {
     }
 
     fn push_pair(&mut self, content_budget: &mut ImportContentBudget) -> Result<(), ImportError> {
-        self.pairs
-            .push((std::mem::take(&mut self.base), std::mem::take(&mut self.rt)));
+        let pair = self.take_pair();
+        self.pairs.push(pair);
         content_budget.check_pending_inlines(self.pairs.len())
+    }
+
+    /// The base so far and its annotation. A note takes the place of its label, as it does in the
+    /// text around a ruby, but not of what the annotation is for: a word in the base, or a marker
+    /// that is all of it.
+    fn take_pair(&mut self) -> (String, String) {
+        let (base, rt) = (std::mem::take(&mut self.base), std::mem::take(&mut self.rt));
+        let labels = std::mem::take(&mut self.labels);
+        if labels.is_empty() {
+            return (base, rt);
+        }
+        let is_annotated = !rt.trim().is_empty();
+        let mut kept = String::with_capacity(base.len());
+        let mut end = 0;
+        for label in labels
+            .into_iter()
+            .filter(|label| label.is_marker || !is_annotated)
+        {
+            kept.push_str(&base[end..label.bytes.start]);
+            end = label.bytes.end;
+        }
+        kept.push_str(&base[end..]);
+        if is_annotated && kept.trim().is_empty() {
+            return (base, rt);
+        }
+        (kept, rt)
+    }
+
+    /// Puts `note`, cited here, after the pair around it.
+    pub(super) fn push_note(&mut self, note: Inline) {
+        self.notes.push((self.pairs.len(), note));
     }
 
     pub(super) fn push_text(
@@ -160,12 +210,21 @@ impl RubyText {
                 content_budget.add_text_words(txt)?;
                 self.base.push_str(txt);
             }
+            Mode::Label { is_marker } => {
+                content_budget.add_text_words(txt)?;
+                let start = self.base.len();
+                self.base.push_str(txt);
+                self.labels.push(Label {
+                    bytes: start..self.base.len(),
+                    is_marker,
+                });
+            }
         }
         Ok(())
     }
 
     /// Appends the annotation to `target`: a `Ruby` inline per annotated pair, plain styled
-    /// text for base text without an annotation.
+    /// text for base text without an annotation, and each note after the pair that cites it.
     pub(super) fn finish_into(
         mut self,
         target: &mut Vec<Inline>,
@@ -173,10 +232,11 @@ impl RubyText {
         content_budget: &mut ImportContentBudget,
     ) -> Result<(), ImportError> {
         if !self.base.is_empty() || !self.rt.is_empty() {
-            self.pairs
-                .push((std::mem::take(&mut self.base), std::mem::take(&mut self.rt)));
+            let pair = self.take_pair();
+            self.pairs.push(pair);
         }
-        for (raw_base, raw_rt) in self.pairs {
+        let mut notes = self.notes.into_iter().peekable();
+        for (i, (raw_base, raw_rt)) in self.pairs.into_iter().enumerate() {
             let base = collapse_title_ws(&raw_base);
             let annotation = collapse_title_ws(&raw_rt);
             if !base.is_empty() && !annotation.is_empty() {
@@ -195,7 +255,11 @@ impl RubyText {
             } else if !base.is_empty() {
                 push_styled_inlines(target, base, style, content_budget)?;
             }
+            while let Some((_, note)) = notes.next_if(|&(pair, _)| pair == i) {
+                target.push(note);
+            }
         }
+        target.extend(notes.map(|(_, note)| note));
         Ok(())
     }
 }

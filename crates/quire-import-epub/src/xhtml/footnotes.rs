@@ -173,7 +173,8 @@ fn inline_heap_bytes(inlines: &Vec<Inline>) -> usize {
 /// worst-case lookup on `wasm32` without relying on OS hash entropy.
 #[derive(Default)]
 pub(super) struct NoteDefs {
-    /// The note each id names. The one table that says so.
+    /// The note each id names. The one table that says so. The ids of a note that `defs` let go of
+    /// stay, and name one that the book printed in place.
     names: BTreeMap<String, NodeId>,
     defs: BTreeMap<NodeId, FootnoteDef>,
     /// The notes that read in place for what they hold (`NoteLinks::rich`). A reference to one
@@ -213,14 +214,6 @@ impl NoteDefs {
     /// Whether `note` is one for the references in its own file.
     pub(super) fn is_proven_here(&self, note: NodeId) -> bool {
         self.proof(note).is_some_and(|proof| !proof.is_missing())
-    }
-
-    /// Drops the notes that `keep` refuses, with the names that lead to them.
-    fn retain(&mut self, mut keep: impl FnMut(NodeId, &FootnoteDef) -> bool) {
-        self.defs.retain(|&note, def| keep(note, def));
-        let (defs, rich) = (&self.defs, &self.rich);
-        self.names
-            .retain(|_, note| defs.contains_key(note) || rich.contains_key(note));
     }
 
     /// The bytes of the tables and of all they hold.
@@ -427,8 +420,8 @@ impl NoteFile {
         }
     }
 
-    /// Records that the spine has passed the file, and lets go of the notes that no later
-    /// reference can take, and of the links in those that stay, which lowering followed.
+    /// Records that the spine has passed the file, and lets go of the text of the notes that no
+    /// later reference can take, and of the links in those that stay, which lowering followed.
     fn finish(&mut self, pass: &NotePass) {
         self.is_printed = true;
         self.print(pass);
@@ -438,7 +431,9 @@ impl NoteFile {
         let states = &mut self.states;
         if let Some(notes) = Rc::get_mut(&mut self.notes) {
             let has_moved = |note| states.get(&note).is_some_and(|state| state.has_moved);
-            notes.retain(|note, def| !def.is_inferred() || has_moved(note));
+            notes
+                .defs
+                .retain(|&note, def| !def.is_inferred() || has_moved(note));
             notes.rich.values_mut().for_each(RichNote::forget_links);
             if notes.defs.values().all(|def| def.cites.far.is_empty()) {
                 notes.far_places = BTreeMap::new();
@@ -469,6 +464,8 @@ pub(super) enum NamedNote {
     Note(NodeId),
     /// A note that stays in the text for what it holds.
     Rich(NodeId),
+    /// A block that a reference could have taken, had the book not printed it in place before.
+    Printed,
 }
 
 /// A copy of a note for one reference.
@@ -693,8 +690,12 @@ impl CrossFileFootnotes {
         if file.notes.is_rich(note) {
             return file.is_proven(note).then_some(NamedNote::Rich(note));
         }
-        let def = file.notes.get(note)?;
-        file.is_open(note, def).then_some(NamedNote::Note(note))
+        let state = file.states.get(&note);
+        let is_printed = file.is_printed || state.is_some_and(|state| state.is_in_text);
+        match file.notes.get(note) {
+            Some(def) if file.is_open(note, def) => Some(NamedNote::Note(note)),
+            _ => is_printed.then_some(NamedNote::Printed),
+        }
     }
 
     /// A copy of `note` of file `path` for a reference in another file. `budget` pays for every
@@ -1058,6 +1059,9 @@ struct BodyScope {
     table: TableScope,
     /// The nearest rich note around the text.
     rich: Option<NodeId>,
+    /// The note that the text is in stands in raised text. So do its links while it stays there,
+    /// which `font`, the style that its text takes along, leaves out.
+    is_raised: bool,
 }
 
 /// Where the text of an element stands in the table around it. A marker between the cells is stray
@@ -1176,6 +1180,14 @@ impl DefText {
         });
     }
 
+    /// Records what a link in its text cites.
+    fn cite(&mut self, cite: Cite) {
+        match cite {
+            Cite::Here(cited) => self.refs.push(cited),
+            Cite::Far(link) => self.far.push(link),
+        }
+    }
+
     /// Leaves out a link that leads back to a reference.
     fn drop_backlink(&mut self, took_marker: bool) {
         self.end_part(None);
@@ -1221,8 +1233,11 @@ pub(super) fn index_footnotes(
         unclosed_eof_defs,
         ..
     } = ix;
+    let mut names = links.names;
+    // A block without a word to move is no note.
+    names.retain(|_, note| defs.contains_key(note) || rich.contains_key(note));
     let notes = NoteDefs {
-        names: links.names,
+        names,
         defs,
         far_places: BTreeMap::new(),
         rich,
@@ -1301,7 +1316,8 @@ impl Indexer<'_, '_> {
         } else if scope.table.is_between_cells() {
             return Ok(None);
         } else {
-            let Some(text) = reference_marker(dom, n, scope.font.style.sup) else {
+            let Some(text) = reference_marker(dom, n, scope.font.style.sup || scope.is_raised)
+            else {
                 return Ok(None);
             };
             Some(text)
@@ -1332,31 +1348,13 @@ impl Indexer<'_, '_> {
         }
     }
 
-    /// Records what link `n` in the text of a note cites, for that note and for the rich note
-    /// around it.
-    fn cite_from_def(
-        &mut self,
-        n: NodeId,
-        scope: BodyScope,
-        def: &mut DefText,
-    ) -> Result<(), ImportError> {
-        if let Some(cite) = self.read_link(n, scope)? {
-            self.cite_from_rich(scope, &cite);
-            match cite {
-                Cite::Here(cited) => def.refs.push(cited),
-                Cite::Far(link) => def.far.push(link),
-            }
-        }
-        Ok(())
-    }
-
-    /// Records what the links in `n` cite, when `walk_def` reads its text without them. `n` prints
-    /// as it stands when its note does not move, so none of them may be missing from the index.
+    /// Records what the links in `n` cite, when `walk_def` does not walk it: for the rich note
+    /// around it, where they all print as they stand, and for `def` when its text keeps them.
     fn cite_from_inside(
         &mut self,
         n: NodeId,
         scope: BodyScope,
-        def: &mut DefText,
+        mut def: Option<&mut DefText>,
     ) -> Result<(), ImportError> {
         let dom = self.dom;
         for c in dom.children(n) {
@@ -1364,10 +1362,15 @@ impl Indexer<'_, '_> {
                 continue;
             }
             let (font, entered) = self.fonts.enter(dom, c, scope.font, self.content_budget);
-            if dom.tag(c) == Tag::A {
-                self.cite_from_def(c, scope, def)?;
+            if dom.tag(c) == Tag::A
+                && let Some(cite) = self.read_link(c, scope)?
+            {
+                self.cite_from_rich(scope, &cite);
+                if let Some(def) = def.as_deref_mut() {
+                    def.cite(cite);
+                }
             }
-            self.cite_from_inside(c, BodyScope { font, ..scope }, def)?;
+            self.cite_from_inside(c, BodyScope { font, ..scope }, def.as_deref_mut())?;
             self.fonts.leave(entered);
         }
         Ok(())
@@ -1397,12 +1400,19 @@ impl Indexer<'_, '_> {
                 font,
                 table: scope.table.enter(dom, c),
                 rich: RichNote::enter(&mut self.rich, c, scope.rich),
+                ..scope
             };
             if let Some(proof) = self.links.blocks.remove(&c) {
                 let is_proven = !proof.is_missing();
                 // What an unproven one cites is read with the text around it below.
                 let rich = scope.rich.filter(|_| is_proven);
-                self.index_def(c, proof, font.around_note(), rich)?;
+                let note = BodyScope {
+                    font: font.around_note(),
+                    rich,
+                    is_raised: font.style.sup,
+                    ..BodyScope::default()
+                };
+                self.index_def(c, proof, note)?;
                 if is_proven {
                     self.fonts.leave(entered);
                     continue;
@@ -1426,21 +1436,15 @@ impl Indexer<'_, '_> {
         Ok(())
     }
 
-    /// Indexes note `n`, whose text starts in `font`, inside the rich note `rich` if any. The
-    /// references in a note that nothing proves yet count where the block is read, not here.
+    /// Indexes note `n`, whose text starts in `scope`. The references in a note that nothing proves
+    /// yet count where the block is read, not here.
     fn index_def(
         &mut self,
         n: NodeId,
         proof: NoteProof,
-        font: FontScope,
-        rich: Option<NodeId>,
+        scope: BodyScope,
     ) -> Result<(), ImportError> {
         let mut def = DefText::default();
-        let scope = BodyScope {
-            font,
-            rich,
-            ..BodyScope::default()
-        };
         self.walk_def(n, scope, &mut def)?;
         def.end_part(None);
         let DefText {
@@ -1502,6 +1506,10 @@ impl Indexer<'_, '_> {
         Ok(())
     }
 
+    /// Reads the text that note `n` takes along when it moves, and what its links cite. A note that
+    /// stays in place prints as lowering reads it, with the links that its moved text leaves out. So
+    /// each link that lowering opens there is recorded for the rich note around it before anything
+    /// here decides what becomes of its text.
     fn walk_def(
         &mut self,
         n: NodeId,
@@ -1527,7 +1535,10 @@ impl Indexer<'_, '_> {
                     }
                     Tag::Hr => push_footnote_block_break(def, self.content_budget)?,
                     Tag::A if dom.marked(c, mark::NOTEREF) => {
-                        if let Some(Cite::Here(cited)) = self.read_link(c, scope)? {
+                        // It shows nothing, so it brings no rich note, as in `walk_body`.
+                        if let Some(Cite::Here(cited)) = self.read_link(c, scope)?
+                            && !self.rich.contains_key(&cited.0)
+                        {
                             def.refs.push(cited);
                         }
                     }
@@ -1535,6 +1546,16 @@ impl Indexer<'_, '_> {
                 }
                 continue;
             }
+            let cite = if tag == Tag::A {
+                self.read_link(c, scope)?
+            } else {
+                None
+            };
+            if let Some(cite) = &cite {
+                self.cite_from_rich(scope, cite);
+            }
+            let (font, entered) = self.fonts.enter(dom, c, scope.font, self.content_budget);
+            let inner = BodyScope { font, ..scope };
             let back = self.links.backs.get(&c).copied();
             let is_marked_back = dom.marked(c, mark::BACKLINK);
             let is_return = matches!(
@@ -1546,17 +1567,18 @@ impl Indexer<'_, '_> {
             );
             if is_marked_back || is_return {
                 // Only a note that stays in place prints it, and there it reads as any link does.
-                if let Some(cite) = self.read_link(c, scope)? {
-                    self.cite_from_rich(scope, &cite);
-                }
+                self.cite_from_inside(c, inner, None)?;
                 def.drop_backlink(is_marked_back && !is_return_text(&anchor_text(dom, c)));
+                self.fonts.leave(entered);
                 continue;
+            }
+            // The text keeps every other link, a link back that no reference answers included.
+            if let Some(cite) = cite {
+                def.cite(cite);
             }
             if let Some(back) = back.filter(|back| back.is_marker) {
                 def.lead = Some(back);
             }
-            let (font, entered) = self.fonts.enter(dom, c, scope.font, self.content_budget);
-            let inner = BodyScope { font, ..scope };
             if let Some(Back {
                 is_marker: false,
                 backlink: backlink @ Some(_),
@@ -1568,11 +1590,8 @@ impl Indexer<'_, '_> {
                 self.fonts.leave(entered);
                 continue;
             }
-            if tag == Tag::A {
-                self.cite_from_def(c, scope, def)?;
-            }
             if is_ruby_root(dom, c) {
-                self.cite_from_inside(c, inner, def)?;
+                self.cite_from_inside(c, inner, Some(def))?;
                 let budget = &mut *self.content_budget;
                 def.append(|buf| {
                     RubyText::collect(dom, c, budget)?.finish_into(buf, font.style, budget)
@@ -2208,7 +2227,7 @@ mod tests {
                         cross.cite_rich("n.xhtml", note);
                         pass.printed.insert(note);
                     }
-                    None => panic!("{kind}{i} is a note"),
+                    Some(NamedNote::Printed) | None => panic!("{kind}{i} is a note"),
                 }
             }
         }
@@ -2232,7 +2251,8 @@ mod tests {
             (format!("m{}", NOTES - 1), true),
             (format!("r{}", NOTES - 1), true),
         ] {
-            assert_eq!(cross.named_note("n.xhtml", &id).is_some(), is_kept, "{id}");
+            let named = cross.named_note("n.xhtml", &id).expect("a note");
+            assert_eq!(!matches!(named, NamedNote::Printed), is_kept, "{id}");
         }
         assert_eq!(cross.kept_rich_notes(), NOTES);
         let after_the_book = cross

@@ -52,13 +52,46 @@ pub(crate) enum WhiteSpace {
     PreserveBreaks,
     /// `pre-wrap`, `break-spaces`: newlines and spaces stay in prose.
     Preserve,
+    /// `preserve-spaces`: spaces stay, and each newline or tab is one.
+    PreserveSpaces,
     /// `pre` (or `<pre>`): preformatted block in the flow; newlines and spaces stay.
     Pre,
 }
 
 impl WhiteSpace {
     pub(crate) const fn preserves_spaces(self) -> bool {
-        matches!(self, Self::Preserve | Self::Pre)
+        matches!(self, Self::Preserve | Self::PreserveSpaces | Self::Pre)
+    }
+
+    /// Reads the keywords of a `white-space` value: one of CSS 2, or how whitespace collapses and
+    /// how lines wrap, each at most once and in any order. `None` when it is not one.
+    fn from_css(value: &str) -> Option<Self> {
+        match value {
+            "normal" | "initial" => return Some(Self::Collapse),
+            "pre" => return Some(Self::Pre),
+            "pre-wrap" => return Some(Self::Preserve),
+            "pre-line" => return Some(Self::PreserveBreaks),
+            _ => {}
+        }
+        let (mut collapse, mut wrap) = (None, None);
+        for word in value.split(' ') {
+            let part = match word {
+                "collapse" | "preserve" | "preserve-breaks" | "preserve-spaces"
+                | "break-spaces" => &mut collapse,
+                "wrap" | "nowrap" | "balance" | "pretty" | "stable" => &mut wrap,
+                _ => return None,
+            };
+            if part.replace(word).is_some() {
+                return None;
+            }
+        }
+        Some(match (collapse, wrap) {
+            (Some("preserve"), Some("nowrap")) => Self::Pre,
+            (Some("preserve" | "break-spaces"), _) => Self::Preserve,
+            (Some("preserve-breaks"), _) => Self::PreserveBreaks,
+            (Some("preserve-spaces"), _) => Self::PreserveSpaces,
+            _ => Self::Collapse,
+        })
     }
 }
 
@@ -721,12 +754,8 @@ pub(crate) fn parse_white_space_decl(declarations: &str) -> Option<(Option<White
     find_decl(declarations, "white-space", |raw| {
         let (value, important) = decl_keywords(raw)?;
         let val = match value.as_str() {
-            "normal" | "nowrap" | "initial" => Some(WhiteSpace::Collapse),
-            "pre-line" => Some(WhiteSpace::PreserveBreaks),
-            "pre-wrap" | "break-spaces" => Some(WhiteSpace::Preserve),
-            "pre" => Some(WhiteSpace::Pre),
             "inherit" | "unset" => None,
-            _ => return None,
+            value => Some(WhiteSpace::from_css(value)?),
         };
         Some((val, important))
     })
@@ -803,14 +832,15 @@ fn display_box(value: &str) -> Option<DisplayBox> {
         | "-webkit-inline-flex"
         | "revert"
         | "revert-layer" => DisplayBox::Other,
-        _ if value.contains("var(") => DisplayBox::Other,
-        _ => return is_display_pair(value).then_some(DisplayBox::Other),
+        _ if has_css_function(value, "var") => DisplayBox::Other,
+        _ => return display_pair(value),
     })
 }
 
-/// Whether `value` names the outer kind of a box, its inner kind, or both, as in `run-in`, `ruby`,
-/// or `inline flow list-item`, each at most once and in any order.
-fn is_display_pair(value: &str) -> bool {
+/// The box of a `display` value that names its outer kind, its inner kind, or both, as in `run-in`,
+/// `block flow-root`, or `inline flow list-item`, each at most once and in any order. The outer kind
+/// says how it stands in the text around it. `None` when `value` is no such pair.
+fn display_pair(value: &str) -> Option<DisplayBox> {
     let (mut outer, mut inner, mut is_item) = (None, None, false);
     let is_new = |word| match word {
         "block" | "inline" | "run-in" => outer.replace(word).is_none(),
@@ -820,9 +850,29 @@ fn is_display_pair(value: &str) -> bool {
         "list-item" => !std::mem::replace(&mut is_item, true),
         _ => false,
     };
-    !value.is_empty()
+    let is_pair = !value.is_empty()
         && value.split(' ').all(is_new)
-        && (!is_item || matches!(inner, None | Some("flow" | "flow-root")))
+        && (!is_item || matches!(inner, None | Some("flow" | "flow-root")));
+    is_pair.then_some(match (outer, inner) {
+        (Some("block"), _) => DisplayBox::Block,
+        (Some("inline"), _) => DisplayBox::Inline,
+        (None, Some("flow-root" | "flex" | "grid" | "table")) => DisplayBox::Block,
+        (None, _) if is_item => DisplayBox::Block,
+        _ => DisplayBox::Other,
+    })
+}
+
+/// Whether `value` calls the function `name`, by its whole name and outside of any string.
+fn has_css_function(value: &str, name: &str) -> bool {
+    let mut at = 0;
+    while at < value.len() {
+        let end = css_unit_end(value, at);
+        if value[at..end].eq_ignore_ascii_case(name) && value[end..].starts_with('(') {
+            return true;
+        }
+        at = end;
+    }
+    false
 }
 
 /// The numbering a declaration list gives an ordered list.
