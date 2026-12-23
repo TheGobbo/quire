@@ -526,10 +526,6 @@ test('zooming an illustration scrolls it under its tools and never changes the p
     }).map((tool) => tool.getAttribute('aria-label') ?? tool.innerText);
   });
 
-  const scrolls = () => viewport.evaluate((el) => ({
-    x: el.scrollWidth > el.clientWidth, y: el.scrollHeight > el.clientHeight,
-  }));
-
   for (const view of ['image', 'page'] as const) {
     await id(`image-tab-${view}`).click();
     const art = id(view === 'image' ? 'image-crop-frame' : 'image-page-preview');
@@ -537,8 +533,8 @@ test('zooming an illustration scrolls it under its tools and never changes the p
     await expect(viewport).not.toHaveAttribute('data-can-pan');
     const printed = view === 'image' ? await crop.innerText() : null;
 
-    // Ctrl + wheel keeps the point under the pointer on a side that scrolls, as on the Spread and
-    // Sheets canvases. A side with room to spare has nothing to scroll, so its middle stays put.
+    // Ctrl + wheel keeps the point under the pointer from the first step, as on the Spread and Sheets
+    // canvases, also on a side where the artwork still fits.
     const fitted = (await art.boundingBox())!;
     const x = Math.round(fitted.x + fitted.width * 0.4);
     const y = Math.round(fitted.y + fitted.height * 0.45);
@@ -550,15 +546,13 @@ test('zooming an illustration scrolls it under its tools and never changes the p
       await page.mouse.wheel(0, -120);
       await expect(readout).not.toHaveText(before);
       zoomed = (await art.boundingBox())!;
-      const scrolling = await scrolls();
       for (const [side, size, pointer] of [['x', 'width', x], ['y', 'height', y]] as const) {
-        const held = scrolling[side] ? (pointer - was[side]) / was[size] : 0.5;
-        const moved = zoomed[side] + held * zoomed[size] - (was[side] + held * was[size]);
+        const held = (pointer - was[side]) / was[size];
+        const moved = zoomed[side] + held * zoomed[size] - pointer;
         expect(Math.abs(moved), `${view}, step ${i + 1}, ${side}`).toBeLessThanOrEqual(1);
       }
     }
     await page.keyboard.up('Control');
-    expect(await scrolls()).toEqual({ x: true, y: true });
     await expect(viewport).toHaveAttribute('data-can-pan', '');
     expect(await coveredTools()).toEqual([]);
 
