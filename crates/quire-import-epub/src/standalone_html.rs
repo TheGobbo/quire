@@ -292,6 +292,12 @@ impl Importer for HtmlImporter {
                 StructuredWarning::import_vertical_writing_fallback(false, "HTML file"),
             );
         }
+        if doc_meta.images_moved_out_of_text > 0 {
+            ctx.warnings
+                .push_structured_summary(StructuredWarning::import_inline_images_moved(
+                    doc_meta.images_moved_out_of_text,
+                ));
+        }
         if doc_meta.reopened_formatting_count > 0 {
             let msg = if doc_meta.reopened_formatting_count == 1 {
                 "Recovered 1 inline formatting tag reopened across a block boundary.".to_string()

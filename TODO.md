@@ -28,6 +28,9 @@ record of finished work here. New features go in [docs/IDEAS.md](docs/IDEAS.md).
   test print and the calibration sheet after the engine made them. A print settings reset that commits in
   between lets the old file download under the new settings' name. Retire those renders when `resetSettings`
   commits (`layoutSlice.ts`), as the full sheets PDF already is.
+- **Images inside a sentence.** EPUB and HTML import moves an image that stands inside a sentence below its
+  text, with a warning. Keep it in the line instead: an `Inline::Image` in the core model that Typst sets,
+  that Word, EPUB and Markdown read and write, and that the paragraph editor keeps.
 - **Manuscript tools for MCP.** Defer `set_nodes_excluded`, `split_paragraph`, `join_paragraph` and
   `move_figure` until both transports have room in the `tools/list` byte budget.
 

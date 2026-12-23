@@ -1,9 +1,11 @@
 //! Element alignment from CSS and HTML attributes, with cached complex-CSS rule evaluation, and
-//! element `white-space` from CSS.
+//! element `font-style`, `font-weight`, `white-space`, and `display` from CSS.
 //!
 //! Invariants maintained across spine documents:
+//! - **One match per element:** `match_complex_rules` finds the winning complex rule of every
+//!   property in one scan, before the element joins its own ancestor stack.
 //! - **Shared vs local rule cache:** When a chapter's `<head><style>` adds no complex rules,
-//!   `resolve_element_align` reuses the import-wide `ComplexCssRuleCache` keyed by the 128-bit
+//!   `match_complex_rules` reuses the import-wide `ComplexCssRuleCache` keyed by the 128-bit
 //!   ancestor `StackHash`. A document whose own `<style>` adds complex rules evaluates them
 //!   against its own `AncestorStack` cache instead.
 //! - **Depth bounds:** `AncestorStack` caps live frames at `MAX_NESTING_DEPTH` (256) and counts
@@ -13,19 +15,20 @@
 //!   shared `ImportContentBudget` complex-CSS budget; once exhausted, `AncestorStack` clears its
 //!   state immediately and falls back to simple `.class` / `tag.class` rules.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use quire_core::importer::budget::ImportContentBudget;
 use quire_core::model::{Block, TextAlign};
 use quire_core::policy::MAX_NESTING_DEPTH;
 
-use super::BlockAlignOrigin;
 use super::dom::{Dom, NodeId};
 use super::tags::Tag;
+use super::{BlockAlignOrigin, TextStyle};
 use crate::css::{
-    CssAlignValue, CssComplexRule, CssDisplay, CssRules, DisplayRule, InternedSimpleSelector,
-    MAX_CSS_TAG_BYTES, OriginId, WhiteSpace, WhiteSpaceRule, parse_css_align_value,
-    parse_display_decl, parse_inline_style_text_align_decl, parse_white_space_decl,
+    ComplexDecl, CssAlignValue, CssComplexRule, CssDisplay, CssRules, FontDecls,
+    InternedSimpleSelector, MAX_CSS_TAG_BYTES, OriginId, PropRules, WhiteSpace,
+    parse_css_align_value, parse_display_decl, parse_font_decls,
+    parse_inline_style_text_align_decl, parse_white_space_decl,
 };
 
 /// Maximum number of stylesheet-referenced distinct classes tracked on a single element.
@@ -44,17 +47,110 @@ fn normalize_tracked_tag(tag: &str) -> &str {
     }
 }
 
+/// The stylesheets in force in one document.
+#[derive(Clone, Copy)]
+pub(super) struct Sheets<'a> {
+    pub(super) manifest: &'a CssRules,
+    /// Rules of the document's own `<style>` elements.
+    pub(super) local: Option<&'a CssRules>,
+}
+
+impl<'a> Sheets<'a> {
+    fn iter(self) -> impl Iterator<Item = &'a CssRules> {
+        std::iter::once(self.manifest).chain(self.local)
+    }
+
+    pub(super) fn has_complex_rules(self) -> bool {
+        self.iter().any(|s| !s.complex_rules.is_empty())
+    }
+
+    /// Whether complex rules decide the italics or boldness of some elements, so that every
+    /// element is matched against them and not only the alignment containers.
+    pub(super) fn has_complex_font(self) -> bool {
+        self.iter().any(|s| s.has_complex_font)
+    }
+}
+
+/// The book's stylesheets, with the matches of their complex rules that documents share.
+pub(crate) struct BookCss<'a> {
+    pub(crate) rules: &'a CssRules,
+    pub(crate) cache: &'a mut ComplexCssRuleCache,
+}
+
 /// CSS cascade rank of a rule: `(important, classes, tags, source order)`.
 type CascadeKey = (bool, u16, u16, u32);
 type RuleCandidate = (CascadeKey, CssAlignValue, OriginId);
 type StackHash = (u64, u64);
 
+/// The complex rule that wins each property of one element.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct ComplexMatch {
+    align: Option<RuleCandidate>,
+    italic: Option<(CascadeKey, Option<bool>)>,
+    bold: Option<(CascadeKey, Option<bool>)>,
+}
+
+impl ComplexMatch {
+    /// The rank `decl` would win its property with: `None` when `rule` does not set the
+    /// property, or the winner so far (`best`) outranks it.
+    fn winning_key<V>(
+        rule: &CssComplexRule,
+        decl: Option<&ComplexDecl<V>>,
+        best: Option<CascadeKey>,
+    ) -> Option<CascadeKey> {
+        let decl = decl?;
+        let key = (decl.important, rule.class_count, rule.tag_count, decl.order);
+        best.is_none_or(|best| key >= best).then_some(key)
+    }
+
+    /// Whether `rule` would win some property of an element it matches.
+    fn may_take(&self, rule: &CssComplexRule) -> bool {
+        Self::winning_key(rule, rule.align.as_ref(), self.align.map(|a| a.0)).is_some()
+            || Self::winning_key(rule, rule.italic.as_ref(), self.italic.map(|i| i.0)).is_some()
+            || Self::winning_key(rule, rule.bold.as_ref(), self.bold.map(|b| b.0)).is_some()
+    }
+
+    /// Takes the properties that `rule`, which matches the element, wins.
+    fn take(&mut self, rule: &CssComplexRule) {
+        if let Some(decl) = &rule.align
+            && let Some(key) = Self::winning_key(rule, Some(decl), self.align.map(|a| a.0))
+        {
+            self.align = Some((key, decl.value, rule.origin_id));
+        }
+        for (decl, best) in [
+            (&rule.italic, &mut self.italic),
+            (&rule.bold, &mut self.bold),
+        ] {
+            if let Some(decl) = decl
+                && let Some(key) = Self::winning_key(rule, Some(decl), best.map(|b| b.0))
+            {
+                *best = Some((key, decl.value));
+            }
+        }
+    }
+
+    /// The winners among the rules of both matches.
+    fn merged(self, other: Self) -> Self {
+        fn higher<T>(a: Option<T>, b: Option<T>, key: impl Fn(&T) -> CascadeKey) -> Option<T> {
+            match (a, b) {
+                (Some(a), Some(b)) => Some(if key(&b) >= key(&a) { b } else { a }),
+                (a, b) => a.or(b),
+            }
+        }
+        Self {
+            align: higher(self.align, other.align, |a| a.0),
+            italic: higher(self.italic, other.italic, |i| i.0),
+            bold: higher(self.bold, other.bold, |b| b.0),
+        }
+    }
+}
+
 /// Reusable complex-CSS rule evaluation caches (shared across spine files when no per-document
 /// `<style>` adds complex rules, or owned per document when a local overlay adds complex rules).
 #[derive(Debug, Default)]
 pub(crate) struct ComplexCssRuleCache {
-    ancestor_rule_cache: BTreeMap<(StackHash, String), Option<RuleCandidate>>,
-    subject_rule_cache: BTreeMap<(StackHash, String, Vec<u32>), Option<RuleCandidate>>,
+    ancestor_rule_cache: BTreeMap<(StackHash, String), ComplexMatch>,
+    subject_rule_cache: BTreeMap<(StackHash, String, Vec<u32>), ComplexMatch>,
 }
 
 impl ComplexCssRuleCache {
@@ -100,7 +196,7 @@ fn hash_frame(prev: StackHash, tag: &str, class_ids: &[u32]) -> StackHash {
 /// active stylesheets (manifest plus optional per-document `<style>` overlay) without cloning rules.
 fn collect_sheet_class_ids(
     raw: &str,
-    sheets: &[&CssRules],
+    sheets: Sheets<'_>,
     map_of: impl Fn(&CssRules) -> &BTreeMap<String, u32>,
 ) -> Vec<u32> {
     if sheets.iter().all(|s| map_of(s).is_empty()) {
@@ -108,7 +204,7 @@ fn collect_sheet_class_ids(
     }
     let mut out: Vec<u32> = Vec::new();
     'tokens: for tok in raw.split_whitespace() {
-        for &sheet in sheets {
+        for sheet in sheets.iter() {
             if let Some(&id) = map_of(sheet).get(tok)
                 && let Err(pos) = out.binary_search(&id)
             {
@@ -122,17 +218,7 @@ fn collect_sheet_class_ids(
     out
 }
 
-pub(super) fn collect_relevant_ancestor_class_ids(
-    raw: &str,
-    manifest: &CssRules,
-    local: Option<&CssRules>,
-) -> Vec<u32> {
-    let sheets_buf = [manifest, local.unwrap_or(manifest)];
-    let sheets = if local.is_some() {
-        &sheets_buf[..2]
-    } else {
-        &sheets_buf[..1]
-    };
+pub(super) fn collect_relevant_ancestor_class_ids(raw: &str, sheets: Sheets<'_>) -> Vec<u32> {
     collect_sheet_class_ids(raw, sheets, |s| &s.complex_ancestor_class_ids)
 }
 
@@ -367,28 +453,26 @@ impl AncestorStack {
         None
     }
 
-    fn eval_ancestor_bucket(
+    /// Matches the rules at `indices` against an element with `tag`, whose own classes
+    /// `subject_ids` hold. Returns `false` once the budget is exhausted.
+    fn eval_bucket(
         &mut self,
         indices: &[usize],
-        tag: &str,
+        (tag, subject_ids): (&str, &[u32]),
         css_rules: &CssRules,
         budget: &mut ImportContentBudget,
-        best: &mut Option<RuleCandidate>,
+        best: &mut ComplexMatch,
     ) -> bool {
         for &idx in indices {
             if !self.meter(budget, 1) {
                 return false;
             }
             let rule = &css_rules.complex_rules[idx];
-            if rule.subject.tag.as_deref().is_some_and(|t| t != tag) {
-                continue;
-            }
-            let key = (rule.important, rule.class_count, rule.tag_count, rule.order);
-            if best.as_ref().is_some_and(|(prev, _, _)| key < *prev) {
-                continue;
-            }
-            if match_complex_ancestors(rule, self, budget) {
-                *best = Some((key, rule.value, rule.origin_id));
+            if rule.subject.matches(tag, subject_ids)
+                && best.may_take(rule)
+                && match_complex_ancestors(rule, self, budget)
+            {
+                best.take(rule);
             }
             if budget.is_complex_css_exhausted() {
                 return false;
@@ -397,20 +481,22 @@ impl AncestorStack {
         true
     }
 
+    /// The winners among the complex rules whose subject has no class.
     fn best_ancestor_only_rule(
         &mut self,
         tag: &str,
-        sheets: &[&CssRules],
+        sheets: Sheets<'_>,
         shared_cache: Option<&mut ComplexCssRuleCache>,
         budget: &mut ImportContentBudget,
-    ) -> Option<RuleCandidate> {
+    ) -> ComplexMatch {
+        let none = ComplexMatch::default();
         if budget.is_complex_css_exhausted()
-            || self.class_positions.is_empty()
-            || sheets
-                .iter()
-                .all(|s| s.complex_by_ancestor_class.is_empty())
+            || sheets.iter().all(|s| {
+                (self.class_positions.is_empty() || s.complex_by_ancestor_class.is_empty())
+                    && !s.complex_by_subject_tag.contains_key(tag)
+            })
         {
-            return None;
+            return none;
         }
         let cache_key = (self.state_hash(), tag.to_string());
         if let Some(shared) = shared_cache.as_deref() {
@@ -420,9 +506,14 @@ impl AncestorStack {
         } else if let Some(&cached) = self.local_cache.ancestor_rule_cache.get(&cache_key) {
             return cached;
         }
-        let mut best: Option<RuleCandidate> = None;
-        for &css_rules in sheets {
-            if css_rules.complex_by_ancestor_class.is_empty() {
+        let mut best = none;
+        for css_rules in sheets.iter() {
+            if let Some(indices) = css_rules.complex_by_subject_tag.get(tag)
+                && !self.eval_bucket(indices, (tag, &[]), css_rules, budget, &mut best)
+            {
+                return none;
+            }
+            if css_rules.complex_by_ancestor_class.is_empty() || self.class_positions.is_empty() {
                 continue;
             }
             let scan_cost = self
@@ -430,7 +521,7 @@ impl AncestorStack {
                 .len()
                 .min(css_rules.complex_by_ancestor_class.len());
             if !self.meter(budget, scan_cost.max(1)) {
-                return None;
+                return none;
             }
             // Both `class_positions` and `complex_by_ancestor_class` are `BTreeMap`s, so keys
             // iterate in deterministic sorted order with zero hash-seed dependence.
@@ -447,13 +538,13 @@ impl AncestorStack {
                 };
             for cls_id in active_ids {
                 if !self.meter(budget, 1) {
-                    return None;
+                    return none;
                 }
                 let Some(indices) = css_rules.complex_by_ancestor_class.get(&cls_id) else {
                     continue;
                 };
-                if !self.eval_ancestor_bucket(indices, tag, css_rules, budget, &mut best) {
-                    return None;
+                if !self.eval_bucket(indices, (tag, &[]), css_rules, budget, &mut best) {
+                    return none;
                 }
             }
         }
@@ -468,19 +559,21 @@ impl AncestorStack {
         best
     }
 
+    /// The winners among the complex rules whose subject has a class of the element.
     fn best_subject_rule(
         &mut self,
         tag: &str,
         elem_subject_ids: Vec<u32>,
-        sheets: &[&CssRules],
+        sheets: Sheets<'_>,
         shared_cache: Option<&mut ComplexCssRuleCache>,
         budget: &mut ImportContentBudget,
-    ) -> Option<RuleCandidate> {
+    ) -> ComplexMatch {
+        let none = ComplexMatch::default();
         if budget.is_complex_css_exhausted()
             || elem_subject_ids.is_empty()
             || sheets.iter().all(|s| s.complex_by_subject_class.is_empty())
         {
-            return None;
+            return none;
         }
         let cache_key = (self.state_hash(), tag.to_string(), elem_subject_ids);
         if let Some(shared) = shared_cache.as_deref() {
@@ -490,36 +583,21 @@ impl AncestorStack {
         } else if let Some(&cached) = self.local_cache.subject_rule_cache.get(&cache_key) {
             return cached;
         }
-        let mut best: Option<RuleCandidate> = None;
+        let mut best = none;
         let subject_ids = &cache_key.2;
-        for &css_rules in sheets {
+        for css_rules in sheets.iter() {
             if css_rules.complex_by_subject_class.is_empty() {
                 continue;
             }
             for &cls_id in subject_ids {
                 if !self.meter(budget, 1) {
-                    return None;
+                    return none;
                 }
                 let Some(indices) = css_rules.complex_by_subject_class.get(&cls_id) else {
                     continue;
                 };
-                for &idx in indices {
-                    if !self.meter(budget, 1) {
-                        return None;
-                    }
-                    let rule = &css_rules.complex_rules[idx];
-                    let key = (rule.important, rule.class_count, rule.tag_count, rule.order);
-                    if best.as_ref().is_some_and(|(prev, _, _)| key < *prev) {
-                        continue;
-                    }
-                    if rule.subject.matches(tag, subject_ids)
-                        && match_complex_ancestors(rule, self, budget)
-                    {
-                        best = Some((key, rule.value, rule.origin_id));
-                    }
-                    if budget.is_complex_css_exhausted() {
-                        return None;
-                    }
+                if !self.eval_bucket(indices, (tag, subject_ids), css_rules, budget, &mut best) {
+                    return none;
                 }
             }
         }
@@ -533,6 +611,32 @@ impl AncestorStack {
         target_cache.insert(cache_key, best);
         best
     }
+}
+
+/// The complex rules that win each property of element `n`, whose ancestors `ancestors` holds.
+pub(super) fn match_complex_rules(
+    dom: &Dom,
+    n: NodeId,
+    ancestors: &mut AncestorStack,
+    sheets: Sheets<'_>,
+    shared_css_cache: &mut ComplexCssRuleCache,
+    budget: &mut ImportContentBudget,
+) -> ComplexMatch {
+    if !sheets.has_complex_rules() {
+        return ComplexMatch::default();
+    }
+    let tag = dom.name(n);
+    let use_shared_cache = sheets.local.is_none_or(|l| l.complex_rules.is_empty());
+    let mut shared = use_shared_cache.then_some(shared_css_cache);
+    let matched = ancestors.best_ancestor_only_rule(tag, sheets, shared.as_deref_mut(), budget);
+    let Some(raw_attr) = dom.attr(n, "class") else {
+        return matched;
+    };
+    if budget.is_complex_css_exhausted() {
+        return matched;
+    }
+    let subject_ids = collect_sheet_class_ids(raw_attr, sheets, |s| &s.complex_subject_class_ids);
+    matched.merged(ancestors.best_subject_rule(tag, subject_ids, sheets, shared, budget))
 }
 
 fn match_complex_ancestors(
@@ -625,15 +729,12 @@ fn css_align_to_entry(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+/// The alignment that `n` sets for its content. `matched` holds its winning complex rules.
 pub(super) fn resolve_element_align(
     dom: &Dom,
     n: NodeId,
-    ancestors: &mut AncestorStack,
-    manifest_css: &CssRules,
-    local_css: Option<&CssRules>,
-    shared_css_cache: &mut ComplexCssRuleCache,
-    budget: &mut ImportContentBudget,
+    matched: &ComplexMatch,
+    sheets: Sheets<'_>,
     is_rtl: bool,
 ) -> AlignEntry {
     let tag = dom.name(n);
@@ -674,26 +775,9 @@ pub(super) fn resolve_element_align(
         }
     }
 
-    let sheets_buf: [&CssRules; 2] = [manifest_css, local_css.unwrap_or(manifest_css)];
-    let sheets: &[&CssRules] = if local_css.is_some() {
-        &sheets_buf[..2]
-    } else {
-        &sheets_buf[..1]
-    };
-    let use_shared_cache = local_css.is_none_or(|l| l.complex_rules.is_empty());
+    let mut best_rule: Option<RuleCandidate> = matched.align;
 
-    let mut best_rule: Option<RuleCandidate> = ancestors.best_ancestor_only_rule(
-        tag,
-        sheets,
-        if use_shared_cache {
-            Some(&mut *shared_css_cache)
-        } else {
-            None
-        },
-        budget,
-    );
-
-    for &css_rules in sheets {
+    for css_rules in sheets.iter() {
         if css_rules.has_simple_rules()
             && let Some(raw_attr) = class_attr
         {
@@ -717,27 +801,6 @@ pub(super) fn resolve_element_align(
                     }
                 }
             }
-        }
-    }
-
-    if !budget.is_complex_css_exhausted()
-        && let Some(raw_attr) = class_attr
-    {
-        let elem_subject_ids =
-            collect_sheet_class_ids(raw_attr, sheets, |s| &s.complex_subject_class_ids);
-        if let Some(sub) = ancestors.best_subject_rule(
-            tag,
-            elem_subject_ids,
-            sheets,
-            if use_shared_cache {
-                Some(&mut *shared_css_cache)
-            } else {
-                None
-            },
-            budget,
-        ) && best_rule.as_ref().is_none_or(|(prev, _, _)| sub.0 >= *prev)
-        {
-            best_rule = Some(sub);
         }
     }
 
@@ -781,115 +844,227 @@ pub(super) fn resolve_element_align(
     AlignEntry::Inherit
 }
 
-/// The `white-space` that element `n` sets for its content, or `None` when it inherits. The
-/// cascade is the one `resolve_element_align` applies: inline `!important`, stylesheet
-/// `!important`, inline, stylesheet by specificity then order, and last `<pre>`, which the
-/// user-agent stylesheet makes `pre`.
+/// The best `tag`, `.class`, or `tag.class` rule of one property for element `n`.
+fn best_simple_rule<V: Copy>(
+    dom: &Dom,
+    n: NodeId,
+    sheets: Sheets<'_>,
+    table: impl Fn(&CssRules) -> &PropRules<V>,
+) -> Option<(CascadeKey, Option<V>)> {
+    if sheets.iter().all(|s| table(s).is_empty()) {
+        return None;
+    }
+    let tag = super::tags::ascii_lowercase(dom.name(n));
+    let mut best: Option<(CascadeKey, Option<V>)> = None;
+    let mut consider = |rule: Option<&(u32, bool, Option<V>)>, classes: u16, tags: u16| {
+        if let Some(&(order, important, val)) = rule {
+            let key = (important, classes, tags, order);
+            if best.as_ref().is_none_or(|(prev, _)| key >= *prev) {
+                best = Some((key, val));
+            }
+        }
+    };
+    for css_rules in sheets.iter() {
+        let rules = table(css_rules);
+        consider(rules.tags.get(&*tag), 0, 1);
+        if let Some(raw_attr) = dom.attr(n, "class") {
+            for cls in raw_attr.split_whitespace() {
+                consider(rules.classes.get(cls), 1, 0);
+                consider(rules.tag_classes.get(cls).and_then(|m| m.get(&*tag)), 1, 1);
+            }
+        }
+    }
+    best
+}
+
+/// The declaration that wins the cascade `resolve_element_align` applies: inline `!important`,
+/// stylesheet `!important`, inline, then the stylesheet rule `rule`. `Some(None)` is `inherit`,
+/// `None` when nothing sets the property.
+fn cascade<V>(
+    inline: Option<(Option<V>, bool)>,
+    rule: Option<(CascadeKey, Option<V>)>,
+) -> Option<Option<V>> {
+    match (inline, rule) {
+        (Some((val, true)), _) => Some(val),
+        (_, Some(((true, ..), val))) => Some(val),
+        (Some((val, false)), _) => Some(val),
+        (None, Some((_, val))) => Some(val),
+        (None, None) => None,
+    }
+}
+
+/// The `white-space` that element `n` sets for its content, or `None` when it inherits. Last in
+/// the cascade comes `<pre>`, which the user-agent stylesheet makes `pre`.
 pub(super) fn resolve_element_white_space(
     dom: &Dom,
     n: NodeId,
-    manifest_css: &CssRules,
-    local_css: Option<&CssRules>,
+    sheets: Sheets<'_>,
 ) -> Option<WhiteSpace> {
-    let inline_decl = dom.attr(n, "style").and_then(parse_white_space_decl);
-    let sheets_buf: [&CssRules; 2] = [manifest_css, local_css.unwrap_or(manifest_css)];
-    let sheets: &[&CssRules] = if local_css.is_some() {
-        &sheets_buf[..2]
-    } else {
-        &sheets_buf[..1]
-    };
-    let mut best: Option<(CascadeKey, Option<WhiteSpace>)> = None;
-    if sheets.iter().any(|s| !s.white_space.is_empty()) {
-        let tag = super::tags::ascii_lowercase(dom.name(n));
-        let mut consider = |rule: Option<&WhiteSpaceRule>, classes: u16, tags: u16| {
-            if let Some(&(order, important, val)) = rule {
-                let key = (important, classes, tags, order);
-                if best.as_ref().is_none_or(|(prev, _)| key >= *prev) {
-                    best = Some((key, val));
-                }
-            }
-        };
-        for &css_rules in sheets {
-            let rules = &css_rules.white_space;
-            consider(rules.tags.get(&*tag), 0, 1);
-            if let Some(raw_attr) = dom.attr(n, "class") {
-                for cls in raw_attr.split_whitespace() {
-                    consider(rules.classes.get(cls), 1, 0);
-                    consider(rules.tag_classes.get(cls).and_then(|m| m.get(&*tag)), 1, 1);
-                }
-            }
-        }
-    }
-    if let Some((val, true)) = inline_decl {
-        return val;
-    }
-    if let Some(((true, ..), val)) = best {
-        return val;
-    }
-    if let Some((val, false)) = inline_decl {
-        return val;
-    }
-    if let Some((_, val)) = best {
-        return val;
-    }
-    (dom.tag(n) == Tag::Pre).then_some(WhiteSpace::Pre)
+    let inline = dom.attr(n, "style").and_then(parse_white_space_decl);
+    let rule = best_simple_rule(dom, n, sheets, |s| &s.white_space);
+    cascade(inline, rule).unwrap_or_else(|| (dom.tag(n) == Tag::Pre).then_some(WhiteSpace::Pre))
 }
 
 /// Whether CSS `display` (inline `style` or stylesheet rule) makes `n` generate a block-level
-/// box, using the same cascade precedence as `resolve_element_white_space`.
-pub(super) fn resolve_element_is_display_block(
+/// box.
+pub(super) fn resolve_element_is_display_block(dom: &Dom, n: NodeId, sheets: Sheets<'_>) -> bool {
+    let inline = dom.attr(n, "style").and_then(parse_display_decl);
+    let rule = best_simple_rule(dom, n, sheets, |s| &s.display);
+    cascade(inline, rule).flatten() == Some(CssDisplay::Block)
+}
+
+/// Whether CSS turns italics and bold on or off for one element: `Some(None)` is `inherit`,
+/// `None` when no declaration sets the property.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct ElementFont {
+    italic: Option<Option<bool>>,
+    bold: Option<Option<bool>>,
+}
+
+/// The `font-style` and `font-weight` that element `n` sets. `matched` holds its winning
+/// complex rules.
+pub(super) fn resolve_element_font(
     dom: &Dom,
     n: NodeId,
-    manifest_css: &CssRules,
-    local_css: Option<&CssRules>,
-) -> bool {
-    let style_attr = dom.attr(n, "style");
-    let has_sheet_rules =
-        !manifest_css.display.is_empty() || local_css.is_some_and(|l| !l.display.is_empty());
-    if style_attr.is_none() && !has_sheet_rules {
-        return false;
+    matched: &ComplexMatch,
+    sheets: Sheets<'_>,
+) -> ElementFont {
+    type Winner = Option<(CascadeKey, Option<bool>)>;
+    let inline = dom
+        .attr(n, "style")
+        .map_or_else(FontDecls::default, parse_font_decls);
+    let higher = |a: Winner, b: Winner| match (a, b) {
+        (Some(a), Some(b)) => Some(if b.0 >= a.0 { b } else { a }),
+        (a, b) => a.or(b),
+    };
+    let italic = best_simple_rule(dom, n, sheets, |s| &s.italic);
+    let bold = best_simple_rule(dom, n, sheets, |s| &s.bold);
+    ElementFont {
+        italic: cascade(inline.italic, higher(italic, matched.italic)),
+        bold: cascade(inline.bold, higher(bold, matched.bold)),
     }
-    let inline_decl = style_attr.and_then(parse_display_decl);
-    let mut best: Option<(CascadeKey, Option<CssDisplay>)> = None;
-    if has_sheet_rules {
-        let sheets_buf: [&CssRules; 2] = [manifest_css, local_css.unwrap_or(manifest_css)];
-        let sheets: &[&CssRules] = if local_css.is_some() {
-            &sheets_buf[..2]
+}
+
+/// The text styling an element hands down to its children.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct FontScope {
+    /// The styling of the text, from tags and CSS.
+    pub(super) style: TextStyle,
+    /// The styling that tags alone give, less what CSS turned off. Headings and the other
+    /// elements whose face Quire sets start from it.
+    from_tags: TextStyle,
+}
+
+impl FontScope {
+    /// The styling inside an element with `tag` whose CSS sets `font`.
+    ///
+    /// Quire sets headings, header cells, and captions in the face of the page style, and the
+    /// text around them in its base face. So the CSS face of those elements, and the one they
+    /// inherit, is not emphasis, and neither is an italic or bold `<html>` or `<body>`.
+    pub(super) fn enter(self, tag: Tag, font: ElementFont) -> Self {
+        let titled = tag.heading_level().is_some() || matches!(tag, Tag::Figcaption | Tag::Caption);
+        let is_root = matches!(tag, Tag::Html | Tag::Body);
+        let resolve =
+            |from_css: bool, from_tags: bool, by_tag: bool, set: Option<Option<bool>>| match set {
+                Some(Some(true)) if !is_root => (true, from_tags || by_tag),
+                Some(Some(false)) => (false, false),
+                Some(None) => (from_css, from_tags),
+                Some(Some(true)) | None => (from_css || by_tag, from_tags || by_tag),
+            };
+        let mut inner = self;
+        (inner.style.em, inner.from_tags.em) = if titled {
+            (self.from_tags.em, self.from_tags.em)
         } else {
-            &sheets_buf[..1]
+            let by_tag = matches!(tag, Tag::Em | Tag::I);
+            resolve(self.style.em, self.from_tags.em, by_tag, font.italic)
         };
-        let tag = super::tags::ascii_lowercase(dom.name(n));
-        let mut consider = |rule: Option<&DisplayRule>, classes: u16, tags: u16| {
-            if let Some(&(order, important, val)) = rule {
-                let key = (important, classes, tags, order);
-                if best.as_ref().is_none_or(|(prev, _)| key >= *prev) {
-                    best = Some((key, val));
-                }
-            }
+        (inner.style.strong, inner.from_tags.strong) = if titled || tag == Tag::Th {
+            (self.from_tags.strong, self.from_tags.strong)
+        } else {
+            let by_tag = matches!(tag, Tag::Strong | Tag::B);
+            resolve(self.style.strong, self.from_tags.strong, by_tag, font.bold)
         };
-        for &css_rules in sheets {
-            let rules = &css_rules.display;
-            consider(rules.tags.get(&*tag), 0, 1);
-            if let Some(raw_attr) = dom.attr(n, "class") {
-                for cls in raw_attr.split_whitespace() {
-                    consider(rules.classes.get(cls), 1, 0);
-                    consider(rules.tag_classes.get(cls).and_then(|m| m.get(&*tag)), 1, 1);
-                }
-            }
+        inner.style.sup |= tag == Tag::Sup;
+        inner.style.sub |= tag == Tag::Sub;
+        inner
+    }
+
+    /// The part of this styling that CSS gives the elements around a note, which the text of
+    /// the note takes. The tags open around the note style the text it interrupts.
+    pub(super) fn around_note(self) -> Self {
+        Self {
+            style: TextStyle {
+                em: self.style.em && !self.from_tags.em,
+                strong: self.style.strong && !self.from_tags.strong,
+                ..TextStyle::default()
+            },
+            from_tags: TextStyle::default(),
         }
     }
-    let resolved = if let Some((val, true)) = inline_decl {
-        val
-    } else if let Some(((true, ..), val)) = best {
-        val
-    } else if let Some((val, false)) = inline_decl {
-        val
-    } else if let Some((_, val)) = best {
-        val
-    } else {
-        None
-    };
-    resolved == Some(CssDisplay::Block)
+}
+
+/// Resolves the text styling of the elements of one document for a pass that visits them in
+/// order, entering each before its children and leaving it after them.
+pub(super) struct FontWalk<'a> {
+    sheets: Sheets<'a>,
+    cache: &'a mut ComplexCssRuleCache,
+    ancestors: AncestorStack,
+    has_complex_font: bool,
+    /// What the attributes of an element set, for the copies of it that have none, matched where
+    /// the first copy stands.
+    copied: HashMap<NodeId, ElementFont>,
+}
+
+impl<'a> FontWalk<'a> {
+    pub(super) fn new(sheets: Sheets<'a>, cache: &'a mut ComplexCssRuleCache) -> Self {
+        Self {
+            sheets,
+            cache,
+            ancestors: AncestorStack::default(),
+            has_complex_font: sheets.has_complex_font(),
+            copied: HashMap::new(),
+        }
+    }
+
+    /// The styling inside element `n`, which stands in `outer`, and whether `leave` must follow.
+    pub(super) fn enter(
+        &mut self,
+        dom: &Dom,
+        n: NodeId,
+        outer: FontScope,
+        budget: &mut ImportContentBudget,
+    ) -> (FontScope, bool) {
+        let source = dom.copy_of(n).unwrap_or(n);
+        let font = match self.copied.get(&source) {
+            Some(&font) if source != n => font,
+            _ => {
+                let matched = if self.has_complex_font {
+                    let ancestors = &mut self.ancestors;
+                    match_complex_rules(dom, source, ancestors, self.sheets, self.cache, budget)
+                } else {
+                    ComplexMatch::default()
+                };
+                let font = resolve_element_font(dom, source, &matched, self.sheets);
+                if source != n {
+                    self.copied.insert(source, font);
+                }
+                font
+            }
+        };
+        let pushed = self.has_complex_font && {
+            let classes = dom.attr(source, "class").map_or_else(Vec::new, |raw| {
+                collect_relevant_ancestor_class_ids(raw, self.sheets)
+            });
+            self.ancestors.push(dom.name(n), classes, budget)
+        };
+        (outer.enter(dom.tag(n), font), pushed)
+    }
+
+    pub(super) fn leave(&mut self, pushed: bool) {
+        if pushed {
+            self.ancestors.pop();
+        }
+    }
 }
 
 pub(super) fn sync_origins(blocks: &[Block], origins: &mut Vec<BlockAlignOrigin>) {

@@ -1040,6 +1040,8 @@ describe('humanizeError', () => {
       { kind: 'markdown_nested_lists_flattened', count: 3 },
       { kind: 'markdown_code_blocks_flattened', count: 1 },
       { kind: 'markdown_code_blocks_flattened', count: 2 },
+      { kind: 'import_inline_images_moved', count: 1 },
+      { kind: 'import_inline_images_moved', count: 2 },
       { kind: 'import_preformatted_blocks_flattened', count: 1 },
       { kind: 'import_preformatted_blocks_flattened', count: 2 },
       { kind: 'markdown_strikethrough_flattened', count: 1 },

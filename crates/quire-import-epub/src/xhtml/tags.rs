@@ -470,6 +470,87 @@ pub(super) mod mark {
     pub(in super::super) const LITERAL: u16 = 1 << 11;
     /// A `<section>` of a node with no title of its own ([`crate::UNTITLED_CLASS`]).
     pub(in super::super) const UNTITLED: u16 = 1 << 12;
+    /// A block whose class names one note (`footnote`, `endnote-text`, `MsoFootnoteText`).
+    pub(in super::super) const NOTE_CLASS: u16 = 1 << 13;
+    /// An element whose class says it holds notes (`notes`, `endnotes`, `rearnotes`).
+    pub(in super::super) const NOTE_AREA: u16 = 1 << 14;
+}
+
+/// The part of a class that names its role: lowercase letters without separators or a trailing
+/// number, so `Footnote-Text1` reads as `footnotetext`.
+fn class_role(class: &str) -> String {
+    let letters: String = class
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    letters
+        .trim_end_matches(|c: char| c.is_ascii_digit())
+        .to_string()
+}
+
+/// The `NOTE_CLASS` and `NOTE_AREA` marks that the classes of an element with `tag` give it.
+fn note_class_marks(tag: Tag, classes: &[Cow<'_, str>]) -> u16 {
+    const NOTE: &[&str] = &[
+        "footnote",
+        "endnote",
+        "rearnote",
+        "footnotetext",
+        "endnotetext",
+        "rearnotetext",
+        "footnotebody",
+        "endnotebody",
+        "footnotepara",
+        "footnoteparagraph",
+        "footnoteitem",
+        "endnoteitem",
+        "footnotedefinition",
+        "fn",
+        "fntext",
+        "ftn",
+        "calibrefootnote",
+        "calibreendnote",
+        "idfootnote",
+        "idendnote",
+        "msofootnotetext",
+        "msoendnotetext",
+    ];
+    const NOTES: &[&str] = &[
+        "notes",
+        "footnotes",
+        "endnotes",
+        "rearnotes",
+        "chapternotes",
+        "footnotesection",
+        "endnotesection",
+        "notessection",
+        "idfootnotes",
+        "idendnotes",
+    ];
+    let holds_blocks = matches!(tag, Tag::Aside | Tag::Div | Tag::Section);
+    let is_block = holds_blocks || matches!(tag, Tag::Li | Tag::P);
+    let is_container = holds_blocks
+        || matches!(
+            tag,
+            Tag::Body | Tag::Main | Tag::Article | Tag::Ol | Tag::Ul
+        );
+    if !is_block && !is_container {
+        return 0;
+    }
+    let mut marks = 0;
+    for class in classes {
+        if !class.contains("note") && !class.starts_with("fn") && !class.starts_with("ftn") {
+            continue;
+        }
+        let role = class_role(class);
+        if is_block && NOTE.contains(&role.as_str()) {
+            marks |= mark::NOTE_CLASS;
+        }
+        if is_container && NOTES.contains(&role.as_str()) {
+            marks |= mark::NOTE_AREA;
+        }
+    }
+    marks
 }
 
 pub(super) fn element_marks(dom: &Dom, n: NodeId) -> u16 {
@@ -499,7 +580,7 @@ pub(super) fn element_marks(dom: &Dom, n: NodeId) -> u16 {
     let id = id.unwrap_or_default();
     let notes_class = has(&class, &["footnotes", "endnotes"]);
     let pg = has(&class, &["pg-boilerplate"]);
-    let mut marks = 0;
+    let mut marks = note_class_marks(tag, &class);
     let mut set = |bit: u16, on: bool| {
         if on {
             marks |= bit;
@@ -573,7 +654,16 @@ pub(super) fn element_marks(dom: &Dom, n: NodeId) -> u16 {
             mark::NOTEREF,
             has(&etype, &["noteref"])
                 || has(&role_words, &["doc-noteref"])
-                || has(&class, &["footnote-ref"]),
+                || has(
+                    &class,
+                    &[
+                        "noteref",
+                        "footnote-ref",
+                        "footnoteref",
+                        "endnote-ref",
+                        "endnoteref",
+                    ],
+                ),
         );
         set(
             mark::BACKLINK,

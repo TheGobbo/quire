@@ -39,8 +39,8 @@ use css::{OriginAllocator, scan_css_styles};
 use opf::{check_drm_encryption, load_toc, parse_container_opf_path, parse_opf};
 use toc_plan::{ContainerNode, fill_container_chain, plan_toc, scan_toc_files, spine_file_indices};
 use xhtml::{
-    ComplexCssRuleCache, CrossFileFootnotes, ImageSource, PendingNode, SectionToc, SpineDoc,
-    finalize_pending_nodes_with_alignment, parse_xhtml_sections, push_outline_items,
+    BookCss, ComplexCssRuleCache, CrossFileFootnotes, ImageSource, PendingNode, SectionToc,
+    SpineDoc, finalize_pending_nodes_with_alignment, parse_xhtml_sections, push_outline_items,
     strip_duplicate_leading_headings, upgrade_lightbox_thumbnails,
 };
 
@@ -124,11 +124,24 @@ impl Importer for EpubImporter {
         let mut cross_file_footnotes = CrossFileFootnotes::default();
         let spine_files = spine_file_indices(&opf, &zip_index);
         let has_multiple_spine_files = spine_files.len() > 1;
+        let css_styles = scan_css_styles(
+            &mut archive,
+            &zip_index,
+            &opf.manifest,
+            budget,
+            content_budget,
+            &mut origin_alloc,
+            import_warnings,
+        );
         let scans = scan_toc_files(
             &toc.entries,
             &spine_files,
             &mut archive,
             &zip_index,
+            &mut BookCss {
+                rules: &css_styles.rules,
+                cache: &mut shared_css_cache,
+            },
             budget,
             content_budget,
             &mut cross_file_footnotes,
@@ -151,15 +164,6 @@ impl Importer for EpubImporter {
             ..Work::default()
         };
 
-        let css_styles = scan_css_styles(
-            &mut archive,
-            &zip_index,
-            &opf.manifest,
-            budget,
-            content_budget,
-            &mut origin_alloc,
-            import_warnings,
-        );
         let mut any_vertical_css = opf.primary_writing_mode == Some(SourceWritingMode::VerticalRl)
             || css_styles.has_vertical_rl;
         let opf_is_rtl = opf.primary_writing_mode == Some(SourceWritingMode::HorizontalRtl)
@@ -193,6 +197,7 @@ impl Importer for EpubImporter {
         let mut nav_lists_skipped = 0usize;
         // Fragment entries the TOC model could not check, found missing while lowering.
         let mut missing_split_anchors = 0usize;
+        let mut images_moved_out_of_text = 0usize;
         let mut reopened_formatting_count = 0usize;
         let mut reopened_formatting_files = 0usize;
         let mut unclosed_note_defs_at_eof = 0usize;
@@ -262,7 +267,11 @@ impl Importer for EpubImporter {
                 }
                 let xhtml = decode_xml_bytes(&raw_buf, &item.path, import_warnings);
                 if charged {
-                    SpineDoc::build_spare(&xhtml, &item.path)?
+                    let mut css = BookCss {
+                        rules: &css_styles.rules,
+                        cache: &mut shared_css_cache,
+                    };
+                    SpineDoc::build_spare(&xhtml, &item.path, &mut css)?
                 } else {
                     SpineDoc::Text(xhtml)
                 }
@@ -331,6 +340,7 @@ impl Importer for EpubImporter {
             }
             nav_lists_skipped += doc_meta.skipped_navs;
             missing_split_anchors += doc_meta.missing_split_anchors;
+            images_moved_out_of_text += doc_meta.images_moved_out_of_text;
             if doc_meta.reopened_formatting_count > 0 {
                 reopened_formatting_count =
                     reopened_formatting_count.saturating_add(doc_meta.reopened_formatting_count);
@@ -727,6 +737,11 @@ impl Importer for EpubImporter {
             import_warnings.push_structured_summary(StructuredWarning::import_untitled_headings(
                 untitled_chapter_count,
                 untitled_part_count,
+            ));
+        }
+        if images_moved_out_of_text > 0 {
+            import_warnings.push_structured_summary(StructuredWarning::import_inline_images_moved(
+                images_moved_out_of_text,
             ));
         }
         if reopened_formatting_count > 0 {

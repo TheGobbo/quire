@@ -75,6 +75,24 @@ pub(super) fn read_head(
     Ok(head)
 }
 
+/// The rules of the document's `<style>` elements, for a pass that reads the document before its
+/// spine turn. The work and the warnings count then, when `read_head` reads them.
+pub(super) fn read_local_css(
+    dom: &Dom,
+    source_path: &str,
+    manifest_css: &CssRules,
+) -> Result<Option<CssRules>, ImportError> {
+    let head = read_head(
+        dom,
+        source_path,
+        manifest_css,
+        &mut OriginAllocator::new(),
+        &mut ImportContentBudget::new(),
+        &mut ImportWarningLog::new(),
+    )?;
+    Ok(head.local_css)
+}
+
 /// Every `<head>` with the number of elements around it, in document order.
 fn find_heads(dom: &Dom, n: NodeId, depth: usize, out: &mut Vec<(NodeId, usize)>) {
     for c in dom.children(n) {

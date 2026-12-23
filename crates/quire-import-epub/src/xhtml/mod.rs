@@ -4,6 +4,7 @@ mod figures;
 mod footnotes;
 mod head;
 mod lower;
+mod note_links;
 mod ruby;
 mod sections;
 mod tags;
@@ -28,12 +29,13 @@ use quire_core::model::{
 
 use crate::css::{CssRules, OriginAllocator, OriginId};
 
+use align::{FontWalk, Sheets};
 use figures::ImageImporter;
 use footnotes::{ScannedDoc, index_footnotes};
 use lower::{DocumentInput, lower_document};
 use sections::SectionInput;
 
-pub(crate) use align::ComplexCssRuleCache;
+pub(crate) use align::{BookCss, ComplexCssRuleCache};
 pub(crate) use figures::{ImageSource, upgrade_lightbox_thumbnails};
 pub(crate) use footnotes::CrossFileFootnotes;
 pub(crate) use toc_scan::{ScannedAnchors, scan_toc_anchors};
@@ -47,8 +49,12 @@ pub(crate) enum SpineDoc {
 
 impl SpineDoc {
     /// Builds a document whose build an earlier turn already charged, under a spare budget.
-    pub(crate) fn build_spare(xhtml: &str, path: &str) -> Result<Self, ImportError> {
-        let doc = ScannedDoc::build(xhtml, path, &mut ImportContentBudget::new())?;
+    pub(crate) fn build_spare(
+        xhtml: &str,
+        path: &str,
+        css: &mut BookCss<'_>,
+    ) -> Result<Self, ImportError> {
+        let doc = ScannedDoc::build(xhtml, path, css, &mut ImportContentBudget::new())?;
         Ok(Self::Scanned(Box::new(doc)))
     }
 }
@@ -73,6 +79,8 @@ pub(crate) struct XhtmlDocMeta {
     pub(crate) skipped_navs: usize,
     /// TOC fragment splits whose anchor the document lacks; the TOC entries dangle.
     pub(crate) missing_split_anchors: usize,
+    /// Images that stood in the middle of a text and went out below it.
+    pub(crate) images_moved_out_of_text: usize,
     /// Inline formatting reopenings recovered across block boundaries in this document.
     pub(crate) reopened_formatting_count: usize,
     /// Note definitions left unclosed at EOF and therefore not indexed as footnotes.
@@ -395,11 +403,6 @@ pub(crate) fn parse_xhtml_sections<'b, 'a>(
     let reopened_formatting_count = built.reopened_formatting;
     let hidden_by_unclosed = built.hidden_by_unclosed;
     let dom = built.dom;
-    let index = match index {
-        Some(index) => index,
-        None => index_footnotes(&dom, source_path, file_dir, content_budget)?,
-    };
-    let unclosed_note_defs_at_eof = index.unclosed_eof_defs;
     let head = head::read_head(
         &dom,
         source_path,
@@ -408,6 +411,18 @@ pub(crate) fn parse_xhtml_sections<'b, 'a>(
         content_budget,
         import_warnings,
     )?;
+    let index = match index {
+        Some(index) => index,
+        None => {
+            let sheets = Sheets {
+                manifest: manifest_css_rules,
+                local: head.local_css.as_ref(),
+            };
+            let fonts = FontWalk::new(sheets, shared_css_cache);
+            index_footnotes(&dom, source_path, file_dir, fonts, content_budget)?
+        }
+    };
+    let unclosed_note_defs_at_eof = index.unclosed_eof_defs;
     let input = SectionInput {
         source_path,
         file_dir,
@@ -447,6 +462,7 @@ pub(crate) fn parse_xhtml_sections<'b, 'a>(
     let mut meta = head.meta;
     meta.skipped_navs = counts.skipped_navs;
     meta.missing_split_anchors = counts.missing_split_anchors;
+    meta.images_moved_out_of_text = counts.images_moved_out_of_text;
     meta.reopened_formatting_count = reopened_formatting_count;
     meta.unclosed_note_defs_at_eof = unclosed_note_defs_at_eof;
     meta.hidden_by_unclosed = hidden_by_unclosed;

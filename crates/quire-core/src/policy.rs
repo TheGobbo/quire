@@ -116,6 +116,13 @@ pub const MAX_TABLE_COLUMNS: usize = 64;
 /// three times that while bounding note-map memory.
 pub const MAX_FOOTNOTE_DEFS: usize = 10_000;
 
+/// Text bytes of the longest EPUB block that reads as a note on the evidence of its class or its
+/// links alone, without EPUB 3 note markup.
+///
+/// Calibration: a long scholarly footnote runs to about 600 words, 4 KB. 16 KB keeps four times
+/// that, and is shorter than most chapters, so a chapter in a badly labelled wrapper stays one.
+pub const MAX_INFERRED_NOTE_BYTES: usize = 16 * 1024;
+
 /// Heap bytes of built EPUB note documents and their note indexes kept between the reference
 /// that built one and the spine turn of its own file.
 ///

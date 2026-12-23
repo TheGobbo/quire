@@ -20,6 +20,7 @@ use quire_core::model::{Block, NodeKind};
 use crate::css::CssRules;
 
 use super::align::sync_origins;
+use super::note_links::is_notes_title;
 use super::{BlockAlignOrigin, ParsedSection};
 
 /// Per-file inputs that stay fixed for the whole document.
@@ -70,8 +71,18 @@ impl NotesChunk {
     }
 }
 
+/// What can frame notes without being one: a heading, a rule, or a paragraph that only says
+/// "Notes".
 fn is_shell_block(b: &Block) -> bool {
-    matches!(b, Block::Heading { .. } | Block::SceneBreak)
+    matches!(b, Block::Heading { .. } | Block::SceneBreak) || is_notes_title_block(b)
+}
+
+/// A heading or paragraph that names a notes section.
+fn is_notes_title_block(b: &Block) -> bool {
+    let (Block::Heading { content, .. } | Block::Paragraph { content, .. }) = b else {
+        return false;
+    };
+    content.len() <= 2 && is_notes_title(&b.plain_text())
 }
 
 pub(super) struct Sections {
@@ -83,6 +94,8 @@ pub(super) struct Sections {
     blocks: Vec<Block>,
     origins: Vec<BlockAlignOrigin>,
     skipped_footnote_ids: Vec<String>,
+    /// The blocks of the section when it last left out a note that a reference holds.
+    blocks_at_last_skip: Option<usize>,
     discarded_notes_container: bool,
     /// Chunks of the open endnotes container, which holds its blocks until it closes.
     notes: Option<NotesBuffer>,
@@ -125,6 +138,7 @@ impl Sections {
             blocks: Vec::new(),
             origins: Vec::new(),
             skipped_footnote_ids: Vec::new(),
+            blocks_at_last_skip: None,
             discarded_notes_container: false,
             notes: None,
             is_explicit_frontmatter: false,
@@ -238,7 +252,31 @@ impl Sections {
     pub(super) fn push_skipped_footnote(&mut self, id: String) {
         match self.notes.as_mut().and_then(|n| n.chunks.last_mut()) {
             Some(chunk) => chunk.skipped_footnote_ids.push(id),
-            None => self.skipped_footnote_ids.push(id),
+            None => {
+                self.skipped_footnote_ids.push(id);
+                self.blocks_at_last_skip = Some(self.blocks.len());
+            }
+        }
+    }
+
+    /// Drops what the notes at the end of the section leave behind once references hold them
+    /// all: the rule above them, and their "Notes" heading with the headings under it.
+    fn drop_emptied_notes_frame(&mut self) {
+        if self.blocks_at_last_skip.take() != Some(self.blocks.len()) {
+            return;
+        }
+        let shell_start = self
+            .blocks
+            .iter()
+            .rposition(|b| !is_shell_block(b))
+            .map_or(0, |last| last + 1);
+        let title = self.blocks[shell_start..]
+            .iter()
+            .position(is_notes_title_block);
+        self.blocks
+            .truncate(title.map_or(self.blocks.len(), |at| shell_start + at));
+        while matches!(self.blocks.last(), Some(Block::SceneBreak)) {
+            self.blocks.pop();
         }
     }
 
@@ -265,6 +303,7 @@ impl Sections {
         is_continuation: bool,
         budget: &mut ImportContentBudget,
     ) -> Result<(), ImportError> {
+        self.drop_emptied_notes_frame();
         sync_origins(&self.blocks, &mut self.origins);
         let section = ParsedSection {
             title,
@@ -522,6 +561,7 @@ impl Sections {
         end: DocumentEnd<'_>,
         budget: &mut ImportContentBudget,
     ) -> Result<Vec<ParsedSection>, ImportError> {
+        self.drop_emptied_notes_frame();
         let is_lightbox_wrapper = self.strip_lightbox_back_link(end.is_lightbox_wrapper);
         let used_html_title_fallback = self.resolve_final_title(
             input,
@@ -554,11 +594,14 @@ impl Sections {
         }
         // A section left with only headings and scene breaks (a standalone `<h2>Endnotes</h2>`
         // whose notes another file consumed) is dropped, but only when that section itself
-        // held consumed cross-file notes: sibling part dividers stay.
+        // held consumed cross-file notes, or is a "Notes" section whose notes this file
+        // consumed: sibling part dividers stay.
         let cross = end.cross_file_referenced;
         self.sections.retain(|sec| {
-            !sec.skipped_footnote_ids.iter().any(|id| cross.contains(id))
-                || sec.blocks.iter().any(|b| !is_shell_block(b))
+            let skipped = &sec.skipped_footnote_ids;
+            let held_notes = skipped.iter().any(|id| cross.contains(id))
+                || (!skipped.is_empty() && is_notes_title(&sec.title));
+            !held_notes || sec.blocks.iter().any(|b| !is_shell_block(b))
         });
         Ok(self.sections)
     }

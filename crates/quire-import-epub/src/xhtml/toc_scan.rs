@@ -10,6 +10,7 @@ use quire_core::importer::budget::ImportContentBudget;
 use quire_core::importer::postprocess::is_text_scene_break;
 use quire_core::model::NodeKind;
 
+use super::align::BookCss;
 use super::dom::{Dom, NodeId, ROOT};
 use super::footnotes::{CrossFileFootnotes, ScannedDoc};
 use super::tags::{Tag, explicit_section_kind, mark};
@@ -43,10 +44,11 @@ pub(crate) fn scan_toc_anchors(
     xhtml: &str,
     path: &str,
     ids: &HashSet<&str>,
+    css: &mut BookCss<'_>,
     cross: &mut CrossFileFootnotes,
     budget: &mut ImportContentBudget,
 ) -> Result<(ScannedAnchors, bool), ImportError> {
-    let doc = ScannedDoc::build(xhtml, path, budget)?;
+    let doc = ScannedDoc::build(xhtml, path, css, budget)?;
     let scanned = measure_anchors(&doc.built.dom, ids);
     let cached = cross.cache_built_file(path.to_string(), doc);
     Ok((scanned, cached))

@@ -80,6 +80,16 @@ into the release tag, which is where the GitHub release notes come from.
   was exported with the spine on the right. So was a right-bound book that you had set to the left.
 - **Every import says when it moves the spine to the right.** Text that runs from right to left starts bound
   on the right, also when the file binds it on the left. Only EPUB import said so.
+- **EPUB import keeps the italics and bold that a stylesheet sets.** Many publishers mark thoughts, letters
+  and emphasis with a class instead of an italic tag, and those passages came in as plain text. Styles set
+  on the element itself count too, also in footnotes, and upright text inside an italic passage stays
+  upright. Chapter headings keep the look that Quire gives them.
+- **EPUB import finds more footnotes.** A note no longer needs EPUB 3 markup or a file with "note" in its
+  name: Quire also reads the note classes of older books, and notes whose link leads back to the reference,
+  in the same chapter or in another file. They print at the foot of the page, and a notes chapter that has
+  given up all its notes is left out. Other links between chapters stay text.
+- **EPUB and HTML import says when it moves a picture out of a sentence.** The picture goes below the text it
+  stood in, and one warning counts them for the whole book.
 
 ## 2026.12.20
 

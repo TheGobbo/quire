@@ -350,7 +350,7 @@ fn css_descendant_matcher_resists_combinatorial_backtracking_and_noteref_stack_l
         work_budget
             .import_warnings
             .iter()
-            .filter(|w| w.contains("complex CSS alignment selector matching reached safety budget"))
+            .filter(|w| w.contains("complex CSS selector matching reached safety budget"))
             .count(),
         1,
         "expected exactly one complex CSS budget warning across multi-file spine, got {:?}",
@@ -643,9 +643,10 @@ fn epub_importer_hardens_shared_css_cache_budgets_warnings_and_figure_noteref() 
             ]))
             .expect("2200-itemref shared CSS cache import succeeds");
         assert!(
-            !work.import_warnings.iter().any(
-                |w| w.contains("complex CSS alignment selector matching reached safety budget")
-            ),
+            !work
+                .import_warnings
+                .iter()
+                .any(|w| w.contains("complex CSS selector matching reached safety budget")),
             "shared manifest cache must prevent complex-CSS budget exhaustion across spine refs: {:?}",
             work.import_warnings
         );
@@ -998,9 +999,7 @@ fn epub_importer_meters_late_styles_html_class_path_work_and_empty_toc_hrefs() {
         assert_eq!(
             work.import_warnings
                 .iter()
-                .filter(
-                    |w| w.contains("complex CSS alignment selector matching reached safety budget")
-                )
+                .filter(|w| w.contains("complex CSS selector matching reached safety budget"))
                 .count(),
             1,
             "expected complex-CSS budget warning from metered <html class> refreshes: {:?}",
@@ -1043,9 +1042,7 @@ fn epub_importer_meters_late_styles_html_class_path_work_and_empty_toc_hrefs() {
         assert_eq!(
             work.import_warnings
                 .iter()
-                .filter(
-                    |w| w.contains("complex CSS alignment selector matching reached safety budget")
-                )
+                .filter(|w| w.contains("complex CSS selector matching reached safety budget"))
                 .count(),
             1,
             "repeated bodyless late <head><style> at depth 200 must trip complex-CSS budget: {:?}",
@@ -1169,9 +1166,7 @@ fn epub_importer_meters_late_styles_html_class_path_work_and_empty_toc_hrefs() {
         assert_eq!(
             work.import_warnings
                 .iter()
-                .filter(
-                    |w| w.contains("complex CSS alignment selector matching reached safety budget")
-                )
+                .filter(|w| w.contains("complex CSS selector matching reached safety budget"))
                 .count(),
             1,
             "64-class ancestor push flood must trip complex-CSS budget: {:?}",

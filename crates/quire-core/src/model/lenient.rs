@@ -476,6 +476,9 @@ impl Compound for WarningDetail {
             Some("import_preformatted_blocks_flattened") => {
                 count.map(|count| WarningDetail::ImportPreformattedBlocksFlattened { count })
             }
+            Some("import_inline_images_moved") => {
+                count.map(|count| WarningDetail::ImportInlineImagesMoved { count })
+            }
             Some("markdown_strikethrough_flattened") => {
                 count.map(|count| WarningDetail::MarkdownStrikethroughFlattened { count })
             }

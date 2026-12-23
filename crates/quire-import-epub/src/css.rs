@@ -1,17 +1,19 @@
-//! CSS `text-align`, `white-space`, and `direction` parsing for manifest stylesheets and chapter
-//! `<style>` blocks.
+//! CSS `text-align`, `font-style`, `font-weight`, `white-space`, `display`, and `direction`
+//! parsing for manifest stylesheets and chapter `<style>` blocks.
 //!
-//! The output is `CssRules`. For `text-align`: simple `.class` and `tag.class` tables, plus
-//! complex rules (multi-class, descendant, child) whose class names are interned to `u32` IDs.
-//! For `white-space`: `tag`, `.class`, and `tag.class` tables only (`WhiteSpaceRules`). Matching
-//! and its caches live in `xhtml/align.rs`, which relies on two contracts kept here:
+//! The output is `CssRules`. For `text-align`: simple `.class` and `tag.class` tables. For
+//! `font-style`, `font-weight`, `white-space`, and `display`: `tag`, `.class`, and `tag.class`
+//! tables (`PropRules`). Alignment and the two font properties also have complex rules
+//! (multi-class, descendant, child) whose class names are interned to `u32` IDs. Matching and
+//! its caches live in `xhtml/align.rs`, which relies on two contracts kept here:
 //! - `complex_revision` changes whenever the complex rule set changes, so a chapter `<style>`
 //!   that adds none leaves the import-wide match cache valid.
-//! - Each table is capped (`MAX_SIMPLE_ALIGN_RULES`, `MAX_COMPLEX_ALIGN_RULES`). A rule dropped
+//! - Each table is capped (`MAX_SIMPLE_CSS_RULES`, `MAX_COMPLEX_CSS_RULES`). A rule dropped
 //!   at a cap sets a flag that the caller takes after each source (`take_rule_cap_reached`) and
 //!   routes through `ImportContentBudget::note_css_rule_cap_reached` so at most one book-level
 //!   summary warning emits naming the first source that hit the cap.
 
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, HashMap};
 use std::io::Read;
 
@@ -54,25 +56,6 @@ impl WhiteSpace {
     }
 }
 
-/// `(cascade_order, important, value)`, where a `None` value is `inherit`.
-pub(crate) type WhiteSpaceRule = (u32, bool, Option<WhiteSpace>);
-
-/// Stylesheet `white-space` rules. Only compound selectors without combinators are read:
-/// `pre`, `.verse`, `p.verse`.
-#[derive(Debug, Default)]
-pub(crate) struct WhiteSpaceRules {
-    pub(crate) tags: BTreeMap<String, WhiteSpaceRule>,
-    pub(crate) classes: BTreeMap<String, WhiteSpaceRule>,
-    /// `class` -> (`tag` -> rule), as `CssRules::tag_classes`.
-    pub(crate) tag_classes: BTreeMap<String, BTreeMap<String, WhiteSpaceRule>>,
-}
-
-impl WhiteSpaceRules {
-    pub(crate) fn is_empty(&self) -> bool {
-        self.tags.is_empty() && self.classes.is_empty() && self.tag_classes.is_empty()
-    }
-}
-
 /// CSS `display`, reduced to whether an element generates a block-level box.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CssDisplay {
@@ -81,21 +64,79 @@ pub(crate) enum CssDisplay {
 }
 
 /// `(cascade_order, important, value)`, where a `None` value is `inherit`.
-pub(crate) type DisplayRule = (u32, bool, Option<CssDisplay>);
+pub(crate) type PropRule<V> = (u32, bool, Option<V>);
 
-/// Stylesheet `display` rules for `tag`, `.class`, and `tag.class` selectors.
-#[derive(Debug, Default)]
-pub(crate) struct DisplayRules {
-    pub(crate) tags: BTreeMap<String, DisplayRule>,
-    pub(crate) classes: BTreeMap<String, DisplayRule>,
+/// Stylesheet rules of one property for compound selectors without combinators: `pre`,
+/// `.verse`, `p.verse`.
+#[derive(Debug)]
+pub(crate) struct PropRules<V> {
+    pub(crate) tags: BTreeMap<String, PropRule<V>>,
+    pub(crate) classes: BTreeMap<String, PropRule<V>>,
     /// `class` -> (`tag` -> rule), as `CssRules::tag_classes`.
-    pub(crate) tag_classes: BTreeMap<String, BTreeMap<String, DisplayRule>>,
+    pub(crate) tag_classes: BTreeMap<String, BTreeMap<String, PropRule<V>>>,
 }
 
-impl DisplayRules {
+impl<V> Default for PropRules<V> {
+    fn default() -> Self {
+        Self {
+            tags: BTreeMap::new(),
+            classes: BTreeMap::new(),
+            tag_classes: BTreeMap::new(),
+        }
+    }
+}
+
+/// What became of a rule offered to a `PropRules` table.
+enum Inserted {
+    /// It opened an entry, which counts toward `MAX_SIMPLE_CSS_RULES`.
+    New,
+    /// The selector had an entry, which it replaced unless only that entry is `!important`.
+    Existing,
+    /// It needed an entry and the tables are full.
+    Dropped,
+}
+
+impl<V> PropRules<V> {
     pub(crate) fn is_empty(&self) -> bool {
         self.tags.is_empty() && self.classes.is_empty() && self.tag_classes.is_empty()
     }
+
+    fn insert(&mut self, subject: &CssSimpleSelector, rule: PropRule<V>, room: bool) -> Inserted {
+        let class = subject.classes.first().cloned();
+        let slot = match (subject.tag.clone(), class) {
+            (Some(tag), None) => self.tags.entry(tag),
+            (None, Some(cls)) => self.classes.entry(cls),
+            (Some(_), Some(cls)) if !room && !self.tag_classes.contains_key(&cls) => {
+                return Inserted::Dropped;
+            }
+            (Some(tag), Some(cls)) => self.tag_classes.entry(cls).or_default().entry(tag),
+            (None, None) => return Inserted::Existing,
+        };
+        match slot {
+            Entry::Occupied(mut existing) => {
+                if rule.1 || !existing.get().1 {
+                    existing.insert(rule);
+                }
+                Inserted::Existing
+            }
+            Entry::Vacant(vacant) if room => {
+                vacant.insert(rule);
+                Inserted::New
+            }
+            Entry::Vacant(_) => Inserted::Dropped,
+        }
+    }
+}
+
+/// Whether a declaration turns italic or bold on or off, or `None` for `inherit`, with its
+/// `!important` flag.
+pub(crate) type FontDecl = (Option<bool>, bool);
+
+/// The italics and boldness a declaration list sets. A property it does not set is `None`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct FontDecls {
+    pub(crate) italic: Option<FontDecl>,
+    pub(crate) bold: Option<FontDecl>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -204,12 +245,40 @@ impl OriginAllocator {
         if let Some(&id) = self.local_ids.get(&key) {
             return id;
         }
-        if self.local_ids.len() >= MAX_SIMPLE_ALIGN_RULES {
+        if self.local_ids.len() >= MAX_SIMPLE_CSS_RULES {
             return OriginId::LOCAL_OVERFLOW;
         }
         let id = self.alloc_fresh();
         self.local_ids.insert(key, id);
         id
+    }
+}
+
+/// One property of a complex rule: its place in the source order, whether it is `!important`,
+/// and its value.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ComplexDecl<V> {
+    pub(crate) order: u32,
+    pub(crate) important: bool,
+    pub(crate) value: V,
+}
+
+impl<V> ComplexDecl<V> {
+    /// Puts a later declaration for the same selector in `slot`, unless only the earlier one is
+    /// `!important`. Returns whether it changed `slot`.
+    fn replace(slot: &mut Option<Self>, later: Option<(V, bool)>, order: u32) -> bool {
+        let Some((value, important)) = later else {
+            return false;
+        };
+        if !important && slot.as_ref().is_some_and(|earlier| earlier.important) {
+            return false;
+        }
+        *slot = Some(Self {
+            order,
+            important,
+            value,
+        });
+        true
     }
 }
 
@@ -225,19 +294,19 @@ pub(crate) struct CssComplexRule {
     pub(crate) subject: InternedSimpleSelector,
     pub(crate) class_count: u16,
     pub(crate) tag_count: u16,
-    pub(crate) order: u32,
-    pub(crate) important: bool,
-    pub(crate) value: CssAlignValue,
+    pub(crate) align: Option<ComplexDecl<CssAlignValue>>,
+    pub(crate) italic: Option<ComplexDecl<Option<bool>>>,
+    pub(crate) bold: Option<ComplexDecl<Option<bool>>>,
     pub(crate) origin_id: OriginId,
 }
 
-pub(crate) const MAX_SIMPLE_ALIGN_RULES: usize = 65_536;
-pub(crate) const MAX_COMPLEX_ALIGN_RULES: usize = 1024;
+pub(crate) const MAX_SIMPLE_CSS_RULES: usize = 65_536;
+pub(crate) const MAX_COMPLEX_CSS_RULES: usize = 1024;
 const MAX_SELECTOR_SEGMENTS: usize = 8;
 const MAX_CLASSES_PER_SELECTOR: usize = 16;
 /// Maximum byte length of a CSS tag name (HTML/SVG/MathML tags are <= 14 bytes).
 pub(crate) const MAX_CSS_TAG_BYTES: usize = 64;
-/// Maximum byte length of a CSS class token tracked for alignment rules.
+/// Maximum byte length of a CSS class token tracked for rules.
 const MAX_CSS_CLASS_BYTES: usize = 128;
 
 pub(crate) type SimpleAlignRule = (u32, bool, CssAlignValue, OriginId);
@@ -247,7 +316,7 @@ pub(crate) struct CssRules {
     next_order: u32,
     next_class_id: u32,
     simple_rule_count: usize,
-    /// Set when a rule is dropped because `MAX_SIMPLE_ALIGN_RULES` or `MAX_COMPLEX_ALIGN_RULES`
+    /// Set when a rule is dropped because `MAX_SIMPLE_CSS_RULES` or `MAX_COMPLEX_CSS_RULES`
     /// was reached. Cleared by `take_rule_cap_reached`.
     rule_cap_reached: bool,
     /// Incremented whenever a complex rule is added or modified, so per-document `<style>` closes
@@ -257,9 +326,11 @@ pub(crate) struct CssRules {
     pub(crate) classes: BTreeMap<String, SimpleAlignRule>,
     /// `class` -> (`tag` -> `SimpleAlignRule`) for O(log C + log T) lookups with zero key cloning.
     pub(crate) tag_classes: BTreeMap<String, BTreeMap<String, SimpleAlignRule>>,
-    /// Multi-class (`.a.b`, `p.a.b`) and descendant/child (`.poem p`, `div.poem > p`) rules
-    /// containing at least one class selector.
+    /// Multi-class (`.a.b`, `p.a.b`) and descendant/child (`.poem p`, `div.poem > p`) rules. One
+    /// without a class (`blockquote p`) holds font declarations only.
     pub(crate) complex_rules: Vec<CssComplexRule>,
+    /// Some complex rule sets `font-style` or `font-weight`, so inline elements match too.
+    pub(crate) has_complex_font: bool,
     /// O(log N) lookup from canonical selector string to index in `complex_rules`.
     complex_index_by_key: BTreeMap<String, usize>,
     /// Intern table mapping complex-rule class names to compact `u32` IDs.
@@ -273,8 +344,14 @@ pub(crate) struct CssRules {
     pub(crate) complex_by_subject_class: BTreeMap<u32, Vec<usize>>,
     /// Complex rules whose subject has no class, indexed by `required_ancestor_classes[0]`.
     pub(crate) complex_by_ancestor_class: BTreeMap<u32, Vec<usize>>,
-    pub(crate) white_space: WhiteSpaceRules,
-    pub(crate) display: DisplayRules,
+    /// Complex rules without any class (`blockquote p`), indexed by the subject's tag.
+    pub(crate) complex_by_subject_tag: BTreeMap<String, Vec<usize>>,
+    pub(crate) white_space: PropRules<WhiteSpace>,
+    pub(crate) display: PropRules<CssDisplay>,
+    /// `font-style`: whether it is italic.
+    pub(crate) italic: PropRules<bool>,
+    /// `font-weight`: whether it is bold.
+    pub(crate) bold: PropRules<bool>,
 }
 
 impl CssRules {
@@ -326,7 +403,7 @@ impl CssRules {
             }
             return;
         }
-        if self.simple_rule_count >= MAX_SIMPLE_ALIGN_RULES {
+        if self.simple_rule_count >= MAX_SIMPLE_CSS_RULES {
             self.rule_cap_reached = true;
             return;
         }
@@ -359,7 +436,7 @@ impl CssRules {
             }
             return;
         }
-        if self.simple_rule_count >= MAX_SIMPLE_ALIGN_RULES {
+        if self.simple_rule_count >= MAX_SIMPLE_CSS_RULES {
             self.rule_cap_reached = true;
             return;
         }
@@ -377,72 +454,21 @@ impl CssRules {
             .insert(tag, (self.next_order, important, val, origin_id));
     }
 
-    /// Adds a `white-space` rule for `tag`, `.class`, or `tag.class`. A later rule for the same
-    /// selector replaces an earlier one unless only the earlier one is `!important`.
-    fn insert_white_space(
+    /// Adds the rule of one property for `tag`, `.class`, or `tag.class` to `table`. A later rule
+    /// for the same selector replaces an earlier one unless only the earlier one is `!important`.
+    fn insert_prop<V>(
         &mut self,
-        tag: Option<String>,
-        class: Option<String>,
-        val: Option<WhiteSpace>,
-        important: bool,
+        table: fn(&mut Self) -> &mut PropRules<V>,
+        subject: &CssSimpleSelector,
+        (val, important): (Option<V>, bool),
     ) {
         self.next_order = self.next_order.saturating_add(1);
         let rule = (self.next_order, important, val);
-        let rules = &mut self.white_space;
-        let slot = match (tag, class) {
-            (Some(tag), None) => rules.tags.entry(tag),
-            (None, Some(cls)) => rules.classes.entry(cls),
-            (Some(tag), Some(cls)) => rules.tag_classes.entry(cls).or_default().entry(tag),
-            (None, None) => return,
-        };
-        match slot {
-            std::collections::btree_map::Entry::Occupied(mut existing) => {
-                if important || !existing.get().1 {
-                    existing.insert(rule);
-                }
-            }
-            std::collections::btree_map::Entry::Vacant(vacant) => {
-                if self.simple_rule_count >= MAX_SIMPLE_ALIGN_RULES {
-                    self.rule_cap_reached = true;
-                    return;
-                }
-                self.simple_rule_count += 1;
-                vacant.insert(rule);
-            }
-        }
-    }
-
-    /// Adds a `display` rule for `tag`, `.class`, or `tag.class`.
-    fn insert_display(
-        &mut self,
-        tag: Option<String>,
-        class: Option<String>,
-        val: Option<CssDisplay>,
-        important: bool,
-    ) {
-        self.next_order = self.next_order.saturating_add(1);
-        let rule = (self.next_order, important, val);
-        let rules = &mut self.display;
-        let slot = match (tag, class) {
-            (Some(tag), None) => rules.tags.entry(tag),
-            (None, Some(cls)) => rules.classes.entry(cls),
-            (Some(tag), Some(cls)) => rules.tag_classes.entry(cls).or_default().entry(tag),
-            (None, None) => return,
-        };
-        match slot {
-            std::collections::btree_map::Entry::Occupied(mut existing) => {
-                if important || !existing.get().1 {
-                    existing.insert(rule);
-                }
-            }
-            std::collections::btree_map::Entry::Vacant(vacant) => {
-                if self.simple_rule_count >= MAX_SIMPLE_ALIGN_RULES {
-                    self.rule_cap_reached = true;
-                    return;
-                }
-                self.simple_rule_count += 1;
-                vacant.insert(rule);
-            }
+        let room = self.simple_rule_count < MAX_SIMPLE_CSS_RULES;
+        match table(self).insert(subject, rule, room) {
+            Inserted::New => self.simple_rule_count += 1,
+            Inserted::Existing => {}
+            Inserted::Dropped => self.rule_cap_reached = true,
         }
     }
 
@@ -450,12 +476,13 @@ impl CssRules {
         &mut self,
         ancestors: Vec<(CssSimpleSelector, CssCombinator)>,
         subject: CssSimpleSelector,
-        val: CssAlignValue,
-        important: bool,
+        align: Option<(CssAlignValue, bool)>,
+        font: FontDecls,
         manifest: Option<&CssRules>,
         origins: &mut OriginAllocator,
     ) {
         self.next_order = self.next_order.saturating_add(1);
+        let order = self.next_order;
         let mut class_count = u16::try_from(subject.classes.len()).unwrap_or(u16::MAX);
         let mut tag_count = u16::from(subject.tag.is_some());
         let mut selector_key = String::new();
@@ -473,15 +500,16 @@ impl CssRules {
 
         if let Some(&existing_idx) = self.complex_index_by_key.get(&selector_key) {
             let existing = &mut self.complex_rules[existing_idx];
-            if important || !existing.important {
-                existing.order = self.next_order;
-                existing.important = important;
-                existing.value = val;
+            let align_changed = ComplexDecl::replace(&mut existing.align, align, order);
+            let italic_changed = ComplexDecl::replace(&mut existing.italic, font.italic, order);
+            let bold_changed = ComplexDecl::replace(&mut existing.bold, font.bold, order);
+            self.has_complex_font |= italic_changed || bold_changed;
+            if align_changed || italic_changed || bold_changed {
                 self.complex_revision = self.complex_revision.wrapping_add(1);
             }
             return;
         }
-        if self.complex_rules.len() >= MAX_COMPLEX_ALIGN_RULES {
+        if self.complex_rules.len() >= MAX_COMPLEX_CSS_RULES {
             self.rule_cap_reached = true;
             return;
         }
@@ -546,8 +574,21 @@ impl CssRules {
                 .entry(anchor)
                 .or_default()
                 .push(idx);
+        } else if let Some(tag) = &interned_subject.tag {
+            self.complex_by_subject_tag
+                .entry(tag.clone())
+                .or_default()
+                .push(idx);
         }
         self.complex_index_by_key.insert(selector_key, idx);
+        let decl = |value: Option<FontDecl>| {
+            value.map(|(value, important)| ComplexDecl {
+                order,
+                important,
+                value,
+            })
+        };
+        self.has_complex_font |= font.italic.is_some() || font.bold.is_some();
         self.complex_rules.push(CssComplexRule {
             child_runs,
             subject_is_direct_child,
@@ -555,9 +596,13 @@ impl CssRules {
             subject: interned_subject,
             class_count,
             tag_count,
-            order: self.next_order,
-            important,
-            value: val,
+            align: align.map(|(value, important)| ComplexDecl {
+                order,
+                important,
+                value,
+            }),
+            italic: decl(font.italic),
+            bold: decl(font.bold),
             origin_id,
         });
         self.complex_revision = self.complex_revision.wrapping_add(1);
@@ -715,6 +760,94 @@ pub(crate) fn parse_display_decl(declarations: &str) -> Option<(Option<CssDispla
     })
 }
 
+/// Whether a `font-style` value is italic: `italic`, or `oblique` with or without an angle.
+/// `None` for a value that is not one, `Some(None)` for `inherit`.
+fn font_style_value(token: &str) -> Option<Option<bool>> {
+    match token {
+        "italic" | "oblique" => Some(Some(true)),
+        "normal" | "initial" => Some(Some(false)),
+        "inherit" | "unset" => Some(None),
+        _ => None,
+    }
+}
+
+/// Whether a `font-weight` value is bold: a keyword that is, or a number from 600 to 1000.
+fn font_weight_value(token: &str) -> Option<Option<bool>> {
+    match token {
+        "bold" | "bolder" => Some(Some(true)),
+        "normal" | "lighter" | "initial" => Some(Some(false)),
+        "inherit" | "unset" => Some(None),
+        _ => {
+            let weight: f32 = token.parse().ok()?;
+            (1.0..=1000.0)
+                .contains(&weight)
+                .then_some(Some(weight >= 600.0))
+        }
+    }
+}
+
+/// Italics and boldness from a `font` shorthand that opens with a style or weight, such as
+/// `italic bold 1em/1.2 serif`. The one it leaves out resets to normal. A shorthand that opens
+/// with a size or a keyword says nothing about emphasis and is not read.
+fn font_shorthand_value(value: &str) -> Option<(bool, bool)> {
+    let (mut italic, mut bold) = (None, None);
+    for token in value.split_whitespace() {
+        match token {
+            "normal" => {}
+            "italic" | "oblique" => italic = Some(true),
+            _ if italic.is_some() && token.ends_with("deg") => {}
+            "small-caps" => {}
+            _ => match font_weight_value(token) {
+                Some(Some(on)) => bold = Some(on),
+                _ => break,
+            },
+        }
+    }
+    (italic.is_some() || bold.is_some()).then_some((italic.unwrap_or(false), bold.unwrap_or(false)))
+}
+
+/// The italics and boldness a declaration list sets through `font-style`, `font-weight`, and the
+/// `font` shorthand. A later declaration replaces an earlier one unless only the earlier one is
+/// `!important`.
+pub(crate) fn parse_font_decls(declarations: &str) -> FontDecls {
+    fn set(slot: &mut Option<FontDecl>, value: Option<bool>, important: bool) {
+        if important || slot.is_none_or(|(_, earlier)| !earlier) {
+            *slot = Some((value, important));
+        }
+    }
+    let mut font = FontDecls::default();
+    let stripped = strip_css_comments(declarations);
+    for decl in stripped.split(';') {
+        let Some((name, raw)) = decl.split_once(':') else {
+            continue;
+        };
+        let name = name.trim();
+        if !name
+            .get(..4)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("font"))
+        {
+            continue;
+        }
+        let (token, important) = decl_value_token(raw);
+        if name.eq_ignore_ascii_case("font-style") {
+            if let Some(value) = font_style_value(&token) {
+                set(&mut font.italic, value, important);
+            }
+        } else if name.eq_ignore_ascii_case("font-weight") {
+            if let Some(value) = font_weight_value(&token) {
+                set(&mut font.bold, value, important);
+            }
+        } else if name.eq_ignore_ascii_case("font") {
+            let value = raw.split('!').next().unwrap_or("").to_ascii_lowercase();
+            if let Some((italic, bold)) = font_shorthand_value(&value) {
+                set(&mut font.italic, Some(italic), important);
+                set(&mut font.bold, Some(bold), important);
+            }
+        }
+    }
+    font
+}
+
 /// Parses CSS inline `style="direction: rtl | ltr"` respecting `!important` cascade precedence.
 pub(crate) fn parse_inline_style_direction(style: &str) -> Option<TextDirection> {
     let stripped = strip_css_comments(style);
@@ -746,14 +879,15 @@ pub(crate) fn parse_inline_style_direction(style: &str) -> Option<TextDirection>
     found.map(|(dir, _)| dir)
 }
 
-/// Extracts `.class`, `tag.class`, multi-class, and descendant/child `text-align` rules (such as
-/// `.poem p` or `div.poem > p`), and `tag`, `.class`, and `tag.class` `white-space` rules, from
-/// top-level CSS rules.
+/// Extracts `.class`, `tag.class`, multi-class, and descendant/child `text-align`, `font-style`,
+/// and `font-weight` rules (such as `.poem p` or `div.poem > p`), and `tag`, `.class`, and
+/// `tag.class` `white-space` and `display` rules, from top-level CSS rules.
 /// Skips `@`-rules (`@media`, `@page`, `@font-face`) and pseudo/attribute/sibling/ID selectors.
 /// For `text-align` it also skips selectors with no class anywhere (`body`, `p`, `div p`), so
 /// global rules never override Quire's book typography; `white-space` decides what text a run
-/// holds, so `pre { white-space: pre-wrap }` counts. Single dominant start-edge selectors (>50%
-/// of paragraphs) are stripped book-wide during post-processing.
+/// holds and a font rule which words are emphasised, so `pre { white-space: pre-wrap }` and
+/// `cite { font-style: italic }` count. Single dominant start-edge selectors (>50% of
+/// paragraphs) are stripped book-wide during post-processing.
 pub(crate) fn parse_css_rules(
     css: &str,
     out: &mut CssRules,
@@ -846,7 +980,9 @@ pub(crate) fn parse_css_rules(
         let align = parse_inline_style_text_align_decl(body);
         let white_space = parse_white_space_decl(body);
         let display = parse_display_decl(body);
-        if align.is_none() && white_space.is_none() && display.is_none() {
+        let font = parse_font_decls(body);
+        let has_font = font != FontDecls::default();
+        if align.is_none() && white_space.is_none() && display.is_none() && !has_font {
             continue;
         }
 
@@ -854,38 +990,39 @@ pub(crate) fn parse_css_rules(
             let Some((ancestors, subject)) = parse_selector(raw_sel) else {
                 continue;
             };
-            if let Some((ws, important)) = white_space
-                && ancestors.is_empty()
-                && subject.classes.len() <= 1
-            {
-                let class = subject.classes.first().cloned();
-                out.insert_white_space(subject.tag.clone(), class, ws, important);
+            let is_simple = ancestors.is_empty() && subject.classes.len() <= 1;
+            if is_simple {
+                if let Some(decl) = white_space {
+                    out.insert_prop(|r| &mut r.white_space, &subject, decl);
+                }
+                if let Some(decl) = display {
+                    out.insert_prop(|r| &mut r.display, &subject, decl);
+                }
+                if let Some(decl) = font.italic {
+                    out.insert_prop(|r| &mut r.italic, &subject, decl);
+                }
+                if let Some(decl) = font.bold {
+                    out.insert_prop(|r| &mut r.bold, &subject, decl);
+                }
             }
-            if let Some((disp, important)) = display
-                && ancestors.is_empty()
-                && subject.classes.len() <= 1
-            {
-                let class = subject.classes.first().cloned();
-                out.insert_display(subject.tag.clone(), class, disp, important);
-            }
-            let Some((align_val, important)) = align else {
-                continue;
-            };
             // Global tag-only rules (`body`, `p`, `div p`, `body > p`) never override Quire's
-            // book typography.
-            if subject.classes.is_empty() && ancestors.iter().all(|(a, _)| a.classes.is_empty()) {
-                continue;
-            }
-            if ancestors.is_empty() && subject.classes.len() == 1 {
-                let cls = subject.classes.into_iter().next().unwrap();
+            // alignment.
+            let has_class =
+                !subject.classes.is_empty() || ancestors.iter().any(|(a, _)| !a.classes.is_empty());
+            let align = align.filter(|_| has_class);
+            if !is_simple {
+                if align.is_some() || has_font {
+                    out.insert_complex(ancestors, subject, align, font, manifest, origins);
+                }
+            } else if let Some((align_val, important)) = align
+                && let Some(cls) = subject.classes.into_iter().next()
+            {
                 match subject.tag {
                     None => out.insert_class(cls, align_val, important, manifest, origins),
                     Some(tag) => {
                         out.insert_tag_class(tag, cls, align_val, important, manifest, origins)
                     }
                 }
-            } else {
-                out.insert_complex(ancestors, subject, align_val, important, manifest, origins);
             }
         }
     }

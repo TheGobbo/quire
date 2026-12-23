@@ -30,7 +30,7 @@ pub const MAX_IMPORT_PATH_WORK: usize = 32 * 1024 * 1024;
 pub const MAX_IMPORT_TOC_ENTRIES: usize = 50_000;
 /// Maximum cumulative UTF-8 bytes stored across parsed TOC entries (labels, paths, fragments).
 pub const MAX_IMPORT_TOC_BYTES: usize = 16 * 1024 * 1024;
-/// Maximum total complex CSS alignment matching work units across an entire import
+/// Maximum total complex CSS selector matching work units across an entire import
 /// before falling back to simple rules.
 pub const MAX_IMPORT_COMPLEX_CSS_WORK: usize = 1_000_000;
 /// Maximum cumulative Markdown inline-scanner steps across an import (fails loud if any
@@ -410,7 +410,7 @@ impl ImportContentBudget {
         }
     }
 
-    /// Records that a CSS alignment rule cap was reached in any stylesheet or `<style>` block,
+    /// Records that a CSS rule cap was reached in any stylesheet or `<style>` block,
     /// returning `true` only the first time per import so at most one summary warning emits.
     pub fn note_css_rule_cap_reached(&mut self) -> bool {
         if !self.css_rule_cap_warning_emitted {

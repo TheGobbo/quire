@@ -556,18 +556,6 @@ fn css_descendant_child_and_multiclass_alignment_selectors_respect_specificity_a
     assert_eq!(align_of("Sheet important wins"), Some(TextAlign::Center));
 }
 
-/// Imports one chapter beside a manifest stylesheet and returns the work.
-fn import_styled_chapter(css: &str, chapter_xhtml: &str) -> quire_core::model::Work {
-    let opf = br#"<?xml version="1.0"?><package version="3.0" xmlns="http://www.idpf.org/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>Styled</dc:title><dc:language>en</dc:language></metadata><manifest><item id="css" href="styles.css" media-type="text/css"/><item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/></spine></package>"#;
-    EpubImporter
-        .import(&build_epub(&[
-            ("OEBPS/content.opf", opf),
-            ("OEBPS/styles.css", css.as_bytes()),
-            ("OEBPS/ch1.xhtml", chapter_xhtml.as_bytes()),
-        ]))
-        .expect("styled chapter import")
-}
-
 fn align_of(blocks: &[Block], text: &str) -> Option<TextAlign> {
     blocks
         .iter()
@@ -673,7 +661,7 @@ fn css_alignment_rule_caps_warn_once_per_book_with_a_typed_detail() {
     use quire_core::diagnostics::WarningDetail;
 
     let over_cap = |prefix: &str| {
-        (0..css::MAX_COMPLEX_ALIGN_RULES + 8)
+        (0..css::MAX_COMPLEX_CSS_RULES + 8)
             .map(|i| format!(".{prefix}{i} p {{ text-align: center; }}\n"))
             .collect::<String>()
     };
@@ -762,7 +750,7 @@ fn css_alignment_rule_caps_warn_once_per_book_with_a_typed_detail() {
     );
 
     // A stylesheet exactly at the cap applies every rule and stays silent.
-    let at_cap: String = (0..css::MAX_COMPLEX_ALIGN_RULES)
+    let at_cap: String = (0..css::MAX_COMPLEX_CSS_RULES)
         .map(|i| format!(".c{i} p {{ text-align: center; }}\n"))
         .collect();
     let quiet = import_styled_chapter(

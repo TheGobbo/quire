@@ -23,7 +23,7 @@ use crate::opf::{MAX_CONTAINER_TITLE_BYTES, OpfData, TocEntry, TocLink, truncate
 use quire_core::policy::MAX_CONTAINER_DEPTH;
 
 use crate::toc_structure::{Anchor, Place, Role, TocInput, TocNode, TocStructure, resolve};
-use crate::xhtml::{CrossFileFootnotes, ScannedAnchors, scan_toc_anchors};
+use crate::xhtml::{BookCss, CrossFileFootnotes, ScannedAnchors, scan_toc_anchors};
 
 /// A container the TOC opened, as the tree builder nests nodes in it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -90,6 +90,7 @@ pub(crate) fn scan_toc_files<R: Read + Seek>(
     spine_files: &HashMap<&str, usize>,
     archive: &mut ZipArchive<R>,
     zip_index: &ZipIndex,
+    css: &mut BookCss<'_>,
     zip_budget: &mut ZipBudget,
     content_budget: &mut ImportContentBudget,
     cross: &mut CrossFileFootnotes,
@@ -145,7 +146,7 @@ pub(crate) fn scan_toc_files<R: Read + Seek>(
         }
         let mut decode_warnings = ImportWarningLog::new();
         let xhtml = decode_xml_bytes(&raw, path, &mut decode_warnings);
-        let (scanned, cached) = scan_toc_anchors(&xhtml, path, &ids, cross, content_budget)?;
+        let (scanned, cached) = scan_toc_anchors(&xhtml, path, &ids, css, cross, content_budget)?;
         // An uncached document is decoded again at its spine turn, which warns again.
         if cached {
             warnings.merge_from(decode_warnings, None);

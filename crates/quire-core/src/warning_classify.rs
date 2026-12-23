@@ -660,6 +660,10 @@ pub enum WarningDetail {
     ImportPreformattedBlocksFlattened {
         count: usize,
     },
+    /// Images that stood inside a sentence and were placed below its text.
+    ImportInlineImagesMoved {
+        count: usize,
+    },
     MarkdownStrikethroughFlattened {
         count: usize,
     },
@@ -1051,6 +1055,7 @@ impl WarningDetail {
             | Self::MarkdownNestedListsFlattened { .. }
             | Self::MarkdownCodeBlocksFlattened { .. }
             | Self::ImportPreformattedBlocksFlattened { .. }
+            | Self::ImportInlineImagesMoved { .. }
             | Self::MarkdownStrikethroughFlattened { .. }
             | Self::MarkdownUnresolvedFootnote { .. }
             | Self::MarkdownMalformedFrontmatter
@@ -1643,7 +1648,7 @@ impl StructuredWarning {
         Self::new(
             WarningCode::General,
             format!(
-                "{path}: complex CSS alignment selector matching reached safety budget; remaining elements use simple class rules"
+                "{path}: complex CSS selector matching reached safety budget; remaining elements take alignment, italics, and bold from simple class rules"
             ),
             Some(WarningDetail::EpubComplexCssBudgetReached { path }),
         )
@@ -1653,7 +1658,7 @@ impl StructuredWarning {
         Self::new(
             WarningCode::General,
             format!(
-                "{path}: CSS alignment rule limit reached; remaining stylesheet alignment rules were skipped"
+                "{path}: CSS rule limit reached; remaining stylesheet rules were skipped, so some alignment, italics, or bold may be missing"
             ),
             Some(WarningDetail::EpubCssRuleLimitReached { path }),
         )
@@ -2161,6 +2166,16 @@ impl StructuredWarning {
                 "removed the first paragraph of chapter '{title}' because it repeats the chapter title"
             ),
             Some(WarningDetail::ImportTitleParagraphRemoved { title }),
+        )
+    }
+
+    pub fn import_inline_images_moved(count: usize) -> Self {
+        Self::new(
+            WarningCode::General,
+            format!(
+                "{count} image(s) inside sentences were moved below that text; images print on their own line"
+            ),
+            Some(WarningDetail::ImportInlineImagesMoved { count }),
         )
     }
 
@@ -3907,6 +3922,7 @@ mod tests {
             ("import_missing_image", false),
             ("import_no_headings_single_chapter", false),
             ("import_policy_levels_missing", false),
+            ("import_inline_images_moved", false),
             ("import_preformatted_blocks_flattened", false),
             ("import_remote_image_omitted", false),
             ("import_structure_summary", true),
@@ -4279,6 +4295,7 @@ mod tests {
             WarningDetail::MarkdownNestedListsFlattened { count: 2 },
             WarningDetail::MarkdownCodeBlocksFlattened { count: 1 },
             WarningDetail::ImportPreformattedBlocksFlattened { count: 2 },
+            WarningDetail::ImportInlineImagesMoved { count: 2 },
             WarningDetail::MarkdownStrikethroughFlattened { count: 3 },
             WarningDetail::MarkdownUnresolvedFootnote {
                 label: "fn1".into(),
