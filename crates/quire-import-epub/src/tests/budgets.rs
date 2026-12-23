@@ -942,7 +942,7 @@ fn epub_importer_hardens_shared_css_cache_budgets_warnings_and_figure_noteref() 
                 format!("t{i}"),
                 "c".into(),
                 css::CssAlignValue::Center,
-                false,
+                (false, 1, i),
                 None,
                 &mut alloc,
             );
@@ -1687,6 +1687,58 @@ fn import_time_grows_linearly_with_every_hostile_shape() {
                         "c ".repeat(4 * n),
                         "<p>b</p>".repeat(n)
                     ),
+                )
+            },
+        ),
+        (
+            "a long class under complex font rules, reopened in a note and in the text",
+            &[],
+            |n| {
+                hostile_doc(
+                    "<style>.a .b { font-style: italic } .b { font-weight: bold }</style>",
+                    &format!(
+                        r#"{NOTE_REF}<div class="a"><p><em class="{0}b">a</p>{1}</div><aside epub:type="footnote" id="n"><p><em class="{0}b">a</p>{1}</aside>"#,
+                        "c ".repeat(4 * n),
+                        "<p>b</p>".repeat(n)
+                    ),
+                )
+            },
+        ),
+        // Each block leads back to the last reference and answers none of them, so each is looked
+        // up against all.
+        ("blocks that share the id every reference names", &[], |n| {
+            hostile_doc(
+                "",
+                &format!(
+                    r##"{}<p>Text<sup><a id="last" href="#n">1</a></sup>.</p>{}"##,
+                    r##"<p>Text<sup><a href="#n">1</a></sup>.</p>"##.repeat(8 * n),
+                    r##"<p id="n"><a href="#last">2</a> Another marker.</p>"##.repeat(8 * n)
+                ),
+            )
+        }),
+        ("blocks under a notes heading that share one id", &[], |n| {
+            let references: String = (0..8 * n)
+                .map(|i| format!(r##"<p>Text<sup><a href="#n">{i}</a></sup>.</p>"##))
+                .collect();
+            hostile_doc(
+                "",
+                &format!(
+                    "{references}<h2>Notes</h2>{}",
+                    r##"<p id="n">x. Another marker.</p>"##.repeat(8 * n)
+                ),
+            )
+        }),
+        (
+            "links back into other files between the words of a note",
+            &[],
+            |n| {
+                hostile_doc(
+                    "",
+                    &format!(
+                    r##"{NOTE_REF}<aside epub:type="footnote" id="n">Note.{}</aside>"##,
+                    r##" [<a epub:type="backlink" href="#r">^</a>] <a href="ch2.xhtml#r">↩</a>"##
+                        .repeat(n)
+                ),
                 )
             },
         ),

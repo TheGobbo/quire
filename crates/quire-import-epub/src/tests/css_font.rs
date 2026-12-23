@@ -46,8 +46,62 @@ fn font_declarations_reduce_to_italic_and_bold() {
         ("font: bold 12pt \"Times\", serif", OFF, ON),
         ("font: oblique 10deg small-caps 700 1em serif", ON, ON),
         ("font: normal bold 1em serif", OFF, ON),
-        ("font: 1em serif", None, None),
+        // The shorthand resets what it leaves out, whatever it opens with.
+        ("font: 1em serif", OFF, OFF),
+        ("font: normal 12pt serif", OFF, OFF),
+        (
+            "font: normal normal normal normal 12pt/normal serif",
+            OFF,
+            OFF,
+        ),
+        (
+            "font: small-caps condensed italic 700 larger/2 a b, \"C D\"",
+            ON,
+            ON,
+        ),
+        ("font: bold 12px / 1.5 -x-serif", OFF, ON),
+        ("font: italic calc(1em + 2px)/120% serif", ON, OFF),
+        ("font: bold 0 \"Wow!\", serif", OFF, ON),
+        ("font: inherit", INHERIT, INHERIT),
+        ("font: unset", INHERIT, INHERIT),
+        ("font: initial", OFF, OFF),
+        // Not a shorthand: no size, no family, or something left over.
+        ("font: bold", None, None),
+        ("font: italic bold", None, None),
+        ("font: bold 12pt", None, None),
+        ("font: bold serif", None, None),
+        ("font: bold 12pt/ serif", None, None),
+        ("font: bold 12pt serif,", None, None),
+        ("font: bold 12pt, serif", None, None),
+        ("font: bold 12pt \"serif", None, None),
+        ("font: bold bold 12pt serif", None, None),
+        ("font: italic oblique 12pt serif", None, None),
+        (
+            "font: normal normal normal normal bold 12pt serif",
+            None,
+            None,
+        ),
+        ("font: 12pt bold serif, 12", None, None),
+        ("font: bold 12 serif", None, None),
+        ("font: bold -1em serif", None, None),
+        ("font: bold inherit serif", None, None),
+        ("font: bold var(--size) serif", None, None),
+        // The fonts of the reader's machine have the slant and weight they have.
         ("font: caption", None, None),
+        // Angles, with every unit, before a weight too.
+        ("font-style: oblique 0.25turn", ON, None),
+        ("font-style: oblique -10deg", ON, None),
+        ("font-style: oblique 0deg", OFF, None),
+        ("font: oblique 0.2rad 700 1em serif", ON, ON),
+        ("font: oblique 15grad 300 1em serif", ON, OFF),
+        ("font-style: oblique 91deg", None, None),
+        ("font-style: oblique 10px", None, None),
+        ("font-style: oblique 14deg italic", None, None),
+        ("font-style: italic normal", None, None),
+        ("font-weight: bold 700", None, None),
+        ("font-weight: 700px", None, None),
+        ("font-weight: bold !imp", None, None),
+        ("font-weight: inherit bold", None, None),
         ("font-family: Italic, bold", None, None),
         // The last declaration wins, and the shorthand resets what it leaves out.
         ("font-weight: bold; font: italic 1em serif", ON, OFF),
@@ -55,6 +109,10 @@ fn font_declarations_reduce_to_italic_and_bold() {
         ("font-style: italic; font-style: normal", OFF, None),
         // An invalid later value leaves the earlier one in force.
         ("font-style: italic; font-style: 3px", ON, None),
+        ("font-style: italic; font-style: normal 3px", ON, None),
+        ("font-weight: bold; font-weight: normal bold", None, ON),
+        ("font-weight: bold; font: italic", None, ON),
+        ("font: italic bold 1em serif; font: 1em", ON, ON),
         ("/* font-style: italic */ font-weight: 700", None, ON),
     ] {
         assert_eq!(
@@ -126,6 +184,27 @@ fn stylesheet_classes_style_spans_and_paragraphs() {
             "blockquote p { font-style: italic } p em { font-weight: bold }",
             r#"<p>Selectors <em>without</em> a class.</p>"#,
             "Selectors *_without_* a class.",
+        ),
+        // A repeated class counts each time, in a rule of its own and beside other selectors.
+        (
+            ".x.x { font-style: normal } .x { font-style: italic }",
+            r#"<p><span class="x">upright</span></p>"#,
+            "upright",
+        ),
+        (
+            "span.x.x { font-weight: 400 } span.x { font-weight: 700 }",
+            r#"<p><span class="x">light</span></p>"#,
+            "light",
+        ),
+        (
+            ".p .x.x.x { font-style: normal } .p .x.y { font-style: italic }",
+            r#"<div class="p"><p><span class="x y">upright</span></p></div>"#,
+            "upright",
+        ),
+        (
+            ".p.p .x { font-style: normal } .p .x { font-style: italic }",
+            r#"<div class="p"><p><span class="x">upright</span></p></div>"#,
+            "upright",
         ),
         // The more specific rule wins whichever comes first; at equal specificity the last wins.
         (
@@ -266,7 +345,8 @@ fn chapter_style_overrides_the_book_stylesheet_for_that_chapter_only() {
 fn faces_that_the_page_style_sets_are_not_emphasis() {
     let css = "body { font-weight: 600; font-style: italic } \
                h1, h2, .title { font-weight: bold; font-style: italic } \
-               th { font-weight: bold } caption, figcaption { font-style: italic } \
+               th { font-weight: bold; font-style: italic } \
+               caption, figcaption { font-style: italic } \
                .wrap { font-weight: bold } .hot { font-weight: bold }";
     assert_eq!(
         styled(
@@ -317,6 +397,67 @@ fn notes_take_the_italics_and_bold_of_css() {
         styled("", css, body),
         ["Text{See _Emma_, *chapter 2*, passim, ibid.} and{_All _but_ this._}."]
     );
+}
+
+/// A ruby takes the italics and boldness of its own CSS, in the text and in a note.
+#[test]
+fn a_ruby_takes_its_own_face() {
+    let css =
+        "ruby.it { font-style: italic } ruby.b { font-weight: bold } .roman { font-style: normal }";
+    let rubies = r#"<ruby class="it">一<rt>a</rt></ruby> <ruby class="b">二<rt>b</rt></ruby> <em><ruby class="roman">三<rt>c</rt></ruby> <ruby>四<rt>d</rt></ruby></em>"#;
+    let expected = "_一_ *二* 三_ __四_";
+    assert_eq!(styled(css, "", &format!("<p>{rubies}</p>")), [expected]);
+    let note = format!(
+        r##"<p>Text<a epub:type="noteref" href="#n1">1</a>.</p><aside epub:type="footnote" id="n1"><p>{rubies}</p></aside>"##
+    );
+    assert_eq!(
+        styled(css, "", &note),
+        [format!("Text{{{expected}}}.").as_str()]
+    );
+}
+
+/// A note file outside the reading order is only ever read for its notes, so that is when what its
+/// styles lost is reported. A file that also gets its own turn reports it once.
+#[test]
+fn a_note_file_reports_the_rules_it_lost_once_wherever_it_stands() {
+    use quire_core::diagnostics::WarningDetail;
+
+    let chapter = r##"<html xmlns:epub="http://www.idpf.org/2007/ops"><head/><body><h1>One</h1><p>Text<a epub:type="noteref" href="notes.xhtml#n1">1</a>.</p></body></html>"##;
+    let rules: String = (0..crate::css::MAX_COMPLEX_CSS_RULES + 8)
+        .map(|i| format!(".c{i} p {{ font-style: italic }}\n"))
+        .collect();
+    let notes = format!(
+        r##"<html xmlns:epub="http://www.idpf.org/2007/ops"><head><style>{rules}</style></head><body><h1>Two</h1><p>Prose.</p><aside epub:type="footnote" id="n1"><p>Note.</p></aside></body></html>"##
+    );
+    for spine in [
+        r#"<itemref idref="c1"/>"#,
+        r#"<itemref idref="c1"/><itemref idref="n"/>"#,
+        r#"<itemref idref="n"/><itemref idref="c1"/>"#,
+    ] {
+        let opf = format!(
+            r#"<?xml version="1.0"?><package version="3.0" xmlns="http://www.idpf.org/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>Two</dc:title><dc:language>en</dc:language></metadata><manifest><item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/><item id="n" href="notes.xhtml" media-type="application/xhtml+xml"/></manifest><spine>{spine}</spine></package>"#
+        );
+        let work = EpubImporter
+            .import(&build_epub(&[
+                ("OEBPS/content.opf", opf.as_bytes()),
+                ("OEBPS/ch1.xhtml", chapter.as_bytes()),
+                ("OEBPS/notes.xhtml", notes.as_bytes()),
+            ]))
+            .expect("off-spine notes");
+        let lost: Vec<&WarningDetail> = work
+            .structured_import_warnings
+            .iter()
+            .filter_map(|w| w.detail.as_ref())
+            .filter(|d| matches!(d, WarningDetail::EpubCssRuleLimitReached { .. }))
+            .collect();
+        assert_eq!(
+            lost,
+            [&WarningDetail::EpubCssRuleLimitReached {
+                path: "OEBPS/notes.xhtml".into()
+            }],
+            "{spine}"
+        );
+    }
 }
 
 /// A note file is read before its own turn, so the rules of its own `<style>` apply then.

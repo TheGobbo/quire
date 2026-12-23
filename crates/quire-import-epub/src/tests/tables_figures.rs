@@ -278,6 +278,45 @@ fn images_inside_sentences_are_counted_in_one_notice_per_book() {
     ]);
     assert_eq!(moved(&work), [5]);
 
+    // An image on a line of its own interrupts no sentence in any kind of text: after a break with
+    // styled space behind it, in a block of its own, or styled as one.
+    let shapes = [
+        format!("A<br/>{img}<br/>B"),
+        format!("A<br/><em> </em><b>\n</b>{img}<br/>B"),
+        format!(r#"A<span style="display: block">{img}</span>B"#),
+        format!(
+            "A{}B",
+            img.replace("<img ", r#"<img style="display: block" "#)
+        ),
+    ];
+    for shape in &shapes {
+        for (open, close) in [
+            ("<p>", "</p>"),
+            ("<h2>", "</h2>"),
+            ("<ul><li>", "</li></ul>"),
+            ("<table><tr><td>", "</td></tr></table>"),
+            ("<table><tr><th>", "</th></tr></table>"),
+        ] {
+            let work = import([&format!("<h1>One</h1>{open}{shape}{close}"), "<h1>Two</h1>"]);
+            assert_eq!(moved(&work), [] as [usize; 0], "{open}{shape}");
+            let blocks = &work.tree[0].blocks;
+            let images = blocks
+                .iter()
+                .filter(|b| matches!(b, Block::Image { .. }))
+                .count();
+            assert_eq!(images, 1, "{open}{shape}");
+        }
+    }
+    let boxed = format!("<ul><li><p>A</p><p>{img}</p><p>B</p></li></ul>");
+    let work = import([&format!("<h1>One</h1>{boxed}"), "<h1>Two</h1>"]);
+    assert_eq!(moved(&work), [] as [usize; 0]);
+    // Text on both sides of it on one line is a sentence, also after an earlier line.
+    let work = import([
+        &format!("<h1>One</h1><ul><li>A<br/>B {img} C</li></ul><h2>A<br/>B {img} C</h2>"),
+        "<h1>Two</h1>",
+    ]);
+    assert_eq!(moved(&work), [2]);
+
     // An image before the text, after it, or on a line of its own keeps its place.
     let work = import([
         &format!("<h1>One</h1><p>{img}Text after.</p><p>Text before. {img}</p>"),

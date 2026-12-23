@@ -28,7 +28,8 @@
 //! line break. Newlines are held until the next visible text, so newlines at the start or end of
 //! an element add nothing, and a block boundary drops them.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::rc::Rc;
 
 use quire_core::diagnostics::StructuredWarning;
 use quire_core::importer::ImportError;
@@ -45,18 +46,20 @@ use crate::css::{OriginId, WhiteSpace};
 
 use super::align::{
     AlignEntry, AlignSource, AncestorStack, BookCss, ComplexCssRuleCache, ComplexMatch,
-    ElementFont, FontScope, Sheets, collect_relevant_ancestor_class_ids, match_complex_rules,
-    resolve_element_align, resolve_element_font, resolve_element_is_display_block,
-    resolve_element_white_space,
+    ElementFont, FontScope, Sheets, ancestor_class_ids, match_complex_rules, resolve_element_align,
+    resolve_element_font, resolve_element_is_display_block, resolve_element_white_space,
 };
 use super::dom::{Dom, NodeId, ROOT};
 use super::figures::{ImageImporter, ImageSource, attach_figure_caption, format_caption_blocks};
 use super::footnotes::{
-    CrossFileFootnotes, FootnoteDef, FootnoteIndex, MAX_NOTEREF_LABEL_BYTES, NoteDefs, ScannedDoc,
-    is_external_href, looks_like_plain_footnote_marker, strip_leading_note_marker,
+    Answered, CrossFileFootnotes, FootnoteIndex, MAX_NOTEREF_LABEL_BYTES, NamedNote, NoteDefs,
+    ScannedDoc, TakenNote, looks_like_plain_footnote_marker, strip_leading_note_marker,
 };
 use super::head::{Head, MAX_HTML_TITLE_BYTES, element_dir, push_bounded_utf8};
-use super::note_links::{Citation, plain_anchor_marker};
+use super::note_links::{
+    Citing, LinkTarget, Place, Reference, is_external_href, link_target, places_by_id,
+    plain_anchor_marker,
+};
 use super::ruby::{Mode as RubyMode, Role as RubyRole, RubyText, is_ruby_root, role as ruby_role};
 use super::sections::{BlockPosition, DocumentEnd, SectionInput, Sections};
 use super::tags::{
@@ -66,7 +69,9 @@ use super::white_space::{
     KeptSpace, PendingLine, line_has_content, normalize_newlines, shape_line,
     trim_indented_run_edges,
 };
-use super::{BlockAlignOrigin, ParsedSection, TextStyle, push_styled_inlines, push_styled_text};
+use super::{
+    BlockAlignOrigin, NoteCounts, ParsedSection, TextStyle, push_styled_inlines, push_styled_text,
+};
 
 /// What an element hands down to its children.
 #[derive(Clone, Copy, Default)]
@@ -109,8 +114,7 @@ struct TextBlock {
     /// Images met in a heading before its text. They go out ahead of the heading.
     pre_images: Vec<Block>,
     post_images: Vec<Block>,
-    /// How many of `post_images` text has followed, so they stood in the middle of it.
-    interrupting_images: usize,
+    line: TextLine,
     /// Preserved indentation opens the first line, which cleaning keeps.
     keeps_indent: bool,
     /// Where preserved text that joins `inlines` starts on its line.
@@ -129,7 +133,7 @@ impl TextBlock {
     /// Visible text arrived in the block.
     fn saw_text(&mut self) {
         self.has_visible = true;
-        self.interrupting_images = self.post_images.len();
+        self.line.saw_text();
     }
 
     fn heading(&self) -> Option<u8> {
@@ -140,14 +144,38 @@ impl TextBlock {
     }
 }
 
+/// The current line of a paragraph, heading, list item, or cell, for the images that stand in it.
+#[derive(Default)]
+struct TextLine {
+    /// Visible text stands on it. Whitespace does not count, whatever its styling.
+    has_text: bool,
+    /// Images met after text on it.
+    images_after_text: usize,
+    /// Images with text on both sides. They go below the text and are counted for the user.
+    interrupting_images: usize,
+}
+
+impl TextLine {
+    fn saw_text(&mut self) {
+        self.has_text = true;
+        self.interrupting_images += std::mem::take(&mut self.images_after_text);
+    }
+
+    /// `count` images arrived. On a line of their own they interrupt nothing.
+    fn saw_images(&mut self, count: usize, on_own_line: bool) {
+        if !on_own_line {
+            self.images_after_text += count;
+        }
+    }
+}
+
 /// One list item or table cell being read.
 #[derive(Default)]
 struct Slot {
     inlines: Vec<Inline>,
     has_visible: bool,
     had_leading_image: bool,
-    /// Images met since the last visible text, once the slot has some.
-    images_after_text: usize,
+    line: TextLine,
     literal: bool,
     /// Preserved indentation opens the first line, which cleaning keeps.
     keeps_indent: bool,
@@ -205,7 +233,7 @@ impl Beside {
         self.blocks.push((!self.has_visible, block, origin));
     }
 
-    fn push_image(&mut self, slot: Option<&mut Slot>, image: Block) {
+    fn push_image(&mut self, slot: Option<&mut Slot>, image: Block, on_own_line: bool) {
         let leading = match slot {
             Some(slot) if self.accepts_leading_images && !slot.has_visible => {
                 slot.had_leading_image = true;
@@ -214,7 +242,7 @@ impl Beside {
             None if self.accepts_leading_images => true,
             slot => {
                 if let Some(slot) = slot.filter(|slot| slot.has_visible) {
-                    slot.images_after_text += 1;
+                    slot.line.saw_images(1, on_own_line);
                 }
                 self.accepts_leading_images = false;
                 false
@@ -227,7 +255,8 @@ impl Beside {
     fn saw_text(&mut self, slot: &mut Slot) {
         self.has_visible = true;
         slot.has_visible = true;
-        self.interrupting_images += std::mem::take(&mut slot.images_after_text);
+        slot.line.saw_text();
+        self.interrupting_images += std::mem::take(&mut slot.line.interrupting_images);
         if !slot.had_leading_image {
             self.accepts_leading_images = false;
         }
@@ -320,7 +349,7 @@ struct Figure {
 
 struct OpenRuby {
     text: RubyText,
-    /// The text style and block alignment where the ruby starts.
+    /// The text style of the ruby, its own CSS included, and the block alignment around it.
     style: TextStyle,
     block_align: Option<AlignSource>,
 }
@@ -441,12 +470,6 @@ enum Lowered {
     From(NodeId),
 }
 
-/// A resolved note: whether this is its first reference, and the definition to copy.
-struct ResolvedNote {
-    is_first_ref: bool,
-    def: FootnoteDef,
-}
-
 enum AnchorAction {
     /// The anchor became a footnote; its content is not prose.
     Note,
@@ -473,20 +496,58 @@ struct CopySource {
     font: ElementFont,
 }
 
-/// Note references across the document and the spine.
+/// Note references across the document and the spine. A note goes by its element here, so what
+/// leaves the flow is what a reference took and nothing else, whatever ids the document repeats.
 struct Notes<'x> {
-    defs: NoteDefs,
-    /// The elements that define the notes, with the ids of those notes.
-    nodes: HashMap<NodeId, String>,
-    citations: HashMap<NodeId, Citation>,
-    same_file_referenced: BTreeSet<String>,
-    /// Definitions here that an earlier spine file already consumed.
-    cross_file_referenced: BTreeSet<String>,
-    /// Definitions a reference has consumed so far.
-    referenced: BTreeSet<String>,
+    defs: Rc<NoteDefs>,
+    citations: HashMap<NodeId, Citing>,
+    places: Vec<(NodeId, Place)>,
+    same_file_referenced: BTreeSet<NodeId>,
+    /// Definitions here that an earlier spine file already took.
+    cross_file_referenced: BTreeSet<NodeId>,
+    /// The links back of the notes here that lead to references in earlier files.
+    answered: BTreeMap<NodeId, Answered>,
+    /// Definitions a reference has taken so far.
+    referenced: BTreeSet<NodeId>,
     /// Definitions left out of the flow in place, in document order.
-    skipped: Vec<String>,
+    skipped: Vec<NodeId>,
+    /// The notes with a picture here that a reference named, when there is no `cross`.
+    pictured: BTreeSet<NodeId>,
     cross: Option<&'x mut CrossFileFootnotes>,
+}
+
+impl Notes<'_> {
+    /// Whether `note`, one of this document, leaves the flow for its references. The index and the
+    /// earlier files decided that before lowering, so a reference takes a note exactly when the
+    /// note does not read in place.
+    fn leaves_flow(&self, note: NodeId) -> bool {
+        self.same_file_referenced.contains(&note) || self.cross_file_referenced.contains(&note)
+    }
+
+    /// What the fragment of a link into this document names.
+    fn named_here(&self, fragment: &str) -> Option<NamedNote> {
+        let note = self.defs.find(fragment)?;
+        if self.defs.is_pictured(note) {
+            Some(NamedNote::Pictured(note))
+        } else {
+            self.leaves_flow(note).then_some(NamedNote::Note(note))
+        }
+    }
+
+    /// The text of `note`, one of this document, for a reference in it.
+    fn take_here(
+        &mut self,
+        note: NodeId,
+        budget: &mut ImportContentBudget,
+    ) -> Result<Option<TakenNote>, ImportError> {
+        let Some(def) = self.defs.get(note) else {
+            return Ok(None);
+        };
+        let is_first = self.referenced.insert(note);
+        let none = Answered::new();
+        let answered = self.answered.get(&note).unwrap_or(&none);
+        def.take(is_first, answered, budget).map(Some)
+    }
 }
 
 pub(super) struct DocumentInput<'x, 'a> {
@@ -547,23 +608,16 @@ pub(super) fn lower_document(
         input,
         images,
         head,
-        mut index,
-        mut cross,
+        index,
+        cross,
         shared_css_cache,
         budget,
         warnings,
     } = doc;
-    let mut referenced = BTreeSet::new();
-    let mut cross_file_referenced = BTreeSet::new();
-    if let Some(cross) = cross.as_deref_mut() {
-        cross.record_parsed_file(input.source_path, &index.notes);
-        for id in cross.consumed_ids_for(input.source_path) {
-            if index.notes.prove(&id) {
-                referenced.insert(id.clone());
-                cross_file_referenced.insert(id);
-            }
-        }
-    }
+    let (cross_file_referenced, answered) = cross
+        .as_deref()
+        .map(|cross| cross.state_of(input.source_path))
+        .unwrap_or_default();
     let sheets = Sheets {
         manifest: input.manifest_css_rules,
         local: head.local_css.as_ref(),
@@ -577,13 +631,15 @@ pub(super) fn lower_document(
         budget,
         warnings,
         notes: Notes {
-            nodes: index.notes.nodes(),
             defs: index.notes,
             citations: index.citations,
+            places: index.places,
             same_file_referenced: index.same_file_referenced,
+            referenced: cross_file_referenced.clone(),
             cross_file_referenced,
-            referenced,
+            answered,
             skipped: Vec::new(),
+            pictured: BTreeSet::new(),
             cross,
         },
         out: Sections::new(input),
@@ -620,6 +676,7 @@ pub(super) struct LoweredCounts {
     pub(super) missing_split_anchors: usize,
     /// Images that stood in the middle of a text and went out below it.
     pub(super) images_moved_out_of_text: usize,
+    pub(super) notes: NoteCounts,
 }
 
 /// What an element's start effects leave for its children and its end.
@@ -1146,6 +1203,7 @@ impl Lowerer<'_, '_> {
     fn take_pending_line(&mut self, sc: &mut Scope<'_>) -> Result<String, ImportError> {
         let pending = std::mem::take(&mut self.pending_line);
         if pending.newlines > 0 {
+            self.end_line(sc);
             if let Some(run) = sc.run() {
                 if line_has_content(run) {
                     push_line_break_inline(run, self.budget)?;
@@ -1337,18 +1395,16 @@ impl Lowerer<'_, '_> {
     }
 
     /// A note definition leaves the flow only when a reference in this file or an earlier one
-    /// consumes it; other notes, a later element that repeats a note's id, and
+    /// takes that very element; other notes, another element that repeats a note's id, and
     /// `epub:type="note"` sidebars read in place.
     fn skip_consumed_note(&mut self, n: NodeId) -> bool {
-        if let Some(id) = self.notes.nodes.get(&n)
-            && (self.notes.same_file_referenced.contains(id)
-                || self.notes.cross_file_referenced.contains(id))
-        {
-            self.notes.skipped.push(id.clone());
-            self.out.push_skipped_footnote(id.clone());
-            return true;
+        let leaves_flow = self.notes.leaves_flow(n);
+        if leaves_flow {
+            self.notes.skipped.push(n);
+            let is_taken = self.notes.referenced.contains(&n);
+            self.out.push_skipped_note(n, is_taken);
         }
-        false
+        leaves_flow
     }
 
     /// Opens the endnotes, Project Gutenberg boilerplate, or preface section that `n` wraps.
@@ -1565,7 +1621,7 @@ impl Lowerer<'_, '_> {
             }
             *owned = Owned::Ruby(OpenRuby {
                 text: RubyText::default(),
-                style: ctx.font.style,
+                style: inner.font.style,
                 block_align: ctx.block_align,
             });
             inner.ruby = Some(RubyMode::Base);
@@ -1688,6 +1744,7 @@ impl Lowerer<'_, '_> {
     /// not end (`<h2>Part<div>One</div></h2>`), a nested block only separates its text from its
     /// neighbours: with a space, or with a newline around a `<pre>`, whose lines stay lines.
     fn separate_block_in_run(&mut self, tag: Tag, sc: &mut Scope<'_>) -> Result<(), ImportError> {
+        self.end_line(sc);
         let in_table = sc.has_table();
         let run = match sc.run() {
             Some(run) => run,
@@ -1770,10 +1827,26 @@ impl Lowerer<'_, '_> {
         self.push_block_in_place(block, None);
     }
 
+    /// The line of the open cell, caption, or list item, or else of the open paragraph or heading.
+    fn text_line<'t>(&'t mut self, sc: &'t mut Scope<'_>) -> Option<&'t mut TextLine> {
+        if sc.slot().is_some() {
+            return sc.slot().map(|slot| &mut slot.line);
+        }
+        (!sc.has_table()).then_some(&mut self.text.line)
+    }
+
+    /// The text after this starts a new line of the open run.
+    fn end_line(&mut self, sc: &mut Scope<'_>) {
+        if let Some(line) = self.text_line(sc) {
+            line.has_text = false;
+        }
+    }
+
     fn push_line_break(&mut self, sc: &mut Scope<'_>) -> Result<(), ImportError> {
         if self.pending_line.newlines > 0 {
             self.take_pending_line(sc)?;
         }
+        self.end_line(sc);
         self.pending_line = PendingLine::default();
         if let Some(t) = sc.table() {
             if let Some(run) = t
@@ -1824,33 +1897,35 @@ impl Lowerer<'_, '_> {
         let link = ctx.link.map(|i| self.links[i].as_str());
         self.images
             .push_image(dom, n, link, self.budget, self.warnings, &mut emitted)?;
+        // An image after `<br/>`, a preserved newline, or a block boundary, or styled
+        // `display: block`, stands on a line of its own in every kind of run.
+        let on_own_line = ctx.in_display_block
+            || self.pending_line.newlines > 0
+            || self.text_line(sc).is_none_or(|line| !line.has_text)
+            || resolve_element_is_display_block(dom, n, self.sheets);
         if let Some(t) = sc.table() {
             for image in emitted {
-                t.beside.push_image(t.cell.as_mut(), image);
+                t.beside.push_image(t.cell.as_mut(), image, on_own_line);
             }
             return Ok(());
         }
         if let Some(list) = sc.list() {
             for image in emitted {
-                list.beside.push_image(list.item.as_mut(), image);
+                list.beside
+                    .push_image(list.item.as_mut(), image, on_own_line);
             }
             return Ok(());
         }
         // A mid-sentence inline image never shatters its sentence or heading, so it goes out
-        // right after its block. An image at the start of a paragraph (`<p><img/>Text</p>`), on
-        // its own line after `<br/>` / preserved newline, or styled `display: block` preserves
-        // document order ahead of the text that follows it.
+        // right after its block. An image at the start of a paragraph (`<p><img/>Text</p>`) or on
+        // its own line in one keeps its place ahead of the text that follows it.
         if self.text.has_visible && self.text.run.is_some() {
-            let block_or_line_break_in_para = matches!(self.text.run, Some(Run::Para { .. }))
-                && (ctx.in_display_block
-                    || matches!(self.text.inlines.last(), Some(Inline::LineBreak))
-                    || self.pending_line.newlines > 0
-                    || resolve_element_is_display_block(dom, n, self.sheets));
             if let Some(Run::Para { literal }) = self.text.run
-                && block_or_line_break_in_para
+                && on_own_line
             {
-                while matches!(self.text.inlines.last(), Some(Inline::LineBreak)) {
-                    self.text.inlines.pop();
+                let line = &mut self.text.inlines;
+                while line.len() > 1 && !has_visible_inlines(&line[line.len() - 1..]) {
+                    line.pop();
                 }
                 self.pending_line = PendingLine::default();
                 let align = self.text.align;
@@ -1860,6 +1935,7 @@ impl Lowerer<'_, '_> {
                 }
                 self.begin_para(align, literal);
             } else {
+                self.text.line.saw_images(emitted.len(), on_own_line);
                 self.text.post_images.extend(emitted);
             }
         } else if self.text.heading().is_some() {
@@ -1934,7 +2010,7 @@ impl Lowerer<'_, '_> {
 
     fn flush_text_block(&mut self) -> Result<(), ImportError> {
         let text = std::mem::take(&mut self.text);
-        self.counts.images_moved_out_of_text += text.interrupting_images;
+        self.counts.images_moved_out_of_text += text.line.interrupting_images;
         let align = text.align.map(|s| s.align);
         let css_cls = text.align.and_then(|s| s.css_class);
         match text.run {
@@ -2417,7 +2493,8 @@ impl Lowerer<'_, '_> {
             push_styled_text(&mut item.inlines, " ", TextStyle::default(), self.budget)?;
         }
         for (_, image, _) in blocks {
-            list.beside.push_image(list.item.as_mut(), image);
+            // A figure is a block, so its image has a line of its own.
+            list.beside.push_image(list.item.as_mut(), image, true);
         }
         Ok(())
     }
@@ -2447,46 +2524,44 @@ impl Lowerer<'_, '_> {
             } else {
                 self.other_file_targets.remove(&n)
             };
-            if let Some(target) = target {
-                let has_note = target.may_cite_note
-                    && self
-                        .notes
-                        .cross
-                        .as_deref()
-                        .is_some_and(|cross| cross.note(&target.path, frag).is_some());
-                if has_note {
-                    if is_noteref {
-                        let note = self.consume_cross_file_note(&target.path, frag);
-                        if let Some(note) = note {
-                            let label = noteref_label(dom, n, unclosed_label_end(dom, n));
-                            self.emit_note(note, label.as_deref(), ctx.block_align, sc)?;
-                        }
-                        return Ok(AnchorAction::Note);
+            let named = match &target {
+                // A path that `link_target` reads as leading nowhere has no target either.
+                None if raw_file_part.len() > MAX_IMPORT_PATH_BYTES * 4 => None,
+                None => self.notes.named_here(frag),
+                Some(target) => target
+                    .may_cite_note
+                    .then_some(self.notes.cross.as_deref())
+                    .flatten()
+                    .and_then(|cross| cross.named_note(&target.path, frag)),
+            };
+            let path = target.as_ref().map(|target| target.path.as_str());
+            match named {
+                Some(NamedNote::Note(note)) if is_noteref => {
+                    if let Some(taken) = self.take_note(path, note)? {
+                        let label = noteref_label(dom, n, unclosed_label_end(dom, n));
+                        self.emit_note(taken, label.as_deref(), ctx.block_align, sc)?;
                     }
-                    return self.plain_note_anchor(n, ctx, Some(&target.path), frag, sc);
-                }
-                if is_noteref {
-                    let src_s = short_path(self.input.source_path).into_owned();
-                    let href_s = short_path(trimmed_href).into_owned();
-                    self.warnings.push_structured_with(|| {
-                        StructuredWarning::general(format!(
-                            "{src_s}: unresolved cross-file note reference '{href_s}' was kept as plain text"
-                        ))
-                    });
-                }
-            } else if let id = self.notes.defs.id_of(frag)
-                && let Some(def) = self.notes.defs.get(id)
-            {
-                if is_noteref {
-                    let note = ResolvedNote {
-                        is_first_ref: self.notes.referenced.insert(id.to_string()),
-                        def: def.clone(),
-                    };
-                    let label = noteref_label(dom, n, unclosed_label_end(dom, n));
-                    self.emit_note(note, label.as_deref(), ctx.block_align, sc)?;
                     return Ok(AnchorAction::Note);
                 }
-                return self.plain_note_anchor(n, ctx, None, frag, sc);
+                Some(NamedNote::Note(note)) => {
+                    return self.plain_note_anchor(n, ctx, path, note, sc);
+                }
+                Some(NamedNote::Pictured(note)) => {
+                    if is_noteref || self.note_marker(n, ctx, sc).is_some() {
+                        self.keep_pictured_note(path, note);
+                    }
+                }
+                None => {
+                    if is_noteref && target.is_some() {
+                        let src_s = short_path(self.input.source_path).into_owned();
+                        let href_s = short_path(trimmed_href).into_owned();
+                        self.warnings.push_structured_with(|| {
+                            StructuredWarning::general(format!(
+                                "{src_s}: unresolved cross-file note reference '{href_s}' was kept as plain text"
+                            ))
+                        });
+                    }
+                }
             }
         }
 
@@ -2510,6 +2585,7 @@ impl Lowerer<'_, '_> {
     /// so it never runs inside the lowering recursion, whose depth it would add to.
     fn scan_note_files(&mut self) -> Result<(), ImportError> {
         let dom = self.dom;
+        let mut places: Option<BTreeMap<&str, Place>> = None;
         let mut pending = vec![ROOT];
         while let Some(n) = pending.pop() {
             let first_child = pending.len();
@@ -2526,48 +2602,39 @@ impl Lowerer<'_, '_> {
             if dom.tag(n) != Tag::A || n == ROOT {
                 continue;
             }
-            let Some(href) = dom.attr(n, "href").map(str::trim) else {
+            let Some(href) = dom.attr(n, "href").filter(|href| href.contains('#')) else {
                 continue;
             };
-            if is_external_href(href) {
-                continue;
-            }
-            let Some((raw_file_part, frag)) = href.split_once('#') else {
-                continue;
-            };
-            if frag.is_empty() || raw_file_part.is_empty() {
-                continue;
-            }
-            self.budget.add_path_work(
-                self.input
-                    .file_dir
-                    .len()
-                    .saturating_add(raw_file_part.len())
-                    .max(1),
+            let target = link_target(
+                href,
+                self.input.source_path,
+                self.input.file_dir,
+                self.budget,
             )?;
-            if raw_file_part.len() > MAX_IMPORT_PATH_BYTES * 4 {
+            let Some(LinkTarget::File { path, fragment }) = target else {
                 continue;
-            }
-            let target_path = resolve_href(self.input.file_dir, raw_file_part);
-            if target_path == self.input.source_path {
+            };
+            if fragment.is_empty() {
                 continue;
             }
             let is_noteref = dom.marked(n, mark::NOTEREF);
-            let may_cite_note = is_noteref
-                || self.notes.citations.contains_key(&n)
-                || target_path.to_ascii_lowercase().contains("note");
+            let is_citation = is_noteref || self.notes.citations.contains_key(&n);
+            let may_cite_note = is_citation || path.to_ascii_lowercase().contains("note");
             if may_cite_note {
-                self.scan_note_file(&target_path)?;
-                let citation = self.notes.citations.get(&n);
-                if let Some(cross) = self.notes.cross.as_deref_mut()
-                    && (is_noteref || citation.is_some())
-                {
-                    let citation = citation.filter(|_| !is_noteref);
-                    cross.prove_note(&target_path, frag, self.input.source_path, citation);
-                }
+                self.scan_note_file(&path)?;
+            }
+            if is_citation && let Some(cross) = self.notes.cross.as_deref_mut() {
+                let places = places.get_or_insert_with(|| places_by_id(dom, &self.notes.places));
+                let reference = Reference {
+                    source: self.input.source_path,
+                    places,
+                    node: n,
+                    citing: self.notes.citations.get(&n),
+                };
+                cross.cite(&path, fragment, &reference);
             }
             let target = OtherFile {
-                path: target_path,
+                path,
                 may_cite_note,
             };
             self.other_file_targets.insert(n, target);
@@ -2580,129 +2647,107 @@ impl Lowerer<'_, '_> {
         let Some(cross) = self.notes.cross.as_deref_mut() else {
             return Ok(());
         };
-        if !cross.scanned_paths.insert(target_path.to_string())
-            || cross.adopt_cached_file(target_path)
-        {
+        if !cross.scanned_paths.insert(target_path.to_string()) {
             return Ok(());
         }
-        // A document the TOC scan built and the cache could not keep was charged then.
-        let charged = cross.was_charged_early(target_path);
-        let Some(target_xhtml) =
-            self.images
-                .read_archive_xhtml(target_path, charged, self.warnings)?
-        else {
+        let Some(target_xhtml) = self.images.read_archive_xhtml(target_path, self.warnings)? else {
             return Ok(());
-        };
-        let mut spare = ImportContentBudget::new();
-        let budget = if charged {
-            &mut spare
-        } else {
-            &mut *self.budget
         };
         let mut css = BookCss {
             rules: self.input.manifest_css_rules,
             cache: self.shared_css_cache,
         };
-        let doc = ScannedDoc::build(&target_xhtml, target_path, &mut css, budget)?;
+        let doc = ScannedDoc::build(
+            &target_xhtml,
+            target_path,
+            &mut css,
+            self.budget,
+            self.warnings,
+        )?;
         drop(target_xhtml);
-        cross.store_scanned_file(target_path.to_string(), doc);
+        cross.store(target_path.to_string(), doc);
         Ok(())
     }
 
-    fn consume_cross_file_note(&mut self, target_path: &str, frag: &str) -> Option<ResolvedNote> {
-        let cross = self.notes.cross.as_deref_mut()?;
-        let (id, def) = cross.note(target_path, frag)?;
-        let (id, def) = (id.to_string(), def.clone());
-        let inserted = cross
-            .consumed
-            .entry(target_path.to_string())
-            .or_default()
-            .insert(id);
-        // A note in a file already in the book is copied, not moved, so it is charged in full.
-        Some(ResolvedNote {
-            is_first_ref: inserted && !cross.parsed_paths.contains(target_path),
-            def,
-        })
+    /// A copy of `note` of the file `path`, or of this document, for a reference here.
+    fn take_note(
+        &mut self,
+        path: Option<&str>,
+        note: NodeId,
+    ) -> Result<Option<TakenNote>, ImportError> {
+        let taken = match (path, self.notes.cross.as_deref_mut()) {
+            (Some(path), Some(cross)) => cross.take(path, note, self.budget)?,
+            _ => self.notes.take_here(note, self.budget)?,
+        };
+        if let Some(taken) = &taken {
+            self.counts.notes.inferred += usize::from(taken.is_first && taken.is_inferred);
+        }
+        Ok(taken)
     }
 
-    /// A plain link to a note becomes a footnote when its text reads as a marker (`1`, `[2]`,
-    /// `*`); a link with prose text stays prose.
+    /// Counts a note that a reference named but that stays in the text with its picture. The
+    /// reference stays text too.
+    fn keep_pictured_note(&mut self, path: Option<&str>, note: NodeId) {
+        let path = path.unwrap_or(self.input.source_path);
+        let is_first = match self.notes.cross.as_deref_mut() {
+            Some(cross) => cross.cite_pictured(path, note),
+            None => self.notes.pictured.insert(note),
+        };
+        self.counts.notes.pictured += usize::from(is_first);
+    }
+
+    /// The text of link `n` when it reads as a note marker (`1`, `[2]`, `*`) in running text.
+    fn note_marker(&mut self, n: NodeId, ctx: Ctx, sc: &mut Scope<'_>) -> Option<String> {
+        // Between the cells of a table the marker is stray table text, not a reference. A link
+        // still open at the end of the document holds the rest of it, not a marker.
+        if sc.table().is_some_and(|t| t.between_cells()) || self.dom.open_at_eof(n) {
+            return None;
+        }
+        let (marker, has_sup) = plain_anchor_marker(self.dom, n)?;
+        looks_like_plain_footnote_marker(&marker, ctx.font.style.sup || has_sup).then_some(marker)
+    }
+
+    /// A plain link to a note becomes a footnote when its text reads as the marker of that note;
+    /// a link with prose text stays prose.
     fn plain_note_anchor(
         &mut self,
         n: NodeId,
         ctx: Ctx,
-        target_path: Option<&str>,
-        frag: &str,
+        path: Option<&str>,
+        note: NodeId,
         sc: &mut Scope<'_>,
     ) -> Result<AnchorAction, ImportError> {
-        // Between the cells of a table the marker is stray table text, not a reference.
-        if sc.table().is_some_and(|t| t.between_cells()) {
-            return Ok(AnchorAction::Prose);
-        }
-        // A link still open at the end of the document holds the rest of it, not a marker.
-        if self.dom.open_at_eof(n) {
-            return Ok(AnchorAction::Prose);
-        }
-        let Some((marker, has_sup)) = plain_anchor_marker(self.dom, n) else {
+        let Some(marker) = self.note_marker(n, ctx, sc) else {
             return Ok(AnchorAction::Prose);
         };
-        if !looks_like_plain_footnote_marker(&marker, ctx.font.style.sup || has_sup) {
+        let def = match (path, self.notes.cross.as_deref()) {
+            (Some(path), Some(cross)) => cross.def(path, note),
+            _ => self.notes.defs.get(note),
+        };
+        if !def.is_some_and(|def| def.answers(&marker)) {
             return Ok(AnchorAction::Prose);
         }
-        let note = match target_path {
-            Some(path) => {
-                let answers = self
-                    .notes
-                    .cross
-                    .as_deref()
-                    .and_then(|cross| cross.note(path, frag))
-                    .is_some_and(|(_, def)| def.answers(&marker));
-                if answers {
-                    self.consume_cross_file_note(path, frag)
-                } else {
-                    None
-                }
-            }
-            None => {
-                let id = self.notes.defs.id_of(frag);
-                match self.notes.defs.get(id) {
-                    Some(def) if def.answers(&marker) => Some(ResolvedNote {
-                        is_first_ref: self.notes.referenced.insert(id.to_string()),
-                        def: def.clone(),
-                    }),
-                    _ => None,
-                }
-            }
-        };
-        let Some(note) = note else {
+        let Some(taken) = self.take_note(path, note)? else {
             return Ok(AnchorAction::Prose);
         };
-        self.emit_note(note, Some(&marker), ctx.block_align, sc)?;
+        self.emit_note(taken, Some(&marker), ctx.block_align, sc)?;
         Ok(AnchorAction::Note)
     }
 
-    /// Emits a resolved note. A leading marker in the note that repeats the reference label
-    /// is removed.
+    /// Emits a note where its reference stands. A leading marker in the note that repeats the
+    /// reference label is removed.
     fn emit_note(
         &mut self,
-        note: ResolvedNote,
+        note: TakenNote,
         label: Option<&str>,
         align: Option<AlignSource>,
         sc: &mut Scope<'_>,
     ) -> Result<(), ImportError> {
-        let def = note.def;
-        if note.is_first_ref {
-            self.budget.add_inlines(1)?;
-        } else {
-            self.budget.add_inlines(1 + def.inline_count)?;
-            self.budget.add_words(def.word_count)?;
-            self.budget.add_text_bytes(def.text_bytes)?;
-        }
-        let mut inlines = def.inlines;
-        if !def.stripped_leading_backlink
+        let mut inlines = note.text.inlines;
+        if !note.text.lost_marker
             && let Some(label) = label
         {
-            strip_leading_note_marker(&mut inlines, label, def.has_leading_backlink_anchor);
+            strip_leading_note_marker(&mut inlines, label, note.has_marker_link);
         }
         self.begin_para_for_inline_object(align, sc);
         sc.run()
@@ -2717,19 +2762,23 @@ impl Lowerer<'_, '_> {
         self.close_quote()?;
         // A definition left out of the flow for a reference that never emitted it reads in
         // place after all, in document order.
-        let skipped = std::mem::take(&mut self.notes.skipped);
-        let mut seen = BTreeSet::new();
-        for id in skipped {
-            if !self.notes.referenced.contains(&id)
-                && seen.insert(id.clone())
-                && let Some(def) = self.notes.defs.remove(&id)
-            {
+        let mut moved = BTreeSet::new();
+        for note in std::mem::take(&mut self.notes.skipped) {
+            if self.notes.referenced.contains(&note) {
+                moved.insert(note);
+                continue;
+            }
+            if let Some(def) = self.notes.defs.get(note) {
                 self.budget.add_blocks(1)?;
+                let (text, _) = def.text(&Answered::new());
                 self.out
-                    .push_block(Block::paragraph(def.inlines), BlockAlignOrigin::None);
+                    .push_block(Block::paragraph(text.inlines), BlockAlignOrigin::None);
             }
         }
-        let sections = self.out.finish(
+        if let Some(cross) = self.notes.cross.as_deref_mut() {
+            cross.finish_file(self.input.source_path, &self.notes.defs, moved);
+        }
+        let (sections, emptied) = self.out.finish(
             self.input,
             DocumentEnd {
                 html_title: &self.head.title,
@@ -2739,6 +2788,7 @@ impl Lowerer<'_, '_> {
             },
             self.budget,
         )?;
+        self.counts.notes.emptied = emptied;
         Ok((sections, self.counts))
     }
 }
@@ -2781,13 +2831,6 @@ fn noteref_label(dom: &Dom, n: NodeId, label_end: Option<NodeId>) -> Option<Stri
         }
     }
     (label.len() <= MAX_NOTEREF_LABEL_BYTES).then_some(label)
-}
-
-/// The interned classes of `n` that complex-CSS ancestor rules of the document name.
-fn ancestor_class_ids(dom: &Dom, n: NodeId, sheets: Sheets<'_>) -> Vec<u32> {
-    dom.attr(n, "class")
-        .map(|c| collect_relevant_ancestor_class_ids(c, sheets))
-        .unwrap_or_default()
 }
 
 /// Only an explicit, closed pair can take words out of a list item or quote.

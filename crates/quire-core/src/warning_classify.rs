@@ -664,6 +664,19 @@ pub enum WarningDetail {
     ImportInlineImagesMoved {
         count: usize,
     },
+    /// Notes without note markup that print as footnotes on the evidence of their class, their
+    /// place, or their links.
+    ImportNotesInferred {
+        count: usize,
+    },
+    /// "Notes" headings and sections left out because their notes all print as footnotes.
+    ImportEmptiedNotesRemoved {
+        count: usize,
+    },
+    /// Notes that a reference names and that stayed in the text because they hold a picture.
+    ImportNotesWithImagesKept {
+        count: usize,
+    },
     MarkdownStrikethroughFlattened {
         count: usize,
     },
@@ -956,6 +969,8 @@ impl WarningDetail {
             | Self::ExportWebpTranscodedToPng { .. }
             | Self::ImportStructureSummary { .. }
             | Self::ImportTitleParagraphRemoved { .. }
+            | Self::ImportNotesInferred { .. }
+            | Self::ImportEmptiedNotesRemoved { .. }
             | Self::VerseParagraphsSet { .. }
             | Self::PreformattedWithoutMonospaceFont
             | Self::DrawnSmallCaps { .. } => true,
@@ -1056,6 +1071,7 @@ impl WarningDetail {
             | Self::MarkdownCodeBlocksFlattened { .. }
             | Self::ImportPreformattedBlocksFlattened { .. }
             | Self::ImportInlineImagesMoved { .. }
+            | Self::ImportNotesWithImagesKept { .. }
             | Self::MarkdownStrikethroughFlattened { .. }
             | Self::MarkdownUnresolvedFootnote { .. }
             | Self::MarkdownMalformedFrontmatter
@@ -1648,7 +1664,7 @@ impl StructuredWarning {
         Self::new(
             WarningCode::General,
             format!(
-                "{path}: complex CSS selector matching reached safety budget; remaining elements take alignment, italics, and bold from simple class rules"
+                "{path}: complex CSS selector matching reached safety budget; for the remaining elements, rules that combine classes or name surrounding elements no longer set alignment, italics, or bold, and other styles still apply"
             ),
             Some(WarningDetail::EpubComplexCssBudgetReached { path }),
         )
@@ -1658,7 +1674,7 @@ impl StructuredWarning {
         Self::new(
             WarningCode::General,
             format!(
-                "{path}: CSS rule limit reached; remaining stylesheet rules were skipped, so some alignment, italics, or bold may be missing"
+                "{path}: CSS rule limit reached; rules for further selectors were skipped, so some alignment, italics, or bold may be missing, and changes to the rules already read still apply"
             ),
             Some(WarningDetail::EpubCssRuleLimitReached { path }),
         )
@@ -2176,6 +2192,36 @@ impl StructuredWarning {
                 "{count} image(s) inside sentences were moved below that text; images print on their own line"
             ),
             Some(WarningDetail::ImportInlineImagesMoved { count }),
+        )
+    }
+
+    pub fn import_notes_inferred(count: usize) -> Self {
+        Self::new(
+            WarningCode::General,
+            format!(
+                "{count} note(s) without note markup now print as footnotes, recognized by their class, their place, or their links"
+            ),
+            Some(WarningDetail::ImportNotesInferred { count }),
+        )
+    }
+
+    pub fn import_emptied_notes_removed(count: usize) -> Self {
+        Self::new(
+            WarningCode::General,
+            format!(
+                "{count} notes heading(s) or section(s) were left out because all of their notes now print as footnotes"
+            ),
+            Some(WarningDetail::ImportEmptiedNotesRemoved { count }),
+        )
+    }
+
+    pub fn import_notes_with_images_kept(count: usize) -> Self {
+        Self::new(
+            WarningCode::General,
+            format!(
+                "{count} note(s) with an image stayed in the text, because a footnote cannot hold the image; the reference(s) to them are plain text"
+            ),
+            Some(WarningDetail::ImportNotesWithImagesKept { count }),
         )
     }
 
@@ -3919,8 +3965,11 @@ mod tests {
             ("font_missing_style_face", false),
             ("heading_ornament_not_faded", false),
             ("html_structure_policy_ignored", false),
+            ("import_emptied_notes_removed", true),
             ("import_missing_image", false),
             ("import_no_headings_single_chapter", false),
+            ("import_notes_inferred", true),
+            ("import_notes_with_images_kept", false),
             ("import_policy_levels_missing", false),
             ("import_inline_images_moved", false),
             ("import_preformatted_blocks_flattened", false),
@@ -4296,6 +4345,9 @@ mod tests {
             WarningDetail::MarkdownCodeBlocksFlattened { count: 1 },
             WarningDetail::ImportPreformattedBlocksFlattened { count: 2 },
             WarningDetail::ImportInlineImagesMoved { count: 2 },
+            WarningDetail::ImportNotesInferred { count: 2 },
+            WarningDetail::ImportEmptiedNotesRemoved { count: 1 },
+            WarningDetail::ImportNotesWithImagesKept { count: 1 },
             WarningDetail::MarkdownStrikethroughFlattened { count: 3 },
             WarningDetail::MarkdownUnresolvedFootnote {
                 label: "fn1".into(),

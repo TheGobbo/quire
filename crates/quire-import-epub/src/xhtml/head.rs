@@ -76,20 +76,18 @@ pub(super) fn read_head(
 }
 
 /// The rules of the document's `<style>` elements, for a pass that reads the document before its
-/// spine turn. The work and the warnings count then, when `read_head` reads them.
+/// spine turn, which a note file outside the reading order never gets. So the work and what the
+/// rules lost count here, and a spine turn that reads the head again takes a spare budget and log.
+/// The alignment origins are left out, as no block comes of this pass.
 pub(super) fn read_local_css(
     dom: &Dom,
     source_path: &str,
     manifest_css: &CssRules,
+    budget: &mut ImportContentBudget,
+    warnings: &mut ImportWarningLog,
 ) -> Result<Option<CssRules>, ImportError> {
-    let head = read_head(
-        dom,
-        source_path,
-        manifest_css,
-        &mut OriginAllocator::new(),
-        &mut ImportContentBudget::new(),
-        &mut ImportWarningLog::new(),
-    )?;
+    let origins = &mut OriginAllocator::new();
+    let head = read_head(dom, source_path, manifest_css, origins, budget, warnings)?;
     Ok(head.local_css)
 }
 

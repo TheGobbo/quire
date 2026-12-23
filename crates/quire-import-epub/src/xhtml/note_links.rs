@@ -12,22 +12,33 @@
 //!   proof holds only together with that reference: a chapter that links back to the contents
 //!   page, or a paragraph that a cross-reference points at, is never a note.
 //!
-//! The reference to a linked note can be in another file, so `LinkProof` keeps what it must match
-//! until that file is lowered. No heading, table, image, or preformatted text ever becomes part of a
-//! note that only its class or links prove, and neither does an element without its own end tag.
+//! **One owner for each id.** A note is its element: `NoteLinks::names` says which element each id
+//! names, and the index, the cross-file cache, and lowering all go by that element. When several
+//! blocks carry one id, a declared or styled note comes before a linked one, and then the first in
+//! the document. The others are never notes and read in place.
+//!
+//! **What proves a linked note.** The link back must lead to the run of text that holds the
+//! reference: to an anchor in it or right before it, or to the paragraph, heading, or cell it
+//! fills. A link back that names no element, or the top of the file, says nothing about the
+//! block it stands in. The reference can be in another file, so a block keeps its links into other
+//! files until one of them is read (`Backlink::proves`).
+//!
+//! No heading, table, or preformatted text ever becomes part of a note that only its class or
+//! links prove, and neither does an element without its own end tag. A note with a picture stays
+//! in the flow whatever proves it, because a printed footnote has no place for the picture.
 
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use quire_core::importer::ImportError;
 use quire_core::importer::budget::{ImportContentBudget, MAX_IMPORT_PATH_BYTES};
 use quire_core::importer::postprocess::{collapse_inline_ws, collapse_ws};
-use quire_core::importer::zip_io::resolve_href;
+use quire_core::importer::zip_io::{percent_decode, resolve_href};
 use quire_core::policy::MAX_INFERRED_NOTE_BYTES;
 
 use super::dom::{Dom, NodeId, ROOT};
 use super::footnotes::{
-    MAX_NOTEREF_LABEL_BYTES, is_external_href, looks_like_plain_footnote_marker, marker_core,
-    match_marker, same_file_fragment,
+    MAX_NOTEREF_LABEL_BYTES, looks_like_plain_footnote_marker, marker_core, match_marker,
 };
 use super::ruby::is_ruby_root;
 use super::tags::{Tag, TagKind, mark};
@@ -42,95 +53,257 @@ const MAX_RETURN_LINKS: usize = 32;
 #[derive(Default)]
 pub(super) struct NoteLinks {
     pub(super) blocks: HashMap<NodeId, NoteBlock>,
-    /// The id each note is indexed under, by every other id that names it.
-    pub(super) aliases: BTreeMap<String, String>,
-    pub(super) citations: HashMap<NodeId, Citation>,
-    /// Links at the start or end of a note that only lead back to its reference (`↩`, `Back`).
-    pub(super) return_links: HashSet<NodeId>,
+    /// The element of the note that each id names, notes with a picture included.
+    pub(super) names: BTreeMap<String, NodeId>,
+    /// The notes that hold a picture, which stay in the flow.
+    pub(super) pictured: BTreeSet<NodeId>,
+    /// The links in running text that cite notes.
+    pub(super) citations: HashMap<NodeId, Citing>,
+    /// The links of the notes that lead back to a reference, or may.
+    pub(super) backs: HashMap<NodeId, Back>,
+    /// Where each element with an id stands, for the links back from other files
+    /// (`places_by_id`).
+    pub(super) places: Vec<(NodeId, Place)>,
 }
 
 /// A block that is a note.
 pub(super) struct NoteBlock {
-    /// The id the note is indexed under.
-    pub(super) id: String,
     /// The marker the note starts with, as `marker_key` reduces it. A reference with another
     /// label does not cite this note. `None` for a declared note, and when the first word may
     /// be text.
     pub(super) marker: Option<String>,
-    /// What a reference in another file must match, when nothing else proves the note.
-    pub(super) unproven: Option<LinkProof>,
+    pub(super) evidence: Evidence,
+    /// Its links back into other files.
+    pub(super) backlinks: Vec<Backlink>,
+}
+
+/// How a block is known to be a note.
+pub(super) enum Evidence {
+    /// The document's own note markup.
+    Markup,
+    /// Its class, its place, or the links between it and a reference in its file.
+    Inferred,
+    /// Nothing in its file. A reference in another file proves it when a link back leads to that
+    /// reference, or when it answers `head`, the start of a block under a "Notes" heading.
+    Unproven { head: Option<String> },
+}
+
+/// Where an element with an id stands.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Place {
+    /// The run of text it is in, right before, or filled by. `None` for one around several runs.
+    run: Option<u32>,
+    /// The citing link it is on, or right before.
+    link: Option<NodeId>,
+}
+
+/// A reference to a note.
+pub(super) struct Citing {
+    run: u32,
+    /// `None` for an explicit `noteref`, whose text may be anything.
+    pub(super) citation: Option<Citation>,
 }
 
 /// A link in running text whose text reads as a note marker.
 pub(super) struct Citation {
     /// The marker, as `marker_key` reduces it.
-    pub(super) label: String,
+    label: String,
     standing: Standing,
+}
+
+impl Citing {
+    pub(super) fn heap_bytes(&self) -> usize {
+        self.citation.as_ref().map_or(0, |c| c.label.capacity())
+    }
 }
 
 /// How surely a citing link is a note marker, which decides what it proves about a linked note.
 /// Any of them can cite a note that is proven otherwise.
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Standing {
     /// Raised, a symbol, in brackets, or right after a word.
     Attached,
     /// A bare number after a space, which can also count chapters or pages. The link back must
-    /// name the link itself, by one of these ids on it or right before it.
-    Apart(Vec<String>),
-    /// A bare number after a single word, as in `Chapter 1`. It proves nothing.
-    Label,
+    /// name the link itself, by an id on it or right before it.
+    Apart,
+    /// A bare number after a single word, as in `Chapter 1`, or a raised marker that opens its
+    /// paragraph, as the entries of a contents page do. It proves nothing.
+    Loose,
 }
 
-/// The links back to its reference, or the place under a "Notes" heading, that make a block a
-/// note.
-#[derive(Clone)]
-pub(super) struct LinkProof {
-    backlinks: Vec<Backlink>,
-    /// The start of the text, when the block is under a "Notes" heading.
-    head: Option<String>,
+/// A link of a note that leads back to a reference, or may.
+#[derive(Clone, Copy)]
+pub(super) struct Back {
+    /// Its text is the marker of the note, which goes only when it repeats the reference. A
+    /// return sign or word goes with the link.
+    pub(super) is_marker: bool,
+    /// Its text is a return sign rather than a word.
+    pub(super) is_sign: bool,
+    /// The place in `NoteBlock::backlinks` of a link into another file, which only a reference
+    /// there settles. `None` for one that leads to a reference in its own file.
+    pub(super) backlink: Option<u32>,
 }
 
 /// A link from a note to another file.
-#[derive(Clone)]
-struct Backlink {
+pub(super) struct Backlink {
     path: String,
+    /// Empty when it names only the file.
     fragment: String,
     /// The marker that is its text. `None` for a return sign or word.
     label: Option<String>,
 }
 
-impl LinkProof {
-    /// Whether a reference in the file `source` proves the note. `citation` is `None` for an
-    /// explicit `noteref`, whose text may be anything.
-    pub(super) fn holds_for(&self, source: &str, citation: Option<&Citation>) -> bool {
-        self.backlinks.iter().any(|back| {
-            back.path == source && answers_link(citation, &back.fragment, back.label.as_deref())
-        }) || answers_heading(citation, self.head.as_deref())
+/// A reference to a note in another file, seen from that note.
+pub(super) struct Reference<'r> {
+    /// The file it is in, and where the ids of that file stand.
+    pub(super) source: &'r str,
+    pub(super) places: &'r BTreeMap<&'r str, Place>,
+    pub(super) node: NodeId,
+    pub(super) citing: Option<&'r Citing>,
+}
+
+impl Reference<'_> {
+    fn citation(&self) -> Option<&Citation> {
+        self.citing.and_then(|c| c.citation.as_ref())
     }
 }
 
-/// Whether a link back to `fragment` with the text `label` answers `citation`.
-fn answers_link(citation: Option<&Citation>, fragment: &str, label: Option<&str>) -> bool {
-    let Some(citation) = citation else {
-        return true;
-    };
-    let is_named = match &citation.standing {
-        Standing::Attached => true,
-        Standing::Apart(ids) => ids.iter().any(|id| id == fragment),
-        Standing::Label => false,
-    };
-    is_named && label.is_none_or(|label| label == citation.label)
+impl Backlink {
+    /// Where the link leads in the file of `reference`, when that is the text around it.
+    fn place(&self, reference: &Reference<'_>) -> Option<Place> {
+        let run = reference.citing?.run;
+        find_by_fragment(&self.fragment, |id| reference.places.get(id).copied())
+            .filter(|place| place.run == Some(run))
+    }
+
+    /// Whether the link goes back to `reference`: to the text around it, or to its file when it
+    /// names no element there.
+    pub(super) fn leads_to(&self, reference: &Reference<'_>) -> bool {
+        self.path == reference.source
+            && (self.fragment.is_empty() || self.place(reference).is_some())
+            && match (reference.citation(), &self.label) {
+                (Some(citation), Some(label)) => *label == citation.label,
+                _ => true,
+            }
+    }
+
+    /// Whether the link and `reference` name each other, which makes the block of the link a note.
+    pub(super) fn proves(&self, reference: &Reference<'_>) -> bool {
+        self.path == reference.source
+            && self.place(reference).is_some_and(|place| {
+                reference
+                    .citation()
+                    .is_none_or(|c| c.answers(reference.node, place, self.label.as_deref()))
+            })
+    }
+
+    pub(super) fn heap_bytes(&self) -> usize {
+        let label = self.label.as_ref().map_or(0, String::capacity);
+        self.path.capacity() + self.fragment.capacity() + label
+    }
 }
 
-/// Whether a block under a "Notes" heading that starts with `head` answers `citation`.
-fn answers_heading(citation: Option<&Citation>, head: Option<&str>) -> bool {
-    match (head, citation) {
-        (None, _) => false,
-        (Some(_), None) => true,
-        (Some(head), Some(citation)) => {
-            !matches!(citation.standing, Standing::Label)
-                && match_marker(&head.to_lowercase(), &citation.label).is_some()
+impl Citation {
+    /// Whether a link back to `place`, in the run of this citation on link `node`, answers it.
+    fn answers(&self, node: NodeId, place: Place, label: Option<&str>) -> bool {
+        let is_named = match self.standing {
+            Standing::Attached => true,
+            Standing::Apart => place.link == Some(node),
+            Standing::Loose => false,
+        };
+        is_named && label.is_none_or(|label| label == self.label)
+    }
+}
+
+/// Whether a block under a "Notes" heading that starts with `head` answers `reference`.
+pub(super) fn answers_heading(reference: &Reference<'_>, head: &str) -> bool {
+    reference.citation().is_none_or(|citation| {
+        citation.standing != Standing::Loose
+            && !citation.label.is_empty()
+            && match_marker(&head.to_lowercase(), &citation.label).is_some()
+    })
+}
+
+/// Where an internal link leads. The fragment is as the link spells it.
+pub(super) enum LinkTarget<'h> {
+    /// Into its own document. The fragment is empty when it names the whole file.
+    Here(&'h str),
+    File {
+        path: String,
+        fragment: &'h str,
+    },
+}
+
+/// Reads the `href` of a link in the document `source_path`. `None` for a link that leaves the
+/// book, leads nowhere, or is longer than any path in an archive.
+pub(super) fn link_target<'h>(
+    href: &'h str,
+    source_path: &str,
+    file_dir: &str,
+    budget: &mut ImportContentBudget,
+) -> Result<Option<LinkTarget<'h>>, ImportError> {
+    let href = href.trim();
+    if is_external_href(href) {
+        return Ok(None);
+    }
+    let (file, fragment) = href.split_once('#').unwrap_or((href, ""));
+    if file.is_empty() {
+        return Ok((!fragment.is_empty()).then_some(LinkTarget::Here(fragment)));
+    }
+    budget.add_path_work(file_dir.len().saturating_add(file.len()).max(1))?;
+    if file.len() > MAX_IMPORT_PATH_BYTES * 4 {
+        return Ok(None);
+    }
+    let path = resolve_href(file_dir, file);
+    Ok(Some(if path == source_path {
+        LinkTarget::Here(fragment)
+    } else {
+        LinkTarget::File { path, fragment }
+    }))
+}
+
+pub(super) fn is_external_href(href: &str) -> bool {
+    ["http://", "https://", "mailto:", "tel:", "data:"]
+        .iter()
+        .any(|scheme| {
+            href.get(..scheme.len())
+                .is_some_and(|p| p.eq_ignore_ascii_case(scheme))
+        })
+}
+
+/// What `get` holds for the element that `fragment` names: the one whose id is spelled the same,
+/// else the one whose id the fragment percent-encodes, as a browser looks it up.
+pub(super) fn find_by_fragment<T>(fragment: &str, get: impl Fn(&str) -> Option<T>) -> Option<T> {
+    get(fragment).or_else(|| {
+        (fragment.len() <= MAX_IMPORT_PATH_BYTES && fragment.contains('%'))
+            .then(|| get(&percent_decode(fragment)))
+            .flatten()
+    })
+}
+
+/// The ids that name element `n`: its `id`, and the `name` of an anchor.
+fn anchor_ids(dom: &Dom, n: NodeId) -> impl Iterator<Item = &str> {
+    let name = (dom.tag(n) == Tag::A)
+        .then(|| dom.attr(n, "name"))
+        .flatten();
+    [dom.attr(n, "id"), name]
+        .into_iter()
+        .flatten()
+        .filter(|id| !id.is_empty())
+}
+
+/// `NoteLinks::places` by id. The first element with an id is the one a link reaches.
+pub(super) fn places_by_id<'d>(
+    dom: &'d Dom,
+    places: &[(NodeId, Place)],
+) -> BTreeMap<&'d str, Place> {
+    let mut by_id = BTreeMap::new();
+    for &(n, place) in places {
+        for id in anchor_ids(dom, n) {
+            by_id.entry(id).or_insert(place);
         }
     }
+    by_id
 }
 
 /// What the markers of one note have in common: `[1]`, `1.`, and `Note 1` all reduce to `1`.
@@ -178,7 +351,7 @@ pub(super) fn is_notes_title(text: &str) -> bool {
 
 /// Whether the text of a link only says "go back": an arrow or another return sign, with an
 /// optional number for the second reference on, or a word for it.
-fn is_return_text(raw: &str) -> bool {
+pub(super) fn is_return_text(raw: &str) -> bool {
     const SIGNS: &[char] = &[
         '↩', '↪', '↑', '⇑', '⇧', '⬆', '⤴', '⤶', '↖', '↰', '←', '⇐', '⟵', '⬅', '↵', '⏎', '⮌', '⮐',
         '⬑', '▲', '△', '^', '«', '‹', '🔙',
@@ -274,7 +447,8 @@ pub(super) fn survey(
         run: None,
         runs_before: 0,
         waiting_ids: Vec::new(),
-        id_runs: BTreeMap::new(),
+        places: Vec::new(),
+        place_of: BTreeMap::new(),
         found: Vec::new(),
         links: Vec::new(),
         notes_level: document_title(dom)
@@ -296,11 +470,12 @@ fn document_title(dom: &Dom) -> Option<String> {
 
 /// A link that may lead back from a note to its reference.
 #[derive(Clone)]
-struct Back<'d> {
+struct MaybeBack<'d> {
     node: NodeId,
     href: &'d str,
     /// The marker that is its text, or `None` for a return sign or word.
     label: Option<String>,
+    is_sign: bool,
 }
 
 /// The text between two block boundaries.
@@ -311,6 +486,8 @@ struct Run<'d> {
     /// The ids with none of its text after them. Empty anchors at the end of a paragraph name
     /// the next block.
     late_ids: Vec<&'d str>,
+    /// The elements with an id that no text follows yet, by their index in `Survey::places`.
+    late_places: Vec<usize>,
     /// The start of its text, links included.
     head: String,
     /// Words outside links.
@@ -322,9 +499,9 @@ struct Run<'d> {
     /// Only separators follow the last attached citation, as in `text¹, ²`.
     follows_citation: bool,
     /// The link its text starts with, when that may lead back.
-    lead: Option<Back<'d>>,
+    lead: Option<MaybeBack<'d>>,
     /// Return links with no word after them.
-    returns: Vec<Back<'d>>,
+    returns: Vec<MaybeBack<'d>>,
     /// It holds a letter outside `lead` and `returns`.
     has_body: bool,
     bytes: usize,
@@ -333,7 +510,7 @@ struct Run<'d> {
 /// How a block starts: its first run of text.
 struct Opening<'d> {
     ids: Vec<&'d str>,
-    lead: Option<Back<'d>>,
+    lead: Option<MaybeBack<'d>>,
     head: String,
     /// The position of the run in the document.
     run: u32,
@@ -344,6 +521,8 @@ struct Opening<'d> {
 struct OpenBlock<'d> {
     node: NodeId,
     own_id: Option<&'d str>,
+    /// Its index in `Survey::places`, when it has an id.
+    place: Option<usize>,
     /// Ids of the empty anchors right before it.
     ids_before: Vec<&'d str>,
     /// The document's markup makes it a note, and it has an id of its own.
@@ -353,7 +532,7 @@ struct OpenBlock<'d> {
     in_notes_list: bool,
     in_table: bool,
     opening: Option<Opening<'d>>,
-    returns: Vec<Back<'d>>,
+    returns: Vec<MaybeBack<'d>>,
     runs: u32,
     /// Runs with an id before their text.
     named_runs: u32,
@@ -361,19 +540,17 @@ struct OpenBlock<'d> {
     has_own_run: bool,
     has_body: bool,
     bytes: usize,
-    /// It holds a heading, a table, an image, or preformatted text.
+    /// It holds a heading, a table, or preformatted text.
     is_barred: bool,
+    has_picture: bool,
     /// Where the notes found inside it start in `Survey::found`.
     first_found: usize,
 }
 
-enum Proof<'d> {
+enum Proof {
     Declared,
     Styled,
-    Linked {
-        backlinks: Vec<Back<'d>>,
-        head: Option<String>,
-    },
+    Linked { head: Option<String> },
 }
 
 struct Found<'d> {
@@ -381,17 +558,16 @@ struct Found<'d> {
     ids: Vec<&'d str>,
     marker: Option<String>,
     run: u32,
-    proof: Proof<'d>,
-    /// The links in it that only lead back.
-    return_links: Vec<NodeId>,
+    proof: Proof,
+    /// The links that may lead back to a reference, the one that opens the note first.
+    backs: Vec<MaybeBack<'d>>,
+    has_picture: bool,
 }
 
 struct CitingLink<'d> {
     node: NodeId,
     href: &'d str,
-    run: u32,
-    /// `None` for an explicit `noteref`.
-    citation: Option<Citation>,
+    citing: Citing,
 }
 
 struct Survey<'d> {
@@ -402,8 +578,10 @@ struct Survey<'d> {
     runs_before: u32,
     /// Ids with no text after them yet.
     waiting_ids: Vec<&'d str>,
-    /// The run each id is in, or right before.
-    id_runs: BTreeMap<&'d str, u32>,
+    /// The elements with an id, in reading order.
+    places: Vec<(NodeId, Place)>,
+    /// The index in `places` of the first element with each id.
+    place_of: BTreeMap<&'d str, usize>,
     found: Vec<Found<'d>>,
     links: Vec<CitingLink<'d>>,
     /// The level of the "Notes" heading that the text is under. The document title is level 0
@@ -422,7 +600,7 @@ enum LinkText {
 }
 
 #[derive(Clone, Copy)]
-struct Place {
+struct Around {
     link: LinkText,
     in_sup: bool,
 }
@@ -439,26 +617,26 @@ impl<'d> Survey<'d> {
     /// explicit stack keeps deep markup off the call stack.
     fn walk(&mut self) {
         enum Step {
-            Enter(NodeId, Place),
+            Enter(NodeId, Around),
             Leave,
         }
         let dom = self.dom;
-        let body = Place {
+        let body = Around {
             link: LinkText::Prose,
             in_sup: false,
         };
         let mut steps = vec![Step::Enter(ROOT, body)];
         while let Some(step) = steps.pop() {
-            let (n, place) = match step {
-                Step::Enter(n, place) => (n, place),
+            let (n, around) = match step {
+                Step::Enter(n, around) => (n, around),
                 Step::Leave => {
                     self.leave_block();
                     continue;
                 }
             };
-            let mut inner = place;
+            let mut inner = around;
             if dom.is_text(n) {
-                self.text(dom.text(n), place);
+                self.text(dom.text(n), around);
                 continue;
             } else if dom.is_element(n) {
                 let tag = dom.tag(n);
@@ -473,7 +651,7 @@ impl<'d> Survey<'d> {
                     if tag.is_block_level() {
                         self.finish_run();
                     }
-                    self.inline(n, tag, is_empty, place, &mut inner);
+                    self.inline(n, tag, is_empty, around, &mut inner);
                 }
                 if is_empty {
                     continue;
@@ -488,13 +666,30 @@ impl<'d> Survey<'d> {
         self.finish_run();
     }
 
+    /// Records where element `n` stands when it has an id: in the open run, or right before the
+    /// next one. Returns its index in `places`.
+    fn note_place(&mut self, n: NodeId) -> Option<usize> {
+        let index = self.places.len();
+        let mut has_id = false;
+        for id in anchor_ids(self.dom, n) {
+            has_id = true;
+            self.place_of.entry(id).or_insert(index);
+        }
+        has_id.then(|| {
+            let place = Place {
+                run: Some(self.runs_before),
+                link: None,
+            };
+            self.places.push((n, place));
+            index
+        })
+    }
+
     fn enter_block(&mut self, n: NodeId, tag: Tag) {
         let dom = self.dom;
         self.finish_run();
         let own_id = dom.attr(n, "id").filter(|id| !id.is_empty());
-        if let Some(id) = own_id {
-            self.id_runs.entry(id).or_insert(self.runs_before);
-        }
+        let place = self.note_place(n);
         let parent = self.blocks.last();
         let is_container = |b: &OpenBlock<'_>| dom.marked(b.node, mark::NOTES | mark::NOTE_AREA);
         let in_notes_list =
@@ -502,6 +697,7 @@ impl<'d> Survey<'d> {
         self.blocks.push(OpenBlock {
             node: n,
             own_id,
+            place,
             ids_before: std::mem::take(&mut self.waiting_ids),
             is_declared: own_id.is_some()
                 && (dom.marked(n, mark::NOTE_DEF) || (tag == Tag::Li && in_notes_list)),
@@ -517,19 +713,20 @@ impl<'d> Survey<'d> {
             bytes: 0,
             is_barred: tag.heading_level().is_some()
                 || matches!(tag, Tag::Table | Tag::Pre | Tag::Svg | Tag::Figure),
+            has_picture: false,
             first_found: self.found.len(),
         });
     }
 
     /// An inline element, or an empty one.
-    fn inline(&mut self, n: NodeId, tag: Tag, is_empty: bool, place: Place, inner: &mut Place) {
+    fn inline(&mut self, n: NodeId, tag: Tag, is_empty: bool, around: Around, inner: &mut Around) {
         let dom = self.dom;
-        let name = (tag == Tag::A).then(|| dom.attr(n, "name")).flatten();
-        for id in [dom.attr(n, "id"), name].into_iter().flatten() {
-            if id.is_empty() {
-                continue;
-            }
-            self.id_runs.entry(id).or_insert(self.runs_before);
+        if let Some(place) = self.note_place(n)
+            && let Some(run) = &mut self.run
+        {
+            run.late_places.push(place);
+        }
+        for id in anchor_ids(dom, n) {
             match &mut self.run {
                 Some(run) if run.has_body => push_id(&mut run.late_ids, id),
                 Some(run) => push_id(&mut run.ids, id),
@@ -537,9 +734,10 @@ impl<'d> Survey<'d> {
             }
         }
         match tag {
-            Tag::Img | Tag::Image => {
+            // A picture on a marked link goes with that link, as it does in the text.
+            Tag::Img | Tag::Image if around.link != LinkText::Marker => {
                 if let Some(block) = self.blocks.last_mut() {
-                    block.is_barred = true;
+                    block.has_picture = true;
                 }
             }
             Tag::Br => {
@@ -549,9 +747,9 @@ impl<'d> Survey<'d> {
                 }
             }
             Tag::Sup => inner.in_sup = true,
-            Tag::A if !is_empty && place.link == LinkText::Prose => {
+            Tag::A if !is_empty && around.link == LinkText::Prose => {
                 if let Some(href) = dom.attr(n, "href") {
-                    inner.link = self.link(n, href.trim(), place.in_sup);
+                    inner.link = self.link(n, href.trim(), around.in_sup);
                 }
             }
             _ => {}
@@ -571,6 +769,7 @@ impl<'d> Survey<'d> {
         let has_target = href.contains('#');
         let is_marker = has_target && looks_like_plain_footnote_marker(&text, in_sup);
         let is_return = dom.marked(n, mark::BACKLINK) || is_return_text(&text);
+        let is_sign = !text.chars().any(char::is_alphabetic);
         let is_noteref = dom.marked(n, mark::NOTEREF);
         let position = self.runs_before;
         if !is_marker && !is_return && !is_noteref {
@@ -582,10 +781,11 @@ impl<'d> Survey<'d> {
             ..Run::default()
         });
         if is_return && !is_noteref {
-            let back = Back {
+            let back = MaybeBack {
                 node: n,
                 href,
                 label: None,
+                is_sign,
             };
             // The number of the note may stand before the sign: `1. ↩ Text`.
             let starts_run = run.words == 0 || looks_like_plain_footnote_marker(&run.head, false);
@@ -597,11 +797,26 @@ impl<'d> Survey<'d> {
             return LinkText::Marker;
         }
         if run.words == 0 && run.lead.is_none() && is_marker && !is_noteref {
-            run.lead = Some(Back {
+            let label = marker_key(&text);
+            run.lead = Some(MaybeBack {
                 node: n,
                 href,
-                label: Some(marker_key(&text)),
+                label: Some(label.clone()),
+                is_sign,
             });
+            if in_sup {
+                self.links.push(CitingLink {
+                    node: n,
+                    href,
+                    citing: Citing {
+                        run: position,
+                        citation: Some(Citation {
+                            label,
+                            standing: Standing::Loose,
+                        }),
+                    },
+                });
+            }
             return LinkText::Marker;
         }
         if !is_noteref && run.words == 0 {
@@ -611,25 +826,30 @@ impl<'d> Survey<'d> {
         let standing = if !is_bare || in_sup || !run.ends_with_space || run.follows_citation {
             Standing::Attached
         } else if run.words < 2 {
-            Standing::Label
+            Standing::Loose
         } else {
-            Standing::Apart(run.late_ids.iter().map(|id| (*id).to_string()).collect())
+            Standing::Apart
         };
-        run.follows_citation = is_noteref || matches!(standing, Standing::Attached);
+        run.follows_citation = is_noteref || standing == Standing::Attached;
         run.ends_with_space = false;
+        for place in run.late_places.drain(..) {
+            self.places[place].1.link = Some(n);
+        }
         self.links.push(CitingLink {
             node: n,
             href,
-            run: position,
-            citation: (!is_noteref).then(|| Citation {
-                label: marker_key(&text),
-                standing,
-            }),
+            citing: Citing {
+                run: position,
+                citation: (!is_noteref).then(|| Citation {
+                    label: marker_key(&text),
+                    standing,
+                }),
+            },
         });
         LinkText::Marker
     }
 
-    fn text(&mut self, text: &'d str, place: Place) {
+    fn text(&mut self, text: &'d str, around: Around) {
         let is_blank = text.trim().is_empty();
         if self.run.is_none() {
             if is_blank {
@@ -646,14 +866,15 @@ impl<'d> Survey<'d> {
         run.bytes += text.len();
         if !is_blank {
             run.late_ids.clear();
+            run.late_places.clear();
         }
-        if run.in_sup && !place.in_sup {
+        if run.in_sup && !around.in_sup {
             // `<sup>1</sup>Text` starts with the marker `1`.
             super::head::push_bounded_utf8(&mut run.head, " ", MAX_NOTEREF_LABEL_BYTES);
         }
-        run.in_sup = place.in_sup;
+        run.in_sup = around.in_sup;
         super::head::push_bounded_utf8(&mut run.head, text, MAX_NOTEREF_LABEL_BYTES);
-        if place.link == LinkText::Marker {
+        if around.link == LinkText::Marker {
             return;
         }
         let has_letter = text.chars().any(char::is_alphabetic);
@@ -661,7 +882,7 @@ impl<'d> Survey<'d> {
         if has_letter || text.chars().any(char::is_alphanumeric) {
             run.returns.clear();
         }
-        if place.link == LinkText::Link {
+        if around.link == LinkText::Link {
             run.follows_citation = false;
             run.in_word = false;
             run.ends_with_space = false;
@@ -720,6 +941,16 @@ impl<'d> Survey<'d> {
             return;
         };
         let tag = self.dom.tag(block.node);
+        // The id of a page, a chapter, or a box of paragraphs does not say which text it means.
+        if let Some(place) = block.place
+            && (block.runs > 1
+                || matches!(
+                    tag,
+                    Tag::Html | Tag::Body | Tag::Main | Tag::Section | Tag::Article
+                ))
+        {
+            self.places[place].1.run = None;
+        }
         if let Some(opening) = &mut block.opening {
             let had_ids = !opening.ids.is_empty();
             let own = block.own_id.into_iter();
@@ -741,6 +972,7 @@ impl<'d> Survey<'d> {
             return;
         };
         parent.is_barred |= block.is_barred;
+        parent.has_picture |= block.has_picture;
         if block.runs > 0 {
             parent.runs += block.runs;
             parent.named_runs += block.named_runs;
@@ -776,6 +1008,10 @@ impl<'d> Survey<'d> {
         let dom = self.dom;
         let n = block.node;
         if block.is_declared {
+            // An element without content defines nothing, and leaves its id to the next one.
+            if block.opening.is_none() && !block.has_picture {
+                return;
+            }
             let opening = block.opening.as_ref();
             let ids = opening.map_or_else(
                 || block.own_id.into_iter().collect(),
@@ -820,16 +1056,22 @@ impl<'d> Survey<'d> {
             || (holds_styled && is_line && is_the_block);
         let (ids, run) = (opening.ids.clone(), opening.run);
         if is_styled {
-            self.record(block, ids, marker, run, Proof::Styled);
+            // The picture of a wrapper can stay without the note inside it.
+            if !(block.has_picture && holds_styled) {
+                self.record(block, ids, marker, run, Proof::Styled);
+            }
             return;
         }
-        if !is_line || !is_the_block || holds_styled || !(has_backlink || opening.in_notes_section)
+        if !is_line
+            || !is_the_block
+            || holds_styled
+            || block.has_picture
+            || !(has_backlink || opening.in_notes_section)
         {
             return;
         }
         let head = opening.in_notes_section.then(|| collapse_ws(&opening.head));
-        let backlinks = opening.lead.iter().chain(&block.returns).cloned().collect();
-        self.record(block, ids, marker, run, Proof::Linked { backlinks, head });
+        self.record(block, ids, marker, run, Proof::Linked { head });
     }
 
     fn record(
@@ -838,112 +1080,364 @@ impl<'d> Survey<'d> {
         ids: Vec<&'d str>,
         marker: Option<String>,
         run: u32,
-        proof: Proof<'d>,
+        proof: Proof,
     ) {
         let lead = block.opening.as_ref().and_then(|o| o.lead.as_ref());
-        let return_links = lead
-            .into_iter()
-            .chain(&block.returns)
-            .filter(|back| back.label.is_none())
-            .map(|back| back.node)
-            .collect();
-        self.found.truncate(block.first_found);
+        let backs = lead.into_iter().chain(&block.returns).cloned().collect();
+        // A note takes in the notes inside it. One that stays for its picture leaves them alone.
+        if !block.has_picture {
+            self.found.truncate(block.first_found);
+        }
         self.found.push(Found {
             node: block.node,
             ids,
             marker,
             run,
             proof,
-            return_links,
+            backs,
+            has_picture: block.has_picture,
         });
     }
 
-    /// Matches the blocks that only their links prove with the links that cite them, and keeps
-    /// the proof of those that a reference in another file may still cite.
+    /// Decides which element each id names, matches the blocks that only their links prove with
+    /// the links that cite them, and keeps those that a reference in another file may still cite.
     fn settle(
         self,
         source_path: &str,
         file_dir: &str,
         budget: &mut ImportContentBudget,
     ) -> Result<NoteLinks, ImportError> {
-        let mut out = NoteLinks::default();
-        let primary: BTreeSet<&str> = self.found.iter().map(|f| f.ids[0]).collect();
-        let mut name_of: BTreeMap<&str, &str> = BTreeMap::new();
-        for f in &self.found {
-            for id in &f.ids {
-                if *id == f.ids[0] || !primary.contains(id) {
-                    name_of.entry(id).or_insert(f.ids[0]);
-                }
-            }
-        }
-        let mut cited_by: BTreeMap<&str, Vec<&CitingLink<'_>>> = BTreeMap::new();
-        for link in &self.links {
-            if let Some(frag) = same_file_fragment(link.href, source_path, file_dir, budget)?
-                && let Some(&name) = name_of.get(frag)
+        let Self {
+            dom,
+            found,
+            links,
+            places,
+            place_of,
+            ..
+        } = self;
+        let ids = found.iter().flat_map(|f| &f.ids);
+        let mut index = CiteIndex::new(ids.copied());
+        for link in &links {
+            if link.href.contains('#')
+                && let Some(LinkTarget::Here(fragment)) =
+                    link_target(link.href, source_path, file_dir, budget)?
             {
-                cited_by.entry(name).or_default().push(link);
+                index.add(link, fragment);
             }
         }
-        for f in &self.found {
-            let mut unproven = None;
-            if let Proof::Linked { backlinks, head } = &f.proof {
-                let citing = cited_by.get(f.ids[0]).map_or(&[][..], Vec::as_slice);
-                let mut elsewhere = Vec::new();
-                let mut proven = false;
-                for back in backlinks {
-                    let here = same_file_fragment(back.href, source_path, file_dir, budget)?;
-                    if let Some(frag) = here {
-                        // The link back leads to the text run of the reference.
-                        let target = self.id_runs.get(frag).copied();
-                        proven |= citing.iter().any(|link| {
-                            Some(link.run) == target
-                                && link.run < f.run
-                                && answers_link(link.citation.as_ref(), frag, back.label.as_deref())
-                        });
-                        continue;
+
+        let mut owners = Owners::default();
+        let is_linked = |f: &Found<'_>| matches!(f.proof, Proof::Linked { .. });
+        for (i, f) in found.iter().enumerate().filter(|(_, f)| !is_linked(f)) {
+            owners.claim(f.ids[0], i);
+        }
+        for (i, f) in found.iter().enumerate() {
+            owners.claim_others(f, i);
+        }
+        // Where each link back leads, by note. Only the links of a block that may be a note are
+        // read, so a repeated id costs no more than its text.
+        let mut backs_of: BTreeMap<usize, Vec<Lead>> = BTreeMap::new();
+        let mut waiting = Vec::new();
+        for (i, f) in found.iter().enumerate() {
+            let is_open = match &f.proof {
+                Proof::Linked { .. } => !owners.is_taken(f.ids[0]),
+                _ => owners.owns(f.ids[0], i),
+            };
+            if !is_open {
+                continue;
+            }
+            let mut leads = Vec::with_capacity(f.backs.len());
+            for back in &f.backs {
+                let target = link_target(back.href, source_path, file_dir, budget)?;
+                leads.push(match target {
+                    Some(LinkTarget::Here("")) => Lead::File,
+                    Some(LinkTarget::Here(fragment)) => {
+                        let place = find_by_fragment(fragment, |id| place_of.get(id).copied());
+                        place.map_or(Lead::Nowhere, |p| Lead::Place(places[p].1))
                     }
-                    let (raw, frag) = back.href.split_once('#').unwrap_or((back.href, ""));
-                    if !raw.is_empty() && raw.len() <= MAX_IMPORT_PATH_BYTES * 4 {
-                        elsewhere.push(Backlink {
-                            path: resolve_href(file_dir, raw),
-                            fragment: frag.to_string(),
+                    Some(LinkTarget::File { path, fragment })
+                        if fragment.len() <= MAX_IMPORT_PATH_BYTES =>
+                    {
+                        Lead::Other(Backlink {
+                            path,
+                            fragment: fragment.to_string(),
                             label: back.label.clone(),
-                        });
+                        })
                     }
-                }
-                proven |= citing.iter().any(|link| {
-                    link.run < f.run && answers_heading(link.citation.as_ref(), head.as_deref())
+                    _ => Lead::Nowhere,
                 });
-                if !proven {
-                    if elsewhere.is_empty() && head.is_none() {
+            }
+            if let Proof::Linked { head } = &f.proof {
+                let free = || f.ids.iter().filter(|id| !owners.is_taken(id));
+                let is_proven = f.backs.iter().zip(&leads).any(|(back, lead)| {
+                    matches!(lead, Lead::Place(place)
+                        if free().any(|id| index.proves(id, *place, back.label.as_deref(), f.run)))
+                }) || head
+                    .as_deref()
+                    .is_some_and(|head| free().any(|id| index.answers_head(id, head, f.run)));
+                if is_proven {
+                    owners.claim(f.ids[0], i);
+                    owners.claim_others(f, i);
+                } else if head.is_some()
+                    || leads
+                        .iter()
+                        .any(|lead| matches!(lead, Lead::Other(b) if !b.fragment.is_empty()))
+                {
+                    waiting.push(i);
+                } else {
+                    continue;
+                }
+            }
+            backs_of.insert(i, leads);
+        }
+        let proven_here = owners.notes.clone();
+        for i in waiting {
+            owners.claim(found[i].ids[0], i);
+            owners.claim_others(&found[i], i);
+        }
+
+        let mut out = NoteLinks {
+            places,
+            ..NoteLinks::default()
+        };
+        let mut leading = HashSet::new();
+        for (i, f) in found.iter().enumerate() {
+            if !owners.notes.contains(&i) {
+                continue;
+            }
+            let own_ids = || f.ids.iter().filter(|id| owners.owns(id, i));
+            for id in own_ids() {
+                budget.add_text_bytes(id.len())?;
+                out.names.insert((*id).to_string(), f.node);
+            }
+            if f.has_picture {
+                out.pictured.insert(f.node);
+                continue;
+            }
+            let is_waiting = !proven_here.contains(&i);
+            let mut backlinks = Vec::new();
+            for (back, lead) in f.backs.iter().zip(backs_of.remove(&i).unwrap_or_default()) {
+                let label = back.label.as_deref();
+                let backlink = match lead {
+                    Lead::Nowhere => continue,
+                    Lead::File if !own_ids().any(|id| index.is_cited(id)) => continue,
+                    Lead::Place(place)
+                        if !own_ids().any(|id| index.is_around(id, place, label, f.run)) =>
+                    {
                         continue;
                     }
-                    unproven = Some(LinkProof {
-                        backlinks: elsewhere,
-                        head: head.clone(),
-                    });
+                    Lead::File | Lead::Place(_) => None,
+                    Lead::Other(link) => {
+                        backlinks.push(link);
+                        Some(backlinks.len() as u32 - 1)
+                    }
+                };
+                if !is_waiting {
+                    leading.insert(back.node);
                 }
+                out.backs.insert(
+                    back.node,
+                    Back {
+                        is_marker: back.label.is_some(),
+                        is_sign: back.is_sign,
+                        backlink,
+                    },
+                );
             }
-            for id in &f.ids[1..] {
-                if name_of.get(id) == Some(&f.ids[0]) {
-                    out.aliases.insert((*id).to_string(), f.ids[0].to_string());
-                }
-            }
-            out.return_links.extend(&f.return_links);
+            let evidence = match &f.proof {
+                Proof::Declared => Evidence::Markup,
+                // Marked as a note, with its id on an element inside it.
+                Proof::Styled if dom.marked(f.node, mark::NOTE_DEF) => Evidence::Markup,
+                Proof::Linked { head } if is_waiting => Evidence::Unproven { head: head.clone() },
+                Proof::Styled | Proof::Linked { .. } => Evidence::Inferred,
+            };
             out.blocks.insert(
                 f.node,
                 NoteBlock {
-                    id: f.ids[0].to_string(),
                     marker: f.marker.clone(),
-                    unproven,
+                    evidence,
+                    backlinks,
                 },
             );
         }
-        for link in self.links {
-            if let Some(citation) = link.citation {
-                out.citations.insert(link.node, citation);
+        for link in links {
+            // The link back that opens a note cites nothing. The one that opens a block no
+            // reference proved yet may.
+            if !leading.contains(&link.node) {
+                out.citations.insert(link.node, link.citing);
             }
         }
         Ok(out)
+    }
+}
+
+/// Which note each id names, as indices into `Survey::found`. A claim never takes an id from the
+/// note that has it.
+#[derive(Default)]
+struct Owners<'d> {
+    by_id: BTreeMap<&'d str, usize>,
+    /// The blocks that own the first of their ids, which makes them the notes.
+    notes: BTreeSet<usize>,
+}
+
+impl<'d> Owners<'d> {
+    /// Makes block `i` a note under `id`, the first of its ids, when that is free.
+    fn claim(&mut self, id: &'d str, i: usize) {
+        if let Entry::Vacant(slot) = self.by_id.entry(id) {
+            slot.insert(i);
+            self.notes.insert(i);
+        }
+    }
+
+    /// Gives note `i` those of its other ids that are free.
+    fn claim_others(&mut self, note: &Found<'d>, i: usize) {
+        if self.notes.contains(&i) {
+            for id in &note.ids[1..] {
+                self.by_id.entry(id).or_insert(i);
+            }
+        }
+    }
+
+    fn is_taken(&self, id: &str) -> bool {
+        self.by_id.contains_key(id)
+    }
+
+    fn owns(&self, id: &str, i: usize) -> bool {
+        self.by_id.get(id) == Some(&i)
+    }
+}
+
+/// Where a link of a note leads.
+enum Lead {
+    /// Nowhere in the book, or to an id that no element has.
+    Nowhere,
+    /// The file of the note, naming no element.
+    File,
+    Place(Place),
+    Other(Backlink),
+}
+
+/// The links of a document that cite the blocks in it, looked up by the id they name and the run
+/// they stand in, so that however many blocks share an id, each finds its reference without a
+/// scan of them all.
+struct CiteIndex<'d> {
+    ids: BTreeMap<&'d str, u32>,
+    runs: BTreeMap<(u32, u32), RunCites<'d>>,
+    /// The first run with each marker that may answer a block under a "Notes" heading.
+    first_marker: BTreeMap<(u32, &'d str), u32>,
+    first_noteref: BTreeMap<u32, u32>,
+    apart: HashMap<NodeId, (u32, &'d str)>,
+}
+
+/// The citing links to one id in one run of text.
+#[derive(Default)]
+struct RunCites<'d> {
+    has_noteref: bool,
+    labels: BTreeSet<&'d str>,
+    /// The labels of the links that stand as `Standing::Attached`.
+    attached: BTreeSet<&'d str>,
+}
+
+impl<'d> CiteIndex<'d> {
+    /// An index of the links to `ids`.
+    fn new(ids: impl Iterator<Item = &'d str>) -> Self {
+        let mut by_id = BTreeMap::new();
+        for id in ids {
+            let next = by_id.len() as u32;
+            by_id.entry(id).or_insert(next);
+        }
+        Self {
+            ids: by_id,
+            runs: BTreeMap::new(),
+            first_marker: BTreeMap::new(),
+            first_noteref: BTreeMap::new(),
+            apart: HashMap::new(),
+        }
+    }
+
+    fn add(&mut self, link: &'d CitingLink<'_>, fragment: &str) {
+        let Some(id) = find_by_fragment(fragment, |id| self.ids.get(id).copied()) else {
+            return;
+        };
+        let run = link.citing.run;
+        let cites = self.runs.entry((id, run)).or_default();
+        let Some(citation) = &link.citing.citation else {
+            cites.has_noteref = true;
+            self.first_noteref.entry(id).or_insert(run);
+            return;
+        };
+        let label = citation.label.as_str();
+        cites.labels.insert(label);
+        match citation.standing {
+            Standing::Attached => {
+                cites.attached.insert(label);
+            }
+            Standing::Apart => {
+                self.apart.insert(link.node, (id, label));
+            }
+            Standing::Loose => return,
+        }
+        self.first_marker.entry((id, label)).or_insert(run);
+    }
+
+    /// The links to `id` in the run at `place`, when that is not `note_run`.
+    fn cites_at(&self, id: &str, place: Place, note_run: u32) -> Option<(u32, u32, &RunCites<'d>)> {
+        let run = place.run.filter(|&run| run != note_run)?;
+        let id = *self.ids.get(id)?;
+        self.runs.get(&(id, run)).map(|cites| (id, run, cites))
+    }
+
+    /// Whether some link names `id`.
+    fn is_cited(&self, id: &str) -> bool {
+        self.ids
+            .get(id)
+            .is_some_and(|&id| self.runs.range((id, 0)..=(id, u32::MAX)).next().is_some())
+    }
+
+    /// Whether `place` is in the text around a link to `id` with the text `label`.
+    fn is_around(&self, id: &str, place: Place, label: Option<&str>, note_run: u32) -> bool {
+        self.cites_at(id, place, note_run)
+            .is_some_and(|(.., cites)| {
+                cites.has_noteref || label.is_none_or(|label| cites.labels.contains(label))
+            })
+    }
+
+    /// Whether a link back to `place` with the text `label` answers a link to `id` that stands
+    /// before the block at `note_run`, as `Citation::answers` decides it for one link.
+    fn proves(&self, id: &str, place: Place, label: Option<&str>, note_run: u32) -> bool {
+        let Some((id, run, cites)) = self.cites_at(id, place, note_run) else {
+            return false;
+        };
+        let is_attached = match label {
+            None => !cites.attached.is_empty(),
+            Some(label) => cites.attached.contains(label),
+        };
+        let is_named = || {
+            let link = place.link.and_then(|node| self.apart.get(&node));
+            link.is_some_and(|&(cited, text)| {
+                cited == id && label.is_none_or(|label| label == text)
+            })
+        };
+        run < note_run && (cites.has_noteref || is_attached || is_named())
+    }
+
+    /// Whether a block that starts with `head` under a "Notes" heading answers a link to `id`
+    /// that stands before it. Only the markers `head` can start with are looked up.
+    fn answers_head(&self, id: &str, head: &str, note_run: u32) -> bool {
+        let Some(&id) = self.ids.get(id) else {
+            return false;
+        };
+        let is_before = |run: Option<&u32>| run.is_some_and(|&run| run < note_run);
+        if is_before(self.first_noteref.get(&id)) {
+            return true;
+        }
+        let head = head.to_lowercase();
+        let body = head.trim_start().trim_start_matches(['[', '(']);
+        body.char_indices()
+            .map(|(i, c)| &body[..i + c.len_utf8()])
+            .any(|marker| {
+                is_before(self.first_marker.get(&(id, marker)))
+                    && match_marker(&head, marker).is_some()
+            })
     }
 }

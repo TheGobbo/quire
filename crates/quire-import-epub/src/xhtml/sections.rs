@@ -12,7 +12,7 @@ use quire_core::importer::ImportError;
 use quire_core::importer::budget::ImportContentBudget;
 use quire_core::importer::outline::split_heading_title_and_footnotes;
 use quire_core::importer::postprocess::{
-    collapse_ws, looks_like_section_heading, normalize_heading_compare,
+    collapse_ws, has_ruby_or_footnote, looks_like_section_heading, normalize_heading_compare,
 };
 use quire_core::importer::zip_io::file_stem;
 use quire_core::model::{Block, NodeKind};
@@ -20,6 +20,7 @@ use quire_core::model::{Block, NodeKind};
 use crate::css::CssRules;
 
 use super::align::sync_origins;
+use super::dom::NodeId;
 use super::note_links::is_notes_title;
 use super::{BlockAlignOrigin, ParsedSection};
 
@@ -45,7 +46,7 @@ pub(crate) struct SectionInput<'b> {
 struct NotesChunk {
     blocks: Vec<Block>,
     origins: Vec<BlockAlignOrigin>,
-    skipped_footnote_ids: Vec<String>,
+    skipped_notes: Vec<NodeId>,
     fragment_split: Option<(String, String)>,
 }
 
@@ -61,7 +62,7 @@ impl NotesChunk {
         Self {
             blocks: Vec::new(),
             origins: Vec::new(),
-            skipped_footnote_ids: Vec::new(),
+            skipped_notes: Vec::new(),
             fragment_split,
         }
     }
@@ -72,30 +73,76 @@ impl NotesChunk {
 }
 
 /// What can frame notes without being one: a heading, a rule, or a paragraph that only says
-/// "Notes".
+/// "Notes". A heading that carries a note or a reading of its own is content.
 fn is_shell_block(b: &Block) -> bool {
-    matches!(b, Block::Heading { .. } | Block::SceneBreak) || is_notes_title_block(b)
+    match b {
+        Block::Heading { content, .. } => !has_ruby_or_footnote(content),
+        Block::SceneBreak => true,
+        _ => is_notes_title_block(b),
+    }
 }
 
-/// A heading or paragraph that names a notes section.
+/// A heading or paragraph that names a notes section and holds nothing else.
 fn is_notes_title_block(b: &Block) -> bool {
     let (Block::Heading { content, .. } | Block::Paragraph { content, .. }) = b else {
         return false;
     };
-    content.len() <= 2 && is_notes_title(&b.plain_text())
+    content.len() <= 2 && !has_ruby_or_footnote(content) && is_notes_title(&b.plain_text())
+}
+
+/// The level of a paragraph that serves as a "Notes" heading, below every real one, as the note
+/// survey counts it.
+const TITLE_PARAGRAPH_LEVEL: u8 = 7;
+
+/// A heading that what follows is still under: none of its level or above came after it.
+struct OpenHeading {
+    at: usize,
+    level: u8,
+    is_notes_title: bool,
+    /// A note that a reference took stood under it.
+    held_notes: bool,
+}
+
+/// The headings of the section being filled, and what the notes that left it leave behind.
+///
+/// A "Notes" heading covers what follows until a heading of its level or above, the rule by which
+/// the note survey reads the document. When its part of the text ends, and nothing is left there
+/// but the headings below it, it goes. A heading outside that part never does.
+#[derive(Default)]
+struct Outline {
+    open: Vec<OpenHeading>,
+    /// Where the blocks after the last one with content of its own start.
+    content_end: usize,
+    /// The headings that stood over notes which references took, and hold none themselves.
+    emptied: BTreeSet<usize>,
+    /// Nothing is left after the last note that a reference took.
+    notes_came_last: bool,
+    /// "Notes" headings taken out with what was under them.
+    removed: usize,
+}
+
+/// A finished section and what its notes left of it.
+struct Finished {
+    section: ParsedSection,
+    skipped_notes: Vec<NodeId>,
+    /// Only headings over notes that references took are left of it, or nothing at all.
+    is_emptied: bool,
+    /// Its "Notes" heading was counted when it went.
+    is_counted: bool,
 }
 
 pub(super) struct Sections {
-    sections: Vec<ParsedSection>,
+    sections: Vec<Finished>,
     pending_nodes: usize,
     title: String,
     is_continuation: bool,
     matched_any_fragment: bool,
     blocks: Vec<Block>,
     origins: Vec<BlockAlignOrigin>,
-    skipped_footnote_ids: Vec<String>,
-    /// The blocks of the section when it last left out a note that a reference holds.
-    blocks_at_last_skip: Option<usize>,
+    outline: Outline,
+    skipped_notes: Vec<NodeId>,
+    /// "Notes" headings and sections left out because references took all their notes.
+    emptied_notes: usize,
     discarded_notes_container: bool,
     /// Chunks of the open endnotes container, which holds its blocks until it closes.
     notes: Option<NotesBuffer>,
@@ -117,7 +164,7 @@ pub(super) struct DocumentEnd<'a> {
     pub(super) html_title: &'a str,
     pub(super) is_cover_page: bool,
     pub(super) is_lightbox_wrapper: bool,
-    pub(super) cross_file_referenced: &'a BTreeSet<String>,
+    pub(super) cross_file_referenced: &'a BTreeSet<NodeId>,
 }
 
 impl Sections {
@@ -137,8 +184,9 @@ impl Sections {
             matched_any_fragment: false,
             blocks: Vec::new(),
             origins: Vec::new(),
-            skipped_footnote_ids: Vec::new(),
-            blocks_at_last_skip: None,
+            outline: Outline::default(),
+            skipped_notes: Vec::new(),
+            emptied_notes: 0,
             discarded_notes_container: false,
             notes: None,
             is_explicit_frontmatter: false,
@@ -196,7 +244,7 @@ impl Sections {
         }
     }
 
-    /// Where a new block lands: the open notes chunk, or the current section.
+    /// Where blocks land now: the open notes chunk, or the current section.
     fn active(&mut self) -> (&mut Vec<Block>, &mut Vec<BlockAlignOrigin>) {
         if let Some(chunk) = self.notes.as_mut().and_then(|n| n.chunks.last_mut()) {
             (&mut chunk.blocks, &mut chunk.origins)
@@ -206,10 +254,63 @@ impl Sections {
     }
 
     pub(super) fn push_block(&mut self, block: Block, origin: BlockAlignOrigin) {
-        let (blocks, origins) = self.active();
-        sync_origins(blocks, origins);
-        blocks.push(block);
-        origins.push(origin);
+        if let Some(chunk) = self.notes.as_mut().and_then(|n| n.chunks.last_mut()) {
+            sync_origins(&chunk.blocks, &mut chunk.origins);
+            chunk.blocks.push(block);
+            chunk.origins.push(origin);
+        } else {
+            self.append(block, origin);
+        }
+    }
+
+    /// Adds a block to the current section, which can end the part of the text that a "Notes"
+    /// heading covers.
+    fn append(&mut self, block: Block, origin: BlockAlignOrigin) {
+        let is_notes_title = is_notes_title_block(&block);
+        let level = match &block {
+            Block::Heading { level, .. } => Some(*level),
+            _ => {
+                let opens = is_notes_title && !self.outline.open.iter().any(|h| h.is_notes_title);
+                opens.then_some(TITLE_PARAGRAPH_LEVEL)
+            }
+        };
+        if let Some(level) = level {
+            self.end_headings(level);
+            self.outline.open.push(OpenHeading {
+                at: self.blocks.len(),
+                level,
+                is_notes_title,
+                held_notes: false,
+            });
+        }
+        let is_content = !is_shell_block(&block);
+        sync_origins(&self.blocks, &mut self.origins);
+        self.blocks.push(block);
+        self.origins.push(origin);
+        if is_content {
+            self.outline.content_end = self.blocks.len();
+        }
+        self.outline.notes_came_last = false;
+    }
+
+    /// Ends the open headings of `level` and below, and takes out a "Notes" heading among them
+    /// that its notes left with nothing but headings under it.
+    fn end_headings(&mut self, level: u8) {
+        let outline = &mut self.outline;
+        while let Some(heading) = outline.open.pop_if(|h| h.level >= level) {
+            if !heading.held_notes {
+                continue;
+            }
+            if heading.is_notes_title && outline.content_end <= heading.at {
+                self.blocks.truncate(heading.at);
+                self.origins.truncate(heading.at);
+                outline.emptied.split_off(&heading.at);
+                outline.removed += 1;
+                outline.notes_came_last = true;
+            } else if is_shell_block(&self.blocks[heading.at]) {
+                outline.emptied.insert(heading.at);
+            }
+        }
     }
 
     /// Returns the caption slot of the immediately preceding block when it is an uncaptioned
@@ -246,43 +347,61 @@ impl Sections {
         start: BlockPosition,
     ) -> Option<(&mut Vec<Block>, &mut Vec<BlockAlignOrigin>)> {
         let now = self.position();
-        (now.section == start.section && now.chunk == start.chunk).then(|| self.active())
-    }
-
-    pub(super) fn push_skipped_footnote(&mut self, id: String) {
-        match self.notes.as_mut().and_then(|n| n.chunks.last_mut()) {
-            Some(chunk) => chunk.skipped_footnote_ids.push(id),
-            None => {
-                self.skipped_footnote_ids.push(id);
-                self.blocks_at_last_skip = Some(self.blocks.len());
+        if now.section != start.section || now.chunk != start.chunk {
+            return None;
+        }
+        if self.notes.is_none() {
+            // The caller may take a caption out of these blocks, so no heading among them counts.
+            self.outline.open.retain(|h| h.at < start.len);
+            self.outline.emptied.split_off(&start.len);
+            if self.blocks.len() > start.len {
+                self.outline.content_end = start.len + 1;
             }
         }
+        Some(self.active())
     }
 
-    /// Drops what the notes at the end of the section leave behind once references hold them
-    /// all: the rule above them, and their "Notes" heading with the headings under it.
-    fn drop_emptied_notes_frame(&mut self) {
-        if self.blocks_at_last_skip.take() != Some(self.blocks.len()) {
+    /// Records that `note` left the flow here. `is_taken` says that a reference holds it already;
+    /// a note whose reference is still to come leaves its headings alone.
+    pub(super) fn push_skipped_note(&mut self, note: NodeId, is_taken: bool) {
+        if let Some(chunk) = self.notes.as_mut().and_then(|n| n.chunks.last_mut()) {
+            chunk.skipped_notes.push(note);
             return;
         }
-        let shell_start = self
-            .blocks
-            .iter()
-            .rposition(|b| !is_shell_block(b))
-            .map_or(0, |last| last + 1);
-        let title = self.blocks[shell_start..]
-            .iter()
-            .position(is_notes_title_block);
-        self.blocks
-            .truncate(title.map_or(self.blocks.len(), |at| shell_start + at));
-        while matches!(self.blocks.last(), Some(Block::SceneBreak)) {
-            self.blocks.pop();
+        self.skipped_notes.push(note);
+        if is_taken {
+            for heading in &mut self.outline.open {
+                heading.held_notes = true;
+            }
+            self.outline.notes_came_last = true;
         }
+    }
+
+    /// Ends the headings of the finished section, and drops the rule above the notes that ended
+    /// it. Returns whether only headings over notes that left are still there, and whether a
+    /// "Notes" heading went.
+    fn end_outline(&mut self) -> (bool, bool) {
+        self.end_headings(0);
+        let outline = std::mem::take(&mut self.outline);
+        if outline.notes_came_last {
+            while matches!(self.blocks.last(), Some(Block::SceneBreak)) {
+                self.blocks.pop();
+            }
+        }
+        self.emptied_notes += outline.removed;
+        // A title that its own chapter headings follow at the same level frames their notes too.
+        let is_emptied = self.blocks.iter().enumerate().all(|(i, b)| {
+            matches!(b, Block::SceneBreak)
+                || outline.emptied.contains(&i)
+                || is_notes_title_block(b)
+        });
+        (is_emptied, outline.removed > 0)
     }
 
     fn push_section(
         &mut self,
         section: ParsedSection,
+        (is_emptied, is_counted): (bool, bool),
         budget: &mut ImportContentBudget,
     ) -> Result<(), ImportError> {
         if !section.title.is_empty() {
@@ -292,7 +411,12 @@ impl Sections {
             self.pending_nodes = self.pending_nodes.saturating_add(1);
             budget.check_pending_nodes(self.pending_nodes)?;
         }
-        self.sections.push(section);
+        self.sections.push(Finished {
+            section,
+            skipped_notes: std::mem::take(&mut self.skipped_notes),
+            is_emptied,
+            is_counted,
+        });
         Ok(())
     }
 
@@ -303,7 +427,7 @@ impl Sections {
         is_continuation: bool,
         budget: &mut ImportContentBudget,
     ) -> Result<(), ImportError> {
-        self.drop_emptied_notes_frame();
+        let left = self.end_outline();
         sync_origins(&self.blocks, &mut self.origins);
         let section = ParsedSection {
             title,
@@ -318,10 +442,9 @@ impl Sections {
             untitled: std::mem::take(&mut self.untitled),
             used_html_title_fallback: false,
             matched_fragment: self.matched_fragment.take(),
-            skipped_footnote_ids: std::mem::take(&mut self.skipped_footnote_ids),
         };
         self.discarded_notes_container = false;
-        self.push_section(section, budget)
+        self.push_section(section, left, budget)
     }
 
     /// Starts a section at a TOC fragment anchor. Inside an open notes container the split
@@ -344,7 +467,7 @@ impl Sections {
             match notes.chunks.last_mut() {
                 Some(last)
                     if last.blocks.is_empty()
-                        && last.skipped_footnote_ids.is_empty()
+                        && last.skipped_notes.is_empty()
                         && last.fragment_split.is_none() =>
                 {
                     last.fragment_split = split;
@@ -404,7 +527,7 @@ impl Sections {
     /// TOC-split chunk of it is judged the same way on its own.
     pub(super) fn close_notes(
         &mut self,
-        referenced: &BTreeSet<String>,
+        referenced: &BTreeSet<NodeId>,
         closed_by_end_tag: bool,
         budget: &mut ImportContentBudget,
     ) -> Result<(), ImportError> {
@@ -412,15 +535,12 @@ impl Sections {
             return Ok(());
         };
         let chunks = notes.chunks;
-        let consumed = |c: &NotesChunk| {
-            c.skipped_footnote_ids
-                .iter()
-                .any(|id| referenced.contains(id))
-        };
+        let consumed =
+            |c: &NotesChunk| c.skipped_notes.iter().any(|note| referenced.contains(note));
         let unconsumed = |c: &NotesChunk| {
-            c.skipped_footnote_ids
+            c.skipped_notes
                 .iter()
-                .any(|id| !referenced.contains(id))
+                .any(|note| !referenced.contains(note))
         };
         let had_consumed_note = chunks.iter().any(consumed);
         if had_consumed_note
@@ -435,8 +555,7 @@ impl Sections {
             .map(|c| consumed(c) && !unconsumed(c) && c.only_shell_blocks())
             .collect();
         if had_consumed_note && let Some(first) = chunks.first() {
-            let first_only_shell =
-                first.skipped_footnote_ids.is_empty() && first.only_shell_blocks();
+            let first_only_shell = first.skipped_notes.is_empty() && first.only_shell_blocks();
             let has_surviving_split_after = chunks
                 .iter()
                 .enumerate()
@@ -462,12 +581,12 @@ impl Sections {
                 self.discarded_notes_container = false;
                 self.matched_any_fragment = true;
             }
-            sync_origins(&self.blocks, &mut self.origins);
             let mut chunk_origins = chunk.origins;
             sync_origins(&chunk.blocks, &mut chunk_origins);
-            self.blocks.extend(chunk.blocks);
-            self.origins.extend(chunk_origins);
-            self.skipped_footnote_ids.extend(chunk.skipped_footnote_ids);
+            for (block, origin) in chunk.blocks.into_iter().zip(chunk_origins) {
+                self.append(block, origin);
+            }
+            self.skipped_notes.extend(chunk.skipped_notes);
         }
         Ok(())
     }
@@ -553,15 +672,15 @@ impl Sections {
         Ok(())
     }
 
-    /// Emits the file's last section and returns every section with whether the last one took
-    /// its title from the HTML `<title>`.
+    /// Emits the file's last section, and returns every section with the count of the "Notes"
+    /// headings and sections that went with their notes.
     pub(super) fn finish(
         mut self,
         input: &SectionInput<'_>,
         end: DocumentEnd<'_>,
         budget: &mut ImportContentBudget,
-    ) -> Result<Vec<ParsedSection>, ImportError> {
-        self.drop_emptied_notes_frame();
+    ) -> Result<(Vec<ParsedSection>, usize), ImportError> {
+        let left = self.end_outline();
         let is_lightbox_wrapper = self.strip_lightbox_back_link(end.is_lightbox_wrapper);
         let used_html_title_fallback = self.resolve_final_title(
             input,
@@ -588,22 +707,27 @@ impl Sections {
                 untitled: self.untitled,
                 used_html_title_fallback,
                 matched_fragment: self.matched_fragment.take(),
-                skipped_footnote_ids: std::mem::take(&mut self.skipped_footnote_ids),
             };
-            self.push_section(section, budget)?;
+            self.push_section(section, left, budget)?;
         }
-        // A section left with only headings and scene breaks (a standalone `<h2>Endnotes</h2>`
-        // whose notes another file consumed) is dropped, but only when that section itself
-        // held consumed cross-file notes, or is a "Notes" section whose notes this file
-        // consumed: sibling part dividers stay.
+        // A section left with nothing but the headings over its notes (a standalone
+        // `<h2>Endnotes</h2>` whose notes another file consumed) is dropped, but only when that
+        // section itself held consumed cross-file notes, or is a "Notes" section whose notes this
+        // file consumed: sibling part dividers stay, and so does a heading that no note was under.
         let cross = end.cross_file_referenced;
-        self.sections.retain(|sec| {
-            let skipped = &sec.skipped_footnote_ids;
-            let held_notes = skipped.iter().any(|id| cross.contains(id))
-                || (!skipped.is_empty() && is_notes_title(&sec.title));
-            !held_notes || sec.blocks.iter().any(|b| !is_shell_block(b))
-        });
-        Ok(self.sections)
+        let mut emptied_notes = self.emptied_notes;
+        let mut sections = Vec::with_capacity(self.sections.len());
+        for sec in self.sections {
+            let skipped = &sec.skipped_notes;
+            let held_notes = skipped.iter().any(|note| cross.contains(note))
+                || (!skipped.is_empty() && is_notes_title(&sec.section.title));
+            if held_notes && sec.is_emptied {
+                emptied_notes += usize::from(!sec.is_counted);
+            } else {
+                sections.push(sec.section);
+            }
+        }
+        Ok((sections, emptied_notes))
     }
 
     /// Drops the "back" link of a Gutenberg click-to-zoom image wrapper page. Returns whether

@@ -73,16 +73,15 @@ pub(super) enum Mode {
 }
 
 impl RubyText {
-    /// Gathers the text under ruby root `n`. With `prune`, hidden and skipped elements are left
-    /// out the way the body flow leaves them out.
+    /// Gathers the text under ruby root `n`, without the hidden and skipped elements that the body
+    /// flow leaves out.
     pub(super) fn collect(
         dom: &Dom,
         n: NodeId,
-        prune: bool,
         content_budget: &mut ImportContentBudget,
     ) -> Result<Self, ImportError> {
         let mut text = Self::default();
-        text.walk(dom, n, Mode::Base, prune, content_budget)?;
+        text.walk(dom, n, Mode::Base, content_budget)?;
         Ok(text)
     }
 
@@ -91,7 +90,6 @@ impl RubyText {
         dom: &Dom,
         n: NodeId,
         mode: Mode,
-        prune: bool,
         content_budget: &mut ImportContentBudget,
     ) -> Result<(), ImportError> {
         for child in dom.children(n) {
@@ -99,20 +97,20 @@ impl RubyText {
                 self.push_text(dom.text(child), mode, content_budget)?;
                 continue;
             }
-            if dom.self_closed(child) || (prune && dom.pruned(child)) {
+            if dom.self_closed(child) || dom.pruned(child) {
                 continue;
             }
             match role(dom, child) {
                 Role::Rb => {
                     self.begin_base(content_budget)?;
-                    self.walk(dom, child, Mode::Base, prune, content_budget)?;
+                    self.walk(dom, child, Mode::Base, content_budget)?;
                 }
                 Role::Rt => {
-                    self.walk(dom, child, Mode::Annotation, prune, content_budget)?;
+                    self.walk(dom, child, Mode::Annotation, content_budget)?;
                     self.end_annotation(content_budget)?;
                 }
-                Role::Rp => self.walk(dom, child, Mode::Parenthesis, prune, content_budget)?,
-                Role::Other => self.walk(dom, child, mode, prune, content_budget)?,
+                Role::Rp => self.walk(dom, child, Mode::Parenthesis, content_budget)?,
+                Role::Other => self.walk(dom, child, mode, content_budget)?,
             }
         }
         Ok(())

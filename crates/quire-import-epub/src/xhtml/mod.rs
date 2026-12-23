@@ -32,7 +32,7 @@ use crate::css::{CssRules, OriginAllocator, OriginId};
 use align::{FontWalk, Sheets};
 use figures::ImageImporter;
 use footnotes::{ScannedDoc, index_footnotes};
-use lower::{DocumentInput, lower_document};
+use lower::{DocumentInput, LoweredCounts, lower_document};
 use sections::SectionInput;
 
 pub(crate) use align::{BookCss, ComplexCssRuleCache};
@@ -48,13 +48,15 @@ pub(crate) enum SpineDoc {
 }
 
 impl SpineDoc {
-    /// Builds a document whose build an earlier turn already charged, under a spare budget.
+    /// Builds a document that an earlier turn already charged and reported on, under a spare budget
+    /// and log.
     pub(crate) fn build_spare(
         xhtml: &str,
         path: &str,
         css: &mut BookCss<'_>,
     ) -> Result<Self, ImportError> {
-        let doc = ScannedDoc::build(xhtml, path, css, &mut ImportContentBudget::new())?;
+        let budget = &mut ImportContentBudget::new();
+        let doc = ScannedDoc::build(xhtml, path, css, budget, &mut ImportWarningLog::new())?;
         Ok(Self::Scanned(Box::new(doc)))
     }
 }
@@ -81,12 +83,57 @@ pub(crate) struct XhtmlDocMeta {
     pub(crate) missing_split_anchors: usize,
     /// Images that stood in the middle of a text and went out below it.
     pub(crate) images_moved_out_of_text: usize,
+    pub(crate) notes: NoteCounts,
     /// Inline formatting reopenings recovered across block boundaries in this document.
     pub(crate) reopened_formatting_count: usize,
     /// Note definitions left unclosed at EOF and therefore not indexed as footnotes.
     pub(crate) unclosed_note_defs_at_eof: usize,
     /// Text that a raw-text element without its end tag hid.
     pub(crate) hidden_by_unclosed: Option<dom::HiddenText>,
+}
+
+/// What an import decided about notes that the document does not say itself, for the summaries that
+/// report it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct NoteCounts {
+    /// Notes known only by their class, their place, or their links that became footnotes.
+    pub(crate) inferred: usize,
+    /// "Notes" headings and sections left out because their notes all became footnotes.
+    pub(crate) emptied: usize,
+    /// Notes with a picture that a reference named and that stayed in the text.
+    pub(crate) pictured: usize,
+}
+
+impl std::ops::AddAssign for NoteCounts {
+    fn add_assign(&mut self, other: Self) {
+        self.inferred += other.inferred;
+        self.emptied += other.emptied;
+        self.pictured += other.pictured;
+    }
+}
+
+impl NoteCounts {
+    /// Reports each decision once for the whole import.
+    pub(crate) fn report(self, warnings: &mut ImportWarningLog) {
+        for (count, summary) in [
+            (
+                self.inferred,
+                StructuredWarning::import_notes_inferred as fn(usize) -> StructuredWarning,
+            ),
+            (
+                self.emptied,
+                StructuredWarning::import_emptied_notes_removed,
+            ),
+            (
+                self.pictured,
+                StructuredWarning::import_notes_with_images_kept,
+            ),
+        ] {
+            if count > 0 {
+                warnings.push_structured_summary(summary(count));
+            }
+        }
+    }
 }
 
 /// What the parser knows about an emitted block that the block itself cannot carry. One entry
@@ -118,7 +165,6 @@ pub(crate) struct ParsedSection {
     pub(crate) untitled: bool,
     pub(crate) used_html_title_fallback: bool,
     pub(crate) matched_fragment: Option<String>,
-    pub(crate) skipped_footnote_ids: Vec<String>,
 }
 
 pub(crate) struct PendingNode {
@@ -403,13 +449,19 @@ pub(crate) fn parse_xhtml_sections<'b, 'a>(
     let reopened_formatting_count = built.reopened_formatting;
     let hidden_by_unclosed = built.hidden_by_unclosed;
     let dom = built.dom;
+    // The scan that built a document early charged its head and reported on it then.
+    let mut spare = (ImportContentBudget::new(), ImportWarningLog::new());
+    let (head_budget, head_warnings) = match index {
+        Some(_) => (&mut spare.0, &mut spare.1),
+        None => (&mut *content_budget, &mut *import_warnings),
+    };
     let head = head::read_head(
         &dom,
         source_path,
         manifest_css_rules,
         origin_alloc,
-        content_budget,
-        import_warnings,
+        head_budget,
+        head_warnings,
     )?;
     let index = match index {
         Some(index) => index,
@@ -460,9 +512,16 @@ pub(crate) fn parse_xhtml_sections<'b, 'a>(
         },
     )?;
     let mut meta = head.meta;
-    meta.skipped_navs = counts.skipped_navs;
-    meta.missing_split_anchors = counts.missing_split_anchors;
-    meta.images_moved_out_of_text = counts.images_moved_out_of_text;
+    let LoweredCounts {
+        skipped_navs,
+        missing_split_anchors,
+        images_moved_out_of_text,
+        notes,
+    } = counts;
+    meta.skipped_navs = skipped_navs;
+    meta.missing_split_anchors = missing_split_anchors;
+    meta.images_moved_out_of_text = images_moved_out_of_text;
+    meta.notes = notes;
     meta.reopened_formatting_count = reopened_formatting_count;
     meta.unclosed_note_defs_at_eof = unclosed_note_defs_at_eof;
     meta.hidden_by_unclosed = hidden_by_unclosed;

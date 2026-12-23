@@ -26,7 +26,7 @@ use super::tags::Tag;
 use super::{BlockAlignOrigin, TextStyle};
 use crate::css::{
     ComplexDecl, CssAlignValue, CssComplexRule, CssDisplay, CssRules, FontDecls,
-    InternedSimpleSelector, MAX_CSS_TAG_BYTES, OriginId, PropRules, WhiteSpace,
+    InternedSimpleSelector, MAX_CSS_TAG_BYTES, OriginId, PropRule, PropRules, WhiteSpace,
     parse_css_align_value, parse_display_decl, parse_font_decls,
     parse_inline_style_text_align_decl, parse_white_space_decl,
 };
@@ -218,8 +218,11 @@ fn collect_sheet_class_ids(
     out
 }
 
-pub(super) fn collect_relevant_ancestor_class_ids(raw: &str, sheets: Sheets<'_>) -> Vec<u32> {
-    collect_sheet_class_ids(raw, sheets, |s| &s.complex_ancestor_class_ids)
+/// The interned classes of `n` that the ancestor selectors of the document name.
+pub(super) fn ancestor_class_ids(dom: &Dom, n: NodeId, sheets: Sheets<'_>) -> Vec<u32> {
+    dom.attr(n, "class").map_or_else(Vec::new, |raw| {
+        collect_sheet_class_ids(raw, sheets, |s| &s.complex_ancestor_class_ids)
+    })
 }
 
 fn collect_relevant_class_refs<'a>(raw: &'a str, css_rules: &CssRules) -> Vec<&'a str> {
@@ -784,18 +787,19 @@ pub(super) fn resolve_element_align(
             let elem_classes = collect_relevant_class_refs(raw_attr, css_rules);
             for &raw_cls in &elem_classes {
                 if !css_rules.tag_classes.is_empty()
-                    && let Some((order, imp, val, origin_id)) =
+                    && let Some(((imp, classes, order), val, origin_id)) =
                         css_rules.lookup_tag_class(tag, raw_cls)
                 {
-                    let key = (imp, 1, 1, order);
+                    let key = (imp, classes, 1, order);
                     if best_rule.as_ref().is_none_or(|(prev, _, _)| key >= *prev) {
                         best_rule = Some((key, val, origin_id));
                     }
                 }
                 if !css_rules.classes.is_empty()
-                    && let Some(&(order, imp, val, origin_id)) = css_rules.classes.get(raw_cls)
+                    && let Some(&((imp, classes, order), val, origin_id)) =
+                        css_rules.classes.get(raw_cls)
                 {
-                    let key = (imp, 1, 0, order);
+                    let key = (imp, classes, 0, order);
                     if best_rule.as_ref().is_none_or(|(prev, _, _)| key >= *prev) {
                         best_rule = Some((key, val, origin_id));
                     }
@@ -856,8 +860,8 @@ fn best_simple_rule<V: Copy>(
     }
     let tag = super::tags::ascii_lowercase(dom.name(n));
     let mut best: Option<(CascadeKey, Option<V>)> = None;
-    let mut consider = |rule: Option<&(u32, bool, Option<V>)>, classes: u16, tags: u16| {
-        if let Some(&(order, important, val)) = rule {
+    let mut consider = |rule: Option<&PropRule<V>>, tags: u16| {
+        if let Some(&((important, classes, order), val)) = rule {
             let key = (important, classes, tags, order);
             if best.as_ref().is_none_or(|(prev, _)| key >= *prev) {
                 best = Some((key, val));
@@ -866,11 +870,11 @@ fn best_simple_rule<V: Copy>(
     };
     for css_rules in sheets.iter() {
         let rules = table(css_rules);
-        consider(rules.tags.get(&*tag), 0, 1);
+        consider(rules.tags.get(&*tag), 1);
         if let Some(raw_attr) = dom.attr(n, "class") {
             for cls in raw_attr.split_whitespace() {
-                consider(rules.classes.get(cls), 1, 0);
-                consider(rules.tag_classes.get(cls).and_then(|m| m.get(&*tag)), 1, 1);
+                consider(rules.classes.get(cls), 0);
+                consider(rules.tag_classes.get(cls).and_then(|m| m.get(&*tag)), 1);
             }
         }
     }
@@ -962,7 +966,8 @@ impl FontScope {
     /// text around them in its base face. So the CSS face of those elements, and the one they
     /// inherit, is not emphasis, and neither is an italic or bold `<html>` or `<body>`.
     pub(super) fn enter(self, tag: Tag, font: ElementFont) -> Self {
-        let titled = tag.heading_level().is_some() || matches!(tag, Tag::Figcaption | Tag::Caption);
+        let titled = tag.heading_level().is_some()
+            || matches!(tag, Tag::Figcaption | Tag::Caption | Tag::Th);
         let is_root = matches!(tag, Tag::Html | Tag::Body);
         let resolve =
             |from_css: bool, from_tags: bool, by_tag: bool, set: Option<Option<bool>>| match set {
@@ -978,7 +983,7 @@ impl FontScope {
             let by_tag = matches!(tag, Tag::Em | Tag::I);
             resolve(self.style.em, self.from_tags.em, by_tag, font.italic)
         };
-        (inner.style.strong, inner.from_tags.strong) = if titled || tag == Tag::Th {
+        (inner.style.strong, inner.from_tags.strong) = if titled {
             (self.from_tags.strong, self.from_tags.strong)
         } else {
             let by_tag = matches!(tag, Tag::Strong | Tag::B);
@@ -1010,9 +1015,17 @@ pub(super) struct FontWalk<'a> {
     cache: &'a mut ComplexCssRuleCache,
     ancestors: AncestorStack,
     has_complex_font: bool,
-    /// What the attributes of an element set, for the copies of it that have none, matched where
-    /// the first copy stands.
-    copied: HashMap<NodeId, ElementFont>,
+    /// What the attributes of an element give the copies of it, which have none.
+    copied: HashMap<NodeId, CopiedFont>,
+}
+
+/// What the copies of a reopened element take from its attributes, read once however many copies
+/// stand for it.
+struct CopiedFont {
+    /// Matched where the first copy stands.
+    font: ElementFont,
+    /// The classes that ancestor selectors of the document name, at most `MAX_ELEMENT_CLASSES`.
+    classes: Vec<u32>,
 }
 
 impl<'a> FontWalk<'a> {
@@ -1034,30 +1047,44 @@ impl<'a> FontWalk<'a> {
         outer: FontScope,
         budget: &mut ImportContentBudget,
     ) -> (FontScope, bool) {
-        let source = dom.copy_of(n).unwrap_or(n);
-        let font = match self.copied.get(&source) {
-            Some(&font) if source != n => font,
-            _ => {
-                let matched = if self.has_complex_font {
-                    let ancestors = &mut self.ancestors;
-                    match_complex_rules(dom, source, ancestors, self.sheets, self.cache, budget)
-                } else {
-                    ComplexMatch::default()
-                };
-                let font = resolve_element_font(dom, source, &matched, self.sheets);
-                if source != n {
-                    self.copied.insert(source, font);
+        let (font, classes) = match dom.copy_of(n) {
+            None => (
+                self.resolve(dom, n, budget),
+                self.ancestor_classes(dom, n, budget),
+            ),
+            Some(source) => {
+                if !self.copied.contains_key(&source) {
+                    let copied = CopiedFont {
+                        font: self.resolve(dom, source, budget),
+                        classes: self.ancestor_classes(dom, source, budget),
+                    };
+                    self.copied.insert(source, copied);
                 }
-                font
+                let copied = &self.copied[&source];
+                (copied.font, copied.classes.clone())
             }
         };
-        let pushed = self.has_complex_font && {
-            let classes = dom.attr(source, "class").map_or_else(Vec::new, |raw| {
-                collect_relevant_ancestor_class_ids(raw, self.sheets)
-            });
-            self.ancestors.push(dom.name(n), classes, budget)
-        };
+        let pushed = self.has_complex_font && self.ancestors.push(dom.name(n), classes, budget);
         (outer.enter(dom.tag(n), font), pushed)
+    }
+
+    fn resolve(&mut self, dom: &Dom, n: NodeId, budget: &mut ImportContentBudget) -> ElementFont {
+        let matched = if self.has_complex_font {
+            let ancestors = &mut self.ancestors;
+            match_complex_rules(dom, n, ancestors, self.sheets, self.cache, budget)
+        } else {
+            ComplexMatch::default()
+        };
+        resolve_element_font(dom, n, &matched, self.sheets)
+    }
+
+    /// The classes of `n` for the selectors that match against ancestors. None once the budget of
+    /// those selectors is spent, as nothing reads them then.
+    fn ancestor_classes(&self, dom: &Dom, n: NodeId, budget: &ImportContentBudget) -> Vec<u32> {
+        if !self.has_complex_font || budget.is_complex_css_exhausted() {
+            return Vec::new();
+        }
+        ancestor_class_ids(dom, n, self.sheets)
     }
 
     pub(super) fn leave(&mut self, pushed: bool) {

@@ -31,6 +31,10 @@ record of finished work here. New features go in [docs/IDEAS.md](docs/IDEAS.md).
 - **Images inside a sentence.** EPUB and HTML import moves an image that stands inside a sentence below its
   text, with a warning. Keep it in the line instead: an `Inline::Image` in the core model that Typst sets,
   that Word, EPUB and Markdown read and write, and that the paragraph editor keeps.
+- **EPUB stylesheets by chapter.** The import reads all the stylesheets of a book as one, in the order of
+  their file names, whichever chapters link them (`scan_css_styles` in `css.rs`). When two chapters link two
+  sheets that style the same class in different ways, both take the later sheet. Follow the
+  `<link rel="stylesheet">` of each chapter in its own order, and parse a shared sheet once.
 - **Manuscript tools for MCP.** Defer `set_nodes_excluded`, `split_paragraph`, `join_paragraph` and
   `move_figure` until both transports have room in the `tools/list` byte budget.
 

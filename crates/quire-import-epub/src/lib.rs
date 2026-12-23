@@ -39,9 +39,9 @@ use css::{OriginAllocator, scan_css_styles};
 use opf::{check_drm_encryption, load_toc, parse_container_opf_path, parse_opf};
 use toc_plan::{ContainerNode, fill_container_chain, plan_toc, scan_toc_files, spine_file_indices};
 use xhtml::{
-    BookCss, ComplexCssRuleCache, CrossFileFootnotes, ImageSource, PendingNode, SectionToc,
-    SpineDoc, finalize_pending_nodes_with_alignment, parse_xhtml_sections, push_outline_items,
-    strip_duplicate_leading_headings, upgrade_lightbox_thumbnails,
+    BookCss, ComplexCssRuleCache, CrossFileFootnotes, ImageSource, NoteCounts, PendingNode,
+    SectionToc, SpineDoc, finalize_pending_nodes_with_alignment, parse_xhtml_sections,
+    push_outline_items, strip_duplicate_leading_headings, upgrade_lightbox_thumbnails,
 };
 
 // The class Quire's EPUB export puts on the `<section>` and the contents entry of a node with no
@@ -198,6 +198,7 @@ impl Importer for EpubImporter {
         // Fragment entries the TOC model could not check, found missing while lowering.
         let mut missing_split_anchors = 0usize;
         let mut images_moved_out_of_text = 0usize;
+        let mut notes = NoteCounts::default();
         let mut reopened_formatting_count = 0usize;
         let mut reopened_formatting_files = 0usize;
         let mut unclosed_note_defs_at_eof = 0usize;
@@ -341,6 +342,7 @@ impl Importer for EpubImporter {
             nav_lists_skipped += doc_meta.skipped_navs;
             missing_split_anchors += doc_meta.missing_split_anchors;
             images_moved_out_of_text += doc_meta.images_moved_out_of_text;
+            notes += doc_meta.notes;
             if doc_meta.reopened_formatting_count > 0 {
                 reopened_formatting_count =
                     reopened_formatting_count.saturating_add(doc_meta.reopened_formatting_count);
@@ -744,6 +746,7 @@ impl Importer for EpubImporter {
                 images_moved_out_of_text,
             ));
         }
+        notes.report(import_warnings);
         if reopened_formatting_count > 0 {
             let msg = if reopened_formatting_count == 1 {
                 "Recovered 1 inline formatting tag reopened across a block boundary in 1 XHTML file."

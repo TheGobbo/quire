@@ -298,6 +298,7 @@ impl Importer for HtmlImporter {
                     doc_meta.images_moved_out_of_text,
                 ));
         }
+        doc_meta.notes.report(ctx.warnings);
         if doc_meta.reopened_formatting_count > 0 {
             let msg = if doc_meta.reopened_formatting_count == 1 {
                 "Recovered 1 inline formatting tag reopened across a block boundary.".to_string()

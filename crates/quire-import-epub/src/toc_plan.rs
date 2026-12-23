@@ -146,7 +146,8 @@ pub(crate) fn scan_toc_files<R: Read + Seek>(
         }
         let mut decode_warnings = ImportWarningLog::new();
         let xhtml = decode_xml_bytes(&raw, path, &mut decode_warnings);
-        let (scanned, cached) = scan_toc_anchors(&xhtml, path, &ids, css, cross, content_budget)?;
+        let (scanned, cached) =
+            scan_toc_anchors(&xhtml, path, &ids, css, cross, content_budget, warnings)?;
         // An uncached document is decoded again at its spine turn, which warns again.
         if cached {
             warnings.merge_from(decode_warnings, None);

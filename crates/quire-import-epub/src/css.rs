@@ -26,6 +26,10 @@ use quire_core::model::TextDirection;
 
 use crate::opf::ManifestItem;
 
+mod font;
+
+pub(crate) use font::{FontDecl, FontDecls, parse_font_decls};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CssAlignValue {
     Left,
@@ -63,8 +67,12 @@ pub(crate) enum CssDisplay {
     Inline,
 }
 
-/// `(cascade_order, important, value)`, where a `None` value is `inherit`.
-pub(crate) type PropRule<V> = (u32, bool, Option<V>);
+/// What decides between two rules of one table: `!important`, the classes the selector names, a
+/// repeated one (`.x.x`) counted each time, and the source order.
+pub(crate) type Rank = (bool, u16, u32);
+
+/// The rank of a rule and its value, where a `None` value is `inherit`.
+pub(crate) type PropRule<V> = (Rank, Option<V>);
 
 /// Stylesheet rules of one property for compound selectors without combinators: `pre`,
 /// `.verse`, `p.verse`.
@@ -90,7 +98,7 @@ impl<V> Default for PropRules<V> {
 enum Inserted {
     /// It opened an entry, which counts toward `MAX_SIMPLE_CSS_RULES`.
     New,
-    /// The selector had an entry, which it replaced unless only that entry is `!important`.
+    /// The selector had an entry, which it replaced unless that entry outranks it.
     Existing,
     /// It needed an entry and the tables are full.
     Dropped,
@@ -114,7 +122,7 @@ impl<V> PropRules<V> {
         };
         match slot {
             Entry::Occupied(mut existing) => {
-                if rule.1 || !existing.get().1 {
+                if rule.0 >= existing.get().0 {
                     existing.insert(rule);
                 }
                 Inserted::Existing
@@ -128,21 +136,13 @@ impl<V> PropRules<V> {
     }
 }
 
-/// Whether a declaration turns italic or bold on or off, or `None` for `inherit`, with its
-/// `!important` flag.
-pub(crate) type FontDecl = (Option<bool>, bool);
-
-/// The italics and boldness a declaration list sets. A property it does not set is `None`.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct FontDecls {
-    pub(crate) italic: Option<FontDecl>,
-    pub(crate) bold: Option<FontDecl>,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CssSimpleSelector {
     pub(crate) tag: Option<String>,
+    /// The distinct classes an element needs to match.
     pub(crate) classes: Vec<String>,
+    /// The classes as written, for the specificity: 2 for `.x.x`.
+    pub(crate) class_count: u16,
 }
 
 impl CssSimpleSelector {
@@ -159,6 +159,10 @@ impl CssSimpleSelector {
                 }
                 s.push(ch);
             }
+        }
+        // A repeated class ranks the selector higher, so it is another selector.
+        for _ in self.classes.len()..usize::from(self.class_count) {
+            s.push('.');
         }
         s
     }
@@ -309,7 +313,7 @@ pub(crate) const MAX_CSS_TAG_BYTES: usize = 64;
 /// Maximum byte length of a CSS class token tracked for rules.
 const MAX_CSS_CLASS_BYTES: usize = 128;
 
-pub(crate) type SimpleAlignRule = (u32, bool, CssAlignValue, OriginId);
+pub(crate) type SimpleAlignRule = (Rank, CssAlignValue, OriginId);
 
 #[derive(Debug, Default)]
 pub(crate) struct CssRules {
@@ -322,7 +326,7 @@ pub(crate) struct CssRules {
     /// Incremented whenever a complex rule is added or modified, so per-document `<style>` closes
     /// only refresh `<html>` and invalidate complex caches when the complex rule set actually changes.
     pub(crate) complex_revision: u32,
-    /// `.class` -> `(cascade_order, important, CssAlignValue, origin_id)` (case-sensitive class).
+    /// `.class` -> its rule (case-sensitive class).
     pub(crate) classes: BTreeMap<String, SimpleAlignRule>,
     /// `class` -> (`tag` -> `SimpleAlignRule`) for O(log C + log T) lookups with zero key cloning.
     pub(crate) tag_classes: BTreeMap<String, BTreeMap<String, SimpleAlignRule>>,
@@ -388,18 +392,23 @@ impl CssRules {
         id
     }
 
-    pub(crate) fn insert_class(
+    /// The rank of a rule whose selector has `class_count` classes, next in the source order.
+    fn next_rank(&mut self, class_count: u16, important: bool) -> Rank {
+        self.next_order = self.next_order.saturating_add(1);
+        (important, class_count, self.next_order)
+    }
+
+    fn insert_class(
         &mut self,
         cls: String,
         val: CssAlignValue,
-        important: bool,
+        rank: Rank,
         manifest: Option<&CssRules>,
         origins: &mut OriginAllocator,
     ) {
-        self.next_order = self.next_order.saturating_add(1);
         if let Some(existing) = self.classes.get_mut(&cls) {
-            if important || !existing.1 {
-                *existing = (self.next_order, important, val, existing.3);
+            if rank >= existing.0 {
+                *existing = (rank, val, existing.2);
             }
             return;
         }
@@ -410,14 +419,13 @@ impl CssRules {
         let origin_id = if let Some(m) = manifest {
             m.classes
                 .get(&cls)
-                .map(|r| r.3)
+                .map(|r| r.2)
                 .unwrap_or_else(|| origins.intern_local(format!("s:{cls}")))
         } else {
             origins.alloc_fresh()
         };
         self.simple_rule_count += 1;
-        self.classes
-            .insert(cls, (self.next_order, important, val, origin_id));
+        self.classes.insert(cls, (rank, val, origin_id));
     }
 
     pub(crate) fn insert_tag_class(
@@ -425,14 +433,13 @@ impl CssRules {
         tag: String,
         cls: String,
         val: CssAlignValue,
-        important: bool,
+        rank: Rank,
         manifest: Option<&CssRules>,
         origins: &mut OriginAllocator,
     ) {
-        self.next_order = self.next_order.saturating_add(1);
         if let Some(existing) = self.tag_classes.get_mut(&cls).and_then(|m| m.get_mut(&tag)) {
-            if important || !existing.1 {
-                *existing = (self.next_order, important, val, existing.3);
+            if rank >= existing.0 {
+                *existing = (rank, val, existing.2);
             }
             return;
         }
@@ -442,7 +449,7 @@ impl CssRules {
         }
         let origin_id = if let Some(m) = manifest {
             m.lookup_tag_class(&tag, &cls)
-                .map(|r| r.3)
+                .map(|r| r.2)
                 .unwrap_or_else(|| origins.intern_local(format!("t:{tag}.{cls}")))
         } else {
             origins.alloc_fresh()
@@ -451,19 +458,18 @@ impl CssRules {
         self.tag_classes
             .entry(cls)
             .or_default()
-            .insert(tag, (self.next_order, important, val, origin_id));
+            .insert(tag, (rank, val, origin_id));
     }
 
     /// Adds the rule of one property for `tag`, `.class`, or `tag.class` to `table`. A later rule
-    /// for the same selector replaces an earlier one unless only the earlier one is `!important`.
+    /// for the same element replaces an earlier one unless the earlier one outranks it.
     fn insert_prop<V>(
         &mut self,
         table: fn(&mut Self) -> &mut PropRules<V>,
         subject: &CssSimpleSelector,
         (val, important): (Option<V>, bool),
     ) {
-        self.next_order = self.next_order.saturating_add(1);
-        let rule = (self.next_order, important, val);
+        let rule = (self.next_rank(subject.class_count, important), val);
         let room = self.simple_rule_count < MAX_SIMPLE_CSS_RULES;
         match table(self).insert(subject, rule, room) {
             Inserted::New => self.simple_rule_count += 1,
@@ -483,12 +489,11 @@ impl CssRules {
     ) {
         self.next_order = self.next_order.saturating_add(1);
         let order = self.next_order;
-        let mut class_count = u16::try_from(subject.classes.len()).unwrap_or(u16::MAX);
+        let mut class_count = subject.class_count;
         let mut tag_count = u16::from(subject.tag.is_some());
         let mut selector_key = String::new();
         for (sel, comb) in &ancestors {
-            class_count =
-                class_count.saturating_add(u16::try_from(sel.classes.len()).unwrap_or(u16::MAX));
+            class_count = class_count.saturating_add(sel.class_count);
             tag_count = tag_count.saturating_add(u16::from(sel.tag.is_some()));
             selector_key.push_str(&sel.canonical_str());
             match comb {
@@ -760,94 +765,6 @@ pub(crate) fn parse_display_decl(declarations: &str) -> Option<(Option<CssDispla
     })
 }
 
-/// Whether a `font-style` value is italic: `italic`, or `oblique` with or without an angle.
-/// `None` for a value that is not one, `Some(None)` for `inherit`.
-fn font_style_value(token: &str) -> Option<Option<bool>> {
-    match token {
-        "italic" | "oblique" => Some(Some(true)),
-        "normal" | "initial" => Some(Some(false)),
-        "inherit" | "unset" => Some(None),
-        _ => None,
-    }
-}
-
-/// Whether a `font-weight` value is bold: a keyword that is, or a number from 600 to 1000.
-fn font_weight_value(token: &str) -> Option<Option<bool>> {
-    match token {
-        "bold" | "bolder" => Some(Some(true)),
-        "normal" | "lighter" | "initial" => Some(Some(false)),
-        "inherit" | "unset" => Some(None),
-        _ => {
-            let weight: f32 = token.parse().ok()?;
-            (1.0..=1000.0)
-                .contains(&weight)
-                .then_some(Some(weight >= 600.0))
-        }
-    }
-}
-
-/// Italics and boldness from a `font` shorthand that opens with a style or weight, such as
-/// `italic bold 1em/1.2 serif`. The one it leaves out resets to normal. A shorthand that opens
-/// with a size or a keyword says nothing about emphasis and is not read.
-fn font_shorthand_value(value: &str) -> Option<(bool, bool)> {
-    let (mut italic, mut bold) = (None, None);
-    for token in value.split_whitespace() {
-        match token {
-            "normal" => {}
-            "italic" | "oblique" => italic = Some(true),
-            _ if italic.is_some() && token.ends_with("deg") => {}
-            "small-caps" => {}
-            _ => match font_weight_value(token) {
-                Some(Some(on)) => bold = Some(on),
-                _ => break,
-            },
-        }
-    }
-    (italic.is_some() || bold.is_some()).then_some((italic.unwrap_or(false), bold.unwrap_or(false)))
-}
-
-/// The italics and boldness a declaration list sets through `font-style`, `font-weight`, and the
-/// `font` shorthand. A later declaration replaces an earlier one unless only the earlier one is
-/// `!important`.
-pub(crate) fn parse_font_decls(declarations: &str) -> FontDecls {
-    fn set(slot: &mut Option<FontDecl>, value: Option<bool>, important: bool) {
-        if important || slot.is_none_or(|(_, earlier)| !earlier) {
-            *slot = Some((value, important));
-        }
-    }
-    let mut font = FontDecls::default();
-    let stripped = strip_css_comments(declarations);
-    for decl in stripped.split(';') {
-        let Some((name, raw)) = decl.split_once(':') else {
-            continue;
-        };
-        let name = name.trim();
-        if !name
-            .get(..4)
-            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("font"))
-        {
-            continue;
-        }
-        let (token, important) = decl_value_token(raw);
-        if name.eq_ignore_ascii_case("font-style") {
-            if let Some(value) = font_style_value(&token) {
-                set(&mut font.italic, value, important);
-            }
-        } else if name.eq_ignore_ascii_case("font-weight") {
-            if let Some(value) = font_weight_value(&token) {
-                set(&mut font.bold, value, important);
-            }
-        } else if name.eq_ignore_ascii_case("font") {
-            let value = raw.split('!').next().unwrap_or("").to_ascii_lowercase();
-            if let Some((italic, bold)) = font_shorthand_value(&value) {
-                set(&mut font.italic, Some(italic), important);
-                set(&mut font.bold, Some(bold), important);
-            }
-        }
-    }
-    font
-}
-
 /// Parses CSS inline `style="direction: rtl | ltr"` respecting `!important` cascade precedence.
 pub(crate) fn parse_inline_style_direction(style: &str) -> Option<TextDirection> {
     let stripped = strip_css_comments(style);
@@ -1017,11 +934,10 @@ pub(crate) fn parse_css_rules(
             } else if let Some((align_val, important)) = align
                 && let Some(cls) = subject.classes.into_iter().next()
             {
+                let rank = out.next_rank(subject.class_count, important);
                 match subject.tag {
-                    None => out.insert_class(cls, align_val, important, manifest, origins),
-                    Some(tag) => {
-                        out.insert_tag_class(tag, cls, align_val, important, manifest, origins)
-                    }
+                    None => out.insert_class(cls, align_val, rank, manifest, origins),
+                    Some(tag) => out.insert_tag_class(tag, cls, align_val, rank, manifest, origins),
                 }
             }
         }
@@ -1160,11 +1076,11 @@ fn parse_simple_selector_at(sel: &str, pos: &mut usize) -> Option<CssSimpleSelec
     }
 
     let mut classes = Vec::new();
-    let mut raw_count = 0usize;
+    let mut class_count = 0u16;
     while i < bytes.len() && bytes[i] == b'.' {
         i += 1; // consume unescaped '.'
-        raw_count += 1;
-        if raw_count > MAX_CLASSES_PER_SELECTOR {
+        class_count += 1;
+        if usize::from(class_count) > MAX_CLASSES_PER_SELECTOR {
             return None;
         }
         let mut cls = String::new();
@@ -1233,6 +1149,7 @@ fn parse_simple_selector_at(sel: &str, pos: &mut usize) -> Option<CssSimpleSelec
     Some(CssSimpleSelector {
         tag: tag_opt,
         classes,
+        class_count,
     })
 }
 

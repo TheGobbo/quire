@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, HashSet};
 
 use quire_core::importer::ImportError;
-use quire_core::importer::budget::ImportContentBudget;
+use quire_core::importer::budget::{ImportContentBudget, ImportWarningLog};
 use quire_core::importer::postprocess::is_text_scene_break;
 use quire_core::model::NodeKind;
 
@@ -47,10 +47,11 @@ pub(crate) fn scan_toc_anchors(
     css: &mut BookCss<'_>,
     cross: &mut CrossFileFootnotes,
     budget: &mut ImportContentBudget,
+    warnings: &mut ImportWarningLog,
 ) -> Result<(ScannedAnchors, bool), ImportError> {
-    let doc = ScannedDoc::build(xhtml, path, css, budget)?;
+    let doc = ScannedDoc::build(xhtml, path, css, budget, warnings)?;
     let scanned = measure_anchors(&doc.built.dom, ids);
-    let cached = cross.cache_built_file(path.to_string(), doc);
+    let cached = cross.store(path.to_string(), doc);
     Ok((scanned, cached))
 }
 

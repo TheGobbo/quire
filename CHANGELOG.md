@@ -83,11 +83,14 @@ into the release tag, which is where the GitHub release notes come from.
 - **EPUB import keeps the italics and bold that a stylesheet sets.** Many publishers mark thoughts, letters
   and emphasis with a class instead of an italic tag, and those passages came in as plain text. Styles set
   on the element itself count too, also in footnotes, and upright text inside an italic passage stays
-  upright. Chapter headings keep the look that Quire gives them.
+  upright. Chapter headings, captions and table header cells keep the look that Quire gives them.
 - **EPUB import finds more footnotes.** A note no longer needs EPUB 3 markup or a file with "note" in its
-  name: Quire also reads the note classes of older books, and notes whose link leads back to the reference,
-  in the same chapter or in another file. They print at the foot of the page, and a notes chapter that has
-  given up all its notes is left out. Other links between chapters stay text.
+  name: Quire also reads the note classes of older books, and a short paragraph whose link leads back to the
+  number that cites it, in the same chapter or in another file. They print at the foot of the page, and a
+  "Notes" heading or chapter that has given up all its notes is left out. The import report counts both, so
+  look there if a book links its own paragraphs back and forth by number.
+- **A note with a picture stays in the text on EPUB import.** The picture used to be lost. The number that
+  cites the note stays as text, and the import report counts these notes.
 - **EPUB and HTML import says when it moves a picture out of a sentence.** The picture goes below the text it
   stood in, and one warning counts them for the whole book.
 
