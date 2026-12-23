@@ -481,31 +481,20 @@ impl<'a> DocxBuildCtx<'a> {
         let keep_next = flow.keep_next_xml();
         match blk {
             ExportBlock::Paragraph { content, align } => {
-                let is_literal_sb = !in_quote && reads_back_as_scene_break(content);
-                let style_id = if in_quote {
-                    "Quote"
-                } else if is_literal_sb {
-                    "QuireLiteralParagraph"
-                } else {
-                    match align {
-                        Some(TextAlign::Left) => "QuireAlignLeft",
-                        Some(TextAlign::Center) => "QuireAlignCenter",
-                        Some(TextAlign::Right) => "QuireAlignRight",
-                        None => "Normal",
-                    }
-                };
+                let style = TextStyle::of(content, *align, in_quote);
                 let before = self.body_xml.len();
                 let _ = write!(
                     self.body_xml,
-                    "<w:p><w:pPr><w:pStyle w:val=\"{style_id}\"/>{keep_next}"
+                    "<w:p><w:pPr><w:pStyle w:val=\"{}\"/>{keep_next}",
+                    style.id()
                 );
                 if self.is_rtl {
                     self.body_xml.push_str("<w:bidi/>");
                 }
-                if flow.no_indent && matches!(style_id, "Normal" | "QuireLiteralParagraph") {
+                if flow.no_indent && matches!(style, TextStyle::Normal | TextStyle::Literal) {
                     self.body_xml.push_str("<w:ind w:firstLine=\"0\"/>");
                 }
-                if (in_quote || is_literal_sb)
+                if matches!(style, TextStyle::Quote | TextStyle::Literal)
                     && let Some(a) = align
                 {
                     let _ = write!(self.body_xml, "<w:jc w:val=\"{}\"/>", jc_val(*a));
@@ -1325,6 +1314,61 @@ fn clean_title_styles_xml(containerized: bool, natural_jc: &str, title_fonts: &s
     )
 }
 
+/// The style that a paragraph of the text has in the file. What writes the paragraph, what defines
+/// the style and what measures the lines all take it from here, so they agree on how it looks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TextStyle {
+    /// Aligned as the book is.
+    Normal,
+    /// With an alignment of its own.
+    Aligned(TextAlign),
+    /// Words that an import would take for a scene break in another style.
+    Literal,
+    Quote,
+}
+
+impl TextStyle {
+    fn of(content: &[Inline], align: Option<TextAlign>, in_quote: bool) -> Self {
+        if in_quote {
+            Self::Quote
+        } else if reads_back_as_scene_break(content) {
+            Self::Literal
+        } else {
+            align.map_or(Self::Normal, Self::Aligned)
+        }
+    }
+
+    fn id(self) -> &'static str {
+        match self {
+            Self::Normal => "Normal",
+            Self::Aligned(TextAlign::Left) => "QuireAlignLeft",
+            Self::Aligned(TextAlign::Center) => "QuireAlignCenter",
+            Self::Aligned(TextAlign::Right) => "QuireAlignRight",
+            Self::Literal => "QuireLiteralParagraph",
+            Self::Quote => "Quote",
+        }
+    }
+
+    /// Every style is based on `Normal` and changes only what it says here. The first line of a
+    /// paragraph with an alignment of its own starts where the others do.
+    fn look(self, layout: &LayoutSpec) -> ParagraphLook {
+        let normal = ParagraphLook::normal(layout);
+        match self {
+            Self::Normal | Self::Literal => normal,
+            Self::Aligned(_) => ParagraphLook {
+                first_line: 0,
+                ..normal
+            },
+            Self::Quote => ParagraphLook {
+                before: 120,
+                indent: 720,
+                first_line: 0,
+                ..normal
+            },
+        }
+    }
+}
+
 /// How a style of the file sets the lines of its paragraphs, in the whole units that Word reads.
 /// What measures a paragraph takes this too: the settings of the book are not always those of the
 /// file, which has limits of its own.
@@ -1369,16 +1413,6 @@ impl ParagraphLook {
         }
     }
 
-    /// The style `Quote`, which is based on `Normal`.
-    fn quote(layout: &LayoutSpec) -> Self {
-        Self {
-            before: 120,
-            indent: 720,
-            first_line: 0,
-            ..Self::normal(layout)
-        }
-    }
-
     fn size_pt(&self) -> f64 {
         f64::from(self.half_pt) / 2.0
     }
@@ -1391,7 +1425,7 @@ fn build_styles_xml(
     is_rtl: bool,
     book: Option<&BookStyles>,
 ) -> String {
-    let normal = ParagraphLook::normal(layout);
+    let normal = TextStyle::Normal.look(layout);
     let body_half_pt = normal.half_pt;
     let code_half_pt = (layout.font_size_pt * 1.8).round().clamp(12.0, 44.0) as u32;
     let natural_jc = if is_rtl { "right" } else { "left" };
@@ -1408,8 +1442,22 @@ fn build_styles_xml(
     // `atLeast` keeps the book's leading and lets a line with ruby or a raised note grow. Captions
     // and footnotes, set smaller, go back to single spacing.
     let leading_twips = normal.leading;
-    let quote = ParagraphLook::quote(layout);
-    let (quote_space, quote_indent) = (quote.before, quote.indent);
+    let align_styles = [TextAlign::Left, TextAlign::Center, TextAlign::Right]
+        .map(|align| {
+            let style = TextStyle::Aligned(align);
+            let (id, jc) = (style.id(), jc_val(align));
+            let first_line = style.look(layout).first_line;
+            format!(
+                "<w:style w:type=\"paragraph\" w:styleId=\"{id}\">\n\
+             <w:name w:val=\"{id}\"/><w:basedOn w:val=\"Normal\"/>\n\
+             <w:pPr><w:ind w:firstLine=\"{first_line}\"/><w:jc w:val=\"{jc}\"/></w:pPr>\n\
+           </w:style>\n"
+            )
+        })
+        .concat();
+    let quote = TextStyle::Quote.look(layout);
+    let (quote_space, quote_indent, quote_first_line) =
+        (quote.before, quote.indent, quote.first_line);
     let caption = ParagraphLook::CAPTION;
     let (caption_half_pt, caption_space) = (caption.half_pt, caption.before);
     let widow_control = if layout.widow_orphan_control {
@@ -1482,18 +1530,7 @@ fn build_styles_xml(
              <w:rPr><w:i/><w:sz w:val=\"20\"/><w:szCs w:val=\"20\"/></w:rPr>\n\
            </w:style>\n\
          {title_styles}\
-           <w:style w:type=\"paragraph\" w:styleId=\"QuireAlignLeft\">\n\
-             <w:name w:val=\"QuireAlignLeft\"/><w:basedOn w:val=\"Normal\"/>\n\
-             <w:pPr><w:ind w:firstLine=\"0\"/><w:jc w:val=\"left\"/></w:pPr>\n\
-           </w:style>\n\
-           <w:style w:type=\"paragraph\" w:styleId=\"QuireAlignCenter\">\n\
-             <w:name w:val=\"QuireAlignCenter\"/><w:basedOn w:val=\"Normal\"/>\n\
-             <w:pPr><w:ind w:firstLine=\"0\"/><w:jc w:val=\"center\"/></w:pPr>\n\
-           </w:style>\n\
-           <w:style w:type=\"paragraph\" w:styleId=\"QuireAlignRight\">\n\
-             <w:name w:val=\"QuireAlignRight\"/><w:basedOn w:val=\"Normal\"/>\n\
-             <w:pPr><w:ind w:firstLine=\"0\"/><w:jc w:val=\"right\"/></w:pPr>\n\
-           </w:style>\n\
+         {align_styles}\
            <w:style w:type=\"paragraph\" w:styleId=\"QuireLiteralParagraph\">\n\
              <w:name w:val=\"QuireLiteralParagraph\"/><w:basedOn w:val=\"Normal\"/>\n\
            </w:style>\n\
@@ -1516,7 +1553,7 @@ fn build_styles_xml(
            </w:style>\n\
            <w:style w:type=\"paragraph\" w:styleId=\"Quote\">\n\
              <w:name w:val=\"Quote\"/><w:basedOn w:val=\"Normal\"/>\n\
-             <w:pPr><w:spacing w:before=\"{quote_space}\" w:after=\"{quote_space}\"/><w:ind w:left=\"{quote_indent}\" w:right=\"{quote_indent}\" w:firstLine=\"0\"/><w:jc w:val=\"{natural_jc}\"/></w:pPr>\n\
+             <w:pPr><w:spacing w:before=\"{quote_space}\" w:after=\"{quote_space}\"/><w:ind w:left=\"{quote_indent}\" w:right=\"{quote_indent}\" w:firstLine=\"{quote_first_line}\"/><w:jc w:val=\"{natural_jc}\"/></w:pPr>\n\
            </w:style>\n\
            <w:style w:type=\"paragraph\" w:styleId=\"Caption\">\n\
              <w:name w:val=\"caption\"/><w:basedOn w:val=\"Normal\"/>\n\

@@ -1,8 +1,9 @@
 //! Pictures that print sets on pages of their own, and the captions of those in the text.
 
 use super::*;
+use crate::model::bounds::{BOUNDS, TEXT_BLOCK_MIN_MM};
 use crate::model::{
-    AssetId, ImagePlacement, ImageRotation, ImageSpec, PageArtworkFit, SourceWritingMode,
+    AssetId, ImagePlacement, ImageRotation, ImageSpec, PageArtworkFit, SourceWritingMode, TextAlign,
 };
 
 const PIC: &str = "http://schemas.openxmlformats.org/drawingml/2006/picture";
@@ -464,7 +465,7 @@ fn assert_shares_its_page_with_its_caption(parts: &Parts, is_vertical: bool, con
 fn both_forms_of_a_plate_fit_in_their_line_and_on_their_page() {
     use ImageRotation::{Deg0, Deg90, Deg270};
     let mut cases = Vec::new();
-    let bounds = crate::model::bounds::BOUNDS.layout;
+    let bounds = BOUNDS.layout;
     let largest = (bounds.trim_width_mm.max, bounds.trim_height_mm.max);
     let (narrowest, lowest) = (bounds.trim_width_mm.min, bounds.trim_height_mm.min);
     let even = |margin: f64| Some((margin, margin));
@@ -596,10 +597,16 @@ fn a_plate_leaves_its_caption_the_room_that_its_own_style_needs() {
     let long = "A chart of the coast at dawn, with the old lighthouse. ".repeat(6);
     let square = "\u{591c}\u{660e}\u{3051}\u{306e}\u{6d77}\u{5cb8}".repeat(4);
     let label = "Figure 1. The old lighthouse at dawn";
-    let small = (50..90)
+    let squares = (54..90)
         .step_by(3)
         .map(|side| (f64::from(side), f64::from(side)));
-    for paper in small.chain([(148.0, 210.0), (210.0, 148.0)]) {
+    let papers = (squares.chain([(148.0, 210.0), (210.0, 148.0)]))
+        .map(|paper| (paper, SOME_MARGINS))
+        .chain(smallest_papers())
+        .map(|paper| (paper, true));
+    // The settings of a book refuse these margins on paper this small.
+    let too_small = [50.0, 53.0].map(|side| (((side, side), SOME_MARGINS), false));
+    for (paper, can_be_a_book) in papers.chain(too_small) {
         for (caption, below, in_quote) in [
             (Some(long.as_str()), None, false),
             (Some(square.as_str()), None, false),
@@ -630,25 +637,83 @@ fn a_plate_leaves_its_caption_the_room_that_its_own_style_needs() {
                     let work = project.work_mut().expect("literary");
                     work.source_writing_mode = Some(SourceWritingMode::VerticalRl);
                 }
-                let project = with_layout(&project, |l| {
-                    (l.trim_width_mm, l.trim_height_mm) = paper;
-                    (l.margin_inner_mm, l.margin_outer_mm) = (18.0, 16.0);
-                    (l.margin_top_mm, l.margin_bottom_mm) = (16.0, 18.0);
-                });
+                let project = on_paper(&project, paper);
+                assert_eq!(is_valid(&project), can_be_a_book, "{context}");
                 assert_shares_its_page_with_its_caption(&export(&project), is_vertical, &context);
             }
         }
     }
 }
 
-/// A book with a square plate that `caption`, a paragraph of the text, follows on paper of this size.
+/// The width and the height of the paper, and the inner, outer, top and bottom margins, in mm.
+type Paper = ((f64, f64), [f64; 4]);
+
+const SOME_MARGINS: [f64; 4] = [18.0, 16.0, 16.0, 18.0];
+
+/// The smallest paper that a book can have, with margins that leave it the least text.
+fn smallest_papers() -> [Paper; 3] {
+    let bounds = BOUNDS.layout;
+    let paper = (bounds.trim_width_mm.min, bounds.trim_height_mm.min);
+    assert_eq!(paper.0, paper.1);
+    let both = paper.0 - TEXT_BLOCK_MIN_MM;
+    let (wide, narrow) = (both * 0.6, both * 0.4);
+    [
+        [both / 2.0; 4],
+        [wide, narrow, wide, narrow],
+        [narrow, wide, narrow, wide],
+    ]
+    .map(|margins| (paper, margins))
+}
+
+/// Paper of every kind that a book can have, from the smallest on.
+fn papers_of_a_book() -> Vec<Paper> {
+    let mut papers = smallest_papers().to_vec();
+    papers.extend([
+        ((50.0, 80.0), [15.0, 15.0, 16.0, 18.0]),
+        ((80.0, 50.0), [18.0, 16.0, 15.0, 15.0]),
+        ((60.0, 60.0), SOME_MARGINS),
+        ((148.0, 210.0), SOME_MARGINS),
+    ]);
+    papers
+}
+
+/// `project` on this paper.
+fn on_paper(project: &Project, (paper, margins): Paper) -> Project {
+    with_layout(project, |l| {
+        (l.trim_width_mm, l.trim_height_mm) = paper;
+        [
+            l.margin_inner_mm,
+            l.margin_outer_mm,
+            l.margin_top_mm,
+            l.margin_bottom_mm,
+        ] = margins;
+    })
+}
+
+fn is_valid(project: &Project) -> bool {
+    project.volumes[0].layout.validate(None, None).is_ok()
+}
+
+/// How a caption stands in the text: its own alignment, if it has one, and whether it is in a quote.
+type InText = (Option<TextAlign>, bool);
+
+const EVERY_WAY_IN_TEXT: [InText; 6] = [
+    (None, false),
+    (Some(TextAlign::Left), false),
+    (Some(TextAlign::Center), false),
+    (Some(TextAlign::Right), false),
+    (None, true),
+    (Some(TextAlign::Center), true),
+];
+
+/// A book with a square plate that `caption`, a paragraph of the text, follows.
 fn book_with_a_caption_in_the_text(
-    paper: (f64, f64),
     caption: Vec<Inline>,
-    in_quote: bool,
+    (align, in_quote): InText,
     is_vertical: bool,
 ) -> Project {
-    let mut blocks = vec![picture("wide.png"), Block::paragraph(caption)];
+    let caption = Block::aligned_paragraph(caption, align);
+    let mut blocks = vec![picture("wide.png"), caption];
     if in_quote {
         blocks = vec![Block::BlockQuote(blocks)];
     }
@@ -657,11 +722,7 @@ fn book_with_a_caption_in_the_text(
         let work = project.work_mut().expect("literary");
         work.source_writing_mode = Some(SourceWritingMode::VerticalRl);
     }
-    with_layout(&project, |l| {
-        (l.trim_width_mm, l.trim_height_mm) = paper;
-        (l.margin_inner_mm, l.margin_outer_mm) = (18.0, 16.0);
-        (l.margin_top_mm, l.margin_bottom_mm) = (16.0, 18.0);
-    })
+    project
 }
 
 /// The writer can break the lines of a caption, and each takes a line of the page however short it
@@ -692,7 +753,9 @@ fn a_plate_leaves_its_caption_room_for_every_line_that_the_writer_broke() {
             {
                 let context = format!("{paper:?} {caption:?} {in_quote} {is_vertical}");
                 let project =
-                    book_with_a_caption_in_the_text(paper, caption.clone(), in_quote, is_vertical);
+                    book_with_a_caption_in_the_text(caption.clone(), (None, in_quote), is_vertical);
+                let project = on_paper(&project, (paper, SOME_MARGINS));
+                assert!(is_valid(&project), "{context}");
                 let parts = export(&project);
                 assert_shares_its_page_with_its_caption(&parts, is_vertical, &context);
                 let document = part(&parts, "word/document.xml");
@@ -706,13 +769,13 @@ fn a_plate_leaves_its_caption_room_for_every_line_that_the_writer_broke() {
     }
 }
 
-/// Word gets the size of the text, its leading and its indent within limits, and lays out a caption
-/// in the text with those. The settings of the book go further both ways.
-#[test]
-fn a_plate_leaves_its_caption_room_at_every_size_that_the_text_can_have() {
-    let bounds = crate::model::bounds::BOUNDS.layout;
+/// Asserts that a plate shares its page with a caption in the text on each of `papers`, at every size
+/// that the text can have. `can_be_a_book` tells whether a book can have such paper.
+fn assert_captions_of_every_size_fit_on(papers: &[Paper], can_be_a_book: bool) {
+    let bounds = BOUNDS.layout;
     let sea = |count: usize| format!("Figure 1. {}", "\u{6d77}".repeat(count));
     let captions = [
+        sea(1),
         sea(8),
         sea(24),
         "Figure 1. The old lighthouse at dawn".into(),
@@ -727,34 +790,90 @@ fn a_plate_leaves_its_caption_room_at_every_size_that_the_text_can_have() {
         bounds.font_size_pt.max,
     ];
     let ratio = bounds.leading_ratio;
-    for paper in [(50.0, 50.0), (50.0, 80.0), (80.0, 50.0), (148.0, 210.0)] {
-        for caption in &captions {
-            for (in_quote, is_vertical) in
+    for caption in &captions {
+        for in_text in EVERY_WAY_IN_TEXT {
+            for is_vertical in [false, true] {
+                let project = book_with_a_caption_in_the_text(text(caption), in_text, is_vertical);
+                for paper in papers {
+                    let project = on_paper(&project, *paper);
+                    for size in sizes {
+                        for (leading, indent_em) in [
+                            (ratio.min, bounds.indent_em.min),
+                            (ratio.default, bounds.indent_em.default),
+                            (ratio.min, bounds.indent_em.max),
+                            (ratio.max, bounds.indent_em.default),
+                        ] {
+                            let project = with_layout(&project, |l| {
+                                l.font_size_pt = size;
+                                l.leading_pt = size * leading;
+                                l.indent_em = indent_em;
+                            });
+                            let context = format!(
+                                "{paper:?} {in_text:?} {is_vertical} {size} pt x {leading}, \
+                                 {indent_em} em: {caption}"
+                            );
+                            assert_eq!(is_valid(&project), can_be_a_book, "{context}");
+                            let parts = export(&project);
+                            assert_shares_its_page_with_its_caption(&parts, is_vertical, &context);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Word gets the size of the text, its leading and its indent within limits, and lays out a caption
+/// in the text with those. The settings of the book go further both ways.
+#[test]
+fn a_plate_leaves_its_caption_room_at_every_size_that_the_text_can_have() {
+    assert_captions_of_every_size_fit_on(&papers_of_a_book(), true);
+}
+
+/// The settings of a book leave more text on its smallest paper than these margins do. A file that
+/// is written with them all the same keeps the caption on the page of its plate.
+#[test]
+fn a_plate_leaves_its_caption_room_between_margins_that_no_book_can_have() {
+    let papers = [(50.0, 50.0), (50.0, 80.0), (80.0, 50.0)].map(|paper| (paper, SOME_MARGINS));
+    assert_captions_of_every_size_fit_on(&papers, false);
+}
+
+/// The first line of a caption starts further in only where its style in the file says so. A
+/// paragraph that is aligned on its own, or stands in a quote, has as much room as in a book whose
+/// paragraphs have no indent.
+#[test]
+fn only_a_caption_that_is_indented_in_the_file_takes_the_room_of_an_indent() {
+    let caption = "Figure 1. \u{6d77}";
+    for paper in papers_of_a_book() {
+        for in_text in EVERY_WAY_IN_TEXT {
+            for (is_vertical, justify) in
                 [(false, false), (false, true), (true, false), (true, true)]
             {
-                let caption = text(caption);
-                let project =
-                    book_with_a_caption_in_the_text(paper, caption, in_quote, is_vertical);
-                for size in sizes {
-                    for (leading, indent_em) in [
-                        (ratio.min, bounds.indent_em.min),
-                        (ratio.default, bounds.indent_em.default),
-                        (ratio.min, bounds.indent_em.max),
-                        (ratio.max, bounds.indent_em.default),
-                    ] {
-                        let project = with_layout(&project, |l| {
-                            l.font_size_pt = size;
-                            l.leading_pt = size * leading;
-                            l.indent_em = indent_em;
-                        });
-                        let context = format!(
-                            "{paper:?} {in_quote} {is_vertical} {size} pt x {leading}, \
-                             {indent_em} em: {:?}",
-                            project.work().expect("literary").tree[0].blocks
-                        );
-                        let parts = export(&project);
-                        assert_shares_its_page_with_its_caption(&parts, is_vertical, &context);
-                    }
+                let context = format!("{paper:?} {in_text:?} {is_vertical} {justify}");
+                let project = book_with_a_caption_in_the_text(text(caption), in_text, is_vertical);
+                let [indented, flush] = [3.5, 0.0].map(|indent_em| {
+                    let project = with_layout(&on_paper(&project, paper), |l| {
+                        l.font_size_pt = 6.0;
+                        l.leading_pt = 24.0;
+                        l.indent_em = indent_em;
+                        l.justify = justify;
+                    });
+                    assert!(is_valid(&project), "{context}");
+                    export(&project)
+                });
+                assert_shares_its_page_with_its_caption(&indented, is_vertical, &context);
+
+                let document = part(&indented, "word/document.xml");
+                let styles = part(&indented, "word/styles.xml");
+                let own = w_all(document.root_element(), "p")
+                    .find(|p| words(*p) == caption)
+                    .map(style_of)
+                    .expect("caption");
+                let p_pr = w_child(style(&styles, own), "pPr").expect("pPr");
+                let is_indented = twips(p_pr, "ind", "firstLine") > 0.0;
+                assert_eq!(is_indented, in_text == (None, false), "{context}: {own}");
+                if !is_indented {
+                    assert_eq!(drawing_of(&indented), drawing_of(&flush), "{context}");
                 }
             }
         }

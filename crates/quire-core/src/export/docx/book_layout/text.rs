@@ -2,7 +2,7 @@
 
 use super::super::{
     BlockFlow, DocxBuildCtx, Drawing, ExportBlock, FigureLook, MM_TO_EMU, MM_TO_TWIPS, PageSetup,
-    ParagraphLook, TWIPS_PER_PT,
+    ParagraphLook, TWIPS_PER_PT, TextStyle,
 };
 use super::sections::BodySections;
 use super::{Edition, Titled};
@@ -141,15 +141,11 @@ impl PlateCaption {
     }
 
     /// A paragraph of the text.
-    fn of_text(content: &[Inline], layout: &LayoutSpec, in_quote: bool) -> Self {
+    fn of_text(content: &[Inline], style: TextStyle, layout: &LayoutSpec) -> Self {
         Self {
             text: inlines_plain_text(content),
             lines: plain_lines(content),
-            look: if in_quote {
-                ParagraphLook::quote(layout)
-            } else {
-                ParagraphLook::normal(layout)
-            },
+            look: style.look(layout),
         }
     }
 
@@ -421,10 +417,11 @@ impl<'a> TextWriter<'_, 'a, '_> {
                     self.captions_plate = *caption_follows;
                     let below = match (caption, next) {
                         (Some(text), _) => Some(PlateCaption::of_picture(text)),
-                        (None, Some(ExportBlock::Paragraph { content, .. }))
+                        (None, Some(ExportBlock::Paragraph { content, align }))
                             if *caption_follows =>
                         {
-                            Some(PlateCaption::of_text(content, self.ctx.layout, in_quote))
+                            let style = TextStyle::of(content, *align, in_quote);
+                            Some(PlateCaption::of_text(content, style, self.ctx.layout))
                         }
                         _ => None,
                     };

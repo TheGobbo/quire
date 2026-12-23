@@ -8,8 +8,6 @@ use crate::opc::{attr_value, truncate_str_bytes};
 use crate::styles::{ParagraphKind, ResolvedParagraphStyle};
 
 const MAX_FIELD_INSTR_BYTES: usize = 256;
-/// How many fields that stand in one another are followed.
-const MAX_OPEN_FIELDS: usize = 32;
 /// The name of the field that a contents list is.
 const CONTENTS_FIELD: &str = "TOC";
 
@@ -37,32 +35,59 @@ struct ActiveField {
     instr: String,
     /// What the book does with the result, once that has started.
     result: Option<FieldKind>,
-    /// The field begins in the paragraph that is being read.
-    is_new: bool,
-    /// A part of the field stands in the paragraph that is being read.
-    is_here: bool,
+    /// The number of the paragraph that the field begins in.
+    began_in: usize,
+    /// The number of the last paragraph with a part of the field itself, not only of one inside it.
+    seen_in: usize,
+    around: Around,
 }
 
 impl ActiveField {
-    fn is_generated_list(&self) -> bool {
-        self.owner == Owner::Quire && names_contents(&self.instr)
-    }
-
     /// Whether the field may be that of a generated list and has nothing yet that tells. It hides
     /// nothing until then, so one that never gets an instruction costs the book no text.
     fn is_undecided(&self) -> bool {
         self.owner != Owner::Writer && self.result.is_none() && may_name_contents(&self.instr)
     }
 
-    /// Whether the field is one of Quire's that has no part in the paragraph that is being read. It
-    /// says nothing of the text there, and stays open only so that its next part finds it and not a
-    /// field of the writer's around it. A contents list goes on over all its lines and never waits.
-    fn waits(&self) -> bool {
-        self.owner == Owner::Quire && !self.is_here && !self.is_generated_list()
+    fn is_generated_list(&self) -> bool {
+        self.owner == Owner::Quire && !self.is_undecided() && names_contents(&self.instr)
     }
+}
 
-    fn hides(&self) -> bool {
-        !self.waits() && !self.is_undecided() && matches!(self.result, None | Some(FieldKind::Drop))
+/// What the fields that a place stands in mean for it. A part of a field always belongs to the
+/// innermost one, so the fields around that one stay as they are and it can keep this for them. That
+/// way nothing takes longer the deeper the fields nest, and no limit has to break them apart.
+#[derive(Debug, Clone, Copy, Default)]
+struct Around {
+    /// Where the innermost field of the writer's is among the open ones.
+    writers: Option<usize>,
+    /// The same for the innermost field of any other owner.
+    generated: Option<usize>,
+    /// The same for the innermost generated contents list.
+    list: Option<usize>,
+    /// A field of the writer's hides what is in it.
+    writer_hides: bool,
+    /// Once the fields of Quire's that lost their end are gone, the innermost field that is left has
+    /// no result yet.
+    takes_instr: bool,
+}
+
+impl Around {
+    /// The same for a place in `field` too, which is at `index` among the open ones.
+    fn and(mut self, field: &ActiveField, index: usize) -> Self {
+        let has_no_result = field.result.is_none();
+        if field.owner == Owner::Writer {
+            self.writers = Some(index);
+            self.writer_hides |= matches!(field.result, None | Some(FieldKind::Drop));
+            self.takes_instr = has_no_result;
+        } else {
+            self.generated = Some(index);
+            self.takes_instr |= has_no_result;
+            if field.is_generated_list() {
+                self.list = Some(index);
+            }
+        }
+        self
     }
 }
 
@@ -142,7 +167,7 @@ fn is_spacing(tag: &[u8]) -> bool {
 }
 
 /// The markup around the words that the warnings count.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, PartialEq, Eq)]
 pub(super) struct Markup {
     pub(super) insertions: usize,
     pub(super) deletions: usize,
@@ -172,14 +197,23 @@ impl Markup {
 /// of them: a contents list. Word sets the lines of the list in styles of its own, which the
 /// contents of the writer have too, so such a line is Quire's only as far as the field reaches. No
 /// warning counts what Quire generated.
+///
+/// Whose text a place holds is one question, and which field an end belongs to is another. A field of
+/// Quire's that says nothing of the text any more still keeps its place among the open ones, over
+/// generated paragraphs and lines of contents alike, so that its end does not close a field of the
+/// writer's around it. It closes without one where the manuscript goes on, or where the next part of
+/// a field can only be that of one around it.
 #[derive(Default)]
 pub(crate) struct OpenFields {
     open: Vec<ActiveField>,
-    /// The open fields past `MAX_OPEN_FIELDS`. They are counted, so every end finds its own field.
-    past_limit: usize,
     /// The text stands in a field around it that hides it.
     is_hidden: bool,
     paragraph: ParagraphKind,
+    /// The number of the paragraph that is being read, or of the next one.
+    number: usize,
+    /// A field of Quire's without a part in this paragraph or a later one says nothing of what comes
+    /// next, and does not wait to become a contents list. A part that still comes changes that.
+    heard_from: usize,
     /// A field of Quire's starts in the paragraph or runs into it.
     holds_generated_field: bool,
     /// The paragraph, one of the manuscript, has something of the writer's, whether or not the book
@@ -188,19 +222,25 @@ pub(crate) struct OpenFields {
     /// The markup since the last thing of the writer's, where a generated contents list can start.
     /// It belongs to the list if one does, and to the writer otherwise.
     held: Markup,
-    /// The title of a generated contents list came last, with nothing of the book after it, so the
-    /// field of the list comes next.
-    follows_contents_title: bool,
+    /// The number of the paragraph with the first of `held`.
+    held_from: usize,
+    /// The number of the paragraph with the title of a generated contents list, if that came last,
+    /// with nothing of the book after it. The field of the list comes next.
+    contents_title: Option<usize>,
 }
 
 impl OpenFields {
     /// Whether the book gets nothing of what comes next.
     pub(super) fn hides(&self) -> bool {
-        self.is_hidden || self.in_generated() || self.is_hidden_by(Owner::Writer)
+        self.is_hidden || self.in_generated() || self.around().writer_hides
     }
 
-    fn is_hidden_by(&self, owner: Owner) -> bool {
-        (self.open.iter()).any(|field| field.owner == owner && field.hides())
+    /// What the open fields mean for what comes next.
+    fn around(&self) -> Around {
+        match self.open.last() {
+            Some(innermost) => innermost.around.and(innermost, self.open.len() - 1),
+            None => Around::default(),
+        }
     }
 
     /// Whether Quire generated what comes next.
@@ -210,14 +250,39 @@ impl OpenFields {
             // here has lost its end.
             ParagraphKind::Manuscript => false,
             ParagraphKind::Generated { .. } => true,
-            ParagraphKind::ContentsEntry => self.is_hidden_by(Owner::Quire),
+            ParagraphKind::ContentsEntry => self.in_list() || self.is_line_of_field(),
         }
     }
 
-    /// Whether the innermost field may still turn out to be that of a generated list.
+    fn is_heard(&self, field: &ActiveField) -> bool {
+        field.seen_in >= self.heard_from
+    }
+
+    /// Whether a generated contents list goes on here. It does over all its lines, whatever they
+    /// hold.
+    fn in_list(&self) -> bool {
+        (self.around().list).is_some_and(|index| self.is_heard(&self.open[index]))
+    }
+
+    /// Whether a line of contents goes on with the innermost field of Quire's. One that has no part
+    /// of the field yet can be one of the writer's, after a field that lost its end. Inside a field
+    /// of the writer's the line belongs to the innermost field, as any other text there does.
+    fn is_line_of_field(&self) -> bool {
+        (self.around().generated).is_some_and(|index| {
+            let field = &self.open[index];
+            let is_here = field.seen_in == self.number;
+            field.owner == Owner::Quire
+                && (is_here || field.around.writers.is_some() && self.is_heard(field))
+        })
+    }
+
+    /// Whether the innermost field may still turn out to be that of a generated list. The list under
+    /// a title has a field of its own, so one from above does not wait to become it.
     fn is_undecided(&self) -> bool {
-        let innermost = (self.open.iter()).rfind(|field| field.is_undecided() || !field.waits());
-        innermost.is_some_and(ActiveField::is_undecided)
+        (self.open.last()).is_some_and(|field| {
+            let is_below_title = self.contents_title < Some(field.seen_in);
+            field.is_undecided() && self.is_heard(field) && is_below_title
+        })
     }
 
     /// Whether markup that comes next, outside what Quire generated, may be around a part of a field
@@ -228,7 +293,7 @@ impl OpenFields {
                 Some(field) if field.owner != Owner::Writer => true,
                 // No list starts in the instruction of a field.
                 Some(field) if field.result.is_none() => false,
-                _ => self.follows_contents_title,
+                _ => self.contents_title.is_some(),
             }
     }
 
@@ -242,6 +307,9 @@ impl OpenFields {
     pub(super) fn report(&mut self, stats: &mut DocxStats, note: impl FnOnce(&mut Markup)) {
         if self.in_generated() {
             return;
+        }
+        if self.held == Markup::default() {
+            self.held_from = self.number;
         }
         note(&mut self.held);
         if !self.may_be_around_generated() {
@@ -272,20 +340,26 @@ impl OpenFields {
     }
 
     /// Notes that something other than markup comes next. It is the writer's, unless Quire generated
-    /// it. What Quire left open in the paragraphs before it has lost its end, which must not be
-    /// taken for the end that comes next.
+    /// it. In the manuscript, what Quire left open in the paragraphs before it has lost its end,
+    /// which must not be taken for the end that comes next. A line of contents only shows that the
+    /// markup after it is not around the start of a list.
     fn meet_writer(&mut self, stats: &mut DocxStats) {
         if self.in_generated() {
             return;
         }
-        self.holds_writers |= self.paragraph == ParagraphKind::Manuscript;
-        self.keep_fields(|field| field.owner == Owner::Writer || field.is_here);
+        if self.paragraph == ParagraphKind::Manuscript {
+            self.holds_writers = true;
+            let number = self.number;
+            self.close_generated(|field| field.seen_in < number);
+        } else {
+            self.heard_from = self.number;
+        }
         self.count_held(stats);
     }
 
     /// Notes that a field of the writer's comes next. The first one of the manuscript ends a
-    /// generated list that is still open: the list has lost its end, and must take neither the room
-    /// of this field nor the lines after it.
+    /// generated list that is still open: the list has lost its end, and must not take in the lines
+    /// after this field.
     fn meet_writers_field(&mut self, stats: &mut DocxStats) {
         self.meet_writer(stats);
         if self.paragraph == ParagraphKind::Manuscript {
@@ -340,38 +414,28 @@ impl OpenFields {
     fn begin(&mut self, stats: &mut DocxStats) {
         let owner = if self.in_generated() {
             Owner::Quire
-        } else if self.paragraph == ParagraphKind::ContentsEntry && self.follows_contents_title {
+        } else if self.paragraph == ParagraphKind::ContentsEntry && self.contents_title.is_some() {
             Owner::Unknown
         } else {
             self.meet_writers_field(stats);
             Owner::Writer
         };
-        let is_full = |fields: &Self| fields.past_limit > 0 || fields.open.len() == MAX_OPEN_FIELDS;
-        if is_full(self) {
-            self.drop_waiting();
-        }
-        if is_full(self) {
-            self.past_limit += 1;
-            return;
-        }
         self.open.push(ActiveField {
             owner,
             instr: String::new(),
             result: None,
-            is_new: true,
-            is_here: true,
+            began_in: self.number,
+            seen_in: self.number,
+            around: self.around(),
         });
     }
 
     fn separate(&mut self, stats: &mut DocxStats) {
-        self.pass_over_waiting(false);
-        if self.past_limit > 0 {
-            return;
-        }
+        self.pass_over_broken(false);
         if let Some(top) = self.open.last_mut().filter(|top| top.result.is_none()) {
             let kind = classify_field_instr(&top.instr);
             top.result = Some(kind);
-            top.is_here = true;
+            top.seen_in = self.number;
             if self.settle_owner(stats) == Owner::Writer {
                 count_field(kind, stats);
             }
@@ -379,11 +443,7 @@ impl OpenFields {
     }
 
     fn end(&mut self, stats: &mut DocxStats) {
-        self.pass_over_waiting(true);
-        if self.past_limit > 0 {
-            self.past_limit -= 1;
-            return;
-        }
+        self.pass_over_broken(true);
         let owner = self.settle_owner(stats);
         if let Some(ended) = self.open.pop()
             && owner == Owner::Writer
@@ -396,45 +456,41 @@ impl OpenFields {
 
     /// Reads the text of a `w:instrText`.
     pub(super) fn read_instr(&mut self, text: &str, stats: &mut DocxStats) {
-        self.pass_over_waiting(false);
-        if self.past_limit > 0 {
-            return;
-        }
+        self.pass_over_broken(false);
         let Some(top) = self.open.last_mut().filter(|top| top.result.is_none()) else {
             return;
         };
         push_instr(&mut top.instr, text);
-        top.is_here = true;
+        top.seen_in = self.number;
         if !top.is_undecided() {
             self.settle_owner(stats);
         }
     }
 
-    /// Drops the innermost fields that wait where the next part of a field, its end or one before it,
-    /// cannot be theirs, or can be that of the writer's field around them. The writer's comes first:
-    /// without its end it would stay open over the rest of the text. Only an end in a line of a
-    /// contents list is taken for that of a field of Quire's, since Word sets such lines anew.
-    fn pass_over_waiting(&mut self, is_end: bool) {
-        let in_manuscript = self.paragraph == ParagraphKind::Manuscript;
-        if self.past_limit > 0 && !in_manuscript
-            || self.open.iter().any(ActiveField::is_generated_list)
-        {
+    /// Closes the innermost fields of Quire's that show here that they lost their end, before the
+    /// next part of a field, its end or one before it, is taken for theirs.
+    ///
+    /// Generated paragraphs and lines of contents can hold any part of such a field, since Word sets
+    /// those lines anew, so there it only shows when a field with a result gets a part that comes
+    /// before one, and a field around it lacks that part. In the manuscript a part is that of the
+    /// writer's field around it, if that can have it: without its end, that field would stay open over
+    /// the rest of the text. A contents list that goes on keeps every part.
+    fn pass_over_broken(&mut self, is_end: bool) {
+        if self.in_list() {
             return;
         }
-        let may_be_writers = if is_end {
-            in_manuscript
-        } else {
-            !matches!(self.paragraph, ParagraphKind::Generated { .. })
-        };
-        // A field with a result has nothing left but its end.
-        let can_have_it = |field: &ActiveField| is_end || field.result.is_none();
-        let around = self.open.iter().rfind(|field| !field.waits());
-        let is_writers = may_be_writers && around.is_some_and(can_have_it);
-        while (self.open.last())
-            .is_some_and(|field| field.waits() && (is_writers || !can_have_it(field)))
+        let in_manuscript = self.paragraph == ParagraphKind::Manuscript;
+        while let Some(top) = self.open.last()
+            && top.owner != Owner::Writer
+            && top.seen_in < self.number
         {
+            let can_have_it = |field: &ActiveField| is_end || field.result.is_none();
+            let writers = top.around.writers.map(|index| &self.open[index]);
+            let is_writers = in_manuscript && writers.is_some_and(can_have_it);
+            if !is_writers && (can_have_it(top) || !top.around.takes_instr) {
+                break;
+            }
             self.open.pop();
-            self.past_limit = 0;
         }
     }
 
@@ -458,10 +514,10 @@ impl OpenFields {
         top.owner = Owner::Quire;
         self.holds_generated_field = true;
         if is_list {
-            self.follows_contents_title = false;
+            self.contents_title = None;
         }
-        // The markup came around the start of this field, or in its instruction.
-        if is_list || self.paragraph == ParagraphKind::ContentsEntry {
+        // The markup came around a part of this field, unless a field before it held the markup.
+        if is_list || self.held_from >= top.began_in {
             self.held = Markup::default();
         }
         Owner::Quire
@@ -470,10 +526,10 @@ impl OpenFields {
     /// Ends the paragraph and returns whether Quire generated it. `has_content` tells whether the
     /// paragraph gives the book more than spaces, and `ends_section` whether a section ends in it.
     ///
-    /// A generated contents list that lost the end of its field ends with its section, or with the
+    /// A generated contents list that lost the end of its field stops with its section, or with the
     /// first thing of the writer's in the manuscript, so it can never take in the text after it. An
-    /// empty paragraph between its lines does not end it. Any other field of Quire's that is still
-    /// open hides nothing after the paragraph, and waits.
+    /// empty paragraph between its lines does not stop it. The title of a list stops whatever Quire
+    /// left open above it.
     pub(super) fn end_paragraph(
         &mut self,
         has_content: bool,
@@ -481,11 +537,10 @@ impl OpenFields {
         ends_section: bool,
         stats: &mut DocxStats,
     ) -> bool {
+        let number = self.number;
+        self.number += 1;
         let opens_writers_field =
-            (self.open.iter()).any(|field| field.is_new && field.owner == Owner::Writer);
-        for field in &mut self.open {
-            (field.is_new, field.is_here) = (false, false);
-        }
+            (self.around().writers).is_some_and(|index| self.open[index].began_in == number);
         let paragraph = std::mem::take(&mut self.paragraph);
         let holds_generated_field = std::mem::take(&mut self.holds_generated_field);
         let holds_writers = std::mem::take(&mut self.holds_writers);
@@ -507,26 +562,40 @@ impl OpenFields {
             };
         if is_of_the_book && paragraph == ParagraphKind::Manuscript {
             self.leave_generated(stats);
-        } else if ends_section {
-            let mut in_list = false;
-            self.keep_fields(|field| {
-                in_list |= field.is_generated_list();
-                field.owner == Owner::Writer || field.owner == Owner::Quire && !in_list
-            });
-            self.count_held(stats);
-        } else if is_contents_title || !self.is_undecided() {
+        } else {
+            if is_contents_title {
+                self.heard_from = number;
+            }
+            if ends_section {
+                self.stop_list();
+            }
             // Nothing above the title is around the start of the list below it.
-            self.count_held(stats);
+            if is_contents_title || !self.is_undecided() {
+                self.count_held(stats);
+            }
         }
-        self.follows_contents_title =
-            (is_contents_title || self.follows_contents_title && !is_of_the_book) && !ends_section;
+        if ends_section || is_of_the_book {
+            self.contents_title = None;
+        } else if is_contents_title {
+            self.contents_title = Some(number);
+        }
         is_generated
     }
 
+    /// Stops a generated contents list, and a field that may still turn out to be one, before the
+    /// paragraph that comes next.
+    fn stop_list(&mut self) {
+        if self.in_list() || self.is_undecided() {
+            self.heard_from = self.number;
+        }
+    }
+
     /// Starts a table cell, which has fields of its own, and returns the fields around it. A
-    /// generated contents list that comes before the table ends there.
+    /// generated contents list that comes before the table stops there.
     pub(crate) fn enter_cell(&mut self, stats: &mut DocxStats) -> Self {
-        self.leave_generated(stats);
+        self.stop_list();
+        self.contents_title = None;
+        self.count_held(stats);
         let cell = Self {
             is_hidden: self.hides(),
             ..Self::default()
@@ -556,7 +625,7 @@ impl OpenFields {
         for _ in self.open.iter().filter(|field| field.result.is_none()) {
             count_field(FieldKind::Drop, stats);
         }
-        if self.open.iter().any(ActiveField::hides) {
+        if self.around().writer_hides {
             warnings.push_structured_summary(StructuredWarning::general(format!(
                 "{}: unterminated Word field; the text it hid was omitted",
                 short_path(part_path)
@@ -567,30 +636,25 @@ impl OpenFields {
     /// Leaves what Quire generated behind: the list that is still open, and any field that nothing
     /// has made one yet.
     fn leave_generated(&mut self, stats: &mut DocxStats) {
-        self.keep_fields(|field| field.owner == Owner::Writer);
-        self.follows_contents_title = false;
+        self.close_generated(|_| true);
+        self.contents_title = None;
         self.count_held(stats);
     }
 
-    /// Closes the fields that wait, apart from those in a contents list.
-    fn drop_waiting(&mut self) {
-        let mut in_list = false;
-        self.keep_fields(|field| {
-            in_list |= field.is_generated_list();
-            in_list || !field.waits()
-        });
-    }
-
-    /// Closes the fields that `is_kept` does not keep. Those past the limit stand in the innermost
-    /// one and close with it.
-    fn keep_fields(&mut self, mut is_kept: impl FnMut(&ActiveField) -> bool) {
-        let mut keeps_innermost = true;
-        self.open.retain(|field| {
-            keeps_innermost = is_kept(field);
-            keeps_innermost
-        });
-        if !keeps_innermost {
-            self.past_limit = 0;
+    /// Closes the fields that lost their end, wherever they are among the open ones. Those of the
+    /// writer's stay.
+    fn close_generated(&mut self, has_lost_its_end: impl Fn(&ActiveField) -> bool) {
+        let mut kept = Vec::new();
+        while self.around().generated.is_some()
+            && let Some(field) = self.open.pop()
+        {
+            if field.owner == Owner::Writer || !has_lost_its_end(&field) {
+                kept.push(field);
+            }
+        }
+        while let Some(mut field) = kept.pop() {
+            field.around = self.around();
+            self.open.push(field);
         }
     }
 }
