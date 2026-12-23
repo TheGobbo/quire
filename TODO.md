@@ -62,6 +62,9 @@ record of finished work here. New features go in [docs/IDEAS.md](docs/IDEAS.md).
 - **`HEAD` errors with a body.** `HEAD /api/asset` without a session, `HEAD /api/info` (404), and a
   cross-origin `HEAD` (403) send the error text after the headers, which HTTP forbids. `Rejection::for_method`
   leaves it out, but only some routes call it. Apply it where `router.rs` writes every rejection.
+- **Local Native on a very busy computer.** Studio asks `/api/info` twice, for 1.2 and then 2 seconds
+  (`PROBE_TIMEOUTS_MS` in `web/src/client/factory.ts`). When the engine answers later than that, the tab
+  starts the browser engine and does not say why. Seen once, with 12 test browsers running.
 
 - **Tutorial targets.** Open the tutorial on a phone and follow a step into the chapter drawer.
   Replace the remaining `data-testid` lookups in tutorial targeting with explicit tutorial targets.
