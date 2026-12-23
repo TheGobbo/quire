@@ -6028,4 +6028,207 @@ describe('createStudioStore (boot concurrency & PDF fetch elision)', () => {
       vi.useRealTimers();
     }
   });
+
+  it('preserves pending initial browser autosave when append or Replace Source is rejected or stale', async () => {
+    vi.useFakeTimers();
+    try {
+      for (const profile of ['balanced', 'low_memory'] as const) {
+        for (const op of ['append', 'replace', 'stale'] as const) {
+          const { browserDraftStore } = browserStorage(`browser-fail-${profile}-${op}`);
+          const saved = vi.spyOn(browserDraftStore, 'save');
+          const fail = vi.fn(async () => {
+            throw new QuireError('rejected', op === 'stale' ? 'stale_preview' : 'import_failed');
+          });
+          const client = createMockClient({
+            appendManuscript: fail,
+            applyReplaceManuscript: fail,
+          });
+          client.info.capabilities.draftRecovery = true;
+          const handle = createStudioStore({
+            createClient: async () => client,
+            browserDraftStore,
+            localStorage: null,
+            sessionStorage: null,
+            triggerDownload: vi.fn(),
+          });
+          try {
+            const state = () => handle.store.getState();
+            await state().connectClient();
+            handle.store.setState({ memoryProfile: profile });
+            await state().importManuscript(makeFile('ok.md', [66]));
+            await vi.advanceTimersByTimeAsync(profile === 'low_memory' ? 1000 : 400);
+            expect(state().browserSave).toBe('pending');
+            expect(state().hasUnsavedChanges).toBe(false);
+
+            if (op === 'append') {
+              await state().appendManuscript(makeFile('bad.md', [99]));
+            } else {
+              await state().applyReplaceManuscript({
+                stage_id: 's',
+                expected_state_version: 0,
+                source_digest: 'a'.repeat(64),
+              });
+            }
+            expect(fail).toHaveBeenCalled();
+            await vi.advanceTimersByTimeAsync(15000);
+            expect(state().browserSave, `${profile}/${op} must finish initial autosave`).toBe('saved');
+            expect(saved).toHaveBeenCalled();
+          } finally {
+            handle.dispose();
+          }
+        }
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('never exports an enlarged native book while Undo or structure inspection is in flight or fails after append', async () => {
+    vi.useFakeTimers();
+    try {
+      // 1. Undo restoring 34 / 67 / 101 MiB during an armed timer (delayed undo or delayed inspectStructure).
+      for (const phase of ['undo', 'inspect'] as const) {
+        for (const [delayMs, sizeMib] of [[0, 34], [700, 67], [1399, 101]] as const) {
+          const { browserDraftStore } = browserStorage(`native-undo-${phase}-${delayMs}`);
+          const saved = vi.spyOn(browserDraftStore, 'save');
+          const orig = makeEpubReport({
+            title: 'Big Original',
+            asset_bytes: sizeMib * 1024 * 1024,
+            state_version: 1,
+            undo_depth: 0,
+          });
+          const small = makeEpubReport({
+            title: 'Compact Revision',
+            asset_bytes: 0,
+            state_version: 2,
+            undo_depth: 1,
+          });
+          let live = orig;
+          let entered!: () => void;
+          let release!: () => void;
+          const inside = new Promise<void>((resolve) => { entered = resolve; });
+          const hold = new Promise<void>((resolve) => { release = resolve; });
+          const exported: string[] = [];
+          const client = createShelfClient({
+            importManuscript: async () => orig,
+            applyReplaceManuscript: async () => {
+              live = small;
+              return small;
+            },
+            undo: async () => {
+              live = { ...orig, state_version: 3 };
+              if (phase === 'undo') {
+                entered();
+                await hold;
+              }
+              return {
+                reverted_action: 'replace_manuscript_source',
+                scope: { affects_text: true },
+                remaining_undo_depth: 0,
+                redo_depth: 1,
+                warnings: [],
+                structured_warnings: [],
+              };
+            },
+            inspectStructure: async () => {
+              if (phase === 'inspect' && live.state_version === 3) {
+                entered();
+                await hold;
+              }
+              return live;
+            },
+            exportProjectArchive: async () => {
+              exported.push(live.title);
+              return new Uint8Array([42]);
+            },
+          });
+          client.info.capabilities.draftRecovery = true;
+          const handle = createStudioStore({
+            createClient: async () => client,
+            browserDraftStore,
+            localStorage: null,
+            sessionStorage: null,
+            triggerDownload: vi.fn(),
+          });
+          try {
+            const state = () => handle.store.getState();
+            await state().connectClient();
+            await state().importManuscript(makeFile('heavy.epub', [66]));
+            await state().applyReplaceManuscript({
+              stage_id: 's',
+              expected_state_version: 1,
+              source_digest: 'a'.repeat(64),
+            });
+            await vi.advanceTimersByTimeAsync(delayMs);
+            const pendingUndo = state().undo();
+            await inside;
+            // Advance past the 1,400 ms recovery debounce while undo/inspect is still paused.
+            await vi.advanceTimersByTimeAsync(1500 - delayMs);
+            release();
+            await pendingUndo;
+            await vi.advanceTimersByTimeAsync(6000);
+            expect(exported, `phase=${phase} delay=${delayMs}ms must not export enlarged book`).toEqual([]);
+            expect(saved).not.toHaveBeenCalled();
+          } finally {
+            handle.dispose();
+          }
+        }
+      }
+
+      // 2. Successful 67 MiB append followed by failed inspectStructure never exports under stale title.
+      for (const code of ['network_error', 'request_timeout', 'internal'] as const) {
+        const { browserDraftStore } = browserStorage(`native-append-stale-${code}`);
+        const saved = vi.spyOn(browserDraftStore, 'save');
+        const orig = makeEpubReport({ title: 'Original', asset_bytes: 0, state_version: 1, undo_depth: 0 });
+        const big = makeEpubReport({
+          title: 'After Append',
+          asset_bytes: 67 * 1024 * 1024,
+          state_version: 2,
+          undo_depth: 1,
+        });
+        let live = orig;
+        const exported: string[] = [];
+        const client = createShelfClient({
+          importManuscript: async () => orig,
+          appendManuscript: async () => {
+            live = big;
+            return big;
+          },
+          inspectStructure: async () => {
+            throw new QuireError('unavailable', code);
+          },
+          exportProjectArchive: async () => {
+            exported.push(live.title);
+            return new Uint8Array([42]);
+          },
+        });
+        client.info.capabilities.draftRecovery = true;
+        const handle = createStudioStore({
+          createClient: async () => client,
+          browserDraftStore,
+          localStorage: null,
+          sessionStorage: null,
+          triggerDownload: vi.fn(),
+        });
+        try {
+          const state = () => handle.store.getState();
+          await state().connectClient();
+          await state().importManuscript(makeFile('orig.epub', [66]));
+          await vi.advanceTimersByTimeAsync(1500);
+          exported.length = 0;
+          saved.mockClear();
+
+          await state().appendManuscript(makeFile('extra.epub', [88]));
+          expect(live.title).toBe('After Append');
+          await vi.advanceTimersByTimeAsync(6000);
+          expect(exported, `append with failed inspect (${code}) must not export 67 MiB book`).toEqual([]);
+          expect(saved).not.toHaveBeenCalled();
+        } finally {
+          handle.dispose();
+        }
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

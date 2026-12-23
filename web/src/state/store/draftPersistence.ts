@@ -1,10 +1,11 @@
 import { sumShelfBytes } from '@/client/shelf';
+import type { QuireClient, StructureReport } from '@/client/types';
 import type { RuntimeHelpers } from './runtimeHelpers';
 import type { SliceSet, StoreGet, StudioDeps, StudioRuntime } from './types';
 
 type PersistenceHelpers = Pick<RuntimeHelpers,
   'tutorial' | 'markSaved' | 'refreshShelfState' | 'notifyDraftStorageFull' | 'pushToast' |
-  'waitForOutput' | 'hasPendingPatches' | 'pendingBookWrites'
+  'waitForOutput' | 'hasPendingPatches' | 'pendingBookMutations' | 'pendingBookWrites'
 >;
 
 /** Browser Storage is the working copy. Native recovery writes never mark a library book saved. */
@@ -20,18 +21,33 @@ export function createDraftPersistence(
   const browserAutosaves = () =>
     rt.shelf?.kind === 'browser_storage' && Boolean(get().runtime?.capabilities.draftRecovery);
 
+  // On Local Native, skip IndexedDB crash-recovery snapshots for large pre-typeset PDFs
+  // (>= 4 MiB, which have no text edits), very large illustrated manuscripts (>= 32 MiB),
+  // and books whose post-mutation structure/size could not yet be verified, so recovery never
+  // pulls tens or hundreds of MiB over HTTP into IndexedDB or saves under a stale title.
+  const isNativeRecoverySuppressed = (
+    client: QuireClient,
+    structure: StructureReport | null,
+    assetBytes?: number,
+  ): boolean => {
+    if (client.info.mode !== 'local_native') return false;
+    if (!structure || rt.structureUnknownGen === get().projectGen) return true;
+    const sourceBytes = Math.max(assetBytes ?? 0, structure.asset_bytes ?? 0, rt.openedSourceBytes);
+    const isPdf = structure.source_kind === 'pdf';
+    return (isPdf && sourceBytes >= 4 * 1024 * 1024) || sourceBytes >= 32 * 1024 * 1024;
+  };
+
   const cancelDraftSnapshot = () => {
     if (timer !== null) globalThis.clearTimeout(timer);
     timer = null;
     rt.draftWriteSeq += 1;
   };
 
-  const write = async (title: string) => {
-    const { client, projectGen, structure } = get();
-    if (!client || !structure || rt.disposed) return;
+  const write = async () => {
+    const startGen = get().projectGen;
+    if (!get().client || !get().structure || rt.disposed) return;
     const seq = rt.draftWriteSeq;
-    const rev = rt.editRevision;
-    const current = () => !rt.disposed && get().projectGen === projectGen && rt.draftWriteSeq === seq;
+    const current = () => !rt.disposed && get().projectGen === startGen && rt.draftWriteSeq === seq;
     const failed = (conflict = false) => {
       if (!current() || !browserAutosaves()) return;
       if (get().browserSave !== 'failed') {
@@ -40,14 +56,33 @@ export function createDraftPersistence(
       set({ browserSave: 'failed' });
     };
     try {
-      // During a switch the engine can lead the visible book, then the visible book
-      // can lead its storage lock. Never pair bytes and an ID from different books.
-      if (rt.opening && (get().openingProject || get().activeShelfDocId === null)) {
-        await rt.opening;
-        if (!current()) return;
+      // Never snapshot mid-open or while a book/editor mutation (append, replace, undo, redo,
+      // rewind, image replace, structural write) is settling. Waiting here guarantees we evaluate
+      // size suppression and capture the title against the settled book without cancelling an
+      // armed Browser Mode autosave if a mutation is later rejected.
+      while (current()) {
+        const opening =
+          rt.opening && (get().openingProject || get().activeShelfDocId === null)
+            ? rt.opening
+            : null;
+        const mutations = h.pendingBookMutations();
+        if (!opening && !mutations) break;
+        await Promise.allSettled([opening, mutations]);
       }
+      if (!current()) return;
+      const { client, structure } = get();
+      if (!client || !structure) return;
+      if (isNativeRecoverySuppressed(client, structure)) return;
+      const rev = rt.editRevision;
+      const undoDepth = structure.undo_depth;
+      const title = structure.title;
+      const sourceKind = structure.source_kind;
       const bytes = await client.exportProjectArchive();
       if (!current()) return;
+      if (!browserAutosaves()) {
+        const live = get().structure;
+        if (h.pendingBookMutations() || isNativeRecoverySuppressed(client, live)) return;
+      }
       let id = deps.browserDraftStore.getActiveDocId();
       if (!id) {
         id = await deps.browserDraftStore.startNewDoc(current);
@@ -55,13 +90,13 @@ export function createDraftPersistence(
         set({ activeShelfDocId: id });
       }
       const shelfSeq = rt.shelfRefreshSeq;
-      const result = await deps.browserDraftStore.save(id, title, bytes, structure.source_kind, current);
+      const result = await deps.browserDraftStore.save(id, title, bytes, sourceKind, current);
       if (!current()) return;
       if (result.kind === 'full') {
         rt.draftBlockedByFull = true;
         if (browserAutosaves()) set({ browserSave: 'failed' });
-        if ((browserAutosaves() || get().hasUnsavedChanges) && rt.draftFullWarnedGen !== projectGen) {
-          rt.draftFullWarnedGen = projectGen;
+        if ((browserAutosaves() || get().hasUnsavedChanges) && rt.draftFullWarnedGen !== startGen) {
+          rt.draftFullWarnedGen = startGen;
           h.notifyDraftStorageFull(result.maxEntries, browserAutosaves());
         }
         return;
@@ -73,7 +108,7 @@ export function createDraftPersistence(
       if (!browserAutosaves()) return;
 
       rt.savedShelfEntry = result.entry;
-      h.markSaved(rev, structure.undo_depth);
+      h.markSaved(rev, undoDepth);
       // An edit can put a deleted working copy back on the shelf.
       if (get().tutorialProgress?.bookId === '') h.tutorial.saved(result.entry);
       set({ browserSave: 'saved' });
@@ -98,29 +133,18 @@ export function createDraftPersistence(
     }
   };
 
-  const startWrite = (title: string) => {
-    const work = write(title).finally(() => {
+  const startWrite = () => {
+    const work = write().finally(() => {
       if (writing === work) writing = null;
     });
     writing = work;
     return work;
   };
 
-  const scheduleDraftSnapshot = (title: string, assetBytes?: number) => {
+  const scheduleDraftSnapshot = (_title: string, assetBytes?: number) => {
     const { client, memoryProfile, structure } = get();
     if (!client?.info.capabilities.draftRecovery || rt.disposed) return;
-    // On Local Native, skip IndexedDB crash-recovery snapshots for large pre-typeset PDFs
-    // (>= 4 MiB, which have no text edits) and very large illustrated manuscripts (>= 32 MiB)
-    // so autosave never pulls tens or hundreds of MiB over HTTP into IndexedDB while keeping
-    // full crash recovery for typical manuscripts and small-to-medium illustrated EPUBs.
-    const sourceBytes = Math.max(assetBytes ?? 0, rt.openedSourceBytes);
-    const isPdf = structure?.source_kind === 'pdf';
-    if (
-      client.info.mode === 'local_native' &&
-      ((isPdf && sourceBytes >= 4 * 1024 * 1024) || sourceBytes >= 32 * 1024 * 1024)
-    ) {
-      // Cancel any previously armed timer (and invalidate an in-flight write via draftWriteSeq)
-      // so an enlarged manuscript never exports under an earlier smaller book's title.
+    if (isNativeRecoverySuppressed(client, structure, assetBytes)) {
       cancelDraftSnapshot();
       return;
     }
@@ -131,9 +155,12 @@ export function createDraftPersistence(
       timer = null;
       if (writing) {
         await writing;
-        if (seq === rt.draftWriteSeq) scheduleDraftSnapshot(title, assetBytes);
+        if (seq === rt.draftWriteSeq) {
+          const live = get().structure;
+          if (live) scheduleDraftSnapshot(live.title, live.asset_bytes);
+        }
       } else {
-        await startWrite(title);
+        await startWrite();
       }
     }, memoryProfile === 'low_memory' ? 5000 : 1400);
   };
@@ -159,7 +186,7 @@ export function createDraftPersistence(
       const revision = rt.editRevision;
       if (get().browserSave !== 'saved' || revision !== rt.savedRevision) {
         cancelDraftSnapshot();
-        await startWrite(get().structure!.title);
+        await startWrite();
       }
       // A new edit can start while the archive is being written. Only retry
       // when the document actually changed, never on a storage failure alone.

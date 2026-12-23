@@ -3644,4 +3644,100 @@ mod tests {
             .expect_err("input exceeding session archive_total_limit_bytes must be rejected");
         assert!(err.to_string().contains("1 MiB"));
     }
+
+    #[cfg(all(not(target_arch = "wasm32"), target_pointer_width = "64"))]
+    #[test]
+    fn replace_source_promote_to_custom_above_64mib_exports_and_reopens_cleanly() {
+        use crate::importer::{ImporterRegistry, MarkdownImporter};
+        use crate::model::{Asset, AssetId, Block, Inline, LiteraryNode, NodeId, NodeKind, Work};
+        use crate::replace_plan::{
+            ApplyReplaceManuscriptArgs, ChromeAssetAction, ChromeAssetPolicy,
+            ReplaceManuscriptStageOptions,
+        };
+
+        let mut reg = ImporterRegistry::new();
+        reg.register(MarkdownImporter);
+        let big_len = crate::policy::MAX_ARCHIVE_ENTRY_BYTES + 1024 * 1024; // 65 MiB (> 64 MiB WASM cap, <= 256 MiB native media cap)
+        let mut png_bytes = vec![0u8; big_len];
+        png_bytes[..8].copy_from_slice(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]);
+        let mut work = Work {
+            tree: vec![LiteraryNode {
+                id: NodeId(1),
+                kind: NodeKind::Chapter,
+                title: "Chapter 1".into(),
+                blocks: vec![Block::Paragraph {
+                    content: vec![Inline::Text("Original text.".into())],
+                    align: None,
+                }],
+                children: Vec::new(),
+            }],
+            next_node_id: Some(2),
+            ..Default::default()
+        };
+        let plate_id = AssetId("hero-plate.png".into());
+        work.assets
+            .items
+            .insert(plate_id.clone(), Asset::new("image/png", png_bytes));
+        let mut project = Project::from_work(work);
+        project.volumes[0].layout.title_page_asset = Some(plate_id.clone());
+
+        let mut session = QuireSession::new();
+        session.replace_project(project, AssetStore::default());
+
+        let staged = session
+            .stage_replace_manuscript(
+                &reg,
+                Some("rev2.md"),
+                b"# Chapter 1\n\nUpdated revision text.".to_vec(),
+                ReplaceManuscriptStageOptions {
+                    chrome_asset_policy: ChromeAssetPolicy::PromoteToCustom,
+                    ..Default::default()
+                },
+            )
+            .expect("stage Replace Source");
+        assert!(
+            staged
+                .chrome_assets
+                .iter()
+                .any(|c| c.original_asset_id == plate_id
+                    && c.action == ChromeAssetAction::PromotedToCustom),
+            "65 MiB title art should plan PromoteToCustom on 64-bit native"
+        );
+
+        let expected_version = session.state_version();
+        session
+            .apply_replace_manuscript(ApplyReplaceManuscriptArgs {
+                stage_id: staged.stage_id,
+                expected_state_version: expected_version,
+                source_digest: staged.source_digest,
+            })
+            .expect("apply Replace Source");
+
+        let promoted_id = session.project().unwrap().volumes[0]
+            .layout
+            .title_page_asset
+            .clone()
+            .expect("promoted title_page_asset must be set");
+
+        // Any applied Replace Source plan must export AND reopen cleanly.
+        let exported = session
+            .export_project_archive()
+            .expect("export_project_archive must accept promoted >64 MiB native custom asset");
+        let mut reopened = QuireSession::new();
+        reopened
+            .load_project_archive(&exported)
+            .expect("load_project_archive must reopen promoted >64 MiB native custom asset");
+        let reopened_proj = reopened.project().unwrap();
+        assert_eq!(
+            reopened_proj.volumes[0].layout.title_page_asset.as_ref(),
+            Some(&promoted_id)
+        );
+        assert_eq!(
+            reopened_proj
+                .custom_assets
+                .get(&promoted_id)
+                .map(|a| a.bytes.len()),
+            Some(big_len)
+        );
+    }
 }

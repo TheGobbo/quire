@@ -70,6 +70,7 @@ export interface RuntimeHelpers extends ReturnType<typeof createWriteRecovery> {
   withStructuralLock: <T>(fn: () => Promise<T>) => Promise<T>;
   whileBooksChange: <T>(fn: () => Promise<T>) => Promise<T>;
   booksSettled: () => Promise<void> | null;
+  pendingBookMutations: () => Promise<void> | null;
   pendingBookWrites: () => Promise<void> | null;
   waitForOutput: () => Promise<void>;
   captureWriteRequest: () => () => boolean;
@@ -197,6 +198,14 @@ export function createRuntimeHelpers(
     rt.bookChanges === 0 || rt.disposed
       ? null
       : new Promise<void>((resolve) => rt.bookChangeWaiters.push(resolve));
+
+  /** Resolves once no whole-book or editor mutation is in flight (excludes post-open preview renders). */
+  const pendingBookMutations = (): Promise<void> | null => {
+    if (rt.disposed || (!rt.editorWrites.size && !rt.bookChanges)) return null;
+    return Promise.allSettled([booksSettled(), ...rt.editorWrites]).then(
+      () => pendingBookMutations() ?? undefined,
+    );
+  };
 
   const pendingBookWrites = (): Promise<void> | null => {
     if (rt.disposed || (!rt.opening && !rt.editorWrites.size && !rt.bookChanges)) return null;
@@ -689,7 +698,7 @@ export function createRuntimeHelpers(
     pushToast('warn', deps.i18n.t('bookshelf.tutorialChanged')));
   const persistence = createDraftPersistence(set, get, rt, deps, {
     tutorial, markSaved, refreshShelfState, notifyDraftStorageFull, pushToast, waitForOutput,
-    hasPendingPatches, pendingBookWrites,
+    hasPendingPatches, pendingBookMutations, pendingBookWrites,
   });
 
   const clearTimers = () => {
@@ -721,6 +730,7 @@ export function createRuntimeHelpers(
     withStructuralLock,
     whileBooksChange,
     booksSettled,
+    pendingBookMutations,
     pendingBookWrites,
     waitForOutput,
     runAction,

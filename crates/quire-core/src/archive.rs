@@ -291,11 +291,22 @@ impl EditCapacity {
                 (json_bytes(&manifest), None)
             }
         };
+        let framing_upper = estimate_zip_framing_bytes(
+            project.source_pdf_bytes().is_some(),
+            &work,
+            custom_assets,
+            custom_fonts,
+            manifest_bytes.max(0) as usize,
+            total_limit > 2 * 1024 * 1024 * 1024,
+        );
+        let framing_excess =
+            framing_upper.saturating_sub(crate::policy::ARCHIVE_CONTAINER_OVERHEAD_BYTES);
         let binary = work
             .assets
             .total_bytes()
             .saturating_add(extra_bytes)
-            .saturating_add(project.source_pdf_bytes().map_or(0, <[u8]>::len));
+            .saturating_add(project.source_pdf_bytes().map_or(0, <[u8]>::len))
+            .saturating_add(framing_excess);
         (
             Self::with_total_limit(manifest_bytes, binary, total_limit),
             work_bytes_out,
@@ -462,32 +473,54 @@ pub(crate) fn export_project_archive_with_metadata(
     custom_fonts: &AssetStore,
     exclusions: &ChapterExclusions,
 ) -> Result<Vec<u8>, ArchiveError> {
+    export_project_archive_with_metadata_and_limit(
+        project,
+        custom_assets,
+        custom_fonts,
+        exclusions,
+        crate::policy::runtime_max_archive_total_bytes(),
+    )
+}
+
+/// Zero-copy archive export enforcing an explicit decompressed payload ceiling `max_total`
+/// (and corresponding container ceiling `max_total + ARCHIVE_CONTAINER_OVERHEAD_BYTES`).
+pub(crate) fn export_project_archive_with_metadata_and_limit(
+    project: &Project,
+    custom_assets: &AssetStore,
+    custom_fonts: &AssetStore,
+    exclusions: &ChapterExclusions,
+    max_total: usize,
+) -> Result<Vec<u8>, ArchiveError> {
     let mut cursor = Cursor::new(Vec::new());
-    export_project_archive_to_writer(
+    export_project_archive_to_writer_with_limit(
         project,
         custom_assets,
         custom_fonts,
         exclusions,
         &mut cursor,
+        max_total,
     )?;
     Ok(cursor.into_inner())
 }
 
-/// Streams a `.quire` project archive directly into `dest` (`BufWriter<File>` or `Cursor<Vec<u8>>`),
-/// avoiding double-buffering multi-hundred-megabyte illustrated books or 1 GiB+ PDFs in RAM.
-pub(crate) fn export_project_archive_to_writer<W: Write + Seek>(
+/// Streams a `.quire` project archive directly into `dest`, enforcing BOTH the uncompressed
+/// payload ceiling `max_total` AND the raw container ceiling
+/// `max_total + ARCHIVE_CONTAINER_OVERHEAD_BYTES` so Quire never exports an archive that its
+/// transport or Studio preflight refuses to reopen.
+pub(crate) fn export_project_archive_to_writer_with_limit<W: Write + Seek>(
     project: &Project,
     custom_assets: &AssetStore,
     custom_fonts: &AssetStore,
     exclusions: &ChapterExclusions,
     dest: &mut W,
+    max_total: usize,
 ) -> Result<(), ArchiveError> {
     // Fast Deflate level 1 keeps archive exports snappy on large manifests while still compressing
     // repetitive JSON cleanly; binary assets/PDFs are stored uncompressed (`Stored`).
     let json_opts = SimpleFileOptions::default()
         .compression_method(CompressionMethod::Deflated)
         .compression_level(Some(1));
-    let max_total = crate::policy::runtime_max_archive_total_bytes();
+    let max_container = max_total.saturating_add(crate::policy::ARCHIVE_CONTAINER_OVERHEAD_BYTES);
     let max_pdf = crate::policy::runtime_max_source_pdf_bytes();
     let max_media = crate::policy::runtime_max_media_entry_bytes();
 
@@ -529,17 +562,33 @@ pub(crate) fn export_project_archive_to_writer<W: Write + Seek>(
         }
     }
     for asset in custom_assets.items.values() {
-        add_entry_bytes(asset.bytes.len(), MAX_ARCHIVE_ENTRY_BYTES)?;
+        add_entry_bytes(asset.bytes.len(), max_media)?;
     }
     for font in custom_fonts.items.values() {
         add_entry_bytes(font.bytes.len(), MAX_ARCHIVE_ENTRY_BYTES)?;
     }
 
     let use_zip64 = total_uncompressed > 2 * 1024 * 1024 * 1024;
+    let framing_upper = estimate_zip_framing_bytes(
+        source_pdf_bytes.is_some(),
+        &work_ref,
+        custom_assets,
+        custom_fonts,
+        manifest.len(),
+        use_zip64,
+    );
+    let projected_container = total_uncompressed
+        .checked_add(framing_upper)
+        .ok_or(ArchiveError::SizeLimitExceeded(max_container))?;
+    if projected_container > max_container {
+        return Err(ArchiveError::SizeLimitExceeded(max_container));
+    }
+
     let bin_opts = SimpleFileOptions::default()
         .compression_method(CompressionMethod::Stored)
         .large_file(use_zip64);
 
+    let start_pos = dest.stream_position()?;
     let mut writer = ZipWriter::new(dest);
 
     writer.start_file("project.json", json_opts)?;
@@ -573,7 +622,11 @@ pub(crate) fn export_project_archive_to_writer<W: Write + Seek>(
         writer.write_all(&font.bytes)?;
     }
 
-    writer.finish()?;
+    let dest = writer.finish()?;
+    let written_bytes = dest.stream_position()?.saturating_sub(start_pos);
+    if written_bytes > max_container as u64 {
+        return Err(ArchiveError::SizeLimitExceeded(max_container));
+    }
     Ok(())
 }
 
@@ -881,7 +934,7 @@ fn read_archive_asset<R: Read + std::io::Seek>(
     let primary = format!("{prefix}/{}", encode_asset_key(id));
     let legacy = format!("{prefix}/{}", encode_asset_key_legacy(id));
 
-    let entry_limit = if prefix == "assets" {
+    let entry_limit = if prefix == "assets" || prefix == "custom_assets" {
         crate::policy::runtime_max_media_entry_bytes()
     } else {
         MAX_ARCHIVE_ENTRY_BYTES
@@ -928,6 +981,71 @@ fn read_bounded<R: Read>(
     }
     *remaining_total = remaining_total.saturating_sub(out.len());
     Ok(out)
+}
+
+/// Exact byte length of `encode_asset_key(id)` without allocating a String.
+fn encoded_asset_key_len(id: &AssetId) -> usize {
+    if id.0.is_empty() {
+        return "%empty".len();
+    }
+    id.0.bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_') {
+                1usize
+            } else {
+                3usize
+            }
+        })
+        .sum()
+}
+
+/// Conservative upper bound on the ZIP framing bytes (local header, central directory header,
+/// optional ZIP64 extra fields, and duplicated entry name) for one `.quire` archive entry.
+#[inline]
+const fn zip_entry_framing_upper_bound(name_len: usize, large_file: bool) -> usize {
+    // Exact `zip` crate headers: 30 + 46 = 76 bytes (standard) or 30 + 20 + 46 + 28 = 124 bytes
+    // (ZIP64); +32 bytes/entry margin guards against optional extra fields.
+    let fixed: usize = if large_file { 156 } else { 108 };
+    fixed.saturating_add(name_len.saturating_mul(2))
+}
+
+/// Conservative upper bound on total ZIP container overhead (all headers, central directory,
+/// EOCD/ZIP64 trailers, and worst-case Deflate expansion on `project.json`) for a `.quire` export.
+pub(crate) fn estimate_zip_framing_bytes(
+    has_source_pdf: bool,
+    work: &Work,
+    custom_assets: &AssetStore,
+    custom_fonts: &AssetStore,
+    manifest_len: usize,
+    use_zip64: bool,
+) -> usize {
+    // EOCD (22) + optional ZIP64 EOCD (56) + locator (20) + margin.
+    let mut total: usize = 256;
+    // `project.json` (Deflate level 1 worst-case expansion on incompressible data is <0.01%).
+    let manifest_deflate_slack = (manifest_len / 1024).saturating_add(64);
+    total = total
+        .saturating_add(zip_entry_framing_upper_bound("project.json".len(), false))
+        .saturating_add(manifest_deflate_slack);
+    if has_source_pdf {
+        total = total.saturating_add(zip_entry_framing_upper_bound("source.pdf".len(), use_zip64));
+    }
+    for id in work.assets.items.keys() {
+        let name_len = "assets/".len().saturating_add(encoded_asset_key_len(id));
+        total = total.saturating_add(zip_entry_framing_upper_bound(name_len, use_zip64));
+    }
+    for id in custom_assets.items.keys() {
+        let name_len = "custom_assets/"
+            .len()
+            .saturating_add(encoded_asset_key_len(id));
+        total = total.saturating_add(zip_entry_framing_upper_bound(name_len, use_zip64));
+    }
+    for id in custom_fonts.items.keys() {
+        let name_len = "custom_fonts/"
+            .len()
+            .saturating_add(encoded_asset_key_len(id));
+        total = total.saturating_add(zip_entry_framing_upper_bound(name_len, use_zip64));
+    }
+    total
 }
 
 /// Reversible, collision-free ZIP entry key for arbitrary `AssetId` strings.
@@ -1695,5 +1813,195 @@ mod tests {
         assert_eq!(direct.archive_left, cold.archive_left);
         assert_eq!(direct.manifest_left, warm.manifest_left);
         assert_eq!(direct.archive_left, warm.archive_left);
+    }
+
+    #[test]
+    fn encoded_asset_key_len_matches_encode_asset_key_for_ascii_and_unicode() {
+        use super::encoded_asset_key_len;
+
+        let cjk_250 = "葉".repeat(250);
+        let samples = [
+            "",
+            "empty",
+            "%empty",
+            "images/plate-01_final.png",
+            "OEBPS/Images/café 100% (copy).jpg",
+            cjk_250.as_str(),
+        ];
+        for raw in samples {
+            let id = AssetId(raw.to_string());
+            assert_eq!(
+                encoded_asset_key_len(&id),
+                encode_asset_key(&id).len(),
+                "length mismatch for asset id {raw:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn archive_export_container_roundtrip_invariant_with_long_non_ascii_asset_keys() {
+        use std::io::Cursor;
+
+        use super::{
+            ArchiveError, EditCapacity, estimate_zip_framing_bytes,
+            export_project_archive_to_writer_with_limit,
+        };
+        use crate::model::ChapterExclusions;
+
+        // 1,000 illustrated assets with 250-char non-ASCII IDs (~2,250-byte percent-encoded keys),
+        // exercising ~4.7 MiB of raw ZIP framing above the uncompressed payload.
+        let mut assets = AssetStore::default();
+        let prefix = "葉".repeat(245);
+        for i in 0..1_000usize {
+            let id = format!("{prefix}{i:05}");
+            assets.insert(id, "image/png", vec![0x89, b'P', b'N', b'G', 0, 1, 2, 3]);
+        }
+        let work = Work {
+            metadata: WorkMetadata {
+                title: "Long Non-ASCII Keys".into(),
+                ..Default::default()
+            },
+            tree: vec![LiteraryNode {
+                id: NodeId(1),
+                kind: NodeKind::Chapter,
+                title: "Chapter 1".into(),
+                blocks: vec![Block::paragraph(vec![Inline::Text("Illustrated.".into())])],
+                children: Vec::new(),
+            }],
+            assets,
+            ..Default::default()
+        };
+        let project = Project::from_work(work);
+        let exclusions = ChapterExclusions::default();
+
+        // Standard export succeeds, stays strictly below both our framing upper bound and the
+        // active runtime container admission limit, and round-trips through import.
+        let mut out = Cursor::new(Vec::new());
+        export_project_archive_to_writer_with_limit(
+            &project,
+            &project.custom_assets,
+            &project.custom_fonts,
+            &exclusions,
+            &mut out,
+            crate::policy::runtime_max_archive_total_bytes(),
+        )
+        .expect("1,000 long non-ASCII keys must export within container slack");
+        let zip_bytes = out.into_inner();
+        let framing_upper = estimate_zip_framing_bytes(
+            false,
+            project.work().unwrap(),
+            &project.custom_assets,
+            &project.custom_fonts,
+            1024 * 1024,
+            false,
+        );
+        assert!(
+            zip_bytes.len() <= crate::policy::runtime_max_archive_container_bytes(),
+            "exported archive ({}) exceeded runtime container limit ({})",
+            zip_bytes.len(),
+            crate::policy::runtime_max_archive_container_bytes()
+        );
+        assert!(
+            zip_bytes.len() > 4 * 1024 * 1024,
+            "fixture must exercise multi-MiB ZIP framing (got {} bytes)",
+            zip_bytes.len()
+        );
+        assert!(
+            framing_upper < crate::policy::ARCHIVE_CONTAINER_OVERHEAD_BYTES,
+            "1,000 long CJK keys framing ({framing_upper}) should fit inside 32 MiB slack"
+        );
+        let reopened = import_project_archive(&zip_bytes).expect("exported archive must reopen");
+        assert_eq!(reopened.work().unwrap().assets.items.len(), 1_000);
+
+        // Adversarial container-ceiling invariant: construct a book whose ZIP framing alone
+        // exceeds `ARCHIVE_CONTAINER_OVERHEAD_BYTES` (8,500 x 250-char CJK keys ~= 39 MiB framing)
+        // and set `tight_total` right above the uncompressed payload so uncompressed fits while
+        // container bytes exceed `tight_total + ARCHIVE_CONTAINER_OVERHEAD_BYTES`.
+        let mut huge_keys = AssetStore::default();
+        for i in 0..8_500usize {
+            let id = format!("{prefix}{i:05}");
+            huge_keys.insert(id, "application/octet-stream", vec![1u8; 4]);
+        }
+        let huge_work = Work {
+            metadata: WorkMetadata {
+                title: "Extreme Framing".into(),
+                ..Default::default()
+            },
+            tree: vec![LiteraryNode {
+                id: NodeId(1),
+                kind: NodeKind::Chapter,
+                title: "Ch".into(),
+                blocks: vec![Block::paragraph(vec![Inline::Text("Text.".into())])],
+                children: Vec::new(),
+            }],
+            assets: huge_keys,
+            ..Default::default()
+        };
+        let huge_proj = Project::from_work(huge_work);
+        let huge_framing = estimate_zip_framing_bytes(
+            false,
+            huge_proj.work().unwrap(),
+            &huge_proj.custom_assets,
+            &huge_proj.custom_fonts,
+            0,
+            false,
+        );
+        assert!(
+            huge_framing > crate::policy::ARCHIVE_CONTAINER_OVERHEAD_BYTES,
+            "fixture framing ({huge_framing}) must exceed ARCHIVE_CONTAINER_OVERHEAD_BYTES"
+        );
+        let (base_cap, _) = EditCapacity::project_with_work_bytes_and_limit(
+            &huge_proj,
+            &huge_proj.volumes,
+            &huge_proj.custom_assets,
+            &huge_proj.custom_fonts,
+            &exclusions,
+            0,
+            None,
+            crate::policy::MAX_ARCHIVE_TOTAL_BYTES,
+        );
+        let uncompressed_plus_excess =
+            (crate::policy::MAX_ARCHIVE_TOTAL_BYTES as i64 - base_cap.archive_left) as usize;
+        let framing_excess = huge_framing - crate::policy::ARCHIVE_CONTAINER_OVERHEAD_BYTES;
+        let uncompressed_exact = uncompressed_plus_excess.saturating_sub(framing_excess);
+        let tight_total = uncompressed_exact + 1024;
+        let expected_container_limit =
+            tight_total + crate::policy::ARCHIVE_CONTAINER_OVERHEAD_BYTES;
+        let mut sink = Cursor::new(Vec::new());
+        let err = export_project_archive_to_writer_with_limit(
+            &huge_proj,
+            &huge_proj.custom_assets,
+            &huge_proj.custom_fonts,
+            &exclusions,
+            &mut sink,
+            tight_total,
+        )
+        .expect_err(
+            "exporter must refuse archives whose container size exceeds the admission bound",
+        );
+        assert!(
+            matches!(err, ArchiveError::SizeLimitExceeded(lim) if lim == expected_container_limit),
+            "expected container SizeLimitExceeded({expected_container_limit}), got {err:?}"
+        );
+        assert!(
+            sink.into_inner().is_empty(),
+            "container pre-check must fail before writing any bytes to destination"
+        );
+
+        // EditCapacity agrees with the framing excess above ARCHIVE_CONTAINER_OVERHEAD_BYTES.
+        let (cap, _) = EditCapacity::project_with_work_bytes_and_limit(
+            &huge_proj,
+            &huge_proj.volumes,
+            &huge_proj.custom_assets,
+            &huge_proj.custom_fonts,
+            &exclusions,
+            0,
+            None,
+            tight_total,
+        );
+        assert!(
+            cap.archive_left < 0,
+            "EditCapacity must account for ZIP framing exceeding ARCHIVE_CONTAINER_OVERHEAD_BYTES"
+        );
     }
 }

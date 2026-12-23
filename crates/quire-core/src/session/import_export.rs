@@ -7,7 +7,7 @@ use zip::{CompressionMethod, ZipWriter};
 
 use crate::archive::{
     ArchiveError, EditCapacity, MAX_ARCHIVE_ENTRY_BYTES, MAX_ARCHIVE_TOTAL_BYTES,
-    export_project_archive_to_writer, export_project_archive_with_metadata,
+    export_project_archive_to_writer_with_limit, export_project_archive_with_metadata_and_limit,
     import_project_archive_from_reader, import_project_archive_with_metadata,
 };
 use crate::diagnostics::{
@@ -238,7 +238,11 @@ struct ExportFontOptions {
 }
 
 impl ExportFontOptions {
-    fn archive(embed_system_fonts: bool, initial_projected_bytes: usize) -> Self {
+    fn archive(
+        embed_system_fonts: bool,
+        initial_projected_bytes: usize,
+        max_total_bytes: usize,
+    ) -> Self {
         Self {
             embed_system_fonts,
             system_max_policy: Os2EmbedPolicy::PreviewAndPrint,
@@ -246,7 +250,7 @@ impl ExportFontOptions {
             include_bundled_fonts: false,
             skip_bundled_default_in_system: true,
             initial_projected_bytes,
-            max_total_bytes: crate::policy::runtime_max_archive_total_bytes(),
+            max_total_bytes,
             for_typst_bundle: false,
         }
     }
@@ -867,7 +871,7 @@ impl QuireSession {
         self.select_export_fonts(
             &families,
             &HashSet::new(),
-            &ExportFontOptions::archive(false, 0),
+            &ExportFontOptions::archive(false, 0, self.archive_total_limit_bytes),
         )
         .fonts
         .into_iter()
@@ -1528,7 +1532,7 @@ impl QuireSession {
         let selected = self.select_export_fonts(
             &families,
             &configured,
-            &ExportFontOptions::archive(false, 0),
+            &ExportFontOptions::archive(false, 0, self.archive_total_limit_bytes),
         );
         let (fonts, font_bytes) = archive_files(selected.files(), false);
         let (assets, asset_bytes) = archive_files(archive_artwork(project, volumes), false);
@@ -1625,17 +1629,20 @@ impl QuireSession {
             }
             initial_projected_bytes = initial_projected_bytes.saturating_add(asset_bytes);
 
-            let options = ExportFontOptions::archive(embed_system_fonts, initial_projected_bytes);
+            let max_total = self.archive_total_limit_bytes;
+            let options =
+                ExportFontOptions::archive(embed_system_fonts, initial_projected_bytes, max_total);
             let configured = project.referenced_font_families();
             let mut families = self.archive_font_families(project);
             let selected = self.select_export_fonts(&families, &configured, &options);
             let mut structured_warnings = selected.warnings.clone();
-            let write_res = export_project_archive_to_writer(
+            let write_res = export_project_archive_to_writer_with_limit(
                 project,
                 &filtered_custom_assets,
                 &selected.assets(),
                 &self.exclusions,
                 dest,
+                max_total,
             );
             match write_res {
                 Ok(()) => {}
@@ -1648,12 +1655,13 @@ impl QuireSession {
                     let retry_selected = self.select_export_fonts(&families, &configured, &options);
                     dest.seek(SeekFrom::Start(0))
                         .map_err(|e| SessionError::InvalidInput(format!("rewind archive: {e}")))?;
-                    export_project_archive_to_writer(
+                    export_project_archive_to_writer_with_limit(
                         project,
                         &filtered_custom_assets,
                         &retry_selected.assets(),
                         &self.exclusions,
                         dest,
+                        max_total,
                     )?;
                     structured_warnings = retry_selected.warnings;
                     structured_warnings.push(StructuredWarning::new(
@@ -1709,14 +1717,17 @@ impl QuireSession {
             }
             initial_projected_bytes = initial_projected_bytes.saturating_add(asset_bytes);
 
-            let options = ExportFontOptions::archive(embed_system_fonts, initial_projected_bytes);
+            let max_total = self.archive_total_limit_bytes;
+            let options =
+                ExportFontOptions::archive(embed_system_fonts, initial_projected_bytes, max_total);
             let (bytes, structured_warnings) =
                 self.pack_archive_fonts(project, &options, |fonts| {
-                    export_project_archive_with_metadata(
+                    export_project_archive_with_metadata_and_limit(
                         project,
                         &filtered_custom_assets,
                         fonts,
                         &self.exclusions,
+                        max_total,
                     )
                 })?;
             let warnings = structured_warnings
@@ -2687,7 +2698,8 @@ mod tests {
             .import_source(&MarkdownImporter, b"# Chapter\n\nOnly one face is loaded.")
             .unwrap();
         let mut project = session.project().unwrap().clone();
-        let options = ExportFontOptions::archive(true, 0);
+        let options =
+            ExportFontOptions::archive(true, 0, crate::policy::runtime_max_archive_total_bytes());
         for limit in [MAX_ARCHIVE_ENTRY_BYTES, MAX_ARCHIVE_TOTAL_BYTES] {
             let pack = |fonts: &AssetStore| {
                 if fonts.is_empty() {

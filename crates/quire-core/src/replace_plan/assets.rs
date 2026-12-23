@@ -663,6 +663,7 @@ pub(crate) fn plan_assets(
     let mut promo_headroom = max_archive_total_bytes as i64 - base_used as i64;
 
     // Layout chrome book assets (`work.assets` shadows `custom_assets` identically to typesetting).
+    let max_media_bytes = crate::policy::runtime_max_media_entry_bytes() as i64;
     let (mut promoted_chrome_map, mut promoted_chrome_list, mut cleared_chrome_ids) =
         (HashMap::new(), Vec::new(), HashSet::new());
     let mut planned_custom_ids = existing_custom_ids;
@@ -673,6 +674,7 @@ pub(crate) fn plan_assets(
         let (target_asset_id, action) = if claimed_existing_ids.contains(&orig_id) {
             (Some(orig_id.clone()), ChromeAssetAction::Preserved)
         } else if report.options.chrome_asset_policy == ChromeAssetPolicy::PromoteToCustom
+            && sz <= max_media_bytes
             && sz <= promo_headroom
         {
             let target_id = allocate_collision_safe_id(

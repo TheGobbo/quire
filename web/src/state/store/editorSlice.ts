@@ -309,6 +309,18 @@ export function createEditorSlice(
         return image.page == null ? image : { ...image, page: null };
       });
     };
+    const prevAssetBytes = get().structure?.asset_bytes ?? 0;
+    if (change.kind !== 'configure') {
+      if (latest && applicable) {
+        rt.structureUnknownGen = null;
+        if (applicable.source_kind !== 'pdf') {
+          const nonAssetOverhead = Math.max(0, rt.openedSourceBytes - prevAssetBytes);
+          rt.openedSourceBytes = nonAssetOverhead + (applicable.asset_bytes ?? 0);
+        }
+      } else if (!report) {
+        rt.structureUnknownGen = gen;
+      }
+    }
     set((s) => ({
       ...(latest && applicable ? structureSlicePatch(deps.browserDraftStore.withShelfTitle(applicable)) : {}),
       ...(sameVol ? { images: images ?? recoverInventory(s.images) } : {}),
@@ -319,7 +331,11 @@ export function createEditorSlice(
     }));
     h.markUnsaved();
     const { structure } = get();
-    if (structure) h.scheduleDraftSnapshot(structure.title, structure.asset_bytes);
+    if (change.kind !== 'configure' && !report && !h.browserAutosaves()) {
+      h.cancelDraftSnapshot();
+    } else if (structure) {
+      h.scheduleDraftSnapshot(structure.title, structure.asset_bytes);
+    }
 
     if (
       change.kind === 'configure' &&
@@ -709,7 +725,10 @@ export function createEditorSlice(
       if (gen !== get().projectGen || rt.disposed) return;
       if (undone > 0) {
         if (textChanged) set({ textSelection: null });
-        await internals.refreshStructureAndSettings(undefined, get().treeLimit, { fromHistory: true });
+        await internals.refreshStructureAndSettings(undefined, get().treeLimit, {
+          fromHistory: true,
+          resetOpenedSourceBytes: true,
+        });
         if (gen !== get().projectGen) return;
         if (textChanged) {
           const cur = get();

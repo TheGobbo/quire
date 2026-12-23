@@ -251,6 +251,7 @@ export function createProjectLifecycleSlice(
 
   const resetWorkspaceState = (nextCompileState: CompileState) => {
     rt.openedSourceBytes = 0;
+    rt.structureUnknownGen = null;
     resetRuntimeForProjectTransition({ bumpImportSeq: true, savedUndoDepth: 0 });
     deps.browserDraftStore.releaseActiveDoc();
     selection.pick({
@@ -309,6 +310,7 @@ export function createProjectLifecycleSlice(
     // Do not bump rt.importSeq here: syncAfterProjectLoad runs inside enqueueImport's own turn.
     resetRuntimeForProjectTransition({ bumpImportSeq: false, savedUndoDepth: report.undo_depth });
     rt.openedSourceBytes = opts?.openedSourceBytes ?? report.asset_bytes ?? 0;
+    rt.structureUnknownGen = null;
     rt.savedShelfEntry = opts?.savedShelfEntry ?? null;
 
     const volId =
@@ -502,10 +504,16 @@ export function createProjectLifecycleSlice(
     } catch (error) {
       if (!current()) return null;
       missingStructureGen = gen;
+      rt.structureUnknownGen = gen;
       if (!opts?.recovery) {
         h.markUnsaved();
-        const book = get().structure;
-        if (book) h.scheduleDraftSnapshot(book.title, book.asset_bytes);
+        if (h.browserAutosaves()) {
+          const book = get().structure;
+          if (book) h.scheduleDraftSnapshot(book.title, book.asset_bytes);
+        } else {
+          // On Local Native, live size and title are unknown until structure inspection succeeds.
+          h.cancelDraftSnapshot();
+        }
       }
       if (get().structure?.state_version !== startedAt) throw error;
       if (get().isPdfProject) await internals.invalidateCompiled(false);
@@ -519,12 +527,13 @@ export function createProjectLifecycleSlice(
     const stillLatest = () => current() && (get().structure?.state_version ?? 0) <= report.state_version;
     // Keep native crash-recovery suppression synchronized with live manuscript size whenever a
     // whole-book replacement, append, undo/redo, or unconfirmed-write reconciliation changes it.
-    if (
-      report.source_kind !== 'pdf' &&
-      (opts?.resetOpenedSourceBytes ||
-        (prevAssetBytes !== undefined && report.asset_bytes !== prevAssetBytes))
-    ) {
-      rt.openedSourceBytes = report.asset_bytes ?? 0;
+    if (report.source_kind !== 'pdf') {
+      if (opts?.resetOpenedSourceBytes) {
+        rt.openedSourceBytes = report.asset_bytes ?? 0;
+      } else if (prevAssetBytes !== undefined && report.asset_bytes !== prevAssetBytes) {
+        const nonAssetOverhead = Math.max(0, rt.openedSourceBytes - prevAssetBytes);
+        rt.openedSourceBytes = nonAssetOverhead + (report.asset_bytes ?? 0);
+      }
     }
 
     // Reconcile the active book and selected node only once the report arrives, so picks made
@@ -540,6 +549,7 @@ export function createProjectLifecycleSlice(
       extra: structureSlicePatch(report, !!opts?.fromHistory && !opts.historyEvicted),
     });
     missingStructureGen = null;
+    rt.structureUnknownGen = null;
     if (!opts?.recovery) {
       if (opts?.fromHistory) {
         h.syncHistoryDirty(report.undo_depth, opts.historyEvicted);
@@ -1082,49 +1092,42 @@ export function createProjectLifecycleSlice(
       const gen = startState.projectGen;
       const prevChapters = startState.structure.chapter_count;
       const prevUndoDepth = startState.structure.undo_depth;
-      const ok = await h.runAction(
-        async (client) => {
-          checkBrowserFileSizeLimit(client, file, 'manuscript');
-          const bytes = await readFileBytes(file, current);
-          if (!bytes || !current()) return false;
-          // Cancel any armed draft timer before mutating so an older timer cannot fire mid-append
-          // and snapshot an enlarged manuscript under the previous title.
-          h.cancelDraftSnapshot();
-          let report: StructureReport;
-          try {
-            report = await h.writeBook(client, () => client.appendManuscript(file.name, bytes, options));
-          } catch (err) {
-            const st = get().structure;
-            if (!outcomeUnknown(err) && st && get().projectGen === gen && get().hasUnsavedChanges) {
-              h.scheduleDraftSnapshot(st.title, st.asset_bytes);
+      const ok = await h.whileBooksChange(() =>
+        h.runAction(
+          async (client) => {
+            checkBrowserFileSizeLimit(client, file, 'manuscript');
+            const bytes = await readFileBytes(file, current);
+            if (!bytes || !current()) return false;
+            const report = await h.writeBook(client, () => client.appendManuscript(file.name, bytes, options));
+            if (gen !== get().projectGen) return false;
+            // Record the post-append asset footprint immediately so even a failed follow-up
+            // structure read never schedules a Local Native recovery export of an enlarged book.
+            rt.openedSourceBytes = Math.max(rt.openedSourceBytes, report.asset_bytes ?? 0);
+            if (report.undo_depth !== prevUndoDepth + 1) {
+              rt.savedUndoDepth = null;
             }
-            throw err;
-          }
-          if (gen !== get().projectGen) return false;
-          if (report.undo_depth !== prevUndoDepth + 1) {
-            rt.savedUndoDepth = null;
-          }
-          set((s) => ({ assetVersion: s.assetVersion + 1 }));
-          const refreshed = await internals.refreshStructureAndSettings(
-            undefined,
-            Math.max(get().treeLimit, report.tree.length),
-          );
-          if (!refreshed || gen !== get().projectGen) return false;
-          await internals.invalidateCompiled(true);
-          const added = Math.max(1, report.chapter_count - prevChapters);
-          h.pushToast(
-            'ok',
-            deps.i18n.tp('toast.appendedManuscript', added, {
-              name: file.name,
-              count: added,
-            }),
-          );
-          const notice = formatBookChanges(report.structured_warnings ?? [], deps.i18n);
-          if (notice) h.pushToast('warn', notice);
-          return true;
-        },
-        deps.i18n.t('busy.appendManuscript', { name: file.name }),
-        'structural',
+            set((s) => ({ assetVersion: s.assetVersion + 1 }));
+            const refreshed = await internals.refreshStructureAndSettings(
+              undefined,
+              Math.max(get().treeLimit, report.tree.length),
+            );
+            if (!refreshed || gen !== get().projectGen) return false;
+            await internals.invalidateCompiled(true);
+            const added = Math.max(1, report.chapter_count - prevChapters);
+            h.pushToast(
+              'ok',
+              deps.i18n.tp('toast.appendedManuscript', added, {
+                name: file.name,
+                count: added,
+              }),
+            );
+            const notice = formatBookChanges(report.structured_warnings ?? [], deps.i18n);
+            if (notice) h.pushToast('warn', notice);
+            return true;
+          },
+          deps.i18n.t('busy.appendManuscript', { name: file.name }),
+          'structural',
+        ),
       );
       return ok === true;
     },
@@ -1198,9 +1201,6 @@ export function createProjectLifecycleSlice(
       const ok = await h.whileBooksChange(() =>
         h.runAction(
           async (client) => {
-            // Cancel any armed draft timer before mutating so a timer from before this replacement
-            // cannot fire mid-flight and export an enlarged manuscript under the previous title.
-            h.cancelDraftSnapshot();
             let report: StructureReport;
             try {
               // The engine can accept a new manuscript even when the reply is lost.
@@ -1219,10 +1219,6 @@ export function createProjectLifecycleSlice(
                 }
               });
             } catch (err) {
-              if (!outcomeUnknown(err) && get().projectGen === genAtStart && get().hasUnsavedChanges) {
-                const st = get().structure;
-                if (st) h.scheduleDraftSnapshot(st.title, st.asset_bytes);
-              }
               if (err instanceof QuireError) {
                 errorCode = err.code;
                 // Stale preview auto-restages cleanly in ReplaceSourceDialog with an inline notice.

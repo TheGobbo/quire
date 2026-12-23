@@ -375,7 +375,7 @@ pub struct ChapterSplitBounds {
 /// Active runtime import size bounds:
 /// - `max_source_pdf_bytes`: `128 MiB` on Browser WASM, `2 GiB` on 64-bit native.
 /// - `max_archive_total_bytes`: `256 MiB` on Browser WASM, `2,112 MiB` on 64-bit native.
-/// - `max_archive_container_bytes`: `max_archive_total_bytes` plus `2 MiB` ZIP framing slack.
+/// - `max_archive_container_bytes`: `max_archive_total_bytes` plus `32 MiB` ZIP framing slack.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]

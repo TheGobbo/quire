@@ -1043,6 +1043,8 @@ export interface StudioRuntime {
   shelf: Shelf | null;
   /** Size in bytes of the most recently opened local file (covers PDFs whose `asset_bytes` is 0). */
   openedSourceBytes: number;
+  /** Project generation whose live structure/asset size is unknown after a failed follow-up read. */
+  structureUnknownGen: number | null;
   /** True when the latest browser autosave failed with `full`; clears once saved or project changes. */
   draftBlockedByFull: boolean;
   /** True after a peer Browser Storage entry was deleted while full, prompting autosave on dialog close. */

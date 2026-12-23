@@ -238,13 +238,16 @@ pub const fn runtime_max_archive_total_bytes() -> usize {
     }
 }
 
-/// Raw ZIP framing overhead (local headers, central directory, and deflate headers) allowed above
-/// the aggregate decompressed payload cap when pre-checking `.quire` project archive file sizes.
+/// Raw ZIP framing overhead (local headers, central directory, ZIP64 extras, and percent-encoded
+/// asset keys) allowed above the aggregate decompressed payload cap when validating `.quire`
+/// project archive container sizes.
 ///
-/// Calibration: 20,000 entries (`MAX_IMPORT_ZIP_ENTRIES`) with average ~100-byte ZIP headers sum
-/// to ~2 MiB; keeping this slack in core lets adapters reject oversized containers upfront without
-/// duplicating magic overhead constants (Mirror Rule L3).
-pub const ARCHIVE_CONTAINER_OVERHEAD_BYTES: usize = 2 * 1024 * 1024;
+/// Calibration: non-ASCII asset keys percent-encode up to 3x in `encode_asset_key` and are stored
+/// in both the local header and central directory. 4,000 illustrated entries with 250-char
+/// non-ASCII filenames add ~7-18 MiB of ZIP framing; 32 MiB gives comfortable headroom for large
+/// multi-thousand-image books while `export_project_archive_to_writer_with_limit` enforces this
+/// exact container ceiling so Quire never exports an archive it refuses to reopen.
+pub const ARCHIVE_CONTAINER_OVERHEAD_BYTES: usize = 32 * 1024 * 1024;
 
 /// Active runtime maximum raw `.quire` project container size accepted before ZIP extraction
 /// (`runtime_max_archive_total_bytes() + ARCHIVE_CONTAINER_OVERHEAD_BYTES`).

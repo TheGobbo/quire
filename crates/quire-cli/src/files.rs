@@ -13,8 +13,8 @@ pub(crate) use quire_core::library_rules::{
 use crate::host::HostOpError;
 
 /// Maximum size of a single stored upload/download artifact, derived directly from core policy
-/// (`2,114 MiB` on 64-bit native = 2 GiB source + 64 MiB manifest + 2 MiB ZIP container slack;
-/// `258 MiB` on 32-bit hosts) so transport and core container limits never disagree.
+/// (`2,144 MiB` on 64-bit native = 2 GiB source + 64 MiB manifest + 32 MiB ZIP container slack;
+/// `288 MiB` on 32-bit hosts) so transport and core container limits never disagree.
 pub const MAX_FILE_BYTES: usize = quire_core::policy::runtime_max_archive_container_bytes();
 /// Maximum number of stored temporary artifacts before oldest entries are evicted.
 pub const MAX_STORED_FILES: usize = 256;

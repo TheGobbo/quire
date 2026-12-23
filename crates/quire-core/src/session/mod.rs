@@ -2173,10 +2173,24 @@ impl QuireSession {
             .sum();
         let font_bytes = self.referenced_custom_font_bytes(project);
         let manifest_headroom: usize = 4 * 1024 * 1024;
+        let framing_excess = project
+            .work()
+            .map_or(0, |work| {
+                crate::archive::estimate_zip_framing_bytes(
+                    false,
+                    work,
+                    &project.custom_assets,
+                    &project.custom_fonts,
+                    manifest_headroom,
+                    self.archive_total_limit_bytes > 2 * 1024 * 1024 * 1024,
+                )
+            })
+            .saturating_sub(crate::policy::ARCHIVE_CONTAINER_OVERHEAD_BYTES);
         let used = book_bytes
             .saturating_add(custom_bytes)
             .saturating_add(font_bytes)
-            .saturating_add(manifest_headroom);
+            .saturating_add(manifest_headroom)
+            .saturating_add(framing_excess);
         Ok(self.archive_total_limit_bytes as i64 - used as i64)
     }
 
