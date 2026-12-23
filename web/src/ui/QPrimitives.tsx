@@ -190,6 +190,7 @@ export interface ToastNotice {
   summary?: { label: string; subject: string };
   /** Optional follow-up, e.g. "Details" on an error that opens Diagnostics. */
   action?: { label: string; onClick: () => void };
+  persistent?: boolean;
   /** Called only when explicitly dismissed by the user (close button or action), not on timer expiry. */
   onDismiss?: () => void;
 }
@@ -447,7 +448,7 @@ function useToastPlacement(
     const interacting = () => el.contains(document.activeElement) || !!el.querySelector(':hover, :focus-within');
     const retireWorkspaceSuccesses = (notices: ToastNotice[]) => {
       for (const notice of notices) {
-        if (notice.tone === 'ok' && !notice.action && origins.get(notice)?.deref() === document.body) {
+        if (notice.tone === 'ok' && !notice.persistent && !notice.action && origins.get(notice)?.deref() === document.body) {
           dismiss(notice.id);
         }
       }

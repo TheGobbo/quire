@@ -1,9 +1,6 @@
-import { type ComponentType, memo, useEffect, useId, useRef, useState } from 'react';
-import type { PDFDocumentLoadingTask, PDFDocumentProxy, PDFWorker } from 'pdfjs-dist';
-import dingbatsUrl from 'pdfjs-dist/standard_fonts/FoxitDingbats.pfb?url';
-import symbolUrl from 'pdfjs-dist/standard_fonts/FoxitSymbol.pfb?url';
-import jbig2Url from 'pdfjs-dist/wasm/jbig2.wasm?url';
-import openJpegUrl from 'pdfjs-dist/wasm/openjpeg.wasm?url';
+import { type ComponentType, memo, useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
+import type { PDFDocumentProxy } from 'pdfjs-dist';
+import { cachedPdfDocument, subscribePdfDocument } from './pdfDocuments';
 import styles from '@/components/studio.module.css';
 import { useI18n } from '@/i18n';
 import { QButton, QPendingSpinner, QPreviewError, useDelayedPending } from '@/ui';
@@ -11,144 +8,13 @@ import { RefreshCw } from '@/ui/icons';
 import { MEMORY_PROFILE_VIEW } from '@/state/store/helpers';
 import { useStudioSelector } from '@/state/studioStore';
 
-let pdfjsPromise: Promise<typeof import('pdfjs-dist')> | null = null;
-let sharedPdfWorker: PDFWorker | null = null;
-
-// Only fetch bundled resources requested by PDF.js. JBIG2 also handles CCITT fax.
-const pdfResources = new Map([
-  ['wasmUrl/jbig2.wasm', jbig2Url],
-  ['wasmUrl/openjpeg.wasm', openJpegUrl],
-  ['standardFontDataUrl/FoxitDingbats.pfb', dingbatsUrl],
-  ['standardFontDataUrl/FoxitSymbol.pfb', symbolUrl],
-]);
-
-function pdfBinaryDataFactory(onFailure: () => void) {
-  return class {
-    async fetch({ kind, filename }: { kind: string; filename: string }) {
-      const url = pdfResources.get(`${kind}/${filename}`);
-      if (!url && kind !== 'cMapUrl') throw new Error(`Unbundled PDF.js resource: ${filename}`);
-      try {
-        if (!url) return await (await import('./pdfCMaps')).getCMap(filename);
-        const response = await fetch(url);
-        if (!response.ok) throw new Error(response.statusText);
-        return new Uint8Array(await response.arrayBuffer());
-      } catch (error) {
-        onFailure();
-        throw error;
-      }
-    }
-  };
-}
-
-async function loadPdfJs() {
-  if (!pdfjsPromise) {
-    pdfjsPromise = (async () => {
-      const [pdfjs, workerUrlMod] = await Promise.all([
-        import('pdfjs-dist'),
-        // Bundle the patched worker as a module so it matches the document API.
-        import('pdfjs-dist/build/pdf.worker.mjs?worker&url'),
-      ]);
-      pdfjs.GlobalWorkerOptions.workerSrc = workerUrlMod.default;
-      return pdfjs;
-    })().catch((err) => {
-      // Allow retry if an offline or transient load failed.
-      pdfjsPromise = null;
-      throw err;
-    });
-  }
-  return pdfjsPromise;
-}
-
 export function usePdfDocument(pdfBytes: Uint8Array | null) {
   const maxImageSize = useStudioSelector((s) => MEMORY_PROFILE_VIEW[s.memoryProfile].maxPdfPixels);
-  const [loaded, setLoaded] = useState<{
-    source: Uint8Array;
-    reload: () => Promise<void>;
-    doc: PDFDocumentProxy | null;
-    numPages: number;
-    error: string | null;
-    skippedImagePages?: ReadonlySet<number>;
-    missingResource?: boolean;
-  } | null>(null);
-
-  useEffect(() => {
-    if (!pdfBytes || pdfBytes.byteLength === 0) {
-      return;
-    }
-    let cancelled = false;
-    let activeTask: PDFDocumentLoadingTask | null = null;
-    const load = async () => {
-      // Reconnecting replaces the task without unmounting this document.
-      let task = activeTask;
-      const isCurrent = () => !cancelled && activeTask === task;
-      try {
-        const pdfjs = await loadPdfJs();
-        if (!isCurrent()) return;
-        if (!sharedPdfWorker) {
-          sharedPdfWorker = new pdfjs.PDFWorker();
-        }
-        // Pass a copy so PDF.js worker transferring the buffer does not detach caller's bytes.
-        task = pdfjs.getDocument({
-          data: new Uint8Array(pdfBytes),
-          worker: sharedPdfWorker,
-          useWorkerFetch: false,
-          // PDF.js can cache a blank glyph or image even if the resource later loads.
-          // Reopen only that document on reconnect, keeping the view and its zoom mounted.
-          BinaryDataFactory: pdfBinaryDataFactory(() => {
-            if (!isCurrent()) return;
-            window.addEventListener('online', load, { once: true });
-            setLoaded((current) => current?.source === pdfBytes && !current.missingResource
-              ? { ...current, missingResource: true }
-              : current);
-          }),
-          maxImageSize,
-        });
-        void activeTask?.destroy();
-        activeTask = task;
-        const loadedDoc = await task.promise;
-        if (!isCurrent()) return;
-        // A render can succeed without an oversized image. The worker reports
-        // the actual omission, including inline images and rasterized SVGs.
-        task.onImageSizeLimit = (index) => {
-          if (!isCurrent()) return;
-          const page = index + 1;
-          setLoaded((current) => {
-            if (current?.doc !== loadedDoc || current.skippedImagePages?.has(page)) return current;
-            return { ...current, skippedImagePages: new Set(current.skippedImagePages).add(page) };
-          });
-        };
-        setLoaded({ source: pdfBytes, reload: load, doc: loadedDoc, numPages: loadedDoc.numPages, error: null });
-      } catch (err) {
-        if (isCurrent()) {
-          setLoaded({
-            source: pdfBytes,
-            reload: load,
-            doc: null,
-            numPages: 0,
-            error: err instanceof Error ? err.message : String(err),
-          });
-        }
-      }
-    };
-    void load();
-
-    return () => {
-      cancelled = true;
-      window.removeEventListener('online', load);
-      if (activeTask) {
-        void activeTask.destroy();
-      }
-      // Drop stale source reference immediately so GC can reclaim large compiled PDFs.
-      setLoaded((prev) => (prev?.source === pdfBytes ? null : prev));
-    };
-  }, [pdfBytes, maxImageSize]);
-
-  if (!pdfBytes || loaded?.source !== pdfBytes) {
-    return {
-      doc: null, numPages: 0, error: null, skippedImagePages: undefined, missingResource: false, reload: null,
-    } as const;
-  }
-  return loaded;
+  const subscribe = useCallback(
+    (notify: () => void) => subscribePdfDocument(pdfBytes, maxImageSize, notify),
+    [pdfBytes, maxImageSize],
+  );
+  return useSyncExternalStore(subscribe, () => cachedPdfDocument(pdfBytes, maxImageSize));
 }
 
 export function PdfDocumentError({ error, reload, testId }: {

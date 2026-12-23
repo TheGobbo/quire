@@ -3,7 +3,7 @@ import { useStore } from 'zustand';
 import { useShallow } from 'zustand/react/shallow';
 import type { StoreApi } from 'zustand/vanilla';
 import { type StudioUpdateHandler, subscribeStudioUpdate } from '@/client/studioCache';
-import { checkNativeUpdateIfDue, writeDismissedUpdateVersion } from '@/client/updateCheck';
+import { checkNativeUpdateIfDue } from '@/client/updateCheck';
 import { APP_VERSION } from '@/client/version';
 import { TUTORIAL_STEP_COUNT } from '@/features/tutorial/progress';
 import { useI18n } from '@/i18n';
@@ -90,10 +90,6 @@ export function StudioLifecycle({ handle }: { handle: StudioStoreHandle }) {
       s.browserSave === 'deleted' ||
       (s.structure !== null && s.hasUnsavedChanges),
   );
-  const canvasView = useStore(store, (s) => s.canvasView);
-  const hasDiagnostics = useStore(store, (s) => s.diagnostics !== null);
-  const hasCompiledPdf = useStore(store, (s) => s.compiledPdfBytes !== null);
-  const activeVolumeId = useStore(store, (s) => s.activeVolumeId);
   const tutorialQueryHandledRef = useRef(false);
   const pwaReloadApplyRef = useRef<StudioUpdateHandler | null>(null);
   const pwaReloadPendingReasonRef = useRef<'blockers' | 'other_tabs' | 'timeout' | 'retry_on_focus' | null>(null);
@@ -197,38 +193,6 @@ export function StudioLifecycle({ handle }: { handle: StudioStoreHandle }) {
     });
   }, [ready, route, hasStructure, store]);
 
-  // Reading PDF bytes may be absent while viewing imposed sheets (either skipped during an
-  // imposed-view compile or released in Low Memory mode); lazily fetch them from the engine when
-  // switching back to Spread view.
-  useEffect(() => {
-    if (canvasView !== 'spread' || !hasDiagnostics || hasCompiledPdf) return;
-    const state = store.getState();
-    const client = state.client;
-    if (!client?.getCompiledPdf) return;
-    const gen = state.projectGen;
-    let cancelled = false;
-    void client
-      .getCompiledPdf(activeVolumeId)
-      .then((bytes) => {
-        if (
-          !cancelled &&
-          store.getState().projectGen === gen &&
-          store.getState().activeVolumeId === activeVolumeId
-        ) {
-          store.setState((s) => ({
-            compiledPdfBytes: bytes,
-            imposedOutput: s.memoryProfile === 'low_memory' ? null : s.imposedOutput,
-          }));
-        }
-      })
-      .catch(() => {
-        // Ignore if compiled cache was cleared; user can click Typeset Full Book.
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [canvasView, hasDiagnostics, hasCompiledPdf, activeVolumeId, store]);
-
   // Local Native quiet daily update check: opt-out in Settings, 24h throttled, silent on error.
   useEffect(() => {
     if (!ready || runtimeMode !== 'local_native' || !autoCheckUpdates) return;
@@ -243,22 +207,15 @@ export function StudioLifecycle({ handle }: { handle: StudioStoreHandle }) {
       if (cancelled || outcome.status !== 'available') return;
       const state = store.getState();
       state.setLatestRelease(outcome.manifest);
-      if (outcome.notify) {
-        const version = outcome.manifest.version;
-        state.pushToast(
-          'neutral',
-          tRef.current('toast.updateAvailable', { version }),
-          {
-            label: tRef.current('common.download'),
-            onClick: () => store.getState().setRoute('download'),
-          },
-          {
-            onDismiss: () => {
-              writeDismissedUpdateVersion(storage, version);
-            },
-          },
-        );
-      }
+      state.pushToast(
+        'neutral',
+        tRef.current('toast.updateAvailable', { version: outcome.manifest.version }),
+        {
+          label: tRef.current('common.download'),
+          onClick: () => store.getState().setRoute('download'),
+        },
+        { persistent: true },
+      );
     });
     return () => {
       cancelled = true;
@@ -294,6 +251,7 @@ export function StudioLifecycle({ handle }: { handle: StudioStoreHandle }) {
       tone: 'neutral' | 'warn',
       message: string,
       action?: { label: string; onClick: () => void },
+      persistent = false,
     ) => {
       const state = store.getState();
       const msgs = pwaMessages();
@@ -307,18 +265,17 @@ export function StudioLifecycle({ handle }: { handle: StudioStoreHandle }) {
       } finally {
         suppressPwaDismissRef.current = false;
       }
-      let pushedId: number | null = null;
-      state.pushToast(tone, message, action, {
+      const pushedId = state.pushToast(tone, message, action, {
+        persistent,
         onDismiss: () => {
           if (suppressPwaDismissRef.current) return;
-          if (pushedId !== null && pwaToastIdRef.current === pushedId) {
+          if (pwaToastIdRef.current === pushedId) {
             pwaToastIdRef.current = null;
           }
           pwaReloadExplicitDismissRef.current = true;
           pwaReloadPendingReasonRef.current = null;
         },
       });
-      pushedId = store.getState().toasts.at(-1)?.id ?? null;
       pwaToastIdRef.current = pushedId;
     };
 
@@ -402,7 +359,7 @@ export function StudioLifecycle({ handle }: { handle: StudioStoreHandle }) {
       showPwaToast('neutral', readyMessage, {
         label: tRef.current('common.reload'),
         onClick: () => void requestReload(applyUpdate),
-      });
+      }, true);
     };
 
     offerPwaUpdateToastRef.current = offerToast;

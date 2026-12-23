@@ -2,6 +2,7 @@ import { createStore, type StoreApi } from 'zustand/vanilla';
 import { createBrowserDraftStore } from '@/client/draftStore';
 import { createQuireClient } from '@/client/factory';
 import { readAutoCheckUpdates } from '@/client/updateCheck';
+import { syncCachedPdfDocuments } from '@/features/canvas/pdfDocuments';
 import { defaultTranslator } from '@/i18n';
 import { createAssetsSlice } from './assetsSlice';
 import { createBookshelfSlice } from './bookshelfSlice';
@@ -14,6 +15,7 @@ import {
   initialSplitToolState,
   isDownloadPathname,
   LEFT_PANE_DRAWER_MAX_WIDTH,
+  MEMORY_PROFILE_VIEW,
   readCompileLimitOverride,
   readMemoryProfile,
   readRibbonCollapsed,
@@ -121,6 +123,7 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
     draftBlockedByFull: false,
     shelfCapacityFreed: false,
     draftFullWarnedGen: null,
+    nativeLargeDraftWarning: null,
     draftWriteSeq: 0,
     editorWrites: new Set(),
     shelfRefreshSeq: 0,
@@ -444,6 +447,16 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
       ...render.actions,
     };
   });
+  store.subscribe((s, previous) => {
+    if (s.compiledPdfBytes !== previous.compiledPdfBytes ||
+        s.imposedOutput?.pdfBytes !== previous.imposedOutput?.pdfBytes ||
+        s.memoryProfile !== previous.memoryProfile) {
+      syncCachedPdfDocuments(
+        [s.compiledPdfBytes, s.imposedOutput?.pdfBytes],
+        MEMORY_PROFILE_VIEW[s.memoryProfile].maxPdfPixels,
+      );
+    }
+  });
   // Pages turn, chapters open and books recompile through many actions. One rule covers them all,
   // so a mark never comes back with a spread the reader has already left.
   store.subscribe((s) => {
@@ -598,6 +611,7 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
     },
     dispose: () => {
       rt.disposed = true;
+      syncCachedPdfDocuments([]);
       unsubDocRotation?.();
       unsubDocRotation = null;
       clearTimersFn();

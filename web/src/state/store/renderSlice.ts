@@ -15,6 +15,7 @@ import { preflightSources, printPreflight } from '@/features/panels/printPreflig
 import { comparingPageBreaks } from '@/features/tutorial/steps';
 import { chapterLocation } from '@/state/structureTree';
 import {
+  cancelQueuedPreview,
   cacheCompiledVolume,
   imposedFilenameSuffix,
   MEMORY_PROFILE_VIEW,
@@ -831,21 +832,17 @@ export function createRenderSlice(
   };
 
   const actions: RenderSliceActions = {
-    loadPreviewWindow: async (
-      pageOffset: number,
-      opts?: { maxPages?: number; targetSpreadPage?: number; fromSync?: boolean },
-    ) => {
+    loadPreviewWindow: async (pageOffset, opts) => {
       const s = get();
       if (!s.client || !s.capabilities.can_preview_chapter) return;
-      if (rt.previewDebounceTimer !== null) {
-        globalThis.clearTimeout(rt.previewDebounceTimer);
-        rt.previewDebounceTimer = null;
-      }
-      rt.previewFollowUp = null;
+      cancelQueuedPreview(rt);
       const volId = s.activeVolumeId;
-      const previewPick = selection.beginPreview({ volumeId: volId, checkNodeSeq: false });
-      const nodeId = s.chapterPreview?.node_id ?? s.selectedNodeId ?? undefined;
-      if (!opts?.fromSync) {
+      const previewPick = selection.beginPreview({ volumeId: volId, checkNodeSeq: !!opts?.forSelection });
+      const nodeId = (opts?.forSelection ? s.selectedNodeId : s.chapterPreview?.node_id ?? s.selectedNodeId) ?? undefined;
+      if (opts?.forSelection) {
+        // A missing reading PDF needs a preview of the current selection, without a page turn.
+        selection.showForPick(previewPick, { preview: null });
+      } else {
         rt.navAuthority = {
           kind: 'preview',
           volumeId: volId,

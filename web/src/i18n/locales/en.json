@@ -1179,6 +1179,7 @@
   "toast.browserSaveFailed": "Couldn’t save in this browser. Back up with .quire.",
   "toast.draftStorageUnavailable": "Browser storage is temporarily unavailable.",
   "toast.draftStorageFull": "Browser storage is full ({count} books kept). Delete an older book or export a .quire file to save this book.",
+  "toast.nativeLargeDraft": "Local Native skips crash recovery drafts for books with {limit} MiB or more of images. Save to the Local Bookshelf.",
   "toast.nativeDraftStorageFull": "Browser recovery storage is full ({count} drafts kept). Save to your Local Bookshelf or discard older recovery drafts on the Welcome screen.",
   "errorBoundary.title": "Studio ran into an unexpected display error",
   "errorBoundary.body": "Reload to recover, or reset local browser storage if a corrupted saved draft or asset prevents startup.",

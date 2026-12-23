@@ -1,5 +1,5 @@
 import type { QuireClient } from '@/client/types';
-import { compileLandingPage, selectionPageInput } from '@/features/canvas/readingSync';
+import { compileLandingPage, selectionPageInput, targetPageForSelection } from '@/features/canvas/readingSync';
 import { chapterLocation } from '@/state/structureTree';
 import { cacheCompiledVolume, MEMORY_PROFILE_VIEW, STUDIO_READ_CHAPTER_OPTS } from './helpers';
 import { renderedSheets, showSheets } from './renderedSheets';
@@ -188,6 +188,11 @@ export function createBookNavigation(
       !cur.isPdfProject && cur.memoryProfile !== 'low_memory'
         ? rt.compiledByVol.get(volumeId)
         : undefined;
+    const pickedPage = cachedTarget && targetNode !== undefined
+      ? targetPageForSelection(selectionPageInput(cur, {
+          nodeId: targetNode, diagnostics: cachedTarget.diagnostics,
+        }))?.page
+      : undefined;
     let started: SelectionPick | null = null;
     const opened = await h.runAction(
       async (client) => {
@@ -222,7 +227,7 @@ export function createBookNavigation(
             imposedOutput: null,
             reimposeOwed: false,
             compileState: cachedTarget ? 'ready' : 'idle',
-            activeSpreadPage: cachedTarget?.activeSpreadPage ?? 1,
+            activeSpreadPage: pickedPage ?? cachedTarget?.activeSpreadPage ?? 1,
             activeSheetIndex: 0,
           }),
         });

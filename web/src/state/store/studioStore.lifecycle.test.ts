@@ -2145,6 +2145,79 @@ describe('createStudioStore (lifecycle & capabilities)', () => {
     }
   });
 
+  it('warns once per dirty native book at the recovery limit and saves it to the Local Bookshelf', async () => {
+    const limit = 4 * 1024 * 1024;
+    let assetBytes = limit;
+    const report = async () => makeEpubReport({ asset_bytes: assetBytes });
+    const client = createShelfClient({
+      openFromBookshelf: report, loadProjectArchive: report, inspectStructure: report,
+    });
+    const checkpoint = vi.spyOn(client, 'saveToBookshelf');
+    client.info.capabilities.draftRecovery = true;
+    const { browserDraftStore } = browserStorage();
+    const handle = createStudioStore({ createClient: async () => client, browserDraftStore });
+    const state = handle.store.getState;
+    const warning = () => state().toasts.find((t) => t.tone === 'warn');
+    try {
+      await state().connectClient();
+      const save = vi.spyOn(state(), 'saveToBookshelf');
+      let gen = state().projectGen;
+      for (const source of ['shelf', 'archive']) {
+        if (source === 'shelf') expect(await state().openFromBookshelf('book')).toBe(true);
+        else await state().loadArchive(makeFile('other.quire', [0x50, 0x4b, 3, 4]));
+        expect(state().projectGen).toBeGreaterThan(gen);
+        gen = state().projectGen;
+        expect(state().hasUnsavedChanges).toBe(false);
+        expect(warning()).toBeUndefined();
+        await state().updateTypography({ font_size_pt: 13 }, false);
+        const notice = warning()!;
+        expect(notice, source).toMatchObject({
+          message: defaultTranslator.t('toast.nativeLargeDraft', { limit: 4 }),
+          action: { label: defaultTranslator.t('common.save') },
+        });
+        await state().updateTypography({ font_size_pt: 14 }, false);
+        expect(warning()?.id).toBe(notice.id);
+        state().dismissToast(notice.id);
+        notice.action!.onClick();
+        expect(await save.mock.results.at(-1)?.value).toBe(true);
+        expect(state().hasUnsavedChanges).toBe(false);
+        await state().updateTypography({ font_size_pt: 15 }, false);
+        expect(warning()).toBeUndefined();
+        await state().closeProject();
+        assetBytes += 1;
+      }
+      expect(checkpoint).toHaveBeenCalledTimes(2);
+      expect(client.exportProjectArchive).not.toHaveBeenCalled();
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  it.each(['local_native', 'browser_wasm'])('keeps recovery without warnings for eligible %s books', async (mode) => {
+    vi.useFakeTimers();
+    const native = mode === 'local_native';
+    const report = async () => makeEpubReport({ asset_bytes: 4 * 1024 * 1024 + (native ? -1 : 1) });
+    const client = (native ? createShelfClient : createMockClient)({
+      loadProjectArchive: report, inspectStructure: report,
+    });
+    client.info.capabilities.draftRecovery = true;
+    const { browserDraftStore } = browserStorage();
+    const handle = createStudioStore({ createClient: async () => client, browserDraftStore });
+    const state = handle.store.getState;
+    try {
+      await state().connectClient();
+      await state().loadArchive(makeFile('draft.quire', [0x50, 0x4b, 3, 4]));
+      await state().updateTypography({ font_size_pt: 13 }, false);
+      expect(state().hasUnsavedChanges).toBe(true);
+      expect(state().toasts.some((t) => t.tone === 'warn')).toBe(false);
+      await vi.advanceTimersByTimeAsync(1400);
+      expect(client.exportProjectArchive).toHaveBeenCalledOnce();
+    } finally {
+      handle.dispose();
+      vi.useRealTimers();
+    }
+  });
+
   it('uses Native-specific full-storage copy without Manage action, cleans up ephemeral drafts across repeated opens/closes, and chains multi-draft discard', async () => {
     vi.useFakeTimers();
     const mockClient = createMockClient();

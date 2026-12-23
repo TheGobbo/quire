@@ -1179,6 +1179,7 @@
   "toast.browserSaveFailed": "Échec de l’enregistrement dans ce navigateur. Exportez une copie .quire.",
   "toast.draftStorageUnavailable": "Le stockage du navigateur est temporairement indisponible.",
   "toast.draftStorageFull": "Le stockage du navigateur est plein ({count} livres conservés). Supprimez un ancien livre ou exportez un fichier .quire pour enregistrer celui-ci.",
+  "toast.nativeLargeDraft": "À partir de {limit} Mio d’images, l’application locale ne crée pas de brouillon de récupération en cas de panne. Enregistrez le livre dans la Bibliothèque locale.",
   "toast.nativeDraftStorageFull": "Le stockage de récupération du navigateur est plein ({count} brouillons conservés). Enregistrez dans votre Bibliothèque locale ou supprimez d’anciens brouillons sur l’écran d’accueil.",
   "errorBoundary.title": "Le Studio a rencontré une erreur d’affichage inattendue",
   "errorBoundary.body": "Rechargez pour reprendre, ou réinitialisez le stockage local du navigateur si un brouillon ou une ressource corrompue empêche le démarrage.",

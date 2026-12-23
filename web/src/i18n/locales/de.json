@@ -1179,6 +1179,7 @@
   "toast.browserSaveFailed": "Speichern im Browser fehlgeschlagen. Als .quire sichern.",
   "toast.draftStorageUnavailable": "Der Browserspeicher ist vorübergehend nicht verfügbar.",
   "toast.draftStorageFull": "Der Browserspeicher ist voll ({count} Bücher gespeichert). Lösche ein älteres Buch oder exportiere eine .quire-Datei, um dieses Buch zu sichern.",
+  "toast.nativeLargeDraft": "Ab {limit} MiB Bilddaten legt die lokale App keine Kopie zur Wiederherstellung nach einem Absturz an. Speichere das Buch im lokalen Buchregal.",
   "toast.nativeDraftStorageFull": "Der Wiederherstellungsspeicher des Browsers ist voll ({count} Entwürfe gespeichert). Speichere im Buchregal oder verwirf ältere Entwürfe auf dem Startbildschirm.",
   "errorBoundary.title": "Im Studio ist ein unerwarteter Anzeigefehler aufgetreten",
   "errorBoundary.body": "Lade neu, um fortzufahren, oder setze den lokalen Browser-Speicher zurück, falls ein beschädigter Entwurf oder eine beschädigte Ressource den Start verhindert.",

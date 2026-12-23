@@ -44,6 +44,7 @@ import {
   nodeDisplayTitle,
 } from '@/state/structureTree';
 import {
+  cancelQueuedPreview,
   MEMORY_PROFILE_VIEW,
   STUDIO_READ_CHAPTER_OPTS,
   selectCurrentSheets,
@@ -554,12 +555,8 @@ export function createEditorSlice(
       globalThis.clearTimeout(rt.imposeTimer);
       rt.imposeTimer = null;
     }
-    if (rt.previewDebounceTimer !== null) {
-      globalThis.clearTimeout(rt.previewDebounceTimer);
-      rt.previewDebounceTimer = null;
-    }
+    cancelQueuedPreview(rt);
     rt.imposeSeq += 1;
-    rt.previewFollowUp = null;
     rt.pendingReimpose = false;
   };
 
@@ -911,26 +908,28 @@ export function createEditorSlice(
       const winEnd = winStart + Math.max(1, preview.svgs?.length ?? preview.rendered_pages ?? 1) - 1;
       return { targetPage, winStart, inWindow: targetPage >= winStart && targetPage <= winEnd };
     };
-    const openPreview = (nodeId: number) => (view: SliceStatePatch) => {
+    const openPreview = (nodeId: number, known?: ChapterPreview) => (view: SliceStatePatch) => {
+      cancelQueuedPreview(rt);
       const volId = s.activeVolumeId;
       const previewPick = selection.beginPreview({ pick: selection.snapshot(), volumeId: volId });
-      selection.showForPick(previewPick, { preview: null, extra: { ...view, previewSpreadPage: 1 } });
+      selection.showForPick(previewPick, { preview: null, extra: view });
       void h.runAction(async (client) => {
         const previewPages = MEMORY_PROFILE_VIEW[s.memoryProfile].previewPages;
-        const prev = await client.previewChapterSvg(volId, nodeId, previewPages, 0, true);
+        const prev = known ?? await client.previewChapterSvg(volId, nodeId, previewPages, 0, true);
+        if (!selection.isPickCurrent(previewPick)) return;
         const { targetPage, winStart, inWindow } = previewPosition(prev);
+        // The opening window gives us the page count. Only publish it if it is
+        // the destination or the requested window cannot be recovered.
+        const target = inWindow ? prev : await client.previewChapterSvg(
+          volId, nodeId, previewPages, Math.max(0, targetPage - 1), true,
+        ).catch(() => null);
+        const offset = target?.page_offset ?? 0;
+        const landed = target && targetPage > offset && targetPage <= offset + (target.svgs?.length ?? 0);
         const applied = selection.showForPick(previewPick, {
-          preview: prev,
-          extra: { previewSpreadPage: inWindow ? targetPage : winStart },
+          preview: landed ? target : prev,
+          extra: { previewSpreadPage: landed ? targetPage : winStart },
         });
-        if (!applied) return;
-        if (auth && rt.navAuthority === auth) auth.synced.spread = true;
-        if (!inWindow) {
-          await get().loadPreviewWindow(Math.max(0, targetPage - 1), {
-            targetSpreadPage: targetPage,
-            fromSync: true,
-          });
-        }
+        if (applied && auth && rt.navAuthority === auth) auth.synced.spread = true;
       }, deps.i18n.t('busy.preview'), 'preview');
     };
 
@@ -953,18 +952,17 @@ export function createEditorSlice(
       if (preview?.node_id !== nodeId) return openPreview(nodeId);
       if (!pendingForSpread) return;
       const { targetPage, inWindow } = previewPosition(preview);
+      if (!inWindow) return openPreview(nodeId, preview);
       auth.synced.spread = true;
-      if (inWindow) {
-        return (view: SliceStatePatch) => set({ ...view, previewSpreadPage: targetPage });
-      }
-      return (view: SliceStatePatch) => {
-        set(view);
-        void get().loadPreviewWindow(Math.max(0, targetPage - 1), {
-          targetSpreadPage: targetPage,
-          fromSync: true,
-        });
-      };
+      return (view: SliceStatePatch) => set({ ...view, previewSpreadPage: targetPage });
     };
+
+    // A chapter picked in Spread or Sheets can still be loading when Text opens.
+    // Its read already owns the selection, so keep the pick and clear only the old text.
+    if (toView === 'edit' && auth?.kind === 'chapter_pick' && auth.synced.edit &&
+        s.previewBusyLabel && s.activeChapter && s.activeChapter.node_id !== activeLeafId) {
+      return (view) => { selection.showForPick(selection.snapshot(), { chapter: null, extra: view }); };
+    }
 
     if (fromView === 'spread' && toView === 'edit') {
       if (s.diagnostics && !selectedExcluded) {
@@ -1437,11 +1435,13 @@ export function createEditorSlice(
 
     selectNode: async (nodeId, switchToEdit = false, opts) => {
       const switching = internals.switchBookForNode(nodeId);
-      const pick = switching ? await switching : selection.pick({ nodeId, extra: { pendingTextScrollBlock: null } });
-      if (!pick || !selection.isPickCurrent(pick)) return;
-      if (opts?.stayOnCanvas && !switchToEdit) return;
+      const switched = switching && await switching;
+      if (switching && (!switched || !selection.isPickCurrent(switched))) return;
+      if (opts?.stayOnCanvas && !switchToEdit) {
+        if (!switched) selection.pick({ nodeId, extra: { pendingTextScrollBlock: null } });
+        return;
+      }
       rt.bookOpeningUntouched = false;
-      if (switchToEdit) get().switchCanvasView('edit', { syncPosition: false });
       const s = get();
       let targetView: CanvasViewMode = switchToEdit ? 'edit' : s.canvasView;
       const compiled = Boolean(s.compiledPdfBytes && s.diagnostics);
@@ -1468,11 +1468,28 @@ export function createEditorSlice(
       const targetPage = target?.page;
       const currentSheets = selectCurrentSheets(s);
       const plan = currentSheets?.plan;
-      if (targetView === 'imposed' && (targetPage === undefined || !plan)) {
-        // No current sheet shows this item, so Spread does, by its usual rules.
-        targetView = 'spread';
-        s.switchCanvasView('spread', { syncPosition: false });
-      }
+      // A chapter without a current sheet opens in Spread. Commit its page
+      // alongside the tree selection, before the view or the text read changes.
+      if (targetView === 'imposed' && (targetPage === undefined || !plan)) targetView = 'spread';
+      const duplexMode = s.volumeSettings?.imposition.duplex_mode ?? 'duplex';
+      const resolved = targetView === 'imposed' && targetPage !== undefined && plan
+        ? sheetIndexForTargetPage(
+            plan, targetPage, duplexMode, s.volumeSettings?.imposition.reverse_manual_backs ?? true,
+            currentSheets.outputPdfPages,
+          )
+        : null;
+      const position = {
+        ...(targetPage !== undefined && targetView !== 'edit' && { activeSpreadPage: targetPage }),
+        ...(resolved && { activeSheetIndex: resolved.sheetIndex }),
+      };
+      const pick = switched ?? selection.pick({
+        nodeId,
+        chapter: targetView === 'edit' && s.activeChapter?.node_id !== leafId ? null : undefined,
+        preview: targetView === 'spread' && s.chapterPreview?.node_id !== nodeId ? null : undefined,
+        extra: { pendingTextScrollBlock: null, ...position },
+      });
+      if (switched) selection.showForPick(pick, { extra: position });
+      if (switchToEdit || targetView !== s.canvasView) s.switchCanvasView(targetView, { syncPosition: false });
 
       if (targetView === 'edit') {
         rt.textNavSeq += 1;
@@ -1487,46 +1504,19 @@ export function createEditorSlice(
         s.jumpToSpreadPage(figurePage, occurrence.node_id, occurrence.block_index);
         return;
       }
-      if (targetView === 'spread' && targetPage !== undefined) {
-        // Low Memory may still be fetching the reading PDF. It opens on this page when it lands.
+      if (targetView !== 'edit') {
         rt.navAuthority = {
           kind: 'chapter_pick',
           volumeId: volId,
-          synced: { edit: !occurrence, spread: true, imposed: false },
+          synced: { edit: !(occurrence || (targetPage === undefined && opts?.atEnd)), spread: true, imposed: !!resolved },
         };
-        if (occurrence) linkSpreadSource(targetPage, occurrence.node_id, occurrence.block_index);
-        set({ activeSpreadPage: targetPage });
-      } else if (targetView === 'imposed' && targetPage !== undefined && plan) {
-        const duplexMode = s.volumeSettings?.imposition.duplex_mode ?? 'duplex';
-        const reverseBacks = s.volumeSettings?.imposition.reverse_manual_backs ?? true;
+        if (occurrence && targetPage !== undefined) linkSpreadSource(targetPage, occurrence.node_id, occurrence.block_index);
+      }
+      if (targetView === 'imposed' && targetPage !== undefined) {
         const pageRange = s.volumeSettings?.imposition.page_range;
-        const resolved = sheetIndexForTargetPage(
-          plan,
-          targetPage,
-          duplexMode,
-          reverseBacks,
-          currentSheets?.outputPdfPages,
-        );
         const labelTitle =
           target?.divider?.title ?? target?.chapter?.title ?? (summary ? nodeDisplayTitle(summary) : '');
-        if (resolved) {
-          rt.navAuthority = {
-            kind: 'chapter_pick',
-            volumeId: volId,
-            synced: { edit: !occurrence, spread: true, imposed: true },
-          };
-          if (occurrence) linkSpreadSource(targetPage, occurrence.node_id, occurrence.block_index);
-        } else {
-          rt.navAuthority = {
-            kind: 'chapter_pick',
-            volumeId: volId,
-            synced: { edit: !occurrence, spread: true, imposed: false },
-          };
-          if (occurrence) linkSpreadSource(targetPage, occurrence.node_id, occurrence.block_index);
-          set({ activeSpreadPage: targetPage });
-        }
         if (resolved && !resolved.omittedSide) {
-          set({ activeSheetIndex: resolved.sheetIndex, activeSpreadPage: targetPage });
           const side =
             resolved.location.side === 'back'
               ? deps.i18n.t('canvas.sheetBack')
@@ -1541,7 +1531,6 @@ export function createEditorSlice(
             }),
           );
         } else if (resolved && resolved.omittedSide) {
-          set({ activeSheetIndex: resolved.sheetIndex, activeSpreadPage: targetPage });
           const omittedSide =
             resolved.location.side === 'back'
               ? deps.i18n.t('canvas.sheetBack')
@@ -1575,18 +1564,13 @@ export function createEditorSlice(
             }),
           );
         }
-      } else if (targetView === 'spread') {
-        rt.navAuthority = {
-          kind: 'chapter_pick',
-          volumeId: volId,
-          synced: { edit: !(opts?.atEnd || occurrence), spread: true, imposed: false },
-        };
       }
 
       const isExcludedLeaf = volumeId === null;
 
       const previewTargetId = isContainer ? nodeId : leafId;
       const previewIt = targetView === 'spread' && (!compiled || isExcludedLeaf);
+      if (previewIt) cancelQueuedPreview(rt);
       await h.withBusy(
         previewIt ? deps.i18n.t('busy.preview') : deps.i18n.t('busy.openChapter'),
         async () => {
@@ -1658,7 +1642,7 @@ export function createEditorSlice(
               }
             }
           } catch {
-            // Keep current spread if preview fails (e.g. empty chapter or missing font).
+            // An empty chapter or missing font can leave the selection without a preview.
           }
         },
         'preview',

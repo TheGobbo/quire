@@ -1179,6 +1179,7 @@
   "toast.browserSaveFailed": "No se pudo guardar en este navegador. Guarda una copia .quire.",
   "toast.draftStorageUnavailable": "El almacenamiento del navegador no está disponible temporalmente.",
   "toast.draftStorageFull": "El almacenamiento del navegador está lleno ({count} libros guardados). Elimina un libro antiguo o exporta un archivo .quire para guardar este libro.",
+  "toast.nativeLargeDraft": "Con {limit} MiB de imágenes o más, la aplicación local no crea borradores de recuperación en caso de fallo. Guarda el libro en la Estantería local.",
   "toast.nativeDraftStorageFull": "El almacenamiento de recuperación del navegador está lleno ({count} borradores guardados). Guarda en tu Estantería local o descarta borradores antiguos en la pantalla de inicio.",
   "errorBoundary.title": "El estudio encontró un error inesperado de visualización",
   "errorBoundary.body": "Vuelve a cargar para recuperar o restablece el almacenamiento local del navegador si un borrador o recurso dañado impide iniciar.",

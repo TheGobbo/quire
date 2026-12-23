@@ -1179,6 +1179,7 @@
   "toast.browserSaveFailed": "Não foi possível salvar neste navegador. Salve uma cópia .quire.",
   "toast.draftStorageUnavailable": "O armazenamento do navegador está temporariamente indisponível.",
   "toast.draftStorageFull": "O armazenamento do navegador está cheio ({count} livros mantidos). Exclua um livro antigo ou exporte um arquivo .quire para salvar este livro.",
+  "toast.nativeLargeDraft": "Com {limit} MiB ou mais de imagens, o aplicativo local não cria rascunhos de recuperação em caso de falha. Salve o livro na Estante local.",
   "toast.nativeDraftStorageFull": "O armazenamento de recuperação do navegador está cheio ({count} rascunhos mantidos). Salve na Estante local ou descarte rascunhos antigos na tela inicial.",
   "errorBoundary.title": "O Studio encontrou um erro inesperado de exibição",
   "errorBoundary.body": "Recarregue para recuperar ou redefina o armazenamento local do navegador se um rascunho ou recurso corrompido impedir a inicialização.",

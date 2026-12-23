@@ -30,7 +30,7 @@ import {
   nodeDisplayTitle,
 } from '@/state/structureTree';
 import { type PageDesignTarget, useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
-import { LazyDialogSlot, QBadge, QButton, QSheet, usePhoneLayout } from '@/ui';
+import { LazyDialogSlot, QBadge, QButton, QPendingSpinner, QSheet, usePhoneLayout } from '@/ui';
 import studioStyles from '@/components/studio.module.css';
 import styles from './SpreadView.module.css';
 import {
@@ -53,6 +53,7 @@ import {
   PillDivider,
   PillMoreButton,
   PillMoreRow,
+  pillMoreTrigger,
   usePillMoreSheet,
   ZoomControls,
 } from './CanvasPill';
@@ -478,24 +479,42 @@ function SpreadLayoutToggle({
   );
 }
 
+function LoadingSpread() {
+  const { t } = useI18n();
+  return (
+    <div className={studioStyles.bootLoadingStage} aria-busy="true">
+      <QPendingSpinner pending label={t('common.loading')} />
+    </div>
+  );
+}
+
 export function SpreadView({ markBreaks = false }: {
   /** Keep the widows and orphans marked on every spread opened while this is set. */
   markBreaks?: boolean;
 }) {
   const {
     compiledPdfBytes,
+    diagnostics,
+    client,
+    activeVolumeId,
+    projectGen,
+    previewBusy,
     isPdfProject,
     structure,
     selectedNodeId,
     chapterPreview,
   } = useStudioShallow((s) => ({
     compiledPdfBytes: s.compiledPdfBytes,
+    diagnostics: s.diagnostics,
+    client: s.client,
+    activeVolumeId: s.activeVolumeId,
+    projectGen: s.projectGen,
+    previewBusy: s.previewBusyLabel !== null,
     isPdfProject: s.isPdfProject,
     structure: s.structure,
     selectedNodeId: s.selectedNodeId,
     chapterPreview: s.chapterPreview,
   }));
-  const { doc, numPages, error, skippedImagePages, missingResource, reload } = usePdfDocument(compiledPdfBytes);
   const location = useMemo(
     () => isPdfProject || !structure || selectedNodeId === null
       ? null
@@ -505,11 +524,44 @@ export function SpreadView({ markBreaks = false }: {
   const selectedExcluded = location?.volumeId === null &&
     Boolean(structure?.volumes.some((v) => v.node_ids?.length));
 
+  const { doc, numPages, error, skippedImagePages, missingResource, reload } =
+    usePdfDocument(selectedExcluded ? null : compiledPdfBytes);
+
+  // A compile for Sheets can skip the reading PDF. Low Memory also releases it.
+  // Treat the request as pending on the first render, before the effect runs.
+  const store = useStudioStoreApi();
+  const needed = !selectedExcluded && !compiledPdfBytes && client?.getCompiledPdf ? diagnostics : null;
+  const [unavailable, setUnavailable] = useState<BookDiagnostics | null>(null);
+  if (unavailable && unavailable !== needed) setUnavailable(null);
+  useEffect(() => {
+    if (!needed || !client?.getCompiledPdf) return;
+    let cancelled = false;
+    const current = () => {
+      const s = store.getState();
+      return !cancelled && s.client === client && s.projectGen === projectGen &&
+        s.activeVolumeId === activeVolumeId && s.diagnostics === needed && !s.compiledPdfBytes;
+    };
+    const fallback = () => {
+      if (!current()) return;
+      const s = store.getState();
+      if (s.selectedNodeId !== null && s.chapterPreview?.node_id !== s.selectedNodeId && !s.previewBusyLabel) {
+        void s.loadPreviewWindow(0, { forSelection: true });
+      }
+      setUnavailable(needed);
+    };
+    void client.getCompiledPdf(activeVolumeId).then((bytes) => {
+      if (!bytes.length) return fallback();
+      if (!current()) return;
+      store.setState((s) => ({
+        compiledPdfBytes: bytes,
+        imposedOutput: s.memoryProfile === 'low_memory' ? null : s.imposedOutput,
+      }));
+    }).catch(fallback);
+    return () => { cancelled = true; };
+  }, [needed, client, activeVolumeId, projectGen, store]);
+
   if (error) {
     return <PdfDocumentError error={error} reload={reload} testId="spread-pdf-error" />;
-  }
-  if (selectedExcluded && chapterPreview?.node_id === selectedNodeId) {
-    return <PreviewSpread location={location} isExcluded />;
   }
   if (doc && numPages > 0) {
     return (
@@ -522,6 +574,10 @@ export function SpreadView({ markBreaks = false }: {
         markBreaks={markBreaks}
       />
     );
+  }
+  if ((!selectedExcluded && compiledPdfBytes) || (needed && unavailable !== needed) ||
+      (!chapterPreview && previewBusy)) {
+    return <LoadingSpread />;
   }
   return <PreviewSpread location={location} isExcluded={selectedExcluded} />;
 }
@@ -773,7 +829,7 @@ function CompiledSpread({
           testId="pill-more-sheet"
           title={t('canvas.pillLabel')}
           closeAriaLabel={t('common.close')}
-          returnFocusTo={() => document.querySelector<HTMLElement>('[data-testid="btn-pill-more"]')}
+          returnFocusTo={pillMoreTrigger}
         >
           <div className={studioStyles.pillMoreList}>
             {!isPdfProject && visibleSpecialPage && (
@@ -1373,7 +1429,7 @@ function PreviewSpread({ location, isExcluded }: {
           testId="pill-more-sheet"
           title={t('canvas.pillLabel')}
           closeAriaLabel={t('common.close')}
-          returnFocusTo={() => document.querySelector<HTMLElement>('[data-testid="btn-pill-more"]')}
+          returnFocusTo={pillMoreTrigger}
         >
           <div className={studioStyles.pillMoreList}>
             {hasPrevWindow && (

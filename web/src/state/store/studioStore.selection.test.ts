@@ -939,6 +939,100 @@ describe('a pick made while earlier work is pending keeps what the screen shows'
     }
   });
 
+  it.each(['fresh', 'cached', 'empty', 'error', 'new pick', 'new project'])(
+    'publishes only the destination of a Text jump beyond the preview window (%s)',
+    async (outcome) => {
+      const { handle, store, queue } = await openFixtureBook();
+      const state = store.getState;
+      try {
+        const opening = {
+          ...makePreview(LONG_CHAPTER), total_chapter_pages: 20, rendered_pages: 6, svgs: Array(6).fill('<svg/>'),
+        };
+        const target = { ...opening, page_offset: 11 };
+        state().switchCanvasView('edit');
+        await queue.drain();
+        store.setState({ chapterPreview: outcome === 'cached' ? opening : makePreview(2), previewSpreadPage: 4 });
+        state().setTextReadingBlock(state().projectGen, LONG_CHAPTER, 165);
+        const fetch = vi.spyOn(state().client!, 'previewChapterSvg');
+        if (outcome !== 'cached') fetch.mockResolvedValueOnce(opening);
+        let finish!: () => void;
+        fetch.mockImplementationOnce(() => new Promise((resolve, reject) => {
+          finish = () => {
+            if (outcome === 'error') reject(new Error('Unavailable'));
+            else resolve(outcome === 'empty' ? { ...target, svgs: [], rendered_pages: 0 } : target);
+          };
+        }));
+
+        const pages = new Set<number>();
+        store.subscribe((s) => {
+          if (s.canvasView === 'spread' && s.chapterPreview?.node_id === LONG_CHAPTER) pages.add(s.previewSpreadPage);
+        });
+        state().switchCanvasView('spread');
+        await queue.settle();
+        expect(fetch).toHaveBeenLastCalledWith(1, LONG_CHAPTER, 6, 11, true);
+        expect(fetch).toHaveBeenCalledTimes(outcome === 'cached' ? 1 : 2);
+        expect(state()).toMatchObject({ chapterPreview: null, previewSpreadPage: 4 });
+        expect(pages.size).toBe(0);
+
+        if (outcome === 'new pick') void state().selectNode(3);
+        if (outcome === 'new project') void state().closeProject();
+        await queue.drain();
+        finish();
+        await queue.drain();
+        if (outcome === 'new pick' || outcome === 'new project') {
+          expect(pages.size).toBe(0);
+          expect(state().chapterPreview?.node_id).toBe(outcome === 'new pick' ? 3 : undefined);
+        } else {
+          const fallback = outcome === 'error' || outcome === 'empty';
+          expect([...pages]).toEqual([fallback ? 1 : 12]);
+          expect(state().chapterPreview).toBe(fallback ? opening : target);
+        }
+      } finally {
+        handle.dispose();
+      }
+    },
+  );
+
+  it('keeps a pending tree pick when Text opens before its chapter has arrived', async () => {
+    const { handle, store, queue } = await openFixtureBook();
+    const state = store.getState;
+    try {
+      void state().compileActiveVolume();
+      await queue.drain();
+      void state().selectNode(3);
+      expect(state().activeChapter?.node_id).toBe(1);
+      state().switchCanvasView('edit');
+      expect(state()).toMatchObject({ selectedNodeId: 3, activeChapter: null, canvasView: 'edit' });
+      await queue.drain();
+      expect(state().activeChapter?.node_id).toBe(3);
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  it('publishes the compiled page together with each tree pick, before the chapter read', async () => {
+    const { handle, store, queue } = await openFixtureBook();
+    const state = store.getState;
+    try {
+      void state().compileActiveVolume();
+      await queue.drain();
+      for (const node of [3, 2, 1]) {
+        const page = state().diagnostics!.chapters.find((chapter) => chapter.node_id === node)!.start_page;
+        const seen = new Set<number>();
+        const stop = store.subscribe((s) => {
+          if (s.selectedNodeId === node) seen.add(s.activeSpreadPage);
+        });
+        void state().selectNode(node);
+        expect([...seen]).toEqual([page]);
+        await queue.drain();
+        expect([...seen]).toEqual([page]);
+        stop();
+      }
+    } finally {
+      handle.dispose();
+    }
+  });
+
   it.each(['edit', 'imposed'] as const)('opens a fresh or cached preview from %s at the last reading block', async (from) => {
     const { handle, store, queue } = await openFixtureBook();
     const state = store.getState;
@@ -1045,7 +1139,7 @@ describe('a pick made while earlier work is pending keeps what the screen shows'
       expect(state()).toMatchObject({
         canvasView: 'edit', diagnostics: null, selectedNodeId: 3, chapterPreview: { node_id: 1 },
       });
-      expect(state().activeChapter?.node_id).toBe(outcome === 'pending read' ? 1 : 3);
+      expect(state().activeChapter?.node_id).toBe(outcome === 'pending read' ? undefined : 3);
       if (outcome === 'failure') {
         vi.spyOn(state().client!, 'previewChapterSvg').mockRejectedValueOnce(new Error('Preview unavailable'));
       }

@@ -774,8 +774,8 @@ export interface StudioActions {
     tone: ToastNotice['tone'],
     message: string,
     action?: ToastNotice['action'],
-    opts?: { onDismiss?: () => void },
-  ) => void;
+    opts?: Pick<ToastNotice, 'onDismiss' | 'persistent'>,
+  ) => number;
   openDiagnostics: () => void;
   /** Opens Settings on the section that holds `focus`. */
   openSettingsAt: (focus: SettingsFocus) => void;
@@ -855,7 +855,7 @@ export interface StudioActions {
   toggleKeepWithNext: (nodeId: number, blockIndex: number) => Promise<void>;
   loadPreviewWindow: (
     pageOffset: number,
-    opts?: { maxPages?: number; targetSpreadPage?: number; fromSync?: boolean },
+    opts?: { maxPages?: number; targetSpreadPage?: number; forSelection?: boolean },
   ) => Promise<void>;
   loadMoreBlocks: (edge?: 'before' | 'after') => Promise<void>;
   jumpToPageChapter: (pageNumber: number) => Promise<void>;
@@ -1094,6 +1094,7 @@ export interface StudioRuntime {
   shelfCapacityFreed: boolean;
   /** Project generation for which the storage-full warning toast has already been shown. */
   draftFullWarnedGen: number | null;
+  nativeLargeDraftWarning: { projectGen: number; id: number } | null;
   /** Monotonic sequence bumped on explicit shelf saves, deletes, and project transitions to drop stale autosaves. */
   draftWriteSeq: number;
   editorWrites: Set<Promise<unknown>>;
