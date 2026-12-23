@@ -230,13 +230,34 @@ fn decode(
     Ok((bytes.into_owned(), recovered))
 }
 
-pub(crate) fn page_stream<'a>(
+/// Decodes a content stream for read-only resource-name pruning, bounded by `limit`.
+/// Returns `None` on any error or unsupported filter so callers fail open.
+pub(crate) fn decode_stream_bounded(
+    doc: &Document,
+    stream: &Stream,
+    limit: usize,
+) -> Option<Vec<u8>> {
+    let mut peak = 0usize;
+    decode(doc, stream, limit, &mut peak)
+        .ok()
+        .map(|(bytes, _)| bytes)
+}
+
+/// Borrowed or owned page content stream returned by [`page_stream_borrowed`].
+pub(crate) enum PageStreamBytes<'a> {
+    Borrowed { dict: Dictionary, content: &'a [u8] },
+    Owned(Stream),
+}
+
+/// Zero-copy variant of [`page_stream`] that borrows single-stream page bytes directly from `doc`
+/// without cloning, and compresses multi-stream merged pages with fast Deflate level 1.
+pub(crate) fn page_stream_borrowed<'a>(
     doc: &'a Document,
     page: ObjectId,
     number: usize,
     objects: &SourceObjects,
     warnings: &mut Vec<StructuredWarning>,
-) -> Result<Stream, ImposeError> {
+) -> Result<PageStreamBytes<'a>, ImposeError> {
     let resolve = |obj: &'a Object| match obj {
         Object::Reference(id) if !objects.ids.contains(id) => None,
         _ => doc.dereference(obj).ok().map(|(_, value)| value),
@@ -253,21 +274,24 @@ pub(crate) fn page_stream<'a>(
         .filter_map(|value| value.as_stream().ok())
         .peekable();
     let Some(first) = streams.next() else {
-        return Ok(Stream::new(Dictionary::new(), Vec::new()));
+        return Ok(PageStreamBytes::Owned(Stream::new(
+            Dictionary::new(),
+            Vec::new(),
+        )));
     };
     if streams.peek().is_none() {
-        // Keep compressed bytes and their original decoding metadata intact.
         let mut dict = Dictionary::new();
         for key in [b"Filter".as_slice(), b"DecodeParms"] {
             if let Ok(value) = first.dict.get(key) {
                 dict.set(key, value.clone());
             }
         }
-        return Ok(Stream::new(dict, first.content.clone()));
+        return Ok(PageStreamBytes::Borrowed {
+            dict,
+            content: &first.content,
+        });
     }
 
-    // Table 30 permits a stream boundary between any two tokens, even between
-    // operands and their operator. Keep one graphics state and the source order.
     let mut merged = Vec::new();
     let mut budget = MAX_PAGE_CONTENT_DECOMPRESS_BYTES;
     let mut skipped = 0;
@@ -285,7 +309,6 @@ pub(crate) fn page_stream<'a>(
                 return Err(ImposeError::PageContentLimit { page: number });
             }
             Err(_) => {
-                // A repeated broken member cannot repeatedly inflate to the full limit.
                 budget -= peak;
                 skipped += 1;
             }
@@ -301,9 +324,23 @@ pub(crate) fn page_stream<'a>(
             number, recovered,
         ));
     }
-    let mut stream = Stream::new(Dictionary::new(), merged);
-    let _ = stream.compress();
-    Ok(stream)
+    Ok(PageStreamBytes::Owned(
+        crate::impose::pdf_writer::fast_compressed_stream(Dictionary::new(), merged),
+    ))
+}
+
+#[cfg(test)]
+pub(crate) fn page_stream(
+    doc: &Document,
+    page: ObjectId,
+    number: usize,
+    objects: &SourceObjects,
+    warnings: &mut Vec<StructuredWarning>,
+) -> Result<Stream, ImposeError> {
+    match page_stream_borrowed(doc, page, number, objects, warnings)? {
+        PageStreamBytes::Borrowed { dict, content } => Ok(Stream::new(dict, content.to_vec())),
+        PageStreamBytes::Owned(stream) => Ok(stream),
+    }
 }
 
 #[cfg(test)]

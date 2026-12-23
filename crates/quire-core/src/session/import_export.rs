@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, HashSet};
-use std::io::{Cursor, Write};
+use std::io::{Cursor, Seek, Write};
 use std::sync::Arc;
 
 use zip::write::SimpleFileOptions;
@@ -622,7 +622,12 @@ impl QuireSession {
         let sw = Stopwatch::start();
         let input_bytes = bytes.len();
         let res = (|| {
-            let inspected = inspect_pdf(&bytes, filename).map_err(SessionError::PdfImport)?;
+            let (inspected, preloaded) = crate::pdf::inspect_pdf_and_load(
+                &bytes,
+                filename,
+                crate::model::MAX_SOURCE_PDF_BYTES,
+            )
+            .map_err(SessionError::PdfImport)?;
             let project = Project::from_pdf(
                 inspected.title,
                 inspected.authors,
@@ -636,6 +641,11 @@ impl QuireSession {
                 AssetStore::default(),
                 inspected.repaired_bytes,
             );
+            if self.memory_profile != crate::typeset::MemoryProfile::LowMemory
+                && let Some(loaded) = preloaded
+            {
+                self.loaded_pdf_cache = Some(((1, true), Arc::new(loaded)));
+            }
             self.inspect_structure(0, 40)
         })();
         self.record_result("import_pdf", &sw, res, |r| {
@@ -1858,6 +1868,92 @@ impl QuireSession {
         })
     }
 
+    /// Streaming variant of [`Self::impose_volume_signature`] that writes the imposed PDF directly
+    /// to `out` (such as a `BufWriter<File>` on native) without buffering the full PDF in RAM.
+    pub fn impose_volume_signature_to_writer<W: Write>(
+        &mut self,
+        volume_id: u32,
+        signature_index: Option<usize>,
+        out: &mut W,
+    ) -> Result<ImposedResult, SessionError> {
+        let sw = Stopwatch::start();
+        let res = (|| {
+            if signature_index == Some(0) {
+                return Err(SessionError::Rejected {
+                    reason: ErrorReason::SignatureIndexMin,
+                    message: "signature_index must be >= 1".into(),
+                });
+            }
+            let is_pdf = self.project()?.is_pdf();
+            if signature_index.is_some() {
+                self.ensure_imposed_print_ready(volume_id, signature_index)?;
+            } else if !is_pdf && !self.compiled_cache.contains_key(&volume_id) {
+                self.compile_and_inspect(volume_id)?;
+            }
+            let project = self.project()?;
+            let vol = project
+                .volume(volume_id)
+                .ok_or(SessionError::VolumeNotFound(volume_id))?;
+            let imp_spec = engine_imposition(&vol.imposition, is_pdf);
+            let caliper_mm = vol.paper_caliper_mm;
+            imp_spec.validate().map_err(SessionError::from)?;
+            if signature_index.is_some() {
+                let total_pages = project
+                    .pdf_source()
+                    .map(|pdf| pdf.page_count)
+                    .or_else(|| {
+                        self.compiled_diagnostics(volume_id)
+                            .map(|diag| diag.total_pages)
+                    })
+                    .ok_or_else(|| {
+                        SessionError::InvalidInput("missing compiled book in cache".into())
+                    })?;
+                crate::impose::render::check_impose_signature_index(
+                    total_pages,
+                    &imp_spec,
+                    signature_index,
+                )?;
+            }
+            let mut imposed = if self.memory_profile == crate::typeset::MemoryProfile::LowMemory {
+                let loaded = self.load_book_pdf(volume_id)?;
+                crate::impose::render::impose_loaded_pdf_to_writer(
+                    &loaded,
+                    &imp_spec,
+                    caliper_mm,
+                    signature_index,
+                    out,
+                )?
+            } else {
+                let loaded = self.ensure_loaded_pdf(volume_id)?;
+                crate::impose::render::impose_loaded_pdf_to_writer(
+                    &loaded,
+                    &imp_spec,
+                    caliper_mm,
+                    signature_index,
+                    out,
+                )?
+            };
+            if let Some(diag) = self.compiled_diagnostics(volume_id) {
+                for warning in content_warnings(&diag.structured_warnings, signature_index) {
+                    imposed.push_structured_warning(warning.clone());
+                }
+            }
+            Ok(imposed)
+        })();
+        let res = res.and_then(|imposed| {
+            if signature_index.is_some() {
+                imposed.ensure_pages_visible()?;
+            }
+            Ok(imposed)
+        });
+        self.record_result("impose_pdf", &sw, res, |r| {
+            format!(
+                "vol={volume_id} sig={:?} sides={} sheets={} streamed=true",
+                signature_index, r.output_pdf_pages, r.plan.total_sheets
+            )
+        })
+    }
+
     pub fn generate_calibration_sheet(
         &mut self,
         volume_id: Option<u32>,
@@ -1900,6 +1996,31 @@ impl QuireSession {
         &mut self,
         volume_id: u32,
     ) -> Result<(PrintExport, usize), SessionError> {
+        let cap_hint = self
+            .project()
+            .ok()
+            .and_then(|p| p.source_pdf_bytes())
+            .map_or(65_536, |b| b.len().saturating_add(65_536));
+        let mut cursor = Cursor::new(Vec::with_capacity(cap_hint));
+        let (structured_warnings, num_sigs) =
+            self.export_signatures_to_writer(volume_id, &mut cursor)?;
+        Ok((
+            PrintExport {
+                bytes: cursor.into_inner(),
+                structured_warnings,
+            },
+            num_sigs,
+        ))
+    }
+
+    /// Streams every individual signature PDF directly into a Stored ZIP written to `dest`
+    /// (such as a `BufWriter<File>` on native) with zero intermediate full-book or per-signature
+    /// RAM buffers and automatic ZIP64 support past 2 GiB.
+    pub fn export_signatures_to_writer<W: Write + Seek>(
+        &mut self,
+        volume_id: u32,
+        dest: &mut W,
+    ) -> Result<(Vec<StructuredWarning>, usize), SessionError> {
         let sw = Stopwatch::start();
         let res = (|| {
             self.ensure_imposed_print_ready(volume_id, None)?;
@@ -1920,35 +2041,32 @@ impl QuireSession {
             let sheet_tag = sheet_size_slug(&imp_spec);
 
             let mut warnings = ImportWarningLog::new();
-            let mut cursor = Cursor::new(Vec::new());
             let job_warnings = {
-                let mut writer = ZipWriter::new(&mut cursor);
-                let opts =
-                    SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+                let mut writer = ZipWriter::new(dest);
+                let opts = SimpleFileOptions::default()
+                    .compression_method(CompressionMethod::Stored)
+                    .large_file(loaded.raw_len > 2 * 1024 * 1024 * 1024);
                 let mut first_signature = BTreeMap::new();
-                let job_warnings = job.render_signatures(|sig, pdf_bytes, page_warnings| {
-                    for warning in page_warnings {
-                        if let Some(page) = warning.page {
-                            // Every copy of a source page has the same stream and
-                            // annotation findings. Count them once, even past the log cap.
-                            if *first_signature.entry(page).or_insert(sig) == sig {
-                                warnings.push_structured_with(|| warning);
+                let job_warnings =
+                    job.render_signatures_streaming(|sig, page_warnings, write_pdf| {
+                        for warning in page_warnings {
+                            if let Some(page) = warning.page {
+                                if *first_signature.entry(page).or_insert(sig) == sig {
+                                    warnings.push_structured_with(|| warning);
+                                }
+                            } else {
+                                warnings.push_structured_summary(warning);
                             }
-                        } else {
-                            warnings.push_structured_summary(warning);
                         }
-                    }
-                    let fname = format!(
-                        "{title_slug}-vol{volume_id}-sig-{sig:0pad_w$}-of-{num_sigs:0pad_w$}{pass}-{sheet_tag}.pdf"
-                    );
-                    writer
-                        .start_file(fname, opts)
-                        .map_err(|e| SessionError::InvalidInput(format!("zip write error: {e}")))?;
-                    writer
-                        .write_all(&pdf_bytes)
-                        .map_err(|e| SessionError::InvalidInput(format!("zip write error: {e}")))?;
-                    Ok(())
-                })?;
+                        let fname = format!(
+                            "{title_slug}-vol{volume_id}-sig-{sig:0pad_w$}-of-{num_sigs:0pad_w$}{pass}-{sheet_tag}.pdf"
+                        );
+                        writer.start_file(fname, opts).map_err(|e| {
+                            SessionError::InvalidInput(format!("zip write error: {e}"))
+                        })?;
+                        write_pdf(&mut writer).map_err(SessionError::Impose)?;
+                        Ok(())
+                    })?;
                 writer
                     .finish()
                     .map_err(|e| SessionError::InvalidInput(format!("zip finalize error: {e}")))?;
@@ -1966,14 +2084,10 @@ impl QuireSession {
                     }
                 }
             }
-            let file = PrintExport {
-                bytes: cursor.into_inner(),
-                structured_warnings: warnings.into_structured_vec(),
-            };
-            Ok((file, num_sigs))
+            Ok((warnings.into_structured_vec(), num_sigs))
         })();
-        self.record_result("export_all_signatures_zip", &sw, res, |(b, n)| {
-            format!("vol={volume_id} sigs={n} bytes={}", b.bytes.len())
+        self.record_result("export_all_signatures_zip", &sw, res, |(_, n)| {
+            format!("vol={volume_id} sigs={n}")
         })
     }
 
@@ -2161,13 +2275,8 @@ impl QuireSession {
                 loaded.facing_margins_mm = Some(margins);
                 loaded.head_foot_clear_mm = Some(head_foot);
                 loaded.edge_art_pages = preview.edge_art_pages;
-                let doc = std::mem::take(&mut loaded.doc);
-                let mut imposed = crate::impose::render::impose_test_print(
-                    &loaded,
-                    Some(doc),
-                    &test_imp,
-                    caliper_mm,
-                )?;
+                let mut imposed =
+                    crate::impose::render::impose_test_print(&loaded, &test_imp, caliper_mm)?;
                 // The extracted chapter window restarts at 1. Link warnings
                 // to the chapter pages the user requested.
                 for warning in &mut imposed.structured_warnings {
@@ -2192,13 +2301,13 @@ impl QuireSession {
                 check_page(total)?;
                 let end = start_page.saturating_add(sample_count - 1).min(total);
                 test_imp.page_range = Some(format!("{start_page}-{end}"));
-                crate::impose::render::impose_test_print(&loaded, None, &test_imp, caliper_mm)?
+                crate::impose::render::impose_test_print(&loaded, &test_imp, caliper_mm)?
             } else {
-                let loaded = self.load_book_pdf(volume_id)?;
+                let loaded = self.ensure_loaded_pdf(volume_id)?;
                 check_page(loaded.page_count())?;
                 return Ok(PrintExport {
-                    bytes: crate::pdf::extract_pdf_pages_with_warnings(
-                        loaded,
+                    bytes: crate::pdf::extract_pdf_pages_from_loaded(
+                        &loaded,
                         &[page_1based],
                         &mut warnings,
                     )?,

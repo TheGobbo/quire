@@ -3,10 +3,12 @@ mod duplex;
 pub mod fold;
 pub mod geometry;
 mod packing;
+pub(crate) mod pdf_writer;
 mod placement;
 pub mod plan;
 mod preflight;
 pub mod render;
+pub(crate) mod resources;
 mod sewing;
 
 pub(crate) use crate::model::MM_TO_PT;

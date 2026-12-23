@@ -1,7 +1,10 @@
-use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
+#[cfg(test)]
+use std::collections::VecDeque;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
+use std::io::Write as IoWrite;
 
-use lopdf::{Dictionary, Document, Object, ObjectId, Stream};
+use lopdf::{Dictionary, Document, Object, ObjectId};
 
 use crate::diagnostics::{StructuredWarning, WarningDetail};
 use crate::error::{RangeViolation, SessionError};
@@ -10,14 +13,19 @@ use crate::model::{
     SewingMarkStyle, SewingMarksMode, SignaturePlan,
 };
 use crate::pdf::{
-    ImposeError, LoadedPdf, SourceObjects, VisiblePage, annotations::collect_printable_annots,
-    contents::page_stream, load_pdf_for_imposition, page_resources, preferences::PrintFile,
-    reparent_and_prune_catalog,
+    ImposeError, LoadedPdf, SourceObjects, VisiblePage,
+    annotations::collect_printable_annots,
+    contents::{PageStreamBytes, page_stream_borrowed},
+    load_pdf_for_imposition,
+    preferences::PrintFile,
+    reparent_catalog_in_overlay, resolve_page_resources_for_overlay,
 };
+#[cfg(test)]
 use crate::policy::PAGE_TREE_DEPTH;
 
 use super::fold::{SheetSide, sides_for_print};
 use super::geometry::{MarkLine, SourceFit, compute_sheet_marks_mm};
+use super::pdf_writer::{PdfOverlay, fast_compressed_stream};
 use super::placement::PlacementGrid;
 use super::plan::{checked_signature_plan, imposition_plan_structured_warnings};
 use super::preflight::{
@@ -101,34 +109,42 @@ pub fn impose_pdf_with_options(
 }
 
 /// Imposes a pre-loaded PDF (`load_pdf_for_imposition`) for all signatures or a single
-/// 1-based `signature_index`.
+/// 1-based `signature_index` using the zero-clone streaming 64-bit PDF writer.
 pub fn impose_loaded_pdf_with_options(
     loaded: &LoadedPdf,
     spec: &ImpositionSpec,
     paper_caliper_mm: f64,
     signature_index: Option<usize>,
 ) -> Result<ImposedResult, ImposeError> {
-    ImpositionJob::new(loaded, spec, paper_caliper_mm)?.render(None, signature_index)
+    ImpositionJob::new(loaded, spec, paper_caliper_mm)?.render(signature_index)
 }
 
-/// Imposes an owned pre-loaded PDF without cloning `loaded.doc` when all pages are needed.
+/// Imposes a pre-loaded PDF directly into any `impl Write` (e.g., `BufWriter<File>` on native)
+/// without cloning `loaded.doc` or buffering the full output PDF in RAM.
+pub(crate) fn impose_loaded_pdf_to_writer<W: IoWrite>(
+    loaded: &LoadedPdf,
+    spec: &ImpositionSpec,
+    paper_caliper_mm: f64,
+    signature_index: Option<usize>,
+    out: &mut W,
+) -> Result<ImposedResult, ImposeError> {
+    ImpositionJob::new(loaded, spec, paper_caliper_mm)?.render_to_writer(signature_index, out)
+}
+
+/// Imposes an owned pre-loaded PDF without cloning `loaded.doc`.
 pub(crate) fn impose_owned_pdf_with_options(
     loaded: LoadedPdf,
     spec: &ImpositionSpec,
     paper_caliper_mm: f64,
     signature_index: Option<usize>,
 ) -> Result<ImposedResult, ImposeError> {
-    let mut loaded = loaded;
-    let doc = std::mem::take(&mut loaded.doc);
-    ImpositionJob::new(&loaded, spec, paper_caliper_mm)?.render(Some(doc), signature_index)
+    ImpositionJob::new(&loaded, spec, paper_caliper_mm)?.render(signature_index)
 }
 
 /// Imposes a test print, whose `spec` the session rewrote for one sample sheet.
-/// Its file records that it is a test print. `owned_doc` is `loaded`'s document
-/// when the caller can give it up, which saves a copy.
+/// Its file records that it is a test print.
 pub(crate) fn impose_test_print(
     loaded: &LoadedPdf,
-    owned_doc: Option<Document>,
     spec: &ImpositionSpec,
     paper_caliper_mm: f64,
 ) -> Result<ImposedResult, ImposeError> {
@@ -136,9 +152,10 @@ pub(crate) fn impose_test_print(
         test_print: true,
         ..ImpositionJob::new(loaded, spec, paper_caliper_mm)?
     };
-    job.render(owned_doc, None)
+    job.render(None)
 }
 
+#[cfg(test)]
 fn push_object_refs(
     obj: &Object,
     queue: &mut VecDeque<ObjectId>,
@@ -190,6 +207,7 @@ fn push_object_refs(
 /// (omitting `/Kids`, `/P`, `/Pages`, `/Page`, and action/destination links so sibling widgets on
 /// excluded pages are never pulled in) while retaining `/F` (including indirect `/F` refs) and
 /// inheritable widget attributes needed for printing.
+#[cfg(test)]
 fn clone_annot_parent_chain(
     src: &Document,
     dst: &mut Document,
@@ -257,6 +275,7 @@ fn clone_annot_parent_chain(
 /// Clones only the catalog, trailer metadata, referenced pages, their inherited `/Parent`
 /// dictionaries (without `/Kids`), and every indirect object reachable from them so single-
 /// signature and partial-range exports do not duplicate every unreferenced image in a large PDF.
+#[cfg(test)]
 fn clone_doc_for_pages(src: &Document, keep_page_ids: &[ObjectId]) -> Document {
     let mut dst = Document::with_version(&src.version);
     dst.trailer = src.trailer.clone();
@@ -493,36 +512,78 @@ impl<'a> ImpositionJob<'a> {
         self.plan.sheets_per_sig.len().max(1)
     }
 
-    /// A ZIP has one paper choice, cut and binding. Accumulate placement findings
-    /// while streaming its members so a good fit in one cannot hide a poor fit in another.
-    pub(crate) fn render_signatures(
+    /// Streams each signature directly into a caller-provided writer (e.g. a `ZipWriter<File>` on
+    /// disk) with zero per-signature output buffering in RAM.
+    pub(crate) fn render_signatures_streaming(
         &self,
-        mut write: impl FnMut(usize, Vec<u8>, Vec<StructuredWarning>) -> Result<(), SessionError>,
+        mut write_member: impl FnMut(
+            usize,
+            Vec<StructuredWarning>,
+            &dyn Fn(&mut dyn IoWrite) -> Result<(), ImposeError>,
+        ) -> Result<(), SessionError>,
     ) -> Result<Vec<StructuredWarning>, SessionError> {
         let mut checks = PlacementChecks::new(&self.plan, self.paper_caliper_mm, self.source);
         for signature in 1..=self.signature_count() {
-            let sheets = render_sheets(self, None, Some(signature), &mut checks)?;
+            // Prepare overlay & placement checks before opening the ZIP entry so hidden-page
+            // errors abort cleanly without writing a partial member.
+            let prepared =
+                prepare_sheets_overlay(self, SheetSelection::Signature(signature), &mut checks)?;
             if checks.has_hidden_pages() {
                 ensure_pages_visible(&checks.warnings(self.spec))?;
             }
-            write(signature, sheets.pdf_bytes, sheets.page_warnings)?;
+            let version = &self.loaded.doc.version;
+            let write_pdf = |out: &mut dyn IoWrite| -> Result<(), ImposeError> {
+                prepared
+                    .overlay
+                    .write_to(&prepared.trailer, version, &mut { out })
+            };
+            write_member(signature, prepared.page_warnings, &write_pdf)?;
         }
         Ok(self.delivery_warnings(None, &checks))
     }
 
-    fn render(
-        self,
-        owned_doc: Option<Document>,
-        signature_index: Option<usize>,
-    ) -> Result<ImposedResult, ImposeError> {
+    fn render(self, signature_index: Option<usize>) -> Result<ImposedResult, ImposeError> {
         let mut checks = PlacementChecks::new(&self.plan, self.paper_caliper_mm, self.source);
-        let sheets = render_sheets(&self, owned_doc, signature_index, &mut checks)?;
+        let selection = match signature_index {
+            Some(sig) => SheetSelection::Signature(sig),
+            None => SheetSelection::All,
+        };
+        let sheets = render_sheets_vec(&self, selection, &mut checks)?;
         let mut structured_warnings = self.delivery_warnings(signature_index, &checks);
         structured_warnings.extend(sheets.page_warnings);
         Ok(ImposedResult {
             pdf_bytes: sheets.pdf_bytes,
             plan: self.plan,
             output_pdf_pages: sheets.output_pdf_pages,
+            scale_factor: checks.scale(),
+            warnings: structured_warnings
+                .iter()
+                .map(|w| w.message.clone())
+                .collect(),
+            structured_warnings,
+        })
+    }
+
+    fn render_to_writer<W: IoWrite>(
+        self,
+        signature_index: Option<usize>,
+        out: &mut W,
+    ) -> Result<ImposedResult, ImposeError> {
+        let mut checks = PlacementChecks::new(&self.plan, self.paper_caliper_mm, self.source);
+        let selection = match signature_index {
+            Some(sig) => SheetSelection::Signature(sig),
+            None => SheetSelection::All,
+        };
+        let prepared = prepare_sheets_overlay(&self, selection, &mut checks)?;
+        prepared
+            .overlay
+            .write_to(&prepared.trailer, &self.loaded.doc.version, out)?;
+        let mut structured_warnings = self.delivery_warnings(signature_index, &checks);
+        structured_warnings.extend(prepared.page_warnings);
+        Ok(ImposedResult {
+            pdf_bytes: Vec::new(),
+            plan: self.plan,
+            output_pdf_pages: prepared.output_pdf_pages,
             scale_factor: checks.scale(),
             warnings: structured_warnings
                 .iter()
@@ -600,33 +661,70 @@ impl<'a> ImpositionJob<'a> {
     }
 }
 
+#[derive(Clone, Copy)]
+enum SheetSelection {
+    All,
+    Signature(usize),
+}
+
 struct RenderedSheets {
     pdf_bytes: Vec<u8>,
     output_pdf_pages: usize,
     page_warnings: Vec<StructuredWarning>,
 }
 
-fn render_sheets(
+struct PreparedOverlay<'a> {
+    overlay: PdfOverlay<'a>,
+    trailer: Dictionary,
+    output_pdf_pages: usize,
+    page_warnings: Vec<StructuredWarning>,
+}
+
+fn render_sheets_vec(
     job: &ImpositionJob<'_>,
-    owned_doc: Option<Document>,
-    signature_index: Option<usize>,
+    selection: SheetSelection,
     checks: &mut PlacementChecks,
 ) -> Result<RenderedSheets, ImposeError> {
+    let prepared = prepare_sheets_overlay(job, selection, checks)?;
+    let num_sigs = job.signature_count();
+    let est_cap = match selection {
+        SheetSelection::Signature(_) => (job.loaded.raw_len / num_sigs.max(1)).max(16_384),
+        SheetSelection::All => job.loaded.raw_len + prepared.output_pdf_pages * 512,
+    };
+    let mut out = Vec::with_capacity(est_cap);
+    prepared
+        .overlay
+        .write_to(&prepared.trailer, &job.loaded.doc.version, &mut out)?;
+    Ok(RenderedSheets {
+        pdf_bytes: out,
+        output_pdf_pages: prepared.output_pdf_pages,
+        page_warnings: prepared.page_warnings,
+    })
+}
+
+fn prepare_sheets_overlay<'a>(
+    job: &ImpositionJob<'a>,
+    selection: SheetSelection,
+    checks: &mut PlacementChecks,
+) -> Result<PreparedOverlay<'a>, ImposeError> {
     let loaded = job.loaded;
     let spec = job.spec;
     let paper_caliper_mm = job.paper_caliper_mm;
     let all_source_page_ids = &loaded.all_source_page_ids;
     let plan = &job.plan;
     let num_sigs = job.signature_count();
+    let signature_index = match selection {
+        SheetSelection::Signature(sig) => Some(sig),
+        SheetSelection::All => None,
+    };
     validate_signature_index_range(num_sigs, signature_index)
         .map_err(|violation| ImposeError::InvalidOption(violation.to_string()))?;
 
     let sides = sides_for_print(plan, spec, signature_index);
 
-    // 1. Convert each unique referenced source /Page into a Form XObject in-place (preserving shared font/image refs).
-    // When exporting a single signature, only convert the source pages that actually appear on its sheets.
+    // 1. Identify unique source pages referenced by the selected sides.
     let referenced_src_indices: Vec<usize> = if plan.source_page_indices.is_some()
-        || signature_index.is_some()
+        || !matches!(selection, SheetSelection::All)
         || !spec.duplex_mode.prints_side(true)
         || !spec.duplex_mode.prints_side(false)
     {
@@ -643,27 +741,24 @@ fn render_sheets(
         (0..plan.logical_pages).collect()
     };
 
-    let mut doc = if let Some(owned) = owned_doc {
-        owned
-    } else if referenced_src_indices.len() < all_source_page_ids.len() {
-        let keep_page_ids: Vec<ObjectId> = referenced_src_indices
-            .iter()
-            .map(|&idx| all_source_page_ids[idx])
-            .collect();
-        clone_doc_for_pages(&loaded.doc, &keep_page_ids)
-    } else {
-        loaded.doc.clone()
-    };
+    let is_subset = referenced_src_indices.len() < all_source_page_ids.len();
+    let doc = &loaded.doc;
+    let mut overlay = PdfOverlay::new(doc);
+    let mut hoisted_parent_resources: HashMap<ObjectId, ObjectId> = HashMap::new();
     let mut page_warnings = loaded.document_damage.clone();
     let mut forms_by_source: BTreeMap<usize, FormPage> = BTreeMap::new();
     for src_idx in referenced_src_indices {
         if let std::collections::btree_map::Entry::Vacant(e) = forms_by_source.entry(src_idx) {
             let page_id = all_source_page_ids[src_idx];
-            page_warnings.extend(loaded.page_warning(&doc, page_id, src_idx + 1));
-            e.insert(page_to_form_xobject(
-                &mut doc,
+            page_warnings.extend(loaded.page_warning(doc, page_id, src_idx + 1));
+            e.insert(page_to_form_xobject_in_overlay(
+                doc,
+                &mut overlay,
+                &mut hoisted_parent_resources,
                 page_id,
                 src_idx + 1,
+                is_subset,
+                &loaded.shared_resource_ids,
                 &loaded.source_objects,
                 &mut page_warnings,
             )?);
@@ -677,13 +772,10 @@ fn render_sheets(
     let cell_w = grid.cell_w * MM_TO_PT;
     let cell_h = grid.cell_h * MM_TO_PT;
 
-    // 2. Create fresh root /Pages tree and attach new output sheet sides.
-    let pages_root_id = doc.new_object_id();
+    // 2. Create fresh root /Pages tree and attach new output sheet sides in overlay.
+    let pages_root_id = overlay.new_object_id();
     let mut new_page_ids: Vec<ObjectId> = Vec::with_capacity(sides.len());
 
-    // Marks on every sheet (including blank sides, page_range subsets, and single-signature
-    // exports) follow the document's modal page size computed once on `LoadedPdf`, matching
-    // `inspect_pdf` and the Studio preview without rescanning pages per signature.
     let reference_mm = job.source.nominal;
     let (ref_placed_w, ref_placed_h) = SourceFit::new(spec, reference_mm, false).placed_mm();
 
@@ -691,8 +783,6 @@ fn render_sheets(
         let mut xobjects = Dictionary::new();
         let mut ops = String::with_capacity(512);
 
-        // Each side's translation acts in its own upright reading frame
-        // (+X right, +Y up when viewing that side upright).
         let rotate_180 = spec.side_needs_180_rotation(side.is_back);
         let (off_x, off_y) = spec.side_offset_mm(side.is_back);
         let (off_x, off_y) = (off_x * MM_TO_PT, off_y * MM_TO_PT);
@@ -715,7 +805,6 @@ fn render_sheets(
             };
             let f = &forms_by_source[&src_idx];
 
-            // Keep /PL and /PR names for Folio (preserves clean readability and test compatibility).
             let xobj_name = if spec.format == ImpositionFormat::Folio {
                 if cell.col == 0 {
                     "PL".to_string()
@@ -740,8 +829,6 @@ fn render_sheets(
             let clip_x = placed.clip_x * MM_TO_PT;
             let clip_y = placed.clip_y * MM_TO_PT;
             let [a, b, c, d, tx, ty] = placement_matrix(turns, scale * f.source.unit, w, h);
-            // Decimal Display preserves nonzero coefficients at every scale.
-            // Fixed precision can round a large source's transform to zero.
             let _ = writeln!(
                 ops,
                 "q {clip_x:.4} {clip_y:.4} {cell_w:.4} {cell_h:.4} re W n {a} {b} {c} {d} {} {} cm /{xobj_name} Do Q",
@@ -750,8 +837,6 @@ fn render_sheets(
             );
         }
 
-        // Vector print marks (fold ticks, trim corner ticks, spine bounds, stepped collation, sewing stations).
-        // Use reference placed dimensions (`ref_placed_w/h`) so mixed-page-size PDFs keep consistent marks.
         draw_print_marks(
             &mut ops,
             &job.guides.spec,
@@ -763,9 +848,8 @@ fn render_sheets(
 
         ops.push_str("Q\n");
 
-        let mut content_stream = Stream::new(Dictionary::new(), ops.into_bytes());
-        let _ = content_stream.compress();
-        let content_id = doc.add_object(Object::Stream(content_stream));
+        let content_stream = fast_compressed_stream(Dictionary::new(), ops.into_bytes());
+        let content_id = overlay.add_object(Object::Stream(content_stream));
 
         let mut resources = Dictionary::new();
         if !xobjects.is_empty() {
@@ -787,7 +871,7 @@ fn render_sheets(
         page_dict.set("Resources", Object::Dictionary(resources));
         page_dict.set("Contents", Object::Reference(content_id));
 
-        let new_page_id = doc.add_object(Object::Dictionary(page_dict));
+        let new_page_id = overlay.add_object(Object::Dictionary(page_dict));
         new_page_ids.push(new_page_id);
     }
 
@@ -804,13 +888,11 @@ fn render_sheets(
         ),
     );
     pages_dict.set("Count", Object::Integer(new_page_ids.len() as i64));
-    doc.objects
-        .insert(pages_root_id, Object::Dictionary(pages_dict));
+    overlay.insert(pages_root_id, Object::Dictionary(pages_dict));
 
-    // Update catalog to point to our new imposed page tree and drop stale un-imposed outlines,
-    // destinations, actions, and AcroForm references so orphaned source pages are pruned cleanly.
-    reparent_and_prune_catalog(
-        &mut doc,
+    let mut trailer = reparent_catalog_in_overlay(
+        &mut overlay,
+        doc,
         pages_root_id,
         crate::pdf::preferences::for_print(
             (spec.duplex_mode == DuplexMode::Duplex).then_some(spec.flip_edge),
@@ -818,12 +900,8 @@ fn render_sheets(
         ),
     )?;
 
-    // Prune orphaned source /Page dictionaries and compact sparse object IDs so downstream
-    // validators (Ghostscript, qpdf 12) accept partial/signature exports cleanly.
-    doc.prune_objects();
-    doc.renumber_objects();
-    crate::pdf::preferences::record_settings(
-        &mut doc,
+    // Record settings keywords in `/Info /Keywords` via overlay without cloning `doc`.
+    let keywords = crate::pdf::preferences::settings_keywords_object(
         spec,
         &PrintFile::Sheets {
             test_print: job.test_print,
@@ -831,16 +909,26 @@ fn render_sheets(
             caliper_mm: paper_caliper_mm,
         },
     );
-
-    let mut out = Vec::with_capacity(if signature_index.is_some() {
-        (loaded.raw_len / num_sigs.max(1)).max(16_384)
+    let info_ref = trailer.get(b"Info").and_then(Object::as_reference).ok();
+    if let Some(id) = info_ref
+        && let Ok(existing_info) = doc.get_dictionary(id)
+    {
+        let mut info = existing_info.clone();
+        info.set("Keywords", keywords);
+        let new_info_id = overlay.add_object(Object::Dictionary(info));
+        trailer.set("Info", Object::Reference(new_info_id));
+    } else if let Ok(Object::Dictionary(info)) = trailer.get_mut(b"Info") {
+        info.set("Keywords", keywords);
     } else {
-        loaded.raw_len + sides.len() * 512
-    });
-    doc.save_to(&mut out)?;
+        let mut info = Dictionary::new();
+        info.set("Keywords", keywords);
+        let new_info_id = overlay.add_object(Object::Dictionary(info));
+        trailer.set("Info", Object::Reference(new_info_id));
+    }
 
-    Ok(RenderedSheets {
-        pdf_bytes: out,
+    Ok(PreparedOverlay {
+        overlay,
+        trailer,
         output_pdf_pages: new_page_ids.len(),
         page_warnings,
     })
@@ -1009,24 +1097,34 @@ fn pdf_coordinates<const N: usize>(values: [f64; N]) -> Object {
     )
 }
 
-fn page_to_form_xobject(
-    doc: &mut Document,
+#[allow(clippy::too_many_arguments)]
+fn page_to_form_xobject_in_overlay<'a>(
+    doc: &'a Document,
+    overlay: &mut PdfOverlay<'a>,
+    hoisted_parent_resources: &mut HashMap<ObjectId, ObjectId>,
     page_id: ObjectId,
     page_num_1based: usize,
+    is_subset: bool,
+    shared_resource_ids: &HashSet<ObjectId>,
     objects: &SourceObjects,
     warnings: &mut Vec<StructuredWarning>,
 ) -> Result<FormPage, ImposeError> {
     let source = VisiblePage::resolve(doc, page_id)?;
-    let resources =
-        page_resources(doc, page_id)?.unwrap_or_else(|| Object::Dictionary(Dictionary::new()));
+    let resources = resolve_page_resources_for_overlay(
+        doc,
+        overlay,
+        hoisted_parent_resources,
+        page_id,
+        is_subset,
+        shared_resource_ids,
+        objects,
+    )?;
     let page_group = doc
         .get_dictionary(page_id)
         .ok()
         .and_then(|d| d.get(b"Group").ok())
         .cloned();
 
-    // Keep the form and its origin in the source coordinate system. Folding
-    // /UserUnit into an f32 translation loses entire pages at large origins.
     let [x0, y0, x1, y1] = source.bounds;
     let matrix = match source.rotation {
         90 => [0.0, -1.0, 1.0, 0.0, -y0, x1],
@@ -1035,13 +1133,15 @@ fn page_to_form_xobject(
         _ => [1.0, 0.0, 0.0, 1.0, -x0, -y0],
     };
 
-    let mut form_stream = page_stream(doc, page_id, page_num_1based, objects, warnings)?;
+    let form_stream = page_stream_borrowed(doc, page_id, page_num_1based, objects, warnings)?;
 
     let bbox_arr = pdf_coordinates(source.bounds);
     let is_identity = matrix == [1., 0., 0., 1., 0., 0.];
 
+    let mut alloc = |obj: Object| overlay.add_object(obj);
     let printable_annots = collect_printable_annots(
         doc,
+        &mut alloc,
         page_id,
         page_num_1based,
         source.rotation,
@@ -1050,39 +1150,60 @@ fn page_to_form_xobject(
         warnings,
     );
 
-    form_stream
-        .dict
-        .set("Type", Object::Name(b"XObject".to_vec()));
-    form_stream
-        .dict
-        .set("Subtype", Object::Name(b"Form".to_vec()));
-    form_stream.dict.set("FormType", Object::Integer(1));
-    form_stream.dict.set("BBox", bbox_arr.clone());
-    form_stream.dict.set("Resources", resources);
-    form_stream
-        .dict
-        .set("Length", Object::Integer(form_stream.content.len() as i64));
+    let add_base_form = |overlay: &mut PdfOverlay<'a>,
+                         form_stream: PageStreamBytes<'a>,
+                         attach_matrix_and_group: bool|
+     -> ObjectId {
+        match form_stream {
+            PageStreamBytes::Borrowed { mut dict, content } => {
+                dict.set("Type", Object::Name(b"XObject".to_vec()));
+                dict.set("Subtype", Object::Name(b"Form".to_vec()));
+                dict.set("FormType", Object::Integer(1));
+                dict.set("BBox", bbox_arr.clone());
+                dict.set("Resources", resources.clone());
+                dict.set("Length", Object::Integer(content.len() as i64));
+                if attach_matrix_and_group {
+                    if !is_identity {
+                        dict.set("Matrix", pdf_coordinates(matrix));
+                    }
+                    if let Some(ref group) = page_group {
+                        dict.set("Group", group.clone());
+                    }
+                }
+                overlay.add_borrowed_stream(dict, content)
+            }
+            PageStreamBytes::Owned(mut st) => {
+                st.dict.set("Type", Object::Name(b"XObject".to_vec()));
+                st.dict.set("Subtype", Object::Name(b"Form".to_vec()));
+                st.dict.set("FormType", Object::Integer(1));
+                st.dict.set("BBox", bbox_arr.clone());
+                st.dict.set("Resources", resources.clone());
+                st.dict
+                    .set("Length", Object::Integer(st.content.len() as i64));
+                if attach_matrix_and_group {
+                    if !is_identity {
+                        st.dict.set("Matrix", pdf_coordinates(matrix));
+                    }
+                    if let Some(ref group) = page_group {
+                        st.dict.set("Group", group.clone());
+                    }
+                }
+                overlay.add_object(Object::Stream(st))
+            }
+        }
+    };
 
     let xobj_id = if printable_annots.is_empty() {
-        if !is_identity {
-            form_stream.dict.set("Matrix", pdf_coordinates(matrix));
-        }
-        if let Some(group) = page_group {
-            form_stream.dict.set("Group", group);
-        }
-        doc.add_object(Object::Stream(form_stream))
+        add_base_form(overlay, form_stream, true)
     } else {
-        // Isolate base page content in its own Form XObject and layer flattened printable
-        // annotation appearances above it inside a wrapper Form XObject with the page matrix/clip.
-        let base_id = doc.add_object(Object::Stream(form_stream));
+        let base_id = add_base_form(overlay, form_stream, false);
         let mut xobjs = Dictionary::new();
         xobjs.set("QBase", Object::Reference(base_id));
         let mut ops = String::from("q /QBase Do Q\n");
         let mut wrapper_res = Dictionary::new();
         wrapper_res.set("XObject", Object::Dictionary(xobjs));
         printable_annots.paint(doc, &mut wrapper_res, &mut ops)?;
-        let mut wrapper = Stream::new(Dictionary::new(), ops.into_bytes());
-        let _ = wrapper.compress();
+        let mut wrapper = fast_compressed_stream(Dictionary::new(), ops.into_bytes());
         wrapper.dict.set("Type", Object::Name(b"XObject".to_vec()));
         wrapper.dict.set("Subtype", Object::Name(b"Form".to_vec()));
         wrapper.dict.set("FormType", Object::Integer(1));
@@ -1099,7 +1220,7 @@ fn page_to_form_xobject(
         wrapper
             .dict
             .set("Length", Object::Integer(wrapper.content.len() as i64));
-        doc.add_object(Object::Stream(wrapper))
+        overlay.add_object(Object::Stream(wrapper))
     };
 
     Ok(FormPage { xobj_id, source })
@@ -1446,5 +1567,76 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn single_signature_prunes_shared_pages_resources() {
+        // Construct a 16-page PDF where all 16 large image streams sit in ONE inherited
+        // `/Pages /Resources /XObject` dictionary, and each page references only `/Im{i}`.
+        let mut doc = Document::with_version("1.5");
+        let pages_id = doc.new_object_id();
+        let mut xobjects = Dictionary::new();
+        let mut page_ids = Vec::with_capacity(16);
+        for i in 1..=16usize {
+            let img_payload = vec![i as u8; 8 * 1024];
+            let img_id = doc.add_object(Object::Stream(Stream::new(
+                dictionary! {
+                    "Type" => "XObject",
+                    "Subtype" => "Image",
+                    "Width" => 64,
+                    "Height" => 42,
+                    "ColorSpace" => "DeviceRGB",
+                    "BitsPerComponent" => 8,
+                },
+                img_payload,
+            )));
+            xobjects.set(format!("Im{i}"), Object::Reference(img_id));
+            let content_id = doc.add_object(Object::Stream(Stream::new(
+                Dictionary::new(),
+                format!("q 100 0 0 100 0 0 cm /Im{i} Do Q\n").into_bytes(),
+            )));
+            let page_id = doc.add_object(Object::Dictionary(dictionary! {
+                "Type" => "Page",
+                "Parent" => Object::Reference(pages_id),
+                "MediaBox" => vec![0.into(), 0.into(), 420.into(), 595.into()],
+                "Contents" => Object::Reference(content_id),
+            }));
+            page_ids.push(page_id);
+        }
+        doc.objects.insert(
+            pages_id,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Kids" => Object::Array(page_ids.iter().copied().map(Object::Reference).collect()),
+                "Count" => 16,
+                "Resources" => dictionary! { "XObject" => Object::Dictionary(xobjects) },
+            }),
+        );
+        let catalog_id = doc.add_object(Object::Dictionary(dictionary! {
+            "Type" => "Catalog",
+            "Pages" => Object::Reference(pages_id),
+        }));
+        doc.trailer.set("Root", Object::Reference(catalog_id));
+
+        let mut raw_pdf = Vec::new();
+        doc.save_to(&mut raw_pdf).unwrap();
+        let loaded = load_pdf_for_imposition(&raw_pdf).unwrap();
+        let spec = ImpositionSpec {
+            sheets_per_signature: 1, // 4 pages per signature -> 4 signatures
+            balance_signatures: false,
+            ..ImpositionSpec::default()
+        };
+        let sig1 =
+            impose_loaded_pdf_with_options(&loaded, &spec, DEFAULT_PAPER_CALIPER_MM, Some(1))
+                .unwrap();
+        // Signature 1 holds 4 of 16 pages (~32 KiB of images), never all 16 (~128 KiB).
+        assert!(
+            sig1.pdf_bytes.len() < 64 * 1024,
+            "shared /Pages /Resources must be pruned per signature, got {} bytes (source {} bytes)",
+            sig1.pdf_bytes.len(),
+            raw_pdf.len()
+        );
+        let parsed = Document::load_mem(&sig1.pdf_bytes).expect("valid signature 1 PDF");
+        assert_eq!(parsed.get_pages().len(), 2);
     }
 }

@@ -10,7 +10,7 @@ use super::{
     resolve_name_obj,
 };
 use crate::diagnostics::StructuredWarning;
-use lopdf::{Dictionary, Document, Object, ObjectId, Stream};
+use lopdf::{Dictionary, Document, Object, ObjectId};
 
 #[derive(Default)]
 pub(crate) struct Appearances(Vec<FlattenedAnnot>);
@@ -84,8 +84,10 @@ fn appearance_transform(doc: &Document, form: &Dictionary) -> Option<[f64; 6]> {
     Some(matrix)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn placed_appearance(
-    doc: &mut Document,
+    doc: &Document,
+    alloc: &mut impl FnMut(Object) -> ObjectId,
     source: &Object,
     resources: &Object,
     rect: [f64; 4],
@@ -120,7 +122,7 @@ fn placed_appearance(
         if !has_resources {
             form.dict.set("Resources", resources.clone());
         }
-        doc.add_object(form)
+        alloc(form.into())
     };
     Some(FlattenedAnnot {
         ap_id,
@@ -233,8 +235,62 @@ fn field_attribute<'a, T>(
     }
 }
 
+/// Collects the indirect `/AP /N` appearance stream `ObjectId`s of printable annotations on
+/// `page_id` so shared `/Resources` pruning scans their streams before building pruned resources.
+pub(crate) fn collect_annot_ap_stream_ids(
+    doc: &Document,
+    page_id: ObjectId,
+    objects: &SourceObjects,
+) -> Vec<ObjectId> {
+    let ids = &objects.ids;
+    let Some(annots_obj) = doc
+        .get_dictionary(page_id)
+        .ok()
+        .and_then(|d| d.get(b"Annots").ok())
+    else {
+        return Vec::new();
+    };
+    let annot_items = match annots_obj {
+        Object::Array(items) => items.as_slice(),
+        Object::Reference(r) if ids.contains(r) => {
+            match doc.get_object(*r).and_then(Object::as_array) {
+                Ok(items) => items.as_slice(),
+                Err(_) => return Vec::new(),
+            }
+        }
+        _ => return Vec::new(),
+    };
+    let mut ap_ids = Vec::new();
+    for item in annot_items {
+        let annot_dict = match item {
+            Object::Dictionary(d) => d,
+            Object::Reference(r) if ids.contains(r) => match doc.get_dictionary(*r) {
+                Ok(d) => d,
+                Err(_) => continue,
+            },
+            _ => continue,
+        };
+        let flags = field_attribute(doc, annot_dict, ids, |field| {
+            resolve_int_obj(doc, field.get(b"F").ok()?, ids)
+        })
+        .unwrap_or(0);
+        if (flags & 4) == 0 || (flags & 2) != 0 {
+            continue;
+        }
+        if let Some(NormalAppearance::Form(form_obj)) = normal_appearance(doc, annot_dict, ids)
+            && let Ok((Some(ap_id), Object::Stream(st))) = doc.dereference(&form_obj)
+            && non_null_entry(doc, &st.dict, b"Resources").is_none()
+        {
+            ap_ids.push(ap_id);
+        }
+    }
+    ap_ids
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn collect_printable_annots(
-    doc: &mut Document,
+    doc: &Document,
+    alloc: &mut impl FnMut(Object) -> ObjectId,
     page_id: ObjectId,
     page_num_1based: usize,
     rotation: i64,
@@ -311,6 +367,7 @@ pub(crate) fn collect_printable_annots(
             Some(NormalAppearance::Form(form)) => {
                 if let Some(appearance) = placed_appearance(
                     doc,
+                    alloc,
                     &form,
                     page_resources,
                     rect,
@@ -367,39 +424,4 @@ fn resource_group(
         Ok(obj) => dictionary(doc, obj),
         Err(_) => Ok(Dictionary::new()),
     }
-}
-
-pub(super) fn flatten_sample(
-    doc: &mut Document,
-    page: ObjectId,
-    number: usize,
-    resources: Option<&Object>,
-    objects: &SourceObjects,
-    warnings: &mut Vec<StructuredWarning>,
-) -> Result<(), ImposeError> {
-    let empty = Object::Dictionary(Dictionary::new());
-    let resources = resources.unwrap_or(&empty);
-    let rotation = super::resolve_page_rotate(doc, page)?;
-    let annots =
-        collect_printable_annots(doc, page, number, rotation, resources, objects, warnings);
-    if annots.is_empty() {
-        return Ok(());
-    }
-
-    let mut resources = dictionary(doc, resources)?;
-    // Restore the initial transform and clip before drawing the annotations.
-    // Stream boundaries do not reset the graphics state.
-    let mut overlay = String::from("\nQ\n");
-    annots.paint(doc, &mut resources, &mut overlay)?;
-
-    let mut streams = vec![doc.add_object(Stream::new(Dictionary::new(), b"q\n".to_vec()))];
-    streams.extend(doc.get_page_contents(page));
-    streams.push(doc.add_object(Stream::new(Dictionary::new(), overlay.into_bytes())));
-    let page = doc.get_dictionary_mut(page)?;
-    page.set("Resources", resources);
-    page.set(
-        "Contents",
-        Object::Array(streams.into_iter().map(Object::Reference).collect()),
-    );
-    Ok(())
 }

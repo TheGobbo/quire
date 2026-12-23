@@ -59,11 +59,16 @@ pub(crate) enum PrintFile {
     Calibration,
 }
 
+/// Builds the `/Info /Keywords` PDF string object recording print settings.
+pub(crate) fn settings_keywords_object(spec: &ImpositionSpec, file: &PrintFile) -> Object {
+    Object::string_literal(settings_keywords(spec, file))
+}
+
 /// Records the settings behind a print file in `/Info /Keywords`, so a file found
 /// later says how it was made. A source's own keywords are replaced; every other
 /// document information entry, such as its title and author, stays as it was.
 pub(crate) fn record_settings(doc: &mut Document, spec: &ImpositionSpec, file: &PrintFile) {
-    let keywords = Object::string_literal(settings_keywords(spec, file));
+    let keywords = settings_keywords_object(spec, file);
     let info_id = doc.trailer.get(b"Info").and_then(Object::as_reference).ok();
     if let Some(id) = info_id
         && let Ok(info) = doc.get_dictionary_mut(id)

@@ -35,6 +35,7 @@ regex = "1.13.2"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 rayon = "1"
+lopdf = { workspace = true, features = ["rayon"] }
 
 [dev-dependencies]
 quire-core = { path = ".", features = ["testkit"] }

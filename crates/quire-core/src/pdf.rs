@@ -2,9 +2,9 @@ pub(crate) mod annotations;
 pub(crate) mod contents;
 pub(crate) mod preferences;
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
-use lopdf::{Dictionary, Document, Object, ObjectId};
+use lopdf::{Dictionary, Document, Object, ObjectId, Stream};
 use thiserror::Error;
 
 use crate::diagnostics::{StructuredWarning, WarningCode};
@@ -209,11 +209,30 @@ impl PageSizeRange {
 /// and inherited `/Rotate`, reads `/Info` metadata and `/ViewerPreferences /Direction`, and
 /// surfaces non-fatal notices (such as mixed page sizes or damaged/truncated streams).
 pub fn inspect_pdf(bytes: &[u8], filename: Option<&str>) -> Result<InspectedPdf, ImposeError> {
-    if bytes.len() > MAX_SOURCE_PDF_BYTES {
+    inspect_pdf_with_limit(bytes, filename, MAX_SOURCE_PDF_BYTES).map(|(inspected, _)| inspected)
+}
+
+/// Inspects a PDF AND returns a ready-to-impose [`LoadedPdf`] from the SAME single `lopdf` parse
+/// when the PDF required no repair (or `None` when repaired bytes must be parsed separately),
+/// eliminating the double full-PDF parse on `import_pdf` -> `impose_pdf`.
+pub(crate) fn inspect_pdf_and_load(
+    bytes: &[u8],
+    filename: Option<&str>,
+    max_bytes: usize,
+) -> Result<(InspectedPdf, Option<LoadedPdf>), ImposeError> {
+    inspect_pdf_with_limit(bytes, filename, max_bytes)
+}
+
+fn inspect_pdf_with_limit(
+    bytes: &[u8],
+    filename: Option<&str>,
+    max_bytes: usize,
+) -> Result<(InspectedPdf, Option<LoadedPdf>), ImposeError> {
+    if bytes.len() > max_bytes {
         let mib = (bytes.len() as f64 / (1024.0 * 1024.0) * 10.0).ceil() / 10.0;
         return Err(ImposeError::TooLarge(format!(
             "source PDF is too large ({mib:.1} MiB; maximum is {} MiB)",
-            MAX_SOURCE_PDF_BYTES / (1024 * 1024)
+            max_bytes / (1024 * 1024)
         )));
     }
     let mut doc = load_and_decrypt_pdf(bytes)?;
@@ -258,18 +277,53 @@ pub fn inspect_pdf(bytes: &[u8], filename: Option<&str>) -> Result<InspectedPdf,
         .unwrap_or_else(|| "Untitled PDF".to_string());
     let authors = meta_author.into_iter().collect();
     let page_direction = preferences::page_direction(&doc);
-    // Repair is best-effort: if re-serialization fails or grows beyond `MAX_SOURCE_PDF_BYTES`,
+    let needs_repair = tail_warning.is_some() || !contents.damage.is_empty();
+    // Repair is best-effort: if re-serialization fails or grows beyond `max_bytes`,
     // keep the original bytes so damaged PDFs remain importable with their warning.
-    let repaired_bytes = if tail_warning.is_some() || !contents.damage.is_empty() {
-        match repair_damaged_pdf_doc(&mut doc, page_ids, &contents) {
-            Ok(repaired) if repaired.len() <= MAX_SOURCE_PDF_BYTES => Some(repaired),
+    let repaired_bytes = if needs_repair {
+        match repair_damaged_pdf_doc(&mut doc, page_ids.clone(), &contents) {
+            Ok(repaired) if repaired.len() <= max_bytes => Some(repaired),
             _ => None,
         }
     } else {
         None
     };
 
-    Ok(InspectedPdf {
+    // Reuse the already-parsed `Document` directly as a ready `LoadedPdf` when intact (no repair
+    // rewrite changed the working bytes), eliminating a full second `lopdf` parse on `impose_pdf`.
+    let preloaded = if !needs_repair {
+        let original_object_ids: HashSet<ObjectId> = doc.objects.keys().copied().collect();
+        let all_source_page_ids =
+            prepare_page_contents(&mut doc, page_ids, &original_object_ids, &contents)?;
+        let source_objects = SourceObjects::capture(&doc);
+        let shared_resource_ids = collect_shared_resource_ids(&doc, &all_source_page_ids);
+        let loaded_page_sizes = if sizes.max_w > sizes.min_w || sizes.max_h > sizes.min_h {
+            page_sizes_mm.clone()
+        } else {
+            Vec::new()
+        };
+        let preserved = contents::PreservedStreams::new(&doc, &all_source_page_ids);
+        Some(LoadedPdf {
+            doc,
+            all_source_page_ids,
+            dominant_page_size_pt: Some((w, h)),
+            page_sizes_mm: loaded_page_sizes,
+            facing_margins_mm: None,
+            head_foot_clear_mm: None,
+            edge_art_pages: Vec::new(),
+            blank_pages: Vec::new(),
+            page_damage: BTreeMap::new(),
+            preserved,
+            document_damage: Vec::new(),
+            source_objects,
+            shared_resource_ids,
+            raw_len: bytes.len(),
+        })
+    } else {
+        None
+    };
+
+    let inspected = InspectedPdf {
         title,
         authors,
         page_direction,
@@ -294,7 +348,9 @@ pub fn inspect_pdf(bytes: &[u8], filename: Option<&str>) -> Result<InspectedPdf,
             .chain(mixed)
             .collect(),
         repaired_bytes,
-    })
+    };
+
+    Ok((inspected, preloaded))
 }
 
 fn prune_dangling_page_tree_kids(doc: &mut Document, existing: &HashSet<ObjectId>) {
@@ -655,7 +711,24 @@ pub struct LoadedPdf {
     preserved: contents::PreservedStreams,
     pub(crate) document_damage: Vec<StructuredWarning>,
     pub(crate) source_objects: SourceObjects,
+    /// Indirect `/Resources` object IDs referenced directly by more than one page (signals
+    /// subset/signature imposition to prune unused resources per page).
+    pub(crate) shared_resource_ids: HashSet<ObjectId>,
     pub(crate) raw_len: usize,
+}
+
+fn collect_shared_resource_ids(doc: &Document, page_ids: &[ObjectId]) -> HashSet<ObjectId> {
+    let mut seen: HashSet<ObjectId> = HashSet::with_capacity(page_ids.len());
+    let mut shared: HashSet<ObjectId> = HashSet::new();
+    for &pid in page_ids {
+        if let Ok(dict) = doc.get_dictionary(pid)
+            && let Ok(Object::Reference(res_id)) = dict.get(b"Resources")
+            && !seen.insert(*res_id)
+        {
+            shared.insert(*res_id);
+        }
+    }
+    shared
 }
 
 impl LoadedPdf {
@@ -720,6 +793,7 @@ pub(crate) fn prepare_pdf_for_imposition(source_pdf: &[u8]) -> Result<LoadedPdf,
     let all_source_page_ids =
         prepare_page_contents(&mut doc, initial_page_ids, &original_object_ids, &contents)?;
     let source_objects = SourceObjects::capture(&doc);
+    let shared_resource_ids = collect_shared_resource_ids(&doc, &all_source_page_ids);
     let sizes: Vec<_> = all_source_page_ids
         .iter()
         .map(|&pid| effective_page_size_pt(&doc, pid).ok())
@@ -751,57 +825,9 @@ pub(crate) fn prepare_pdf_for_imposition(source_pdf: &[u8]) -> Result<LoadedPdf,
         preserved: contents::PreservedStreams::default(),
         document_damage: pdf_tail_warning(source_pdf).into_iter().collect(),
         source_objects,
+        shared_resource_ids,
         raw_len: source_pdf.len(),
     })
-}
-
-/// Shared catalog cleanup used by both imposition and single-page extraction so stale
-/// `/Outlines`, `/Dests`, `/Names -> /Dests`, `/OpenAction`, and `/AcroForm` references
-/// can never keep pruned pages alive in the output PDF.
-pub(crate) fn reparent_and_prune_catalog(
-    doc: &mut Document,
-    pages_root_id: ObjectId,
-    viewer_prefs: Dictionary,
-) -> Result<(), ImposeError> {
-    let catalog_id = doc
-        .trailer
-        .get(b"Root")
-        .and_then(Object::as_reference)
-        .map_err(|e| ImposeError::InvalidStructure(format!("missing PDF catalog: {e}")))?;
-    let mut names_ref_to_strip: Option<ObjectId> = None;
-    if let Ok(catalog) = doc.get_dictionary_mut(catalog_id) {
-        catalog.set("Pages", Object::Reference(pages_root_id));
-        catalog.set("ViewerPreferences", viewer_prefs);
-        catalog.remove(b"Outlines");
-        catalog.remove(b"StructTreeRoot");
-        catalog.remove(b"PageLabels");
-        catalog.remove(b"Dests");
-        catalog.remove(b"OpenAction");
-        catalog.remove(b"AcroForm");
-        match catalog.get_mut(b"Names") {
-            Ok(Object::Dictionary(names_dict)) => {
-                names_dict.remove(b"Dests");
-                if names_dict.is_empty() {
-                    catalog.remove(b"Names");
-                }
-            }
-            Ok(Object::Reference(id)) => {
-                names_ref_to_strip = Some(*id);
-            }
-            _ => {}
-        }
-    }
-    if let Some(names_id) = names_ref_to_strip {
-        let mut names_empty = false;
-        if let Ok(names_dict) = doc.get_dictionary_mut(names_id) {
-            names_dict.remove(b"Dests");
-            names_empty = names_dict.is_empty();
-        }
-        if names_empty && let Ok(catalog) = doc.get_dictionary_mut(catalog_id) {
-            catalog.remove(b"Names");
-        }
-    }
-    Ok(())
 }
 
 /// Extracts an ordered subset of distinct 1-based pages from a PDF into a compact standalone PDF,
@@ -817,8 +843,10 @@ pub fn extract_pdf_pages(
     )
 }
 
-pub(crate) fn extract_pdf_pages_with_warnings(
-    loaded: LoadedPdf,
+/// Zero-clone extraction of a 1-based page subset from a pre-loaded [`LoadedPdf`] using
+/// [`crate::impose::pdf_writer::PdfOverlay`] and shared `/Resources` pruning.
+pub(crate) fn extract_pdf_pages_from_loaded(
+    loaded: &LoadedPdf,
     pages_1based: &[usize],
     warnings: &mut Vec<StructuredWarning>,
 ) -> Result<Vec<u8>, ImposeError> {
@@ -848,53 +876,161 @@ pub(crate) fn extract_pdf_pages_with_warnings(
         kept_ids.push(id);
     }
 
-    let mut doc = loaded.doc;
-    let pages_root_id = doc.new_object_id();
+    let doc = &loaded.doc;
+    let is_subset = kept_ids.len() < total;
+    let mut overlay = crate::impose::pdf_writer::PdfOverlay::new(doc);
+    let mut hoisted_parent_resources: HashMap<ObjectId, ObjectId> = HashMap::new();
+    let pages_root_id = overlay.new_object_id();
+    let mut new_page_ids = Vec::with_capacity(kept_ids.len());
+
     for (&pid, &number) in kept_ids.iter().zip(pages_1based) {
-        let resources = page_resources(&mut doc, pid)?;
-        annotations::flatten_sample(
-            &mut doc,
-            pid,
-            number,
-            resources.as_ref(),
-            &loaded.source_objects,
-            warnings,
-        )?;
-        // Only values still supplied by an ancestor need copying. Flattening may
-        // already have installed a page-local dictionary containing stamp ink.
-        for key in [b"MediaBox".as_slice(), b"CropBox", b"Rotate", b"Resources"] {
-            if let Some((owner, value)) = resolve_inherited_obj(&doc, pid, key)?
+        let mut page_dict = doc.get_dictionary(pid)?.clone();
+        // Materialize inherited MediaBox/CropBox/Rotate before detaching from source /Pages tree.
+        for key in [b"MediaBox".as_slice(), b"CropBox", b"Rotate"] {
+            if let Some((owner, value)) = resolve_inherited_obj(doc, pid, key)?
                 && owner != pid
             {
-                let value = value.clone();
-                doc.get_dictionary_mut(pid)?.set(key, value);
+                page_dict.set(key, value.clone());
             }
         }
-        if let Ok(page_dict) = doc.get_dictionary_mut(pid) {
-            page_dict.set("Parent", Object::Reference(pages_root_id));
-            page_dict.remove(b"Annots");
+        let base_resources = resolve_page_resources_for_overlay(
+            doc,
+            &mut overlay,
+            &mut hoisted_parent_resources,
+            pid,
+            is_subset,
+            &loaded.shared_resource_ids,
+            &loaded.source_objects,
+        )?;
+
+        let rotation = resolve_page_rotate(doc, pid)?;
+        let mut alloc = |obj: Object| overlay.add_object(obj);
+        let annots = annotations::collect_printable_annots(
+            doc,
+            &mut alloc,
+            pid,
+            number,
+            rotation,
+            &base_resources,
+            &loaded.source_objects,
+            warnings,
+        );
+        if annots.is_empty() {
+            page_dict.set("Resources", base_resources);
+        } else {
+            let mut merged_res = overlay
+                .dereference_dict(&base_resources)
+                .cloned()
+                .unwrap_or_default();
+            let mut overlay_ops = String::from("\nQ\n");
+            annots.paint(doc, &mut merged_res, &mut overlay_ops)?;
+            let mut streams =
+                vec![overlay.add_object(Stream::new(Dictionary::new(), b"q\n".to_vec()))];
+            streams.extend(doc.get_page_contents(pid));
+            streams
+                .push(overlay.add_object(Stream::new(Dictionary::new(), overlay_ops.into_bytes())));
+            page_dict.set("Resources", merged_res);
+            page_dict.set(
+                "Contents",
+                Object::Array(streams.into_iter().map(Object::Reference).collect()),
+            );
         }
+        page_dict.set("Parent", Object::Reference(pages_root_id));
+        page_dict.remove(b"Annots");
+        let new_pid = overlay.add_object(Object::Dictionary(page_dict));
+        new_page_ids.push(new_pid);
     }
 
     let mut pages_dict = Dictionary::new();
     pages_dict.set("Type", Object::Name(b"Pages".to_vec()));
     pages_dict.set(
         "Kids",
-        Object::Array(kept_ids.iter().copied().map(Object::Reference).collect()),
+        Object::Array(
+            new_page_ids
+                .iter()
+                .copied()
+                .map(Object::Reference)
+                .collect(),
+        ),
     );
-    pages_dict.set("Count", Object::Integer(kept_ids.len() as i64));
-    doc.objects
-        .insert(pages_root_id, Object::Dictionary(pages_dict));
+    pages_dict.set("Count", Object::Integer(new_page_ids.len() as i64));
+    overlay.insert(pages_root_id, Object::Dictionary(pages_dict));
 
-    let print = preferences::for_print(None, preferences::page_direction(&doc));
-    reparent_and_prune_catalog(&mut doc, pages_root_id, print)?;
-
-    doc.prune_objects();
-    doc.renumber_objects();
-
+    let print = preferences::for_print(None, preferences::page_direction(doc));
+    let trailer = reparent_catalog_in_overlay(&mut overlay, doc, pages_root_id, print)?;
     let mut out = Vec::with_capacity(16_384);
-    doc.save_to(&mut out)?;
+    overlay.write_to(&trailer, &doc.version, &mut out)?;
     Ok(out)
+}
+
+/// Reparents the PDF catalog in `overlay` without cloning `doc`, stripping stale outlines,
+/// destinations, actions, and AcroForm references.
+pub(crate) fn reparent_catalog_in_overlay(
+    overlay: &mut crate::impose::pdf_writer::PdfOverlay<'_>,
+    doc: &Document,
+    pages_root_id: ObjectId,
+    viewer_prefs: Dictionary,
+) -> Result<Dictionary, ImposeError> {
+    let catalog_id = doc
+        .trailer
+        .get(b"Root")
+        .and_then(Object::as_reference)
+        .map_err(|e| ImposeError::InvalidStructure(format!("missing PDF catalog: {e}")))?;
+    let mut catalog = doc
+        .get_dictionary(catalog_id)
+        .map_err(|e| ImposeError::InvalidStructure(format!("missing PDF catalog: {e}")))?
+        .clone();
+    catalog.set("Pages", Object::Reference(pages_root_id));
+    catalog.set("ViewerPreferences", viewer_prefs);
+    for drop_key in [
+        b"Outlines".as_slice(),
+        b"StructTreeRoot",
+        b"PageLabels",
+        b"Dests",
+        b"OpenAction",
+        b"AcroForm",
+    ] {
+        catalog.remove(drop_key);
+    }
+    let mut indirect_names_id: Option<ObjectId> = None;
+    match catalog.get_mut(b"Names") {
+        Ok(Object::Dictionary(names_dict)) => {
+            names_dict.remove(b"Dests");
+            if names_dict.is_empty() {
+                catalog.remove(b"Names");
+            }
+        }
+        Ok(Object::Reference(id)) => {
+            indirect_names_id = Some(*id);
+        }
+        _ => {}
+    }
+    if let Some(names_id) = indirect_names_id {
+        if let Ok(names_dict) = doc.get_dictionary(names_id) {
+            let mut stripped = names_dict.clone();
+            stripped.remove(b"Dests");
+            if stripped.is_empty() {
+                catalog.remove(b"Names");
+            } else {
+                let new_names_id = overlay.add_object(Object::Dictionary(stripped));
+                catalog.set("Names", Object::Reference(new_names_id));
+            }
+        } else {
+            catalog.remove(b"Names");
+        }
+    }
+    let new_catalog_id = overlay.add_object(Object::Dictionary(catalog));
+    let mut trailer = doc.trailer.clone();
+    trailer.set("Root", Object::Reference(new_catalog_id));
+    Ok(trailer)
+}
+
+pub(crate) fn extract_pdf_pages_with_warnings(
+    loaded: LoadedPdf,
+    pages_1based: &[usize],
+    warnings: &mut Vec<StructuredWarning>,
+) -> Result<Vec<u8>, ImposeError> {
+    extract_pdf_pages_from_loaded(&loaded, pages_1based, warnings)
 }
 
 fn nullify_dangling_references(doc: &mut Document, existing: &HashSet<ObjectId>) {
@@ -1015,23 +1151,42 @@ fn resolve_inherited_obj<'a>(
     Ok(None)
 }
 
-pub(crate) fn page_resources(
-    doc: &mut Document,
-    page: ObjectId,
-) -> Result<Option<Object>, ImposeError> {
-    let Some((owner, resources)) = resolve_inherited_obj(doc, page, b"Resources")? else {
-        return Ok(None);
+/// Resolves a page's effective `/Resources` object for inclusion in a [`PdfOverlay`].
+///
+/// - On subset exports, prunes heavy shared/inherited `/Resources` down to entries actually used
+///   by `page_id` and its printable annotations.
+/// - Otherwise, when `/Resources` is a non-empty inline dictionary inherited from an ancestor
+///   `/Pages` node, hoists it once into `overlay` so sibling pages/forms share one indirect
+///   reference instead of duplicating the dictionary.
+pub(crate) fn resolve_page_resources_for_overlay(
+    doc: &Document,
+    overlay: &mut crate::impose::pdf_writer::PdfOverlay<'_>,
+    hoisted_parent_resources: &mut HashMap<ObjectId, ObjectId>,
+    page_id: ObjectId,
+    is_subset: bool,
+    shared_resource_ids: &HashSet<ObjectId>,
+    objects: &SourceObjects,
+) -> Result<Object, ImposeError> {
+    let Some((owner, res_obj)) = resolve_inherited_obj(doc, page_id, b"Resources")? else {
+        return Ok(Object::Dictionary(Dictionary::new()));
     };
-    if owner == page || !matches!(resources, Object::Dictionary(d) if !d.is_empty()) {
-        return Ok(Some(resources.clone()));
+    let is_shared_res = owner != page_id
+        || matches!(res_obj, Object::Reference(rid) if shared_resource_ids.contains(rid));
+    if is_subset && is_shared_res {
+        let ap_ids = annotations::collect_annot_ap_stream_ids(doc, page_id, objects);
+        if let Some(pruned) = crate::impose::resources::prune_shared_page_resources(
+            doc, page_id, res_obj, &ap_ids, objects,
+        ) {
+            return Ok(pruned);
+        }
     }
-    // Once removed from the page tree, sibling forms must still share a
-    // single resource dictionary, even when the parent supplied it inline.
-    let id = doc.try_new_object_id()?;
-    let entry = doc.get_dictionary_mut(owner)?.get_mut(b"Resources")?;
-    let resources = std::mem::replace(entry, Object::Reference(id));
-    doc.objects.insert(id, resources);
-    Ok(Some(Object::Reference(id)))
+    if owner != page_id && matches!(res_obj, Object::Dictionary(d) if !d.is_empty()) {
+        let hoisted_id = *hoisted_parent_resources
+            .entry(owner)
+            .or_insert_with(|| overlay.add_object(res_obj.clone()));
+        return Ok(Object::Reference(hoisted_id));
+    }
+    Ok(res_obj.clone())
 }
 
 /// Use the same decimal coordinates that lopdf writes into the output PDF.
