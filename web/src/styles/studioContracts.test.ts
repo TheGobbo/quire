@@ -2,6 +2,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+import { runPaletteCommands } from '@/features/panels/testPaletteTargets';
 
 const SRC_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const REPO_ROOT = path.resolve(SRC_DIR, '../..');
@@ -137,20 +138,13 @@ describe('L3 CI, toolchain, and workflow contracts', () => {
 
 describe('L3 CommandPalette to Studio control parity', () => {
   it('targets only data-testid controls that exist in production Studio components', () => {
-    const paletteSrc = readFileSync(
-      path.join(SRC_DIR, 'features/panels/CommandPalette.tsx'),
-      'utf8',
-    );
-    const targeted = new Set<string>();
-    for (const m of paletteSrc.matchAll(/\[data-testid="([^"]+)"\]/g)) {
-      targeted.add(m[1]);
-    }
-    expect(targeted.size).toBeGreaterThanOrEqual(25);
+    const targeted = new Set(runPaletteCommands().flatMap(({ testId }) => testId ?? []));
+    expect(targeted.size).toBeGreaterThanOrEqual(40);
 
     const declared = new Set<string>();
     const prodFiles = walkFiles(SRC_DIR, isProductionTs);
     for (const file of prodFiles) {
-      if (file.endsWith('CommandPalette.tsx')) continue;
+      if (/CommandPalette\.tsx$|testPaletteTargets\.ts$/.test(file)) continue;
       const src = readFileSync(file, 'utf8');
       for (const m of src.matchAll(
         /\b(?:data-testid|testId)\s*=\s*(?:"([^"]+)"|'([^']+)'|\{\s*(?:id\(\s*)?['"]([^'"]+)['"]\s*\)?\s*\})/g,

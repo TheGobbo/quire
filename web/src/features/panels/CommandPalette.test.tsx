@@ -79,4 +79,22 @@ describe('the command palette', () => {
       expect(await search(query), query).toMatch(label);
     }
   });
+
+  it.each([
+    [null, 'divider', 'select-scene-break-ornament'],
+    ['divider', null, 'input-scene-break-glyph'],
+  ])('opens the scene break control in use when the divider goes from %s to %s as Enter lands', async (before, after, testId) => {
+    const { search, input, store } = await mountPalette();
+    const setDivider = (scene_break_asset: string | null) => {
+      const settings = store.getState().volumeSettings!;
+      store.setState({ volumeSettings: { ...settings, layout: { ...settings.layout, scene_break_asset } } });
+    };
+    act(() => setDivider(before));
+    expect(await search('scene break')).toMatch(/^Scene break/i);
+    act(() => {
+      setDivider(after);
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    });
+    expect(store.getState().spotlight?.selector).toBe(`[data-testid="${testId}"]`);
+  });
 });
