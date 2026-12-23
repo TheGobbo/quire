@@ -86,6 +86,26 @@ fn font_declarations_reduce_to_italic_and_bold() {
         ("font: bold -1em serif", None, None),
         ("font: bold inherit serif", None, None),
         ("font: bold var(--size) serif", None, None),
+        ("font: bold calc() serif", None, None),
+        ("font: bold calc(1em +) serif", None, None),
+        ("font: bold calc(1em+2px) serif", None, None),
+        ("font: bold calc(1em + 2) serif", None, None),
+        ("font: bold calc(2) serif", None, None),
+        ("font: bold calc(1em) 2px serif", None, None),
+        ("font: bold clamp(1em, 2em) serif", None, None),
+        ("font: bold 1em/calc() serif", None, None),
+        ("font: bold min(1em, 5vw)/calc(1 + .5) serif", OFF, ON),
+        ("font: bold clamp(1em, calc(2 * 1vw), 3em) serif", OFF, ON),
+        ("font: bold calc((1em + 2px) / 2) serif", OFF, ON),
+        // A family is a string or identifiers, with nothing else beside them.
+        ("font: bold 1em serif?", None, None),
+        ("font: bold 1em a?b, serif", None, None),
+        ("font: bold 1em \"A\" b", None, None),
+        ("font: bold 1em inherit", None, None),
+        ("font: bold 1em inherit sans", OFF, ON),
+        ("font: bold 1em 3d", None, None),
+        ("font: bold 1em \\33 d", OFF, ON),
+        ("font: bold 1em ,,", None, None),
         // The fonts of the reader's machine have the slant and weight they have.
         ("font: caption", None, None),
         // Angles, with every unit, before a weight too.
@@ -113,6 +133,8 @@ fn font_declarations_reduce_to_italic_and_bold() {
         ("font-weight: bold; font-weight: normal bold", None, ON),
         ("font-weight: bold; font: italic", None, ON),
         ("font: italic bold 1em serif; font: 1em", ON, ON),
+        ("font-style: italic; font: calc() serif", ON, None),
+        ("font-weight: bold; font: 1em serif?", None, ON),
         ("/* font-style: italic */ font-weight: 700", None, ON),
     ] {
         assert_eq!(

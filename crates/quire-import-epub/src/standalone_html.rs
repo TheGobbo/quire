@@ -24,7 +24,7 @@ use quire_core::policy::{MAX_NESTING_DEPTH, MAX_TITLE_CHARS, truncate_title};
 use crate::css::{CssRules, OriginAllocator};
 use crate::opf::{format_xml_error, local_name};
 use crate::xhtml::{
-    ComplexCssRuleCache, ImageSource, PendingNode, SectionToc, SpineDoc,
+    ComplexCssRuleCache, DocBase, ImageSource, PendingNode, SectionToc, SpineDoc,
     finalize_pending_nodes_with_alignment, parse_xhtml_sections, push_outline_items,
     strip_duplicate_leading_headings,
 };
@@ -86,9 +86,9 @@ impl Importer for HtmlImporter {
 
         let (sections, doc_meta) = parse_xhtml_sections(
             SpineDoc::Text(html),
-            &source_label,
-            "",
+            DocBase::standalone(&source_label),
             SectionToc::default(),
+            None,
             true,
             &manifest_css_rules,
             &mut origin_alloc,

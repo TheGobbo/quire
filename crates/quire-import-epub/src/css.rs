@@ -13,6 +13,7 @@
 //!   routes through `ImportContentBudget::note_css_rule_cap_reached` so at most one book-level
 //!   summary warning emits naming the first source that hit the cap.
 
+use std::borrow::Cow;
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, HashMap};
 use std::io::Read;
@@ -1230,7 +1231,11 @@ pub(crate) fn css_declares_vertical_rl(css: &str) -> bool {
     false
 }
 
-fn strip_css_comments(css: &str) -> String {
+/// `css` without its comments, copied only when it has one.
+fn strip_css_comments(css: &str) -> Cow<'_, str> {
+    if !css.contains("/*") {
+        return Cow::Borrowed(css);
+    }
     let mut out = String::with_capacity(css.len());
     let mut rest = css;
     while let Some(start) = rest.find("/*") {
@@ -1238,9 +1243,9 @@ fn strip_css_comments(css: &str) -> String {
         if let Some(end) = rest[start + 2..].find("*/") {
             rest = &rest[start + 2 + end + 2..];
         } else {
-            return out;
+            return Cow::Owned(out);
         }
     }
     out.push_str(rest);
-    out
+    Cow::Owned(out)
 }

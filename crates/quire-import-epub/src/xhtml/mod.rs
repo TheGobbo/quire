@@ -11,7 +11,7 @@ mod tags;
 mod toc_scan;
 mod white_space;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use quick_xml::escape::unescape;
 
@@ -38,6 +38,7 @@ use sections::SectionInput;
 pub(crate) use align::{BookCss, ComplexCssRuleCache};
 pub(crate) use figures::{ImageSource, upgrade_lightbox_thumbnails};
 pub(crate) use footnotes::CrossFileFootnotes;
+pub(crate) use note_links::DocBase;
 pub(crate) use toc_scan::{ScannedAnchors, scan_toc_anchors};
 
 /// A spine document's source: its decoded text, which is dropped once its tree is built, or
@@ -52,13 +53,20 @@ impl SpineDoc {
     /// and log.
     pub(crate) fn build_spare(
         xhtml: &str,
-        path: &str,
+        base: DocBase<'_>,
         css: &mut BookCss<'_>,
     ) -> Result<Self, ImportError> {
         let budget = &mut ImportContentBudget::new();
-        let doc = ScannedDoc::build(xhtml, path, css, budget, &mut ImportWarningLog::new())?;
+        let doc = ScannedDoc::build(xhtml, base, css, budget, &mut ImportWarningLog::new())?;
         Ok(Self::Scanned(Box::new(doc)))
     }
+}
+
+/// The rich notes of one file outside the reading order that references name. Nothing else of the
+/// file is in the book, so its notes are lowered on their own.
+pub(crate) struct UnprintedNotes {
+    pub(crate) path: String,
+    notes: BTreeSet<dom::NodeId>,
 }
 
 /// The inline formatting that encloses a text run.
@@ -100,15 +108,16 @@ pub(crate) struct NoteCounts {
     pub(crate) inferred: usize,
     /// "Notes" headings and sections left out because their notes all became footnotes.
     pub(crate) emptied: usize,
-    /// Notes with a picture that a reference named and that stayed in the text.
-    pub(crate) pictured: usize,
+    /// Notes that a reference named and that stayed in the text for what they hold, such as a
+    /// picture or a table.
+    pub(crate) rich: usize,
 }
 
 impl std::ops::AddAssign for NoteCounts {
     fn add_assign(&mut self, other: Self) {
         self.inferred += other.inferred;
         self.emptied += other.emptied;
-        self.pictured += other.pictured;
+        self.rich += other.rich;
     }
 }
 
@@ -124,10 +133,7 @@ impl NoteCounts {
                 self.emptied,
                 StructuredWarning::import_emptied_notes_removed,
             ),
-            (
-                self.pictured,
-                StructuredWarning::import_notes_with_images_kept,
-            ),
+            (self.rich, StructuredWarning::import_rich_notes_kept),
         ] {
             if count > 0 {
                 warnings.push_structured_summary(summary(count));
@@ -415,12 +421,13 @@ pub(crate) struct SectionToc<'b> {
     pub(crate) skip_reading_system_navs: bool,
 }
 
+/// Lowers one document into sections: its whole body, or the notes in `only`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn parse_xhtml_sections<'b, 'a>(
     doc: SpineDoc,
-    source_path: &'b str,
-    file_dir: &'b str,
+    base: DocBase<'b>,
     toc: SectionToc<'b>,
+    only: Option<&'b UnprintedNotes>,
     isolate_preface_container: bool,
     manifest_css_rules: &'b CssRules,
     origin_alloc: &'b mut OriginAllocator,
@@ -441,9 +448,12 @@ pub(crate) fn parse_xhtml_sections<'b, 'a>(
             let ScannedDoc { built, index } = *scanned;
             (built, Some(index))
         }
-        SpineDoc::Text(xhtml) => (dom::build(&xhtml, source_path, content_budget)?, None),
+        SpineDoc::Text(xhtml) => (dom::build(&xhtml, base.file, content_budget)?, None),
     };
-    if let Some(err) = built.error {
+    // A note was indexed from what stands before the error, and is all that is wanted here.
+    if only.is_none()
+        && let Some(err) = built.error
+    {
         return Err(ImportError::Parse(err));
     }
     let reopened_formatting_count = built.reopened_formatting;
@@ -457,7 +467,7 @@ pub(crate) fn parse_xhtml_sections<'b, 'a>(
     };
     let head = head::read_head(
         &dom,
-        source_path,
+        base.file,
         manifest_css_rules,
         origin_alloc,
         head_budget,
@@ -471,13 +481,12 @@ pub(crate) fn parse_xhtml_sections<'b, 'a>(
                 local: head.local_css.as_ref(),
             };
             let fonts = FontWalk::new(sheets, shared_css_cache);
-            index_footnotes(&dom, source_path, file_dir, fonts, content_budget)?
+            index_footnotes(&dom, base, &head.title, fonts, content_budget)?
         }
     };
     let unclosed_note_defs_at_eof = index.unclosed_eof_defs;
     let input = SectionInput {
-        source_path,
-        file_dir,
+        base,
         default_title: toc.default_title,
         book_title: toc.book_title,
         has_multiple_spine_files: toc.has_multiple_spine_files,
@@ -493,9 +502,9 @@ pub(crate) fn parse_xhtml_sections<'b, 'a>(
         &dom,
         DocumentInput {
             input: &input,
+            only: only.map(|only| &only.notes),
             images: ImageImporter {
-                source_path,
-                file_dir,
+                base,
                 source: image_source,
                 assets,
                 seen_assets,
@@ -631,12 +640,12 @@ mod tests {
         let mut shared_css_cache = ComplexCssRuleCache::default();
         let (sections, _) = parse_xhtml_sections(
             SpineDoc::Text(xhtml),
-            "OEBPS/ch1.xhtml",
-            "OEBPS",
+            DocBase::of_member("OEBPS/ch1.xhtml", &zip_index),
             SectionToc {
                 default_title: "Chapter 1",
                 ..SectionToc::default()
             },
+            None,
             false,
             &css_rules,
             &mut origin_alloc,

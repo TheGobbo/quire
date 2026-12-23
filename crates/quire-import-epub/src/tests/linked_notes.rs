@@ -7,18 +7,26 @@ use super::*;
 
 /// Imports a book of the given spine files, each `(name, body)`.
 fn import_book(files: &[(&str, &str)]) -> Work {
+    import_book_with(files, &[])
+}
+
+/// Imports a book of the spine files `files` and of `others`, which the reading order leaves out.
+fn import_book_with(files: &[(&str, &str)], others: &[(&str, &str)]) -> Work {
     let mut manifest = String::new();
     let mut spine = String::new();
-    for (i, (name, _)) in files.iter().enumerate() {
+    for (i, (name, _)) in files.iter().chain(others).enumerate() {
         manifest +=
             &format!(r#"<item id="f{i}" href="{name}" media-type="application/xhtml+xml"/>"#);
-        spine += &format!(r#"<itemref idref="f{i}"/>"#);
+        if i < files.len() {
+            spine += &format!(r#"<itemref idref="f{i}"/>"#);
+        }
     }
     let opf = format!(
         r#"<?xml version="1.0"?><package version="2.0" xmlns="http://www.idpf.org/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>Linked</dc:title><dc:language>en</dc:language></metadata><manifest><item id="css" href="book.css" media-type="text/css"/>{manifest}</manifest><spine>{spine}</spine></package>"#
     );
     let docs: Vec<(String, String)> = files
         .iter()
+        .chain(others)
         .map(|(name, body)| {
             let doc = format!(
                 r#"<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head/><body>{body}</body></html>"#
@@ -53,7 +61,7 @@ fn read_book(files: &[(&str, &str)]) -> Vec<String> {
 }
 
 /// How many notes were inferred, notes headings or sections were left out, and notes stayed for
-/// their picture, as the import reports each once for the book.
+/// what they hold, as the import reports each once for the book.
 fn note_decisions(work: &Work) -> (usize, usize, usize) {
     let mut decisions = (0, 0, 0);
     for detail in work
@@ -64,7 +72,7 @@ fn note_decisions(work: &Work) -> (usize, usize, usize) {
         let (slot, count) = match detail {
             WarningDetail::ImportNotesInferred { count } => (&mut decisions.0, count),
             WarningDetail::ImportEmptiedNotesRemoved { count } => (&mut decisions.1, count),
-            WarningDetail::ImportNotesWithImagesKept { count } => (&mut decisions.2, count),
+            WarningDetail::ImportRichNotesKept { count } => (&mut decisions.2, count),
             _ => continue,
         };
         assert_eq!(std::mem::replace(slot, *count), 0, "one report: {detail:?}");
@@ -80,7 +88,9 @@ fn book_lines(work: &Work) -> Vec<String> {
         out.push(format!("# {}", node.title));
         for block in &node.blocks {
             match block {
-                Block::Paragraph { content, .. } => out.push(styled_text(content)),
+                Block::Paragraph { content, .. } | Block::Preformatted { content, .. } => {
+                    out.push(styled_text(content));
+                }
                 Block::Heading { content, .. } => out.push(format!("## {}", styled_text(content))),
                 Block::List { items, .. } => {
                     out.extend(items.iter().map(|i| format!("- {}", styled_text(i))));
@@ -180,7 +190,7 @@ fn a_block_becomes_the_note_of_its_reference() {
         (
             "return link to the file alone",
             r##"<p>Text<sup><a epub:type="noteref" href="#n1">1</a></sup>.</p><p class="footnote" id="n1">Note. <a href="ch1.xhtml">↩</a></p>"##,
-            "Text{Note.}.",
+            "Text{Note. ↩}.",
         ),
         (
             "place under a Notes heading, without a link back",
@@ -235,7 +245,7 @@ fn notes_in_a_file_with_any_name_move_into_the_text() {
             "explicit reference",
             r##"<p>Text<a class="noteref" id="r1" href="appendix.xhtml#n1">one</a> more.</p>"##,
             "appendix.xhtml",
-            r##"<div id="n1"><p>Note. <a href="index_split_004.html">↩</a> <a href="index_split_004.html#r1">↩</a></p></div>"##,
+            r##"<div id="n1"><p>Note. <a href="index_split_004.html#r1">↩</a></p></div>"##,
         ),
     ] {
         let book = read_book(&[("index_split_004.html", chapter), (notes_file, notes)]);
@@ -358,14 +368,24 @@ fn cross_references_and_contents_links_never_become_notes() {
             r##"<p>The Beginning<a id="t1" href="ch02.xhtml#c1">1</a></p>"##,
             r##"<div id="c1"><p>First paragraph.</p><p>Second paragraph.</p><p><a href="ch01.xhtml#t1">Back</a></p></div>"##,
         ),
-        (
-            "image beside the text",
-            r##"<p>Plate<sup><a id="t1" href="ch02.xhtml#c1">1</a></sup></p>"##,
-            r##"<p id="c1"><a href="ch01.xhtml#t1">1</a> <img src="x.png" alt=""/> A plate.</p>"##,
-        ),
     ] {
         assert_no_notes(what, &[("ch01.xhtml", contents), ("ch02.xhtml", target)]);
     }
+    // With a picture beside the text, the target stays a line of its own whatever the links say.
+    let work = import_book(&[
+        (
+            "ch01.xhtml",
+            r##"<p>Plate<sup><a id="t1" href="ch02.xhtml#c1">1</a></sup></p>"##,
+        ),
+        (
+            "ch02.xhtml",
+            r##"<p id="c1"><a href="ch01.xhtml#t1">1</a> <img src="fig.png" alt=""/> A plate.</p>"##,
+        ),
+    ]);
+    assert_eq!(
+        book_lines(&work),
+        ["# ", "Plate^1^", "# ", "1 A plate.", "[image]"]
+    );
 
     let unclosed = r##"<p>Text<sup><a id="r1" href="#fn1">1</a></sup>.</p><p id="fn1"><a href="#r1">1</a> The rest of the book."##;
     assert_no_notes("paragraph without its end tag", &[("ch1.xhtml", unclosed)]);
@@ -463,6 +483,40 @@ fn a_link_back_proves_a_note_only_when_it_leads_to_the_reference() {
         (
             "a box of paragraphs around the reference",
             format!(r##"<div id="top"><p>{reference}</p><p>More.</p></div>"##),
+            "a.xhtml#top",
+        ),
+        (
+            "a picture above the reference",
+            format!(r##"<figure id="top"><img src="fig.png" alt=""/></figure><p>{reference}</p>"##),
+            "a.xhtml#top",
+        ),
+        (
+            "a picture on the line above the reference",
+            format!(r##"<p><img id="top" src="fig.png" alt=""/><br/>{reference}</p>"##),
+            "a.xhtml#top",
+        ),
+        (
+            "a picture between an anchor and the reference",
+            format!(r##"<a id="top"/><img src="fig.png" alt=""/><p>{reference}</p>"##),
+            "a.xhtml#top",
+        ),
+        (
+            "a drawing above the reference",
+            format!(
+                r##"<div id="top"><svg viewBox="0 0 9 9"><path d="M0 0h9"/></svg></div><p>{reference}</p>"##
+            ),
+            "a.xhtml#top",
+        ),
+        (
+            "a rule above the reference",
+            format!(r##"<div id="top"><hr/></div><p>{reference}</p>"##),
+            "a.xhtml#top",
+        ),
+        (
+            "a table above the reference",
+            format!(
+                r##"<table id="top"><tr><td><img src="fig.png" alt=""/></td></tr></table><p>{reference}</p>"##
+            ),
             "a.xhtml#top",
         ),
         (
@@ -590,6 +644,18 @@ fn a_note_loses_only_the_links_that_lead_back_to_it() {
         ),
         (r##"See <a href="#glossary">↑</a>"##, "See ↑"),
         (
+            r##"The point of no <a href="ch1.xhtml">return</a>."##,
+            "The point of no return.",
+        ),
+        (
+            r##"The point of no <a href="ch1.xhtml">return</a>. <a href="#r">↩</a>"##,
+            "The point of no return.",
+        ),
+        (
+            r##"Note. <a href="#glossary">↩</a> <a href="#r">↩</a>"##,
+            "Note. ↩",
+        ),
+        (
             r##"See the end. <a href="#nowhere">Back</a>"##,
             "See the end. Back",
         ),
@@ -651,11 +717,19 @@ fn a_link_back_into_another_file_waits_for_the_reference_it_names() {
             "The point of no return.",
         ),
         (r##"Note. <a href="a.xhtml#p">Back</a>"##, "Note."),
-        (r##"Note. <a href="a.xhtml">↩</a>"##, "Note."),
-        // The sign for the reference in a file that comes later stands beside a verified one.
+        (r##"Note. <a href="a.xhtml">↩</a>"##, "Note. ↩"),
+        (
+            r##"The point of no <a href="a.xhtml">return</a>. <a href="a.xhtml#r">↩</a>"##,
+            "The point of no return.",
+        ),
+        // A verified link says nothing about the one beside it.
         (
             r##"Note. <a href="a.xhtml#r">↩</a> <a href="c.xhtml#r">↩2</a>"##,
-            "Note.",
+            "Note. ↩2",
+        ),
+        (
+            r##"Note. <a href="a.xhtml#glossary">↩</a> <a href="a.xhtml#r">↩</a>"##,
+            "Note. ↩",
         ),
         (
             r##"<a href="a.xhtml#r">1</a> Corinthians."##,
@@ -690,7 +764,6 @@ fn a_note_with_a_picture_stays_in_the_text() {
             r##"<p>Text<a id="r1" epub:type="noteref" href="#n1">1</a>.</p>"##,
             r##"<p>Text<sup><a id="r1" href="#n1">1</a></sup>.</p>"##,
         ] {
-            let is_marked = !note.starts_with("<p id=\"n1\"><a");
             let one_file = import_book(&[("ch1.xhtml", &format!("{reference}{note}"))]);
             let two_files = import_book(&[
                 ("a.xhtml", &reference.replace("#n1", "b.xhtml#n1")),
@@ -703,11 +776,7 @@ fn a_note_with_a_picture_stays_in_the_text() {
                 assert!(text.contains("Text") && text.contains('1'), "{lines:?}");
                 assert!(text.contains("AB"), "{note}: {lines:?}");
                 assert_eq!(text.matches("[image]").count(), 1, "{note}: {lines:?}");
-                assert_eq!(
-                    note_decisions(&work),
-                    (0, 0, usize::from(is_marked)),
-                    "{note}"
-                );
+                assert_eq!(note_decisions(&work), (0, 0, 1), "{note}");
             }
         }
     }
@@ -717,6 +786,270 @@ fn a_note_with_a_picture_stays_in_the_text() {
             r##"<p>Text<a id="r1" epub:type="noteref" href="#n1">1</a>.</p><aside id="n1" epub:type="footnote">Note. <a epub:type="backlink" href="#r1"><img src="fig.png" alt="back"/></a></aside>"##
         ),
         ["Text{Note.}."]
+    );
+}
+
+/// A footnote is one run of text, so a note that its markup declares stays where it is when it holds
+/// a table, a heading, or preformatted text, and keeps every line of it.
+#[test]
+fn a_declared_note_keeps_its_blocks_in_the_text() {
+    let reference = r##"<p>Text<a epub:type="noteref" href="#n">1</a>.</p>"##;
+    for (content, expected) in [
+        ("<pre>code\n  indent</pre>", "code|  indent"),
+        (
+            "<table><tr><td>One</td><td>Two</td></tr></table>",
+            "One | Two",
+        ),
+        ("<h4>Title</h4><p>Words.</p>", "## Title\nWords."),
+    ] {
+        let note = format!(r##"<aside id="n" epub:type="footnote">{content}</aside>"##);
+        let one_file = import_book(&[("ch1.xhtml", &format!("{reference}{note}"))]);
+        let two_files = import_book(&[
+            ("a.xhtml", &reference.replace("#n", "b.xhtml#n")),
+            ("b.xhtml", &note),
+        ]);
+        for work in [one_file, two_files] {
+            let lines = book_lines(&work).join("\n");
+            assert!(lines.contains("Text1."), "{content}: {lines}");
+            assert!(lines.ends_with(expected), "{content}: {lines}");
+            assert_eq!(note_decisions(&work), (0, 0, 1), "{content}");
+        }
+    }
+}
+
+/// A file outside the reading order prints only what references take from it. A note that cannot
+/// move into the text for what it holds prints after the book, once, with all of its content, and
+/// so do the notes that it names in turn.
+#[test]
+fn a_rich_note_outside_the_reading_order_prints_after_the_book() {
+    const REF: &str = r##"<p>Text<a epub:type="noteref" href="notes.xhtml#n">1</a>.</p>"##;
+    const PLAIN_REF: &str = r##"<p>Text<sup><a href="notes.xhtml#n">1</a></sup>.</p>"##;
+    const NOTE: &str =
+        r##"<aside id="n" epub:type="footnote">Keep me<img src="fig.png" alt=""/></aside>"##;
+    for (what, chapters, others, expected, kept) in [
+        (
+            "a picture",
+            vec![REF],
+            vec![("notes.xhtml", NOTE.to_string())],
+            vec!["# ", "Text1.", "# Notes", "Keep me", "[image]"],
+            1,
+        ),
+        (
+            "the text around it is not in the book",
+            vec![PLAIN_REF],
+            vec![(
+                "notes.xhtml",
+                format!(
+                    r##"<h1>Notes</h1><section epub:type="footnotes"><h2>One</h2>Stray.<p>Before.</p>{NOTE}<aside id="m" epub:type="footnote">Unused.</aside></section><p>After.</p>"##
+                ),
+            )],
+            vec!["# ", "Text^1^.", "# Notes", "Keep me", "[image]"],
+            1,
+        ),
+        (
+            "two chapters name it",
+            vec![REF, PLAIN_REF],
+            vec![("notes.xhtml", NOTE.to_string())],
+            vec!["# ", "Text1.", "# ", "Text^1^.", "# Notes", "Keep me", "[image]"],
+            1,
+        ),
+        (
+            "preformatted text",
+            vec![REF],
+            vec![(
+                "notes.xhtml",
+                r##"<aside id="n" epub:type="footnote"><pre>code
+  indent</pre></aside>"##
+                    .to_string(),
+            )],
+            vec!["# ", "Text1.", "# Notes", "code|  indent"],
+            1,
+        ),
+        (
+            "a table under a note class",
+            vec![PLAIN_REF],
+            vec![(
+                "notes.xhtml",
+                r##"<div class="footnote" id="n"><p>Keep me</p><table><tr><td>A</td><td>B</td></tr></table></div>"##
+                    .to_string(),
+            )],
+            vec!["# ", "Text^1^.", "# Notes", "Keep me", "A | B"],
+            1,
+        ),
+        (
+            "a picture in a note that its link back proves",
+            vec![r##"<p>Text<sup><a id="r" href="notes.xhtml#n">1</a></sup>.</p>"##],
+            vec![(
+                "notes.xhtml",
+                r##"<p id="n"><a href="c0.xhtml#r">1</a> Keep me<img src="fig.png" alt=""/></p>"##
+                    .to_string(),
+            )],
+            vec!["# ", "Text^1^.", "# Notes", "1 Keep me", "[image]"],
+            1,
+        ),
+        (
+            "a picture in a note that its heading proves",
+            vec![PLAIN_REF],
+            vec![(
+                "notes.xhtml",
+                r##"<h2>Notes</h2><p id="n">1. Keep me<img src="fig.png" alt=""/></p><p id="m">2. Unused.</p>"##
+                    .to_string(),
+            )],
+            vec!["# ", "Text^1^.", "# Notes", "1. Keep me", "[image]"],
+            1,
+        ),
+        (
+            "a link that proves nothing",
+            vec![r##"<p>Text<sup><a id="r" href="notes.xhtml#n">1</a></sup>.</p>"##],
+            vec![(
+                "notes.xhtml",
+                r##"<p id="n"><a href="c0.xhtml#top">1</a> A plate<img src="fig.png" alt=""/></p>"##
+                    .to_string(),
+            )],
+            vec!["# ", "Text^1^."],
+            0,
+        ),
+        (
+            "it names a plain note, and a rich one before it in its file",
+            vec![REF],
+            vec![(
+                "notes.xhtml",
+                format!(
+                    r##"<aside id="r" epub:type="footnote">Second<img src="fig.png" alt=""/></aside><aside id="p" epub:type="footnote">Plain.</aside>{}"##,
+                    NOTE.replace(
+                        "Keep me",
+                        r##"Keep me<a epub:type="noteref" href="#p">2</a><a epub:type="noteref" href="#r">3</a>"##
+                    )
+                ),
+            )],
+            vec![
+                "# ", "Text1.", "# Notes", "Keep me{Plain.}3", "[image]", "Second", "[image]",
+            ],
+            2,
+        ),
+        (
+            "it names a rich note of another file",
+            vec![REF],
+            vec![
+                (
+                    "notes.xhtml",
+                    NOTE.replace(
+                        "Keep me",
+                        r##"Keep me<a epub:type="noteref" href="more.xhtml#n">2</a>"##,
+                    ),
+                ),
+                ("more.xhtml", NOTE.replace("Keep me", "More")),
+            ],
+            vec![
+                "# ", "Text1.", "# Notes", "Keep me2", "[image]", "# Notes", "More", "[image]",
+            ],
+            2,
+        ),
+        (
+            "a prose link names no note",
+            vec![r##"<p>See the <a href="notes.xhtml#n">list of notes</a>.</p>"##],
+            vec![("notes.xhtml", NOTE.to_string())],
+            vec!["# ", "See the list of notes."],
+            0,
+        ),
+    ] {
+        let names: Vec<String> = (0..chapters.len()).map(|i| format!("c{i}.xhtml")).collect();
+        let chapters: Vec<(&str, &str)> =
+            names.iter().map(String::as_str).zip(chapters).collect();
+        let others: Vec<(&str, &str)> = others.iter().map(|(n, b)| (*n, b.as_str())).collect();
+        let work = import_book_with(&chapters, &others);
+        assert_eq!(book_lines(&work), expected, "{what}");
+        assert_eq!(note_decisions(&work), (0, 0, kept), "{what}");
+    }
+
+    // The item of a list keeps the number that its reference shows.
+    let list = r##"<ol epub:type="footnotes"><li id="a">One.</li><li id="n">Two<img src="fig.png" alt=""/></li><li id="b">Three.</li></ol>"##;
+    let work = import_book_with(&[("a.xhtml", REF)], &[("notes.xhtml", list)]);
+    let lists: Vec<_> = work
+        .tree
+        .iter()
+        .flat_map(|node| &node.blocks)
+        .filter(|b| matches!(b, Block::List { .. }))
+        .collect();
+    let two = Block::ordered_list(vec![vec![Inline::Text("Two".into())]], Some(2), None);
+    assert_eq!(lists, [&two]);
+}
+
+/// Files whose names differ only in how Unicode composes their letters are one file of the archive,
+/// so the notes, the references to them, and the links back meet whatever form each uses.
+#[test]
+fn links_reach_a_file_in_any_unicode_form_of_its_name() {
+    const NFC: [&str; 2] = ["cap\u{ed}tulo.xhtml", "n\u{f3}tas.xhtml"];
+    const NFD: [&str; 2] = ["capi\u{301}tulo.xhtml", "no\u{301}tas.xhtml"];
+    for (names, links) in [(NFC, NFD), (NFD, NFC)] {
+        let chapter = |note: &str| {
+            format!(
+                r##"<p>Text<sup><a id="r" href="{note}#n">1</a></sup>, twice<sup><a href="{}#n">1</a></sup>.</p>"##,
+                names[1]
+            )
+        };
+        let chapter = chapter(links[1]);
+        let note = format!(r##"<p id="n"><a href="{}#r">1</a> Note.</p>"##, links[0]);
+        let work = import_book(&[(names[0], &chapter), (names[1], &note)]);
+        assert_eq!(book_lines(&work), ["# ", "Text{Note.}, twice{Note.}."]);
+        assert_eq!(note_decisions(&work), (1, 0, 0));
+
+        let picture =
+            r##"<aside id="n" epub:type="footnote">Note.<img src="fig.png" alt=""/></aside>"##;
+        let rich = ["# ", "Text^1^, twice^1^."];
+        let work = import_book(&[(names[0], &chapter), (names[1], picture)]);
+        assert_eq!(
+            book_lines(&work),
+            [&rich[..], &["# ", "Note.", "[image]"]].concat()
+        );
+        assert_eq!(note_decisions(&work), (0, 0, 1));
+        let work = import_book_with(&[(names[0], &chapter)], &[(names[1], picture)]);
+        assert_eq!(
+            book_lines(&work),
+            [&rich[..], &["# Notes", "Note.", "[image]"]].concat()
+        );
+        assert_eq!(note_decisions(&work), (0, 0, 1));
+    }
+}
+
+/// A link that holds a picture is not a marker, for the reference and for the note alike, so its
+/// note stays where it stands.
+#[test]
+fn a_note_that_only_a_link_with_a_picture_names_stays_in_place() {
+    let note = r##"<p class="footnote" id="n">1. Note.</p><p>After.</p>"##;
+    for reference in [
+        r##"<a href="#n"><img src="fig.png" alt=""/>1</a>"##,
+        r##"<a href="#n">1<img src="fig.png" alt=""/></a>"##,
+        r##"<sup><a href="#n"><img src="fig.png" alt=""/>1</a></sup>"##,
+    ] {
+        let lines = read_chapter(&format!("<p>Text{reference}.</p>{note}"));
+        assert_eq!(
+            lines[lines.len() - 2..],
+            ["1. Note.", "After."],
+            "{lines:?}"
+        );
+        assert!(!lines.join("").contains('{'), "{lines:?}");
+    }
+}
+
+/// The title of a drawing says nothing about the document around it.
+#[test]
+fn the_title_of_a_drawing_is_not_the_title_of_the_document() {
+    let numbered = r##"<p>One<sup><a href="#p1">1</a></sup>.</p><p id="p1">1. A point.</p>"##;
+    let drawing = r##"<svg xmlns="http://www.w3.org/2000/svg"><title>Notes</title></svg>"##;
+    assert_no_notes(
+        "a drawing",
+        &[("ch1.xhtml", &format!("{drawing}{numbered}"))],
+    );
+    assert_no_notes(
+        "a drawing in another file",
+        &[
+            (
+                "a.xhtml",
+                r##"<p>One<sup><a href="b.xhtml#p1">1</a></sup>.</p>"##,
+            ),
+            ("b.xhtml", &format!("{drawing}{numbered}")),
+        ],
     );
 }
 
@@ -807,6 +1140,48 @@ fn only_the_heading_over_the_notes_goes_with_them() {
             format!("{REF}<p>NOTES</p>{NOTE}<h4>Credits</h4>"),
             vec!["Body{Note.}.", "## Credits"],
             1,
+        ),
+        (
+            "a container that its notes empty",
+            format!(r##"{REF}<section epub:type="endnotes"><h2>Notes</h2>{NOTE}</section><p>End.</p>"##),
+            vec!["Body{Note.}.", "End."],
+            1,
+        ),
+        (
+            "a container without a heading",
+            format!(r##"{REF}<section epub:type="endnotes"><hr/>{NOTE}</section><p>End.</p>"##),
+            vec!["Body{Note.}.", "End."],
+            0,
+        ),
+        (
+            "a heading beside the notes in their container",
+            format!(r##"{REF}<section epub:type="endnotes"><h2>Notes</h2>{NOTE}<h2>Credits</h2></section>"##),
+            vec!["Body{Note.}.", "## Credits"],
+            1,
+        ),
+        (
+            "text beside the notes in their container",
+            format!(r##"{REF}<section epub:type="endnotes"><h2>Notes</h2>{NOTE}<h2>Credits</h2><p>Thanks.</p></section>"##),
+            vec!["Body{Note.}.", "## Credits", "Thanks."],
+            1,
+        ),
+        (
+            "a heading in the container above that of the notes",
+            format!(r##"{REF}<section epub:type="endnotes"><h2>Sources</h2><h2>Notes</h2>{NOTE}</section>"##),
+            vec!["Body{Note.}.", "## Sources"],
+            1,
+        ),
+        (
+            "a note in the container that no reference took",
+            format!(r##"{REF}<section epub:type="endnotes"><h2>Notes</h2>{NOTE}<p class="footnote" id="m">2. Kept.</p></section>"##),
+            vec!["Body{Note.}.", "## Notes", "2. Kept."],
+            0,
+        ),
+        (
+            "the heading around the container",
+            format!(r##"{REF}<h1>Notes</h1><section epub:type="endnotes"><h2>One</h2>{NOTE}</section><h1>Index</h1>"##),
+            vec!["Body{Note.}.", "## Index"],
+            2,
         ),
     ] {
         let work = import_book(&[("ch1.xhtml", &body)]);
@@ -1027,11 +1402,13 @@ impl Printed {
 
 /// Whatever ids the files of a book repeat, and wherever their links lead, no word or picture is
 /// lost, and a note that only its class or links prove prints in the text or in notes, never in
-/// both. Only a heading whose notes all moved out of its file can go, and the import says so.
+/// both. Only a heading whose notes all moved out of its file can go, and the import says so. A
+/// file outside the reading order prints only notes, each of them whole.
 #[test]
 fn random_links_between_files_never_lose_or_repeat_a_word() {
     const FILES: [&str; 3] = ["a.xhtml", "b.xhtml", "c.xhtml"];
     const BOOKS: u64 = 1_500;
+    let mut outside = 0;
     for seed in 1..=BOOKS {
         let mut state = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15);
         let mut pick = |n: usize| {
@@ -1042,9 +1419,15 @@ fn random_links_between_files_never_lose_or_repeat_a_word() {
         };
         let (mut words, mut images) = (0, 0);
         let (mut inferred, mut headings) = (Vec::new(), Vec::new());
+        // The first word of each block with a picture in the last file.
+        let mut pictured = Vec::new();
+        let mut before_last = (0, 0);
         let mut docs = Vec::new();
         for file in FILES {
             let mut body = String::new();
+            if file == FILES[2] {
+                before_last = (words, images);
+            }
             for _ in 0..2 + pick(7) {
                 let mut word = || {
                     words += 1;
@@ -1083,6 +1466,9 @@ fn random_links_between_files_never_lose_or_repeat_a_word() {
                 } else {
                     ""
                 };
+                if !image.is_empty() && file == FILES[2] {
+                    pictured.push(words - 1);
+                }
                 let sign = ["↩", "Back", "return"][pick(3)];
                 body += &match pick(9) {
                     0 | 1 => format!("<p{id}>{first}{reference} {last}{image}.</p>"),
@@ -1114,7 +1500,10 @@ fn random_links_between_files_never_lose_or_repeat_a_word() {
                     }
                     _ => {
                         words -= 2;
-                        images -= usize::from(!image.is_empty());
+                        if !image.is_empty() {
+                            images -= 1;
+                            pictured.pop();
+                        }
                         let level = 1 + pick(3);
                         format!("<hr/><h{level}{id}>Notes</h{level}>")
                     }
@@ -1126,27 +1515,46 @@ fn random_links_between_files_never_lose_or_repeat_a_word() {
             .into_iter()
             .zip(docs.iter().map(String::as_str))
             .collect();
-        let work = import_book(&files);
-        let printed = Printed::read(&work);
-        for word in (1..=words).map(|i| i.to_string()) {
-            let in_text = printed.in_text.get(&word).copied().unwrap_or(0);
-            let in_notes = printed.in_notes.get(&word).copied().unwrap_or(0);
-            let quoted = format!("«{word}»");
-            // A heading can also move into the title of its chapter.
-            let is_printed =
-                in_text + in_notes > 0 || work.tree.iter().any(|n| n.title.contains(&quoted));
-            assert!(
-                is_printed || (headings.contains(&quoted) && note_decisions(&work).1 > 0),
-                "book {seed} lost {word}: {docs:#?}"
-            );
-            assert!(in_text <= 1, "book {seed} repeats {word}: {docs:#?}");
-            assert!(
-                in_text == 0 || in_notes == 0 || !inferred.contains(&quoted),
-                "book {seed} prints {word} in the text and in a note: {docs:#?}"
-            );
+        // All three files in the reading order, and then the last one outside it.
+        for in_order in [3, 2] {
+            let book = format!("book {seed}, {in_order} files in order: {docs:#?}");
+            let work = import_book_with(&files[..in_order], &files[in_order..]);
+            let printed = Printed::read(&work);
+            let (words_in_order, images_in_order) = if in_order == 3 {
+                (words, images)
+            } else {
+                before_last
+            };
+            for number in 1..=words {
+                let word = number.to_string();
+                let in_text = printed.in_text.get(&word).copied().unwrap_or(0);
+                let in_notes = printed.in_notes.get(&word).copied().unwrap_or(0);
+                let quoted = format!("«{word}»");
+                // A heading can also move into the title of its chapter.
+                let is_printed =
+                    in_text + in_notes > 0 || work.tree.iter().any(|n| n.title.contains(&quoted));
+                assert!(
+                    is_printed
+                        || number > words_in_order
+                        || (headings.contains(&quoted) && note_decisions(&work).1 > 0),
+                    "lost {word} of {book}"
+                );
+                assert!(in_text <= 1, "repeated {word} of {book}");
+                assert!(
+                    in_text == 0 || in_notes == 0 || !inferred.contains(&quoted),
+                    "printed {word} in the text and in a note of {book}"
+                );
+            }
+            // A picture outside the reading order comes with the words of its note.
+            let brought = |word: &&usize| {
+                **word > words_in_order && printed.in_text.contains_key(&word.to_string())
+            };
+            let brought = pictured.iter().filter(brought).count();
+            outside += brought;
+            assert_eq!(printed.images, images_in_order + brought, "{book}");
         }
-        assert_eq!(printed.images, images, "book {seed}: {docs:#?}");
     }
+    assert!(outside > 20, "{outside} notes printed after the book");
 }
 
 /// Every id, link, and block of a document is read once, so a file of nothing but linked notes

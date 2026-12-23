@@ -21,13 +21,12 @@ use crate::css::CssRules;
 
 use super::align::sync_origins;
 use super::dom::NodeId;
-use super::note_links::is_notes_title;
+use super::note_links::{DocBase, is_notes_title};
 use super::{BlockAlignOrigin, ParsedSection};
 
 /// Per-file inputs that stay fixed for the whole document.
 pub(crate) struct SectionInput<'b> {
-    pub(crate) source_path: &'b str,
-    pub(crate) file_dir: &'b str,
+    pub(crate) base: DocBase<'b>,
     pub(crate) default_title: &'b str,
     pub(crate) book_title: &'b str,
     pub(crate) has_multiple_spine_files: bool,
@@ -46,7 +45,8 @@ pub(crate) struct SectionInput<'b> {
 struct NotesChunk {
     blocks: Vec<Block>,
     origins: Vec<BlockAlignOrigin>,
-    skipped_notes: Vec<NodeId>,
+    /// The notes left out of it, each with the number of blocks before it.
+    notes: Vec<(usize, NodeId)>,
     fragment_split: Option<(String, String)>,
 }
 
@@ -62,14 +62,87 @@ impl NotesChunk {
         Self {
             blocks: Vec::new(),
             origins: Vec::new(),
-            skipped_notes: Vec::new(),
+            notes: Vec::new(),
             fragment_split,
         }
     }
 
-    fn only_shell_blocks(&self) -> bool {
-        self.blocks.iter().all(is_shell_block)
+    fn has_note(&self, is_wanted: impl Fn(&NodeId) -> bool) -> bool {
+        self.notes.iter().any(|(_, note)| is_wanted(note))
     }
+}
+
+/// What the notes of an explicit container left of one of its chunks.
+#[derive(Clone, Copy, Default)]
+struct Settled {
+    /// Nothing is left of the chunk, so it starts no section.
+    is_dropped: bool,
+    /// A heading went with the notes under it.
+    lost_heading: bool,
+}
+
+/// Takes out of the chunks of a closed container the headings that the notes `referenced` leave
+/// behind. A heading covers what follows it across chunks, as in the rest of the text (`Flow`), so
+/// the headings beside those of the notes stay with what is under them.
+fn settle_container(chunks: &mut [NotesChunk], referenced: &BTreeSet<NodeId>) -> Vec<Settled> {
+    let mut settled = vec![Settled::default(); chunks.len()];
+    let is_taken = |note: &NodeId| referenced.contains(note);
+    if !chunks.iter().any(|c| c.has_note(is_taken)) {
+        return settled;
+    }
+    let is_rule = |b: &Block| matches!(b, Block::SceneBreak);
+    let headings = |c: &NotesChunk| c.blocks.iter().filter(|b| !is_rule(b)).count();
+    let headings_before: Vec<usize> = chunks.iter().map(headings).collect();
+    let mut flow = Flow {
+        is_container: true,
+        ..Flow::default()
+    };
+    // The chunk each block of `flow` is from. Blocks leave `flow` only at its end.
+    let mut chunk_of = Vec::new();
+    for (i, chunk) in chunks.iter_mut().enumerate() {
+        sync_origins(&chunk.blocks, &mut chunk.origins);
+        let blocks = std::mem::take(&mut chunk.blocks);
+        let origins = std::mem::take(&mut chunk.origins);
+        let mut notes = chunk.notes.iter().peekable();
+        for (at, (block, origin)) in blocks.into_iter().zip(origins).enumerate() {
+            while let Some((_, note)) = notes.next_if(|(before, _)| *before <= at) {
+                flow.pass_note(is_taken(note));
+            }
+            flow.append(block, origin);
+            chunk_of.truncate(flow.blocks.len() - 1);
+            chunk_of.push(i);
+        }
+        for (_, note) in notes {
+            flow.pass_note(is_taken(note));
+        }
+    }
+    flow.end();
+    let mut only_frames_notes = vec![true; chunks.len()];
+    let left = flow.blocks.into_iter().zip(flow.origins);
+    for (at, ((block, origin), i)) in left.zip(chunk_of).enumerate() {
+        only_frames_notes[i] &= is_rule(&block) || flow.emptied.contains(&at);
+        chunks[i].blocks.push(block);
+        chunks[i].origins.push(origin);
+    }
+
+    let is_bare =
+        |c: &NotesChunk| c.blocks.iter().all(is_rule) && !c.has_note(|note| !is_taken(note));
+    let is_all_bare = chunks.iter().all(is_bare);
+    for (i, chunk) in chunks.iter().enumerate() {
+        settled[i].lost_heading = headings(chunk) < headings_before[i];
+        settled[i].is_dropped = is_all_bare
+            || (is_bare(chunk) && (settled[i].lost_heading || chunk.has_note(is_taken)));
+    }
+    // The heading of the whole container, before the first part that the contents list names,
+    // would go to the text before the container.
+    let starts_section = |i: usize| !settled[i].is_dropped && chunks[i].fragment_split.is_some();
+    if chunks[0].notes.is_empty() && only_frames_notes[0] && (1..chunks.len()).any(starts_section) {
+        settled[0] = Settled {
+            is_dropped: true,
+            lost_heading: headings_before[0] > 0,
+        };
+    }
+    settled
 }
 
 /// What can frame notes without being one: a heading, a rule, or a paragraph that only says
@@ -103,13 +176,17 @@ struct OpenHeading {
     held_notes: bool,
 }
 
-/// The headings of the section being filled, and what the notes that left it leave behind.
+/// The blocks of a stretch of text, less the headings that the notes which left it leave behind.
 ///
 /// A "Notes" heading covers what follows until a heading of its level or above, the rule by which
 /// the note survey reads the document. When its part of the text ends, and nothing is left there
-/// but the headings below it, it goes. A heading outside that part never does.
+/// but the headings below it, it goes. A heading outside that part never does. In an explicit
+/// notes container every heading over notes counts as such a heading.
 #[derive(Default)]
-struct Outline {
+struct Flow {
+    is_container: bool,
+    blocks: Vec<Block>,
+    origins: Vec<BlockAlignOrigin>,
     open: Vec<OpenHeading>,
     /// Where the blocks after the last one with content of its own start.
     content_end: usize,
@@ -117,8 +194,82 @@ struct Outline {
     emptied: BTreeSet<usize>,
     /// Nothing is left after the last note that a reference took.
     notes_came_last: bool,
-    /// "Notes" headings taken out with what was under them.
+    /// Headings taken out with what was under them.
     removed: usize,
+}
+
+impl Flow {
+    /// Adds a block, which can end the part of the text that a "Notes" heading covers.
+    fn append(&mut self, block: Block, origin: BlockAlignOrigin) {
+        let is_notes_title = is_notes_title_block(&block);
+        let level = match &block {
+            Block::Heading { level, .. } => Some(*level),
+            _ => {
+                let opens = is_notes_title && !self.open.iter().any(|h| h.is_notes_title);
+                opens.then_some(TITLE_PARAGRAPH_LEVEL)
+            }
+        };
+        if let Some(level) = level {
+            self.end_headings(level);
+            self.open.push(OpenHeading {
+                at: self.blocks.len(),
+                level,
+                is_notes_title,
+                held_notes: false,
+            });
+        }
+        let is_content = !is_shell_block(&block);
+        sync_origins(&self.blocks, &mut self.origins);
+        self.blocks.push(block);
+        self.origins.push(origin);
+        if is_content {
+            self.content_end = self.blocks.len();
+        }
+        self.notes_came_last = false;
+    }
+
+    /// A note left the flow here. `is_taken` says that a reference holds it already. One whose
+    /// reference is still to come may read in place after all, so it counts as content.
+    fn pass_note(&mut self, is_taken: bool) {
+        if is_taken {
+            for heading in &mut self.open {
+                heading.held_notes = true;
+            }
+            self.notes_came_last = true;
+        } else {
+            self.content_end = self.blocks.len();
+        }
+    }
+
+    /// Ends the open headings of `level` and below, and takes out a heading of notes among them
+    /// that its notes left with nothing but headings under it.
+    fn end_headings(&mut self, level: u8) {
+        while let Some(heading) = self.open.pop_if(|h| h.level >= level) {
+            if !heading.held_notes {
+                continue;
+            }
+            if (heading.is_notes_title || self.is_container) && self.content_end <= heading.at {
+                self.blocks.truncate(heading.at);
+                self.origins.truncate(heading.at);
+                self.emptied.split_off(&heading.at);
+                self.removed += 1;
+                self.notes_came_last = true;
+            } else if is_shell_block(&self.blocks[heading.at]) {
+                self.emptied.insert(heading.at);
+            }
+        }
+    }
+
+    /// Ends every heading, and drops the rule above the notes that came last.
+    fn end(&mut self) {
+        self.end_headings(0);
+        if self.notes_came_last {
+            while matches!(self.blocks.last(), Some(Block::SceneBreak)) {
+                self.blocks.pop();
+            }
+            self.origins.truncate(self.blocks.len());
+        }
+    }
 }
 
 /// A finished section and what its notes left of it.
@@ -137,9 +288,7 @@ pub(super) struct Sections {
     title: String,
     is_continuation: bool,
     matched_any_fragment: bool,
-    blocks: Vec<Block>,
-    origins: Vec<BlockAlignOrigin>,
-    outline: Outline,
+    flow: Flow,
     skipped_notes: Vec<NodeId>,
     /// "Notes" headings and sections left out because references took all their notes.
     emptied_notes: usize,
@@ -182,9 +331,7 @@ impl Sections {
             title,
             is_continuation: input.allow_leading_continuation,
             matched_any_fragment: false,
-            blocks: Vec::new(),
-            origins: Vec::new(),
-            outline: Outline::default(),
+            flow: Flow::default(),
             skipped_notes: Vec::new(),
             emptied_notes: 0,
             discarded_notes_container: false,
@@ -203,7 +350,7 @@ impl Sections {
     }
 
     pub(super) fn has_blocks(&self) -> bool {
-        !self.blocks.is_empty()
+        !self.flow.blocks.is_empty()
     }
 
     pub(super) fn is_empty(&self) -> bool {
@@ -249,7 +396,7 @@ impl Sections {
         if let Some(chunk) = self.notes.as_mut().and_then(|n| n.chunks.last_mut()) {
             (&mut chunk.blocks, &mut chunk.origins)
         } else {
-            (&mut self.blocks, &mut self.origins)
+            (&mut self.flow.blocks, &mut self.flow.origins)
         }
     }
 
@@ -259,57 +406,7 @@ impl Sections {
             chunk.blocks.push(block);
             chunk.origins.push(origin);
         } else {
-            self.append(block, origin);
-        }
-    }
-
-    /// Adds a block to the current section, which can end the part of the text that a "Notes"
-    /// heading covers.
-    fn append(&mut self, block: Block, origin: BlockAlignOrigin) {
-        let is_notes_title = is_notes_title_block(&block);
-        let level = match &block {
-            Block::Heading { level, .. } => Some(*level),
-            _ => {
-                let opens = is_notes_title && !self.outline.open.iter().any(|h| h.is_notes_title);
-                opens.then_some(TITLE_PARAGRAPH_LEVEL)
-            }
-        };
-        if let Some(level) = level {
-            self.end_headings(level);
-            self.outline.open.push(OpenHeading {
-                at: self.blocks.len(),
-                level,
-                is_notes_title,
-                held_notes: false,
-            });
-        }
-        let is_content = !is_shell_block(&block);
-        sync_origins(&self.blocks, &mut self.origins);
-        self.blocks.push(block);
-        self.origins.push(origin);
-        if is_content {
-            self.outline.content_end = self.blocks.len();
-        }
-        self.outline.notes_came_last = false;
-    }
-
-    /// Ends the open headings of `level` and below, and takes out a "Notes" heading among them
-    /// that its notes left with nothing but headings under it.
-    fn end_headings(&mut self, level: u8) {
-        let outline = &mut self.outline;
-        while let Some(heading) = outline.open.pop_if(|h| h.level >= level) {
-            if !heading.held_notes {
-                continue;
-            }
-            if heading.is_notes_title && outline.content_end <= heading.at {
-                self.blocks.truncate(heading.at);
-                self.origins.truncate(heading.at);
-                outline.emptied.split_off(&heading.at);
-                outline.removed += 1;
-                outline.notes_came_last = true;
-            } else if is_shell_block(&self.blocks[heading.at]) {
-                outline.emptied.insert(heading.at);
-            }
+            self.flow.append(block, origin);
         }
     }
 
@@ -332,7 +429,7 @@ impl Sections {
                 self.notes.as_ref().map_or(0, |n| n.chunks.len()),
                 chunk.blocks.len(),
             ),
-            None => (0, self.blocks.len()),
+            None => (0, self.flow.blocks.len()),
         };
         BlockPosition {
             section: self.sections.len(),
@@ -352,50 +449,39 @@ impl Sections {
         }
         if self.notes.is_none() {
             // The caller may take a caption out of these blocks, so no heading among them counts.
-            self.outline.open.retain(|h| h.at < start.len);
-            self.outline.emptied.split_off(&start.len);
-            if self.blocks.len() > start.len {
-                self.outline.content_end = start.len + 1;
+            let flow = &mut self.flow;
+            flow.open.retain(|h| h.at < start.len);
+            flow.emptied.split_off(&start.len);
+            if flow.blocks.len() > start.len {
+                flow.content_end = start.len + 1;
             }
         }
         Some(self.active())
     }
 
-    /// Records that `note` left the flow here. `is_taken` says that a reference holds it already;
-    /// a note whose reference is still to come leaves its headings alone.
+    /// Records that `note` left the flow here. `is_taken` says that a reference holds it already.
+    /// An open container finds that out when it closes.
     pub(super) fn push_skipped_note(&mut self, note: NodeId, is_taken: bool) {
         if let Some(chunk) = self.notes.as_mut().and_then(|n| n.chunks.last_mut()) {
-            chunk.skipped_notes.push(note);
+            chunk.notes.push((chunk.blocks.len(), note));
             return;
         }
         self.skipped_notes.push(note);
-        if is_taken {
-            for heading in &mut self.outline.open {
-                heading.held_notes = true;
-            }
-            self.outline.notes_came_last = true;
-        }
+        self.flow.pass_note(is_taken);
     }
 
-    /// Ends the headings of the finished section, and drops the rule above the notes that ended
-    /// it. Returns whether only headings over notes that left are still there, and whether a
-    /// "Notes" heading went.
-    fn end_outline(&mut self) -> (bool, bool) {
-        self.end_headings(0);
-        let outline = std::mem::take(&mut self.outline);
-        if outline.notes_came_last {
-            while matches!(self.blocks.last(), Some(Block::SceneBreak)) {
-                self.blocks.pop();
-            }
-        }
-        self.emptied_notes += outline.removed;
+    /// Ends the headings of the finished section, and takes its blocks. Also returns whether only
+    /// headings over notes that left are still there, and whether a heading went.
+    fn end_flow(&mut self) -> (Vec<Block>, Vec<BlockAlignOrigin>, (bool, bool)) {
+        let mut flow = std::mem::take(&mut self.flow);
+        flow.end();
+        self.emptied_notes += flow.removed;
         // A title that its own chapter headings follow at the same level frames their notes too.
-        let is_emptied = self.blocks.iter().enumerate().all(|(i, b)| {
-            matches!(b, Block::SceneBreak)
-                || outline.emptied.contains(&i)
-                || is_notes_title_block(b)
+        let is_emptied = flow.blocks.iter().enumerate().all(|(i, b)| {
+            matches!(b, Block::SceneBreak) || flow.emptied.contains(&i) || is_notes_title_block(b)
         });
-        (is_emptied, outline.removed > 0)
+        sync_origins(&flow.blocks, &mut flow.origins);
+        (flow.blocks, flow.origins, (is_emptied, flow.removed > 0))
     }
 
     fn push_section(
@@ -427,12 +513,11 @@ impl Sections {
         is_continuation: bool,
         budget: &mut ImportContentBudget,
     ) -> Result<(), ImportError> {
-        let left = self.end_outline();
-        sync_origins(&self.blocks, &mut self.origins);
+        let (blocks, align_origins, left) = self.end_flow();
         let section = ParsedSection {
             title,
-            blocks: std::mem::take(&mut self.blocks),
-            align_origins: std::mem::take(&mut self.origins),
+            blocks,
+            align_origins,
             is_continuation,
             is_lightbox_wrapper: false,
             is_explicit_frontmatter: std::mem::take(&mut self.is_explicit_frontmatter),
@@ -467,7 +552,7 @@ impl Sections {
             match notes.chunks.last_mut() {
                 Some(last)
                     if last.blocks.is_empty()
-                        && last.skipped_notes.is_empty()
+                        && last.notes.is_empty()
                         && last.fragment_split.is_none() =>
                 {
                     last.fragment_split = split;
@@ -476,11 +561,11 @@ impl Sections {
             }
             return Ok(());
         }
-        if !self.blocks.is_empty() {
+        if !self.flow.blocks.is_empty() {
             let is_leading_opener = !self.matched_any_fragment
                 && !input.has_unfragmented_toc
                 && (!input.allow_leading_continuation
-                    || self.blocks.iter().all(|b| {
+                    || self.flow.blocks.iter().all(|b| {
                         matches!(
                             b,
                             Block::BlockQuote(_)
@@ -522,55 +607,28 @@ impl Sections {
         Ok(())
     }
 
-    /// Settles a closed endnotes container. A container whose notes were all consumed by
-    /// references and that holds nothing but headings and scene breaks is dropped whole; each
-    /// TOC-split chunk of it is judged the same way on its own.
+    /// Settles a closed endnotes container: the headings that its notes left with nothing under
+    /// them go (`settle_container`), and so does each TOC-split chunk that nothing is left of.
     pub(super) fn close_notes(
         &mut self,
         referenced: &BTreeSet<NodeId>,
         closed_by_end_tag: bool,
         budget: &mut ImportContentBudget,
     ) -> Result<(), ImportError> {
-        let Some(notes) = self.notes.take() else {
+        let Some(NotesBuffer { mut chunks, .. }) = self.notes.take() else {
             return Ok(());
         };
-        let chunks = notes.chunks;
-        let consumed =
-            |c: &NotesChunk| c.skipped_notes.iter().any(|note| referenced.contains(note));
-        let unconsumed = |c: &NotesChunk| {
-            c.skipped_notes
-                .iter()
-                .any(|note| !referenced.contains(note))
-        };
-        let had_consumed_note = chunks.iter().any(consumed);
-        if had_consumed_note
-            && !chunks.iter().any(unconsumed)
-            && chunks.iter().all(NotesChunk::only_shell_blocks)
-        {
+        let settled = settle_container(&mut chunks, referenced);
+        if settled.iter().all(|s| s.is_dropped) {
             self.discarded_notes_container = true;
-            return Ok(());
         }
-        let mut drop_chunk: Vec<bool> = chunks
-            .iter()
-            .map(|c| consumed(c) && !unconsumed(c) && c.only_shell_blocks())
-            .collect();
-        if had_consumed_note && let Some(first) = chunks.first() {
-            let first_only_shell = first.skipped_notes.is_empty() && first.only_shell_blocks();
-            let has_surviving_split_after = chunks
-                .iter()
-                .enumerate()
-                .skip(1)
-                .any(|(i, c)| !drop_chunk[i] && c.fragment_split.is_some());
-            if first_only_shell && has_surviving_split_after {
-                drop_chunk[0] = true;
-            }
-        }
-        for (chunk, drop) in chunks.into_iter().zip(drop_chunk) {
-            if drop {
-                continue;
-            }
+        for (chunk, settled) in chunks.into_iter().zip(settled) {
             if let Some((frag_id, frag_title)) = chunk.fragment_split {
-                if !self.blocks.is_empty() {
+                if settled.is_dropped {
+                    self.emptied_notes += 1;
+                    continue;
+                }
+                if !self.flow.blocks.is_empty() {
                     let title = std::mem::take(&mut self.title);
                     self.close_section(title, self.is_continuation, budget)?;
                 }
@@ -581,12 +639,19 @@ impl Sections {
                 self.discarded_notes_container = false;
                 self.matched_any_fragment = true;
             }
-            let mut chunk_origins = chunk.origins;
-            sync_origins(&chunk.blocks, &mut chunk_origins);
-            for (block, origin) in chunk.blocks.into_iter().zip(chunk_origins) {
-                self.append(block, origin);
+            self.flow.removed += usize::from(settled.lost_heading);
+            // The headings around the container stand over its notes too.
+            for (_, note) in &chunk.notes {
+                self.flow.pass_note(referenced.contains(note));
             }
-            self.skipped_notes.extend(chunk.skipped_notes);
+            if settled.is_dropped {
+                continue;
+            }
+            for (block, origin) in chunk.blocks.into_iter().zip(chunk.origins) {
+                self.flow.append(block, origin);
+            }
+            self.skipped_notes
+                .extend(chunk.notes.into_iter().map(|(_, note)| note));
         }
         Ok(())
     }
@@ -596,7 +661,7 @@ impl Sections {
         &mut self,
         budget: &mut ImportContentBudget,
     ) -> Result<(), ImportError> {
-        if !self.blocks.is_empty() {
+        if !self.flow.blocks.is_empty() {
             let title = if self.title.is_empty() {
                 "Preface".to_string()
             } else {
@@ -616,7 +681,7 @@ impl Sections {
         &mut self,
         budget: &mut ImportContentBudget,
     ) -> Result<(), ImportError> {
-        if !self.blocks.is_empty() {
+        if !self.flow.blocks.is_empty() {
             let title = std::mem::take(&mut self.title);
             self.close_section(title, false, budget)?;
         }
@@ -634,7 +699,7 @@ impl Sections {
         pg_title: &'static str,
         budget: &mut ImportContentBudget,
     ) -> Result<(), ImportError> {
-        if !self.blocks.is_empty() {
+        if !self.flow.blocks.is_empty() {
             let flushed_title = if self.title.is_empty() && !self.is_continuation {
                 let candidate = collapse_ws(html_title);
                 if is_usable_html_title(&candidate, input) {
@@ -660,7 +725,7 @@ impl Sections {
         &mut self,
         budget: &mut ImportContentBudget,
     ) -> Result<(), ImportError> {
-        if !self.blocks.is_empty() {
+        if !self.flow.blocks.is_empty() {
             let title = std::mem::take(&mut self.title);
             self.close_section(title, false, budget)?;
         }
@@ -680,7 +745,12 @@ impl Sections {
         end: DocumentEnd<'_>,
         budget: &mut ImportContentBudget,
     ) -> Result<(Vec<ParsedSection>, usize), ImportError> {
-        let left = self.end_outline();
+        let (blocks, origins, left) = self.end_flow();
+        self.flow = Flow {
+            blocks,
+            origins,
+            ..Flow::default()
+        };
         let is_lightbox_wrapper = self.strip_lightbox_back_link(end.is_lightbox_wrapper);
         let used_html_title_fallback = self.resolve_final_title(
             input,
@@ -688,16 +758,16 @@ impl Sections {
             end.is_cover_page,
             is_lightbox_wrapper,
         );
-        if !self.blocks.is_empty()
+        if !self.flow.blocks.is_empty()
             || ((!self.title.is_empty() || self.untitled)
                 && !self.after_pg_header
                 && !self.discarded_notes_container)
         {
-            sync_origins(&self.blocks, &mut self.origins);
+            let flow = std::mem::take(&mut self.flow);
             let section = ParsedSection {
                 title: std::mem::take(&mut self.title),
-                blocks: std::mem::take(&mut self.blocks),
-                align_origins: std::mem::take(&mut self.origins),
+                blocks: flow.blocks,
+                align_origins: flow.origins,
                 is_continuation: self.is_continuation,
                 is_lightbox_wrapper,
                 is_explicit_frontmatter: self.is_explicit_frontmatter,
@@ -740,15 +810,15 @@ impl Sections {
             matches!(b, Block::Paragraph { .. })
                 && b.plain_text().trim().eq_ignore_ascii_case("back")
         };
-        let blocks = &self.blocks;
+        let blocks = &self.flow.blocks;
         let is_image_plus_back = is_lightbox_wrapper
             || (blocks.len() == 2
                 && ((matches!(blocks[0], Block::Image { .. }) && is_back(&blocks[1]))
                     || (is_back(&blocks[0]) && matches!(blocks[1], Block::Image { .. }))));
         if is_image_plus_back {
-            self.blocks.retain(|b| !is_back(b));
-            self.origins.clear();
-            sync_origins(&self.blocks, &mut self.origins);
+            self.flow.blocks.retain(|b| !is_back(b));
+            self.flow.origins.clear();
+            sync_origins(&self.flow.blocks, &mut self.flow.origins);
         }
         is_image_plus_back
     }
@@ -780,6 +850,7 @@ impl Sections {
             self.title = "Cover".to_string();
         } else if is_lightbox_wrapper {
             let stem = self
+                .flow
                 .blocks
                 .iter()
                 .find_map(|b| match b {
@@ -793,22 +864,22 @@ impl Sections {
                     }
                     _ => None,
                 })
-                .unwrap_or_else(|| file_stem(input.source_path));
+                .unwrap_or_else(|| file_stem(input.base.file));
             self.title = format!("Image Wrapper: {stem}");
-        } else if self.after_pg_header && self.title.is_empty() && !self.blocks.is_empty() {
+        } else if self.after_pg_header && self.title.is_empty() && !self.flow.blocks.is_empty() {
             // Content after `#pg-header` is a "Half Title" only when it is a short title-page
             // block; a real chapter heading or substantial prose keeps its heading.
-            let leading_heading = match self.blocks.first() {
+            let leading_heading = match self.flow.blocks.first() {
                 Some(Block::Heading { content, .. }) => {
                     let cleaned = split_heading_title_and_footnotes(content).0;
                     (!cleaned.is_empty()).then_some(cleaned)
                 }
                 _ => None,
             };
-            let word_count: usize = self.blocks.iter().map(Block::word_count).sum();
+            let word_count: usize = self.flow.blocks.iter().map(Block::word_count).sum();
             self.title = match leading_heading {
                 Some(h)
-                    if self.blocks.len() >= 4
+                    if self.flow.blocks.len() >= 4
                         || word_count >= 60
                         || looks_like_section_heading(&h) =>
                 {
@@ -817,21 +888,25 @@ impl Sections {
                 _ => "Half Title".to_string(),
             };
         } else if self.title.is_empty() && !self.is_continuation {
-            let is_image_only_plate = !self.blocks.is_empty()
-                && self.blocks.iter().all(|b| matches!(b, Block::Image { .. }));
+            let is_image_only_plate = !self.flow.blocks.is_empty()
+                && self
+                    .flow
+                    .blocks
+                    .iter()
+                    .all(|b| matches!(b, Block::Image { .. }));
             if is_image_only_plate {
-                if let Some(Block::Image { alt, asset_id, .. }) = self.blocks.first() {
+                if let Some(Block::Image { alt, asset_id, .. }) = self.flow.blocks.first() {
                     let alt_clean = collapse_ws(alt);
                     if !alt_clean.is_empty()
                         && !looks_like_internal_filename(&alt_clean, &asset_id.0)
-                        && !looks_like_internal_filename(&alt_clean, input.source_path)
+                        && !looks_like_internal_filename(&alt_clean, input.base.file)
                     {
                         self.title = alt_clean;
                     }
                 }
             } else if is_usable_html_title(&cleaned_html_title, input)
-                && !(self.saw_pg_footer && self.blocks.is_empty())
-                && !(self.after_pg_header && self.blocks.is_empty())
+                && !(self.saw_pg_footer && self.flow.blocks.is_empty())
+                && !(self.after_pg_header && self.flow.blocks.is_empty())
             {
                 self.title = cleaned_html_title;
                 used_html_title_fallback = true;
@@ -867,7 +942,7 @@ const MAX_FALLBACK_HTML_TITLE_CHARS: usize = 160;
 /// internal filename, folder stem, overly long catalog string, or a multi-file EPUB repeating the
 /// book's own title on every spine document.
 fn is_usable_html_title(title: &str, input: &SectionInput<'_>) -> bool {
-    if title.is_empty() || looks_like_internal_filename(title, input.source_path) {
+    if title.is_empty() || looks_like_internal_filename(title, input.base.file) {
         return false;
     }
     if title.chars().count() > MAX_FALLBACK_HTML_TITLE_CHARS {

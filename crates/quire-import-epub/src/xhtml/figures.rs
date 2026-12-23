@@ -17,6 +17,7 @@ use quire_core::importer::zip_io::{
 use quire_core::model::{AssetId, AssetStore, Block, Inline, Work};
 
 use super::dom::{Dom, NodeId};
+use super::note_links::DocBase;
 
 /// Maximum distinct corrupt/unreadable archive assets remembered per import.
 const MAX_FAILED_ASSETS: usize = 4096;
@@ -221,8 +222,7 @@ pub(crate) enum ImageSource<'b, 'a> {
 
 /// Archive/standalone image access and import-wide asset bookkeeping for one XHTML/HTML file.
 pub(super) struct ImageImporter<'b, 'a> {
-    pub(super) source_path: &'b str,
-    pub(super) file_dir: &'b str,
+    pub(super) base: DocBase<'b>,
     pub(super) source: ImageSource<'b, 'a>,
     pub(super) assets: &'b mut AssetStore,
     pub(super) seen_assets: &'b mut HashMap<String, AssetId>,
@@ -284,7 +284,7 @@ impl ImageImporter<'_, '_> {
         import_warnings: &mut ImportWarningLog,
         blocks: &mut Vec<Block>,
     ) -> Result<(), ImportError> {
-        let source_path = self.source_path;
+        let source_path = self.base.file;
         let raw_src = dom
             .attr(n, "src")
             .or_else(|| dom.attr(n, "href"))
@@ -379,7 +379,7 @@ impl ImageImporter<'_, '_> {
         };
 
         content_budget
-            .add_path_work(self.file_dir.len().saturating_add(trimmed_src.len()).max(1))?;
+            .add_path_work(self.base.dir.len().saturating_add(trimmed_src.len()).max(1))?;
         if trimmed_src.len() > MAX_IMPORT_PATH_BYTES * 4 {
             import_warnings.push_structured_with(|| {
                 StructuredWarning::import_missing_image(
@@ -391,7 +391,7 @@ impl ImageImporter<'_, '_> {
             return Ok(());
         }
 
-        let path = resolve_href(self.file_dir, trimmed_src);
+        let path = zip_index.canonical_path(resolve_href(self.base.dir, trimmed_src));
         if path.len() > MAX_IMPORT_PATH_BYTES || zip_index.resolve(&path).is_none() {
             import_warnings.push_structured_with(|| {
                 StructuredWarning::import_missing_image(

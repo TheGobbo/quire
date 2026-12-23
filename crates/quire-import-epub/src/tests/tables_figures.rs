@@ -316,6 +316,12 @@ fn images_inside_sentences_are_counted_in_one_notice_per_book() {
         "<h1>Two</h1>",
     ]);
     assert_eq!(moved(&work), [2]);
+    // A block around the whole sentence does not put the image on a line of its own.
+    for (open, close) in [("<ul><li>", "</li></ul>"), ("<h2>", "</h2>")] {
+        let sentence = format!(r#"{open}<span style="display: block">A{img}B</span>{close}"#);
+        let work = import([&format!("<h1>One</h1>{sentence}"), "<h1>Two</h1>"]);
+        assert_eq!(moved(&work), [1], "{open}");
+    }
 
     // An image before the text, after it, or on a line of its own keeps its place.
     let work = import([

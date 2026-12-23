@@ -89,8 +89,10 @@ into the release tag, which is where the GitHub release notes come from.
   number that cites it, in the same chapter or in another file. They print at the foot of the page, and a
   "Notes" heading or chapter that has given up all its notes is left out. The import report counts both, so
   look there if a book links its own paragraphs back and forth by number.
-- **A note with a picture stays in the text on EPUB import.** The picture used to be lost. The number that
-  cites the note stays as text, and the import report counts these notes.
+- **A note with a picture stays in the text on EPUB import.** The picture used to be lost. A note with a
+  table, a heading or preformatted text stays too, with its lines as they were. A note from a file outside
+  the reading order prints in a section after the book. The number that cites the note stays as text, and
+  the import report counts these notes.
 - **EPUB and HTML import says when it moves a picture out of a sentence.** The picture goes below the text it
   stood in, and one warning counts them for the whole book.
 

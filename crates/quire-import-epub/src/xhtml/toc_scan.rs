@@ -13,6 +13,7 @@ use quire_core::model::NodeKind;
 use super::align::BookCss;
 use super::dom::{Dom, NodeId, ROOT};
 use super::footnotes::{CrossFileFootnotes, ScannedDoc};
+use super::note_links::DocBase;
 use super::tags::{Tag, explicit_section_kind, mark};
 
 /// One TOC anchor in a scanned document.
@@ -37,22 +38,22 @@ pub(crate) struct ScannedAnchors {
     pub(crate) prose_total: u32,
 }
 
-/// Builds `xhtml`, measures the anchors named in `ids`, and caches the built document for its
-/// spine turn. Also returns whether the cache kept it; either way the document is charged once
-/// (see [`CrossFileFootnotes`]).
+/// Builds `xhtml`, measures the anchors named in `ids`, and leaves the built document to the cache
+/// for its spine turn. The document is charged once, whether the cache keeps it or not (see
+/// [`CrossFileFootnotes`]).
 pub(crate) fn scan_toc_anchors(
     xhtml: &str,
-    path: &str,
+    base: DocBase<'_>,
     ids: &HashSet<&str>,
     css: &mut BookCss<'_>,
     cross: &mut CrossFileFootnotes,
     budget: &mut ImportContentBudget,
     warnings: &mut ImportWarningLog,
-) -> Result<(ScannedAnchors, bool), ImportError> {
-    let doc = ScannedDoc::build(xhtml, path, css, budget, warnings)?;
+) -> Result<ScannedAnchors, ImportError> {
+    let doc = ScannedDoc::build(xhtml, base, css, budget, warnings)?;
     let scanned = measure_anchors(&doc.built.dom, ids);
-    let cached = cross.store(path.to_string(), doc);
-    Ok((scanned, cached))
+    cross.store(base.file, doc);
+    Ok(scanned)
 }
 
 #[derive(Clone, Copy, Default)]

@@ -485,8 +485,8 @@ impl Compound for WarningDetail {
             Some("import_emptied_notes_removed") => {
                 count.map(|count| WarningDetail::ImportEmptiedNotesRemoved { count })
             }
-            Some("import_notes_with_images_kept") => {
-                count.map(|count| WarningDetail::ImportNotesWithImagesKept { count })
+            Some("import_rich_notes_kept") => {
+                count.map(|count| WarningDetail::ImportRichNotesKept { count })
             }
             Some("markdown_strikethrough_flattened") => {
                 count.map(|count| WarningDetail::MarkdownStrikethroughFlattened { count })

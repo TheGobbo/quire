@@ -632,12 +632,13 @@ pub(super) fn match_complex_rules(
     let use_shared_cache = sheets.local.is_none_or(|l| l.complex_rules.is_empty());
     let mut shared = use_shared_cache.then_some(shared_css_cache);
     let matched = ancestors.best_ancestor_only_rule(tag, sheets, shared.as_deref_mut(), budget);
-    let Some(raw_attr) = dom.attr(n, "class") else {
-        return matched;
-    };
+    // A spent budget reads no more classes: every element left would cost their bytes again.
     if budget.is_complex_css_exhausted() {
         return matched;
     }
+    let Some(raw_attr) = dom.attr(n, "class") else {
+        return matched;
+    };
     let subject_ids = collect_sheet_class_ids(raw_attr, sheets, |s| &s.complex_subject_class_ids);
     matched.merged(ancestors.best_subject_rule(tag, subject_ids, sheets, shared, budget))
 }

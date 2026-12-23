@@ -409,6 +409,14 @@ impl Tag {
         !self.is_phrasing() && self.kind() != TagKind::Skipped
     }
 
+    /// Media the importer cannot print, which a reader shows where it stands.
+    pub(super) fn is_embedded_media(self) -> bool {
+        matches!(
+            self,
+            T::Audio | T::Button | T::Iframe | T::Object | T::Video
+        )
+    }
+
     /// Formatting that reopens after a block boundary closes it (see `REOPENED`).
     pub(super) fn is_reopened(self) -> bool {
         self.bit() & REOPENED != 0

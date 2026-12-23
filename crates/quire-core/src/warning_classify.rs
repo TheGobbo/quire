@@ -673,8 +673,9 @@ pub enum WarningDetail {
     ImportEmptiedNotesRemoved {
         count: usize,
     },
-    /// Notes that a reference names and that stayed in the text because they hold a picture.
-    ImportNotesWithImagesKept {
+    /// Notes that a reference names and that stayed regular text because they hold an image, a
+    /// table, a heading, or preformatted text.
+    ImportRichNotesKept {
         count: usize,
     },
     MarkdownStrikethroughFlattened {
@@ -1071,7 +1072,7 @@ impl WarningDetail {
             | Self::MarkdownCodeBlocksFlattened { .. }
             | Self::ImportPreformattedBlocksFlattened { .. }
             | Self::ImportInlineImagesMoved { .. }
-            | Self::ImportNotesWithImagesKept { .. }
+            | Self::ImportRichNotesKept { .. }
             | Self::MarkdownStrikethroughFlattened { .. }
             | Self::MarkdownUnresolvedFootnote { .. }
             | Self::MarkdownMalformedFrontmatter
@@ -1674,7 +1675,7 @@ impl StructuredWarning {
         Self::new(
             WarningCode::General,
             format!(
-                "{path}: CSS rule limit reached; rules for further selectors were skipped, so some alignment, italics, or bold may be missing, and changes to the rules already read still apply"
+                "{path}: CSS rule limit reached; further stylesheet rules were skipped, including new properties for selectors already read, so some alignment, italics, or bold may be missing; rules already read and inline styles still apply"
             ),
             Some(WarningDetail::EpubCssRuleLimitReached { path }),
         )
@@ -2215,13 +2216,13 @@ impl StructuredWarning {
         )
     }
 
-    pub fn import_notes_with_images_kept(count: usize) -> Self {
+    pub fn import_rich_notes_kept(count: usize) -> Self {
         Self::new(
             WarningCode::General,
             format!(
-                "{count} note(s) with an image stayed in the text, because a footnote cannot hold the image; the reference(s) to them are plain text"
+                "{count} note(s) with an image, a table, a heading, or preformatted text were kept as regular text, because a footnote cannot hold that; the reference(s) to them are plain text"
             ),
-            Some(WarningDetail::ImportNotesWithImagesKept { count }),
+            Some(WarningDetail::ImportRichNotesKept { count }),
         )
     }
 
@@ -3969,11 +3970,11 @@ mod tests {
             ("import_missing_image", false),
             ("import_no_headings_single_chapter", false),
             ("import_notes_inferred", true),
-            ("import_notes_with_images_kept", false),
             ("import_policy_levels_missing", false),
             ("import_inline_images_moved", false),
             ("import_preformatted_blocks_flattened", false),
             ("import_remote_image_omitted", false),
+            ("import_rich_notes_kept", false),
             ("import_structure_summary", true),
             ("import_text_hidden_by_unclosed_tag", false),
             ("import_title_paragraph_removed", true),
@@ -4347,7 +4348,7 @@ mod tests {
             WarningDetail::ImportInlineImagesMoved { count: 2 },
             WarningDetail::ImportNotesInferred { count: 2 },
             WarningDetail::ImportEmptiedNotesRemoved { count: 1 },
-            WarningDetail::ImportNotesWithImagesKept { count: 1 },
+            WarningDetail::ImportRichNotesKept { count: 1 },
             WarningDetail::MarkdownStrikethroughFlattened { count: 3 },
             WarningDetail::MarkdownUnresolvedFootnote {
                 label: "fn1".into(),

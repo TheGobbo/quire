@@ -123,10 +123,11 @@ pub const MAX_FOOTNOTE_DEFS: usize = 10_000;
 /// that, and is shorter than most chapters, so a chapter in a badly labelled wrapper stays one.
 pub const MAX_INFERRED_NOTE_BYTES: usize = 16 * 1024;
 
-/// Heap bytes of built EPUB note documents kept between the reference that built one and the
-/// spine turn of its own file, counted together with the notes of every file read so far. The
-/// notes stay past the limit, bounded by the content budget they were charged to; a document that
-/// does not fit beside them is built again at its turn.
+/// Heap bytes that EPUB import keeps to resolve note references between files: the documents built
+/// before their turn in the reading order, the notes of every file read so far, and what the
+/// references did with them. Each is measured before it is kept. Notes take the place of documents,
+/// which are built again at their turn; notes that still do not fit are not kept, and references to
+/// them from other files stay text. Only the names of the files read are kept past the limit.
 ///
 /// Calibration: across the XHTML files of the differential corpus (13 books, 20 MiB), a built
 /// tree takes 1.45 times the bytes of its source, and at most 2.5 times for a file over 20 KB.

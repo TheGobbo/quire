@@ -1083,8 +1083,8 @@ function formatWarningDetail(detail: WarningDetail, i18n: WarningI18n): string {
       return tp('warn.importNotesInferred', detail.count, { count: fi(detail.count) });
     case 'import_emptied_notes_removed':
       return tp('warn.importEmptiedNotesRemoved', detail.count, { count: fi(detail.count) });
-    case 'import_notes_with_images_kept':
-      return tp('warn.importNotesWithImagesKept', detail.count, { count: fi(detail.count) });
+    case 'import_rich_notes_kept':
+      return tp('warn.importRichNotesKept', detail.count, { count: fi(detail.count) });
     case 'import_preformatted_blocks_flattened':
       return tp('warn.importPreformattedBlocksFlattened', detail.count, { count: fi(detail.count) });
     case 'markdown_strikethrough_flattened':

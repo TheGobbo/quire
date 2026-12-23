@@ -1762,6 +1762,33 @@ fn import_time_grows_linearly_with_every_hostile_shape() {
             )
         }),
         (
+            "removed links in a note that is cited many times",
+            &[],
+            |n| {
+                hostile_doc(
+                    "",
+                    &format!(
+                        r##"{}<aside epub:type="footnote" id="n">Note.{}</aside>"##,
+                        r##"<p id="r">x<a epub:type="noteref" href="#n">1</a></p>"##.repeat(n),
+                        r##" <a epub:type="backlink" href="#r">^</a>"##.repeat(n)
+                    ),
+                )
+            },
+        ),
+        ("font values of nothing but separators", &[], |n| {
+            let value = "/,".repeat(8 * n);
+            hostile_doc(
+                &format!(
+                    "<style>{}</style>",
+                    format!(".a {{ font: {value}; font-style: {value} }}").repeat(8)
+                ),
+                &format!(
+                    r#"<p class="a" style="font: 1em {}">x</p>"#,
+                    "a,".repeat(8 * n)
+                ),
+            )
+        }),
+        (
             "a TOC anchor repeated in an endnotes container",
             &["e"],
             |n| {

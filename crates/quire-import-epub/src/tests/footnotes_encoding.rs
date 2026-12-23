@@ -1848,13 +1848,11 @@ fn footnotes_block_separators_pandoc_backlink_html5_and_data_uri_budget() {
 
     let single_opf = br#"<?xml version="1.0"?><package version="3.0" xmlns="http://www.idpf.org/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>Notes</dc:title><dc:language>en</dc:language></metadata><manifest><item id="c1" href="ch.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/></spine></package>"#;
 
-    // Minified footnotes using td, th, section, hr, aside, header emit LineBreak instead
-    // of fusing words across block boundaries.
+    // Minified footnotes using section, hr, aside, header emit LineBreak instead of fusing words
+    // across block boundaries.
     let xhtml = concat!(
         r##"<?xml version="1.0" encoding="UTF-8"?><html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>Ch</title></head><body><h1>Ch</h1>"##,
-        r##"<p>a<a epub:type="noteref" href="#f_td">1</a> b<a epub:type="noteref" href="#f_th">2</a> c<a epub:type="noteref" href="#f_sec">3</a> d<a epub:type="noteref" href="#f_hr">4</a> e<a epub:type="noteref" href="#f_aside">5</a> f<a epub:type="noteref" href="#f_hdr">6</a></p>"##,
-        r##"<aside epub:type="footnote" id="f_td"><table><tr><td>Waa</td><td>Wbb</td></tr></table></aside>"##,
-        r##"<aside epub:type="footnote" id="f_th"><table><tr><th>Waa</th><th>Wbb</th></tr></table></aside>"##,
+        r##"<p>c<a epub:type="noteref" href="#f_sec">1</a> d<a epub:type="noteref" href="#f_hr">2</a> e<a epub:type="noteref" href="#f_aside">3</a> f<a epub:type="noteref" href="#f_hdr">4</a></p>"##,
         r##"<aside epub:type="footnote" id="f_sec"><section>Waa</section><section>Wbb</section></aside>"##,
         r##"<aside epub:type="footnote" id="f_hr">Waa<hr/>Wbb</aside>"##,
         r##"<aside epub:type="footnote" id="f_aside"><aside>Waa</aside><aside>Wbb</aside></aside>"##,
@@ -1876,7 +1874,7 @@ fn footnotes_block_separators_pandoc_backlink_html5_and_data_uri_budget() {
             _ => None,
         })
         .collect();
-    assert_eq!(notes.len(), 6);
+    assert_eq!(notes.len(), 4);
     for (idx, note) in notes.iter().enumerate() {
         assert_eq!(
             *note,
