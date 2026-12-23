@@ -308,6 +308,7 @@ export function createProjectLifecycleSlice(
         : null;
     // Do not bump rt.importSeq here: syncAfterProjectLoad runs inside enqueueImport's own turn.
     resetRuntimeForProjectTransition({ bumpImportSeq: false, savedUndoDepth: report.undo_depth });
+    rt.openedSourceBytes = opts?.openedSourceBytes ?? report.asset_bytes ?? 0;
     rt.savedShelfEntry = opts?.savedShelfEntry ?? null;
 
     const volId =
@@ -745,7 +746,10 @@ export function createProjectLifecycleSlice(
     if (client.info.mode !== 'browser_wasm') return;
     const bounds = get().structure?.bounds.import ?? DEFAULT_IMPORT_BOUNDS;
     const limit = kind === 'pdf' ? bounds.max_source_pdf_bytes : bounds.max_archive_total_bytes;
-    if (file.size <= limit) return;
+    // `.quire` archives carry ZIP framing overhead on top of decompressed payloads; allow 2 MiB
+    // of raw container slack before preflight rejection so near-limit projects still reach core.
+    const rawLimit = kind === 'archive' ? limit + 2 * 1024 * 1024 : limit;
+    if (file.size <= rawLimit) return;
     const mib = (Math.ceil((file.size / (1024 * 1024)) * 10) / 10).toFixed(1);
     const maxMib = Math.round(limit / (1024 * 1024));
     if (kind === 'pdf') {
@@ -791,9 +795,13 @@ export function createProjectLifecycleSlice(
             report = await loadBytes(client, bytes);
           }
           if (!isLatest()) return false;
-          rt.openedSourceBytes = file.size;
           set({ recoveredDraft: null, treeLimit: 200, tutorialStep: null });
-          if (!(await syncAfterProjectLoad(report, 1)) || !isLatest()) return false;
+          if (
+            !(await syncAfterProjectLoad(report, 1, { openedSourceBytes: file.size })) ||
+            !isLatest()
+          ) {
+            return false;
+          }
           onLoaded?.(report);
           return true;
         },
@@ -837,9 +845,14 @@ export function createProjectLifecycleSlice(
           }
           const report = await client.importManuscripts(payload, options);
           if (!isLatest()) return false;
-          rt.openedSourceBytes = files.reduce((sum, f) => sum + f.size, 0);
+          const openedSourceBytes = files.reduce((sum, f) => sum + f.size, 0);
           set({ recoveredDraft: null, treeLimit: 200, tutorialStep: null });
-          if (!(await syncAfterProjectLoad(report, 1)) || !isLatest()) return false;
+          if (
+            !(await syncAfterProjectLoad(report, 1, { openedSourceBytes })) ||
+            !isLatest()
+          ) {
+            return false;
+          }
           announceImportedReport(report);
           return true;
         },
@@ -1087,6 +1100,7 @@ export function createProjectLifecycleSlice(
       const prevUndoDepth = startState.structure.undo_depth;
       const ok = await h.runAction(
         async (client) => {
+          checkBrowserFileSizeLimit(client, file, 'manuscript');
           const bytes = await readFileBytes(file, current);
           if (!bytes || !current()) return false;
           const report = await h.writeBook(client, () => client.appendManuscript(file.name, bytes, options));

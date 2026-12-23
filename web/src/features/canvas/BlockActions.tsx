@@ -1,4 +1,4 @@
-import { memo, useState } from 'react';
+import { useState } from 'react';
 import type { MoveDirection, ReadableBlock, SplitChapterUnavailableReason } from '@/client/types';
 import { UNAVAILABLE_REASONS } from '@/features/splitChapters/splitChaptersModel';
 import { useI18n } from '@/i18n';
@@ -33,7 +33,7 @@ interface BlockActionsProps {
 const KEEP_KINDS = new Set(['paragraph', 'preformatted', 'scene_break', 'image']);
 const EMPTY_ITEMS: readonly QMenuItem<Action>[] = [];
 
-export const BlockActions = memo(function BlockActions({
+export function BlockActions({
   nodeId, block, canTypeset, maxTitleChars, hasDrafts, dirty, busy, kept, keepBlocked,
   onOpen, splitTip, onRepair, onSplit, onFrame, onKeep, onSelect, onDelete,
 }: BlockActionsProps) {
@@ -124,4 +124,4 @@ export const BlockActions = memo(function BlockActions({
       }}
     />
   );
-});
+}

@@ -59,44 +59,14 @@ async function loadPdfJs() {
   return pdfjsPromise;
 }
 
-interface CachedPdfDoc {
-  source: Uint8Array;
-  maxImageSize: number;
-  task: PDFDocumentLoadingTask;
-  doc: PDFDocumentProxy;
-  numPages: number;
-  skippedImagePages: Set<number>;
-  missingResource: boolean;
-  listeners: Set<() => void>;
-}
-
-const MAX_CACHED_PDF_DOCS = 2;
-const pdfDocCache: CachedPdfDoc[] = [];
-
-function evictPdfDocCache(entry?: CachedPdfDoc) {
-  if (entry) {
-    const idx = pdfDocCache.indexOf(entry);
-    if (idx >= 0) {
-      pdfDocCache.splice(idx, 1);
-      void entry.task.destroy();
-    }
-    return;
-  }
-  while (pdfDocCache.length > MAX_CACHED_PDF_DOCS) {
-    const oldest = pdfDocCache.shift();
-    if (oldest) void oldest.task.destroy();
-  }
-}
-
-function findCachedPdfDoc(source: Uint8Array, maxImageSize: number): CachedPdfDoc | undefined {
-  const idx = pdfDocCache.findIndex(
-    (entry) => entry.source === source && entry.maxImageSize === maxImageSize,
-  );
-  if (idx < 0) return undefined;
-  const [hit] = pdfDocCache.splice(idx, 1);
-  if (hit) pdfDocCache.push(hit);
-  return hit;
-}
+import {
+  clearPdfDocCache,
+  detachMissingResourceEntry,
+  evictPdfDocCache,
+  findCachedPdfDoc,
+  putCachedPdfDoc,
+  type CachedPdfDoc,
+} from './pdfDocCache';
 
 export function usePdfDocument(pdfBytes: Uint8Array | null) {
   const memoryProfile = useStudioSelector((s) => s.memoryProfile);
@@ -117,11 +87,7 @@ export function usePdfDocument(pdfBytes: Uint8Array | null) {
       return;
     }
     if (!cacheable) {
-      // Release any previously cached proxies immediately when entering low-memory mode.
-      while (pdfDocCache.length > 0) {
-        const entry = pdfDocCache.pop();
-        if (entry) void entry.task.destroy();
-      }
+      clearPdfDocCache();
     }
 
     let cancelled = false;
@@ -179,6 +145,7 @@ export function usePdfDocument(pdfBytes: Uint8Array | null) {
           sharedPdfWorker = new pdfjs.PDFWorker();
         }
         let createdEntry: CachedPdfDoc | null = null;
+        let missedResource = false;
         // Pass a copy so PDF.js worker transferring the buffer does not detach caller's bytes.
         task = pdfjs.getDocument({
           data: new Uint8Array(pdfBytes),
@@ -187,9 +154,10 @@ export function usePdfDocument(pdfBytes: Uint8Array | null) {
           // PDF.js can cache a blank glyph or image even if the resource later loads.
           // Reopen only that document on reconnect, keeping the view and its zoom mounted.
           BinaryDataFactory: pdfBinaryDataFactory(() => {
+            missedResource = true;
             if (createdEntry) {
-              createdEntry.missingResource = true;
-              for (const fn of createdEntry.listeners) fn();
+              detachMissingResourceEntry(createdEntry);
+              if (ownedEntry === createdEntry) ownedEntry = null;
             }
             if (!isCurrent()) return;
             window.addEventListener('online', onOnline, { once: true });
@@ -208,7 +176,7 @@ export function usePdfDocument(pdfBytes: Uint8Array | null) {
           void task.destroy();
           return;
         }
-        if (cacheable) {
+        if (cacheable && !missedResource) {
           const entry: CachedPdfDoc = {
             source: pdfBytes,
             maxImageSize,
@@ -226,8 +194,7 @@ export function usePdfDocument(pdfBytes: Uint8Array | null) {
             entry.skippedImagePages.add(page);
             for (const fn of entry.listeners) fn();
           };
-          pdfDocCache.push(entry);
-          evictPdfDocCache();
+          putCachedPdfDoc(entry);
           ownedEntry = entry;
           attachCached(entry, () => load(true));
         } else {
@@ -245,6 +212,7 @@ export function usePdfDocument(pdfBytes: Uint8Array | null) {
             doc: loadedDoc,
             numPages: loadedDoc.numPages,
             error: null,
+            missingResource: missedResource || undefined,
           });
         }
       } catch (err) {

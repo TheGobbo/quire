@@ -885,11 +885,19 @@ export class WasmWorkerQuireClient implements QuireClient {
     );
   }
 
+  private async readFileForWorker(file: File): Promise<Uint8Array> {
+    try {
+      return new Uint8Array(await file.arrayBuffer());
+    } catch (err) {
+      throw new QuireError(err instanceof Error ? err.message : String(err), 'file_read_failed');
+    }
+  }
+
   async importManuscriptFile(
     file: File,
     structurePolicy?: StructurePolicy,
   ): Promise<StructureReport> {
-    const bytes = new Uint8Array(await file.arrayBuffer());
+    const bytes = await this.readFileForWorker(file);
     return this.replacingProject(() =>
       this.call('importManuscript', [file.name, bytes, structurePolicy], [bytes.buffer]),
     );
@@ -939,7 +947,7 @@ export class WasmWorkerQuireClient implements QuireClient {
   }
 
   async importPdfFile(file: File): Promise<StructureReport> {
-    const bytes = new Uint8Array(await file.arrayBuffer());
+    const bytes = await this.readFileForWorker(file);
     return this.replacingProject(() => this.call('importPdf', [file.name, bytes], [bytes.buffer]));
   }
 
@@ -1557,7 +1565,7 @@ export class WasmWorkerQuireClient implements QuireClient {
   }
 
   async loadProjectArchiveFile(file: File): Promise<StructureReport> {
-    const bytes = new Uint8Array(await file.arrayBuffer());
+    const bytes = await this.readFileForWorker(file);
     return this.replacingProject(
       () => this.call('loadProjectArchive', [bytes], [bytes.buffer]),
       true,

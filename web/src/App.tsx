@@ -9,6 +9,7 @@ import { BusyOverlay } from '@/features/canvas/BusyOverlay';
 import { pageTurnFocus } from '@/features/canvas/canvasHooks';
 import { DetachedTextDrafts } from '@/features/canvas/DraftRecovery';
 import { OversizeGuidance } from '@/features/canvas/OversizeGuidance';
+import { syncPdfDocCache } from '@/features/canvas/pdfDocCache';
 import { setPhoneKeyBarHostEl } from '@/features/canvas/phoneKeyBarHost';
 import { SpreadView } from '@/features/canvas/SpreadView';
 import { CraftInspectorDock } from '@/features/inspector/CraftInspectorDock';
@@ -24,7 +25,12 @@ import { TutorialProvider, useTutorial } from '@/features/tutorial/TutorialRunti
 import { I18nProvider, type LocaleMessages, useI18n } from '@/i18n';
 import { LEFT_PANE_DRAWER_MAX_WIDTH } from '@/state/store/helpers';
 import type { StudioStore } from '@/state/store/types';
-import { StudioProvider, useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
+import {
+  StudioProvider,
+  useStudioSelector,
+  useStudioShallow,
+  useStudioStoreApi,
+} from '@/state/studioStore';
 import { ThemeProvider } from '@/theme/ThemeProvider';
 import {
   createSplitController,
@@ -937,10 +943,19 @@ function StudioShell({ onStudioOpen }: { onStudioOpen?: () => void }) {
   }));
 
   useLayoutEffect(() => {
-    applyStudioTelemetryAttrs(shellRef.current, store.getState());
-    return store.subscribe((state) => {
+    const syncState = (state: ReturnType<typeof store.getState>) => {
       applyStudioTelemetryAttrs(shellRef.current, state);
-    });
+      syncPdfDocCache({
+        memoryProfile: state.memoryProfile,
+        activeSources: [state.compiledPdfBytes, state.imposedOutput?.pdfBytes],
+      });
+    };
+    syncState(store.getState());
+    const unsub = store.subscribe(syncState);
+    return () => {
+      unsub();
+      syncPdfDocCache({ memoryProfile: 'balanced', activeSources: [] });
+    };
   }, [store, initError, serverStopped]);
 
   useEffect(() => {
@@ -1029,17 +1044,12 @@ function StudioShell({ onStudioOpen }: { onStudioOpen?: () => void }) {
   }
 
   if (serverStopped) {
-    const stoppedState = store.getState();
-    const stoppedDraftCount =
-      Object.keys(stoppedState.textDrafts).length + stoppedState.detachedTextDrafts.length;
     return (
       <div ref={shellRef} className={styles.studioShell} data-testid="server-stopped-view">
         <DetachedTextDrafts />
         <div className={styles.welcomeWrap} style={{ textAlign: 'center' }}>
           <h1 className={styles.welcomeTitle}>{t('app.name')}</h1>
-          <p className={styles.welcomeBody}>
-            {t(stoppedDraftCount > 0 ? 'topbar.quitWithDrafts' : 'topbar.quitDone')}
-          </p>
+          <StoppedDraftBody />
         </div>
       </div>
     );
@@ -1213,6 +1223,18 @@ function UiLabelsBridge({ children }: { children: ReactNode }) {
     [t],
   );
   return <QUiLabelsProvider value={uiLabels}>{children}</QUiLabelsProvider>;
+}
+
+function StoppedDraftBody() {
+  const { t } = useI18n();
+  const draftCount = useStudioSelector(
+    (s) => Object.keys(s.textDrafts).length + s.detachedTextDrafts.length,
+  );
+  return (
+    <p className={styles.welcomeBody}>
+      {t(draftCount > 0 ? 'topbar.quitWithDrafts' : 'topbar.quitDone')}
+    </p>
+  );
 }
 
 function StudioErrorBoundary({ children }: { children: ReactNode }) {

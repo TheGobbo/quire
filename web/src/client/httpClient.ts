@@ -833,6 +833,18 @@ export class LocalHttpQuireClient implements QuireClient {
     return new Uint8Array(await resp.arrayBuffer());
   }
 
+  private async probeReadableFile(file: File): Promise<void> {
+    try {
+      // Probe a 1-byte slice before streaming to `/api/upload` so moved or unreadable files
+      // surface `file_read_failed` instead of looking like a network/server failure.
+      if (file.size > 0) {
+        await file.slice(0, 1).arrayBuffer();
+      }
+    } catch (err) {
+      throw new QuireError(err instanceof Error ? err.message : String(err), 'file_read_failed');
+    }
+  }
+
   private async importSourceData(
     filename: string,
     data: Uint8Array | Blob,
@@ -852,10 +864,11 @@ export class LocalHttpQuireClient implements QuireClient {
     return this.importSourceData(filename, bytes, structurePolicy);
   }
 
-  importManuscriptFile(
+  async importManuscriptFile(
     file: File,
     structurePolicy?: StructurePolicy,
   ): Promise<StructureReport> {
+    await this.probeReadableFile(file);
     return this.importSourceData(file.name, file, structurePolicy);
   }
 
@@ -863,7 +876,8 @@ export class LocalHttpQuireClient implements QuireClient {
     return this.importSourceData(filename, bytes);
   }
 
-  importPdfFile(file: File): Promise<StructureReport> {
+  async importPdfFile(file: File): Promise<StructureReport> {
+    await this.probeReadableFile(file);
     return this.importSourceData(file.name, file);
   }
 
@@ -1779,6 +1793,7 @@ export class LocalHttpQuireClient implements QuireClient {
   }
 
   async loadProjectArchiveFile(file: File): Promise<StructureReport> {
+    await this.probeReadableFile(file);
     const uploadId = await this.uploadFile(file.name, file, true);
     return this.callTool<StructureReport>('load_project_archive', { upload_id: uploadId });
   }

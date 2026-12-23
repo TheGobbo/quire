@@ -107,13 +107,17 @@ export function createDraftPersistence(
   };
 
   const scheduleDraftSnapshot = (title: string, assetBytes?: number) => {
-    const { client, memoryProfile } = get();
+    const { client, memoryProfile, structure } = get();
     if (!client?.info.capabilities.draftRecovery || rt.disposed) return;
-    // Large native books (illustrated EPUBs or pre-typeset PDFs) need a full HTTP download.
-    // Leave those to the local library instead of pulling tens or hundreds of MiB into IndexedDB.
+    // On Local Native, skip IndexedDB crash-recovery snapshots for large pre-typeset PDFs
+    // (>= 4 MiB, which have no text edits) and very large illustrated manuscripts (>= 32 MiB)
+    // so autosave never pulls tens or hundreds of MiB over HTTP into IndexedDB while keeping
+    // full crash recovery for typical manuscripts and small-to-medium illustrated EPUBs.
+    const sourceBytes = Math.max(assetBytes ?? 0, rt.openedSourceBytes);
+    const isPdf = structure?.source_kind === 'pdf';
     if (
       client.info.mode === 'local_native' &&
-      Math.max(assetBytes ?? 0, rt.openedSourceBytes) >= 4 * 1024 * 1024
+      ((isPdf && sourceBytes >= 4 * 1024 * 1024) || sourceBytes >= 32 * 1024 * 1024)
     ) {
       return;
     }

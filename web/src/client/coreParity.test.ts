@@ -1321,20 +1321,39 @@ describe('quire-core mirror parity', () => {
       /pub const MAX_ARCHIVE_TOTAL_BYTES:\s*usize\s*=\s*(\d+)\s*\*\s*1024\s*\*\s*1024;/.exec(
         policyRust,
       );
+    const maxEntryMatch =
+      /pub const MAX_ARCHIVE_ENTRY_BYTES:\s*usize\s*=\s*(\d+)\s*\*\s*1024\s*\*\s*1024;/.exec(
+        policyRust,
+      );
     const maxPresetMatch = /pub const MAX_PRESET_JSON_BYTES:\s*usize\s*=\s*(\d+)\s*\*\s*1024;/.exec(
       policyRust,
     );
+    const maxPdfMatch =
+      /pub const MAX_SOURCE_PDF_BYTES:\s*usize\s*=\s*(\d+)\s*\*\s*1024\s*\*\s*1024;/.exec(
+        readRust('crates/quire-core/src/model/imposition.rs'),
+      );
     expect(boundsRust).toContain(
       'pub const MAX_COMBINE_INPUT_BYTES: usize = crate::policy::MAX_ARCHIVE_TOTAL_BYTES;',
     );
     expect(maxFilesMatch).not.toBeNull();
     expect(maxBytesMatch).not.toBeNull();
+    expect(maxEntryMatch).not.toBeNull();
     expect(maxPresetMatch).not.toBeNull();
+    expect(maxPdfMatch).not.toBeNull();
     expect(DEFAULT_IMPORT_BOUNDS.max_combine_files).toBe(parseRustNumber(maxFilesMatch![1]!));
     expect(DEFAULT_IMPORT_BOUNDS.max_combine_input_bytes).toBe(
       Number(maxBytesMatch![1]!) * 1024 * 1024,
     );
     expect(DEFAULT_IMPORT_BOUNDS.max_preset_json_bytes).toBe(Number(maxPresetMatch![1]!) * 1024);
+    expect(DEFAULT_IMPORT_BOUNDS.max_source_pdf_bytes).toBe(
+      Number(maxPdfMatch![1]!) * 1024 * 1024,
+    );
+    expect(DEFAULT_IMPORT_BOUNDS.max_archive_total_bytes).toBe(
+      Number(maxBytesMatch![1]!) * 1024 * 1024,
+    );
+    expect(DEFAULT_IMPORT_BOUNDS.max_archive_entry_bytes).toBe(
+      Number(maxEntryMatch![1]!) * 1024 * 1024,
+    );
     expect(MANUSCRIPT_ACCEPT).toContain('.docx');
     expect(MANUSCRIPT_ACCEPT).toContain(
       'application/vnd.openxmlformats-officedocument.wordprocessingml.document',

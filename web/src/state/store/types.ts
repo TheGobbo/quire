@@ -1131,6 +1131,7 @@ export interface StoreInternals {
       savedShelfEntry?: StudioRuntime['savedShelfEntry'];
       skipInitialDraft?: boolean;
       markUnsaved?: boolean;
+      openedSourceBytes?: number;
     },
   ) => Promise<boolean>;
   /**
