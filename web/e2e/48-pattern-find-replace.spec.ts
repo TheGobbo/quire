@@ -344,10 +344,9 @@ for the mill" and folded the letter.`],
       await expect(dialog.getByText('Pattern error', { exact: true })).toHaveCount(2);
       await expect(dialog).not.toContainText('No matching changes.');
       await expectCleanAudit(page);
-      // Folding the rules hides the reason, and the empty list still names the cause.
       await id('btn-edit-open-rules').click();
       await expect(note).toHaveCount(0);
-      await expect(dialog.getByText('Pattern error', { exact: true })).toHaveCount(2);
+      await expect(dialog.getByText(reason, { exact: true })).toBeInViewport({ ratio: 1 });
       await expect(notices).toHaveCount(0);
     });
   }
@@ -368,7 +367,8 @@ for the mill" and folded the letter.`],
     await id('input-find-text').fill('(');
     await expect(id('find-pattern-note')).toHaveAttribute('data-fault');
     await id('proofing-preview').click();
-    await expect(id('find-replace-dialog')).toContainText('Pattern error');
+    const reason = 'This pattern is not a valid regular expression (unclosed group).';
+    await expect(page.getByText(reason, { exact: true }).filter({ visible: true })).toBeInViewport({ ratio: 1 });
     await expect(id('find-replace-dialog')).not.toContainText('No matching changes.');
   });
 });

@@ -1703,7 +1703,18 @@ export function TextEditView({
   if (!activeChapter) {
     return (
       <div className={studioStyles.canvasStage}>
-        {!openingChapter && <p style={{ color: 'var(--q-ink-muted)' }}>{t('edit.selectChapterPrompt')}</p>}
+        {!openingChapter && !openingProject && (selectedNodeId !== null && canTypeset ? (
+          <QButton
+            variant="secondary"
+            testId="retry-open-chapter"
+            disabled={structuralBusy}
+            onClick={() => void storeApi.getState().selectNode(selectedNodeId)}
+          >
+            {t('edit.retryChapter')}
+          </QButton>
+        ) : (
+          <p style={{ color: 'var(--q-ink-muted)' }}>{t('edit.selectChapterPrompt')}</p>
+        ))}
       </div>
     );
   }

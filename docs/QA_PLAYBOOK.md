@@ -281,7 +281,7 @@ and the backdrop. Keep editing must preserve the selection. During Apply, dismis
 | `quit-confirm-dialog` | top bar (Local Native) | `btn-quit-native` |
 | `bookshelf-dialog` | File | `ribbon-open-bookshelf` |
 | `bookshelf-delete-confirm` | File | delete inside `bookshelf-dialog` |
-| `assets-dialog` | File, Design, landing | `ribbon-manage-assets` (always enabled), `ribbon-design-fonts`, `welcome-library` (no book open), or `book-pages-manage-ornaments` (Book Pages > Ornament on a divider page) |
+| `assets-dialog` | File, Design, landing | `ribbon-manage-assets` (always enabled), `ribbon-design-fonts`, `welcome-library` (no book open), or `book-pages-manage-ornaments` (Book Pages > Ornament on Title, Divider, and End pages) |
 | `assets-remove-inuse-confirm`, `assets-overwrite-confirm` | File | inside `assets-dialog` |
 | `tutorial-confirm-dialog` | File | `ribbon-tutorial-book` (book open) |
 | `tutorial-remove-dialog` | Landing, tutorial intro | `welcome-tutorial-remove` (tutorial in progress) or `tutorial-cancel` |

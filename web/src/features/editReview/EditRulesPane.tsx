@@ -1,6 +1,5 @@
 import { useMemo } from 'react';
-import { humanizeError } from '@/client/humanizeError';
-import type { QuireError, ReplaceReport, SmartRule, TypographyCleanReport } from '@/client/types';
+import type { ReplaceReport, SmartRule, TypographyCleanReport } from '@/client/types';
 import { useI18n } from '@/i18n';
 import { useStudioShallow } from '@/state/studioStore';
 import { QCheckbox, QInput } from '@/ui';
@@ -12,7 +11,7 @@ export function EditRulesPane({ tool, report, fault, pending }: {
   tool: 'smart' | 'find';
   report?: TypographyCleanReport | ReplaceReport;
   /** Why the engine refused the pattern in the Find field. */
-  fault?: QuireError;
+  fault?: string;
   pending: boolean;
 }) {
   const { t, formatNumber } = useI18n();
@@ -175,7 +174,7 @@ export function EditRulesPane({ tool, report, fault, pending }: {
           {editTool.regex && (
             <p id="proofing-pattern-note" className={styles.findNote} role="status"
               data-fault={fault ? '' : undefined} data-testid="find-pattern-note">
-              {fault ? humanizeError(fault, t).message : t('edit.regexGroups')}
+              {fault ?? t('edit.regexGroups')}
             </p>
           )}
         </div>

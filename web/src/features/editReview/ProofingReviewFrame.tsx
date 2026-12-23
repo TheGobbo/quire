@@ -32,7 +32,8 @@ export interface ProofingReviewBodyProps<T extends ProofingTool> {
 }
 
 interface FrameProps extends Omit<ProofingReviewBodyProps<ProofingTool>, 'onClose'> {
-  hasFindings: boolean;
+  rulesOpen: boolean;
+  setRulesOpen: (open: boolean) => void;
   refreshing: boolean;
   onRescan: () => void;
   intro?: ReactNode;
@@ -66,14 +67,12 @@ function ProofingRescanButton({ tool, refreshing, onRescan }: Pick<FrameProps, '
 }
 
 export function ProofingReviewFrame({
-  tool, hasFindings, slots, refreshing, onRescan, intro, scopeNote, rules, rulesSummary,
+  tool, rulesOpen, setRulesOpen, slots, refreshing, onRescan, intro, scopeNote, rules, rulesSummary,
   primaryAction, children, preview, showingPreview, setPreview,
 }: FrameProps) {
   const { t } = useI18n();
   const setProofingTool = useStudioSelector((s) => s.setProofingTool);
   const { compact, header, footer, mobileSwitcher, dialog, applying } = slots;
-  const [expanded, setRulesOpen] = useState<boolean>();
-  const rulesOpen = expanded ?? (tool === 'find' || (!compact && !hasFindings));
   const body = useRef<HTMLDivElement>(null);
   const settings = useRef<HTMLDivElement>(null);
   const { canScrollBottom } = useVerticalScrollEdges(settings);
@@ -96,7 +95,7 @@ export function ProofingReviewFrame({
     };
     dialog.addEventListener('keydown', find);
     return () => dialog.removeEventListener('keydown', find);
-  }, [setProofingTool, setPreview, applying, tool, slots.dialog]);
+  }, [setProofingTool, setPreview, setRulesOpen, applying, tool, slots.dialog]);
 
   return (
     <>

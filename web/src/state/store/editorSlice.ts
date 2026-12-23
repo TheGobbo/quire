@@ -828,31 +828,40 @@ export function createEditorSlice(
         return;
       }
     }
+    // A compile can retire the page-to-block mapping without changing the chapter
+    // Text already selected. Only a background re-imposition still owes a pick.
+    const canShow = () => {
+      if (rt.disposed || !pickCurrent()) return false;
+      const { canvasView, selectedNodeId, structure } = get();
+      if (!view || canvasView !== 'edit') return !isSuperseded();
+      return selectedNodeId !== null && chapterLocation(structure, selectedNodeId).leafId === nodeId;
+    };
     await h.withBusy(
       deps.i18n.t('busy.openChapter'),
       async () => {
-        await h.runAction(async (client) => {
-          let ch =
-            existing && existing.node_id === nodeId
-              ? existing
-              : await client.readChapter(nodeId, 0, 80, STUDIO_READ_CHAPTER_OPTS);
-          if (!pickCurrent() || isSuperseded()) return;
-          const targetBlock = targetFor(ch.total_blocks);
-          if (ch.total_blocks > 0 && !containsBlock(ch, targetBlock)) {
-            ch = await readChapterAt(client, nodeId, targetBlock);
-            if (!pickCurrent() || isSuperseded()) return;
-          }
-          if (!pickCurrent() || isSuperseded()) return;
-          const targetPick = pickOnReply
-            ? selection.pick({ nodeId, bumpNode: true, bumpUserPick: false })
-            : pick;
-          selection.showForPick(targetPick, {
-            chapter: (current) => (isSuperseded() ? current : ch),
-            extra: (state) =>
-              state.canvasView === 'edit' && !isSuperseded()
-                ? position(targetBlock)
-                : { pendingTextScrollBlock: null },
-          });
+        let fallback = sameLoadedChapter ? existing : null;
+        const result = await h.runAction(async (client) => {
+          const first = fallback ?? await retryRead(() => readChapterAt(client, nodeId, 0), canShow);
+          if (!canShow()) return null;
+          fallback = first;
+          const targetBlock = targetFor(first.total_blocks);
+          const chapter = first.total_blocks > 0 && !containsBlock(first, targetBlock)
+            ? await readChapterAt(client, nodeId, targetBlock)
+            : first;
+          return { chapter, targetBlock };
+        });
+        if (!canShow()) return;
+        if (!result?.chapter) {
+          if (view && fallback && !get().activeChapter) selection.showForPick(pick, { chapter: fallback });
+          return;
+        }
+        const targetPick = pickOnReply
+          ? selection.pick({ nodeId, bumpNode: true, bumpUserPick: false })
+          : pick;
+        selection.showForPick(targetPick, {
+          chapter: result.chapter,
+          extra: (state) => state.canvasView === 'edit' && !isSuperseded()
+            ? position(result.targetBlock) : {},
         });
       },
       'preview',
@@ -889,9 +898,30 @@ export function createEditorSlice(
       const hit = resolveImposedSheetTarget(s.diagnostics, sheets, s.activeSheetIndex, null)?.chapterHit;
       if (hit) return openText(hit.chapter.node_id, hit.page, hit.chapter.start_page, hit.chapter.end_page);
     };
-    const afterSwitch = (run: () => void) => (view: SliceStatePatch) => {
-      set(view);
-      run();
+    const openPreview = (nodeId: number, readingBlock = 0, totalBlocks = 1) => (view: SliceStatePatch) => {
+      const volId = s.activeVolumeId;
+      const previewPick = selection.beginPreview({ pick: selection.snapshot(), volumeId: volId });
+      selection.showForPick(previewPick, { preview: null, extra: { ...view, previewSpreadPage: 1 } });
+      void h.runAction(async (client) => {
+        const previewPages = MEMORY_PROFILE_VIEW[s.memoryProfile].previewPages;
+        const prev = await client.previewChapterSvg(volId, nodeId, previewPages, 0, true);
+        const targetPage = blockIndexToSpreadPage(readingBlock, totalBlocks, 1, Math.max(1, prev.total_chapter_pages));
+        const winStart = (prev.page_offset ?? 0) + 1;
+        const winEnd = winStart + Math.max(1, prev.svgs?.length ?? prev.rendered_pages ?? 1) - 1;
+        const inWindow = targetPage >= winStart && targetPage <= winEnd;
+        const applied = selection.showForPick(previewPick, {
+          preview: prev,
+          extra: { previewSpreadPage: inWindow ? targetPage : winStart },
+        });
+        if (!applied) return;
+        if (auth && rt.navAuthority === auth) auth.synced.spread = true;
+        if (!inWindow) {
+          await get().loadPreviewWindow(Math.max(0, targetPage - 1), {
+            targetSpreadPage: targetPage,
+            fromSync: true,
+          });
+        }
+      }, deps.i18n.t('busy.preview'), 'preview');
     };
 
     if (fromView === 'spread' && toView === 'edit') {
@@ -962,8 +992,8 @@ export function createEditorSlice(
         }
       }
 
-      const ch = s.activeChapter;
-      const nodeId = ch?.node_id ?? activeLeafId;
+      const nodeId = activeLeafId;
+      const ch = s.activeChapter?.node_id === nodeId ? s.activeChapter : null;
       if (nodeId === null) return;
       const pendingForSpread =
         auth !== null && (auth.kind === 'text' || auth.kind === 'chapter_pick') && !auth.synced.spread;
@@ -1017,10 +1047,8 @@ export function createEditorSlice(
         pickedAt.leafId === nodeId && readingBlock === 0
       ) {
         if (s.capabilities.can_preview_chapter) {
+          if (s.chapterPreview?.node_id !== picked) return openPreview(picked);
           if (auth) auth.synced.spread = true;
-          if (s.chapterPreview?.node_id !== picked) {
-            return afterSwitch(() => void internals.refreshQuickPreview(s.activeVolumeId, picked));
-          }
           return;
         }
       }
@@ -1040,42 +1068,16 @@ export function createEditorSlice(
         if (targetPage >= winStart && targetPage <= winEnd) {
           return (view) => set({ ...view, previewSpreadPage: targetPage });
         }
-        return afterSwitch(() => void get().loadPreviewWindow(Math.max(0, targetPage - 1), {
-          targetSpreadPage: targetPage,
-          fromSync: true,
-        }));
+        return (view) => {
+          set(view);
+          void get().loadPreviewWindow(Math.max(0, targetPage - 1), {
+            targetSpreadPage: targetPage,
+            fromSync: true,
+          });
+        };
       }
 
-      // Quick Preview was showing a different chapter than the one edited in Text view.
-      const client = s.client;
-      if (!client) return;
-      const volId = s.activeVolumeId;
-      const previewPick = selection.beginPreview({ volumeId: volId, checkNodeSeq: false });
-      const previewPages = MEMORY_PROFILE_VIEW[s.memoryProfile].previewPages;
-      return afterSwitch(() => void client
-        .previewChapterSvg(volId, nodeId, previewPages, 0, true)
-        .then((prev) => {
-          const totalPreviewPages = Math.max(1, prev.total_chapter_pages);
-          const targetPage = blockIndexToSpreadPage(readingBlock, totalBlocks, 1, totalPreviewPages);
-          const winStart = (prev.page_offset ?? 0) + 1;
-          const winEnd =
-            winStart + Math.max(1, prev.svgs?.length ?? prev.rendered_pages ?? 1) - 1;
-          const inWindow = targetPage >= winStart && targetPage <= winEnd;
-          const applied = selection.showForPick(previewPick, {
-            preview: prev,
-            extra: { previewSpreadPage: inWindow ? targetPage : winStart },
-          });
-          if (applied && auth && rt.navAuthority === auth) auth.synced.spread = true;
-          if (applied && !inWindow) {
-            void get().loadPreviewWindow(Math.max(0, targetPage - 1), {
-              targetSpreadPage: targetPage,
-              fromSync: true,
-            });
-          }
-        })
-        .catch(() => {
-          // Keep current preview if the newly selected chapter cannot render yet.
-        }));
+      return openPreview(nodeId, readingBlock, totalBlocks);
     }
 
     if (fromView === 'spread' && toView === 'imposed') {
@@ -1229,7 +1231,7 @@ export function createEditorSlice(
         s.selectedNodeId !== null &&
         s.chapterPreview?.node_id !== s.selectedNodeId
       ) {
-        return afterSwitch(() => void internals.refreshQuickPreview(s.activeVolumeId, s.selectedNodeId));
+        return openPreview(s.selectedNodeId);
       }
       return;
     }

@@ -348,6 +348,29 @@ test.describe('Split Chapters', () => {
     await expect(id(page, 'split-scan-error')).toHaveCount(0);
   });
 
+  test('a phone shows the pattern reason in Matches and Preview with Rules folded', async ({ page, runtimeErrors }) => {
+    runtimeErrors.allow(/status of 400 \(Bad Request\) \(\S+\/api\/chapter-breaks\)$/);
+    await openStudio(page, { width: 390, height: 844 });
+    await importEpubFromWelcome(page, 'lone.epub', LONE_EPUB, LONE_TITLE);
+    await openSplitChaptersFromRibbon(page);
+    const rules = id(page, 'btn-edit-open-rules');
+    await expect(rules).toHaveAttribute('aria-expanded', 'false');
+    await rules.click();
+    await pickRule(page, 'regex');
+    const pattern = id(page, 'split-rule-pattern');
+    await pattern.fill('Chapter (');
+    await pattern.press('Enter');
+    const reason = 'This pattern is not a valid regular expression (unclosed group).';
+    await expect(pattern).toHaveAccessibleDescription(reason);
+    await rules.click();
+    await expect(id(page, 'split-scan-error')).toHaveText(reason);
+    await expect(id(page, 'split-scan-error')).toBeInViewport({ ratio: 1 });
+    await expectCleanAudit(page, 'phone-folded-pattern');
+    await id(page, 'proofing-preview').click();
+    await expect(page.getByText(reason, { exact: true }).filter({ visible: true })).toBeInViewport({ ratio: 1 });
+    await expectCleanAudit(page, 'phone-pattern-preview');
+  });
+
   test('the block menu offers a title, untitled text or a rename on the opening line', async ({ page }) => {
     await openStudio(page, { width: 1920, height: 1080 });
     await importEpubFromWelcome(page, 'lone.epub', LONE_EPUB, LONE_TITLE);

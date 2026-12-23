@@ -509,6 +509,11 @@ it('says why a pattern cannot run, in place of its changes and without a notice'
   const dialog = document.querySelector('[data-testid="find-replace-dialog"]')!;
   expect(dialog.textContent).not.toContain('No matching changes.');
   expect(dialog.textContent!.split('Pattern error')).toHaveLength(3);
+  const reason = note().textContent;
+  await click('btn-edit-open-rules');
+  expect(note()).toBeNull();
+  expect(dialog.textContent).toContain(reason);
+  await click('btn-edit-open-rules');
   expect(disabled('btn-replace-apply')).toBe(true);
   expect(state().toasts).toEqual(toasts);
   expect(state().lastError).toBeNull();

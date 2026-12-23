@@ -11,6 +11,7 @@ import {
   createReplyQueue,
   makeEpubReport,
   makeFile,
+  makePreview,
   type ReplyQueue,
 } from './testHarness';
 import type { StudioStore, SliceSet } from './types';
@@ -569,6 +570,16 @@ const WORKS: Work[] = [
     run: (s) => s.switchCanvasView('spread'),
   },
   {
+    name: 'a switch from Spread to Text on another chapter',
+    covers: ['editorSlice.ts:openChapterForPage'],
+    before: async (store, queue) => {
+      void store.getState().compileActiveVolume();
+      await queue.drain();
+      store.getState().setActiveSpreadPage(5);
+    },
+    run: (s) => s.switchCanvasView('edit'),
+  },
+  {
     name: 'a click on a typeset page',
     covers: ['editorSlice.ts:openChapterForPage'],
     before: async (store, queue) => {
@@ -836,6 +847,136 @@ describe('a pick made while earlier work is pending keeps what the screen shows'
       }
     },
   );
+
+  /** Page three of four starts at block 150, outside the opening Text window. */
+  async function pageBeyondText() {
+    const book = await openFixtureBook();
+    const { store, queue } = book;
+    const state = store.getState;
+    vi.spyOn(state().client!, 'previewChapterSvg').mockResolvedValueOnce({
+      ...makePreview(LONG_CHAPTER), total_chapter_pages: 4, rendered_pages: 4, svgs: Array(4).fill('<svg/>'),
+    });
+    void state().selectNode(LONG_CHAPTER);
+    await queue.drain();
+    expect(state().activeChapter?.blocks).toHaveLength(80);
+    state().setPreviewSpreadPage(3);
+    return { ...book, state };
+  }
+
+  it('keeps the selected text but drops the preview scroll when Typeset lands before the read', async () => {
+    const { handle, state, queue } = await pageBeyondText();
+    try {
+      const compile = state().compileActiveVolume();
+      await queue.settle();
+      expect(queue.nextDue()?.name).toBe('compileBook');
+      state().switchCanvasView('edit');
+      await queue.step();
+      expect(state().diagnostics).not.toBeNull();
+      expect(queue.nextDue()?.name).toBe('readChapter');
+      await queue.drain();
+      await compile;
+      expect(state()).toMatchObject({
+        canvasView: 'edit', selectedNodeId: LONG_CHAPTER, activeChapter: { node_id: LONG_CHAPTER },
+        pendingTextScrollBlock: null, previewBusyLabel: null,
+      });
+      expect(state().activeChapter?.blocks[150]?.index).toBe(150);
+      state().switchCanvasView('spread');
+      state().switchCanvasView('edit');
+      expect(state().pendingTextScrollBlock).toMatchObject({ nodeId: LONG_CHAPTER, blockIndex: 150 });
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  it('keeps the selected chapter when an image change invalidates its spread', async () => {
+    const { handle, store, queue } = await openFixtureBook();
+    const state = store.getState;
+    try {
+      void state().compileActiveVolume();
+      await queue.drain();
+      state().setActiveSpreadPage(6);
+      state().switchCanvasView('edit');
+      expect(queue.nextDue()?.name).toBe('readChapter');
+      queue.hold(queue.nextDue()!.index);
+      void state().configureImage('figure.png', { grayscale: true });
+      await queue.drain();
+      expect(state()).toMatchObject({
+        canvasView: 'edit', selectedNodeId: 2, activeChapter: { node_id: 2 },
+        diagnostics: null, pendingTextScrollBlock: null,
+      });
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  it.each(['refused', 'empty'])('restores the same chapter when the deeper Text read is %s', async (failure) => {
+    const { handle, state, queue } = await pageBeyondText();
+    try {
+      const existing = state().activeChapter;
+      const read = vi.spyOn(state().client!, 'readChapter');
+      if (failure === 'refused') read.mockRejectedValueOnce(new Error('Chapter unavailable'));
+      else read.mockResolvedValueOnce(null!);
+      state().switchCanvasView('edit');
+      await queue.drain();
+      expect(state().activeChapter).toBe(existing);
+      expect(state().pendingTextScrollBlock).toBeNull();
+      expect(state().previewBusyLabel).toBeNull();
+      expect(state().lastError).not.toBeNull();
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  it('recovers a lost first read for another chapter without ever showing the previous one', async () => {
+    const { handle, store, queue } = await openFixtureBook();
+    const state = store.getState;
+    try {
+      void state().compileActiveVolume();
+      await queue.drain();
+      state().setActiveSpreadPage(5);
+      vi.spyOn(state().client!, 'readChapter').mockRejectedValueOnce(new TypeError('Failed to fetch'));
+      const shown: number[] = [];
+      store.subscribe((s) => {
+        if (s.canvasView === 'edit' && s.activeChapter) shown.push(s.activeChapter.node_id);
+      });
+      state().switchCanvasView('edit');
+      await queue.drain();
+      expect(state()).toMatchObject({ selectedNodeId: 2, activeChapter: { node_id: 2 }, lastError: null });
+      expect(new Set(shown)).toEqual(new Set([2]));
+    } finally {
+      handle.dispose();
+    }
+  });
+
+  it.each(['success', 'pending read', 'failure'])('clears the old Quick Preview on switching to Spread (%s)', async (outcome) => {
+    const { handle, store, queue } = await openFixtureBook();
+    const state = store.getState;
+    try {
+      void state().selectNode(3, true);
+      if (outcome !== 'pending read') await queue.drain();
+      expect(state()).toMatchObject({
+        canvasView: 'edit', diagnostics: null, selectedNodeId: 3, chapterPreview: { node_id: 1 },
+      });
+      expect(state().activeChapter?.node_id).toBe(outcome === 'pending read' ? 1 : 3);
+      if (outcome === 'failure') {
+        vi.spyOn(state().client!, 'previewChapterSvg').mockRejectedValueOnce(new Error('Preview unavailable'));
+      }
+      const seen: (number | null)[] = [];
+      store.subscribe((s) => {
+        if (s.canvasView === 'spread') seen.push(s.chapterPreview?.node_id ?? null);
+      });
+      state().switchCanvasView('spread');
+      expect(seen[0]).toBeNull();
+      expect(state().previewBusyLabel).not.toBeNull();
+      await queue.drain();
+      expect(seen).not.toContain(1);
+      expect(state().previewBusyLabel).toBeNull();
+      if (outcome !== 'failure') expect(state().chapterPreview?.node_id).toBe(3);
+      else expect(state()).toMatchObject({ chapterPreview: null, lastError: 'Preview unavailable' });
+    } finally {
+      handle.dispose();
+    }
+  });
 
   it.each(WORKS)('$name: a pick made while it runs decides what is shown', async (work) => {
     const steps = await countSteps(work);

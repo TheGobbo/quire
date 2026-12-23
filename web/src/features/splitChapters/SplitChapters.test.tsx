@@ -2,7 +2,7 @@
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { expect, it, onTestFinished, vi } from 'vitest';
-import type { ChapterBreakCandidate, FindChapterBreaksArgs, SplitPoint } from '@/client/types';
+import { type ChapterBreakCandidate, type FindChapterBreaksArgs, QuireError, type SplitPoint } from '@/client/types';
 import { TextEditView } from '@/features/canvas/TextEditView';
 import { I18nProvider } from '@/i18n';
 import { createStudioStore } from '@/state/store/createStudioStore';
@@ -84,6 +84,30 @@ it('switching the rule rescans the book and lists what the new rule finds', asyn
   expect(vi.mocked(client.findChapterBreaks).mock.calls.at(-1)?.[0].rule).toBe('numeral');
   expect(find('split-candidate-1-9')).toBeNull();
   expect(find('split-candidate-1-5')).not.toBeNull();
+});
+
+it('keeps the pattern reason in the visible pane when compact Rules starts folded', async () => {
+  const media = window.matchMedia.bind(window);
+  const compact = vi.spyOn(window, 'matchMedia').mockImplementation((query) =>
+    media(query === '(max-width: 760px)' ? '(min-width: 1px)' : query),
+  );
+  onTestFinished(() => compact.mockRestore());
+  const { client, state, find, click, showRules } = await mount();
+  vi.mocked(client.findChapterBreaks).mockRejectedValueOnce(new QuireError('Invalid pattern', 'invalid_input', {
+    reason: 'invalid_pattern', causes: ['unclosed group'],
+  }));
+  await act(async () => state().setSplitRule({ regex: { pattern: '(Chapter' } }));
+  const reason = 'This pattern is not a valid regular expression (unclosed group).';
+  expect(find('btn-edit-open-rules')!.getAttribute('aria-expanded')).toBe('false');
+  expect(find('split-scan-error')!.textContent).toBe(reason);
+  await click('proofing-preview');
+  expect(find('split-chapters-panel')!.querySelector('[data-agent-watch]')!.textContent).toContain(reason);
+  await click('proofing-hits');
+  await showRules(true);
+  expect(find('split-pattern-note')!.textContent).toBe(reason);
+  expect(find('split-scan-error')!.textContent).toBe('Pattern error');
+  await showRules(false);
+  expect(find('split-scan-error')!.textContent).toBe(reason);
 });
 
 it('a failed scan leaves a valid expression unmarked and explains the failure in the list', async () => {

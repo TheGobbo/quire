@@ -1,5 +1,6 @@
 import { ChevronDown, ChevronRight, Image as ImageIcon, Type } from '@/ui/icons';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { humanizeError } from '@/client/humanizeError';
 import type {
   ChangeOccurrence,
   QuireError,
@@ -42,7 +43,7 @@ import { useEditScopeIds, useReviewSummary } from './EditScope';
 import { EditRulesPane } from './EditRulesPane';
 import { ProofingPreview } from './ProofingPreview';
 import { type ProofingReviewBodyProps, ProofingDraftsNote, ProofingReviewFrame, ProofingReviewList } from './ProofingReviewFrame';
-import { useReviewList, useReviewRange, useRevealHit } from './proofingReviewHooks';
+import { useReviewList, useReviewRange, useReviewRules, useRevealHit } from './proofingReviewHooks';
 import { useReviewSamples } from './useReviewSamples';
 import styles from './EditReview.module.css';
 
@@ -255,7 +256,8 @@ export function TextDiffReviewBody({
   const reply = request && dryRun.data?.query === request.query ? dryRun.data : null;
   const scan = reply?.kind === 'fault' ? null : reply;
   // The next keystroke's answer replaces the fault, so it does not blink while that scan runs.
-  const fault = findQuery && regex && dryRun.data?.kind === 'fault' ? dryRun.data.fault : undefined;
+  const fault = findQuery && regex && dryRun.data?.kind === 'fault'
+    ? humanizeError(dryRun.data.fault, t).message : undefined;
   const faultLabel = fault && t('edit.patternFault');
 
   useReviewSummary(scan?.silent ? undefined : scan?.report);
@@ -595,6 +597,7 @@ export function TextDiffReviewBody({
   const includesExcluded = excluded.size > 0 && treeRows.some(
     (row) => row.kind === 'group' && excluded.has(row.nodeId) && row.skippedInGroup < row.count,
   );
+  const rules = useReviewRules(mode, slots.compact, treeRows.length > 0);
   const title = t(mode === 'smart' ? 'edit.smartTypography' : 'edit.findReplace');
   const applyDisabled = (mode === 'find' && !editTool.findQuery) || includedCount === 0 || !canApply;
 
@@ -602,7 +605,7 @@ export function TextDiffReviewBody({
     <ProofingReviewFrame
       slots={slots}
       tool={mode}
-      hasFindings={treeRows.length > 0}
+      {...rules}
       showingPreview={preview}
       setPreview={setPreview}
       preview={
@@ -615,7 +618,7 @@ export function TextDiffReviewBody({
           position={preceding + (hit?.position ?? 0)}
           total={totalRawChanges}
           pending={dryRun.pending || (previewId !== null && !complete)}
-          fault={faultLabel}
+          fault={slots.compact ? fault : faultLabel}
           busy={applying || !scanCurrent}
           excluded={skippedSet}
           marks={marks}
@@ -690,8 +693,8 @@ export function TextDiffReviewBody({
         isGroupRow={isGroupRow}
         renderStickyGroup={(row) => row.kind === 'group' && renderGroupRow(row, true)}
         empty={
-          faultLabel ? (
-            faultLabel
+          fault ? (
+            rules.rulesOpen ? faultLabel : fault
           ) : dryRun.pending ? (
             <QPendingSpinner pending variant="inline" label={t('common.loading')} />
           ) : mode === 'find' && !editTool.findQuery ? (
