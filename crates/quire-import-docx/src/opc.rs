@@ -16,7 +16,7 @@ use quire_core::importer::zip_io::{
 use quire_core::importer::{ImportError, ImportStructureReason};
 use quire_core::policy::{MAX_DOCX_RELATIONSHIPS, MAX_NESTING_DEPTH};
 
-use crate::styles::{MAX_STYLE_ID_BYTES, StyleSheet};
+use crate::styles::{MAX_STYLE_ID_BYTES, ParagraphKind, StyleSheet};
 
 /// Maximum attribute value byte length decoded by `attr_value` (`L5`/`L8`).
 /// Strictly larger than `MAX_IMPORT_PATH_BYTES` (2048) so oversized OPC target paths still
@@ -896,7 +896,8 @@ pub(crate) fn header_footer_has_content(
 
 fn names_generated_paragraph(e: &BytesStart<'_>, styles: &StyleSheet) -> Result<bool, ImportError> {
     let id = attr_id(e, b"val", MAX_STYLE_ID_BYTES)?;
-    Ok(id.is_some_and(|id| styles.is_generated(&id)))
+    let kind = id.map(|id| styles.paragraph_kind(&id));
+    Ok(matches!(kind, Some(ParagraphKind::Generated { .. })))
 }
 
 /// Checks whether the DOCX package contains a VBA macro project part (`word/vbaProject.bin`).

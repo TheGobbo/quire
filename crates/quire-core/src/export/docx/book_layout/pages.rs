@@ -3,7 +3,7 @@
 use super::super::{DocxBuildCtx, escape_xml_text};
 use super::margins::field_start_runs;
 use super::opener::{PAGE_RULE_MM, StackPart, StackSpace, page_gap, title_bookmark, with_ornament};
-use super::styles::{self, Generated, RunLook, Space, contents_entry_style, text_runs};
+use super::styles::{self, Generated, RunLook, Space, text_runs};
 use super::{Contents, Edition, Unit, twips};
 use crate::error::SessionError;
 use crate::images::ImageRole;
@@ -272,7 +272,7 @@ impl<'a> DocxBuildCtx<'a> {
     ) -> Result<(), SessionError> {
         self.emit_generated(
             &Generated {
-                style: styles::TOC,
+                style: styles::CONTENTS_TITLE,
                 ..Generated::default()
             },
             &contents.title,
@@ -323,7 +323,7 @@ impl<'a> DocxBuildCtx<'a> {
             );
             self.emit_generated_runs(
                 &Generated {
-                    style: &contents_entry_style(level),
+                    style: styles::CONTENTS_ENTRIES[usize::from(level) - 1].0,
                     ..Generated::default()
                 },
                 &link,

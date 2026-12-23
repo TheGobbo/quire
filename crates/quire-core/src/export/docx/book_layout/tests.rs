@@ -3,7 +3,9 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use image::ImageFormat;
 
 use super::super::export_docx_with_budget;
-use super::super::style_names::GENERATED_STYLE_PREFIX;
+use super::super::style_names::{
+    CONTENTS_ENTRIES, DIVIDERS, GENERATED, GENERATED_BASE, is_generated_style,
+};
 use super::super::tests::{
     W, assert_strict_ppr_order, export_parts_with, flat_and_nested_books, make_rgb_image, node,
     part, style, text, w_child, w_val,
@@ -37,7 +39,7 @@ fn export(project: &Project) -> Parts {
 }
 
 fn is_generated(style_id: &str) -> bool {
-    style_id.starts_with(GENERATED_STYLE_PREFIX)
+    is_generated_style(style_id, None)
 }
 
 fn added_page(kind: AddedPageKind, position: AddedPagePosition, text: &str) -> AddedPage {
@@ -303,7 +305,8 @@ fn a_clean_file_holds_nothing_of_the_book_layout() {
             if name.ends_with(".xml") {
                 let xml = String::from_utf8_lossy(bytes);
                 for mark in [
-                    GENERATED_STYLE_PREFIX,
+                    // Every name of a generated style starts with that of the one it is based on.
+                    GENERATED_BASE,
                     "titlePg",
                     "evenAndOddHeaders",
                     "autoHyphenation",
@@ -315,6 +318,34 @@ fn a_clean_file_holds_nothing_of_the_book_layout() {
             }
         }
     }
+}
+
+/// An import knows the styles of the layout by the names listed in `style_names`, so the exporter
+/// defines those and no others.
+#[test]
+fn the_listed_style_names_are_exactly_the_styles_a_layout_adds() {
+    let styles_of = |args: &ExportManuscriptArgs| -> BTreeSet<(String, String)> {
+        let parts = export_parts_with(&book_with_a_chapter_at(9, Vec::new()), args);
+        let styles = part(&parts, "word/styles.xml");
+        w_all(styles.root_element(), "style")
+            .map(|s| {
+                let id = s.attribute((W, "styleId")).expect("style ID");
+                (id.to_string(), w_val(s, "name").expect("name").to_string())
+            })
+            .collect()
+    };
+    let clean = styles_of(&ExportManuscriptArgs::new(ExportManuscriptFormat::Docx));
+    let dressed = styles_of(&book_args());
+    let listed = GENERATED
+        .into_iter()
+        .chain(DIVIDERS.map(|(style, _)| style))
+        .map(|style| (style, style))
+        .chain(CONTENTS_ENTRIES)
+        .map(|(id, name)| (id.to_string(), name.to_string()));
+    assert_eq!(
+        dressed.difference(&clean).cloned().collect::<BTreeSet<_>>(),
+        listed.collect()
+    );
 }
 
 /// The parts of a file refer only to what it holds, and their elements stand in the order of the

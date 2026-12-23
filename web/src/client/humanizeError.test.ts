@@ -360,15 +360,15 @@ describe('humanizeError', () => {
     expect(humanizeError(tooLong, en.t).message).toBe('This block is too long for a chapter title: the limit is 500 characters.');
   });
 
-  it('says that a Word file has no room for all the pictures instead of counting package relationships', () => {
+  it('names everything that counts toward the parts of a Word file when a book has too many', () => {
     const err = new QuireError(
-      'the .docx file would need 16385 package relationships for its pictures, headers and footers',
+      'the .docx file would need 16385 package relationships for its pictures, headers, footers and other parts',
       'invalid_input',
       { reason: 'docx_relationship_limit', limit: 16_384 },
     );
     expectLocalized(err, (t) => t('errors.docxRelationshipLimit', { limit: (16_384).toLocaleString() }));
     expect(humanizeError(err, en.t).message).toBe(
-      `This book has too many pictures for one Word file, which holds ${(16_384).toLocaleString()} at most. Export one volume at a time.`,
+      `One Word file holds at most ${(16_384).toLocaleString()} pictures, headers, footers, links and other parts together, and this book needs more. Export one volume at a time.`,
     );
   });
 

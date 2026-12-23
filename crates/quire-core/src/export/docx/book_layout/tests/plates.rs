@@ -1,7 +1,9 @@
 //! Pictures that print sets on pages of their own, and the captions of those in the text.
 
 use super::*;
-use crate::model::{AssetId, ImagePlacement, ImageRotation, ImageSpec, PageArtworkFit};
+use crate::model::{
+    AssetId, ImagePlacement, ImageRotation, ImageSpec, PageArtworkFit, SourceWritingMode,
+};
 
 const PIC: &str = "http://schemas.openxmlformats.org/drawingml/2006/picture";
 const A: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
@@ -29,6 +31,15 @@ fn prose(s: &str) -> Block {
 
 /// Chapters 1, 2, … with these blocks, which can show `wide.png`, twice as wide as high.
 fn book(chapters: Vec<Vec<Block>>, spec: ImageSpec) -> Project {
+    book_with_a_picture_of((40, 20), chapters, spec)
+}
+
+/// The same with a `wide.png` of this many pixels across and down.
+fn book_with_a_picture_of(
+    (across, down): (u32, u32),
+    chapters: Vec<Vec<Block>>,
+    spec: ImageSpec,
+) -> Project {
     let mut work = Work {
         tree: (1..)
             .zip(chapters)
@@ -36,7 +47,7 @@ fn book(chapters: Vec<Vec<Block>>, spec: ImageSpec) -> Project {
             .collect(),
         ..Default::default()
     };
-    let png = make_rgb_image(40, 20, ImageFormat::Png);
+    let png = make_rgb_image(across, down, ImageFormat::Png);
     let wide = work.assets.insert("wide.png", "image/png", png);
     let mut project = Project::from_work(work);
     project.image_overrides.insert(wide, spec);
@@ -288,18 +299,179 @@ fn drawing_of(parts: &Parts) -> Shot {
     assert!((middle("x", size.0) - extent.0 / 2.0).abs() <= 1.0);
     assert!((middle("y", size.1) - extent.1 / 2.0).abs() <= 1.0);
 
-    // Readers without groups get the same picture alone, with the room it needs around its line.
+    // Readers without groups get the same picture alone, no larger, with the room it needs around
+    // its line.
     let [_, alone] = inlines[..] else {
         panic!("two forms");
     };
-    assert_eq!(shot(alone), first);
-    let overhang = one(alone, WP, "effectExtent").expect("effectExtent");
-    let beside = number(overhang, "l") + number(overhang, "r");
-    let above = number(overhang, "t") + number(overhang, "b");
-    let longest = size.0.max(size.1);
-    assert!((size.0 + beside - longest).abs() <= 1.0);
-    assert!((size.1 + above - longest).abs() <= 1.0);
+    let (alone_size, alone_turn, alone_crop) = shot(alone);
+    assert_eq!((alone_turn, alone_crop), (turn, first.2));
+    let scale = alone_size.0 / size.0;
+    assert!(scale <= 1.0);
+    assert!((alone_size.1 - size.1 * scale).abs() <= 1.0 + size.1 / size.0);
+    let longest = alone_size.0.max(alone_size.1);
+    let (across, down) = footprint(alone);
+    assert!((across - longest).abs() <= 1.0 && (down - longest).abs() <= 1.0);
     first
+}
+
+/// The width and the height that a drawing declares, with what it reaches out of its line.
+fn footprint(inline: Node<'_, '_>) -> (f64, f64) {
+    let (width, height) = size_of(one(inline, WP, "extent").expect("extent"));
+    let out = |a: &str, b: &str| {
+        one(inline, WP, "effectExtent").map_or(0.0, |out| number(out, a) + number(out, b))
+    };
+    (width + out("l", "r"), height + out("t", "b"))
+}
+
+/// Word moves a picture that does not fit to another page, or lets it run off the paper. So each
+/// form of a plate fits its line and its page, with the space around it, and the one for readers
+/// without groups is as large as they allow.
+#[test]
+fn both_forms_of_a_plate_fit_in_their_line_and_on_their_page() {
+    use ImageRotation::{Deg0, Deg90, Deg270};
+    // EMU in a twip. Indents and spaces are whole twips.
+    const TWIP: f64 = 635.0;
+    let mut cases = Vec::new();
+    for paper in [(148.0, 210.0), (210.0, 148.0)] {
+        for pixels in [(40, 20), (20, 40), (30, 30)] {
+            for plate_fit in [
+                PageArtworkFit::Margins,
+                PageArtworkFit::Contain,
+                PageArtworkFit::Cover,
+            ] {
+                for rotation in [Deg0, Deg90, Deg270] {
+                    cases.push((paper, pixels, plate_fit, rotation));
+                }
+            }
+        }
+    }
+    for (paper, pixels, plate_fit, rotation) in cases {
+        for (zoom, offset, caption, is_vertical) in [
+            (1.0, 0.0, None, false),
+            (1.0, 1.0, None, false),
+            (2.0, -0.6, None, false),
+            (1.0, 0.0, Some("The coast"), false),
+            (1.5, 0.4, Some("The coast"), false),
+            (1.0, 0.0, None, true),
+            (1.0, -1.0, None, true),
+        ] {
+            let context = format!(
+                "{paper:?} {pixels:?} {plate_fit:?} {rotation:?} {zoom} {offset} {caption:?} \
+                 {is_vertical}"
+            );
+            let spec = ImageSpec {
+                plate_fit,
+                rotation,
+                zoom,
+                offset_x: offset,
+                offset_y: offset,
+                caption_override: caption.map(str::to_string),
+                ..plate()
+            };
+            let chapters = vec![vec![picture("wide.png")]];
+            let mut project = book_with_a_picture_of(pixels, chapters, spec);
+            if is_vertical {
+                let work = project.work_mut().expect("literary");
+                work.source_writing_mode = Some(SourceWritingMode::VerticalRl);
+            }
+            let project = with_layout(&project, |l| {
+                (l.trim_width_mm, l.trim_height_mm) = paper;
+            });
+            let parts = export(&project);
+            let (_, turn, _) = drawing_of(&parts);
+
+            let document = part(&parts, "word/document.xml");
+            let section = plate_page(&document);
+            let twips = |parent: Node<'_, '_>, tag: &'static str, name: &str| -> f64 {
+                let value = w_child(parent, tag).and_then(|n| n.attribute((W, name)));
+                value.map_or(0.0, |v| v.parse::<f64>().expect("twips") * TWIP)
+            };
+            let margin = |side| twips(section, "pgMar", side);
+            let text_w = twips(section, "pgSz", "w") - margin("left") - margin("right");
+            let text_h = twips(section, "pgSz", "h") - margin("top") - margin("bottom");
+            let figure = w_all(document.root_element(), "p")
+                .find(|p| style_of(*p) == "QuireFigure")
+                .expect("figure");
+            let p_pr = w_child(figure, "pPr").expect("pPr");
+            let indents = twips(p_pr, "ind", "left") + twips(p_pr, "ind", "right");
+            let spaces = twips(p_pr, "spacing", "before") + twips(p_pr, "spacing", "after");
+            // Lines of vertical text run down the page.
+            let room = if is_vertical {
+                (text_w - spaces, text_h - indents)
+            } else {
+                (text_w - indents, text_h - spaces)
+            };
+            let forms: Vec<_> = figure
+                .descendants()
+                .filter(|n| n.has_tag_name((WP, "inline")))
+                .map(footprint)
+                .collect();
+            for (across, down) in &forms {
+                assert!(
+                    *across <= room.0 + 2.0 * TWIP && *down <= room.1 + 2.0 * TWIP,
+                    "{context}: {across} x {down} in {room:?}"
+                );
+            }
+            if turn.is_multiple_of(180) {
+                continue;
+            }
+            let [group, alone] = forms[..] else {
+                panic!("two forms: {context}");
+            };
+            // Print leaves a little of the height free, and a caption has its place under the
+            // picture that most readers show.
+            let is_whole = alone.0 >= group.0.max(group.1) - 2.0;
+            let fills_line = room.0 - alone.0 <= 3.0 * TWIP;
+            let fills_page = room.1 - alone.1 <= 0.07 * text_h;
+            assert!(
+                is_whole || fills_line || fills_page || caption.is_some(),
+                "{context}: {alone:?} in {room:?}"
+            );
+        }
+    }
+}
+
+/// A crop is rounded, and the two cuts from a very long picture leave less of it than that. A
+/// picture with nothing left between them does not show.
+#[test]
+fn a_crop_always_leaves_a_part_of_the_picture() {
+    for pixels in [(40_000, 1), (1, 40_000)] {
+        for rotation in [ImageRotation::Deg0, ImageRotation::Deg90] {
+            for (zoom, offset) in [(1.0, 0.0), (3.0, 0.0), (3.0, 1.0), (3.0, -1.0)] {
+                let spec = ImageSpec {
+                    plate_fit: PageArtworkFit::Cover,
+                    rotation,
+                    zoom,
+                    offset_x: offset,
+                    offset_y: offset,
+                    ..plate()
+                };
+                let chapters = vec![vec![picture("wide.png")]];
+                let parts = export(&book_with_a_picture_of(pixels, chapters, spec));
+                let document = part(&parts, "word/document.xml");
+                let crops: Vec<_> = document
+                    .descendants()
+                    .filter(|n| n.has_tag_name((A, "srcRect")))
+                    .collect();
+                let forms = if rotation == ImageRotation::Deg0 {
+                    1
+                } else {
+                    2
+                };
+                assert_eq!(crops.len(), forms);
+                for crop in crops {
+                    for (start, end) in [("l", "r"), ("t", "b")] {
+                        let cut = number(crop, start) + number(crop, end);
+                        assert!(
+                            (0.0..100_000.0).contains(&cut),
+                            "{pixels:?} {rotation:?} {zoom} {offset}: {start} and {end} cut {cut}"
+                        );
+                    }
+                }
+            }
+        }
+    }
 }
 
 #[test]

@@ -2,7 +2,11 @@
 
 use std::fmt::Write as _;
 
-use super::super::style_names::{CONTENTS_TITLE_STYLE, GENERATED_STYLE_PREFIX};
+pub(super) use super::super::style_names::{
+    ADDED, ART, AUTHOR, BACK_MATTER_DIVIDER, CHAPTER_DIVIDER, CONTENTS_ENTRIES, CONTENTS_TITLE,
+    END, END_SUBTITLE, FOLIO, FRONT_MATTER_DIVIDER, GENERATED_BASE, HEADER, LABEL, PAGE_BREAK,
+    RULE, SUBTITLE, TITLE, UNTITLED_CHAPTER, UNTITLED_DIVIDER,
+};
 use super::super::{DocxBuildCtx, PageSetup, push_xml_text, run_fonts_xml};
 use super::{Edition, twips};
 use crate::error::SessionError;
@@ -12,32 +16,6 @@ use crate::model::bounds::{
 };
 use crate::model::{ChapterHeadingStyle, LayoutSpec, TextCase, TocStyle};
 use crate::typeset::markup::{FOLIO_SIZE_PT, divider_title_size_pt, heading_title_size_pt};
-
-// The importer knows a style of a paragraph that is not in the manuscript by
-// `GENERATED_STYLE_PREFIX`.
-pub(super) const TITLE: &str = "QuireGeneratedTitle";
-pub(super) const SUBTITLE: &str = "QuireGeneratedSubtitle";
-pub(super) const AUTHOR: &str = "QuireGeneratedAuthor";
-pub(super) const TOC: &str = CONTENTS_TITLE_STYLE;
-pub(super) const ADDED: &str = "QuireGeneratedAdded";
-pub(super) const END: &str = "QuireGeneratedEnd";
-pub(super) const END_SUBTITLE: &str = "QuireGeneratedEndSubtitle";
-pub(super) const LABEL: &str = "QuireGeneratedLabel";
-/// The printed title of a chapter, or of a container, that has none of its own.
-pub(super) const UNTITLED_CHAPTER: &str = "QuireGeneratedHeading";
-pub(super) const UNTITLED_DIVIDER: &str = "QuireGeneratedDivider";
-pub(super) const RULE: &str = "QuireGeneratedRule";
-pub(super) const ART: &str = "QuireGeneratedArt";
-pub(super) const HEADER: &str = "QuireGeneratedHeader";
-pub(super) const FOLIO: &str = "QuireGeneratedFolio";
-/// The titles of nodes that are chapters in the file and open with a page of their own.
-pub(super) const FRONT_MATTER_DIVIDER: &str = "QuireFrontMatterDivider";
-pub(super) const CHAPTER_DIVIDER: &str = "QuireChapterDivider";
-pub(super) const BACK_MATTER_DIVIDER: &str = "QuireBackMatterDivider";
-/// An empty paragraph that ends a section which has no paragraph of its own to end it.
-pub(super) const PAGE_BREAK: &str = "QuireGeneratedPageBreak";
-
-const BASE: &str = GENERATED_STYLE_PREFIX;
 
 /// A line too low to see or to push anything to another page.
 pub(super) const COLLAPSED_LINE: &str = "w:line=\"20\" w:lineRule=\"exact\"";
@@ -351,8 +329,8 @@ impl BookStyles {
 
         let mut generated = String::new();
         Style {
-            id: BASE,
-            name: BASE,
+            id: GENERATED_BASE,
+            name: GENERATED_BASE,
             based_on: "Normal",
             p_pr: "<w:suppressAutoHyphens/>\
                    <w:spacing w:before=\"0\" w:after=\"0\" w:line=\"240\" w:lineRule=\"auto\"/>\
@@ -404,7 +382,7 @@ impl BookStyles {
             (SUBTITLE, "", RunLook::sized(12.0)),
             (AUTHOR, "", italic(11.0, 0.0)),
             (
-                TOC,
+                CONTENTS_TITLE,
                 &*format!("<w:keepNext/><w:spacing w:after=\"{}\"/>", twips(8.0)),
                 contents_look,
             ),
@@ -427,7 +405,7 @@ impl BookStyles {
             Style {
                 id,
                 name: id,
-                based_on: BASE,
+                based_on: GENERATED_BASE,
                 p_pr: p_pr.to_string(),
                 look,
             }
@@ -441,20 +419,20 @@ impl BookStyles {
 }
 
 /// The styles of the contents entries. Word sets them on the entries it writes when it updates the
-/// contents, and finds them by the names of its own `toc` styles.
+/// contents.
 fn contents_entry_styles(out: &mut String, contents: &super::Contents, page: &PageSetup) {
     let leader = match contents.style {
         TocStyle::Classic | TocStyle::Compact => " w:leader=\"dot\"",
         TocStyle::Clean => "",
     };
     let compact = contents.style == TocStyle::Compact;
-    for level in 1..=contents.levels {
+    for (level, (id, name)) in (1..=contents.levels).zip(CONTENTS_ENTRIES) {
         // Print has three levels, and the deepest one holds every chapter below it.
         let indent = u32::from(level.min(3) - 1) * if compact { 160 } else { 240 };
         Style {
-            id: &contents_entry_style(level),
-            name: &format!("toc {level}"),
-            based_on: BASE,
+            id,
+            name,
+            based_on: GENERATED_BASE,
             p_pr: format!(
                 "<w:tabs><w:tab w:val=\"right\"{leader} w:pos=\"{}\"/></w:tabs>\
                  <w:spacing w:after=\"{}\"/><w:ind w:left=\"{indent}\" w:firstLine=\"0\"/>\
@@ -470,8 +448,4 @@ fn contents_entry_styles(out: &mut String, contents: &super::Contents, page: &Pa
         }
         .write(out);
     }
-}
-
-pub(super) fn contents_entry_style(level: u8) -> String {
-    format!("{TOC}{level}")
 }

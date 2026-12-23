@@ -2,8 +2,8 @@
 //! contents, added, divider and end pages, running heads and page numbers.
 //!
 //! The titles and text of the manuscript keep the styles they have in the clean file, so an import
-//! reads the same book from either. Everything else is in paragraphs whose style ID starts with
-//! `GENERATED_STYLE_PREFIX`, which an import leaves out.
+//! reads the same book from either. Everything else is in paragraphs of the styles that
+//! `style_names` lists as generated, which an import leaves out.
 //!
 //! Word lays the pages out again with its own line breaks, so the page numbers are fields and only
 //! the order of the pages and their left and right sides follow print.
@@ -26,7 +26,7 @@ pub(super) use margins::MarginPart;
 use margins::{Margins, Section, SectionStart, facing_pages_differ, set_margin_lines};
 use sections::{BodySections, PageEnd};
 pub(super) use styles::BookStyles;
-use styles::{UNTITLED_CHAPTER, chapter_space};
+use styles::{CONTENTS_ENTRIES, UNTITLED_CHAPTER, chapter_space};
 
 use super::{
     BodyFrame, DocxBuildCtx, MM_TO_TWIPS, PageSetup, build_settings_xml, structural_style_id,
@@ -45,7 +45,7 @@ use crate::typeset::{effective_chapter_break_space_mm, volume_zero_heading_track
 
 /// The deepest level that Word counts titles to and has contents styles for. Titles below it
 /// belong to it.
-const MAX_CONTENTS_LEVELS: u8 = 9;
+const MAX_CONTENTS_LEVELS: usize = CONTENTS_ENTRIES.len();
 
 fn twips(mm: f64) -> u32 {
     (mm * MM_TO_TWIPS).round().max(0.0) as u32
@@ -64,7 +64,7 @@ struct Titled<'n, 'a> {
 impl Titled<'_, '_> {
     /// The level of the title, `1` for an outermost node.
     fn level(&self) -> u8 {
-        (self.depth + 1).min(usize::from(MAX_CONTENTS_LEVELS)) as u8
+        (self.depth + 1).min(MAX_CONTENTS_LEVELS) as u8
     }
 }
 
@@ -293,6 +293,7 @@ impl<'a> DocxBuildCtx<'a> {
 
         let mut texts = HashMap::new();
         self.resolve_texts(nodes, &mut texts)?;
+        let manuscript_media = self.media.len();
         let continued = if is_whole_work {
             BTreeSet::new()
         } else {
@@ -376,6 +377,7 @@ impl<'a> DocxBuildCtx<'a> {
             settings.push_str("<w:updateFields w:val=\"true\"/>\n");
         }
         Ok(BodyFrame {
+            manuscript_media,
             margin_parts,
             styles: Some(BookStyles::new(layout, &edition)),
             settings_xml: build_settings_xml(&settings),

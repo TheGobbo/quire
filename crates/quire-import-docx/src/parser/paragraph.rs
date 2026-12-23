@@ -5,7 +5,7 @@ use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
 
 use quire_core::edit::normalize_inlines as merge_inlines;
-use quire_core::importer::budget::{ImportContentBudget, format_bounded_display};
+use quire_core::importer::budget::format_bounded_display;
 use quire_core::importer::postprocess::{
     collapse_title_ws, collapse_ws, has_ruby_or_footnote, is_text_scene_break,
     normalize_inlines as trim_inlines, strip_leading_list_bullet,
@@ -14,17 +14,12 @@ use quire_core::importer::{ImportError, ImportStructureReason};
 use quire_core::model::{Block, Inline, TAB_STOP_COLUMNS, TextAlign};
 use quire_core::policy::MAX_NESTING_DEPTH;
 
-use super::fields::{
-    ActiveField, FieldKind, GeneratedFields, classify_field_instr, count_field,
-    field_suppresses_output, forget_generated_contents, in_generated_contents,
-    starts_with_contents_field,
-};
 use super::runs::{
     count_non_footnote_inline_nodes, extract_omath_text, inlines_plain_text,
     inlines_plain_text_without_footnotes, parse_run,
 };
 use super::{
-    DocxListInfo, DocxParseContext, DocxStats, ParsedItem, ParsedParagraph, PendingDeletedMarkPara,
+    DocxListInfo, DocxParseContext, ParsedItem, ParsedParagraph, PendingDeletedMarkPara,
     flush_pending_deleted_mark_para, flush_pending_drop_cap, parse_sect_pr,
 };
 use crate::opc::{RelTarget, attr_id, attr_value, local_name, rel_id, skip_subtree};
@@ -110,38 +105,6 @@ pub(super) fn list_level<R: Read + std::io::Seek>(
     Some((num_id.clone(), ilvl))
 }
 
-impl<R: Read + std::io::Seek> DocxParseContext<'_, R> {
-    /// Whether the paragraph in `style_id`, whose runs come next in `reader`, belongs to a book
-    /// layout. Word sets the lines of a contents list in styles of its own, which the writer's
-    /// contents have too, so such a line counts only in a list that Quire generated.
-    fn is_generated_paragraph(&self, style_id: &str, reader: &Reader<&[u8]>) -> bool {
-        self.styles.is_generated(style_id)
-            || (self.styles.is_contents_entry(style_id)
-                && (in_generated_contents(&self.field_stack)
-                    || (self.follows_contents_title && starts_with_contents_field(reader.clone()))))
-    }
-
-    /// Notes what `raw`, a paragraph of the body, means for a generated contents list. The list
-    /// runs to the end of its field. If that is lost, it runs to the end of its section or to the
-    /// first paragraph of the manuscript, so it can never take in the text after it.
-    fn follow_generated_contents(&mut self, raw: &ParsedParaRaw, style: &ResolvedParagraphStyle) {
-        let is_of_manuscript =
-            !raw.is_generated && (raw.has_content() || style.names_manuscript_part());
-        if is_of_manuscript || raw.ends_section {
-            self.end_generated_contents();
-        } else if raw.is_generated {
-            self.follows_contents_title = (raw.style_id.as_deref())
-                .is_some_and(|id| self.styles.is_generated_contents_title(id));
-        }
-    }
-
-    /// Ends a generated contents list, also one that has only its title yet.
-    pub(super) fn end_generated_contents(&mut self) {
-        forget_generated_contents(&mut self.field_stack);
-        self.follows_contents_title = false;
-    }
-}
-
 /// Adds the paragraph to `items` and returns whether it gave the book anything. The length of
 /// `items` cannot tell: the paragraph may wait for the next one, join the one before it, or caption
 /// a picture, and an empty paragraph can release one that waited. A paragraph of spaces that waits
@@ -152,17 +115,13 @@ pub(super) fn parse_body_paragraph<R: Read + std::io::Seek>(
     ctx: &mut DocxParseContext<'_, R>,
     items: &mut Vec<ParsedItem>,
 ) -> Result<bool, ImportError> {
-    let started_suppressed = field_suppresses_output(&ctx.field_stack);
+    let started_hidden = ctx.fields.hides();
     let mut raw = parse_raw_paragraph(reader, depth, ctx)?;
     let resolved = ctx.styles.resolve_paragraph(raw.style_id.as_deref());
-    ctx.follow_generated_contents(&raw, &resolved);
     if raw.is_generated {
         return Ok(false);
     }
-    if (started_suppressed || field_suppresses_output(&ctx.field_stack))
-        && raw.inlines.is_empty()
-        && raw.images.is_empty()
-    {
+    if (started_hidden || ctx.fields.hides()) && raw.inlines.is_empty() && raw.images.is_empty() {
         return Ok(false);
     }
 
@@ -582,7 +541,6 @@ pub(super) fn parse_raw_paragraph<R: Read + std::io::Seek>(
                         b"rPr" => in_p_pr_r_pr = true,
                         b"del" if in_p_pr_r_pr => {
                             out.para_mark_deleted = true;
-                            ctx.stats.track_deletions = ctx.stats.track_deletions.saturating_add(1);
                             skip_subtree(reader, depth, ctx.part_path, ctx.content_budget)?;
                         }
                         b"numPr" => in_num_pr = true,
@@ -669,46 +627,43 @@ pub(super) fn parse_raw_paragraph<R: Read + std::io::Seek>(
                         )?;
                     }
                     b"del" | b"moveFrom" => {
-                        ctx.stats.track_deletions = ctx.stats.track_deletions.saturating_add(1);
+                        ctx.fields.report(ctx.stats, |stats| {
+                            stats.track_deletions = stats.track_deletions.saturating_add(1);
+                        });
                         skip_subtree(reader, depth, ctx.part_path, ctx.content_budget)?;
                     }
-                    b"ins" | b"moveTo" => {
-                        ctx.stats.track_insertions = ctx.stats.track_insertions.saturating_add(1);
-                    }
+                    b"ins" | b"moveTo" => ctx.fields.report(ctx.stats, |stats| {
+                        stats.track_insertions = stats.track_insertions.saturating_add(1);
+                    }),
                     b"hyperlink" => {
                         if let Some(rid) = rel_id(&e, &[b"r:id"])?
                             && let Some(rel) = ctx.rels.by_id.get(&rid)
                             && matches!(rel.target, RelTarget::External(_))
                         {
-                            ctx.stats.links_stripped = ctx.stats.links_stripped.saturating_add(1);
+                            ctx.fields.report(ctx.stats, |stats| {
+                                stats.links_stripped = stats.links_stripped.saturating_add(1);
+                            });
                         }
                     }
-                    b"dir" => {
-                        if let Some(val) = attr_value(&e, b"val")?
-                            && val.eq_ignore_ascii_case("rtl")
-                        {
-                            ctx.stats.dir_rtl_seen = true;
-                        }
-                    }
-                    b"bdo" => {
-                        ctx.stats.bidi_overrides_flattened =
-                            ctx.stats.bidi_overrides_flattened.saturating_add(1);
-                        if let Some(val) = attr_value(&e, b"val")?
-                            && val.eq_ignore_ascii_case("rtl")
-                        {
-                            ctx.stats.dir_rtl_seen = true;
-                        }
+                    b"dir" | b"bdo" => {
+                        let is_rtl = attr_value(&e, b"val")?
+                            .is_some_and(|val| val.eq_ignore_ascii_case("rtl"));
+                        ctx.fields.report(ctx.stats, |stats| {
+                            stats.dir_rtl_seen |= is_rtl;
+                            if loc == b"bdo" {
+                                stats.bidi_overrides_flattened =
+                                    stats.bidi_overrides_flattened.saturating_add(1);
+                            }
+                        });
                     }
                     b"fldSimple" => {
                         let instr = attr_value(&e, b"instr")?.unwrap_or_default();
-                        let kind = classify_field_instr(&instr);
-                        count_field(kind, ctx.stats);
-                        if kind == FieldKind::Drop {
+                        if ctx.fields.omits_simple_field(&instr, ctx.stats) {
                             skip_subtree(reader, depth, ctx.part_path, ctx.content_budget)?;
                         }
                     }
                     b"oMathPara" | b"oMath" => {
-                        if !field_suppresses_output(&ctx.field_stack) {
+                        if !ctx.fields.hides() {
                             let eq_text = extract_omath_text(
                                 reader,
                                 depth,
@@ -748,12 +703,11 @@ pub(super) fn parse_raw_paragraph<R: Read + std::io::Seek>(
                 ctx.content_budget.add_xml_element()?;
                 if in_p_pr && in_p_pr_r_pr && local_name(e.name().into_inner()) == b"del" {
                     out.para_mark_deleted = true;
-                    ctx.stats.track_deletions = ctx.stats.track_deletions.saturating_add(1);
                 } else if in_p_pr && !in_p_pr_r_pr {
                     apply_para_prop_tag(&e, in_num_pr, in_p_bdr, &mut out)?;
                 } else if !in_p_pr && local_name(e.name().into_inner()) == b"fldSimple" {
                     let instr = attr_value(&e, b"instr")?.unwrap_or_default();
-                    count_field(classify_field_instr(&instr), ctx.stats);
+                    ctx.fields.omits_simple_field(&instr, ctx.stats);
                 }
             }
             Ok(Event::End(e)) => {
@@ -769,23 +723,13 @@ pub(super) fn parse_raw_paragraph<R: Read + std::io::Seek>(
                             in_p_pr_r_pr = false;
                             in_num_pr = false;
                             in_p_bdr = false;
-                            out.is_generated = out
-                                .style_id
-                                .as_deref()
-                                .is_some_and(|id| ctx.is_generated_paragraph(id, reader));
-                            if out.is_generated {
-                                out.inlines.clear();
-                                out.images.clear();
-                                skip_generated_runs(
-                                    reader,
-                                    depth,
-                                    para_depth,
-                                    ctx.part_path,
-                                    ctx.content_budget,
-                                    &mut ctx.field_stack,
-                                    ctx.stats,
-                                )?;
-                                break;
+                            if let Some(id) = &out.style_id {
+                                ctx.fields.start_runs(ctx.styles.paragraph_kind(id), reader);
+                            }
+                            if out.para_mark_deleted {
+                                ctx.fields.report(ctx.stats, |stats| {
+                                    stats.track_deletions = stats.track_deletions.saturating_add(1);
+                                });
                             }
                         }
                         _ => {}
@@ -813,63 +757,9 @@ pub(super) fn parse_raw_paragraph<R: Read + std::io::Seek>(
             _ => {}
         }
     }
+    let style = ctx.styles.resolve_paragraph(out.style_id.as_deref());
+    out.is_generated = (ctx.fields).end_paragraph(out.has_content(), &style, out.ends_section);
     Ok(out)
-}
-
-/// Reads past the runs of a paragraph that a book layout generated. Nothing in it is counted, so
-/// no warning speaks of a page number or a picture that the manuscript never had.
-pub(super) fn skip_generated_runs(
-    reader: &mut Reader<&[u8]>,
-    depth: &mut usize,
-    para_depth: usize,
-    part_path: &str,
-    content_budget: &mut ImportContentBudget,
-    field_stack: &mut Vec<ActiveField>,
-    stats: &mut DocxStats,
-) -> Result<(), ImportError> {
-    let mut fields = GeneratedFields::default();
-    let mut in_instr = false;
-    loop {
-        let event = reader
-            .read_event()
-            .map_err(|err| ImportError::Parse(format_bounded_display(part_path, &err)))?;
-        match &event {
-            Event::Start(e) | Event::Empty(e) => {
-                if *depth + 1 > MAX_NESTING_DEPTH {
-                    return Err(ImportError::invalid_structure(
-                        ImportStructureReason::DocxStructure,
-                        format!(
-                            "{part_path}: XML nesting exceeds maximum depth of {MAX_NESTING_DEPTH}"
-                        ),
-                    ));
-                }
-                content_budget.add_xml_element()?;
-                let is_start = matches!(event, Event::Start(_));
-                match local_name(e.name().into_inner()) {
-                    b"fldChar" => fields.follow(e, field_stack, stats)?,
-                    b"instrText" => in_instr = is_start,
-                    _ => {}
-                }
-                if is_start {
-                    *depth += 1;
-                }
-            }
-            Event::Text(text) if in_instr => fields.read_instr(text.as_ref()),
-            Event::End(e) => {
-                if local_name(e.name().into_inner()) == b"instrText" {
-                    in_instr = false;
-                }
-                *depth = depth.saturating_sub(1);
-                if *depth < para_depth {
-                    break;
-                }
-            }
-            Event::Eof => break,
-            _ => {}
-        }
-    }
-    fields.finish(field_stack);
-    Ok(())
 }
 
 fn apply_para_prop_tag(

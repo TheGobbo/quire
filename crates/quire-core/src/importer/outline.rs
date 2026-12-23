@@ -149,6 +149,8 @@ pub struct TocResolution {
 #[derive(Debug, Clone)]
 pub enum OutlineItem {
     Heading {
+        /// From 1, the outermost, as the source counts it. It can pass 6: the subheadings of a
+        /// chapter are counted from that chapter, however deep it is.
         level: u8,
         title: String,
         inlines: Vec<Inline>,

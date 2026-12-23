@@ -49,6 +49,24 @@ impl Provenance {
     }
 }
 
+impl<R: Read + std::io::Seek> DocxParseContext<'_, R> {
+    /// Reads a table cell with `read`, in fields of its own.
+    fn in_cell<T>(
+        &mut self,
+        read: impl FnOnce(&mut Self) -> Result<T, ImportError>,
+    ) -> Result<T, ImportError> {
+        let cell = self.fields.enter_cell();
+        let around = std::mem::replace(&mut self.fields, cell);
+        let content = read(self)?;
+        std::mem::replace(&mut self.fields, around).finish(
+            self.stats,
+            self.part_path,
+            self.warnings,
+        );
+        Ok(content)
+    }
+}
+
 /// Parses a top-level `w:tbl` into `Block::Table { headers, rows }`, enforcing `MAX_TABLE_COLUMNS = 64`,
 /// collecting embedded cell images into `out_images`, and billing rendered row footprints
 /// against `ImportContentBudget` without padding ragged rows in memory.
@@ -220,8 +238,9 @@ fn parse_table_row<R: Read + std::io::Seek>(
                 match loc {
                     b"trPr" if *depth == tr_depth + 1 => in_tr_pr = true,
                     b"tc" => {
-                        let (cell_inlines, cell_complex) =
-                            parse_table_cell(reader, depth, ctx, out_images, provenance)?;
+                        let (cell_inlines, cell_complex) = ctx.in_cell(|ctx| {
+                            parse_table_cell(reader, depth, ctx, out_images, provenance)
+                        })?;
                         if cell_complex {
                             row_complex = true;
                         }
@@ -432,6 +451,8 @@ fn inspect_tc_pr_tag(e: &BytesStart<'_>, cell_complex: &mut bool) -> Result<(), 
     Ok(())
 }
 
+/// Reads the text of a table in a cell, or of one of the cells of that table, as one line. Its images
+/// go into `out_images`.
 fn extract_nested_table_content<R: Read + std::io::Seek>(
     reader: &mut Reader<&[u8]>,
     depth: &mut usize,
@@ -455,25 +476,27 @@ fn extract_nested_table_content<R: Read + std::io::Seek>(
                     ));
                 }
                 ctx.content_budget.add_xml_element()?;
-                match local_name(e.name().into_inner()) {
-                    b"p" => {
-                        let cleaned =
-                            parse_table_paragraph(reader, depth, ctx, out_images, provenance)?;
-                        if !cleaned.is_empty() {
-                            if !out.is_empty() {
-                                out.push(Inline::Text(" ".to_string()));
-                            }
-                            out.extend(cleaned);
-                        }
-                    }
+                let cleaned = match local_name(e.name().into_inner()) {
+                    b"p" => parse_table_paragraph(reader, depth, ctx, out_images, provenance)?,
+                    b"tc" => ctx.in_cell(|ctx| {
+                        extract_nested_table_content(reader, depth, ctx, out_images, provenance)
+                    })?,
                     b"del" | b"moveFrom" => {
                         ctx.stats.track_deletions = ctx.stats.track_deletions.saturating_add(1);
                         skip_subtree(reader, depth, ctx.part_path, ctx.content_budget)?;
+                        continue;
                     }
                     b"tblPrChange" | b"trPrChange" | b"tcPrChange" => {
                         skip_subtree(reader, depth, ctx.part_path, ctx.content_budget)?;
+                        continue;
                     }
-                    _ => {}
+                    _ => continue,
+                };
+                if !cleaned.is_empty() {
+                    if !out.is_empty() {
+                        out.push(Inline::Text(" ".to_string()));
+                    }
+                    out.extend(cleaned);
                 }
             }
             Ok(Event::Empty(e)) => {

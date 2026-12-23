@@ -29,7 +29,7 @@ use crate::opc::{ContentTypes, RelMap, attr_id, attr_value, local_name, skip_sub
 use crate::styles::{QuireStyle, StyleSheet, parse_ooxml_bool};
 
 use alternate::AltContentFrame;
-use fields::{ActiveField, flush_unterminated_fields};
+pub(crate) use fields::OpenFields;
 use media::{CachedMedia, UnsupportedMedia};
 use paragraph::parse_body_paragraph;
 pub(crate) use runs::parse_paragraph_inlines_in_note;
@@ -173,9 +173,8 @@ pub(crate) struct DocxParseContext<'a, R: Read + std::io::Seek> {
     media_cache: HashMap<String, CachedMedia>,
     alt_stack: Vec<AltContentFrame>,
     numbering_tracker: NumberingTracker,
-    field_stack: Vec<ActiveField>,
-    /// The title of a generated contents list came last, so its first line comes next.
-    follows_contents_title: bool,
+    /// The fields of the body, or of the table cell that is being read.
+    fields: OpenFields,
     pending_drop_cap: Option<Vec<Inline>>,
     pending_deleted_mark_para: Option<PendingDeletedMarkPara>,
 }
@@ -216,8 +215,7 @@ impl<'a, R: Read + std::io::Seek> DocxParseContext<'a, R> {
             media_cache: HashMap::new(),
             alt_stack: Vec::new(),
             numbering_tracker: NumberingTracker::default(),
-            field_stack: Vec::new(),
-            follows_contents_title: false,
+            fields: OpenFields::default(),
             pending_drop_cap: None,
             pending_deleted_mark_para: None,
         }
@@ -303,8 +301,6 @@ pub(crate) fn parse_document_body<R: Read + std::io::Seek>(
                     b"tbl" => {
                         flush_pending_deleted_mark_para(ctx, &mut items)?;
                         flush_pending_drop_cap(ctx, &mut items);
-                        // No contents list reaches into a table or out of one.
-                        ctx.end_generated_contents();
                         let mut tbl_images = Vec::new();
                         if let Some(tbl) =
                             parse_table(&mut reader, &mut depth, ctx, &mut tbl_images)?
@@ -312,7 +308,6 @@ pub(crate) fn parse_document_body<R: Read + std::io::Seek>(
                             items.push(ParsedItem::Table(tbl));
                             parsed += 1;
                         }
-                        ctx.end_generated_contents();
                         parsed += tbl_images.len();
                         for img in tbl_images {
                             ctx.content_budget.add_blocks(1)?;
@@ -384,7 +379,7 @@ pub(crate) fn parse_document_body<R: Read + std::io::Seek>(
         }
     }
 
-    flush_unterminated_fields(&mut ctx.field_stack, ctx.stats, ctx.part_path, ctx.warnings);
+    std::mem::take(&mut ctx.fields).finish(ctx.stats, ctx.part_path, ctx.warnings);
     flush_pending_deleted_mark_para(ctx, &mut items)?;
     flush_pending_drop_cap(ctx, &mut items);
     Ok(items)

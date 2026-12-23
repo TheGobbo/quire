@@ -18,7 +18,7 @@ use quire_core::model::Inline;
 use quire_core::policy::{MAX_FOOTNOTE_DEFS, MAX_NESTING_DEPTH};
 
 use crate::opc::{RelMap, attr_id, attr_value_capped, local_name, skip_subtree};
-use crate::parser::{DocxStats, RunParserEnv, parse_paragraph_inlines_in_note};
+use crate::parser::{DocxStats, OpenFields, RunParserEnv, parse_paragraph_inlines_in_note};
 use crate::styles::StyleSheet;
 
 /// Longest footnote or endnote ID kept, in UTF-8 bytes (`L5`/`L8`).
@@ -121,6 +121,7 @@ fn parse_notes_xml(
                     let note_depth = depth;
                     let mut paragraphs: Vec<Vec<Inline>> = Vec::new();
                     let mut has_generated = false;
+                    let mut fields = OpenFields::default();
                     let env = RunParserEnv { styles, rels };
 
                     // Read inner paragraphs until matching closing `note_tag`.
@@ -144,7 +145,7 @@ fn parse_notes_xml(
                                         part_path,
                                         &env,
                                         content_budget,
-                                        warnings,
+                                        &mut fields,
                                         stats,
                                     )? {
                                         None => has_generated = true,
@@ -179,6 +180,7 @@ fn parse_notes_xml(
                             _ => {}
                         }
                     }
+                    fields.finish(stats, part_path, warnings);
 
                     let mut joined = Vec::new();
                     for (idx, p) in paragraphs.into_iter().enumerate() {

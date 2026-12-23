@@ -5,7 +5,7 @@ use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
 
 use quire_core::export::docx::style_names::{
-    is_contents_entry_style_name, is_contents_title_style, is_generated_style,
+    divider_style_kind, is_contents_entry_style, is_contents_title_style, is_generated_style,
 };
 use quire_core::importer::budget::{ImportContentBudget, format_bounded_display};
 use quire_core::importer::{ImportError, ImportStructureReason};
@@ -104,20 +104,25 @@ pub(crate) enum QuireStyle {
     Align(TextAlign),
 }
 
-pub(crate) fn classify_quire_style(raw: &str) -> Option<QuireStyle> {
+/// What a paragraph of this style is in a file that Quire wrote. `name` is what the file calls the
+/// style, if it defines it.
+fn quire_style_of(id: &str, name: Option<&str>) -> Option<QuireStyle> {
+    divider_style_kind(id, name)
+        .map(QuireStyle::Leaf)
+        .or_else(|| classify_quire_style(id))
+        .or_else(|| name.and_then(classify_quire_style))
+}
+
+fn classify_quire_style(raw: &str) -> Option<QuireStyle> {
     let mut buf = [0u8; 32];
     let norm = normalize_style_key_buf(raw, &mut buf)?;
     match norm {
         "quirebook" => Some(QuireStyle::Container(NodeKind::Book)),
         "quirevolume" => Some(QuireStyle::Container(NodeKind::Volume)),
         "quirepart" => Some(QuireStyle::Container(NodeKind::Part)),
-        "quirefrontmatter" | "quirefrontmatterdivider" => {
-            Some(QuireStyle::Leaf(NodeKind::FrontMatter))
-        }
-        "quirechapter" | "quirechapterdivider" => Some(QuireStyle::Leaf(NodeKind::Chapter)),
-        "quirebackmatter" | "quirebackmatterdivider" => {
-            Some(QuireStyle::Leaf(NodeKind::BackMatter))
-        }
+        "quirefrontmatter" => Some(QuireStyle::Leaf(NodeKind::FrontMatter)),
+        "quirechapter" => Some(QuireStyle::Leaf(NodeKind::Chapter)),
+        "quirebackmatter" => Some(QuireStyle::Leaf(NodeKind::BackMatter)),
         "quireheading2" => Some(QuireStyle::Subheading(2)),
         "quireheading3" => Some(QuireStyle::Subheading(3)),
         "quireheading4" => Some(QuireStyle::Subheading(4)),
@@ -377,8 +382,20 @@ pub(crate) struct RawStyle {
 
 impl RawStyle {
     fn own_quire_style(&self) -> Option<QuireStyle> {
-        classify_quire_style(&self.style_id).or_else(|| classify_quire_style(&self.name))
+        quire_style_of(&self.style_id, Some(&self.name))
     }
+}
+
+/// Whose text a paragraph holds, by its style.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ParagraphKind {
+    #[default]
+    Manuscript,
+    /// The book layout added it around the manuscript.
+    Generated { is_contents_title: bool },
+    /// Word sets the lines of any contents list like this: those of a list that Quire generated,
+    /// and those of the writer.
+    ContentsEntry,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -442,9 +459,7 @@ impl StyleSheet {
 
     fn compute_paragraph_style(&self, target_id: &str) -> ResolvedParagraphStyle {
         let mut out = self.doc_default_resolved_para.clone();
-        if let Some(qs) = classify_quire_style(target_id) {
-            out.quire_style = Some(qs);
-        }
+        out.quire_style = quire_style_of(target_id, self.name_of(target_id));
         apply_style_name_roles(target_id, &mut out);
 
         for style in self.collect_chain(target_id) {
@@ -491,7 +506,7 @@ impl StyleSheet {
         }
 
         // Direct style-ID classification when `styles.xml` was stripped or omits `target_id`.
-        let qs = classify_quire_style(target_id);
+        let qs = quire_style_of(target_id, None);
         let has_name_role = style_name_has_role(target_id);
         if qs.is_none() && !has_name_role {
             return Cow::Borrowed(&self.doc_default_resolved_para);
@@ -504,20 +519,19 @@ impl StyleSheet {
         Cow::Owned(out)
     }
 
-    /// Whether the style puts a paragraph around the manuscript, not in it. A style that is only
-    /// based on such a style is one the writer made, and its text is the writer's.
-    pub(crate) fn is_generated(&self, style_id: &str) -> bool {
-        is_generated_style(style_id, self.name_of(style_id))
-    }
-
-    /// Whether the style sets the line above a contents list that Quire generated.
-    pub(crate) fn is_generated_contents_title(&self, style_id: &str) -> bool {
-        is_contents_title_style(style_id, self.name_of(style_id))
-    }
-
-    /// Whether the style is one that Word sets the lines of any contents list in.
-    pub(crate) fn is_contents_entry(&self, style_id: &str) -> bool {
-        is_contents_entry_style_name(self.name_of(style_id).unwrap_or(style_id))
+    /// Whose text a paragraph of the style holds. A style that is only based on a generated one is
+    /// one the writer made, and its text is the writer's.
+    pub(crate) fn paragraph_kind(&self, style_id: &str) -> ParagraphKind {
+        let name = self.name_of(style_id);
+        if is_generated_style(style_id, name) {
+            ParagraphKind::Generated {
+                is_contents_title: is_contents_title_style(style_id, name),
+            }
+        } else if is_contents_entry_style(style_id, name) {
+            ParagraphKind::ContentsEntry
+        } else {
+            ParagraphKind::Manuscript
+        }
     }
 
     fn name_of(&self, style_id: &str) -> Option<&str> {

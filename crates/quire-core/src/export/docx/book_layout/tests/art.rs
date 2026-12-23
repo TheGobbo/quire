@@ -264,3 +264,41 @@ fn the_pictures_of_the_manuscript_come_before_those_of_the_layout() {
     let clean_targets = relationship_targets(&export_parts_with(&project, &clean));
     assert_eq!(clean_targets, targets[..clean_targets.len()]);
 }
+
+/// An SVG comes with a picture for readers that cannot show it, which all the SVGs of a file share.
+#[test]
+fn the_picture_that_stands_in_for_an_svg_comes_with_those_that_need_it() {
+    const SVG: &[u8] =
+        br#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="12"><path d="M0 0h24v12z"/></svg>"#;
+    let stand_in = "media/svg-fallback.png";
+    for manuscript_has_svg in [false, true] {
+        let mut project = picture_book(3);
+        if manuscript_has_svg {
+            let work = project.work_mut().expect("literary");
+            let drawn = work
+                .assets
+                .insert("drawn.svg", "image/svg+xml", SVG.to_vec());
+            work.tree[0].blocks.push(Block::Image {
+                asset_id: drawn,
+                alt: String::new(),
+                caption: None,
+            });
+        }
+        let clean = ExportManuscriptArgs::new(ExportManuscriptFormat::Docx);
+        let clean = relationship_targets(&export_parts_with(&project, &clean));
+        assert_eq!(clean.iter().any(|t| t == stand_in), manuscript_has_svg);
+
+        let rose = (project.custom_assets).insert("rose.svg", "image/svg+xml", SVG.to_vec());
+        let layout = &mut project.volumes[0].layout;
+        layout.include_title_page = true;
+        layout.title_page_asset = Some(rose);
+        let parts = export(&project);
+        assert_well_formed(&parts);
+        let targets = relationship_targets(&parts);
+        // An import that reads no further than the clean file goes has the whole manuscript.
+        assert_eq!(targets[..clean.len()], clean);
+        let added = &targets[clean.len()..];
+        assert!(added.iter().any(|t| t.ends_with(".svg")), "{added:?}");
+        assert_eq!(added.iter().any(|t| t == stand_in), !manuscript_has_svg);
+    }
+}

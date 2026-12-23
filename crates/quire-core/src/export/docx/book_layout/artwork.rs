@@ -87,10 +87,12 @@ impl DocxBuildCtx<'_> {
             art.height_mm,
         );
         let emu = |mm: f64| (mm * MM_TO_EMU).round().max(1.0) as i64;
+        let size = (emu(w_mm), emu(h_mm));
         let drawing = self.inline_drawing_xml(&Drawing {
             media: art.media,
-            cx: emu(w_mm),
-            cy: emu(h_mm),
+            cx: size.0,
+            cy: size.1,
+            room: size,
             alt: "",
             opacity: art.opacity,
             rotation: ImageRotation::Deg0,

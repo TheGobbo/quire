@@ -87,12 +87,15 @@ impl BlockFlow {
 }
 
 /// A picture of the file as one drawing shows it.
+#[derive(Clone, Copy)]
 struct Drawing<'s> {
     /// Its place in `DocxBuildCtx::media`.
     media: usize,
     /// The size of the part it shows, before it turns, in EMU.
     cx: i64,
     cy: i64,
+    /// The width and the height that its line and its page have for it, in EMU.
+    room: (i64, i64),
     alt: &'s str,
     /// The strength it is faded to.
     opacity: Option<f64>,
@@ -122,15 +125,40 @@ impl Drawing<'_> {
         format!("<wp:effectExtent l=\"{beside}\" t=\"{above}\" r=\"{beside}\" b=\"{above}\"/>")
     }
 
+    /// The picture for a reader that knows no groups. On its side it takes up a square as long as
+    /// the picture, so it is smaller where the page has no room for that.
+    fn alone(self) -> Self {
+        if !self.rotation.swaps_dimensions() {
+            return self;
+        }
+        let longest = self.cx.max(self.cy);
+        let side = longest.min(self.room.0).min(self.room.1);
+        let scaled = |length: i64| (length * side / longest).max(1);
+        Self {
+            cx: scaled(self.cx),
+            cy: scaled(self.cy),
+            ..self
+        }
+    }
+
     fn crop_xml(&self) -> String {
-        let [left, top, right, bottom] = self
-            .crop
-            .map(|share| (share * 100_000.0).round().max(0.0) as u32);
+        let [left, top, right, bottom] = self.crop;
+        let (left, right) = opposite_cuts(left, right);
+        let (top, bottom) = opposite_cuts(top, bottom);
         if left + top + right + bottom == 0 {
             return String::new();
         }
         format!("<a:srcRect l=\"{left}\" t=\"{top}\" r=\"{right}\" b=\"{bottom}\"/>")
     }
+}
+
+/// What a crop cuts from two opposite edges, in thousandths of a percent of the length between
+/// them. At least one of these is left, since a picture with nothing left has no size to show.
+fn opposite_cuts(first: f64, second: f64) -> (u32, u32) {
+    const MOST: u32 = 99_999;
+    let units = |share: f64| (share * 100_000.0).round().max(0.0) as u32;
+    let first = units(first).min(MOST);
+    (first, units(second).min(MOST - first))
 }
 
 /// What a `wp:inline` holds.
@@ -686,10 +714,12 @@ impl<'a> DocxBuildCtx<'a> {
                 let Some(media) = self.register_image(asset_id)? else {
                     return Ok(());
                 };
+                let size = (self.media[media].width_emu, self.media[media].height_emu);
                 let drawing = Drawing {
                     media,
-                    cx: self.media[media].width_emu,
-                    cy: self.media[media].height_emu,
+                    cx: size.0,
+                    cy: size.1,
+                    room: size,
                     alt,
                     opacity: None,
                     rotation: ImageRotation::Deg0,
@@ -750,18 +780,19 @@ impl<'a> DocxBuildCtx<'a> {
     /// before it turns, so one that lies on its side comes in a group of the size that it takes up.
     /// A reader that knows no groups takes the picture alone.
     fn inline_drawing_xml(&mut self, drawing: &Drawing<'_>) -> String {
-        let &Drawing { cx, cy, .. } = drawing;
         let id = self.alloc_docpr_id();
-        let alone = InlineShape {
-            size: (cx, cy),
-            overhang: drawing.turned_overhang_xml(),
+        let alone = drawing.alone();
+        let shape = InlineShape {
+            size: (alone.cx, alone.cy),
+            overhang: alone.turned_overhang_xml(),
             uri: DRAWING_PICTURE_NS,
-            shape: self.picture_xml(drawing, id, (0, 0)),
+            shape: self.picture_xml(&alone, id, (0, 0)),
         };
-        let alone = self.inline_shape_xml(drawing, id, &alone);
+        let alone = self.inline_shape_xml(drawing, id, &shape);
         if !drawing.rotation.swaps_dimensions() {
             return alone;
         }
+        let &Drawing { cx, cy, .. } = drawing;
         let (group_id, id) = (self.alloc_docpr_id(), self.alloc_docpr_id());
         // The picture turns around its middle, which is the middle of the group.
         let picture = self.picture_xml(drawing, id, ((cy - cx) / 2, (cx - cy) / 2));
@@ -1593,15 +1624,19 @@ fn check_relationship_count(
     Err(SessionError::Rejected {
         reason: ErrorReason::DocxRelationshipLimit,
         message: format!(
-            "the .docx file would need {count} package relationships for its pictures, headers and \
-             footers, more than the {MAX_DOCX_RELATIONSHIPS} that an import reads back; export one \
-             volume at a time or fewer pictures"
+            "the .docx file would need {count} package relationships for its pictures, headers, \
+             footers and other parts, more than the {MAX_DOCX_RELATIONSHIPS} that an import reads \
+             back; export one volume at a time or fewer pictures"
         ),
     })
 }
 
+/// The relationships of the body. An import reads them in this order up to a limit, so all that the
+/// manuscript needs comes before what only a layout adds: the first `manuscript_media` of `media`,
+/// and the placeholder where one of those is an SVG.
 fn build_doc_rels_xml(
     media: &[DocxMediaEntry<'_>],
+    manuscript_media: usize,
     svg_placeholder_rel_id: Option<&str>,
     has_footnotes: bool,
     margin_parts: &[MarginPart],
@@ -1619,18 +1654,24 @@ fn build_doc_rels_xml(
             "  <Relationship Id=\"rId3\" Type=\"{REL_TYPE_FOOTNOTES}\" Target=\"footnotes.xml\"/>"
         );
     }
-    if let Some(pid) = svg_placeholder_rel_id {
-        let _ = writeln!(
-            out,
-            "  <Relationship Id=\"{pid}\" Type=\"{REL_TYPE_IMAGE}\" Target=\"media/svg-fallback.png\"/>"
-        );
+    let mut images: Vec<(&str, &str)> = (media.iter())
+        .map(|m| (m.rel_id.as_str(), m.filename.as_str()))
+        .collect();
+    if let Some(id) = svg_placeholder_rel_id {
+        let is_of_manuscript = media[..manuscript_media].iter().any(|m| m.is_svg);
+        let at = if is_of_manuscript {
+            0
+        } else {
+            manuscript_media
+        };
+        images.insert(at, (id, "svg-fallback.png"));
     }
-    for m in media {
+    for (id, filename) in images {
         let _ = writeln!(
             out,
             "  <Relationship Id=\"{}\" Type=\"{REL_TYPE_IMAGE}\" Target=\"media/{}\"/>",
-            escape_xml_attr(&m.rel_id),
-            escape_xml_attr(&m.filename)
+            escape_xml_attr(id),
+            escape_xml_attr(filename)
         );
     }
     for part in margin_parts {
@@ -1668,6 +1709,8 @@ fn build_settings_xml(after_margins: &str) -> String {
 
 /// What the parts beside the body take from the way it was laid out.
 struct BodyFrame {
+    /// How many of the first entries of `DocxBuildCtx::media` the manuscript shows.
+    manuscript_media: usize,
     margin_parts: Vec<MarginPart>,
     styles: Option<BookStyles>,
     settings_xml: String,
@@ -1914,6 +1957,7 @@ fn export_docx_with_budget(
     } else {
         ctx.emit_nodes(&selection.nodes, 0)?;
         BodyFrame {
+            manuscript_media: ctx.media.len(),
             margin_parts: Vec::new(),
             styles: None,
             settings_xml: build_settings_xml(""),
@@ -1945,6 +1989,7 @@ fn export_docx_with_budget(
     );
     let doc_rels = build_doc_rels_xml(
         &ctx.media,
+        frame.manuscript_media,
         ctx.svg_placeholder_rel_id.as_deref(),
         has_footnotes,
         &frame.margin_parts,

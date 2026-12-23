@@ -361,7 +361,7 @@ fn build_standard_heading_tree(
                     acc.drain_into_outline(&mut outline);
                     let footnotes = extract_footnotes(&p.inlines);
                     outline.push(OutlineItem::Heading {
-                        level: level.clamp(1, 6),
+                        level,
                         title: p.plain,
                         inlines: p.inlines,
                         align: p.align,

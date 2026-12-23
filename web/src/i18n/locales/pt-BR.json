@@ -3021,7 +3021,7 @@
   "errors.splitBlockOutOfRange": "Este bloco não está mais no capítulo. Escolha o bloco de novo.",
   "errors.splitNotBoundary": "Um capítulo só pode começar num título, num parágrafo ou numa quebra de cena.",
   "errors.splitTitleTooLong": "Este bloco é longo demais para título de capítulo: o limite é de {limit} caracteres.",
-  "errors.docxRelationshipLimit": "Este livro tem imagens demais para um só arquivo do Word, que comporta no máximo {limit}. Exporte um volume de cada vez.",
+  "errors.docxRelationshipLimit": "Um arquivo do Word comporta no máximo {limit} imagens, cabeçalhos, rodapés, links e outras partes ao todo, e este livro precisa de mais. Exporte um volume de cada vez.",
   "errors.splitEmptyChapter": "Cada capítulo novo precisa de pelo menos um bloco. Escolha blocos que não estejam um ao lado do outro.",
   "errors.splitAtChapterStart": "Este bloco já abre o seu capítulo.",
   "errors.splitPointRepeated": "O mesmo bloco foi escolhido duas vezes. Escolha cada bloco uma só vez.",

@@ -190,6 +190,48 @@ fn docx_subheadings_keep_their_levels_in_every_introduction() {
     }
 }
 
+/// A reader who asks for the chapters at level 2 gets them with the subheadings of the manuscript,
+/// down to the sixth level, although those are below level 6 in the file.
+#[test]
+fn docx_subheadings_keep_their_levels_in_chapters_under_a_part() {
+    let chapters = [2, 3].map(|id| {
+        let text = sectioned(&format!("Text {id}"));
+        node(id, NodeKind::Chapter, text, Vec::new())
+    });
+    let work = Work {
+        tree: vec![node(1, NodeKind::Part, Vec::new(), chapters.to_vec())],
+        ..Work::default()
+    };
+    for include_book_layout in [false, true] {
+        let mut project = Project::from_work(work.clone());
+        dress(&mut project);
+        let mut args = ExportManuscriptArgs::new(ExportManuscriptFormat::Docx);
+        args.include_book_layout = include_book_layout;
+        let file = export_docx(&project, &args).expect("export").bytes;
+        for policy in [
+            StructurePolicy::Auto,
+            StructurePolicy::H1PartsH2Chapters,
+            StructurePolicy::H2Chapters,
+        ] {
+            let read = DocxImporter
+                .import_with_policy(&file, policy)
+                .expect("import");
+            let read: Vec<_> = (read.tree.iter())
+                .flat_map(|part| [std::slice::from_ref(part), &part.children].concat())
+                .filter(|node| node.kind == NodeKind::Chapter)
+                .map(|chapter| (chapter.title, chapter.blocks))
+                .collect();
+            let source = chapters
+                .each_ref()
+                .map(|c| (c.title.clone(), c.blocks.clone()));
+            assert_eq!(
+                read, source,
+                "{policy:?}, book layout: {include_book_layout}"
+            );
+        }
+    }
+}
+
 /// A part whose own text ends a volume opens with a divider there, and its file has no chapter
 /// under it.
 #[test]

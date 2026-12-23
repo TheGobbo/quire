@@ -75,6 +75,24 @@ impl Shown {
             (self.y, self.x + (self.width - frame.0) / 2.0)
         }
     }
+
+    /// The width and the height that `place` leaves in a frame of this size: along the line as far
+    /// as a picture can reach around the same middle, and across it to the edge of the frame. A
+    /// caption keeps its place, so the picture above it is no taller.
+    fn room(&self, frame: (f64, f64), is_vertical_rl: bool, has_caption: bool) -> (f64, f64) {
+        let along = |start: f64, length: f64, line: f64| line - (2.0 * start + length - line).abs();
+        if is_vertical_rl {
+            let width = if has_caption { 0.0 } else { self.x } + self.width;
+            (width, along(self.y, self.height, frame.1))
+        } else {
+            let height = if has_caption {
+                self.height
+            } else {
+                frame.1 - self.y
+            };
+            (along(self.x, self.width, frame.0), height)
+        }
+    }
 }
 
 /// The space around a plate, as children of `w:pPr`.
@@ -282,12 +300,14 @@ impl<'a> TextWriter<'_, 'a, '_> {
         } else {
             0.0
         };
+        let room = shown.room(frame, self.edition.page.is_vertical_rl, has_caption);
         let (width, height) = spec.rotation.rotated_dims_f64(shown.width, shown.height);
         let emu = |mm: f64| (mm * MM_TO_EMU).round().max(1.0) as i64;
         let drawing = Drawing {
             media: plate.media,
             cx: emu(width),
             cy: emu(height),
+            room: ((room.0 * MM_TO_EMU) as i64, (room.1 * MM_TO_EMU) as i64),
             alt,
             opacity: None,
             rotation: spec.rotation,
