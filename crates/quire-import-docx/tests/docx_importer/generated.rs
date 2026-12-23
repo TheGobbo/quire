@@ -1164,6 +1164,432 @@ fn docx_the_rest_of_a_broken_generated_field_is_no_part_of_the_writers() {
     }
 }
 
+/// The parts of an instruction with this name alone.
+fn name_of_field(name: &str) -> String {
+    format!("<w:r><w:instrText>{name}</w:instrText></w:r>")
+}
+
+/// A field of Quire's that breaks where a list can begin takes nothing of the fields of the writer's
+/// there: not the separator of a quotation around it, nor the end of an index that has its name below,
+/// nor any part of a field that has its own above.
+#[test]
+fn docx_the_writers_fields_keep_their_parts_around_one_that_breaks_under_a_title() {
+    let [quote, index] = ["QUOTE", "INDEX"].map(|name| format!("{BEGIN}{}", instruction(name)));
+    let (t, page) = (
+        name_of_field("T"),
+        format!("{BEGIN}{}", instruction("PAGE")),
+    );
+    let text = format!("{}{END}{}", run("Boat, 7"), run(" It came in at dawn."));
+    let whole = format!("{SEPARATE}{text}");
+    // Every sequence comes with the places of the lines that are Quire's, and the text of the book.
+    for (what, lines, quires, book_text) in [
+        (
+            "a name in a generated paragraph",
+            vec![
+                ("Normal", run("Before.")),
+                ("Normal", quote),
+                ("QuireGeneratedToc", run("Contents")),
+                ("TOC1", BEGIN.to_string()),
+                ("QuireGeneratedToc1", t.clone()),
+                ("Normal", whole.clone()),
+            ],
+            vec![2, 3, 4],
+            vec!["Before.", "Boat, 7 It came in at dawn.", "Kept."],
+        ),
+        (
+            "an end after the name of the field around it",
+            vec![
+                ("QuireGeneratedToc", run("Contents")),
+                ("TOC1", BEGIN.to_string()),
+                ("QuireGeneratedToc1", format!("{page}{SEPARATE}")),
+                ("TOC1", format!("{}{SEPARATE}", instruction("INDEX"))),
+                ("QuireGeneratedToc1", END.to_string()),
+                ("Normal", text),
+            ],
+            vec![0, 2, 4],
+            vec!["It came in at dawn.", "Kept."],
+        ),
+        (
+            "a separator below, in one field inside another",
+            vec![
+                ("Normal", index),
+                ("QuireGeneratedToc", run("Contents")),
+                ("TOC1", format!("{BEGIN}{t}")),
+                ("QuireGeneratedToc1", format!("{page}{SEPARATE}")),
+                ("TOC1", format!("{SEPARATE}{}{END}{whole}", run("Inner"))),
+            ],
+            vec![1, 3],
+            vec!["It came in at dawn.", "Kept."],
+        ),
+    ] {
+        let all: String = (lines.iter())
+            .map(|(style, content)| styled(style, content))
+            .chain([prose("Kept.")])
+            .collect();
+        assert_eq!(paragraphs(&import(&all)), book_text, "{what}");
+        let of_writer: String = (lines.iter().enumerate())
+            .filter(|(at, _)| !quires.contains(at))
+            .map(|(_, (style, content))| styled(style, content))
+            .chain([prose("Kept.")])
+            .collect();
+        assert_same_book(&all, &of_writer, what);
+    }
+}
+
+/// A field can begin in a line that Word set and have its name in a paragraph of Quire's. It is Quire's
+/// then, as if it had begun there too, and gives the separator and the end that come in the text back to
+/// the field of the writer's around it. With its name in the line that Word set, it is the writer's.
+#[test]
+fn docx_a_field_with_a_piece_of_its_name_in_a_generated_paragraph_is_quires() {
+    let title = styled("QuireGeneratedToc", &run("Contents"));
+    let own = |content: &str| styled("QuireGeneratedToc1", content);
+    let line = |content: &str| styled("TOC1", content);
+    let page = field_parts("PAGE", "7");
+    // The paragraphs up to the text, and what the fields in them lack.
+    let mut begun: Vec<(&str, String, String)> = Vec::new();
+    for name in ["T", "TO", "TOC", "TOCX", "PAGE"] {
+        let rest = format!("{SEPARATE}{}{END}", run("7"));
+        let begin = line(BEGIN);
+        begun.push((name, format!("{begin}{}", own(&name_of_field(name))), rest));
+        let is_a_start_of_toc = name.starts_with('T') && name.len() > 1;
+        if is_a_start_of_toc {
+            let (first, last) = name.split_at(name.len() - 1);
+            let [first, last] = [first, last].map(name_of_field);
+            let rest = format!("{SEPARATE}{END}");
+            let pieces = format!("{begin}{}{}", own(&first), own(&last));
+            begun.push((name, pieces, rest.clone()));
+            let pieces = format!("{}{}", line(&format!("{BEGIN}{first}")), own(&last));
+            begun.push((name, pieces, rest));
+        }
+    }
+    for (_, paragraphs, rest) in begun.clone() {
+        let name = "a page number inside";
+        for parts in 3..page.len() {
+            let (open, left) = page.split_at(parts);
+            let broken = format!("{paragraphs}{}", own(&open.concat()));
+            begun.push((name, broken, format!("{}{rest}", left.concat())));
+        }
+    }
+    for (outer, [begin, instr, separate, words, end]) in fields_of_the_writer() {
+        let before = format!(
+            "{}{}",
+            prose("Before."),
+            styled("Normal", &format!("{begin}{instr}"))
+        );
+        let last = format!("{}{}", styled("Normal", &end), prose("Kept."));
+        for (name, paragraphs, rest) in &begun {
+            // The separator in a line of contents is that of the list, if Quire's field is one.
+            let is_list = paragraphs.contains(">TOC<") || paragraphs.contains(">C<");
+            for style in ["Normal", "TOC1"] {
+                if is_list && style == "TOC1" {
+                    continue;
+                }
+                let text = styled(style, &format!("{separate}{words}"));
+                let clean = format!("{before}{text}{last}");
+                assert_field_is_whole(outer, &clean);
+                for rest in [String::new(), own(rest)] {
+                    let with = format!("{before}{title}{paragraphs}{text}{rest}{last}");
+                    let what = format!("{name:?} in {outer}, then {style} and {rest}");
+                    assert_same_book(&with, &clean, &what);
+                }
+            }
+        }
+        for name in ["T", "TO"] {
+            // The change around the beginning is Quire's with the field.
+            let open = styled("Normal", &format!("{begin}{instr}{separate}"));
+            let tracked = format!("{}{}", line(&inserted(BEGIN)), own(&name_of_field(name)));
+            let below = format!("{}{last}", styled("Normal", &words));
+            let with = format!("{open}{title}{tracked}{below}");
+            assert_same_book(
+                &with,
+                &format!("{open}{below}"),
+                &format!("a tracked {name:?}"),
+            );
+
+            let begun = line(&format!("{BEGIN}{}", name_of_field(name)));
+            let inner = format!("{SEPARATE}{}{END}", run("Inner"));
+            for style in ["Normal", "TOC1"] {
+                let text = styled(style, &format!("{inner}{separate}{words}"));
+                let clean = format!("{before}{begun}{text}{last}");
+                assert_field_is_whole(outer, &clean);
+                let with = format!("{before}{title}{begun}{text}{last}");
+                assert_same_book(&with, &clean, &format!("the writer's {name:?} in {outer}"));
+            }
+        }
+    }
+}
+
+/// Nothing tells whose a field is that begins where a list can, until its name is whole. A field of
+/// Quire's that breaks in it leaves it as it is all the same: it gets every part that it still lacks, and
+/// what Quire's paragraphs have left of the broken one is no part of it, nor of the field around it.
+#[test]
+fn docx_a_generated_field_that_breaks_in_one_without_an_owner_leaves_that_one_as_it_is() {
+    let title = styled("QuireGeneratedToc", &run("Contents"));
+    let own = |content: &str| styled("QuireGeneratedToc1", content);
+    let page = field_parts("PAGE", "7");
+    let mut places = vec![("no field", String::new(), run("It came in at dawn."), true)];
+    for (outer, parts) in fields_of_the_writer() {
+        for at in [2, 3] {
+            let above = styled("Normal", &parts[..at].concat());
+            let shows_inner = outer != "INDEX" && at == 3;
+            places.push((outer, above, parts[at..].concat(), shows_inner));
+        }
+    }
+    for (outer, above, below, shows_inner) in &places {
+        for name in ["T", "TO", "TOCX", "INDEX"] {
+            let parts = [
+                BEGIN.to_string(),
+                name_of_field(name),
+                format!("{SEPARATE}{}", run("Inner")),
+                format!("{END}{below}"),
+            ];
+            for (lines, style) in (split_over_lines(&parts).iter())
+                .filter(|lines| lines.len() > 1)
+                .flat_map(|lines| ["Normal", "TOC1"].map(|style| (lines, style)))
+            {
+                // A name in the manuscript is that of a field there that lacks one, and an end in a line
+                // of contents is that of Quire's field.
+                let lacks_result = *outer != "no field" && below.starts_with(SEPARATE);
+                let style_of = |at: usize| match &lines[at] {
+                    line if line.starts_with(END) => "Normal",
+                    line if lacks_result && line.starts_with(&parts[1]) => "TOC1",
+                    _ if at == 0 => "TOC1",
+                    _ => style,
+                };
+                let of_writer: Vec<String> = (lines.iter().enumerate())
+                    .map(|(at, line)| styled(style_of(at), line))
+                    .chain([prose("Kept.")])
+                    .collect();
+                let clean = format!("{above}{title}{}", of_writer.concat());
+                let clean = in_every_text(&clean).map(|(_, work)| book(&work));
+                for text in &clean {
+                    let is_shown = *shows_inner && name != "INDEX";
+                    assert_eq!(
+                        text.contains("Inner"),
+                        is_shown,
+                        "{outer}, {name}: {lines:?}"
+                    );
+                    assert!(text.contains("It came in at dawn."), "{outer}, {name}");
+                }
+                for at in 1..lines.len() {
+                    // A beginning alone goes on with the name in the next line of contents.
+                    let goes_on = style_of(at) == "TOC1" && lines[at].starts_with(&parts[1]);
+                    let fewest_parts = if goes_on { 2 } else { 1 };
+                    for cut in fewest_parts..page.len() {
+                        let (open, left) = page.split_at(cut);
+                        // What is left never comes, or comes after any of the next lines.
+                        for after in at..=lines.len() {
+                            let mut with = of_writer.clone();
+                            if after > at {
+                                with.insert(after, own(&left.concat()));
+                            }
+                            with.insert(at, own(&open.concat()));
+                            let with = format!("{above}{title}{}", with.concat());
+                            for ((place, read), clean) in in_every_text(&with).iter().zip(&clean) {
+                                assert_eq!(
+                                    &book(read),
+                                    clean,
+                                    "{name} in {outer}, {place}: {with}"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A list that a broken field of Quire's stands in, above its name or its separator, is a list like any
+/// other. Its own end closes it, so the line after that is the writer's, whether or not the end of the
+/// broken field comes too.
+#[test]
+fn docx_a_generated_list_ends_with_its_field_after_one_that_breaks_before_its_separator() {
+    let title = styled("QuireGeneratedToc", &run("Contents"));
+    let own = |content: &str| styled("QuireGeneratedToc1", content);
+    let line = |content: &str| styled("TOC1", content);
+    let toc = name_of_field("TOC");
+    let page = field_parts("PAGE", "7");
+    let first = format!("{SEPARATE}{}", entry("Landfall", "5"));
+    let mut lists = Vec::new();
+    for parts in 2..page.len() {
+        let broken = own(&page[..parts].concat());
+        let more = line(&entry("The Harbour", "19"));
+        let named = line(&format!("{toc}{first}"));
+        lists.push(format!("{title}{}{broken}{named}{more}", line(BEGIN)));
+        // A page number that has no separator yet takes one that comes alone.
+        if parts > 2 {
+            for (begin, rest) in [
+                (line(BEGIN), format!("{}{}", line(&toc), own(&first))),
+                (line(&format!("{BEGIN}{toc}")), line(&first)),
+            ] {
+                lists.push(format!("{title}{begin}{broken}{rest}{more}"));
+            }
+        }
+    }
+    let own_line = line(&run("A line of the writer"));
+    let after = format!("{own_line}{}", prose("The boat came in at dawn."));
+    for list in &lists {
+        for end in [own(END), line(END), own(&END.repeat(2)), own(END).repeat(2)] {
+            assert_same_book(&format!("{list}{end}{after}"), &after, list);
+        }
+        for (outer, parts) in fields_of_the_writer() {
+            let before = styled("Normal", &parts[..3].concat());
+            for style in ["Normal", "TOC1"] {
+                for at in [3, 4] {
+                    let text = parts[3..at].concat();
+                    let before = format!("{before}{}", styled("Normal", &text));
+                    let rest = styled(style, &parts[at..].concat());
+                    let clean = format!("{before}{rest}{}", prose("Kept."));
+                    assert_field_is_whole(outer, &clean);
+                    for end in [own(END), own(END).repeat(2)] {
+                        let with = format!("{before}{list}{end}{rest}{}", prose("Kept."));
+                        assert_same_book(&with, &clean, &format!("{outer} in {style}: {list}"));
+                    }
+                }
+            }
+        }
+    }
+    // The separator below the broken field is that of the list, also where the field around it has none.
+    for (outer, [begin, instr, separate, words, end]) in fields_of_the_writer() {
+        let before = styled("Normal", &format!("{begin}{instr}"));
+        let named = line(&format!("{BEGIN}{toc}"));
+        let below = format!(
+            "{}{}",
+            styled("Normal", &format!("{separate}{words}{end}")),
+            prose("Kept.")
+        );
+        let clean = format!("{before}{below}");
+        assert_field_is_whole(outer, &clean);
+        for parts in 3..page.len() {
+            let broken = own(&page[..parts].concat());
+            let list = line(&format!("{first}{END}"));
+            let with = format!("{before}{title}{named}{broken}{list}{below}");
+            assert_same_book(&with, &clean, &format!("{outer} around {broken}"));
+        }
+    }
+}
+
+/// What Quire's paragraphs still have of a broken field can come after the end of the writer's field that
+/// it broke in, or in one that begins after that. It closes neither that one nor the one around both.
+#[test]
+fn docx_the_rest_of_a_broken_generated_field_closes_no_other_field_of_the_writers() {
+    let own = |content: &str| styled("QuireGeneratedToc1", content);
+    let normal = |content: &str| styled("Normal", content);
+    let page = field_parts("PAGE", "7");
+    let quote = field_parts("QUOTE", "Said");
+    for (outer, parts) in fields_of_the_writer() {
+        let open = parts[..3].concat();
+        let last = format!("{}{}", normal(&parts[3..].concat()), prose("Kept."));
+        for cut in 1..page.len() {
+            let (broken, rest) = page.split_at(cut);
+            let (broken, rest) = (own(&broken.concat()), own(&rest.concat()));
+            for (what, [above, below]) in [
+                ("ends", [&quote[..3], &quote[3..]]),
+                ("begins", [&[], &quote[..4]]),
+            ] {
+                let above = normal(&format!("{open}{}", above.concat()));
+                let below = normal(&below.concat());
+                let end = if what == "ends" { "" } else { END };
+                let last = format!("{}{last}", normal(end));
+                let clean = format!("{above}{below}{last}");
+                assert_field_is_whole(outer, &clean);
+                let with = format!("{above}{broken}{below}{rest}{last}");
+                assert_same_book(
+                    &with,
+                    &clean,
+                    &format!("a field in {outer} {what}: {broken}"),
+                );
+            }
+        }
+    }
+}
+
+/// The parts of a field of the writer's, with another in its result now and then. Its name can come in
+/// two pieces, except where `is_in_instruction` tells that a field around it could take the second one.
+fn random_writers_field(rng: &mut SeededRng, depth: usize, is_in_instruction: bool) -> Vec<String> {
+    let name = *rng.choose(&["T", "TO", "TOCX", "TC", "INDEX", "QUOTE"]);
+    let mut parts = if is_in_instruction {
+        vec![format!("{BEGIN}{}", name_of_field(name))]
+    } else {
+        let (start, rest) = name.split_at(rng.range(name.len()));
+        let pieces = [start, rest].into_iter().filter(|piece| !piece.is_empty());
+        let begin = std::iter::once(BEGIN.to_string());
+        begin.chain(pieces.map(name_of_field)).collect()
+    };
+    parts.push(SEPARATE.to_string());
+    parts.push(run("Inner"));
+    if depth > 0 && rng.bool_pct(40) {
+        parts.extend(random_writers_field(rng, depth - 1, is_in_instruction));
+    }
+    parts.push(END.to_string());
+    parts
+}
+
+/// Fields of Quire's can break at any line of those that the writer has under a title of Quire's, and go
+/// on at any line below. The book is the same without them.
+#[test]
+fn docx_generated_fields_that_break_leave_no_trace_at_any_line_of_the_writers() {
+    run_seeded("docx_broken_generated_fields", 384, |_seed, rng| {
+        let outer = *rng.choose(&[None, Some("INDEX"), Some("QUOTE")]);
+        let outer = outer.map(|name| field_parts(name, "Boat, 7"));
+        let has_result = rng.bool_pct(60);
+        let mut above = String::new();
+        let mut parts = random_writers_field(rng, 1, outer.is_some() && !has_result);
+        if let Some(outer) = outer {
+            let (open, rest) = outer.split_at(if has_result { 3 } else { 2 });
+            above = styled("Normal", &open.concat());
+            parts.extend(rest.to_vec());
+        }
+        parts.push(run("It came in at dawn."));
+
+        let mut lines = vec![parts.remove(0)];
+        for part in parts {
+            if rng.bool_pct(40) {
+                lines.push(String::new());
+            }
+            lines.last_mut().expect("a line").push_str(&part);
+        }
+        // In a line of contents, an end or a name that comes first can be that of a field of Quire's.
+        let is_quires = |line: &str| line.starts_with(END) || line.starts_with("<w:r><w:instrText");
+        let of_writer: Vec<String> = (lines.iter().enumerate())
+            .map(|(at, line)| {
+                let is_words = at == 0 || !is_quires(line) && rng.bool_pct(50);
+                styled(if is_words { "TOC1" } else { "Normal" }, line)
+            })
+            .collect();
+
+        let mut generated = vec![String::new(); lines.len() + 1];
+        for _ in 0..1 + rng.range(3) {
+            let name = *rng.choose(&["PAGE", "TITLE", "T"]);
+            let mut field = field_parts(name, "7").to_vec();
+            if rng.bool_pct(25) {
+                field.splice(4..4, field_parts("PAGE", "7"));
+            }
+            let (open, rest) = field.split_at(1 + rng.range(field.len()));
+            let at = 1 + rng.range(lines.len());
+            generated[at].push_str(&styled("QuireGeneratedToc1", &open.concat()));
+            // The rest comes before the writer's next field, which would be the innermost one there.
+            let until = (at..lines.len())
+                .find(|&line| lines[line].contains(BEGIN))
+                .unwrap_or(lines.len());
+            if !rest.is_empty() && rng.bool_pct(70) {
+                let at = at + rng.range(until - at + 1);
+                generated[at].push_str(&styled("QuireGeneratedToc2", &rest.concat()));
+            }
+        }
+        let title = styled("QuireGeneratedToc", &run("Contents"));
+        let with: String = (generated
+            .iter()
+            .zip(of_writer.iter().chain([&String::new()])))
+        .flat_map(|(generated, line)| [generated.as_str(), line.as_str()])
+        .collect();
+        let kept = prose("Kept.");
+        let clean = format!("{above}{title}{}{kept}", of_writer.concat());
+        assert_same_book(&format!("{above}{title}{with}{kept}"), &clean, &with);
+    });
+}
+
 /// However many fields stand in one another, each end closes its own. Those that Quire left open
 /// close none of the writer's, and take nothing from the field that the manuscript has next.
 #[test]

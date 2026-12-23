@@ -24,7 +24,7 @@ enum Owner {
     Writer,
     /// The field begins where that of a generated contents list can, in a style that the contents
     /// of the writer have too. Whether it is one is in its instruction, which can come in a later
-    /// paragraph.
+    /// paragraph. One that comes in a generated paragraph is Quire's, whatever it names.
     Unknown,
     Quire,
 }
@@ -37,6 +37,35 @@ enum Part {
     End,
 }
 
+/// What is left of Quire's fields that were closed without their end. The paragraphs of Quire's that
+/// follow can still have it.
+#[derive(Debug, Clone, Copy, Default)]
+struct Retired {
+    /// One for each of the fields.
+    ends: usize,
+    /// One for each that had no result yet. Only such a field can have more of its instruction too.
+    separators: usize,
+}
+
+impl Retired {
+    fn add(&mut self, other: Self) {
+        self.ends += other.ends;
+        self.separators += other.separators;
+    }
+
+    /// Notes that one of the parts came. The end is the last one of its field.
+    fn pass(&mut self, part: Part) {
+        match part {
+            Part::Instruction => {}
+            Part::Separator => self.separators = self.separators.saturating_sub(1),
+            Part::End => {
+                self.ends = self.ends.saturating_sub(1);
+                self.separators = self.separators.min(self.ends);
+            }
+        }
+    }
+}
+
 #[derive(Debug)]
 struct ActiveField {
     owner: Owner,
@@ -47,9 +76,8 @@ struct ActiveField {
     began_in: usize,
     /// The number of the last paragraph with a part of the field itself, not only of one inside it.
     seen_in: usize,
-    /// How many of Quire's fields inside this one, which is the writer's, were closed without their
-    /// end. The paragraphs of Quire's that follow can still have the rest of each.
-    retired_generated: usize,
+    /// What can still come, while this field is the innermost one, of those of Quire's that are closed.
+    retired_generated: Retired,
     around: Around,
 }
 
@@ -63,6 +91,12 @@ impl ActiveField {
     fn is_generated_list(&self) -> bool {
         self.owner == Owner::Quire && !self.is_undecided() && names_contents(&self.instr)
     }
+
+    /// Whether the field is the writer's if its name is whole now. One without any name can still be a
+    /// list that lost its end.
+    fn has_writers_name(&self) -> bool {
+        self.owner == Owner::Unknown && !self.instr.is_empty() && !names_contents(&self.instr)
+    }
 }
 
 /// What the fields that a place stands in mean for it. A part of a field always belongs to the
@@ -74,6 +108,8 @@ struct Around {
     writers: Option<usize>,
     /// The same for the innermost field of any other owner.
     generated: Option<usize>,
+    /// The same for the innermost field that may be the writer's or Quire's.
+    unknown: Option<usize>,
     /// The same for the innermost generated contents list.
     list: Option<usize>,
     /// A field of the writer's hides what is in it.
@@ -94,6 +130,9 @@ impl Around {
         } else {
             self.generated = Some(index);
             self.takes_instr |= has_no_result;
+            if field.owner == Owner::Unknown {
+                self.unknown = Some(index);
+            }
             if field.is_generated_list() {
                 self.list = Some(index);
             }
@@ -328,6 +367,11 @@ impl OpenFields {
         }
     }
 
+    /// Whether the paragraph is one that Quire generated, in a style of its own.
+    fn in_generated_paragraph(&self) -> bool {
+        matches!(self.paragraph, ParagraphKind::Generated { .. })
+    }
+
     fn is_heard(&self, field: &ActiveField) -> bool {
         field.seen_in >= self.heard_from && Some(field.began_in) >= self.title
     }
@@ -502,19 +546,13 @@ impl OpenFields {
             result: None,
             began_in: self.number,
             seen_in: self.number,
-            retired_generated: 0,
+            retired_generated: Retired::default(),
             around: self.around(),
         });
+        self.take_retired();
     }
 
     fn separate(&mut self, stats: &mut DocxStats) {
-        // The name before a separator is whole. A field that it makes the writer's did not lose its
-        // end. One without any name can still be a list that did.
-        if (self.open.last()).is_some_and(|top| {
-            top.owner == Owner::Unknown && !top.instr.is_empty() && !names_contents(&top.instr)
-        }) {
-            self.settle_owner(stats);
-        }
         self.pass_over_broken(Part::Separator);
         if self.is_of_retired(Part::Separator) {
             return;
@@ -535,7 +573,7 @@ impl OpenFields {
             return;
         }
         let owner = self.settle_owner(stats);
-        if let Some(ended) = self.open.pop()
+        if let Some(ended) = self.close_innermost()
             && owner == Owner::Writer
             && ended.result.is_none()
             && !ended.instr.is_empty()
@@ -555,10 +593,14 @@ impl OpenFields {
         };
         push_instr(&mut top.instr, text);
         top.seen_in = self.number;
+        let owner = top.owner;
         if !top.is_undecided() {
             self.settle_owner(stats);
         } else {
-            if top.owner == Owner::Quire {
+            if owner == Owner::Unknown && self.in_generated_paragraph() {
+                // No field of the writer's has a piece of its name in here, wherever it goes on.
+                self.give_to_quire(false);
+            } else if owner == Owner::Quire {
                 // The piece of the name is Quire's whatever it goes on to be, with what is around it.
                 self.held.next = Markup::default();
             }
@@ -575,20 +617,17 @@ impl OpenFields {
     /// tell yet what the field is. Anywhere else, a field with a result shows that it lost its end when
     /// a part comes that belongs before one, and a field around it lacks that part.
     ///
-    /// A contents list that goes on keeps every part, but in the manuscript none that belongs before
-    /// the result of the writer's field: no list starts in an instruction.
+    /// Once a field is closed, the one around it takes its own separator as if the other had not been in
+    /// it. An end in the manuscript goes to the writer's field all the same.
     fn pass_over_broken(&mut self, part: Part) {
-        let writers_lacks_it = self.paragraph == ParagraphKind::Manuscript
-            && part != Part::End
-            && (self.around().writers).is_some_and(|index| self.open[index].result.is_none());
-        if !writers_lacks_it && (self.in_list() || self.names_list_before(part)) {
+        if self.is_for_innermost(part) {
             return;
         }
         while let Some(top) = self.open.last()
             && top.owner != Owner::Writer
             && top.seen_in < self.number
         {
-            let can_have_it = |field: &ActiveField| part == Part::End || field.result.is_none();
+            let can_have_it = part == Part::End || top.result.is_none();
             let may_be_writers = match self.paragraph {
                 ParagraphKind::Manuscript => true,
                 ParagraphKind::Generated { .. } => false,
@@ -598,28 +637,75 @@ impl OpenFields {
                     Part::End => false,
                 },
             };
-            let writers = top.around.writers.map(|index| &self.open[index]);
-            let is_writers = may_be_writers && writers.is_some_and(can_have_it);
-            if !is_writers && (can_have_it(top) || !top.around.takes_instr) {
+            let is_writers = may_be_writers && self.writers_around_can_have(part);
+            if !is_writers && (can_have_it || !top.around.takes_instr) {
                 break;
             }
             self.retire_innermost();
+            if part == Part::Separator && self.is_for_innermost(part) {
+                break;
+            }
         }
     }
 
-    /// Whether this next part, which no field of Quire's is open for, is left of one that was closed
-    /// without its end. Only a generated paragraph tells that. The end is the last part of a field.
-    fn is_of_retired(&mut self, part: Part) -> bool {
-        if !matches!(self.paragraph, ParagraphKind::Generated { .. }) {
-            return false;
+    /// Whether the innermost field shows that it can have this next part and did not lose its end.
+    ///
+    /// The name before a separator is whole. A field that it makes the writer's takes that separator.
+    ///
+    /// A contents list that goes on keeps every part, but in the manuscript none that belongs before
+    /// the result of the writer's field: no list starts in an instruction.
+    fn is_for_innermost(&self, part: Part) -> bool {
+        if part == Part::Separator && self.open.last().is_some_and(ActiveField::has_writers_name) {
+            return true;
         }
-        let Some(writers) = (self.open.last_mut()).filter(|top| top.retired_generated > 0) else {
+        let writers_lacks_it = self.paragraph == ParagraphKind::Manuscript
+            && part != Part::End
+            && self.writers_around_can_have(part);
+        !writers_lacks_it && (self.in_list() || self.names_list_before(part))
+    }
+
+    /// Whether the innermost field of the writer's around the last one can have this next part.
+    ///
+    /// Around a field of Quire's, one that may be the writer's counts too, if the part would tell: an
+    /// instruction does, and a separator does after a name. An end tells nothing.
+    fn writers_around_can_have(&self, part: Part) -> bool {
+        let Some(top) = self.open.last() else {
             return false;
         };
-        if part == Part::End {
-            writers.retired_generated -= 1;
+        let unknown = top.around.unknown.filter(|&index| {
+            top.owner == Owner::Quire
+                && match part {
+                    Part::Instruction => true,
+                    Part::Separator => self.open[index].has_writers_name(),
+                    Part::End => false,
+                }
+        });
+        (unknown.max(top.around.writers))
+            .is_some_and(|index| part == Part::End || self.open[index].result.is_none())
+    }
+
+    /// Whether this next part is left of a field of Quire's that was closed without its end. Only a
+    /// generated paragraph tells that.
+    ///
+    /// A field that nothing has named yet can have what the closed ones cannot. One of Quire's that is
+    /// open takes its own parts first. If it waited for more, it would take in what the writer has next.
+    fn is_of_retired(&mut self, part: Part) -> bool {
+        if !self.in_generated_paragraph() {
+            return false;
         }
-        true
+        let Some(top) = self.open.last_mut() else {
+            return false;
+        };
+        let retired = &mut top.retired_generated;
+        let is_left = match (top.owner, part) {
+            (Owner::Writer, _) | (Owner::Unknown, Part::End) => retired.ends > 0,
+            (Owner::Unknown, _) => retired.separators > 0,
+            (Owner::Quire, _) => false,
+        };
+        if is_left {
+            retired.pass(part);
+        }
+        is_left
     }
 
     /// Whether the innermost field is a generated contents list by the time that `part` comes. More
@@ -634,6 +720,7 @@ impl OpenFields {
     /// Settles who put the innermost field in the file, now that its instruction tells, and returns
     /// that. What Quire generated has fields of other kinds too.
     fn settle_owner(&mut self, stats: &mut DocxStats) -> Owner {
+        let in_generated_paragraph = self.in_generated_paragraph();
         let Some(top) = self.open.last_mut() else {
             return Owner::Writer;
         };
@@ -642,24 +729,32 @@ impl OpenFields {
             return Owner::Writer;
         }
         let is_list = names_contents(&top.instr);
-        let in_generated_paragraph = matches!(self.paragraph, ParagraphKind::Generated { .. });
         if top.owner == Owner::Unknown && !is_list && !in_generated_paragraph {
             top.owner = Owner::Writer;
             self.meet_writers_field(stats);
+            self.take_retired();
             return Owner::Writer;
         }
-        top.owner = Owner::Quire;
         self.holds_generated_field = true;
         if is_list {
             self.follows_title = false;
         }
+        self.give_to_quire(is_list);
+        Owner::Quire
+    }
+
+    /// Makes the innermost field one of Quire's.
+    fn give_to_quire(&mut self, is_list: bool) {
+        let Some(top) = self.open.last_mut() else {
+            return;
+        };
+        top.owner = Owner::Quire;
         // The markup came around a part of this field, unless it belongs to a field before this one.
         let held = std::mem::take(&mut self.held);
         if !is_list && held.field_from < top.began_in {
             self.held.of_field = held.of_field;
             self.held.field_from = held.field_from;
         }
-        Owner::Quire
     }
 
     /// Ends the paragraph and returns whether Quire generated it. `has_content` tells whether the
@@ -801,15 +896,37 @@ impl OpenFields {
         while let Some(mut field) = kept.pop() {
             field.around = self.around();
             self.open.push(field);
+            self.take_retired();
         }
     }
 
     /// Closes the innermost field, one of Quire's that lost its end.
     fn retire_innermost(&mut self) {
-        if let Some(field) = self.open.pop()
-            && let Some(index) = field.around.writers
+        if let Some(field) = self.open.last_mut() {
+            field.retired_generated.add(Retired {
+                ends: 1,
+                separators: usize::from(field.result.is_none()),
+            });
+            self.close_innermost();
+        }
+    }
+
+    /// Closes the innermost field. What can still come of those in it can come in the one around it.
+    fn close_innermost(&mut self) -> Option<ActiveField> {
+        let field = self.open.pop()?;
+        if let Some(around) = self.open.last_mut() {
+            (around.retired_generated).add(field.retired_generated);
+        }
+        Some(field)
+    }
+
+    /// Gives the innermost field, if it is the writer's, what can still come in the one around it. That
+    /// one has nothing more until this field ends, so what comes until then belongs to neither.
+    fn take_retired(&mut self) {
+        if let [.., around, top] = self.open.as_mut_slice()
+            && top.owner == Owner::Writer
         {
-            self.open[index].retired_generated += 1;
+            (top.retired_generated).add(std::mem::take(&mut around.retired_generated));
         }
     }
 }
