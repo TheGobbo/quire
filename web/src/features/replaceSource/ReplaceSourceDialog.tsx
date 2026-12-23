@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { humanizeError } from '@/client/humanizeError';
 import type {
   ReplaceManuscriptStageOptions,
   ReplaceManuscriptStageReport,
@@ -6,6 +7,7 @@ import type {
 } from '@/client/types';
 import { useDirtyGuard, useDirtyState } from '@/features/useDirtyGuard';
 import { useI18n } from '@/i18n';
+import { checkBrowserImportFileSize, DEFAULT_IMPORT_BOUNDS } from '@/state/store/helpers';
 import { useStudioShallow } from '@/state/studioStore';
 import { QButton, QDialog, usePhoneLayout, useSingleFlightDryRun } from '@/ui';
 import { Check } from '@/ui/icons';
@@ -33,6 +35,7 @@ export function ReplaceSourceDialog() {
   const {
     open,
     projectGen,
+    clientMode,
     structure,
     canTypeset,
     textDraftCount,
@@ -40,9 +43,11 @@ export function ReplaceSourceDialog() {
     stageReplaceManuscript,
     applyReplaceManuscript,
     discardReplaceManuscript,
+    pushToast,
   } = useStudioShallow((s) => ({
     open: s.activeModal?.kind === 'replaceSource',
     projectGen: s.projectGen,
+    clientMode: s.client?.info.mode,
     structure: s.structure,
     canTypeset: s.capabilities.can_typeset,
     textDraftCount: Object.keys(s.textDrafts).length,
@@ -50,6 +55,7 @@ export function ReplaceSourceDialog() {
     stageReplaceManuscript: s.stageReplaceManuscript,
     applyReplaceManuscript: s.applyReplaceManuscript,
     discardReplaceManuscript: s.discardReplaceManuscript,
+    pushToast: s.pushToast,
   }));
 
   const bookStructurePolicy = structure?.structure_decision?.policy ?? 'auto';
@@ -181,6 +187,14 @@ export function ReplaceSourceDialog() {
 
   const handleSelectFile = async (file: File) => {
     if (applying) return;
+    // Preflight Browser WASM file size BEFORE reading hundreds of MiB into RAM.
+    try {
+      const bounds = structure?.bounds.import ?? DEFAULT_IMPORT_BOUNDS;
+      checkBrowserImportFileSize(clientMode, bounds, file, 'manuscript');
+    } catch (err) {
+      pushToast('danger', humanizeError(err, t).message);
+      return;
+    }
     const seq = ++fileSeqRef.current;
     const current = () =>
       mountedRef.current && openRef.current && seq === fileSeqRef.current &&

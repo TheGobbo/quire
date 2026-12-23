@@ -1321,8 +1321,8 @@ describe('quire-core mirror parity', () => {
       /pub const MAX_ARCHIVE_TOTAL_BYTES:\s*usize\s*=\s*(\d+)\s*\*\s*1024\s*\*\s*1024;/.exec(
         policyRust,
       );
-    const maxEntryMatch =
-      /pub const MAX_ARCHIVE_ENTRY_BYTES:\s*usize\s*=\s*(\d+)\s*\*\s*1024\s*\*\s*1024;/.exec(
+    const overheadMatch =
+      /pub const ARCHIVE_CONTAINER_OVERHEAD_BYTES:\s*usize\s*=\s*(\d+)\s*\*\s*1024\s*\*\s*1024;/.exec(
         policyRust,
       );
     const maxPresetMatch = /pub const MAX_PRESET_JSON_BYTES:\s*usize\s*=\s*(\d+)\s*\*\s*1024;/.exec(
@@ -1337,7 +1337,7 @@ describe('quire-core mirror parity', () => {
     );
     expect(maxFilesMatch).not.toBeNull();
     expect(maxBytesMatch).not.toBeNull();
-    expect(maxEntryMatch).not.toBeNull();
+    expect(overheadMatch).not.toBeNull();
     expect(maxPresetMatch).not.toBeNull();
     expect(maxPdfMatch).not.toBeNull();
     expect(DEFAULT_IMPORT_BOUNDS.max_combine_files).toBe(parseRustNumber(maxFilesMatch![1]!));
@@ -1351,8 +1351,8 @@ describe('quire-core mirror parity', () => {
     expect(DEFAULT_IMPORT_BOUNDS.max_archive_total_bytes).toBe(
       Number(maxBytesMatch![1]!) * 1024 * 1024,
     );
-    expect(DEFAULT_IMPORT_BOUNDS.max_archive_entry_bytes).toBe(
-      Number(maxEntryMatch![1]!) * 1024 * 1024,
+    expect(DEFAULT_IMPORT_BOUNDS.max_archive_container_bytes).toBe(
+      (Number(maxBytesMatch![1]!) + Number(overheadMatch![1]!)) * 1024 * 1024,
     );
     expect(MANUSCRIPT_ACCEPT).toContain('.docx');
     expect(MANUSCRIPT_ACCEPT).toContain(

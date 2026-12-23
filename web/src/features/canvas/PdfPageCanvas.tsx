@@ -61,10 +61,13 @@ async function loadPdfJs() {
 
 import {
   clearPdfDocCache,
-  detachMissingResourceEntry,
+  createCachedPdfDoc,
   evictPdfDocCache,
   findCachedPdfDoc,
+  notifyPdfDocMissingResource,
+  notifyPdfDocSkippedImage,
   putCachedPdfDoc,
+  subscribeCachedPdfDoc,
   type CachedPdfDoc,
 } from './pdfDocCache';
 
@@ -91,11 +94,20 @@ export function usePdfDocument(pdfBytes: Uint8Array | null) {
     }
 
     let cancelled = false;
-    let activeTask: PDFDocumentLoadingTask | null = null;
-    let ownedEntry: CachedPdfDoc | null = null;
+    let loadSeq = 0;
+    // Uncached tasks (low_memory or pre-cache failure) are owned directly by this effect;
+    // cached entries own their own task disposal through `pdfDocCache` subscriber counts.
+    let uncachedTask: PDFDocumentLoadingTask | null = null;
+    let subscribedEntry: CachedPdfDoc | null = null;
     let unsubscribeCached: (() => void) | null = null;
     const onOnline = () => {
       void load(true);
+    };
+
+    const detachSubscription = () => {
+      unsubscribeCached?.();
+      unsubscribeCached = null;
+      subscribedEntry = null;
     };
 
     const attachCached = (entry: CachedPdfDoc, reloadFn: () => Promise<void>) => {
@@ -112,32 +124,39 @@ export function usePdfDocument(pdfBytes: Uint8Array | null) {
           missingResource: entry.missingResource || undefined,
         });
       };
-      entry.listeners.add(sync);
-      unsubscribeCached = () => {
-        entry.listeners.delete(sync);
-      };
+      subscribedEntry = entry;
+      unsubscribeCached = subscribeCachedPdfDoc(entry, {
+        onUpdate: sync,
+        onMissingResource: () => {
+          if (cancelled) return;
+          window.addEventListener('online', onOnline, { once: true });
+          sync();
+        },
+      });
       sync();
     };
 
     const load = async (forceReload = false) => {
-      unsubscribeCached?.();
-      unsubscribeCached = null;
-      if (forceReload && ownedEntry) {
-        evictPdfDocCache(ownedEntry);
-        ownedEntry = null;
+      const seq = ++loadSeq;
+      window.removeEventListener('online', onOnline);
+      const prevEntry = subscribedEntry;
+      detachSubscription();
+      if (forceReload && prevEntry) {
+        evictPdfDocCache(prevEntry);
       }
       if (cacheable && !forceReload) {
         const hit = findCachedPdfDoc(pdfBytes, maxImageSize);
         if (hit) {
-          ownedEntry = hit;
+          if (uncachedTask) {
+            void uncachedTask.destroy();
+            uncachedTask = null;
+          }
           attachCached(hit, () => load(true));
           return;
         }
       }
 
-      // Reconnecting replaces the task without unmounting this document.
-      let task = activeTask;
-      const isCurrent = () => !cancelled && activeTask === task;
+      const isCurrent = () => !cancelled && loadSeq === seq;
       try {
         const pdfjs = await loadPdfJs();
         if (!isCurrent()) return;
@@ -147,7 +166,7 @@ export function usePdfDocument(pdfBytes: Uint8Array | null) {
         let createdEntry: CachedPdfDoc | null = null;
         let missedResource = false;
         // Pass a copy so PDF.js worker transferring the buffer does not detach caller's bytes.
-        task = pdfjs.getDocument({
+        const localTask = pdfjs.getDocument({
           data: new Uint8Array(pdfBytes),
           worker: sharedPdfWorker,
           useWorkerFetch: false,
@@ -156,8 +175,10 @@ export function usePdfDocument(pdfBytes: Uint8Array | null) {
           BinaryDataFactory: pdfBinaryDataFactory(() => {
             missedResource = true;
             if (createdEntry) {
-              detachMissingResourceEntry(createdEntry);
-              if (ownedEntry === createdEntry) ownedEntry = null;
+              // Broadcast through the cache entry so even cache-hit remounts (whose creator
+              // effect already unmounted) update state, register `online`, and dispose cleanly.
+              notifyPdfDocMissingResource(createdEntry);
+              return;
             }
             if (!isCurrent()) return;
             window.addEventListener('online', onOnline, { once: true });
@@ -167,38 +188,31 @@ export function usePdfDocument(pdfBytes: Uint8Array | null) {
           }),
           maxImageSize,
         });
-        if (!ownedEntry) {
-          void activeTask?.destroy();
-        }
-        activeTask = task;
-        const loadedDoc = await task.promise;
+        void uncachedTask?.destroy();
+        uncachedTask = localTask;
+        const loadedDoc = await localTask.promise;
         if (!isCurrent()) {
-          void task.destroy();
+          void localTask.destroy();
+          if (uncachedTask === localTask) uncachedTask = null;
           return;
         }
         if (cacheable && !missedResource) {
-          const entry: CachedPdfDoc = {
+          const entry = createCachedPdfDoc({
             source: pdfBytes,
             maxImageSize,
-            task,
+            task: localTask,
             doc: loadedDoc,
-            numPages: loadedDoc.numPages,
-            skippedImagePages: new Set(),
-            missingResource: false,
-            listeners: new Set(),
-          };
+          });
           createdEntry = entry;
-          task.onImageSizeLimit = (index) => {
-            const page = index + 1;
-            if (entry.skippedImagePages.has(page)) return;
-            entry.skippedImagePages.add(page);
-            for (const fn of entry.listeners) fn();
+          // Ownership transfers from `uncachedTask` to `entry` in `pdfDocCache`.
+          if (uncachedTask === localTask) uncachedTask = null;
+          localTask.onImageSizeLimit = (index) => {
+            notifyPdfDocSkippedImage(entry, index + 1);
           };
           putCachedPdfDoc(entry);
-          ownedEntry = entry;
           attachCached(entry, () => load(true));
         } else {
-          task.onImageSizeLimit = (index) => {
+          localTask.onImageSizeLimit = (index) => {
             if (!isCurrent()) return;
             const page = index + 1;
             setLoaded((current) => {
@@ -232,10 +246,10 @@ export function usePdfDocument(pdfBytes: Uint8Array | null) {
     return () => {
       cancelled = true;
       window.removeEventListener('online', onOnline);
-      unsubscribeCached?.();
-      unsubscribeCached = null;
-      if (activeTask && (!ownedEntry || ownedEntry.task !== activeTask)) {
-        void activeTask.destroy();
+      detachSubscription();
+      if (uncachedTask) {
+        void uncachedTask.destroy();
+        uncachedTask = null;
       }
       // Drop stale source reference immediately so GC can reclaim large compiled PDFs.
       setLoaded((prev) => (prev?.source === pdfBytes ? null : prev));

@@ -370,4 +370,21 @@ describe('ReplaceSourceDialog review decisions', () => {
 
     dispose();
   });
+
+  it('rejects oversized replacement files upfront in browser_wasm without reading them into RAM', async () => {
+    const stageSpy = vi.fn(async () => makeStageReport('never'));
+    const client = createMockClient({ stageReplaceManuscript: stageSpy });
+    const { renderDialog, pickFile, dispose } = await mountDialog(client);
+    const oversized = makeFile('huge.epub', '# stub');
+    Object.defineProperty(oversized, 'size', { value: 300 * 1024 * 1024 });
+    const readSpy = vi.spyOn(oversized, 'arrayBuffer');
+    try {
+      renderDialog(true);
+      await pickFile(oversized);
+      expect(readSpy).not.toHaveBeenCalled();
+      expect(stageSpy).not.toHaveBeenCalled();
+    } finally {
+      dispose();
+    }
+  });
 });

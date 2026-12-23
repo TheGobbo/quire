@@ -5864,4 +5864,50 @@ describe('createStudioStore (boot concurrency & PDF fetch elision)', () => {
       handle.dispose();
     }
   });
+
+  it('re-enables native crash-recovery drafts when Replace Source shrinks a 33 MiB book to a small manuscript', async () => {
+    vi.useFakeTimers();
+    const { browserDraftStore } = browserStorage('native-replace-recovery');
+    const saveDraftSpy = vi.spyOn(browserDraftStore, 'save');
+    const smallReport = makeEpubReport({ title: 'Compact Revision', asset_bytes: 0, state_version: 2 });
+    const client = createShelfClient({
+      importManuscript: vi.fn(async () => makeEpubReport({ title: 'Heavy Original', asset_bytes: 33 * 1024 * 1024, state_version: 1 })),
+      applyReplaceManuscript: vi.fn(async () => smallReport),
+      inspectStructure: vi.fn(async () => smallReport),
+      exportProjectArchive: vi.fn(async () => new Uint8Array([0x50, 0x4b, 0x05, 0x06])),
+    });
+    client.info.capabilities.draftRecovery = true;
+    const handle = createStudioStore({
+      createClient: async () => client,
+      browserDraftStore,
+      localStorage: null,
+      sessionStorage: null,
+      triggerDownload: vi.fn(),
+    });
+    try {
+      const state = () => handle.store.getState();
+      await state().connectClient();
+
+      // 1. Open a 33 MiB native manuscript -> crash-recovery IndexedDB autosave stays suppressed.
+      const largeFile = makeFile('heavy.epub', [0x50, 0x4b, 0x03, 0x04]);
+      Object.defineProperty(largeFile, 'size', { value: 33 * 1024 * 1024 });
+      await state().importManuscript(largeFile);
+      await vi.advanceTimersByTimeAsync(6000);
+      expect(saveDraftSpy).not.toHaveBeenCalled();
+
+      // 2. Replace manuscript in place with a small text revision -> openedSourceBytes resets
+      //    and crash-recovery snapshots immediately resume.
+      const res = await state().applyReplaceManuscript({
+        stage_id: 'replace-1',
+        expected_state_version: 1,
+        source_digest: 'a'.repeat(64),
+      });
+      expect(res.ok).toBe(true);
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(saveDraftSpy).toHaveBeenCalled();
+    } finally {
+      handle.dispose();
+      vi.useRealTimers();
+    }
+  });
 });

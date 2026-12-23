@@ -1,6 +1,11 @@
 import type { PDFDocumentLoadingTask, PDFDocumentProxy } from 'pdfjs-dist';
 import type { MemoryProfile } from '@/client/types';
 
+export interface PdfDocSubscriber {
+  onUpdate: () => void;
+  onMissingResource: () => void;
+}
+
 export interface CachedPdfDoc {
   source: Uint8Array;
   maxImageSize: number;
@@ -9,16 +14,66 @@ export interface CachedPdfDoc {
   numPages: number;
   skippedImagePages: Set<number>;
   missingResource: boolean;
-  listeners: Set<() => void>;
+  inCache: boolean;
+  destroyed: boolean;
+  subscribers: Set<PdfDocSubscriber>;
 }
 
 const MAX_CACHED_PDF_DOCS = 2;
 const pdfDocCache: CachedPdfDoc[] = [];
 
+/**
+ * Destroys `entry.task` once and only once as soon as the entry is no longer cached
+ * AND has zero live mounted subscribers. This guarantees that detached or evicted
+ * documents neither tear down an actively rendering canvas nor leak worker memory
+ * when their last subscriber unmounts or reloads.
+ */
+function destroyIfUnused(entry: CachedPdfDoc): void {
+  if (entry.destroyed || entry.inCache || entry.subscribers.size > 0) return;
+  entry.destroyed = true;
+  void entry.task.destroy();
+}
+
+export function createCachedPdfDoc(params: {
+  source: Uint8Array;
+  maxImageSize: number;
+  task: PDFDocumentLoadingTask;
+  doc: PDFDocumentProxy;
+}): CachedPdfDoc {
+  return {
+    source: params.source,
+    maxImageSize: params.maxImageSize,
+    task: params.task,
+    doc: params.doc,
+    numPages: params.doc.numPages,
+    skippedImagePages: new Set(),
+    missingResource: false,
+    inCache: false,
+    destroyed: false,
+    subscribers: new Set(),
+  };
+}
+
+export function subscribeCachedPdfDoc(
+  entry: CachedPdfDoc,
+  subscriber: PdfDocSubscriber,
+): () => void {
+  entry.subscribers.add(subscriber);
+  let active = true;
+  return () => {
+    if (!active) return;
+    active = false;
+    entry.subscribers.delete(subscriber);
+    destroyIfUnused(entry);
+  };
+}
+
 export function clearPdfDocCache(): void {
   while (pdfDocCache.length > 0) {
     const entry = pdfDocCache.pop();
-    if (entry) void entry.task.destroy();
+    if (!entry) continue;
+    entry.inCache = false;
+    destroyIfUnused(entry);
   }
 }
 
@@ -27,13 +82,16 @@ export function evictPdfDocCache(entry?: CachedPdfDoc): void {
     const idx = pdfDocCache.indexOf(entry);
     if (idx >= 0) {
       pdfDocCache.splice(idx, 1);
-      void entry.task.destroy();
     }
+    entry.inCache = false;
+    destroyIfUnused(entry);
     return;
   }
   while (pdfDocCache.length > MAX_CACHED_PDF_DOCS) {
     const oldest = pdfDocCache.shift();
-    if (oldest) void oldest.task.destroy();
+    if (!oldest) continue;
+    oldest.inCache = false;
+    destroyIfUnused(oldest);
   }
 }
 
@@ -51,7 +109,7 @@ export function findCachedPdfDoc(
   );
   if (idx < 0) return undefined;
   const hit = pdfDocCache[idx]!;
-  if (hit.missingResource) {
+  if (hit.missingResource || hit.destroyed) {
     evictPdfDocCache(hit);
     return undefined;
   }
@@ -61,8 +119,9 @@ export function findCachedPdfDoc(
 }
 
 export function putCachedPdfDoc(entry: CachedPdfDoc): void {
-  if (entry.missingResource) {
-    void entry.task.destroy();
+  if (entry.missingResource || entry.destroyed) {
+    entry.inCache = false;
+    destroyIfUnused(entry);
     return;
   }
   const existingIdx = pdfDocCache.findIndex(
@@ -70,30 +129,44 @@ export function putCachedPdfDoc(entry: CachedPdfDoc): void {
   );
   if (existingIdx >= 0) {
     const [existing] = pdfDocCache.splice(existingIdx, 1);
-    if (existing && existing !== entry) void existing.task.destroy();
+    if (existing && existing !== entry) {
+      existing.inCache = false;
+      destroyIfUnused(existing);
+    }
   }
+  entry.inCache = true;
   pdfDocCache.push(entry);
   evictPdfDocCache();
 }
 
+export function notifyPdfDocSkippedImage(entry: CachedPdfDoc, page: number): void {
+  if (entry.skippedImagePages.has(page)) return;
+  entry.skippedImagePages.add(page);
+  for (const sub of Array.from(entry.subscribers)) sub.onUpdate();
+}
+
 /**
- * Marks `entry` as having missed an external PDF.js resource (e.g. offline CMap/font)
- * and removes it from the reuse cache without destroying the currently mounted task so
- * its live `online` listener can recover it, while remounting always loads fresh.
+ * Marks `entry` as having missed an external PDF.js resource (e.g. offline CMap/font),
+ * detaches it from the reuse cache, notifies every live mounted subscriber so each active
+ * view updates state and registers its own `online` reconnect listener (including cache-hit
+ * remounts whose creator effect already unmounted), and destroys the task immediately if
+ * no live subscriber remains.
  */
-export function detachMissingResourceEntry(entry: CachedPdfDoc): void {
+export function notifyPdfDocMissingResource(entry: CachedPdfDoc): void {
   entry.missingResource = true;
   const idx = pdfDocCache.indexOf(entry);
   if (idx >= 0) {
     pdfDocCache.splice(idx, 1);
   }
-  for (const fn of entry.listeners) fn();
+  entry.inCache = false;
+  for (const sub of Array.from(entry.subscribers)) sub.onMissingResource();
+  destroyIfUnused(entry);
 }
 
 /**
  * Reconciles the module-level PDF.js cache against live Studio state so closing a
  * project, replacing compiled/imposed buffers, or switching to `low_memory` frees
- * retained PDF proxies immediately even when no canvas is currently mounted.
+ * retained PDF proxies immediately when unreferenced (and upon unmount otherwise).
  */
 export function syncPdfDocCache(opts: {
   memoryProfile: MemoryProfile;
@@ -111,7 +184,8 @@ export function syncPdfDocCache(opts: {
     const entry = pdfDocCache[i]!;
     if (!keep.has(entry.source)) {
       pdfDocCache.splice(i, 1);
-      void entry.task.destroy();
+      entry.inCache = false;
+      destroyIfUnused(entry);
     }
   }
 }

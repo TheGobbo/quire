@@ -18,6 +18,7 @@ import {
   TUTORIAL_STEP_COUNT,
 } from '@/features/tutorial/progress';
 import {
+  checkBrowserImportFileSize,
   DEFAULT_IMPORT_BOUNDS,
   STUDIO_READ_CHAPTER_OPTS,
   closeModalPatch,
@@ -743,34 +744,8 @@ export function createProjectLifecycleSlice(
     file: File,
     kind: 'manuscript' | 'pdf' | 'archive',
   ) => {
-    if (client.info.mode !== 'browser_wasm') return;
     const bounds = get().structure?.bounds.import ?? DEFAULT_IMPORT_BOUNDS;
-    const limit = kind === 'pdf' ? bounds.max_source_pdf_bytes : bounds.max_archive_total_bytes;
-    // `.quire` archives carry ZIP framing overhead on top of decompressed payloads; allow 2 MiB
-    // of raw container slack before preflight rejection so near-limit projects still reach core.
-    const rawLimit = kind === 'archive' ? limit + 2 * 1024 * 1024 : limit;
-    if (file.size <= rawLimit) return;
-    const mib = (Math.ceil((file.size / (1024 * 1024)) * 10) / 10).toFixed(1);
-    const maxMib = Math.round(limit / (1024 * 1024));
-    if (kind === 'pdf') {
-      throw new QuireError(
-        `source PDF is too large (${mib} MiB; maximum is ${maxMib} MiB)`,
-        'pdf_import_failed',
-        { reason: 'pdf_too_large', limit },
-      );
-    }
-    if (kind === 'archive') {
-      throw new QuireError(
-        `project archive exceeds size limit (${mib} MiB; maximum is ${maxMib} MiB)`,
-        'archive_failed',
-        { reason: 'archive_size_limit', limit },
-      );
-    }
-    throw new QuireError(
-      `source archive is too large (${mib} MiB; maximum is ${maxMib} MiB)`,
-      'import_failed',
-      { reason: 'import_size_limit', limit },
-    );
+    checkBrowserImportFileSize(client.info.mode, bounds, file, kind);
   };
 
   const importSingleFile = (
@@ -1228,6 +1203,9 @@ export function createProjectLifecycleSlice(
               throw err;
             }
             if (get().projectGen !== genAtStart) return false;
+            // Reset source-size recovery suppression to the replacement manuscript's actual asset
+            // footprint BEFORE refreshStructureAndSettings schedules the next recovery draft.
+            rt.openedSourceBytes = report.asset_bytes ?? 0;
             if (report.undo_depth !== prevUndoDepth + 1) {
               rt.savedUndoDepth = null;
             }

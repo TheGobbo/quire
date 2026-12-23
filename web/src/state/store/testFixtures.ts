@@ -81,7 +81,7 @@ export const TEST_CONTRACT_BOUNDS: ContractBounds = {
     max_preset_json_bytes: 256 * 1024,
     max_source_pdf_bytes: 128 * 1024 * 1024,
     max_archive_total_bytes: 256 * 1024 * 1024,
-    max_archive_entry_bytes: 64 * 1024 * 1024,
+    max_archive_container_bytes: (256 + 2) * 1024 * 1024,
   },
   chapter_split: {
     max_chars: { min: 1, max: 500, default: 120 },

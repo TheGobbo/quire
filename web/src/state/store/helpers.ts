@@ -1,20 +1,23 @@
 import type { ProblemEntry } from '@/client/diagnosticReport';
 import { matchedSheetPresetId } from '@/client/sheetPresets';
-import type {
-  ChapterBreakCandidate,
-  ChapterBreakReport,
-  ChapterBreakRule,
-  ChapterOverride,
-  ImpositionPatch,
-  ImpositionSpec,
-  MemoryProfile,
-  PageArtworkFraming,
-  PageArtworkFramingPatch,
-  ProjectCapabilities,
-  SplitPoint,
-  StructureReport,
-  TypographyPatch,
-  VolumeSettingsView,
+import {
+  QuireError,
+  type ChapterBreakCandidate,
+  type ChapterBreakReport,
+  type ChapterBreakRule,
+  type ChapterOverride,
+  type ImportBounds,
+  type ImpositionPatch,
+  type ImpositionSpec,
+  type MemoryProfile,
+  type PageArtworkFraming,
+  type PageArtworkFramingPatch,
+  type ProjectCapabilities,
+  type QuireClient,
+  type SplitPoint,
+  type StructureReport,
+  type TypographyPatch,
+  type VolumeSettingsView,
 } from '@/client/types';
 import type {
   CachedVolumeCompile,
@@ -491,15 +494,57 @@ export const MANUSCRIPT_ACCEPT =
 /** File input `accept` list for every import: manuscripts, a PDF to impose, or a saved `.quire` project. */
 export const IMPORT_ACCEPT = `${MANUSCRIPT_ACCEPT},.pdf,application/pdf,.quire`;
 
-// mirrors crates/quire-core/src/model/bounds.rs (MAX_COMBINE_FILES, MAX_COMBINE_INPUT_BYTES, MAX_PRESET_JSON_BYTES, MAX_SOURCE_PDF_BYTES, MAX_ARCHIVE_TOTAL_BYTES, MAX_ARCHIVE_ENTRY_BYTES)
+// mirrors crates/quire-core/src/model/bounds.rs (MAX_COMBINE_FILES, MAX_COMBINE_INPUT_BYTES, MAX_PRESET_JSON_BYTES, MAX_SOURCE_PDF_BYTES, MAX_ARCHIVE_TOTAL_BYTES, ARCHIVE_CONTAINER_OVERHEAD_BYTES)
 export const DEFAULT_IMPORT_BOUNDS = {
   max_combine_files: 200,
   max_combine_input_bytes: 256 * 1024 * 1024,
   max_preset_json_bytes: 256 * 1024,
   max_source_pdf_bytes: 128 * 1024 * 1024,
   max_archive_total_bytes: 256 * 1024 * 1024,
-  max_archive_entry_bytes: 64 * 1024 * 1024,
+  max_archive_container_bytes: (256 + 2) * 1024 * 1024,
 } as const;
+
+/**
+ * Browser WASM preflight guard shared by front-door imports, Append, and Replace Source so
+ * oversized files reject immediately from `file.size` without reading hundreds of MiB into RAM.
+ * Uses the core-exported `ImportBounds` contract (no magic container slack constants in TS).
+ */
+export function checkBrowserImportFileSize(
+  clientMode: QuireClient['info']['mode'] | undefined,
+  bounds: Pick<
+    ImportBounds,
+    'max_source_pdf_bytes' | 'max_archive_total_bytes' | 'max_archive_container_bytes'
+  >,
+  file: Pick<File, 'size'>,
+  kind: 'manuscript' | 'pdf' | 'archive',
+): void {
+  if (clientMode !== 'browser_wasm') return;
+  const reportedLimit =
+    kind === 'pdf' ? bounds.max_source_pdf_bytes : bounds.max_archive_total_bytes;
+  const rawLimit = kind === 'archive' ? bounds.max_archive_container_bytes : reportedLimit;
+  if (file.size <= rawLimit) return;
+  const mib = (Math.ceil((file.size / (1024 * 1024)) * 10) / 10).toFixed(1);
+  const maxMib = Math.round(reportedLimit / (1024 * 1024));
+  if (kind === 'pdf') {
+    throw new QuireError(
+      `source PDF is too large (${mib} MiB; maximum is ${maxMib} MiB)`,
+      'pdf_import_failed',
+      { reason: 'pdf_too_large', limit: reportedLimit },
+    );
+  }
+  if (kind === 'archive') {
+    throw new QuireError(
+      `project archive exceeds size limit (${mib} MiB; maximum is ${maxMib} MiB)`,
+      'archive_failed',
+      { reason: 'archive_size_limit', limit: reportedLimit },
+    );
+  }
+  throw new QuireError(
+    `source archive is too large (${mib} MiB; maximum is ${maxMib} MiB)`,
+    'import_failed',
+    { reason: 'import_size_limit', limit: reportedLimit },
+  );
+}
 
 export type CombineFileBadge = 'epub' | 'docx' | 'html' | 'md' | 'txt' | 'pdf' | 'quire' | 'other';
 
