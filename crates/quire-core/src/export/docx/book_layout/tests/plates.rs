@@ -324,6 +324,135 @@ fn footprint(inline: Node<'_, '_>) -> (f64, f64) {
     (width + out("l", "r"), height + out("t", "b"))
 }
 
+/// EMU in a twip. Indents and spaces are whole twips.
+const TWIP: f64 = 635.0;
+/// The least depth of a picture that a reader can make out, in EMU: 4 mm.
+const VISIBLE: f64 = 4.0 * 36_000.0;
+
+/// The value of an attribute that holds twips, in EMU. One that is not there is 0.
+fn twips(parent: Node<'_, '_>, tag: &str, name: &str) -> f64 {
+    let value = w_child(parent, tag).and_then(|n| n.attribute((W, name)));
+    value.map_or(0.0, |v| v.parse::<f64>().expect("twips") * TWIP)
+}
+
+/// The width and the height of the text on the pages of a section.
+fn text_area(section: Node<'_, '_>) -> (f64, f64) {
+    let margin = |side| twips(section, "pgMar", side);
+    (
+        twips(section, "pgSz", "w") - margin("left") - margin("right"),
+        twips(section, "pgSz", "h") - margin("top") - margin("bottom"),
+    )
+}
+
+/// How far a paragraph reaches down the page with the space above it, when a line of the text is this
+/// long, in a font whose letters and lines take these shares of its size. The size, the space and
+/// the indents are those in the file.
+fn depth_of_text(
+    styles: &roxmltree::Document<'_>,
+    p: Node<'_, '_>,
+    line_length: f64,
+    (letter_em, line_em): (f64, f64),
+) -> f64 {
+    let own = style(styles, style_of(p));
+    let normal = style(styles, "Normal");
+    let p_pr = |style| w_child(style, "pPr").expect("pPr");
+    let half_points = w_child(own, "rPr")
+        .and_then(|r_pr| w_val(r_pr, "sz"))
+        .or_else(|| {
+            let defaults = w_all(styles.root_element(), "rPrDefault").next()?;
+            w_val(w_child(defaults, "rPr")?, "sz")
+        })
+        .expect("size");
+    let size = half_points.parse::<f64>().expect("half points") * 10.0 * TWIP;
+    // A line is as high as its font needs, and often no lower than the leading of the book.
+    let line_rule = [own, normal].into_iter().find_map(|style| {
+        let rule = w_child(p_pr(style), "spacing")?.attribute((W, "lineRule"))?;
+        Some((rule, twips(p_pr(style), "spacing", "line")))
+    });
+    let least_line = match line_rule {
+        Some(("atLeast", line)) => line,
+        _ => 0.0,
+    };
+    let indents = twips(p_pr(own), "ind", "left") + twips(p_pr(own), "ind", "right");
+    let em_in_line = ((line_length - indents) / size).max(1.0);
+    // The paragraph, its style and `Normal`, the first one that says how the first line starts.
+    let first_line = [w_child(p, "pPr").expect("pPr"), p_pr(own), p_pr(normal)]
+        .into_iter()
+        .find(|p_pr| w_child(*p_pr, "ind").is_some_and(|n| n.has_attribute((W, "firstLine"))))
+        .map_or(0.0, |p_pr| twips(p_pr, "ind", "firstLine"));
+    let mut lines = 1.0;
+    let mut used = first_line / size;
+    for word in words(p).split(' ') {
+        // The letters of East Asia fill a square, and a line can end after each.
+        for part in word.split_inclusive(|c| c >= '\u{2E80}') {
+            let width: f64 = (part.chars())
+                .map(|c| if c >= '\u{2E80}' { 1.0 } else { letter_em })
+                .sum();
+            if used > 0.0 && used + width > em_in_line {
+                lines += 1.0;
+                used = 0.0;
+            }
+            used += width;
+            // A word that is longer than a line goes on in the next ones.
+            while used > em_in_line {
+                lines += 1.0;
+                used -= em_in_line;
+            }
+        }
+        used += letter_em;
+    }
+    twips(p_pr(own), "spacing", "before") + lines * (line_em * size).max(least_line)
+}
+
+/// Asserts that a plate and the paragraph after it stand on one page, as far as a page of the file
+/// has room for both, and that the picture is never too small to see. Both forms of a plate that
+/// lies on its side do.
+fn assert_shares_its_page_with_its_caption(parts: &Parts, is_vertical: bool, context: &str) {
+    let document = part(parts, "word/document.xml");
+    let styles = part(parts, "word/styles.xml");
+    let (text_w, text_h) = text_area(plate_page(&document));
+    // The lines of vertical text follow each other from the right to the left.
+    let (page_depth, line_length) = if is_vertical {
+        (text_w, text_h)
+    } else {
+        (text_h, text_w)
+    };
+    let mut paragraphs = w_all(document.root_element(), "p");
+    let figure = paragraphs
+        .find(|p| style_of(*p) == "QuireFigure")
+        .expect("figure");
+    let caption = paragraphs.next().expect("caption");
+    let p_pr = w_child(figure, "pPr").expect("pPr");
+    let spaces = twips(p_pr, "spacing", "before") + twips(p_pr, "spacing", "after");
+    // In an ordinary font, and in one that takes hardly any room.
+    let [depth_of_caption, least_depth] =
+        [(0.5, 1.2), (0.4, 1.0)].map(|font| depth_of_text(&styles, caption, line_length, font));
+    let holds_both = |caption: f64| page_depth - (2.5 * 36_000.0) - caption >= VISIBLE;
+    for inline in figure
+        .descendants()
+        .filter(|n| n.has_tag_name((WP, "inline")))
+    {
+        let (across, down) = footprint(inline);
+        let depth = if is_vertical { across } else { down };
+        assert!(
+            depth >= VISIBLE,
+            "{context}: a picture {across} x {down} EMU"
+        );
+        if holds_both(depth_of_caption) {
+            assert!(
+                spaces + depth + depth_of_caption <= page_depth,
+                "{context}: {spaces} + {depth} + {depth_of_caption} on {page_depth}"
+            );
+        } else if !holds_both(least_depth) {
+            // Print gives such a caption 55% of the page at most.
+            assert!(
+                depth >= 0.45 * page_depth - TWIP,
+                "{context}: {depth} on {page_depth}"
+            );
+        }
+    }
+}
+
 /// Word moves a picture that does not fit to another page, or lets it run off the paper. So each
 /// form of a plate fits its line and its page, with the space around it, and the one for readers
 /// without groups is as large as they allow. The line and the page are those of the file, whose
@@ -331,21 +460,23 @@ fn footprint(inline: Node<'_, '_>) -> (f64, f64) {
 #[test]
 fn both_forms_of_a_plate_fit_in_their_line_and_on_their_page() {
     use ImageRotation::{Deg0, Deg90, Deg270};
-    // EMU in a twip. Indents and spaces are whole twips.
-    const TWIP: f64 = 635.0;
     let mut cases = Vec::new();
     let bounds = crate::model::bounds::BOUNDS.layout;
     let largest = (bounds.trim_width_mm.max, bounds.trim_height_mm.max);
-    let smallest = bounds.trim_height_mm.min;
+    let (narrowest, lowest) = (bounds.trim_width_mm.min, bounds.trim_height_mm.min);
+    let even = |margin: f64| Some((margin, margin));
     for (paper, margins) in [
         ((148.0, 210.0), None),
         ((210.0, 148.0), None),
-        ((148.0, 210.0), Some(0.0)),
-        ((210.0, 148.0), Some(0.0)),
+        ((148.0, 210.0), even(0.0)),
+        ((210.0, 148.0), even(0.0)),
         (largest, None),
-        (largest, Some(0.0)),
+        (largest, even(0.0)),
         // Print has no less text on a page than 20 mm across and down.
-        ((smallest, smallest), Some((smallest - 20.0) / 2.0)),
+        ((lowest, lowest), even((lowest - 20.0) / 2.0)),
+        // The paper of the file is lower than that of print, and its margins are as high.
+        ((narrowest, largest.1), Some((15.0, 273.0))),
+        ((largest.0, lowest), Some((largest.0 / 2.0 - 10.0, 15.0))),
     ] {
         for pixels in [(40, 20), (20, 40), (30, 30)] {
             for plate_fit in [
@@ -369,6 +500,8 @@ fn both_forms_of_a_plate_fit_in_their_line_and_on_their_page() {
             (1.0, 0.0, None, true),
             (1.0, -1.0, None, true),
             (1.0, 0.0, Some("The coast"), true),
+            (1.0, 0.0, Some("The coast at dawn"), false),
+            (1.0, 0.0, Some("The coast at dawn"), true),
         ] {
             let context = format!(
                 "{paper:?} {margins:?} {pixels:?} {plate_fit:?} {rotation:?} {zoom} {offset} \
@@ -391,23 +524,20 @@ fn both_forms_of_a_plate_fit_in_their_line_and_on_their_page() {
             }
             let project = with_layout(&project, |l| {
                 (l.trim_width_mm, l.trim_height_mm) = paper;
-                if let Some(margin) = margins {
-                    (l.margin_inner_mm, l.margin_outer_mm) = (margin, margin);
-                    (l.margin_top_mm, l.margin_bottom_mm) = (margin, margin);
+                if let Some((beside, above)) = margins {
+                    (l.margin_inner_mm, l.margin_outer_mm) = (beside, beside);
+                    (l.margin_top_mm, l.margin_bottom_mm) = (above, above);
                 }
             });
             let parts = export(&project);
             let (_, turn, _) = drawing_of(&parts);
+            // A square is as deep as the frame lets it be.
+            if caption.is_some() && pixels.0 == pixels.1 {
+                assert_shares_its_page_with_its_caption(&parts, is_vertical, &context);
+            }
 
             let document = part(&parts, "word/document.xml");
-            let section = plate_page(&document);
-            let twips = |parent: Node<'_, '_>, tag: &'static str, name: &str| -> f64 {
-                let value = w_child(parent, tag).and_then(|n| n.attribute((W, name)));
-                value.map_or(0.0, |v| v.parse::<f64>().expect("twips") * TWIP)
-            };
-            let margin = |side| twips(section, "pgMar", side);
-            let text_w = twips(section, "pgSz", "w") - margin("left") - margin("right");
-            let text_h = twips(section, "pgSz", "h") - margin("top") - margin("bottom");
+            let (text_w, text_h) = text_area(plate_page(&document));
             let figure = w_all(document.root_element(), "p")
                 .find(|p| style_of(*p) == "QuireFigure")
                 .expect("figure");
@@ -440,17 +570,70 @@ fn both_forms_of_a_plate_fit_in_their_line_and_on_their_page() {
             // Print leaves a little of the height free, a line of vertical text needs a little of
             // the width, and a caption has its place beside the picture that most readers show.
             let is_whole = alone.0 >= group.0.max(group.1) - 2.0;
+            let little = |room: f64, text: f64| (0.08 * room.max(text)).max(81.0 * TWIP);
             let free = if is_vertical {
-                0.08 * room.0.max(text_w)
+                little(room.0, text_w)
             } else {
                 3.0 * TWIP
             };
             let fills_width = room.0 - alone.0 <= free;
-            let fills_height = room.1 - alone.1 <= 0.08 * room.1.max(text_h);
+            let fills_height = room.1 - alone.1 <= little(room.1, text_h);
             assert!(
                 is_whole || fills_width || fills_height || caption.is_some(),
                 "{context}: {alone:?} in {room:?}"
             );
+        }
+    }
+}
+
+/// The caption of a plate can be long, in letters that fill a square, or a paragraph of the text,
+/// which is larger than a caption and can be in a quote. Pages of every size have room for some.
+#[test]
+fn a_plate_leaves_its_caption_the_room_that_its_own_style_needs() {
+    let long = "A chart of the coast at dawn, with the old lighthouse. ".repeat(6);
+    let square = "\u{591c}\u{660e}\u{3051}\u{306e}\u{6d77}\u{5cb8}".repeat(4);
+    let label = "Figure 1. The old lighthouse at dawn";
+    let small = (50..90)
+        .step_by(3)
+        .map(|side| (f64::from(side), f64::from(side)));
+    for paper in small.chain([(148.0, 210.0), (210.0, 148.0)]) {
+        for (caption, below, in_quote) in [
+            (Some(long.as_str()), None, false),
+            (Some(square.as_str()), None, false),
+            (None, Some(label), false),
+            (None, Some(label), true),
+        ] {
+            for (plate_fit, rotation, is_vertical) in [
+                (PageArtworkFit::Margins, ImageRotation::Deg0, false),
+                (PageArtworkFit::Margins, ImageRotation::Deg90, true),
+                (PageArtworkFit::Cover, ImageRotation::Deg90, false),
+                (PageArtworkFit::Contain, ImageRotation::Deg0, true),
+            ] {
+                let context =
+                    format!("{paper:?} {caption:?} {in_quote} {plate_fit:?} {rotation:?}");
+                let spec = ImageSpec {
+                    plate_fit,
+                    rotation,
+                    caption_override: caption.map(str::to_string),
+                    ..plate()
+                };
+                let mut blocks = vec![picture("wide.png")];
+                blocks.extend(below.map(prose));
+                if in_quote {
+                    blocks = vec![Block::BlockQuote(blocks)];
+                }
+                let mut project = book_with_a_picture_of((30, 30), vec![blocks], spec);
+                if is_vertical {
+                    let work = project.work_mut().expect("literary");
+                    work.source_writing_mode = Some(SourceWritingMode::VerticalRl);
+                }
+                let project = with_layout(&project, |l| {
+                    (l.trim_width_mm, l.trim_height_mm) = paper;
+                    (l.margin_inner_mm, l.margin_outer_mm) = (18.0, 16.0);
+                    (l.margin_top_mm, l.margin_bottom_mm) = (16.0, 18.0);
+                });
+                assert_shares_its_page_with_its_caption(&export(&project), is_vertical, &context);
+            }
         }
     }
 }

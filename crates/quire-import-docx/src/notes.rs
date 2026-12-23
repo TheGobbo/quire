@@ -142,7 +142,7 @@ fn parse_notes_xml(
                                 content_budget.add_xml_element()?;
                                 let tag = local_name(inner.name().into_inner());
                                 if tag == b"tc" {
-                                    cells.push((depth, fields.enter_cell()));
+                                    cells.push((depth, fields.enter_cell(stats)));
                                 } else if tag == b"p" && !is_separator {
                                     match parse_paragraph_inlines_in_note(
                                         &mut reader,

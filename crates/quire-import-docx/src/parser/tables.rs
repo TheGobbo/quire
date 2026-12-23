@@ -55,7 +55,7 @@ impl<R: Read + std::io::Seek> DocxParseContext<'_, R> {
         &mut self,
         read: impl FnOnce(&mut Self) -> Result<T, ImportError>,
     ) -> Result<T, ImportError> {
-        let around = self.fields.enter_cell();
+        let around = self.fields.enter_cell(self.stats);
         let content = read(self)?;
         (self.fields).leave_cell(around, self.stats, self.part_path, self.warnings);
         Ok(content)

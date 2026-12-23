@@ -8,8 +8,7 @@ use super::{Edition, Titled};
 use crate::error::SessionError;
 use crate::export::inlines_plain_text;
 use crate::images::{
-    FramedImageGeometry, body_height_mm, body_width_mm, compute_framed_geometry,
-    plate_frame_mm_with_caption, printable_asset,
+    FramedImageGeometry, compute_framed_geometry, plate_frame_mm_with_caption, printable_asset,
 };
 use crate::model::{
     AssetId, ImagePlacement, ImageSpec, LayoutSpec, MM_TO_PT, PageArtworkFit, has_visible_text,
@@ -17,9 +16,29 @@ use crate::model::{
 
 /// The gap print leaves between a plate and its caption.
 const PLATE_CAPTION_GAP_MM: f64 = 2.5;
-/// The most of the width of a page of vertical text that the caption of a plate gets. Print gives it
-/// this much of the height.
-const MAX_CAPTION_SHARE: f64 = 0.55;
+/// The least depth of a plate that shares its page with its caption.
+const MIN_PLATE_MM: f64 = 4.0;
+/// The depth of a plate whose page has no room for its caption too, as a share of the page.
+const CROWDED_PLATE_SHARE: f64 = 0.5;
+/// How much room a font takes, as shares of its size. Word may have to set a caption in another font
+/// than the book, so what it needs is only known to lie between two.
+struct FontRoom {
+    line: f64,
+    capital: f64,
+    letter: f64,
+}
+const LARGE_FONT: FontRoom = FontRoom {
+    line: 1.4,
+    capital: 0.75,
+    letter: 0.55,
+};
+const SMALL_FONT: FontRoom = FontRoom {
+    line: 1.05,
+    capital: 0.55,
+    letter: 0.4,
+};
+/// Twips in a point.
+const PT_TO_TWIPS: f64 = 20.0;
 /// What a plate that fills its page leaves free of it: the empty lines of the header and the footer,
 /// and what the line that holds the picture is taller than the picture.
 const PLATE_SLACK_MM: f64 = 4.0 / MM_TO_PT;
@@ -102,36 +121,133 @@ impl Shown {
     }
 }
 
-/// The frame of a plate on `page`, in mm. The page of print can be larger than Word allows and have
-/// smaller margins than the file. What the page of the file lacks comes off the frame, not off the
-/// room for the caption.
+/// The paragraph that follows a plate on its page, by what Word sets it in.
+struct PlateCaption<'t> {
+    text: &'t str,
+    size_pt: f64,
+    /// The least height of a line.
+    leading_pt: f64,
+    /// The space above it, in twips.
+    before: u32,
+    /// The indent at each end of its lines, in twips.
+    indent: u32,
+    /// How much further its first line starts.
+    first_line_em: f64,
+}
+
+impl<'t> PlateCaption<'t> {
+    /// A caption that the picture has, in the style `Caption`.
+    fn of_picture(text: &'t str) -> Self {
+        Self {
+            text,
+            size_pt: 8.5,
+            leading_pt: 0.0,
+            before: 60,
+            indent: 0,
+            first_line_em: 0.0,
+        }
+    }
+
+    /// A paragraph of the text, in the style `Normal` or `Quote`.
+    fn of_text(text: &'t str, layout: &LayoutSpec, in_quote: bool) -> Self {
+        Self {
+            text,
+            size_pt: layout.font_size_pt.max(1.0),
+            leading_pt: layout.leading_pt,
+            before: if in_quote { 120 } else { 0 },
+            indent: if in_quote { 720 } else { 0 },
+            first_line_em: if in_quote { 0.0 } else { layout.indent_em },
+        }
+    }
+
+    /// The room that it takes in `font`, in mm, on a page with lines of this many twips.
+    fn depth_mm(&self, line_length: u32, font: &FontRoom) -> f64 {
+        let line = f64::from(line_length.saturating_sub(2 * self.indent)) / PT_TO_TWIPS;
+        let lines = self.line_count((line / self.size_pt).max(1.0), font);
+        let pitch = (self.size_pt * font.line).max(self.leading_pt);
+        (f64::from(self.before) / PT_TO_TWIPS + f64::from(lines) * pitch) / MM_TO_PT
+    }
+
+    /// How many lines of this length it takes in `font`.
+    fn line_count(&self, line_em: f64, font: &FontRoom) -> u32 {
+        let letter_em = |c| match c {
+            _ if fills_square(c) => 1.0,
+            _ if c.is_uppercase() => font.capital,
+            _ => font.letter,
+        };
+        let mut count = 0;
+        for line in self.text.trim().split('\n') {
+            count += 1;
+            let mut used = self.first_line_em;
+            for word in line.split_whitespace() {
+                let mut space = if used > 0.0 { font.letter } else { 0.0 };
+                // A line can end after any letter that fills a square.
+                for part in word.split_inclusive(fills_square) {
+                    let width: f64 = part.chars().map(letter_em).sum();
+                    if used > 0.0 && used + space + width > line_em {
+                        count += 1;
+                        (used, space) = (0.0, 0.0);
+                    }
+                    used += std::mem::take(&mut space) + width;
+                    // A word longer than a line goes on in the next ones.
+                    while used > line_em {
+                        count += 1;
+                        used -= line_em;
+                    }
+                }
+            }
+        }
+        count
+    }
+}
+
+/// Whether a letter is as wide as it is high in every font, as those of the scripts of East Asia are,
+/// which come from here on.
+fn fills_square(c: char) -> bool {
+    c >= '\u{2E80}'
+}
+
+/// The frame of a plate on `page`, in mm: that of print, as far as the page of the file has room for
+/// it. `margin` is the one that a plate that bleeds leaves to its caption at the end of the page.
 fn plate_frame_mm(
     layout: &LayoutSpec,
     fit: PageArtworkFit,
-    caption: Option<&str>,
+    caption: Option<&PlateCaption<'_>>,
     page: &PageSetup,
+    margin: u32,
 ) -> (f64, f64) {
-    let ((mut width, mut height), _) = plate_frame_mm_with_caption(layout, fit, caption);
-    let (print, file) = if fit == PageArtworkFit::Margins {
-        let print = (body_width_mm(layout), body_height_mm(layout));
-        (print, (page.text_width(), page.text_height()))
-    } else {
-        let print = (layout.trim_width_mm, layout.trim_height_mm);
-        (print, (page.width, page.height))
-    };
-    if page.is_vertical_rl && caption.is_some() {
-        // The caption is the next line, so its room is at the left of the picture, not under it.
-        width -= (print.1 - height).clamp(0.0, width * MAX_CAPTION_SHARE);
-        height = print.1;
-    }
     let mm = |twips: u32| f64::from(twips) / MM_TO_TWIPS;
-    let (file_w, file_h) = (mm(file.0), mm(file.1));
-    let slack = caption.map_or(PLATE_SLACK_MM, |_| PLATE_SLACK_MM.max(PLATE_CAPTION_GAP_MM));
-    let beside = if page.is_vertical_rl { slack } else { 0.0 };
-    (
-        (width - (print.0 - file_w).max(0.0)).min(file_w - beside),
-        (height - (print.1 - file_h).max(0.0)).min(file_h - slack),
-    )
+    let page_depth = mm(page.text_depth());
+    let mut depth = page_depth - PLATE_SLACK_MM;
+    if let Some(caption) = caption {
+        let beside = |depth: f64, font: &FontRoom| {
+            depth - PLATE_CAPTION_GAP_MM - caption.depth_mm(page.line_length(), font)
+        };
+        let least = beside(depth, &LARGE_FONT);
+        depth = if least - mm(margin) >= MIN_PLATE_MM {
+            least - mm(margin)
+        } else if beside(page_depth, &SMALL_FONT) >= MIN_PLATE_MM {
+            least.max(MIN_PLATE_MM)
+        } else {
+            // No font brings both on the page, so the caption goes on after it.
+            page_depth * CROWDED_PLATE_SHARE
+        };
+    }
+    // Print has the caption under the picture, also where the file has it at the left.
+    let above = caption
+        .filter(|_| !page.is_vertical_rl)
+        .map(|caption| caption.text);
+    let ((width, height), _) = plate_frame_mm_with_caption(layout, fit, above);
+    let (file_w, file_h) = if fit == PageArtworkFit::Margins {
+        (page.text_width(), page.text_height())
+    } else {
+        (page.width, page.height)
+    };
+    if page.is_vertical_rl {
+        (width.min(depth), height.min(mm(file_h) - PLATE_SLACK_MM))
+    } else {
+        (width.min(mm(file_w)), height.min(depth))
+    }
 }
 
 /// The space around the line of a plate, in twips. It is rounded down, so it never takes any of the
@@ -161,7 +277,7 @@ impl PlateSpace {
     /// As children of `w:pPr`.
     fn p_pr(&self, has_caption: bool) -> String {
         format!(
-            "{}<w:spacing w:before=\"{}\" w:after=\"{}\"/>\
+            "{}<w:spacing w:before=\"{}\" w:after=\"{}\" w:line=\"240\" w:lineRule=\"auto\"/>\
              <w:ind w:left=\"{}\" w:right=\"{}\" w:firstLine=\"0\"/>{PLATE_R_PR}",
             if has_caption { "<w:keepNext/>" } else { "" },
             self.before,
@@ -310,7 +426,12 @@ impl<'a> TextWriter<'_, 'a, '_> {
                         }
                         _ => None,
                     };
-                    return self.plate(&plate, alt, caption.as_deref(), paired.as_deref());
+                    let layout = self.ctx.layout;
+                    let below = (caption.as_deref().map(PlateCaption::of_picture)).or_else(|| {
+                        let text = paired.as_deref()?;
+                        Some(PlateCaption::of_text(text, layout, in_quote))
+                    });
+                    return self.plate(&plate, alt, caption.as_deref(), below.as_ref());
                 }
             }
             _ => {}
@@ -326,13 +447,13 @@ impl<'a> TextWriter<'_, 'a, '_> {
     }
 
     /// Writes a plate on pages of its own, as print frames and turns it. `caption` is written with
-    /// it, and `paired` is a paragraph that comes next.
+    /// it, and `below` is the paragraph that comes next: that caption, or one of the text.
     fn plate(
         &mut self,
         plate: &Plate<'_>,
         alt: &str,
         caption: Option<&str>,
-        paired: Option<&str>,
+        below: Option<&PlateCaption<'_>>,
     ) -> Result<(), SessionError> {
         let layout = self.ctx.layout;
         let spec = plate.spec;
@@ -344,8 +465,13 @@ impl<'a> TextWriter<'_, 'a, '_> {
         } else {
             self.edition.page.clone()
         };
-        let has_caption = caption.or(paired).is_some();
-        let frame = plate_frame_mm(layout, spec.plate_fit, caption.or(paired), &page);
+        let has_caption = below.is_some();
+        let margin = match bleeds {
+            true if page.is_vertical_rl => self.edition.page.left,
+            true => self.edition.page.bottom,
+            false => 0,
+        };
+        let frame = plate_frame_mm(layout, spec.plate_fit, below, &page, margin);
         let geometry = compute_framed_geometry(
             plate.aspect.0,
             plate.aspect.1,

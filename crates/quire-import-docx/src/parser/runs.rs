@@ -71,6 +71,7 @@ pub(super) fn parse_run<R: Read + std::io::Seek>(
                     }
                     continue;
                 }
+                ctx.fields.meet_element(loc, ctx.stats);
                 match loc {
                     b"rPr" if *depth == run_depth + 1 => in_r_pr = true,
                     b"t" => in_text = true,
@@ -170,6 +171,7 @@ pub(super) fn parse_run<R: Read + std::io::Seek>(
                     }
                     continue;
                 }
+                ctx.fields.meet_element(loc, ctx.stats);
                 match loc {
                     b"fldChar" => {
                         ctx.fields.follow(&e, ctx.stats)?;
@@ -234,8 +236,8 @@ pub(super) fn parse_run<R: Read + std::io::Seek>(
             Ok(event @ (Event::Text(_) | Event::CData(_) | Event::GeneralRef(_))) => {
                 if let Some(text) = event_text(&event) {
                     if in_instr_text {
-                        ctx.fields.read_instr(&text);
-                    } else if in_text && !ctx.fields.hides() {
+                        ctx.fields.read_instr(&text, ctx.stats);
+                    } else if in_text && ctx.fields.takes_text(&text, ctx.stats) {
                         raw_pieces.push(RunPiece::Text(text.into_owned()));
                     }
                 }
@@ -575,6 +577,7 @@ pub(crate) fn parse_paragraph_inlines_in_note(
                     }
                     continue;
                 }
+                fields.meet_element(loc, stats);
                 match loc {
                     b"pPr" if *depth == para_depth + 1 => in_p_pr = true,
                     b"r" => {
@@ -590,22 +593,18 @@ pub(crate) fn parse_paragraph_inlines_in_note(
                     b"instrText" if in_r => in_instr = true,
                     b"footnoteRef" | b"endnoteRef" if in_r => run_is_note_ref = true,
                     b"del" | b"moveFrom" => {
-                        fields.report(reader, stats, |stats| {
-                            stats.track_deletions = stats.track_deletions.saturating_add(1);
-                        });
+                        fields.report_deletion(stats);
                         skip_subtree(reader, depth, part_path, content_budget)?;
                     }
-                    b"ins" | b"moveTo" => fields.report(reader, stats, |stats| {
-                        stats.track_insertions = stats.track_insertions.saturating_add(1);
-                    }),
+                    b"ins" | b"moveTo" => {
+                        fields.report(stats, |markup| markup.insertions += 1);
+                    }
                     b"hyperlink" => {
                         if let Some(rid) = rel_id(&e, &[b"r:id"])?
                             && let Some(rel) = env.rels.by_id.get(&rid)
                             && matches!(rel.target, RelTarget::External(_))
                         {
-                            fields.report(reader, stats, |stats| {
-                                stats.links_stripped = stats.links_stripped.saturating_add(1);
-                            });
+                            fields.report(stats, |markup| markup.links += 1);
                         }
                     }
                     b"fldSimple" => {
@@ -664,7 +663,11 @@ pub(crate) fn parse_paragraph_inlines_in_note(
                     } else {
                         direct_r_pr.apply_child_tag(&e)?;
                     }
+                } else if loc == b"fldSimple" {
+                    let instr = attr_value(&e, b"instr")?.unwrap_or_default();
+                    fields.omits_simple_field(&instr, stats);
                 } else if in_r {
+                    fields.meet_element(loc, stats);
                     match loc {
                         b"footnoteRef" | b"endnoteRef" => run_is_note_ref = true,
                         b"fldChar" => fields.follow(&e, stats)?,
@@ -691,8 +694,8 @@ pub(crate) fn parse_paragraph_inlines_in_note(
             Ok(event @ (Event::Text(_) | Event::CData(_) | Event::GeneralRef(_))) => {
                 if let Some(text) = event_text(&event) {
                     if in_instr {
-                        fields.read_instr(&text);
-                    } else if in_t && !fields.hides() {
+                        fields.read_instr(&text, stats);
+                    } else if in_t && fields.takes_text(&text, stats) {
                         run_text.push_str(&text);
                     }
                 }
@@ -703,7 +706,7 @@ pub(crate) fn parse_paragraph_inlines_in_note(
                 if in_p_pr && loc == b"pPr" && *depth == para_depth {
                     in_p_pr = false;
                     if let Some(id) = &style_id {
-                        fields.start_runs(env.styles.paragraph_kind(id), reader);
+                        fields.start_runs(env.styles.paragraph_kind(id));
                     }
                 } else if in_r_pr && loc == b"rPr" {
                     in_r_pr = false;
@@ -738,7 +741,7 @@ pub(crate) fn parse_paragraph_inlines_in_note(
     let cleaned = trim_inlines(merge_inlines(out));
     let plain = inlines_plain_text(&cleaned);
     let style = env.styles.resolve_paragraph(style_id.as_deref());
-    if fields.end_paragraph(!plain.trim().is_empty(), &style, false) {
+    if fields.end_paragraph(!plain.trim().is_empty(), &style, false, stats) {
         return Ok(None);
     }
     if !cleaned.is_empty() {

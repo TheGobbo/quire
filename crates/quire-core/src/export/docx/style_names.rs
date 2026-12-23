@@ -94,6 +94,12 @@ impl<'a> StyleName<'a> {
             Self::Whole(name)
         }
     }
+
+    /// Whether this is the name of Word's own style for the lines of a contents list at `level`, an
+    /// index into `CONTENTS_ENTRIES`.
+    pub fn is_word_contents(self, level: usize) -> bool {
+        matches!(self, Self::Whole(name) if is_spelled(name, CONTENTS_ENTRIES[level].1))
+    }
 }
 
 /// Whether a book layout adds paragraphs in this style.
@@ -122,6 +128,15 @@ pub fn is_contents_entry_style(id: &str, name: StyleName<'_>) -> bool {
     CONTENTS_ENTRIES
         .iter()
         .any(|(_, word_name)| is_spelled(name, word_name))
+}
+
+/// The place in `CONTENTS_ENTRIES` of the level whose lines Word sets in a style with this ID,
+/// `TOC1` to `TOC9`, as long as the writer gives that style no other name.
+pub fn word_contents_level(id: &str) -> Option<usize> {
+    match id.as_bytes() {
+        [b'T', b'O', b'C', level @ b'1'..=b'9'] => Some(usize::from(level - b'1')),
+        _ => None,
+    }
 }
 
 /// What a title in this style opens, if the style is a divider.
@@ -219,6 +234,32 @@ mod tests {
             }
             let (_, other) = CONTENTS_ENTRIES[(level + 1) % CONTENTS_ENTRIES.len()];
             assert!(!is_generated_style(style, Whole(other)), "{style} {other}");
+        }
+    }
+
+    #[test]
+    fn a_contents_style_of_word_has_the_id_and_the_name_of_one_level() {
+        for (place, (style, word_name)) in CONTENTS_ENTRIES.into_iter().enumerate() {
+            let id = format!("TOC{}", place + 1);
+            assert_eq!(word_contents_level(&id), Some(place));
+            assert_eq!(word_contents_level(style), None);
+            for level in 0..CONTENTS_ENTRIES.len() {
+                assert_eq!(Whole(word_name).is_word_contents(level), level == place);
+            }
+        }
+        for id in [
+            "TOC", "TOC0", "TOC10", "TOC01", "TOC+1", "toc1", "TOC 1", "TOC1a", "XTOC1",
+        ] {
+            assert_eq!(word_contents_level(id), None, "{id}");
+        }
+        for name in [
+            Unnamed,
+            Unknown,
+            Whole("TOC"),
+            Whole("Narrator"),
+            Whole("toc 1 notes"),
+        ] {
+            assert!((0..CONTENTS_ENTRIES.len()).all(|level| !name.is_word_contents(level)));
         }
     }
 

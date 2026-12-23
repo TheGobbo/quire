@@ -627,33 +627,26 @@ pub(super) fn parse_raw_paragraph<R: Read + std::io::Seek>(
                         )?;
                     }
                     b"del" | b"moveFrom" => {
-                        ctx.fields.report(reader, ctx.stats, |stats| {
-                            stats.track_deletions = stats.track_deletions.saturating_add(1);
-                        });
+                        ctx.fields.report_deletion(ctx.stats);
                         skip_subtree(reader, depth, ctx.part_path, ctx.content_budget)?;
                     }
-                    b"ins" | b"moveTo" => ctx.fields.report(reader, ctx.stats, |stats| {
-                        stats.track_insertions = stats.track_insertions.saturating_add(1);
-                    }),
+                    b"ins" | b"moveTo" => {
+                        (ctx.fields).report(ctx.stats, |markup| markup.insertions += 1);
+                    }
                     b"hyperlink" => {
                         if let Some(rid) = rel_id(&e, &[b"r:id"])?
                             && let Some(rel) = ctx.rels.by_id.get(&rid)
                             && matches!(rel.target, RelTarget::External(_))
                         {
-                            ctx.fields.report(reader, ctx.stats, |stats| {
-                                stats.links_stripped = stats.links_stripped.saturating_add(1);
-                            });
+                            (ctx.fields).report(ctx.stats, |markup| markup.links += 1);
                         }
                     }
                     b"dir" | b"bdo" => {
                         let is_rtl = attr_value(&e, b"val")?
                             .is_some_and(|val| val.eq_ignore_ascii_case("rtl"));
-                        ctx.fields.report(reader, ctx.stats, |stats| {
-                            stats.dir_rtl_seen |= is_rtl;
-                            if loc == b"bdo" {
-                                stats.bidi_overrides_flattened =
-                                    stats.bidi_overrides_flattened.saturating_add(1);
-                            }
+                        ctx.fields.report(ctx.stats, |markup| {
+                            markup.has_rtl |= is_rtl;
+                            markup.bidi_overrides += usize::from(loc == b"bdo");
                         });
                     }
                     b"fldSimple" => {
@@ -663,6 +656,7 @@ pub(super) fn parse_raw_paragraph<R: Read + std::io::Seek>(
                         }
                     }
                     b"oMathPara" | b"oMath" => {
+                        ctx.fields.meet_element(loc, ctx.stats);
                         if !ctx.fields.hides() {
                             let eq_text = extract_omath_text(
                                 reader,
@@ -724,12 +718,10 @@ pub(super) fn parse_raw_paragraph<R: Read + std::io::Seek>(
                             in_num_pr = false;
                             in_p_bdr = false;
                             if let Some(id) = &out.style_id {
-                                ctx.fields.start_runs(ctx.styles.paragraph_kind(id), reader);
+                                ctx.fields.start_runs(ctx.styles.paragraph_kind(id));
                             }
                             if out.para_mark_deleted {
-                                ctx.fields.report(reader, ctx.stats, |stats| {
-                                    stats.track_deletions = stats.track_deletions.saturating_add(1);
-                                });
+                                (ctx.fields).report(ctx.stats, |markup| markup.deletions += 1);
                             }
                         }
                         _ => {}
@@ -758,7 +750,8 @@ pub(super) fn parse_raw_paragraph<R: Read + std::io::Seek>(
         }
     }
     let style = ctx.styles.resolve_paragraph(out.style_id.as_deref());
-    out.is_generated = (ctx.fields).end_paragraph(out.has_content(), &style, out.ends_section);
+    out.is_generated =
+        (ctx.fields).end_paragraph(out.has_content(), &style, out.ends_section, ctx.stats);
     Ok(out)
 }
 

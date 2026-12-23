@@ -5,8 +5,8 @@ use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
 
 use quire_core::export::docx::style_names::{
-    StyleName, divider_style_kind, is_contents_entry_style, is_contents_title_style,
-    is_generated_style,
+    CONTENTS_ENTRIES, StyleName, divider_style_kind, is_contents_entry_style,
+    is_contents_title_style, is_generated_style, word_contents_level,
 };
 use quire_core::importer::budget::{ImportContentBudget, format_bounded_display};
 use quire_core::importer::{ImportError, ImportStructureReason};
@@ -440,6 +440,9 @@ pub(crate) struct StyleSheet {
     pub(crate) styles: HashMap<String, RawStyle>,
     /// The file defines more styles than `MAX_STYLES`, and `styles` holds only the first ones.
     is_capped: bool,
+    /// The levels of Word's own contents styles that the file defines past `MAX_STYLES`, each under
+    /// the ID and the name that Word gives it.
+    contents_past_limit: [bool; CONTENTS_ENTRIES.len()],
     doc_default_resolved_para: ResolvedParagraphStyle,
     resolved_paragraphs: HashMap<String, ResolvedParagraphStyle>,
     resolved_characters: HashMap<String, RawRunProps>,
@@ -551,9 +554,23 @@ impl StyleSheet {
     fn name_of(&self, style_id: &str) -> StyleName<'_> {
         match self.styles.get(style_id) {
             Some(style) => style.known_name(),
-            // The file may define it past the limit, under a name of the writer's.
-            None if self.is_capped => StyleName::Unknown,
+            None if self.is_capped => match word_contents_level(style_id) {
+                Some(level) if self.contents_past_limit[level] => {
+                    StyleName::Whole(CONTENTS_ENTRIES[level].1)
+                }
+                // The file may define it past the limit, under a name of the writer's.
+                _ => StyleName::Unknown,
+            },
             None => StyleName::Unnamed,
+        }
+    }
+
+    /// Notes a style that `styles` has no room for. The last definition of an ID counts, as it does
+    /// for the styles that are kept.
+    fn note_past_limit(&mut self, style: &RawStyle) {
+        self.is_capped = true;
+        if let Some(level) = word_contents_level(&style.style_id) {
+            self.contents_past_limit[level] = style.known_name().is_word_contents(level);
         }
     }
 
@@ -878,7 +895,7 @@ pub(crate) fn parse_styles_xml(
                                 }
                                 sheet.styles.insert(st.style_id.clone(), st);
                             } else {
-                                sheet.is_capped = true;
+                                sheet.note_past_limit(&st);
                             }
                         }
                         current_style_is_default = false;
