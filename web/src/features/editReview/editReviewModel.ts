@@ -143,6 +143,8 @@ export type ReviewTreeRow =
       kind: 'change';
       key: string;
       item: SampleOccurrenceItem;
+      /** Applied alone, this change leaves the title of its chapter blank. */
+      blanksTitle: boolean;
       skipped: boolean;
     }
   | {
@@ -210,6 +212,19 @@ export function occurrencesByNode(keys: readonly string[]): Map<number, ChangeOc
 /** Names the title or block that an occurrence or a sample is in. */
 export function blockKeyOf({ node_id, block_index }: Pick<ChangeOccurrence, 'node_id' | 'block_index'>): string {
   return `${node_id}:${block_index ?? 'title'}`;
+}
+
+/**
+ * The chapters whose title the engine would refuse to leave blank. One unticked change is enough to
+ * keep a title, because its text stays.
+ */
+export function titlesLeftBlank(
+  emptied: readonly number[] | undefined,
+  skippedKeys: readonly string[],
+): number[] {
+  if (!emptied?.length) return [];
+  const kept = new Set(buildOccurrenceList(skippedKeys).map(blockKeyOf));
+  return emptied.filter((node_id) => !kept.has(blockKeyOf({ node_id, block_index: null })));
 }
 
 /** `occurrences` by the title or block they are in, each list in reading order. */

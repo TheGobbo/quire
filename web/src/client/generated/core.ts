@@ -1367,6 +1367,11 @@ replacements: number, affected_nodes: Array<NodeId>,
  */
 by_node: Array<NodeMatchCount>, 
 /**
+ * The nodes whose title this run would leave blank, in reading order. A preview lists them, so
+ * a reader can leave those changes out. The edit itself is refused while there is one.
+ */
+emptied_titles?: Array<NodeId>, 
+/**
  * Changed items (titles and blocks) the sample window selects from.
  */
 samples_total: number, 

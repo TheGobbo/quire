@@ -329,7 +329,6 @@ fn titles_and_captions_take_the_pattern_and_keep_their_limits() {
             &pattern(),
             "caption",
         ),
-        (".+", String::new(), &titles, "empty"),
     ] {
         for dry_run in [true, false] {
             let error = run(&mut work, find, &replace, opts, dry_run)
@@ -339,6 +338,77 @@ fn titles_and_captions_take_the_pattern_and_keep_their_limits() {
             assert_eq!(text_of(&work), before);
         }
     }
+}
+
+/// Whatever a run finds, puts in place and leaves out, its preview names the titles that the edit
+/// may not write, and an edit with none of them leaves no title blank.
+#[test]
+fn a_preview_names_exactly_the_titles_that_stop_the_edit() {
+    let mut stopped = 0;
+    run_seeded("emptied_titles", 1_000, |_, rng| {
+        let mut work = chapter(vec![paragraph("ink on ink")]);
+        for id in 2..=4 {
+            let mut node = work.tree[0].clone();
+            node.id = NodeId(id);
+            work.tree.push(node);
+        }
+        for node in &mut work.tree {
+            let words = 1 + rng.range(3);
+            node.title = (0..words)
+                .map(|_| *rng.choose(&["ink", "a", "press"]))
+                .collect::<Vec<_>>()
+                .join(" ");
+        }
+        let before: Vec<_> = work.tree.iter().map(|node| node.title.clone()).collect();
+        let find = *rng.choose(&["ink", "a", r"\w+", r"\w+|\s", ".+", "(a)|ink"]);
+        let replace = *rng.choose(&["", " ", "$1", "x"]);
+        let skip = (0..rng.range(4))
+            .map(|_| ChangeOccurrence {
+                node_id: NodeId(1 + rng.range(4) as u32),
+                block_index: None,
+                ordinal: rng.range(3),
+            })
+            .collect();
+        let mut opts = ReplaceOptions {
+            include_titles: true,
+            skip: Some(skip),
+            ..pattern()
+        };
+        let preview = run(&mut work, find, replace, &opts, true).unwrap();
+        let listed = preview.emptied_titles;
+        if let Some(first) = listed.first() {
+            stopped += 1;
+            let error = run(&mut work, find, replace, &opts, false)
+                .unwrap_err()
+                .into_message();
+            assert!(
+                error.contains(&format!("node {} empty", first.0)),
+                "{error}"
+            );
+            let after: Vec<_> = work.tree.iter().map(|node| node.title.clone()).collect();
+            assert_eq!(after, before);
+        }
+
+        // Those titles are all that stood in the way.
+        let whole_title = listed.iter().flat_map(|&node_id| {
+            (0..8).map(move |ordinal| ChangeOccurrence {
+                node_id,
+                block_index: None,
+                ordinal,
+            })
+        });
+        opts.skip.as_mut().unwrap().extend(whole_title);
+        let applied = run(&mut work, find, replace, &opts, false).unwrap();
+        assert_eq!(applied.emptied_titles, []);
+        for (node, before) in work.tree.iter().zip(&before) {
+            assert!(!node.title.trim().is_empty(), "{find} -> {replace:?}");
+            assert!(!listed.contains(&node.id) || node.title == *before);
+        }
+    });
+    assert!(
+        stopped > 100,
+        "only {stopped} runs would have emptied a title"
+    );
 }
 
 #[test]

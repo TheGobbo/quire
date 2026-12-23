@@ -5,13 +5,6 @@ record of finished work here. New features go in [docs/IDEAS.md](docs/IDEAS.md).
 
 ## Before release
 
-- **Find & Replace says nothing matches.** Import `# Needle`, `First`, `Needle` as paragraphs, search
-  `Needle` with Ctrl+F, and open Replace. The empty replacement would leave the chapter title empty, so the
-  core refuses the whole preview (`title` in `edit/replace.rs`). The dialog then shows "No matching changes."
-  and a toast that names "node 1". Show the matches, and say which title cannot be left empty. The browser
-  test `06-craft-editors.spec.ts:1548` leaves the tab before the preview runs, so it fails only on a busy
-  machine. Make it wait for the preview.
-
 ## Release checks
 
 - **Print the proof.** Calibration sheet, a Folio, and an Octavo on real printers.

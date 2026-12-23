@@ -25,6 +25,7 @@ import {
   excludedReviewNodes,
   extractSampleOccurrences,
   isGlyphChange,
+  occurrenceKey,
   occurrencesByNode,
   ownScope,
   parseOccurrenceKey,
@@ -35,6 +36,7 @@ import {
   sameReviewSelection,
   sharedCaptionNodes,
   SMART_RULES,
+  titlesLeftBlank,
   undrawnChanges,
   unlistedChanges,
   visibleWhitespace,
@@ -361,6 +363,8 @@ export function TextDiffReviewBody({
     patchEditTool({ currentOccurrenceKey: null });
   };
   const skippedSet = useMemo(() => new Set(editTool.skippedKeys), [editTool.skippedKeys]);
+  const emptied = scan?.kind === 'find' ? scan.report.emptied_titles : undefined;
+  const blankTitles = useMemo(() => titlesLeftBlank(emptied, editTool.skippedKeys), [emptied, editTool.skippedKeys]);
   const marks = useMemo(() => buildChapterMarks(samples ?? [], previewId, hit?.key ?? null, skippedSet),
     [samples, previewId, hit?.key, skippedSet]);
   const undrawn = useMemo(() => new Map(samples?.map((s) => [s.block_index, undrawnChanges(s)])), [samples]);
@@ -396,15 +400,17 @@ export function TextDiffReviewBody({
       if (!open) continue;
       for (const sample of samples ?? []) {
         const occs = extractSampleOccurrences(sample);
+        const count = unlistedChanges(sample);
+        const blanksTitle = sample.block_index == null && occs.length + count === 1 && !!emptied?.includes(nodeId);
         for (const item of occs) {
           rows.push({
             kind: 'change',
             key: `change-${item.key}`,
             item,
+            blanksTitle,
             skipped: skippedSet.has(item.key),
           });
         }
-        const count = unlistedChanges(sample);
         if (count > 0) {
           rows.push({ kind: 'unlisted', key: `unlisted-${nodeId}-${sample.block_index ?? 'title'}`, count });
         }
@@ -413,7 +419,7 @@ export function TextDiffReviewBody({
       else if (remaining > 0) rows.push({ kind: 'more', key: `more-${nodeId}`, nodeId, remaining });
     }
     return rows;
-  }, [chapters, openNodes, skippedSet, labels]);
+  }, [chapters, openNodes, skippedSet, labels, emptied]);
 
   useRevealHit(list, treeRows.findIndex((row) => row.kind === 'change' && row.item.key === hit?.key));
 
@@ -521,6 +527,7 @@ export function TextDiffReviewBody({
   const renderGroupRow = (row: Extract<ReviewTreeRow, { kind: 'group' }>, isSticky = false) => {
     const pageRange = chapterMetricsMap.get(row.nodeId) ?? null;
     const chapterIncluded = Math.max(0, row.count - row.skippedInGroup);
+    const blank = blankTitles.includes(row.nodeId);
     return (
       <div
         className={styles.groupRow}
@@ -553,7 +560,8 @@ export function TextDiffReviewBody({
         <QButton
           variant="ghost"
           size="xs"
-          disabled={!canApply || chapterIncluded === 0}
+          disabled={!canApply || chapterIncluded === 0 || blank}
+          title={blank ? t('edit.blankTitlesTip') : undefined}
           ariaLabel={t('common.colonPair', { a: t('common.apply'), b: row.title })}
           testId={isSticky ? undefined : `edit-group-apply-${row.nodeId}`}
           onClick={() => applyScope(row.nodeId, false)}
@@ -599,7 +607,8 @@ export function TextDiffReviewBody({
   );
   const rules = useReviewRules(mode, slots.compact, treeRows.length > 0);
   const title = t(mode === 'smart' ? 'edit.smartTypography' : 'edit.findReplace');
-  const applyDisabled = (mode === 'find' && !editTool.findQuery) || includedCount === 0 || !canApply;
+  const applyDisabled = (mode === 'find' && !editTool.findQuery) || includedCount === 0 || !canApply
+    || blankTitles.length > 0;
 
   return (
     <ProofingReviewFrame
@@ -643,7 +652,8 @@ export function TextDiffReviewBody({
           variant="primary"
           size="sm"
           disabled={applyDisabled}
-          title={includedCount === 0 ? faultLabel ?? t('edit.noChanges') : undefined}
+          title={blankTitles.length > 0 ? t('edit.blankTitlesTip')
+            : includedCount === 0 ? faultLabel ?? (scan ? t('edit.noChanges') : undefined) : undefined}
           testId={mode === 'smart' ? 'btn-smart-apply' : 'btn-replace-apply'}
           onClick={() => applyScope(undefined, editTool.scope === 'manuscript' && skippedCount === 0)}
         >
@@ -666,6 +676,22 @@ export function TextDiffReviewBody({
               </QBadge>
             )}
           </>
+        )}
+        {blankTitles.length > 0 && (
+          <span role="status">
+            <QButton
+              variant="ghost"
+              size="xs"
+              className={styles.reviewNoticeBtn}
+              title={t('edit.blankTitlesTip')}
+              testId="edit-blank-titles-note"
+              onClick={() => pick(occurrenceKey(blankTitles[0], null, 0))}
+            >
+              {tp('edit.blankTitles', blankTitles.length, {
+                chapter: labels.get(blankTitles[0])?.title ?? groups.find((g) => g.nodeId === blankTitles[0])?.title ?? '',
+              })}
+            </QButton>
+          </span>
         )}
         {editTool.skipsResetChapter && (
           <span className={styles.reviewStatusNote} role="status" data-testid="edit-skips-reset-note">
@@ -736,7 +762,7 @@ export function TextDiffReviewBody({
             );
           }
 
-          const { item, skipped } = row;
+          const { item, skipped, blanksTitle } = row;
           const isCurrent = hit?.key === item.key;
           const useGlyph = isGlyphChange(item.before, item.after);
           const before = visibleWhitespace(item.before);
@@ -837,7 +863,8 @@ export function TextDiffReviewBody({
                 <QButton
                   variant="ghost"
                   size="xs"
-                  disabled={!canApply}
+                  disabled={!canApply || blanksTitle}
+                  title={blanksTitle ? t('edit.blankTitlesTip') : undefined}
                   testId={`edit-occ-apply-${item.nodeId}-${item.blockIndex ?? 'title'}-${item.ordinal}`}
                   onClick={() => applySingleOccurrence(item.key)}
                 >

@@ -176,7 +176,7 @@ export function ProofingDraftsNote({ dialog }: { dialog: QDialogActions }) {
     <QButton
       variant="ghost"
       size="xs"
-      className={styles.reviewDraftsBtn}
+      className={styles.reviewNoticeBtn}
       testId="edit-panel-drafts-note"
       onClick={() => dialog.requestCloseAnd(() => {
         patchEditTool({ findQuery: '' });

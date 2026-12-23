@@ -30,6 +30,10 @@ into the release tag, which is where the GitHub release notes come from.
   the old text. A change across italics or bold now reads as one mark, and After shows a code block with the
   tabs and blank lines that the edit stores. Leave one change out of a code block, and the list, the count
   and After follow with what that does to the others.
+- **Find & Replace shows its matches when a replacement would leave a chapter without a title.** It said that
+  nothing matched, also when you had not typed a replacement yet. It now names the chapter, and waits with
+  Apply until you type one or uncheck the title. A dry run of MCP `replace_text` lists these chapters in
+  `emptied_titles`.
 - **A replacement that changes nothing is not an edit.** Find & Replace lists only what a replacement
   changes. Applying one that puts back the same text keeps Redo and the typeset book.
 - **Page & Paper has a full button on Print,** beside the paper size and fold.

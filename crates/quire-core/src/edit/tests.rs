@@ -2463,7 +2463,7 @@ fn preformatted_edits_and_replacements_keep_the_stored_shape() {
 }
 
 #[test]
-fn replace_text_rejects_empty_or_whitespace_only_chapter_titles_on_dry_run_and_apply() {
+fn a_preview_lists_a_title_left_blank_and_the_edit_is_refused() {
     let make_work = || Work {
         tree: vec![
             LiteraryNode {
@@ -2501,9 +2501,9 @@ fn replace_text_rejects_empty_or_whitespace_only_chapter_titles_on_dry_run_and_a
     };
 
     for replacement in ["", "   \t  "] {
-        for dry_run in [true, false] {
-            let mut work = make_work();
-            let err = replace_text(
+        let mut work = make_work();
+        let mut replace = |dry_run| {
+            replace_text(
                 &mut work,
                 &mut BTreeMap::new(),
                 None,
@@ -2512,12 +2512,18 @@ fn replace_text_rejects_empty_or_whitespace_only_chapter_titles_on_dry_run_and_a
                 &opts,
                 dry_run,
             )
-            .expect_err("emptying a chapter title must be rejected");
-            assert!(
-                err.contains("empty") && err.contains("title"),
-                "expected clear empty-title error, got: {err}"
-            );
-            // Zero partial mutations even on apply.
+        };
+        // The preview still counts and lists every match.
+        let report = replace(true).expect("a preview shows what the edit would do");
+        assert_eq!(report.emptied_titles, [NodeId(1)]);
+        assert_eq!((report.matches, report.samples.len()), (3, 3));
+        let err = replace(false).expect_err("emptying a chapter title must be rejected");
+        assert!(
+            err.contains("empty") && err.contains("title"),
+            "expected clear empty-title error, got: {err}"
+        );
+        // Nothing is written, in the title or after it.
+        {
             assert_eq!(work.tree[0].title, "Prologue");
             assert_eq!(work.tree[0].blocks[0].plain_text(), "Prologue body text.");
             assert_eq!(

@@ -30,6 +30,7 @@ interface Hit {
 interface PreviewProps {
   dialog: QDialogActions;
   hit?: Hit;
+  /** The state version of the scan behind this preview. Without one, no scan has an answer. */
   version?: number;
   pulseToken: number;
   position: number;
@@ -134,7 +135,7 @@ export function ProofingPreview({
       <div ref={stage} className={styles.emptyPreview}>
         {result?.error ? humanizeError(result.error, t).message : hit
           ? <QPendingSpinner pending variant="inline" label={t('common.loading')} />
-          : fault ?? (!pending && t('edit.noChanges'))}
+          : fault ?? (!pending && version !== undefined && t('edit.noChanges'))}
       </div>
     );
   }

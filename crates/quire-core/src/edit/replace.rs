@@ -229,6 +229,11 @@ pub struct ReplaceReport {
     /// Changes per node (including container subtree sums when `is_container == true`), in reading order.
     #[serde(default)]
     pub by_node: Vec<NodeMatchCount>,
+    /// The nodes whose title this run would leave blank, in reading order. A preview lists them, so
+    /// a reader can leave those changes out. The edit itself is refused while there is one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "ts-rs", ts(as = "Option<_>", optional))]
+    pub emptied_titles: Vec<NodeId>,
     /// Changed items (titles and blocks) the sample window selects from.
     #[serde(default)]
     pub samples_total: usize,
@@ -575,6 +580,9 @@ pub(crate) fn replace_text_with_budget(
     let mut captions = request.captions(work, image_overrides);
     let handled_overrides = captions.seen.clone();
     let (mut report, mut growth) = survey(work, image_overrides, &request, &mut captions)?;
+    if !dry_run && let Some(node) = report.emptied_titles.first() {
+        return Err(format!("replacement would leave title on node {} empty", node.0).into());
+    }
     growth.bytes += captions.placement_bytes(image_overrides)?;
     budget.check(work, growth)?;
     if !dry_run && report.replacements > 0 {
@@ -629,6 +637,7 @@ fn survey(
             replacements: 0,
             affected_nodes: Vec::new(),
             by_node: Vec::new(),
+            emptied_titles: Vec::new(),
             samples_total: 0,
             samples: Vec::new(),
             state_version: 0,
@@ -793,9 +802,7 @@ impl<'a> Survey<'a> {
             return Ok(changes);
         };
         if edited.trim().is_empty() {
-            return Err(
-                format!("replacement would leave title on node {} empty", node.id.0).into(),
-            );
+            self.report.emptied_titles.push(node.id);
         }
         let (before, after) = (node.title.chars().count(), edited.chars().count());
         if edited.contains('\0') || (after > MAX_PAGE_TITLE_CHARS && after > before) {

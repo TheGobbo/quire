@@ -455,7 +455,7 @@
   font-weight: 500;
 }
 
-.reviewDraftsBtn[data-q-slot='button'] {
+.reviewNoticeBtn[data-q-slot='button'] {
   font-size: var(--q-text-xs);
   color: var(--q-warn);
   background: var(--q-warn-subtle);

@@ -526,6 +526,55 @@ it('says why a pattern cannot run, in place of its changes and without a notice'
   expect(proof()).toHaveLength(2);
 });
 
+it('shows the matches of a run that would leave a title blank, and holds only the edits that would do it', async () => {
+  const source = '# Needle\n\nFirst needle.\n\n# Pin pin\n\nLast needle.';
+  const { click, state, scan, preview, search } = await mount('find', undefined, source);
+  const { toasts } = state();
+  const note = () => byId('edit-blank-titles-note');
+  const titles = () => state().structure!.tree.map((node) => node.title);
+  await search({ findQuery: 'needle', replaceText: '', includeTitles: true });
+  expect(listed()).toEqual([['1-title-0', true], ['1-0-0', true]]);
+  expect(note().textContent).toBe('“Needle” would be left without a title');
+  expect(disabled('btn-replace-apply')).toBe(true);
+  expect([disabled('edit-group-apply-1'), disabled('edit-occ-apply-1-title-0')]).toEqual([true, true]);
+  expect([disabled('edit-group-apply-2'), disabled('edit-occ-apply-1-0-0')]).toEqual([false, false]);
+  expect(state().toasts).toEqual(toasts);
+  expect(state().lastError).toBeNull();
+
+  // Any replacement gives the title text again.
+  await search({ replaceText: 'pin' });
+  expect(note()).toBeNull();
+  expect(disabled('btn-replace-apply')).toBe(false);
+
+  // One match left alone keeps a title that has two, so neither is held back on its own.
+  await search({ findQuery: 'needle|pin', replaceText: '', regex: true });
+  expect(note().textContent).toBe('2 chapters would be left without a title');
+  await click('edit-occ-check-1-title-0');
+  await scan();
+  expect(note().textContent).toBe('“Pin pin” would be left without a title');
+  expect(disabled('edit-occ-apply-1-title-0')).toBe(true);
+  await click('edit-blank-titles-note');
+  await scan();
+  expect(state().editTool.currentOccurrenceKey).toBe('2:title:0');
+  expect([disabled('edit-occ-apply-2-title-0'), disabled('edit-occ-apply-2-title-1')]).toEqual([false, false]);
+  await click('edit-occ-check-2-title-1');
+  await scan();
+  expect(note()).toBeNull();
+  expect(disabled('btn-replace-apply')).toBe(false);
+  await click('btn-replace-apply');
+  await preview.release();
+  await scan();
+  expect(titles()).toEqual(['Needle', ' pin']);
+});
+
+it('never says that nothing matches when the engine refused to look', async () => {
+  const { state, search } = await mount('find', undefined, '# Needle\n\nFirst needle.');
+  await search({ findQuery: 'needle', replaceText: 'x'.repeat(1_100) });
+  expect(state().toasts.at(-1)!.tone).toBe('danger');
+  expect(byId('find-replace-dialog').textContent).not.toContain('No matching changes.');
+  expect(disabled('btn-replace-apply')).toBe(true);
+});
+
 it('says how many changes of a dense block the list and the paper leave out, and applies them all', async () => {
   // One report lists 20,000 changes at most.
   const source = `# Ink\n\n${'o'.repeat(20_050)}\n\nwood`;

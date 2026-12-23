@@ -1571,6 +1571,10 @@ test('Ctrl+F unfolds Manuscript, keeps drafts intact, and hands the query to Rep
   await id('ribbon-find-replace').click();
   await expect(id('input-find-text')).toHaveValue('Needle');
   await expect(id('edit-panel-drafts-note')).toBeVisible();
+  // Nothing to replace with yet would blank the title. The matches are listed all the same.
+  await expect(id('edit-blank-titles-note')).toHaveText('“Needle” would be left without a title');
+  await expect(id('edit-occ-check-1-title-0')).toBeVisible();
+  await expect(id('btn-replace-apply')).toBeDisabled();
   await id('proofing-tool-smart').click();
   await page.keyboard.press('Control+f');
   await expect(id('input-find-text')).toBeFocused();
