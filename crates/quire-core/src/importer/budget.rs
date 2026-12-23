@@ -310,15 +310,21 @@ impl ImportContentBudget {
         Ok(())
     }
 
-    /// Returns `true` when at least half of each primary AST/DOM budget remains available,
-    /// allowing bounded parallel spine chunking without risking aggregate over-allocation.
-    pub fn has_parallel_headroom(&self) -> bool {
-        self.xml_elements <= MAX_IMPORT_XML_ELEMENTS / 2
-            && self.text_bytes <= MAX_IMPORT_TEXT_BYTES / 2
-            && self.blocks <= MAX_IMPORT_BLOCKS / 2
-            && self.nodes <= MAX_IMPORT_NODES / 2
-            && self.words <= MAX_IMPORT_WORDS / 2
-            && self.inlines <= MAX_IMPORT_INLINES / 2
+    /// Returns the maximum aggregate raw XHTML bytes safe to dispatch in one parallel spine chunk
+    /// (bounded by `max_chunk_bytes`), shrinking automatically as XML-element or text headroom
+    /// narrows and returning `0` (forcing sequential parsing) once either budget is nearly spent.
+    pub fn parallel_chunk_byte_budget(&self, max_chunk_bytes: usize) -> usize {
+        let rem_elems = MAX_IMPORT_XML_ELEMENTS.saturating_sub(self.xml_elements);
+        let rem_text = MAX_IMPORT_TEXT_BYTES.saturating_sub(self.text_bytes);
+        let rem_blocks = MAX_IMPORT_BLOCKS.saturating_sub(self.blocks);
+        let rem_nodes = MAX_IMPORT_NODES.saturating_sub(self.nodes);
+        if rem_elems < 128 * 1024 || rem_text < 512 * 1024 || rem_blocks < 4_096 || rem_nodes < 64 {
+            return 0;
+        }
+        // Even the smallest XML tag (`<a>`) takes >= 3 bytes, so `rem_elems * 3` raw bytes across
+        // all workers combined cannot exceed the remaining element budget.
+        let by_elems = rem_elems.saturating_mul(3);
+        max_chunk_bytes.min(by_elems).min(rem_text)
     }
 
     /// Merges a worker's consumption (measured relative to the `base` snapshot passed to the

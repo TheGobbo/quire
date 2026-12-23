@@ -254,7 +254,9 @@ impl EpubImporter {
             if parallel_enabled && spine_idx == next_chunk_start {
                 chunk_slots.clear();
                 active_chunk_start = spine_idx;
-                if content_budget.has_parallel_headroom() {
+                let chunk_byte_budget =
+                    content_budget.parallel_chunk_byte_budget(MAX_PARALLEL_CHUNK_BYTES);
+                if chunk_byte_budget > 0 {
                     use rayon::prelude::*;
                     let max_chunk_end = (spine_idx + PARALLEL_SPINE_CHUNK).min(opf.spine.len());
                     let mut jobs: Vec<(usize, &str, String, Vec<u8>)> = Vec::new();
@@ -305,7 +307,7 @@ impl EpubImporter {
                             parent_dir(&c_item.path),
                             entry_bytes,
                         ));
-                        if chunk_raw_bytes >= MAX_PARALLEL_CHUNK_BYTES {
+                        if chunk_raw_bytes >= chunk_byte_budget {
                             break;
                         }
                     }
