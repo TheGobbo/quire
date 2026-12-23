@@ -10,7 +10,7 @@ use crate::importer::zip_io::{
 };
 use crate::importer::{ImportContext, ImportError};
 use crate::model::{Block, Inline};
-use crate::warning_classify::StructuredWarning;
+use crate::warning_classify::{StructuredWarning, WarningDetail};
 
 use super::blocks::is_pandoc_attr_list;
 use super::{CachedFootnote, MAX_HTML_TAG_NAME_BYTES, MAX_INLINE_DEPTH, MdParseState};
@@ -239,7 +239,9 @@ impl<'a> MdParseState<'a> {
                             }
                         } else {
                             ctx.warnings.push_structured_with(|| {
-                                StructuredWarning::markdown_unresolved_footnote(label.to_string())
+                                StructuredWarning::from(WarningDetail::MarkdownUnresolvedFootnote {
+                                    label: label.to_string(),
+                                })
                             });
                             push_text(&mut out, &input[i..i + consumed_len], ctx)?;
                         }
@@ -662,7 +664,9 @@ impl<'a> MdParseState<'a> {
                 None => {
                     let source = self.source_label.to_string();
                     ctx.warnings.push_structured_with(|| {
-                        StructuredWarning::import_malformed_data_image(source)
+                        StructuredWarning::from(WarningDetail::EpubMalformedDataImage {
+                            path: source,
+                        })
                     });
                     return Ok(None);
                 }
@@ -679,7 +683,10 @@ impl<'a> MdParseState<'a> {
             let source = self.source_label.to_string();
             let url = short_path(src).into_owned();
             ctx.warnings.push_structured_with(|| {
-                StructuredWarning::import_remote_image_omitted(source, url)
+                StructuredWarning::from(WarningDetail::ImportRemoteImageOmitted {
+                    path: source,
+                    url,
+                })
             });
             return Ok(None);
         }
@@ -756,8 +763,9 @@ impl<'a> MdParseState<'a> {
 
         // Strict L4/L5 parity: NEVER read relative paths from host disk!
         let local_path = short_path(src).into_owned();
-        ctx.warnings
-            .push_structured_with(|| StructuredWarning::markdown_local_image_omitted(local_path));
+        ctx.warnings.push_structured_with(|| {
+            StructuredWarning::from(WarningDetail::MarkdownLocalImageOmitted { path: local_path })
+        });
         Ok(None)
     }
 }

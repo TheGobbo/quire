@@ -11,7 +11,7 @@ use flate2::{Compression, write::ZlibEncoder};
 use lopdf::{DecompressError, Dictionary, Document, Object, ObjectId, Stream};
 
 use super::{ImposeError, SourceObjects};
-use crate::diagnostics::StructuredWarning;
+use crate::diagnostics::{StructuredWarning, WarningDetail};
 use crate::policy::MAX_PAGE_CONTENT_DECOMPRESS_BYTES;
 
 /// Inspect raw references before sanitization turns missing objects into nulls.
@@ -292,13 +292,19 @@ pub(crate) fn page_stream<'a>(
         }
     }
     if skipped > 0 {
-        warnings.push(StructuredWarning::source_pdf_undecodable_streams(
-            number, skipped,
+        warnings.push(StructuredWarning::from(
+            WarningDetail::SourcePdfUndecodableStreams {
+                page: number,
+                count: skipped,
+            },
         ));
     }
     if recovered > 0 {
-        warnings.push(StructuredWarning::source_pdf_recovered_streams(
-            number, recovered,
+        warnings.push(StructuredWarning::from(
+            WarningDetail::SourcePdfRecoveredStreams {
+                page: number,
+                count: recovered,
+            },
         ));
     }
     let mut stream = Stream::new(Dictionary::new(), merged);

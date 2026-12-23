@@ -9,7 +9,7 @@ use typst::model::ParElem;
 use typst::text::TextItem;
 use typst_layout::PagedDocument;
 
-use crate::diagnostics::StructuredWarning;
+use crate::diagnostics::{StructuredWarning, WarningDetail};
 use crate::model::LayoutSpec;
 
 use super::markup::CODE_BLOCK_LABEL;
@@ -73,15 +73,23 @@ pub(super) fn check(
     }
     match mono {
         None => out.push(
-            StructuredWarning::preformatted_without_monospace_font().on_page(code.first_page),
+            StructuredWarning::from(WarningDetail::PreformattedWithoutMonospaceFont)
+                .on_page(code.first_page),
         ),
         Some(m) if code.glyphs.is_none() => {
-            out.push(StructuredWarning::monospace_font_fallback(m.into()).on_page(code.first_page));
+            out.push(
+                StructuredWarning::from(WarningDetail::MonospaceFontFallback {
+                    requested_font: m.into(),
+                })
+                .on_page(code.first_page),
+            );
         }
         Some(m) if code.first_proportional.is_some() => {
             out.push(
-                StructuredWarning::monospace_font_not_fixed_pitch(m.into())
-                    .on_page(code.first_proportional),
+                StructuredWarning::from(WarningDetail::MonospaceFontNotFixedPitch {
+                    font_family: m.into(),
+                })
+                .on_page(code.first_proportional),
             );
         }
         _ => {}

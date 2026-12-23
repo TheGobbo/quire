@@ -16,7 +16,7 @@ use std::io::Cursor;
 use image::{ImageFormat, ImageReader, Rgba, RgbaImage};
 
 use crate::archive::MAX_ARCHIVE_TOTAL_BYTES;
-use crate::diagnostics::StructuredWarning;
+use crate::diagnostics::{StructuredWarning, WarningDetail};
 use crate::error::{ErrorReason, SessionError};
 use crate::images::{ImageIntrinsicDims, MAX_IMAGE_PIXELS, fit_contain_f64};
 use crate::model::bounds::BOUNDS;
@@ -2138,18 +2138,24 @@ fn export_docx_with_budget(
 
     let mut structured_warnings = Vec::new();
     if ctx.hidden_images_omitted > 0 {
-        structured_warnings.push(StructuredWarning::export_hidden_images_omitted(
-            ctx.hidden_images_omitted,
+        structured_warnings.push(StructuredWarning::from(
+            WarningDetail::ExportHiddenImagesOmitted {
+                count: ctx.hidden_images_omitted,
+            },
         ));
     }
     if ctx.webp_transcoded_count > 0 {
-        structured_warnings.push(StructuredWarning::export_webp_transcoded_to_png(
-            ctx.webp_transcoded_count,
+        structured_warnings.push(StructuredWarning::from(
+            WarningDetail::ExportWebpTranscodedToPng {
+                count: ctx.webp_transcoded_count,
+            },
         ));
     }
     if ctx.svg_compat_count > 0 {
-        structured_warnings.push(StructuredWarning::docx_export_svg_compatibility(
-            ctx.svg_compat_count,
+        structured_warnings.push(StructuredWarning::from(
+            WarningDetail::DocxExportSvgCompatibility {
+                count: ctx.svg_compat_count,
+            },
         ));
     }
     structured_warnings.extend(ctx.omitted_images);

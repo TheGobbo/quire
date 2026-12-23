@@ -275,10 +275,11 @@ fn collect_imposition_structured_warnings(
         // The reading file has the full sequence, independent of the press selection or padding.
         let reading_spine = estimate_spine_thickness_mm(total_pages, paper_caliper_mm);
         if reading_spine > crate::policy::SPINE_THICKNESS_WARNING_MM {
-            out.push(StructuredWarning::reading_spine_thick(
-                reading_spine,
-                crate::policy::SPINE_THICKNESS_WARNING_MM,
-            ));
+            out.push(StructuredWarning::from(WarningDetail::SpineThick {
+                spine_mm: reading_spine,
+                limit_mm: crate::policy::SPINE_THICKNESS_WARNING_MM,
+                is_pdf: false,
+            }));
         }
         let recommended = recommended_gutter_mm(reading_spine);
         if inner < recommended {
@@ -292,12 +293,12 @@ fn collect_imposition_structured_warnings(
         if imposition.scaling_mode == crate::impose::ScalingMode::Original
             && (width > cell_avail_w + 0.2 || height > cell_avail_h + 0.2)
         {
-            out.push(StructuredWarning::pages_scaled_down_layout(
-                width,
-                height,
-                cell_avail_w,
-                cell_avail_h,
+            out.push(StructuredWarning::pages_scaled_down(
+                "trim size",
+                [width, height],
+                [cell_avail_w, cell_avail_h],
                 imposition.format,
+                None,
             ));
         }
     }
@@ -780,12 +781,12 @@ pub(crate) fn analyze_document_with_sources(
         || book.layout.margin_top_mm < 5.0
         || book.layout.margin_bottom_mm < 5.0
     {
-        structured_warnings.push(StructuredWarning::outer_margins_narrow(
-            book.layout.margin_outer_mm,
-            book.layout.margin_top_mm,
-            book.layout.margin_bottom_mm,
-            5.0,
-        ));
+        structured_warnings.push(StructuredWarning::from(WarningDetail::OuterMarginsNarrow {
+            outer_mm: book.layout.margin_outer_mm,
+            top_mm: book.layout.margin_top_mm,
+            bottom_mm: book.layout.margin_bottom_mm,
+            min_mm: 5.0,
+        }));
     }
     let measure_em =
         (book.layout.trim_width_mm - book.layout.margin_inner_mm - book.layout.margin_outer_mm)
@@ -807,17 +808,22 @@ pub(crate) fn analyze_document_with_sources(
     if let Some((horizontal, vertical)) = book.layout.margins_held_for_text()
         && (horizontal || vertical)
     {
-        structured_warnings.push(StructuredWarning::margins_held_for_text(
-            horizontal, vertical,
-        ));
+        structured_warnings.push(StructuredWarning::from(WarningDetail::MarginsHeldForText {
+            horizontal,
+            vertical,
+            text_mm: crate::model::bounds::TEXT_BLOCK_MIN_MM,
+        }));
     }
     crate::text_health::check(nodes, &mut structured_warnings);
     for node in nodes {
         let low = node.title.trim().to_ascii_lowercase();
         if (low == "index" || low.starts_with("index ")) && node_looks_like_static_index(node) {
             structured_warnings.push(
-                StructuredWarning::static_index_pages(node.id.0, node.title.clone())
-                    .on_page(starts.get(&node.id).map(|pos| pos.page.get())),
+                StructuredWarning::from(WarningDetail::StaticIndexPages {
+                    node_id: node.id.0,
+                    title: node.title.clone(),
+                })
+                .on_page(starts.get(&node.id).map(|pos| pos.page.get())),
             );
         }
     }
@@ -1126,6 +1132,9 @@ pub(crate) fn detect_preview_warnings(
     detect_line_overflows_from_summaries(&summaries, layout, window, page_base, warnings);
 }
 
+/// Overflowing lines a report lists before it only counts the rest.
+pub(crate) const MAX_REPORTED_OVERFLOWS: usize = 10;
+
 fn detect_line_overflows_from_summaries(
     summaries: &[PageFrameSummary<'_>],
     layout: &LayoutSpec,
@@ -1134,7 +1143,6 @@ fn detect_line_overflows_from_summaries(
     warnings: &mut Vec<StructuredWarning>,
 ) {
     let trim_w_pt = layout.trim_width_mm * MM_TO_PT;
-    const MAX_REPORTED: usize = 10;
     let mut reported = 0usize;
     let mut suppressed = 0usize;
 
@@ -1153,7 +1161,7 @@ fn detect_line_overflows_from_summaries(
             } else {
                 continue;
             };
-            if reported < MAX_REPORTED {
+            if reported < MAX_REPORTED_OVERFLOWS {
                 warnings.push(StructuredWarning::line_overflow(
                     page_base.saturating_add(idx + 1),
                     excess / MM_TO_PT,
@@ -1169,9 +1177,10 @@ fn detect_line_overflows_from_summaries(
         }
     }
     if suppressed > 0 {
-        warnings.push(StructuredWarning::line_overflow_summary(
-            suppressed,
-            MAX_REPORTED,
+        warnings.push(StructuredWarning::from(
+            WarningDetail::LineOverflowSummary {
+                additional_pages: suppressed,
+            },
         ));
     }
 }
@@ -2143,9 +2152,12 @@ mod tests {
             warnings: Vec::new(),
             structured_warnings: Vec::new(),
         };
-        fresh.push_structured_warning(StructuredWarning::outer_margins_narrow(
-            3.0, 16.0, 18.0, 5.0,
-        ));
+        fresh.push_structured_warning(StructuredWarning::from(WarningDetail::OuterMarginsNarrow {
+            outer_mm: 3.0,
+            top_mm: 16.0,
+            bottom_mm: 18.0,
+            min_mm: 5.0,
+        }));
         for w in collect_imposition_structured_warnings(
             400,
             PageSource::for_manuscript(&layout, &[], Some(&[])),

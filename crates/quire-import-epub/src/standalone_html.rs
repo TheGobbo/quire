@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use quick_xml::Reader;
 use quick_xml::events::Event;
 
-use quire_core::diagnostics::{ImportSplitRule, StructuredWarning};
+use quire_core::diagnostics::{ImportSplitRule, StructuredWarning, WarningDetail};
 use quire_core::importer::budget::{ImportContentBudget, short_path};
 use quire_core::importer::outline::{
     OutlineItem, OutlineMeta, PreambleDecision, StructureDecision, build_outline_tree,
@@ -256,9 +256,11 @@ impl Importer for HtmlImporter {
         if let Some((truncated, orig_len)) = truncate_title(&title) {
             title = truncated;
             ctx.warnings
-                .push_structured_summary(StructuredWarning::import_title_truncated(
-                    orig_len,
-                    MAX_TITLE_CHARS,
+                .push_structured_summary(StructuredWarning::from(
+                    WarningDetail::EpubTitleTruncated {
+                        original_len: orig_len,
+                        max_len: MAX_TITLE_CHARS,
+                    },
                 ));
         }
 

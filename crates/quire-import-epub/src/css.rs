@@ -17,7 +17,7 @@ use std::io::Read;
 
 use zip::ZipArchive;
 
-use quire_core::diagnostics::StructuredWarning;
+use quire_core::diagnostics::{StructuredWarning, WarningDetail};
 use quire_core::importer::budget::{ImportContentBudget, ImportWarningLog, short_path};
 use quire_core::importer::zip_io::{ZipBudget, ZipIndex, read_zip_string};
 use quire_core::model::TextDirection;
@@ -606,7 +606,9 @@ pub(crate) fn scan_css_styles<R: Read + std::io::Seek>(
 
 /// Warning for a stylesheet or chapter `<style>` that lost rules to the rule caps.
 pub(crate) fn css_rule_limit_warning(source_path: &str) -> StructuredWarning {
-    StructuredWarning::epub_css_rule_limit_reached(short_path(source_path).into_owned())
+    StructuredWarning::from(WarningDetail::EpubCssRuleLimitReached {
+        path: short_path(source_path).into_owned(),
+    })
 }
 
 /// The first token of a declaration value, lowercased, and whether it is `!important`.

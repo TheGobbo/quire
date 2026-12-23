@@ -10,7 +10,7 @@ use std::io::Cursor;
 
 use zip::ZipArchive;
 
-use quire_core::diagnostics::{ImportSplitRule, StructuredWarning};
+use quire_core::diagnostics::{ImportSplitRule, StructuredWarning, WarningDetail};
 use quire_core::importer::budget::{ImportContentBudget, ImportWarningLog, short_path};
 use quire_core::importer::outline::{
     OutlineMeta, PreambleDecision, StructureDecision, StructurePolicy, build_outline_tree,
@@ -202,10 +202,10 @@ impl Importer for EpubImporter {
                 if let Some(remote_href) = opf.remote_manifest_ids.get(idref) {
                     content_budget.add_spine_work(remote_href.len().max(1))?;
                     import_warnings.push_structured_with(|| {
-                        StructuredWarning::epub_remote_spine_item_omitted(
-                            short_path(idref).into_owned(),
-                            short_path(remote_href).into_owned(),
-                        )
+                        StructuredWarning::from(WarningDetail::EpubRemoteSpineItemOmitted {
+                            idref: short_path(idref).into_owned(),
+                            url: short_path(remote_href).into_owned(),
+                        })
                     });
                     continue;
                 }
@@ -213,13 +213,17 @@ impl Importer for EpubImporter {
                 // the empty-tree check below fails the import.
                 content_budget.add_spine_work(idref.len().max(1))?;
                 import_warnings.push_structured_with(|| {
-                    StructuredWarning::epub_unknown_spine_idref(short_path(idref).into_owned())
+                    StructuredWarning::from(WarningDetail::EpubUnknownSpineIdref {
+                        idref: short_path(idref).into_owned(),
+                    })
                 });
                 continue;
             };
             if !seen_spine_idrefs.insert(idref.as_str()) {
                 import_warnings.push_structured_with(|| {
-                    StructuredWarning::epub_duplicate_spine_item(short_path(idref).into_owned())
+                    StructuredWarning::from(WarningDetail::EpubDuplicateSpineItem {
+                        idref: short_path(idref).into_owned(),
+                    })
                 });
             }
             content_budget.add_spine_work(item.path.len().max(1))?;
@@ -237,9 +241,9 @@ impl Importer for EpubImporter {
                 if zip_index.resolve(&item.path).is_none() {
                     missing_spine_paths.insert(item.path.as_str());
                     import_warnings.push_structured_with(|| {
-                        StructuredWarning::epub_missing_spine_file(
-                            short_path(&item.path).into_owned(),
-                        )
+                        StructuredWarning::from(WarningDetail::EpubMissingSpineFile {
+                            path: short_path(&item.path).into_owned(),
+                        })
                     });
                     continue;
                 }
@@ -340,11 +344,11 @@ impl Importer for EpubImporter {
                 unclosed_note_defs_at_eof.saturating_add(doc_meta.unclosed_note_defs_at_eof);
             if let Some(hidden) = doc_meta.hidden_by_unclosed {
                 import_warnings.push_structured_with(|| {
-                    StructuredWarning::import_text_hidden_by_unclosed_tag(
-                        short_path(&item.path).into_owned(),
-                        hidden.element.into(),
-                        hidden.words,
-                    )
+                    StructuredWarning::from(WarningDetail::ImportTextHiddenByUnclosedTag {
+                        path: short_path(&item.path).into_owned(),
+                        element: hidden.element.into(),
+                        words: hidden.words,
+                    })
                 });
             }
             let has_prose_blocks = sections.iter().any(|s| {
@@ -680,9 +684,9 @@ impl Importer for EpubImporter {
         // records: without a contents list the spine files or headings set the chapters.
         if decision.policy != structure_policy {
             import_warnings.push_structured_summary(if toc_plan.has_structure() {
-                StructuredWarning::epub_structure_policy_ignored()
+                StructuredWarning::from(WarningDetail::EpubStructurePolicyIgnored)
             } else {
-                StructuredWarning::epub_structure_policy_without_toc()
+                StructuredWarning::from(WarningDetail::EpubStructurePolicyWithoutToc)
             });
         }
         if let Some(counts) = toc_plan.level_counts()
@@ -691,14 +695,17 @@ impl Importer for EpubImporter {
             import_warnings.push_structured_summary(notice);
         }
         if nav_lists_skipped > 0 {
-            import_warnings
-                .push_structured_summary(StructuredWarning::epub_navigation_lists_skipped());
+            import_warnings.push_structured_summary(StructuredWarning::from(
+                WarningDetail::EpubNavigationListsSkipped,
+            ));
         }
-        import_warnings.push_structured_summary(StructuredWarning::import_structure_summary(
-            SourceFormat::Epub,
-            decision.split_rule,
-            decision.part_count,
-            decision.chapter_count,
+        import_warnings.push_structured_summary(StructuredWarning::from(
+            WarningDetail::ImportStructureSummary {
+                format: SourceFormat::Epub,
+                split_rule: decision.split_rule,
+                part_count: decision.part_count,
+                chapter_count: decision.chapter_count,
+            },
         ));
         work.structure_decision = Some(Box::new(decision));
 
@@ -724,9 +731,11 @@ impl Importer for EpubImporter {
         report_binding_conflict(&work, import_warnings);
 
         if untitled_chapter_count > 0 || untitled_part_count > 0 {
-            import_warnings.push_structured_summary(StructuredWarning::import_untitled_headings(
-                untitled_chapter_count,
-                untitled_part_count,
+            import_warnings.push_structured_summary(StructuredWarning::from(
+                WarningDetail::ImportUntitledHeadings {
+                    untitled_chapters: untitled_chapter_count,
+                    untitled_parts: untitled_part_count,
+                },
             ));
         }
         if reopened_formatting_count > 0 {
@@ -764,9 +773,11 @@ impl Importer for EpubImporter {
             work.metadata.title = "Untitled".to_string();
         } else if let Some((truncated, orig_len)) = truncate_title(&work.metadata.title) {
             work.metadata.title = truncated;
-            import_warnings.push_structured_summary(StructuredWarning::import_title_truncated(
-                orig_len,
-                MAX_TITLE_CHARS,
+            import_warnings.push_structured_summary(StructuredWarning::from(
+                WarningDetail::EpubTitleTruncated {
+                    original_len: orig_len,
+                    max_len: MAX_TITLE_CHARS,
+                },
             ));
         }
 
@@ -936,7 +947,9 @@ fn strip_title_repeats(
             let range = range.start + lead..range.end + lead;
             if title_repeat_has_paragraph(&node.blocks, &range) {
                 warnings.push_structured_with(|| {
-                    StructuredWarning::import_title_paragraph_removed(node.title.clone())
+                    StructuredWarning::from(WarningDetail::ImportTitleParagraphRemoved {
+                        title: node.title.clone(),
+                    })
                 });
             }
             remove_title_repeat(&mut node.blocks, range);

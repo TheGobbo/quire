@@ -7,7 +7,7 @@ use super::{
     StagedBatchReplacement,
 };
 use crate::archive::{EditCapacity, json_bytes};
-use crate::diagnostics::StructuredWarning;
+use crate::diagnostics::{StructuredWarning, WarningDetail};
 use crate::edit::EditError;
 use crate::error::SessionError;
 use crate::images::{
@@ -351,7 +351,7 @@ impl QuireSession {
             structured_warnings: Vec::new(),
         };
         if history_dropped {
-            let warning = StructuredWarning::undo_budget_exceeded();
+            let warning = StructuredWarning::from(WarningDetail::UndoBudgetExceeded);
             report.warnings.push(warning.message.clone());
             report.structured_warnings.push(warning);
         }

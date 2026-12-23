@@ -25,7 +25,7 @@ use typst_pdf::PdfOptions;
 use typst_svg::SvgOptions;
 
 use crate::diagnostics::{
-    BookDiagnostics, StructuredWarning, WarningCode, WarningDetail, analyze_document_with_sources,
+    BookDiagnostics, StructuredWarning, WarningDetail, analyze_document_with_sources,
     detect_preview_warnings, edge_art_pages,
 };
 use crate::images::ImageRole;
@@ -231,21 +231,17 @@ fn typst_warning(message: &str, loaded_fonts: &str) -> StructuredWarning {
     if message.ends_with(" was ignored")
         || message.contains("may not occur inside of a paragraph and was ignored")
     {
-        return StructuredWarning::new(
-            WarningCode::DroppedContent,
-            message.to_string(),
-            Some(WarningDetail::DroppedContent {
-                detail: message.to_string(),
-            }),
-        );
+        return StructuredWarning::from(WarningDetail::DroppedContent {
+            detail: message.to_string(),
+        });
     }
     if let Some(rest) = message.strip_prefix("unknown font family:") {
         let requested = rest.trim();
         if !requested.is_empty() {
-            return StructuredWarning::font_fallback(
-                requested.to_string(),
-                loaded_fonts.to_string(),
-            );
+            return StructuredWarning::from(WarningDetail::FontFallback {
+                requested_font: requested.to_string(),
+                loaded_fonts: loaded_fonts.to_string(),
+            });
         }
     }
     StructuredWarning::general(message.to_string())
@@ -296,8 +292,13 @@ pub(crate) fn chapter_leading_warning(
 ) -> Option<StructuredWarning> {
     let (requested, effective) = markup::chapter_leading_pt(layout, node_id);
     // Typst paragraph gaps are emitted to 0.001 pt. Ignore differences within that precision.
-    (requested < effective - 0.001)
-        .then(|| StructuredWarning::chapter_leading_limited(node_id.0, requested, effective))
+    (requested < effective - 0.001).then(|| {
+        StructuredWarning::from(WarningDetail::ChapterLeadingLimited {
+            node_id: node_id.0,
+            requested_pt: requested,
+            effective_pt: effective,
+        })
+    })
 }
 
 /// Post-compile checks for code blocks, running heads and chapter titles.
@@ -339,7 +340,11 @@ fn detect_craft_layout_warnings(
         }
         if let Some(sample) = first_sample {
             out.push(
-                StructuredWarning::running_head_truncated(seen.len(), sample).on_page(first_page),
+                StructuredWarning::from(WarningDetail::RunningHeadTruncated {
+                    count: seen.len(),
+                    sample,
+                })
+                .on_page(first_page),
             );
         }
     }
@@ -1807,9 +1812,9 @@ fn compile_document_with_cache(
             .filter_map(|node| chapter_leading_warning(&book.layout, node.id)),
     );
     if source.blocks.verse_paragraphs > 0 {
-        structured_warnings.push(StructuredWarning::verse_paragraphs_set(
-            source.blocks.verse_paragraphs,
-        ));
+        structured_warnings.push(StructuredWarning::from(WarningDetail::VerseParagraphsSet {
+            count: source.blocks.verse_paragraphs,
+        }));
     }
     push_typst_warnings(&mut structured_warnings, &warned.warnings, fonts);
 
@@ -2978,10 +2983,10 @@ mod tests {
     #[test]
     fn push_typst_warnings_deduplicates_unknown_font_family_against_preflight() {
         let fonts = FontRegistry::new();
-        let mut out = vec![StructuredWarning::font_fallback(
-            "NoSuchBody".into(),
-            String::new(),
-        )];
+        let mut out = vec![StructuredWarning::from(WarningDetail::FontFallback {
+            requested_font: "NoSuchBody".into(),
+            loaded_fonts: String::new(),
+        })];
         let diag = typst::diag::SourceDiagnostic::warning(
             typst::syntax::Span::detached(),
             "unknown font family: nosuchbody",

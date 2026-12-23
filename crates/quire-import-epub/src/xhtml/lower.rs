@@ -30,7 +30,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use quire_core::diagnostics::StructuredWarning;
+use quire_core::diagnostics::{StructuredWarning, WarningDetail};
 use quire_core::importer::ImportError;
 use quire_core::importer::budget::{
     ImportContentBudget, ImportWarningLog, MAX_IMPORT_PATH_BYTES, short_path,
@@ -1624,8 +1624,10 @@ impl Lowerer<'_, '_> {
 
     fn push_complex_css_budget_warning(&mut self) {
         self.warnings
-            .push_structured_summary(StructuredWarning::epub_complex_css_budget_reached(
-                short_path(self.input.source_path).into_owned(),
+            .push_structured_summary(StructuredWarning::from(
+                WarningDetail::EpubComplexCssBudgetReached {
+                    path: short_path(self.input.source_path).into_owned(),
+                },
             ));
     }
 

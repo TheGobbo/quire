@@ -86,32 +86,38 @@ pub(crate) fn mark_warnings(
         warnings.extend(SewingLayout::warning(&spec.sewing_marks, layout.as_ref()));
         if let Some(layout) = layout {
             if spec.sewing_marks.stations == 2 && spec.sewing_marks.tape_width_mm > 0.0 {
-                warnings.push(StructuredWarning::sewing_tape_ignored());
+                warnings.push(StructuredWarning::from(WarningDetail::SewingTapeIgnored));
             }
             if front && spec.collation_marks {
                 let hidden = marks.obscured_collation_steps(spec, &layout, signatures, reprint);
                 if !hidden.is_empty() {
-                    warnings.push(StructuredWarning::collation_marks_obscured(hidden));
+                    warnings.push(StructuredWarning::from(
+                        WarningDetail::CollationMarksObscured { signatures: hidden },
+                    ));
                 }
             }
         }
     }
     if spec.trim_marks && marks.trim_suppressed {
-        warnings.push(StructuredWarning::trim_marks_suppressed());
+        warnings.push(StructuredWarning::from(WarningDetail::TrimMarksSuppressed));
     }
     if front
         && spec.spine_bounds_marks
         && (marks.spine_head_suppressed || marks.spine_tail_suppressed)
     {
-        warnings.push(StructuredWarning::spine_bounds_suppressed(
-            marks.spine_head_suppressed,
-            marks.spine_tail_suppressed,
+        warnings.push(StructuredWarning::from(
+            WarningDetail::SpineBoundsSuppressed {
+                head: marks.spine_head_suppressed,
+                tail: marks.spine_tail_suppressed,
+            },
         ));
     }
     if front && spec.collation_marks && signatures > marks.collation_capacity {
-        warnings.push(StructuredWarning::collation_marks_dense(
-            signatures,
-            marks.collation_capacity,
+        warnings.push(StructuredWarning::from(
+            WarningDetail::CollationMarksDense {
+                signatures,
+                threshold: marks.collation_capacity,
+            },
         ));
     }
 
@@ -119,15 +125,15 @@ pub(crate) fn mark_warnings(
         [false, true].map(|is_back| mark_overhang(spec, is_back, w, h, signatures, reprint));
     let any = |m: &MarkOverhang| m.axes[0] || m.axes[1];
     if let Some(side) = ClipSide::of(any(&front), any(&back)) {
-        warnings.push(StructuredWarning::back_marks_clipped(
+        warnings.push(StructuredWarning::from(WarningDetail::BackMarksClipped {
             side,
-            front.fold || back.fold,
-            front.trim || back.trim,
-            front.sewing || back.sewing,
-            front.spine_bounds || back.spine_bounds,
-            front.collation || back.collation,
-            ImpositionShiftField::reducing(spec, front.axes, back.axes),
-        ));
+            fold: front.fold || back.fold,
+            trim: front.trim || back.trim,
+            sewing: front.sewing || back.sewing,
+            spine_bounds: front.spine_bounds || back.spine_bounds,
+            collation: front.collation || back.collation,
+            fields: ImpositionShiftField::reducing(spec, front.axes, back.axes),
+        }));
     }
     warnings
 }
@@ -388,10 +394,11 @@ pub(super) fn print_preflight<'a>(
                 .and_then(|(page, turned)| page.fit.turn_suggestion(spec, turned));
         }
     }
-    warnings.extend(
-        spec.calibration_turned_from()
-            .map(StructuredWarning::calibration_sheet_turned),
-    );
+    warnings.extend(spec.calibration_turned_from().map(|calibrated_portrait| {
+        StructuredWarning::from(WarningDetail::CalibrationSheetTurned {
+            calibrated_portrait,
+        })
+    }));
     warnings.extend(guides.warning);
     warnings.extend(mark_warnings(
         &guides.spec,
@@ -748,14 +755,14 @@ impl PlacementChecks {
             && let Some(side) = ClipSide::of(e.front != [false; 2], e.back != [false; 2])
         {
             warnings.push(
-                StructuredWarning::back_page_clipped(
+                StructuredWarning::from(WarningDetail::BackPageClipped {
                     side,
-                    e.front[0] || e.back[0],
-                    e.front[1] || e.back[1],
-                    self.edge_hidden.iter().copied().collect(),
-                    ImpositionShiftField::reducing(spec, e.front, e.back),
-                    e.ink_unknown,
-                )
+                    horizontal: e.front[0] || e.back[0],
+                    vertical: e.front[1] || e.back[1],
+                    hidden_signatures: self.edge_hidden.iter().copied().collect(),
+                    fields: ImpositionShiftField::reducing(spec, e.front, e.back),
+                    ink_unknown: e.ink_unknown,
+                })
                 .on_page(Some(e.page)),
             );
         }
@@ -771,11 +778,11 @@ impl PlacementChecks {
         }
         if let Some(spine) = &self.spine {
             if spine.mm > SPINE_THICKNESS_WARNING_MM {
-                warnings.push(StructuredWarning::printed_spine_thick(
-                    spine.mm,
-                    SPINE_THICKNESS_WARNING_MM,
-                    spine.is_pdf,
-                ));
+                warnings.push(StructuredWarning::from(WarningDetail::PrintedSpineThick {
+                    spine_mm: spine.mm,
+                    limit_mm: SPINE_THICKNESS_WARNING_MM,
+                    is_pdf: spine.is_pdf,
+                }));
             }
             if let Some(worst) = self
                 .narrow
@@ -794,7 +801,8 @@ impl PlacementChecks {
             }
         }
         if let Some(page) = self.swapped {
-            warnings.push(StructuredWarning::page_sides_swapped().on_page(Some(page)));
+            warnings
+                .push(StructuredWarning::from(WarningDetail::PageSidesSwapped).on_page(Some(page)));
         }
         warnings
     }
@@ -808,25 +816,20 @@ impl PlacementChecks {
         if spec.scaling_mode != ScalingMode::Original || reduced.fit.scale >= 0.999 {
             return None;
         }
-        let (aw, ah) = spec.cell_available_mm();
-        let warning = if exported {
-            StructuredWarning::pages_scaled_down_impose(
-                reduced.fit.source_mm.0,
-                reduced.fit.source_mm.1,
-                aw,
-                ah,
-                spec.format,
-                reduced.fit.scale * 100.0,
-            )
+        let (page_w, page_h) = reduced.fit.source_mm;
+        let (cell_w, cell_h) = spec.cell_available_mm();
+        let (subject, scale_percent) = if exported {
+            ("source pages", Some(reduced.fit.scale * 100.0))
         } else {
-            StructuredWarning::pages_scaled_down_pdf(
-                reduced.fit.source_mm.0,
-                reduced.fit.source_mm.1,
-                aw,
-                ah,
-                spec.format,
-            )
+            ("PDF page size", None)
         };
+        let warning = StructuredWarning::pages_scaled_down(
+            subject,
+            [page_w, page_h],
+            [cell_w, cell_h],
+            spec.format,
+            scale_percent,
+        );
         Some(warning.on_page(Some(reduced.page)))
     }
 }

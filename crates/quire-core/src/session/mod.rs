@@ -18,7 +18,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 use crate::command::SessionLimitsReport;
-use crate::diagnostics::StructuredWarning;
+use crate::diagnostics::{StructuredWarning, WarningDetail};
 use crate::edit::{ChangeOccurrence, nodes_in_scope};
 use crate::error::SessionError;
 use crate::images::validate_and_decode_image_asset;
@@ -1840,7 +1840,8 @@ impl QuireSession {
             // Strictly bound combined undo + redo asset bytes <= max_undo_asset_bytes.
             if redo_entry.snap.asset_delta.asset_bytes() > self.max_undo_asset_bytes {
                 self.redo_stack.clear();
-                structured_warnings.push(StructuredWarning::undo_budget_exceeded());
+                structured_warnings
+                    .push(StructuredWarning::from(WarningDetail::UndoBudgetExceeded));
             } else {
                 if self.redo_stack.len() == MAX_UNDO_DEPTH {
                     self.redo_stack.pop_front();
@@ -1849,7 +1850,8 @@ impl QuireSession {
                 self.trim_history_budgets();
                 if self.total_history_asset_bytes() > self.max_undo_asset_bytes {
                     self.redo_stack.clear();
-                    structured_warnings.push(StructuredWarning::undo_budget_exceeded());
+                    structured_warnings
+                        .push(StructuredWarning::from(WarningDetail::UndoBudgetExceeded));
                 }
             }
             let warnings = structured_warnings
@@ -1885,7 +1887,8 @@ impl QuireSession {
             let mut structured_warnings = Vec::new();
             if undo_entry.snap.asset_delta.asset_bytes() > self.max_undo_asset_bytes {
                 self.undo_stack.clear();
-                structured_warnings.push(StructuredWarning::undo_budget_exceeded());
+                structured_warnings
+                    .push(StructuredWarning::from(WarningDetail::UndoBudgetExceeded));
             } else {
                 if self.undo_stack.len() == MAX_UNDO_DEPTH {
                     self.undo_stack.pop_front();
@@ -1894,7 +1897,8 @@ impl QuireSession {
                 self.trim_history_budgets();
                 if self.total_history_asset_bytes() > self.max_undo_asset_bytes {
                     self.undo_stack.clear();
-                    structured_warnings.push(StructuredWarning::undo_budget_exceeded());
+                    structured_warnings
+                        .push(StructuredWarning::from(WarningDetail::UndoBudgetExceeded));
                 }
             }
             let warnings = structured_warnings

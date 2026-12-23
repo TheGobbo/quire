@@ -552,13 +552,20 @@ impl<'a> ImpositionJob<'a> {
                     }) => (*signature == requested
                         || additional_signatures.binary_search(&requested).is_ok())
                     .then(|| {
-                        StructuredWarning::empty_signature_pass(requested, *backs_only, Vec::new())
-                            .on_page(warning.page)
+                        StructuredWarning::from(WarningDetail::EmptySignaturePass {
+                            signature: requested,
+                            backs_only: *backs_only,
+                            additional_signatures: Vec::new(),
+                        })
+                        .on_page(warning.page)
                     }),
-                    Some(WarningDetail::BlankSignatureSelection { signatures }) => signatures
-                        .binary_search(&requested)
-                        .is_ok()
-                        .then(|| StructuredWarning::blank_signature_selection(vec![requested])),
+                    Some(WarningDetail::BlankSignatureSelection { signatures }) => {
+                        signatures.binary_search(&requested).is_ok().then(|| {
+                            StructuredWarning::from(WarningDetail::BlankSignatureSelection {
+                                signatures: vec![requested],
+                            })
+                        })
+                    }
                     _ => Some(warning.clone()),
                 }
             })

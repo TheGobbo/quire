@@ -3,7 +3,7 @@ use std::io::Cursor;
 
 use zip::ZipArchive;
 
-use quire_core::diagnostics::StructuredWarning;
+use quire_core::diagnostics::{StructuredWarning, WarningDetail};
 use quire_core::images::sanitize_mime_type;
 use quire_core::importer::ImportError;
 use quire_core::importer::budget::{
@@ -342,9 +342,9 @@ impl ImageImporter<'_, '_> {
                 }
                 None => {
                     import_warnings.push_structured_with(|| {
-                        StructuredWarning::import_malformed_data_image(
-                            short_path(source_path).into_owned(),
-                        )
+                        StructuredWarning::from(WarningDetail::EpubMalformedDataImage {
+                            path: short_path(source_path).into_owned(),
+                        })
                     });
                 }
             }
@@ -360,10 +360,10 @@ impl ImageImporter<'_, '_> {
                 .is_some_and(|p| p.eq_ignore_ascii_case("https://"))
         {
             import_warnings.push_structured_with(|| {
-                StructuredWarning::import_remote_image_omitted(
-                    short_path(source_path).into_owned(),
-                    short_path(trimmed_src).into_owned(),
-                )
+                StructuredWarning::from(WarningDetail::ImportRemoteImageOmitted {
+                    path: short_path(source_path).into_owned(),
+                    url: short_path(trimmed_src).into_owned(),
+                })
             });
             return Ok(());
         }

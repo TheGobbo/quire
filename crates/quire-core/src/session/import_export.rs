@@ -348,9 +348,11 @@ fn push_font_skip_warning(
                 "system fonts excluded",
             ),
         };
-        structured_warnings.push(StructuredWarning::typst_bundle_font_skipped(
-            family_display.to_string(),
-            reason,
+        structured_warnings.push(StructuredWarning::from(
+            WarningDetail::TypstBundleFontSkipped {
+                family: family_display.to_string(),
+                reason,
+            },
         ));
         skipped_families.push((family_display.to_string(), label));
     } else {
@@ -359,9 +361,11 @@ fn push_font_skip_warning(
         } else {
             SystemFontSkipReason::TooLarge
         };
-        structured_warnings.push(StructuredWarning::system_font_not_embedded(
-            family_display.to_string(),
-            reason,
+        structured_warnings.push(StructuredWarning::from(
+            WarningDetail::SystemFontNotEmbedded {
+                family: family_display.to_string(),
+                reason,
+            },
         ));
     }
 }
@@ -599,7 +603,7 @@ impl QuireSession {
                 }
             }
             if history_dropped {
-                let warn = StructuredWarning::undo_budget_exceeded();
+                let warn = StructuredWarning::from(WarningDetail::UndoBudgetExceeded);
                 report.warnings.push(warn.message.clone());
                 report.structured_warnings.push(warn);
             }
@@ -1457,10 +1461,8 @@ impl QuireSession {
         }
         let mut selected = self.select_export_fonts(&families, &configured, options);
         let bytes = pack(&selected.assets())?;
-        selected.warnings.push(StructuredWarning::new(
-            WarningCode::General,
-            "Automatic fallback fonts were omitted to fit the archive size limit. Check font coverage on other devices.".into(),
-            Some(crate::diagnostics::WarningDetail::FallbackFontsNotEmbedded),
+        selected.warnings.push(StructuredWarning::from(
+            crate::diagnostics::WarningDetail::FallbackFontsNotEmbedded,
         ));
         Ok((bytes, selected.warnings))
     }

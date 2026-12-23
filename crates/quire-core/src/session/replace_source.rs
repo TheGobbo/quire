@@ -7,7 +7,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::diagnostics::StructuredWarning;
+use crate::diagnostics::{StructuredWarning, WarningDetail};
 use crate::error::{ErrorReason, SessionError};
 use crate::importer::budget::{ImportContentBudget, ImportWarningLog};
 use crate::importer::zip_io::ZipBudget;
@@ -293,7 +293,7 @@ impl QuireSession {
                 report.structured_warnings.push(warning);
             }
             if history_dropped {
-                let warn = StructuredWarning::undo_budget_exceeded();
+                let warn = StructuredWarning::from(WarningDetail::UndoBudgetExceeded);
                 report.warnings.push(warn.message.clone());
                 report.structured_warnings.push(warn);
             }

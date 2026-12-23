@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 use super::geometry::{MarkBox, MarkLine, SheetMarksGeometry, placed_row_vertical_span};
 use super::{ImpositionSpec, MM_TO_PT, SewingMarkStyle, SewingMarksMode, SewingMarksSpec};
-use crate::diagnostics::StructuredWarning;
+use crate::diagnostics::{StructuredWarning, WarningDetail};
 
 /// The printed positions of sewing stations, measured from the tail of the trimmed spine.
 /// Only interior stations are paired. Their holes straddle the centre by half the tape width.
@@ -61,7 +61,7 @@ impl SewingLayout {
         layout: Option<&Self>,
     ) -> Option<StructuredWarning> {
         (spec.mode != SewingMarksMode::None && layout.is_none())
-            .then(StructuredWarning::sewing_marks_suppressed)
+            .then(|| StructuredWarning::from(WarningDetail::SewingMarksSuppressed))
     }
 
     fn holes(&self) -> impl Iterator<Item = f64> + '_ {

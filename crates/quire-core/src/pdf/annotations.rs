@@ -9,7 +9,7 @@ use super::{
     ImposeError, SourceObjects, non_null_entry, parse_pdf_rect, pdf_number, resolve_int_obj,
     resolve_name_obj,
 };
-use crate::diagnostics::StructuredWarning;
+use crate::diagnostics::{StructuredWarning, WarningDetail};
 use lopdf::{Dictionary, Document, Object, ObjectId, Stream};
 
 #[derive(Default)]
@@ -335,15 +335,19 @@ pub(crate) fn collect_printable_annots(
     }
 
     if missing_ap_count > 0 {
-        warnings.push(StructuredWarning::source_pdf_unflattened_annotations(
-            page_num_1based,
-            missing_ap_count,
+        warnings.push(StructuredWarning::from(
+            WarningDetail::SourcePdfUnflattenedAnnotations {
+                page: page_num_1based,
+                count: missing_ap_count,
+            },
         ));
     }
     if variable_text_count > 0 {
-        warnings.push(StructuredWarning::source_pdf_form_appearance(
-            page_num_1based,
-            variable_text_count,
+        warnings.push(StructuredWarning::from(
+            WarningDetail::SourcePdfFormAppearance {
+                page: page_num_1based,
+                count: variable_text_count,
+            },
         ));
     }
     Appearances(out)

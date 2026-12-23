@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::diagnostics::StructuredWarning;
+use crate::diagnostics::{StructuredWarning, WarningDetail};
 use crate::model::bounds::{BOUNDS, PREVIEW_CALIPER_MAX_MM, PREVIEW_CALIPER_MIN_MM};
 use crate::model::{
     CreepMode, DEFAULT_PAPER_CALIPER_MM, ImpositionFormat, ImpositionSpec, MAX_CREEP_MM,
@@ -1360,7 +1360,11 @@ fn preview_with_source(
     let mut structured_warnings = Vec::new();
     let saved = BOUNDS.imposition.paper_caliper_mm;
     if !(saved.min..=saved.max).contains(&caliper) {
-        structured_warnings.push(StructuredWarning::caliper_preview_only(caliper, &saved));
+        structured_warnings.push(StructuredWarning::from(WarningDetail::CaliperPreviewOnly {
+            caliper_mm: caliper,
+            min_mm: saved.min,
+            max_mm: saved.max,
+        }));
     }
     let plan = match raw_pages {
         Some(total) if total > 0 => {

@@ -1,6 +1,6 @@
 //! Document metadata and per-document CSS from `<html>`, `<head>`, and `<body>`.
 
-use quire_core::diagnostics::StructuredWarning;
+use quire_core::diagnostics::{StructuredWarning, WarningDetail};
 use quire_core::importer::ImportError;
 use quire_core::importer::budget::{ImportContentBudget, ImportWarningLog, short_path};
 use quire_core::importer::postprocess::collapse_ws;
@@ -185,11 +185,12 @@ impl HeadReader<'_, '_> {
             self.budget.meter_complex_css(units);
         }
         if self.budget.take_complex_css_warning() {
-            self.warnings.push_structured_summary(
-                StructuredWarning::epub_complex_css_budget_reached(
-                    short_path(self.source_path).into_owned(),
-                ),
-            );
+            self.warnings
+                .push_structured_summary(StructuredWarning::from(
+                    WarningDetail::EpubComplexCssBudgetReached {
+                        path: short_path(self.source_path).into_owned(),
+                    },
+                ));
         }
     }
 }

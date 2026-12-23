@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::diagnostics::StructuredWarning;
+use crate::diagnostics::{StructuredWarning, WarningDetail};
 use crate::error::SessionError;
 use crate::model::bounds::{DROP_CAP_GAP_DEFAULT_MM, DROP_CAP_LINES_DEFAULT};
 use crate::model::{
@@ -1332,25 +1332,28 @@ fn resolve_preset_asset_ref(
         push_preset_warning(
             warnings,
             omitted_warnings,
-            StructuredWarning::preset_asset_shadowed_by_book(shadowed_id.0, role.to_string()),
+            StructuredWarning::from(WarningDetail::PresetAssetShadowedByBook {
+                asset_id: shadowed_id.0,
+                role: role.to_string(),
+            }),
         );
     } else if same_id_mismatch {
         push_preset_warning(
             warnings,
             omitted_warnings,
-            StructuredWarning::preset_asset_hash_mismatch(
-                asset_ref.asset_id.0.clone(),
-                role.to_string(),
-            ),
+            StructuredWarning::from(WarningDetail::PresetAssetHashMismatch {
+                asset_id: asset_ref.asset_id.0.clone(),
+                role: role.to_string(),
+            }),
         );
     } else {
         push_preset_warning(
             warnings,
             omitted_warnings,
-            StructuredWarning::preset_asset_not_loaded(
-                asset_ref.asset_id.0.clone(),
-                role.to_string(),
-            ),
+            StructuredWarning::from(WarningDetail::PresetAssetNotLoaded {
+                asset_id: asset_ref.asset_id.0.clone(),
+                role: role.to_string(),
+            }),
         );
     }
     None
@@ -1638,17 +1641,15 @@ fn decode_recipe(json: &str, is_pdf: bool) -> Result<PresetInspection, SessionEr
     let preset = preset?;
     let mut structured_warnings = Vec::new();
     if preset.schema_version > PRESET_SCHEMA_VERSION {
-        structured_warnings.push(StructuredWarning::preset_newer_version(
-            preset.schema_version,
-            PRESET_SCHEMA_VERSION,
-        ));
+        structured_warnings.push(StructuredWarning::from(WarningDetail::PresetNewerVersion {
+            schema_version: preset.schema_version,
+            supported_version: PRESET_SCHEMA_VERSION,
+        }));
     }
     // At most one warning per enum field. The potentially long asset list is capped on Apply.
-    structured_warnings.extend(
-        unknown
-            .into_iter()
-            .map(|(field, value)| StructuredWarning::preset_unknown_enum_value(field, value)),
-    );
+    structured_warnings.extend(unknown.into_iter().map(|(field, value)| {
+        StructuredWarning::from(WarningDetail::PresetUnknownEnumValue { field, value })
+    }));
     Ok(PresetInspection {
         preset,
         kept: Vec::new(),
@@ -1751,7 +1752,7 @@ pub(crate) fn prepare_preset_application(
         push_preset_warning(
             &mut structured_warnings,
             &mut omitted_warnings,
-            StructuredWarning::preset_pdf_typography_skipped(),
+            StructuredWarning::from(WarningDetail::PresetPdfTypographySkipped),
         );
     } else {
         // An explicitly blank body font inherits the default without a missing-font warning.
@@ -1814,7 +1815,9 @@ pub(crate) fn prepare_preset_application(
                 push_preset_warning(
                     &mut structured_warnings,
                     &mut omitted_warnings,
-                    StructuredWarning::preset_font_not_loaded(family.to_string()),
+                    StructuredWarning::from(WarningDetail::PresetFontNotLoaded {
+                        font_family: family.to_string(),
+                    }),
                 );
             }
         };
@@ -1882,7 +1885,11 @@ pub(crate) fn prepare_preset_application(
     }
 
     if omitted_warnings > 0 {
-        structured_warnings.push(StructuredWarning::preset_warnings_omitted(omitted_warnings));
+        structured_warnings.push(StructuredWarning::from(
+            WarningDetail::PresetWarningsOmitted {
+                count: omitted_warnings,
+            },
+        ));
     }
 
     // Report only volumes whose settings differ; an empty list means the apply is a no-op.

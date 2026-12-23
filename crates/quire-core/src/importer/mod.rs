@@ -22,7 +22,7 @@ use crate::error::{ErrorReason, SessionError};
 
 use crate::model::{PageDirection, Work};
 use crate::pdf::is_pdf_bytes;
-use crate::warning_classify::StructuredWarning;
+use crate::warning_classify::{StructuredWarning, WarningDetail};
 
 use budget::{ImportContentBudget, ImportWarningLog};
 use zip_io::{
@@ -184,7 +184,9 @@ pub trait Importer: Send + Sync {
 /// right all the same ([`Work::starts_right_to_left`]), in every format.
 pub fn report_binding_conflict(work: &Work, warnings: &mut ImportWarningLog) {
     if work.starts_right_to_left() && work.source_page_direction == Some(PageDirection::Ltr) {
-        warnings.push_structured_summary(StructuredWarning::import_rtl_direction_conflict());
+        warnings.push_structured_summary(StructuredWarning::from(
+            WarningDetail::EpubRtlDirectionConflict,
+        ));
     }
 }
 

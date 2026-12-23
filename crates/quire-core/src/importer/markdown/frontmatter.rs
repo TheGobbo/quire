@@ -1,7 +1,7 @@
 use crate::importer::ImportContext;
 use crate::importer::postprocess::collapse_title_ws;
 use crate::model::PageDirection;
-use crate::warning_classify::StructuredWarning;
+use crate::warning_classify::{StructuredWarning, WarningDetail};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum MdDirection {
@@ -124,7 +124,9 @@ pub(super) fn parse_frontmatter(
         .position(|l| matches!(l.trim_end(), "---" | "..."))
     else {
         ctx.warnings
-            .push_structured_summary(StructuredWarning::markdown_malformed_frontmatter());
+            .push_structured_summary(StructuredWarning::from(
+                WarningDetail::MarkdownMalformedFrontmatter,
+            ));
         return (Frontmatter::default(), 0);
     };
     let fm_lines = &lines[1..1 + close_rel];
@@ -166,9 +168,10 @@ pub(super) fn parse_frontmatter(
         if let Some(item_raw) = trimmed.strip_prefix("- ") {
             let Some(ref key) = active_list_key else {
                 if !saw_blank_outside_scalar || saw_known_meta_key {
-                    ctx.warnings.push_structured_summary(
-                        StructuredWarning::markdown_malformed_frontmatter(),
-                    );
+                    ctx.warnings
+                        .push_structured_summary(StructuredWarning::from(
+                            WarningDetail::MarkdownMalformedFrontmatter,
+                        ));
                 }
                 return (Frontmatter::default(), 0);
             };
@@ -185,7 +188,9 @@ pub(super) fn parse_frontmatter(
         let Some((key_raw, val_raw)) = trimmed.split_once(':') else {
             if !saw_blank_outside_scalar || saw_known_meta_key {
                 ctx.warnings
-                    .push_structured_summary(StructuredWarning::markdown_malformed_frontmatter());
+                    .push_structured_summary(StructuredWarning::from(
+                        WarningDetail::MarkdownMalformedFrontmatter,
+                    ));
             }
             return (Frontmatter::default(), 0);
         };
@@ -197,7 +202,9 @@ pub(super) fn parse_frontmatter(
         {
             if !saw_blank_outside_scalar || saw_known_meta_key {
                 ctx.warnings
-                    .push_structured_summary(StructuredWarning::markdown_malformed_frontmatter());
+                    .push_structured_summary(StructuredWarning::from(
+                        WarningDetail::MarkdownMalformedFrontmatter,
+                    ));
             }
             return (Frontmatter::default(), 0);
         }

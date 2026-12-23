@@ -1,4 +1,4 @@
-use crate::diagnostics::StructuredWarning;
+use crate::diagnostics::{StructuredWarning, WarningDetail};
 use crate::model::{Inline, is_unspaced_cjk, normalize_inlines};
 
 pub(super) fn plain_text_of_inlines(inlines: &[Inline]) -> String {
@@ -576,19 +576,23 @@ pub(super) fn splice_inlines_preserving_structure(
     let mut warnings = Vec::new();
     if plain_text_of_inlines(&current) != new_text {
         *inlines = vec![Inline::Text(new_text.to_string())];
-        warnings.push(StructuredWarning::edit_fallback_plain());
+        warnings.push(StructuredWarning::from(WarningDetail::EditFallbackPlain));
     } else {
         *inlines = current;
         if loss.lost_ruby > 0 {
-            warnings.push(StructuredWarning::edit_lost_ruby(loss.lost_ruby));
+            warnings.push(StructuredWarning::from(WarningDetail::EditLostRuby {
+                count: loss.lost_ruby,
+            }));
         }
         if loss.lost_footnotes > 0 {
-            warnings.push(StructuredWarning::edit_lost_footnotes(loss.lost_footnotes));
+            warnings.push(StructuredWarning::from(WarningDetail::EditLostFootnotes {
+                count: loss.lost_footnotes,
+            }));
         }
         if loss.lost_formatting > 0 {
-            warnings.push(StructuredWarning::edit_lost_formatting(
-                loss.lost_formatting,
-            ));
+            warnings.push(StructuredWarning::from(WarningDetail::EditLostFormatting {
+                count: loss.lost_formatting,
+            }));
         }
     }
     warnings

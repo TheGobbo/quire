@@ -24,7 +24,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::diagnostics::{BookDiagnostics, SpecialPageKind, StructuredWarning};
+use crate::diagnostics::{BookDiagnostics, SpecialPageKind, StructuredWarning, WarningDetail};
 use crate::error::SpecError;
 use crate::images::asset_loads;
 use crate::impose::{SignaturePlan, plan_signatures_for_document};
@@ -441,7 +441,8 @@ fn split_added_pages_warning(
         removed += old.saturating_sub(new);
         added += new.saturating_sub(old);
     }
-    (removed > 0 || added > 0).then(|| StructuredWarning::split_added_pages_changed(removed, added))
+    (removed > 0 || added > 0)
+        .then(|| StructuredWarning::from(WarningDetail::SplitAddedPagesChanged { removed, added }))
 }
 
 /// Validates and constructs draft physical volumes from explicit split specs.
@@ -2484,11 +2485,13 @@ fn plan_auto_splits_from_table(
                 if split.len() > 1
                     && let Some((_, cname)) = unit_key
                 {
-                    container_warnings.push(StructuredWarning::split_container_exceeded(
-                        cname,
-                        unit_pages.round() as usize,
-                        target_pages,
-                        split.len(),
+                    container_warnings.push(StructuredWarning::from(
+                        WarningDetail::SplitContainerExceeded {
+                            container_title: cname,
+                            estimated_pages: unit_pages.round() as usize,
+                            target_pages,
+                            volume_count: split.len(),
+                        },
                     ));
                 }
                 chunks.extend(split);
@@ -2621,17 +2624,23 @@ fn estimate_volume_from_table(
 
     let mut structured_warnings = Vec::new();
     if spine_mm > crate::policy::SPINE_THICKNESS_WARNING_MM {
-        structured_warnings.push(StructuredWarning::printed_spine_thick(
+        structured_warnings.push(StructuredWarning::from(WarningDetail::PrintedSpineThick {
             spine_mm,
-            crate::policy::SPINE_THICKNESS_WARNING_MM,
-            false,
-        ));
+            limit_mm: crate::policy::SPINE_THICKNESS_WARNING_MM,
+            is_pdf: false,
+        }));
     }
     if let Some((max_words, max_pages)) = compile_limits
         && (words > max_words || est_pages > max_pages)
     {
-        structured_warnings.push(StructuredWarning::split_compile_limit_exceeded(
-            vol.id, est_pages, words, max_pages, max_words,
+        structured_warnings.push(StructuredWarning::from(
+            WarningDetail::SplitCompileLimitExceeded {
+                volume_id: vol.id,
+                estimated_pages: est_pages,
+                words,
+                max_pages,
+                max_words,
+            },
         ));
     }
     let warnings = structured_warnings
@@ -2880,11 +2889,11 @@ pub(crate) fn preview_auto_splits_from_table_with_exclusions(
     let overshoot_limit = ((target_pages as f64) * 1.35).ceil() as usize;
     for est in &mut report.volumes {
         if est.estimated_pages > overshoot_limit {
-            let sw = StructuredWarning::split_volume_overshoot(
-                est.volume_id,
-                est.estimated_pages,
+            let sw = StructuredWarning::from(WarningDetail::SplitVolumeOvershoot {
+                volume_id: est.volume_id,
+                estimated_pages: est.estimated_pages,
                 target_pages,
-            );
+            });
             est.warnings.push(sw.message.clone());
             est.structured_warnings.push(sw.clone());
             suggestion_structured_warnings.push(sw);
@@ -3034,11 +3043,11 @@ pub(crate) fn auto_split_physical_books_with_exclusions(
     let overshoot_limit = ((target_pages as f64) * 1.35).ceil() as usize;
     for est in &mut estimates {
         if est.estimated_pages > overshoot_limit {
-            let sw = StructuredWarning::split_volume_overshoot(
-                est.volume_id,
-                est.estimated_pages,
+            let sw = StructuredWarning::from(WarningDetail::SplitVolumeOvershoot {
+                volume_id: est.volume_id,
+                estimated_pages: est.estimated_pages,
                 target_pages,
-            );
+            });
             est.warnings.push(sw.message.clone());
             est.structured_warnings.push(sw);
         }
@@ -3076,11 +3085,11 @@ pub(crate) fn summarize_volumes_counted(
                 let mut warnings = Vec::new();
                 let mut structured_warnings = Vec::new();
                 if spine_mm > crate::policy::SPINE_THICKNESS_WARNING_MM {
-                    let sw = StructuredWarning::printed_spine_thick(
+                    let sw = StructuredWarning::from(WarningDetail::PrintedSpineThick {
                         spine_mm,
-                        crate::policy::SPINE_THICKNESS_WARNING_MM,
-                        true,
-                    );
+                        limit_mm: crate::policy::SPINE_THICKNESS_WARNING_MM,
+                        is_pdf: true,
+                    });
                     warnings.push(sw.message.clone());
                     structured_warnings.push(sw);
                 }
@@ -3139,11 +3148,11 @@ pub(crate) fn summarize_volumes_counted(
                     let mut warnings = Vec::new();
                     let mut structured_warnings = Vec::new();
                     if spine_mm > crate::policy::SPINE_THICKNESS_WARNING_MM {
-                        let sw = StructuredWarning::printed_spine_thick(
+                        let sw = StructuredWarning::from(WarningDetail::PrintedSpineThick {
                             spine_mm,
-                            crate::policy::SPINE_THICKNESS_WARNING_MM,
-                            false,
-                        );
+                            limit_mm: crate::policy::SPINE_THICKNESS_WARNING_MM,
+                            is_pdf: false,
+                        });
                         warnings.push(sw.message.clone());
                         structured_warnings.push(sw);
                     }

@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use crate::importer::ImportError;
 pub use crate::model::count_inline_words;
 use crate::model::{Inline, count_script_words};
-use crate::warning_classify::StructuredWarning;
+use crate::warning_classify::{StructuredWarning, WarningDetail};
 
 pub use crate::policy::MAX_IMPORT_NODES;
 /// Maximum structural blocks (paragraphs, headings, list items, table rows, images, etc.).
@@ -202,8 +202,10 @@ impl ImportWarningLog {
     pub fn into_structured_vec(self) -> Vec<StructuredWarning> {
         let mut out: Vec<StructuredWarning> = self.entries.into_iter().map(|(w, _)| w).collect();
         if self.omitted_count > 0 {
-            out.push(StructuredWarning::import_warnings_omitted(
-                self.omitted_count,
+            out.push(StructuredWarning::from(
+                WarningDetail::EpubWarningsOmitted {
+                    count: self.omitted_count,
+                },
             ));
         }
         out

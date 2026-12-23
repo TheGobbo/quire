@@ -5,7 +5,7 @@ use base64::Engine as _;
 use unicode_normalization::UnicodeNormalization;
 use zip::ZipArchive;
 
-use crate::diagnostics::StructuredWarning;
+use crate::diagnostics::{StructuredWarning, WarningDetail};
 use crate::images::{
     ImageIntrinsicDims, MAX_IMAGE_ASSET_BYTES, manuscript_image, sanitize_mime_essence,
     sanitize_mime_type,
@@ -551,7 +551,9 @@ impl ZipIndex {
                 && warned_dups.insert(norm_nfc.clone())
             {
                 warnings.push_structured_with(|| {
-                    StructuredWarning::archive_duplicate_entry(short_path(&owned).into_owned())
+                    StructuredWarning::from(WarningDetail::ArchiveDuplicateEntry {
+                        entry: short_path(&owned).into_owned(),
+                    })
                 });
             }
             by_nfc.insert(norm_nfc, owned);
@@ -718,7 +720,9 @@ pub fn decode_xml_bytes(raw: &[u8], path: &str, warnings: &mut ImportWarningLog)
     }
     // 4) Non-UTF-8 legacy single-byte encoding (Latin-1 / Windows-1252) -> decode cleanly + warn
     warnings.push_structured_with(|| {
-        StructuredWarning::import_legacy_encoding(short_path(path).into_owned())
+        StructuredWarning::from(WarningDetail::EpubLegacyEncoding {
+            path: short_path(path).into_owned(),
+        })
     });
     decode_windows_1252(body)
 }

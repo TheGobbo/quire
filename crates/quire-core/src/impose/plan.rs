@@ -1,5 +1,5 @@
 use super::packing::plan_pages;
-use crate::diagnostics::{PageRangeErrorKind, StructuredWarning};
+use crate::diagnostics::{PageRangeErrorKind, StructuredWarning, WarningDetail};
 use crate::error::{RangeUnit, RangeViolation, SpecError};
 use crate::model::{
     DuplexMode, ImpositionSpec, MAX_PAGE_RANGE_PAGES, ParsedPageRange, PhysicalBook, RangeLimit,
@@ -174,7 +174,7 @@ pub(crate) fn imposition_plan_structured_warnings(
         return warnings;
     }
     if !spec.printer_checked {
-        warnings.push(StructuredWarning::printer_not_checked());
+        warnings.push(StructuredWarning::from(WarningDetail::PrinterNotChecked));
     }
     let blank_pages: std::collections::HashSet<_> = blank_pages.iter().copied().collect();
     let mut only_blank = false;
@@ -192,9 +192,11 @@ pub(crate) fn imposition_plan_structured_warnings(
             }
         }
         if !duplicates.is_empty() {
-            warnings.push(StructuredWarning::page_range_duplicates(
-                selected_indices.len() - seen.len(),
-                duplicates,
+            warnings.push(StructuredWarning::from(
+                WarningDetail::PageRangeDuplicates {
+                    duplicate_count: selected_indices.len() - seen.len(),
+                    sample_pages: duplicates,
+                },
             ));
         }
         // A saved range can remain valid after a book grows, leaving out
@@ -205,12 +207,12 @@ pub(crate) fn imposition_plan_structured_warnings(
             && seen.len() <= blank_pages.len()
             && seen.iter().all(|idx| blank_pages.contains(&(idx + 1)));
         if seen.len() < total_pages || reordered || only_blank {
-            warnings.push(StructuredWarning::page_range_selection(
-                seen.len(),
+            warnings.push(StructuredWarning::from(WarningDetail::PageRangeSelection {
+                selected_pages: seen.len(),
                 total_pages,
                 reordered,
                 only_blank,
-            ));
+            }));
         }
     } else if let Err(warning) = source_page_indices(total_pages, spec) {
         warnings.push(*warning);
@@ -219,23 +221,30 @@ pub(crate) fn imposition_plan_structured_warnings(
         let requested: usize = custom.iter().sum();
         let min_needed = plan.minimum_sheets;
         if requested < min_needed {
-            warnings.push(StructuredWarning::custom_signatures_short(
-                requested, min_needed,
+            warnings.push(StructuredWarning::from(
+                WarningDetail::CustomSignaturesShort {
+                    requested_sheets: requested,
+                    needed_sheets: min_needed,
+                },
             ));
         } else if requested > min_needed {
             let extra = requested - min_needed;
-            warnings.push(StructuredWarning::custom_signatures_extra(
-                requested,
-                extra,
-                extra * plan.pages_per_sheet,
-                min_needed,
+            warnings.push(StructuredWarning::from(
+                WarningDetail::CustomSignaturesExtra {
+                    requested_sheets: requested,
+                    extra_sheets: extra,
+                    extra_blank_pages: extra * plan.pages_per_sheet,
+                    needed_sheets: min_needed,
+                },
             ));
         }
     } else if spec.uniform_signatures && plan.total_sheets > plan.minimum_sheets {
         let extra = plan.total_sheets - plan.minimum_sheets;
-        warnings.push(StructuredWarning::uniform_signature_padding(
-            extra,
-            extra * plan.pages_per_sheet,
+        warnings.push(StructuredWarning::from(
+            WarningDetail::UniformSignaturePadding {
+                extra_sheets: extra,
+                extra_blank_pages: extra * plan.pages_per_sheet,
+            },
         ));
     }
     if !only_blank {
@@ -300,13 +309,18 @@ fn warn_empty_signatures(
         }
     }
     if !blank.is_empty() {
-        warnings.push(StructuredWarning::blank_signature_selection(blank));
+        warnings.push(StructuredWarning::from(
+            WarningDetail::BlankSignatureSelection { signatures: blank },
+        ));
     }
     if let (Some(backs_only), Some((&first, additional))) =
         (single_pass, empty_passes.split_first())
     {
-        let notice =
-            StructuredWarning::empty_signature_pass(first, backs_only, additional.to_vec());
+        let notice = StructuredWarning::from(WarningDetail::EmptySignaturePass {
+            signature: first,
+            backs_only,
+            additional_signatures: additional.to_vec(),
+        });
         warnings.push(if additional.is_empty() {
             notice.on_page(anchor)
         } else {

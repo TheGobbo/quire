@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use crate::diagnostics::StructuredWarning;
+use crate::diagnostics::{StructuredWarning, WarningDetail};
 use crate::images::{ImageRole, plate_frame_mm_with_caption, prints_ornament};
 use crate::model::{
     AddedPageKind, AssetId, Block, Caption, ChapterNumbers, DropCapStyle, ImagePlacement,
@@ -65,10 +65,10 @@ impl MissingGlyphTracker {
             .map(|c| format!("'{c}' (U+{:04X})", *c as u32))
             .collect::<Vec<_>>()
             .join(", ");
-        Some(StructuredWarning::missing_glyphs(
-            self.missing_total,
+        Some(StructuredWarning::from(WarningDetail::MissingGlyphs {
+            distinct_count: self.missing_total,
             samples,
-        ))
+        }))
     }
 }
 
@@ -118,10 +118,12 @@ impl<'a> FamilyGlyphTracker<'a> {
             return None;
         }
         let samples = self.format_samples();
-        Some(StructuredWarning::chapter_heading_font_missing_glyphs(
-            self.font_family.to_string(),
-            self.missing_total,
-            samples,
+        Some(StructuredWarning::from(
+            WarningDetail::ChapterHeadingFontMissingGlyphs {
+                font_family: self.font_family.to_string(),
+                count: self.missing_total,
+                samples,
+            },
         ))
     }
 
@@ -130,10 +132,12 @@ impl<'a> FamilyGlyphTracker<'a> {
             return None;
         }
         let samples = self.format_samples();
-        Some(StructuredWarning::monospace_font_missing_glyphs(
-            self.font_family.to_string(),
-            self.missing_total,
-            samples,
+        Some(StructuredWarning::from(
+            WarningDetail::MonospaceFontMissingGlyphs {
+                font_family: self.font_family.to_string(),
+                count: self.missing_total,
+                samples,
+            },
         ))
     }
 }
@@ -146,10 +150,10 @@ fn push_missing_body_font_warning(
     let body_family = layout.font_family.trim();
     let has_body_family = fonts.has_family(body_family);
     if !has_body_family {
-        out.push(StructuredWarning::font_fallback(
-            body_family.to_string(),
-            fonts.families().join(", "),
-        ));
+        out.push(StructuredWarning::from(WarningDetail::FontFallback {
+            requested_font: body_family.to_string(),
+            loaded_fonts: fonts.families().join(", "),
+        }));
     }
     has_body_family
 }
@@ -176,8 +180,8 @@ pub(super) fn push_ornament_warning(
             .get(ornament.asset)
             .is_some_and(|pa| pa.faded_vpath(opacity).is_none())
     {
-        out.push(StructuredWarning::heading_ornament_not_faded(
-            role, asset_id,
+        out.push(StructuredWarning::from(
+            WarningDetail::HeadingOrnamentNotFaded { role, asset_id },
         ));
     }
 }
@@ -259,8 +263,10 @@ pub(super) fn collect_divider_warnings(
             .filter(|s| !s.is_empty())
     {
         if !fonts.has_family(hf) {
-            out.push(StructuredWarning::chapter_heading_font_fallback(
-                hf.to_string(),
+            out.push(StructuredWarning::from(
+                WarningDetail::ChapterHeadingFontFallback {
+                    requested_font: hf.to_string(),
+                },
             ));
         } else {
             let mut heading_glyphs = FamilyGlyphTracker::new(hf);
@@ -395,8 +401,10 @@ pub(super) fn collect_content_warnings(
         .filter(|s| !s.is_empty())
     {
         if !fonts.has_family(hf) {
-            out.push(StructuredWarning::chapter_heading_font_fallback(
-                hf.to_string(),
+            out.push(StructuredWarning::from(
+                WarningDetail::ChapterHeadingFontFallback {
+                    requested_font: hf.to_string(),
+                },
             ));
         } else {
             heading_glyphs = Some(FamilyGlyphTracker::new(hf));
@@ -409,8 +417,10 @@ pub(super) fn collect_content_warnings(
     {
         let dc_trimmed = dc_font.trim();
         if !dc_trimmed.is_empty() && !fonts.has_family(dc_trimmed) {
-            out.push(StructuredWarning::drop_cap_font_fallback(
-                dc_trimmed.to_string(),
+            out.push(StructuredWarning::from(
+                WarningDetail::DropCapFontFallback {
+                    requested_font: dc_trimmed.to_string(),
+                },
             ));
         }
     }
@@ -547,8 +557,10 @@ pub(super) fn collect_content_warnings(
                             let (_, overflows) =
                                 plate_frame_mm_with_caption(self.layout, s.plate_fit, Some(&plain));
                             if overflows && self.warned_plate_captions.insert(asset_id.clone()) {
-                                self.warnings.push(StructuredWarning::plate_caption_long(
-                                    asset_id.0.clone(),
+                                self.warnings.push(StructuredWarning::from(
+                                    WarningDetail::PlateCaptionLong {
+                                        asset_id: asset_id.0.clone(),
+                                    },
                                 ));
                             }
                         }
@@ -570,10 +582,11 @@ pub(super) fn collect_content_warnings(
                                 || spec.brightness.abs() > 1e-3)
                             && self.warned_svgs.insert(asset_id.clone())
                         {
-                            self.warnings
-                                .push(StructuredWarning::svg_ignores_raster_settings(
-                                    asset_id.0.clone(),
-                                ));
+                            self.warnings.push(StructuredWarning::from(
+                                WarningDetail::SvgIgnoresRasterSettings {
+                                    asset_id: asset_id.0.clone(),
+                                },
+                            ));
                         }
                         idx += if consumed_caption { 2 } else { 1 };
                         continue;
@@ -708,12 +721,14 @@ pub(super) fn collect_content_warnings(
     }
     let mut out = scan.warnings;
     if has_body_family && scan.body_alpha_total > 0 && !scan.body_family_covered_any {
-        out.push(StructuredWarning::body_font_no_coverage(
-            body_family.to_string(),
-        ));
+        out.push(StructuredWarning::from(WarningDetail::BodyFontNoCoverage {
+            font_family: body_family.to_string(),
+        }));
     }
     if skipped_cursive_drop_cap {
-        out.push(StructuredWarning::drop_cap_cursive_skipped());
+        out.push(StructuredWarning::from(
+            WarningDetail::DropCapCursiveSkipped,
+        ));
     }
     // Emit an explicit informational note whenever small caps are synthesized because the chosen
     // loaded font lacks an OpenType `smcp` feature.
@@ -725,7 +740,9 @@ pub(super) fn collect_content_warnings(
                 .any(|f| f.eq_ignore_ascii_case(fam))
             {
                 drawn_sc_families.push(fam.to_string());
-                out.push(StructuredWarning::drawn_small_caps(fam.to_string()));
+                out.push(StructuredWarning::from(WarningDetail::DrawnSmallCaps {
+                    font_family: fam.to_string(),
+                }));
             }
         };
         let eff_heading_family = layout
@@ -755,19 +772,23 @@ pub(super) fn collect_content_warnings(
         && scan.rtl_letters >= 50
         && scan.rtl_letters > scan.ltr_letters.saturating_mul(4)
     {
-        out.push(StructuredWarning::body_script_direction_mismatch(
-            true,
-            scan.rtl_letters,
-            scan.ltr_letters,
+        out.push(StructuredWarning::from(
+            WarningDetail::BodyScriptDirectionMismatch {
+                rtl_text: true,
+                rtl_letters: scan.rtl_letters,
+                ltr_letters: scan.ltr_letters,
+            },
         ));
     } else if layout.text_direction == TextDirection::Rtl
         && scan.ltr_letters >= 50
         && scan.ltr_letters > scan.rtl_letters.saturating_mul(4)
     {
-        out.push(StructuredWarning::body_script_direction_mismatch(
-            false,
-            scan.rtl_letters,
-            scan.ltr_letters,
+        out.push(StructuredWarning::from(
+            WarningDetail::BodyScriptDirectionMismatch {
+                rtl_text: false,
+                rtl_letters: scan.rtl_letters,
+                ltr_letters: scan.ltr_letters,
+            },
         ));
     }
 
@@ -779,20 +800,24 @@ pub(super) fn collect_content_warnings(
         && layout.page_direction == PageDirection::Ltr
         && layout.text_direction == TextDirection::Ltr
     {
-        out.push(StructuredWarning::book_cjk_default_ltr(
-            eff_lang.to_string(),
-        ));
+        out.push(StructuredWarning::from(WarningDetail::BookCjkDefaultLtr {
+            lang: eff_lang.to_string(),
+        }));
     }
     if has_body_family && scan.uses_bold && !fonts.family_has_bold(body_family) {
-        out.push(StructuredWarning::font_missing_style_face(
-            body_family.to_string(),
-            false,
+        out.push(StructuredWarning::from(
+            WarningDetail::FontMissingStyleFace {
+                font_family: body_family.to_string(),
+                italic: false,
+            },
         ));
     }
     if has_body_family && scan.uses_italic && !fonts.family_has_italic(body_family) {
-        out.push(StructuredWarning::font_missing_style_face(
-            body_family.to_string(),
-            true,
+        out.push(StructuredWarning::from(
+            WarningDetail::FontMissingStyleFace {
+                font_family: body_family.to_string(),
+                italic: true,
+            },
         ));
     }
     if let Some(warning) = heading_glyphs.and_then(FamilyGlyphTracker::into_heading_warning) {

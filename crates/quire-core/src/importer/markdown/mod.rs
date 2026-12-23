@@ -22,7 +22,7 @@ use crate::model::{
 };
 use crate::pdf::is_pdf_bytes;
 use crate::policy::{MAX_TITLE_CHARS, truncate_title};
-use crate::warning_classify::StructuredWarning;
+use crate::warning_classify::{StructuredWarning, WarningDetail};
 
 use blocks::prescan_footnotes;
 use frontmatter::{MdDirection, MdStructureHint, parse_frontmatter};
@@ -213,29 +213,35 @@ fn import_markdown_bytes(
     if let Some((truncated, orig_len)) = truncate_title(&work_title) {
         work_title = truncated;
         ctx.warnings
-            .push_structured_summary(StructuredWarning::import_title_truncated(
-                orig_len,
-                MAX_TITLE_CHARS,
-            ));
+            .push_structured_summary(StructuredWarning::from(WarningDetail::EpubTitleTruncated {
+                original_len: orig_len,
+                max_len: MAX_TITLE_CHARS,
+            }));
     }
 
     // 5. Emit deduplicated summary diagnostics for stripped/flattened constructs & structure.
     if state.stats.links_stripped > 0 {
         ctx.warnings
-            .push_structured_summary(StructuredWarning::markdown_links_stripped(
-                state.stats.links_stripped,
+            .push_structured_summary(StructuredWarning::from(
+                WarningDetail::MarkdownLinksStripped {
+                    count: state.stats.links_stripped,
+                },
             ));
     }
     if state.stats.nested_lists_flattened > 0 {
         ctx.warnings
-            .push_structured_summary(StructuredWarning::markdown_nested_lists_flattened(
-                state.stats.nested_lists_flattened,
+            .push_structured_summary(StructuredWarning::from(
+                WarningDetail::MarkdownNestedListsFlattened {
+                    count: state.stats.nested_lists_flattened,
+                },
             ));
     }
     if state.stats.strikethrough_flattened > 0 {
         ctx.warnings
-            .push_structured_summary(StructuredWarning::markdown_strikethrough_flattened(
-                state.stats.strikethrough_flattened,
+            .push_structured_summary(StructuredWarning::from(
+                WarningDetail::MarkdownStrikethroughFlattened {
+                    count: state.stats.strikethrough_flattened,
+                },
             ));
     }
     if state.stats.unsupported_markup_count > 0 {

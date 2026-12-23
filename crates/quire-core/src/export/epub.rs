@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
 use crate::archive::MAX_ARCHIVE_TOTAL_BYTES;
-use crate::diagnostics::StructuredWarning;
+use crate::diagnostics::{StructuredWarning, WarningDetail};
 use crate::error::SessionError;
 use crate::model::{
     AssetId, Inline, NodeId, NodeKind, PageDirection, Project, SourceWritingMode, TextAlign, Work,
@@ -1087,8 +1087,10 @@ fn export_epub_with_budget(
 
     let mut structured_warnings = Vec::new();
     if ctx.hidden_images_omitted > 0 {
-        structured_warnings.push(StructuredWarning::export_hidden_images_omitted(
-            ctx.hidden_images_omitted,
+        structured_warnings.push(StructuredWarning::from(
+            WarningDetail::ExportHiddenImagesOmitted {
+                count: ctx.hidden_images_omitted,
+            },
         ));
     }
     structured_warnings.extend(ctx.omitted_asset_warnings);

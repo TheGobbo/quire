@@ -14,7 +14,7 @@ use std::collections::{HashMap, HashSet};
 
 use quick_xml::escape::unescape;
 
-use quire_core::diagnostics::StructuredWarning;
+use quire_core::diagnostics::{StructuredWarning, WarningDetail};
 use quire_core::importer::ImportError;
 use quire_core::importer::budget::{ImportContentBudget, ImportWarningLog};
 use quire_core::importer::outline::{OutlineItem, split_heading_title_and_footnotes};
@@ -151,7 +151,9 @@ pub(crate) fn strip_duplicate_leading_headings(
         if let Some(range) = duplicate_leading_heading_range(&pn.blocks, &pn.title) {
             if title_repeat_has_paragraph(&pn.blocks, &range) {
                 warnings.push_structured_with(|| {
-                    StructuredWarning::import_title_paragraph_removed(pn.title.clone())
+                    StructuredWarning::from(WarningDetail::ImportTitleParagraphRemoved {
+                        title: pn.title.clone(),
+                    })
                 });
             }
             let mut prev = range.start.min(pn.align_origins.len());

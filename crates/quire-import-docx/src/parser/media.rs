@@ -4,7 +4,7 @@ use std::io::Read;
 use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
 
-use quire_core::diagnostics::StructuredWarning;
+use quire_core::diagnostics::{StructuredWarning, WarningDetail};
 use quire_core::images::{
     ImageRejection, MAX_IMAGE_ASSET_BYTES, probe_image_intrinsic_dims, sanitize_mime_type,
 };
@@ -104,7 +104,10 @@ impl<R: Read + std::io::Seek> DocxParseContext<'_, R> {
                     let path_s = short_path(self.part_path).into_owned();
                     let url_s = short_path(url).into_owned();
                     self.picture_warnings().push_structured_with(|| {
-                        StructuredWarning::import_remote_image_omitted(path_s, url_s)
+                        StructuredWarning::from(WarningDetail::ImportRemoteImageOmitted {
+                            path: path_s,
+                            url: url_s,
+                        })
                     });
                 }
                 return Ok(None);
@@ -124,7 +127,10 @@ impl<R: Read + std::io::Seek> DocxParseContext<'_, R> {
                         let low = raw_s.to_ascii_lowercase();
                         if low.starts_with("http://") || low.starts_with("https://") {
                             self.picture_warnings().push_structured_with(|| {
-                                StructuredWarning::import_remote_image_omitted(path_s, raw_s)
+                                StructuredWarning::from(WarningDetail::ImportRemoteImageOmitted {
+                                    path: path_s,
+                                    url: raw_s,
+                                })
                             });
                         } else {
                             self.picture_warnings().push_structured_with(|| {
@@ -386,7 +392,10 @@ pub(super) fn parse_drawing<R: Read + std::io::Seek>(
                 let path_s = short_path(ctx.part_path).into_owned();
                 let url_s = short_path(&url).into_owned();
                 ctx.picture_warnings().push_structured_with(|| {
-                    StructuredWarning::import_remote_image_omitted(path_s, url_s)
+                    StructuredWarning::from(WarningDetail::ImportRemoteImageOmitted {
+                        path: path_s,
+                        url: url_s,
+                    })
                 });
             }
         } else if let Some(img) = ctx.resolve_image_rel_with_warnings(
@@ -414,7 +423,10 @@ pub(super) fn parse_drawing<R: Read + std::io::Seek>(
                 let path_s = short_path(ctx.part_path).into_owned();
                 let url_s = short_path(&url).into_owned();
                 ctx.picture_warnings().push_structured_with(|| {
-                    StructuredWarning::import_remote_image_omitted(path_s, url_s)
+                    StructuredWarning::from(WarningDetail::ImportRemoteImageOmitted {
+                        path: path_s,
+                        url: url_s,
+                    })
                 });
             } else if let Some(img) = ctx.resolve_image_rel(&rel_id, alt_text, is_floating)? {
                 out_images.push(img);

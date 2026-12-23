@@ -240,8 +240,11 @@ impl QuireSession {
                     && work.source_writing_mode != Some(SourceWritingMode::VerticalRl)
                     && work.source_page_direction.is_none()
                 {
-                    structured_warnings
-                        .push(StructuredWarning::book_cjk_default_ltr(lang.to_string()));
+                    structured_warnings.push(StructuredWarning::from(
+                        WarningDetail::BookCjkDefaultLtr {
+                            lang: lang.to_string(),
+                        },
+                    ));
                 }
                 let every_language_chosen = project
                     .volumes

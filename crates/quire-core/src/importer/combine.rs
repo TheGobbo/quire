@@ -22,7 +22,7 @@ use crate::model::{
     is_auto_excluded_boilerplate, is_rtl_language, primary_lang_subtag, validate_text_field,
 };
 use crate::policy::{MAX_TITLE_CHARS, truncate_title};
-use crate::warning_classify::{ImportSplitRule, StructuredWarning};
+use crate::warning_classify::{ImportSplitRule, StructuredWarning, WarningDetail};
 
 pub fn combine_too_many_files() -> SessionError {
     SessionError::Rejected {
@@ -655,10 +655,10 @@ pub fn merge_works_fallible(
                         && warned_langs.insert(o_sub)
                     {
                         combined_warnings.push_structured_summary(
-                            StructuredWarning::combine_language_mismatch(
-                                primary.to_string(),
-                                lang.to_string(),
-                            )
+                            StructuredWarning::from(WarningDetail::CombineLanguageMismatch {
+                                primary_lang: primary.to_string(),
+                                other_lang: lang.to_string(),
+                            })
                             .with_source_file(Some(display_name.clone())),
                         );
                     }
@@ -723,9 +723,11 @@ pub fn merge_works_fallible(
         .unwrap_or_else(|| "Combined Series".to_string());
     if let Some((truncated, orig_len)) = truncate_title(&title) {
         title = truncated;
-        combined_warnings.push_structured_summary(StructuredWarning::import_title_truncated(
-            orig_len,
-            MAX_TITLE_CHARS,
+        combined_warnings.push_structured_summary(StructuredWarning::from(
+            WarningDetail::EpubTitleTruncated {
+                original_len: orig_len,
+                max_len: MAX_TITLE_CHARS,
+            },
         ));
     }
 
@@ -735,7 +737,9 @@ pub fn merge_works_fallible(
     };
 
     if has_rtl && has_ltr {
-        combined_warnings.push_structured_summary(StructuredWarning::combine_direction_mismatch());
+        combined_warnings.push_structured_summary(StructuredWarning::from(
+            WarningDetail::CombineDirectionMismatch,
+        ));
     }
     let (source_page_direction, source_writing_mode) =
         if has_rtl && (rtl_words > ltr_words || !has_ltr) {
@@ -1051,7 +1055,8 @@ pub fn append_into(
     let incoming_rtl = work_is_rtl(&incoming);
     if existing_rtl != incoming_rtl {
         delta_warnings.push(
-            StructuredWarning::combine_direction_mismatch().with_source_file(source_attr.clone()),
+            StructuredWarning::from(WarningDetail::CombineDirectionMismatch)
+                .with_source_file(source_attr.clone()),
         );
     }
     if let (Some(primary), Some(other)) = (
@@ -1068,10 +1073,10 @@ pub fn append_into(
         let o_sub = primary_lang_subtag(other);
         if !p_sub.is_empty() && !o_sub.is_empty() && p_sub != o_sub {
             delta_warnings.push(
-                StructuredWarning::combine_language_mismatch(
-                    primary.to_string(),
-                    other.to_string(),
-                )
+                StructuredWarning::from(WarningDetail::CombineLanguageMismatch {
+                    primary_lang: primary.to_string(),
+                    other_lang: other.to_string(),
+                })
                 .with_source_file(source_attr.clone()),
             );
         }
@@ -2054,14 +2059,18 @@ mod tests {
         let mut log1 = ImportWarningLog::new();
         for i in 0..300 {
             log1.push_structured_with(|| {
-                StructuredWarning::markdown_local_image_omitted(format!("img-{i}.png"))
+                StructuredWarning::from(WarningDetail::MarkdownLocalImageOmitted {
+                    path: format!("img-{i}.png"),
+                })
             });
         }
         combined.merge_from(log1, Some("file1.md"));
 
         let mut log2 = ImportWarningLog::new();
-        log2.push_structured_summary(StructuredWarning::import_no_headings_single_chapter(
-            SourceFormat::PlainText,
+        log2.push_structured_summary(StructuredWarning::from(
+            WarningDetail::ImportNoHeadingsSingleChapter {
+                format: SourceFormat::PlainText,
+            },
         ));
         combined.merge_from(log2, Some("file2.txt"));
 

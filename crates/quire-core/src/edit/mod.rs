@@ -23,7 +23,7 @@ use crate::model::{
     validate_text_field,
 };
 
-use crate::diagnostics::StructuredWarning;
+use crate::diagnostics::{StructuredWarning, WarningDetail};
 use crate::error::SpecError;
 use crate::pattern::PatternError;
 
@@ -866,8 +866,12 @@ pub(super) fn masked_paired_image_at<'a>(
 
 fn masked_caption_warning(asset_id: &AssetId, reason: CaptionMaskReason) -> StructuredWarning {
     match reason {
-        CaptionMaskReason::Override => StructuredWarning::edit_caption_masked(asset_id.0.clone()),
-        CaptionMaskReason::Hidden => StructuredWarning::edit_caption_hidden(asset_id.0.clone()),
+        CaptionMaskReason::Override => StructuredWarning::from(WarningDetail::EditCaptionMasked {
+            asset_id: asset_id.0.clone(),
+        }),
+        CaptionMaskReason::Hidden => StructuredWarning::from(WarningDetail::EditCaptionHidden {
+            asset_id: asset_id.0.clone(),
+        }),
     }
 }
 

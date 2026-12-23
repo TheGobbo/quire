@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use crate::diagnostics::StructuredWarning;
+use crate::diagnostics::{StructuredWarning, WarningDetail};
 use crate::error::SessionError;
 use crate::images::{ImageIntrinsicDims, probe_image_intrinsic_dims};
 use crate::model::{
@@ -717,7 +717,8 @@ pub(crate) fn plan_assets(
         }
     }
     report.undo_available = undo_bytes <= max_undo_asset_bytes;
-    report.undo_warning = (!report.undo_available).then(StructuredWarning::undo_budget_exceeded);
+    report.undo_warning = (!report.undo_available)
+        .then(|| StructuredWarning::from(WarningDetail::UndoBudgetExceeded));
 
     incoming.replaced_asset_ids = old_work
         .replaced_asset_ids

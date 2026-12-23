@@ -6,7 +6,7 @@ use quick_xml::escape::unescape;
 use quick_xml::events::{BytesStart, Event};
 use zip::ZipArchive;
 
-use quire_core::diagnostics::StructuredWarning;
+use quire_core::diagnostics::{StructuredWarning, WarningDetail};
 use quire_core::images::sanitize_mime_essence;
 use quire_core::importer::ImportError;
 use quire_core::importer::budget::{
@@ -198,7 +198,7 @@ pub(crate) fn check_drm_encryption<R: Read + std::io::Seek>(
         }
     }
     if has_non_font_encryption {
-        warnings.push_structured_summary(StructuredWarning::epub_drm_detected());
+        warnings.push_structured_summary(StructuredWarning::from(WarningDetail::EpubDrmDetected));
     }
     Ok(has_non_font_encryption)
 }
@@ -305,8 +305,10 @@ pub(crate) fn parse_opf(
                                 "" | "default" => None,
                                 _ => {
                                     warnings.push_structured_with(|| {
-                                        StructuredWarning::epub_unrecognized_direction(
-                                            short_path(&ppd).into_owned(),
+                                        StructuredWarning::from(
+                                            WarningDetail::EpubUnrecognizedDirection {
+                                                value: short_path(&ppd).into_owned(),
+                                            },
                                         )
                                     });
                                     None

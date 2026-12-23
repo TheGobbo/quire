@@ -9,7 +9,7 @@ use super::inlines::{
     continues_grapheme, emit_inlines, escape_typst_markup, escape_typst_markup_no_wrap,
     escape_typst_string, next_grapheme_cluster,
 };
-use crate::diagnostics::StructuredWarning;
+use crate::diagnostics::{StructuredWarning, WarningDetail};
 use crate::importer::postprocess::is_collapsible_ws;
 use crate::model::bounds::{DROP_CAP_GAP_DEFAULT_MM, DROP_CAP_LINES_DEFAULT};
 use crate::model::layout::uppercase_initial;
@@ -303,10 +303,10 @@ pub(super) fn render_opening(
         return Some((index, out));
     }
     if let Some(ImageCap { asset, .. }) = image {
-        warnings.push(StructuredWarning::drop_cap_skipped(
-            node.id.0,
-            asset.0.clone(),
-        ));
+        warnings.push(StructuredWarning::from(WarningDetail::DropCapSkipped {
+            node_id: node.id.0,
+            asset_id: asset.0.clone(),
+        }));
     }
     let (index, inlines) = paragraph?;
     try_emit_lead_in_paragraph(&mut out, inlines, layout, opening).then_some((index, out))

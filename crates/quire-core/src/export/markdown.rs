@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
 use crate::archive::MAX_ARCHIVE_TOTAL_BYTES;
-use crate::diagnostics::StructuredWarning;
+use crate::diagnostics::{StructuredWarning, WarningDetail};
 use crate::error::SessionError;
 use crate::importer::postprocess::classify_node;
 use crate::model::{
@@ -875,38 +875,52 @@ fn export_markdown_with_budget(
 
     let mut structured_warnings = Vec::new();
     if ctx.hidden_images_omitted > 0 {
-        structured_warnings.push(StructuredWarning::export_hidden_images_omitted(
-            ctx.hidden_images_omitted,
+        structured_warnings.push(StructuredWarning::from(
+            WarningDetail::ExportHiddenImagesOmitted {
+                count: ctx.hidden_images_omitted,
+            },
         ));
     }
     if ctx.alignment_dropped > 0 {
-        structured_warnings.push(StructuredWarning::export_markdown_alignment_dropped(
-            ctx.alignment_dropped,
+        structured_warnings.push(StructuredWarning::from(
+            WarningDetail::ExportMarkdownAlignmentDropped {
+                count: ctx.alignment_dropped,
+            },
         ));
     }
     if ctx.list_numbering_dropped > 0 {
-        structured_warnings.push(StructuredWarning::export_markdown_list_numbering_dropped(
-            ctx.list_numbering_dropped,
+        structured_warnings.push(StructuredWarning::from(
+            WarningDetail::ExportMarkdownListNumberingDropped {
+                count: ctx.list_numbering_dropped,
+            },
         ));
     }
     if ctx.table_header_added > 0 {
-        structured_warnings.push(StructuredWarning::export_markdown_table_header_added(
-            ctx.table_header_added,
+        structured_warnings.push(StructuredWarning::from(
+            WarningDetail::ExportMarkdownTableHeaderAdded {
+                count: ctx.table_header_added,
+            },
         ));
     }
     if ctx.preformatted_flattened > 0 {
-        structured_warnings.push(StructuredWarning::export_markdown_preformatted_flattened(
-            ctx.preformatted_flattened,
+        structured_warnings.push(StructuredWarning::from(
+            WarningDetail::ExportMarkdownPreformattedFlattened {
+                count: ctx.preformatted_flattened,
+            },
         ));
     }
     if ctx.containers_flattened > 0 {
-        structured_warnings.push(StructuredWarning::export_markdown_containers_flattened(
-            ctx.containers_flattened,
+        structured_warnings.push(StructuredWarning::from(
+            WarningDetail::ExportMarkdownContainersFlattened {
+                count: ctx.containers_flattened,
+            },
         ));
     }
     if ctx.images_omitted_unbundled > 0 {
-        structured_warnings.push(StructuredWarning::export_markdown_images_omitted(
-            ctx.images_omitted_unbundled,
+        structured_warnings.push(StructuredWarning::from(
+            WarningDetail::ExportMarkdownImagesOmitted {
+                count: ctx.images_omitted_unbundled,
+            },
         ));
     }
     structured_warnings.extend(ctx.omitted_asset_warnings);
