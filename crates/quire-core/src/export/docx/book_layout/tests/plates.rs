@@ -326,14 +326,27 @@ fn footprint(inline: Node<'_, '_>) -> (f64, f64) {
 
 /// Word moves a picture that does not fit to another page, or lets it run off the paper. So each
 /// form of a plate fits its line and its page, with the space around it, and the one for readers
-/// without groups is as large as they allow.
+/// without groups is as large as they allow. The line and the page are those of the file, whose
+/// margins never close and whose paper has a limit, whatever print does.
 #[test]
 fn both_forms_of_a_plate_fit_in_their_line_and_on_their_page() {
     use ImageRotation::{Deg0, Deg90, Deg270};
     // EMU in a twip. Indents and spaces are whole twips.
     const TWIP: f64 = 635.0;
     let mut cases = Vec::new();
-    for paper in [(148.0, 210.0), (210.0, 148.0)] {
+    let bounds = crate::model::bounds::BOUNDS.layout;
+    let largest = (bounds.trim_width_mm.max, bounds.trim_height_mm.max);
+    let smallest = bounds.trim_height_mm.min;
+    for (paper, margins) in [
+        ((148.0, 210.0), None),
+        ((210.0, 148.0), None),
+        ((148.0, 210.0), Some(0.0)),
+        ((210.0, 148.0), Some(0.0)),
+        (largest, None),
+        (largest, Some(0.0)),
+        // Print has no less text on a page than 20 mm across and down.
+        ((smallest, smallest), Some((smallest - 20.0) / 2.0)),
+    ] {
         for pixels in [(40, 20), (20, 40), (30, 30)] {
             for plate_fit in [
                 PageArtworkFit::Margins,
@@ -341,12 +354,12 @@ fn both_forms_of_a_plate_fit_in_their_line_and_on_their_page() {
                 PageArtworkFit::Cover,
             ] {
                 for rotation in [Deg0, Deg90, Deg270] {
-                    cases.push((paper, pixels, plate_fit, rotation));
+                    cases.push((paper, margins, pixels, plate_fit, rotation));
                 }
             }
         }
     }
-    for (paper, pixels, plate_fit, rotation) in cases {
+    for (paper, margins, pixels, plate_fit, rotation) in cases {
         for (zoom, offset, caption, is_vertical) in [
             (1.0, 0.0, None, false),
             (1.0, 1.0, None, false),
@@ -355,10 +368,11 @@ fn both_forms_of_a_plate_fit_in_their_line_and_on_their_page() {
             (1.5, 0.4, Some("The coast"), false),
             (1.0, 0.0, None, true),
             (1.0, -1.0, None, true),
+            (1.0, 0.0, Some("The coast"), true),
         ] {
             let context = format!(
-                "{paper:?} {pixels:?} {plate_fit:?} {rotation:?} {zoom} {offset} {caption:?} \
-                 {is_vertical}"
+                "{paper:?} {margins:?} {pixels:?} {plate_fit:?} {rotation:?} {zoom} {offset} \
+                 {caption:?} {is_vertical}"
             );
             let spec = ImageSpec {
                 plate_fit,
@@ -377,6 +391,10 @@ fn both_forms_of_a_plate_fit_in_their_line_and_on_their_page() {
             }
             let project = with_layout(&project, |l| {
                 (l.trim_width_mm, l.trim_height_mm) = paper;
+                if let Some(margin) = margins {
+                    (l.margin_inner_mm, l.margin_outer_mm) = (margin, margin);
+                    (l.margin_top_mm, l.margin_bottom_mm) = (margin, margin);
+                }
             });
             let parts = export(&project);
             let (_, turn, _) = drawing_of(&parts);
@@ -409,7 +427,7 @@ fn both_forms_of_a_plate_fit_in_their_line_and_on_their_page() {
                 .collect();
             for (across, down) in &forms {
                 assert!(
-                    *across <= room.0 + 2.0 * TWIP && *down <= room.1 + 2.0 * TWIP,
+                    *across <= room.0 && *down <= room.1,
                     "{context}: {across} x {down} in {room:?}"
                 );
             }
@@ -419,13 +437,18 @@ fn both_forms_of_a_plate_fit_in_their_line_and_on_their_page() {
             let [group, alone] = forms[..] else {
                 panic!("two forms: {context}");
             };
-            // Print leaves a little of the height free, and a caption has its place under the
-            // picture that most readers show.
+            // Print leaves a little of the height free, a line of vertical text needs a little of
+            // the width, and a caption has its place beside the picture that most readers show.
             let is_whole = alone.0 >= group.0.max(group.1) - 2.0;
-            let fills_line = room.0 - alone.0 <= 3.0 * TWIP;
-            let fills_page = room.1 - alone.1 <= 0.07 * text_h;
+            let free = if is_vertical {
+                0.08 * room.0.max(text_w)
+            } else {
+                3.0 * TWIP
+            };
+            let fills_width = room.0 - alone.0 <= free;
+            let fills_height = room.1 - alone.1 <= 0.08 * room.1.max(text_h);
             assert!(
-                is_whole || fills_line || fills_page || caption.is_some(),
+                is_whole || fills_width || fills_height || caption.is_some(),
                 "{context}: {alone:?} in {room:?}"
             );
         }

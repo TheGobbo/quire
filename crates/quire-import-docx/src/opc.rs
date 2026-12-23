@@ -182,6 +182,20 @@ pub(crate) fn attr_value_capped(
     Ok(raw.map(|raw| decode_bounded_attr(&raw, max_bytes, false)))
 }
 
+/// Reads an attribute value of at most `max_bytes` whole, or the start of a longer one, with
+/// whether it is whole.
+pub(crate) fn attr_start(
+    e: &BytesStart<'_>,
+    wanted_local: &[u8],
+    max_bytes: usize,
+) -> Result<Option<(String, bool)>, ImportError> {
+    let raw = raw_attr(e, wanted_local)?;
+    Ok(raw.map(|raw| match decode_id(&raw, max_bytes, false) {
+        Some(value) => (value, true),
+        None => (decode_bounded_attr(&raw, max_bytes, false), raw.is_empty()),
+    }))
+}
+
 /// Reads an attribute value by local name, trimmed and truncated to at most `max_bytes` UTF-8 bytes.
 pub(crate) fn attr_value_trimmed_capped(
     e: &BytesStart<'_>,
@@ -748,9 +762,20 @@ pub(crate) fn parse_core_properties_xml(
     Ok(props)
 }
 
+/// The characters that an event adds to the text of the element it is in, or `None` for an event
+/// that adds none. Text comes in several events: a character reference is one of its own.
+pub(crate) fn event_text<'e>(event: &'e Event<'_>) -> Option<Cow<'e, str>> {
+    match event {
+        Event::Text(e) => Some(Cow::Borrowed(e.as_ref())),
+        Event::CData(e) => Some(Cow::Borrowed(e.as_ref())),
+        Event::GeneralRef(e) => decode_xml_ref(e).map(Cow::Owned),
+        _ => None,
+    }
+}
+
 /// Decodes standard XML predefined entities (`amp`, `lt`, `gt`, `quot`, `apos`) and numeric
 /// character references (`#NNN`, `#xHHH`) with zero DTD/external entity expansion (`L5`).
-pub(crate) fn decode_xml_ref(e: &quick_xml::events::BytesRef<'_>) -> Option<String> {
+fn decode_xml_ref(e: &quick_xml::events::BytesRef<'_>) -> Option<String> {
     let raw = e.as_ref();
     match raw {
         "amp" => Some("&".to_string()),

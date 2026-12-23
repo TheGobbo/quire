@@ -4,21 +4,27 @@ use super::super::{
     BlockFlow, DocxBuildCtx, Drawing, ExportBlock, FigureLook, MM_TO_EMU, MM_TO_TWIPS, PageSetup,
 };
 use super::sections::BodySections;
-use super::{Edition, Titled, twips};
+use super::{Edition, Titled};
 use crate::error::SessionError;
 use crate::export::inlines_plain_text;
 use crate::images::{
-    FramedImageGeometry, compute_framed_geometry, plate_frame_mm_with_caption, printable_asset,
+    FramedImageGeometry, body_height_mm, body_width_mm, compute_framed_geometry,
+    plate_frame_mm_with_caption, printable_asset,
 };
 use crate::model::{
-    AssetId, ImagePlacement, ImageSpec, MM_TO_PT, PageArtworkFit, has_visible_text,
+    AssetId, ImagePlacement, ImageSpec, LayoutSpec, MM_TO_PT, PageArtworkFit, has_visible_text,
 };
 
 /// The gap print leaves between a plate and its caption.
 const PLATE_CAPTION_GAP_MM: f64 = 2.5;
-/// How much lower than the paper a plate is that covers it: the empty lines of the header and the
-/// footer, and what the line that holds the picture is taller than the picture.
-const BLEED_SLACK_MM: f64 = 4.0 / MM_TO_PT;
+/// The most of the width of a page of vertical text that the caption of a plate gets. Print gives it
+/// this much of the height.
+const MAX_CAPTION_SHARE: f64 = 0.55;
+/// What a plate that fills its page leaves free of it: the empty lines of the header and the footer,
+/// and what the line that holds the picture is taller than the picture.
+const PLATE_SLACK_MM: f64 = 4.0 / MM_TO_PT;
+/// EMU in a twip.
+const TWIP_TO_EMU: i64 = 635;
 /// The run formatting of a plate, whose line is then hardly taller than the picture.
 const PLATE_R_PR: &str = "<w:rPr><w:sz w:val=\"2\"/><w:szCs w:val=\"2\"/></w:rPr>";
 
@@ -64,15 +70,16 @@ impl Shown {
         }
     }
 
-    /// The space before the line of the picture, and how far the middle of the picture is from the
-    /// middle of that line, in a frame of this size.
-    fn place(&self, frame: (f64, f64), is_vertical_rl: bool) -> (f64, f64) {
+    /// The space before and after the line of the picture, and how far the middle of the picture is
+    /// from the middle of that line, in a frame of this size.
+    fn place(&self, frame: (f64, f64), is_vertical_rl: bool) -> (f64, f64, f64) {
+        let left = frame.0 - self.x - self.width;
+        let below = frame.1 - self.y - self.height;
         if is_vertical_rl {
             // Lines run down the page and follow each other from the right.
-            let before = frame.0 - self.x - self.width;
-            (before, self.y + (self.height - frame.1) / 2.0)
+            (left, self.x, (self.y - below) / 2.0)
         } else {
-            (self.y, self.x + (self.width - frame.0) / 2.0)
+            (self.y, below, (self.x - left) / 2.0)
         }
     }
 
@@ -95,29 +102,86 @@ impl Shown {
     }
 }
 
-/// The space around a plate, as children of `w:pPr`.
-fn plate_p_pr(
-    before_mm: f64,
-    after_mm: f64,
-    shift_mm: f64,
-    has_caption: bool,
-    bleeds_from: Option<&PageSetup>,
-) -> String {
-    // A centered line moves by half of what one end of it loses.
-    let shift = (shift_mm * 2.0 * MM_TO_TWIPS).round() as i64;
-    let (start, end) = bleeds_from.map_or((0, 0), |page| {
-        let (start, end) = page.line_margins();
-        (i64::from(start), i64::from(end))
-    });
-    format!(
-        "{}<w:spacing w:before=\"{}\" w:after=\"{}\"/>\
-         <w:ind w:left=\"{}\" w:right=\"{}\" w:firstLine=\"0\"/>{PLATE_R_PR}",
-        if has_caption { "<w:keepNext/>" } else { "" },
-        twips(before_mm),
-        twips(after_mm),
-        shift.max(0) - start,
-        (-shift).max(0) - end,
+/// The frame of a plate on `page`, in mm. The page of print can be larger than Word allows and have
+/// smaller margins than the file. What the page of the file lacks comes off the frame, not off the
+/// room for the caption.
+fn plate_frame_mm(
+    layout: &LayoutSpec,
+    fit: PageArtworkFit,
+    caption: Option<&str>,
+    page: &PageSetup,
+) -> (f64, f64) {
+    let ((mut width, mut height), _) = plate_frame_mm_with_caption(layout, fit, caption);
+    let (print, file) = if fit == PageArtworkFit::Margins {
+        let print = (body_width_mm(layout), body_height_mm(layout));
+        (print, (page.text_width(), page.text_height()))
+    } else {
+        let print = (layout.trim_width_mm, layout.trim_height_mm);
+        (print, (page.width, page.height))
+    };
+    if page.is_vertical_rl && caption.is_some() {
+        // The caption is the next line, so its room is at the left of the picture, not under it.
+        width -= (print.1 - height).clamp(0.0, width * MAX_CAPTION_SHARE);
+        height = print.1;
+    }
+    let mm = |twips: u32| f64::from(twips) / MM_TO_TWIPS;
+    let (file_w, file_h) = (mm(file.0), mm(file.1));
+    let slack = caption.map_or(PLATE_SLACK_MM, |_| PLATE_SLACK_MM.max(PLATE_CAPTION_GAP_MM));
+    let beside = if page.is_vertical_rl { slack } else { 0.0 };
+    (
+        (width - (print.0 - file_w).max(0.0)).min(file_w - beside),
+        (height - (print.1 - file_h).max(0.0)).min(file_h - slack),
     )
+}
+
+/// The space around the line of a plate, in twips. It is rounded down, so it never takes any of the
+/// room of the picture.
+struct PlateSpace {
+    before: i64,
+    after: i64,
+    /// The indents at both ends of the line. A plate that bleeds reaches into the margins.
+    start: i64,
+    end: i64,
+}
+
+impl PlateSpace {
+    fn new(before_mm: f64, after_mm: f64, shift_mm: f64, page: &PageSetup, bleeds: bool) -> Self {
+        let twips = |mm: f64| (mm * MM_TO_TWIPS) as i64;
+        // A centered line moves by half of what one end of it loses.
+        let shift = twips(shift_mm * 2.0);
+        let (start, end) = if bleeds { page.line_margins() } else { (0, 0) };
+        Self {
+            before: twips(before_mm).max(0),
+            after: twips(after_mm).max(0),
+            start: shift.max(0) - i64::from(start),
+            end: (-shift).max(0) - i64::from(end),
+        }
+    }
+
+    /// As children of `w:pPr`.
+    fn p_pr(&self, has_caption: bool) -> String {
+        format!(
+            "{}<w:spacing w:before=\"{}\" w:after=\"{}\"/>\
+             <w:ind w:left=\"{}\" w:right=\"{}\" w:firstLine=\"0\"/>{PLATE_R_PR}",
+            if has_caption { "<w:keepNext/>" } else { "" },
+            self.before,
+            self.after,
+            self.start,
+            self.end,
+        )
+    }
+
+    /// The width and the height that it leaves on `page`, in EMU.
+    fn room(&self, page: &PageSetup) -> (i64, i64) {
+        let along = i64::from(page.line_length()) - self.start - self.end;
+        let across = i64::from(page.text_depth()) - self.before - self.after;
+        let (width, height) = if page.is_vertical_rl {
+            (across, along)
+        } else {
+            (along, across)
+        };
+        (width * TWIP_TO_EMU, height * TWIP_TO_EMU)
+    }
 }
 
 /// Writes the blocks of one node.
@@ -275,12 +339,13 @@ impl<'a> TextWriter<'_, 'a, '_> {
         let bleeds = spec.plate_fit != PageArtworkFit::Margins;
         self.sections.begin_plate(self.ctx, bleeds, self.edition)?;
 
+        let page = if bleeds {
+            self.edition.page.bleeding()
+        } else {
+            self.edition.page.clone()
+        };
         let has_caption = caption.or(paired).is_some();
-        let (mut frame, _) =
-            plate_frame_mm_with_caption(layout, spec.plate_fit, caption.or(paired));
-        if bleeds {
-            frame.1 = frame.1.min(layout.trim_height_mm - BLEED_SLACK_MM);
-        }
+        let frame = plate_frame_mm(layout, spec.plate_fit, caption.or(paired), &page);
         let geometry = compute_framed_geometry(
             plate.aspect.0,
             plate.aspect.1,
@@ -294,28 +359,32 @@ impl<'a> TextWriter<'_, 'a, '_> {
             spec.offset_y,
         );
         let shown = Shown::in_frame(&geometry);
-        let (before, shift) = shown.place(frame, self.edition.page.is_vertical_rl);
+        let (before, below, shift) = shown.place(frame, page.is_vertical_rl);
         let after = if has_caption {
-            frame.1 - shown.y - shown.height + PLATE_CAPTION_GAP_MM
+            below + PLATE_CAPTION_GAP_MM
         } else {
             0.0
         };
-        let room = shown.room(frame, self.edition.page.is_vertical_rl, has_caption);
+        let space = PlateSpace::new(before, after, shift, &page, bleeds);
+        let room = shown.room(frame, page.is_vertical_rl, has_caption);
+        let on_page = space.room(&page);
         let (width, height) = spec.rotation.rotated_dims_f64(shown.width, shown.height);
         let emu = |mm: f64| (mm * MM_TO_EMU).round().max(1.0) as i64;
         let drawing = Drawing {
             media: plate.media,
             cx: emu(width),
             cy: emu(height),
-            room: ((room.0 * MM_TO_EMU) as i64, (room.1 * MM_TO_EMU) as i64),
+            room: (
+                ((room.0 * MM_TO_EMU) as i64).min(on_page.0),
+                ((room.1 * MM_TO_EMU) as i64).min(on_page.1),
+            ),
             alt,
             opacity: None,
             rotation: spec.rotation,
             crop: shown.crop,
         };
-        let page = bleeds.then(|| self.edition.page.bleeding());
         let look = FigureLook {
-            figure_p_pr: &plate_p_pr(before, after, shift, has_caption, page.as_ref()),
+            figure_p_pr: &space.p_pr(has_caption),
             figure_r_pr: PLATE_R_PR,
             caption_p_pr: "",
         };

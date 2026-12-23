@@ -3021,7 +3021,7 @@
   "errors.splitBlockOutOfRange": "Dieser Block steht nicht mehr in seinem Kapitel. Wähle den Block erneut.",
   "errors.splitNotBoundary": "Ein Kapitel kann nur an einer Überschrift, einem Absatz oder einem Szenenwechsel beginnen.",
   "errors.splitTitleTooLong": "Dieser Block ist zu lang für einen Kapiteltitel: Das Limit liegt bei {limit} Zeichen.",
-  "errors.docxRelationshipLimit": "Eine Word-Datei nimmt zusammen höchstens {limit} Bilder, Kopf- und Fußzeilen, Links und andere Teile auf, und dieses Buch braucht mehr. Exportiere einen Band nach dem anderen.",
+  "errors.docxRelationshipLimit": "Eine Word-Datei von Quire kann auf höchstens {limit} verschiedene Dokumentteile verweisen, etwa auf Bilder, Kopf- und Fußzeilen, und dieses Buch braucht mehr. Exportiere einen Band nach dem anderen.",
   "errors.splitEmptyChapter": "Jedes neue Kapitel braucht mindestens einen Block. Wähle Blöcke, die nicht direkt aufeinander folgen.",
   "errors.splitAtChapterStart": "Dieser Block beginnt sein Kapitel schon.",
   "errors.splitPointRepeated": "Derselbe Block wurde zweimal gewählt. Wähle jeden Block nur einmal.",

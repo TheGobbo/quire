@@ -627,12 +627,12 @@ pub(super) fn parse_raw_paragraph<R: Read + std::io::Seek>(
                         )?;
                     }
                     b"del" | b"moveFrom" => {
-                        ctx.fields.report(ctx.stats, |stats| {
+                        ctx.fields.report(reader, ctx.stats, |stats| {
                             stats.track_deletions = stats.track_deletions.saturating_add(1);
                         });
                         skip_subtree(reader, depth, ctx.part_path, ctx.content_budget)?;
                     }
-                    b"ins" | b"moveTo" => ctx.fields.report(ctx.stats, |stats| {
+                    b"ins" | b"moveTo" => ctx.fields.report(reader, ctx.stats, |stats| {
                         stats.track_insertions = stats.track_insertions.saturating_add(1);
                     }),
                     b"hyperlink" => {
@@ -640,7 +640,7 @@ pub(super) fn parse_raw_paragraph<R: Read + std::io::Seek>(
                             && let Some(rel) = ctx.rels.by_id.get(&rid)
                             && matches!(rel.target, RelTarget::External(_))
                         {
-                            ctx.fields.report(ctx.stats, |stats| {
+                            ctx.fields.report(reader, ctx.stats, |stats| {
                                 stats.links_stripped = stats.links_stripped.saturating_add(1);
                             });
                         }
@@ -648,7 +648,7 @@ pub(super) fn parse_raw_paragraph<R: Read + std::io::Seek>(
                     b"dir" | b"bdo" => {
                         let is_rtl = attr_value(&e, b"val")?
                             .is_some_and(|val| val.eq_ignore_ascii_case("rtl"));
-                        ctx.fields.report(ctx.stats, |stats| {
+                        ctx.fields.report(reader, ctx.stats, |stats| {
                             stats.dir_rtl_seen |= is_rtl;
                             if loc == b"bdo" {
                                 stats.bidi_overrides_flattened =
@@ -727,7 +727,7 @@ pub(super) fn parse_raw_paragraph<R: Read + std::io::Seek>(
                                 ctx.fields.start_runs(ctx.styles.paragraph_kind(id), reader);
                             }
                             if out.para_mark_deleted {
-                                ctx.fields.report(ctx.stats, |stats| {
+                                ctx.fields.report(reader, ctx.stats, |stats| {
                                     stats.track_deletions = stats.track_deletions.saturating_add(1);
                                 });
                             }

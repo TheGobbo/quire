@@ -16,9 +16,7 @@ use quire_core::policy::MAX_NESTING_DEPTH;
 use super::fields::OpenFields;
 use super::media::{parse_drawing, parse_pict};
 use super::{DocxParseContext, DocxStats, RunParserEnv};
-use crate::opc::{
-    RelTarget, attr_id, attr_value, decode_xml_ref, local_name, rel_id, skip_subtree,
-};
+use crate::opc::{RelTarget, attr_id, attr_value, event_text, local_name, rel_id, skip_subtree};
 use crate::styles::{MAX_STYLE_ID_BYTES, RawRunProps, VertAlign};
 
 #[allow(clippy::too_many_arguments)]
@@ -233,26 +231,13 @@ pub(super) fn parse_run<R: Read + std::io::Seek>(
                     _ => {}
                 }
             }
-            Ok(Event::Text(e)) => {
-                let t = e.as_ref();
-                if in_instr_text {
-                    ctx.fields.read_instr(t);
-                } else if in_text && !ctx.fields.hides() {
-                    raw_pieces.push(RunPiece::Text(t.to_string()));
-                }
-            }
-            Ok(Event::GeneralRef(e)) => {
-                if let Some(decoded) = decode_xml_ref(&e) {
+            Ok(event @ (Event::Text(_) | Event::CData(_) | Event::GeneralRef(_))) => {
+                if let Some(text) = event_text(&event) {
                     if in_instr_text {
-                        ctx.fields.read_instr(&decoded);
+                        ctx.fields.read_instr(&text);
                     } else if in_text && !ctx.fields.hides() {
-                        raw_pieces.push(RunPiece::Text(decoded));
+                        raw_pieces.push(RunPiece::Text(text.into_owned()));
                     }
-                }
-            }
-            Ok(Event::CData(e)) => {
-                if in_text && !ctx.fields.hides() {
-                    raw_pieces.push(RunPiece::Text(e.as_ref().to_string()));
                 }
             }
             Ok(Event::End(e)) => {
@@ -406,20 +391,12 @@ fn parse_ruby(
             Ok(Event::Empty(_)) => {
                 content_budget.add_xml_element()?;
             }
-            Ok(Event::Text(e)) if in_t => {
-                let t = e.as_ref();
-                if in_rt {
-                    rt.push_str(t);
-                } else if in_base {
-                    base.push_str(t);
-                }
-            }
-            Ok(Event::GeneralRef(e)) if in_t => {
-                if let Some(dec) = decode_xml_ref(&e) {
+            Ok(event @ (Event::Text(_) | Event::CData(_) | Event::GeneralRef(_))) if in_t => {
+                if let Some(text) = event_text(&event) {
                     if in_rt {
-                        rt.push_str(&dec);
+                        rt.push_str(&text);
                     } else if in_base {
-                        base.push_str(&dec);
+                        base.push_str(&text);
                     }
                 }
             }
@@ -472,12 +449,9 @@ pub(super) fn extract_omath_text(
             Ok(Event::Empty(_)) => {
                 content_budget.add_xml_element()?;
             }
-            Ok(Event::Text(e)) if in_t => {
-                out.push_str(e.as_ref());
-            }
-            Ok(Event::GeneralRef(e)) if in_t => {
-                if let Some(dec) = decode_xml_ref(&e) {
-                    out.push_str(&dec);
+            Ok(event @ (Event::Text(_) | Event::CData(_) | Event::GeneralRef(_))) if in_t => {
+                if let Some(text) = event_text(&event) {
+                    out.push_str(&text);
                 }
             }
             Ok(Event::End(e)) => {
@@ -616,12 +590,12 @@ pub(crate) fn parse_paragraph_inlines_in_note(
                     b"instrText" if in_r => in_instr = true,
                     b"footnoteRef" | b"endnoteRef" if in_r => run_is_note_ref = true,
                     b"del" | b"moveFrom" => {
-                        fields.report(stats, |stats| {
+                        fields.report(reader, stats, |stats| {
                             stats.track_deletions = stats.track_deletions.saturating_add(1);
                         });
                         skip_subtree(reader, depth, part_path, content_budget)?;
                     }
-                    b"ins" | b"moveTo" => fields.report(stats, |stats| {
+                    b"ins" | b"moveTo" => fields.report(reader, stats, |stats| {
                         stats.track_insertions = stats.track_insertions.saturating_add(1);
                     }),
                     b"hyperlink" => {
@@ -629,7 +603,7 @@ pub(crate) fn parse_paragraph_inlines_in_note(
                             && let Some(rel) = env.rels.by_id.get(&rid)
                             && matches!(rel.target, RelTarget::External(_))
                         {
-                            fields.report(stats, |stats| {
+                            fields.report(reader, stats, |stats| {
                                 stats.links_stripped = stats.links_stripped.saturating_add(1);
                             });
                         }
@@ -714,20 +688,13 @@ pub(crate) fn parse_paragraph_inlines_in_note(
                     }
                 }
             }
-            Ok(Event::Text(e)) => {
-                let t = e.as_ref();
-                if in_instr {
-                    fields.read_instr(t);
-                } else if in_t && !fields.hides() {
-                    run_text.push_str(t);
-                }
-            }
-            Ok(Event::GeneralRef(e)) => {
-                if let Some(dec) = decode_xml_ref(&e)
-                    && in_t
-                    && !fields.hides()
-                {
-                    run_text.push_str(&dec);
+            Ok(event @ (Event::Text(_) | Event::CData(_) | Event::GeneralRef(_))) => {
+                if let Some(text) = event_text(&event) {
+                    if in_instr {
+                        fields.read_instr(&text);
+                    } else if in_t && !fields.hides() {
+                        run_text.push_str(&text);
+                    }
                 }
             }
             Ok(Event::End(e)) => {

@@ -75,32 +75,57 @@ pub const DIVIDERS: [(&str, NodeKind); 3] = [
     (BACK_MATTER_DIVIDER, NodeKind::BackMatter),
 ];
 
-/// Whether a book layout adds paragraphs in this style. `name` is what the file calls it, if it
-/// defines the style.
-pub fn is_generated_style(id: &str, name: Option<&str>) -> bool {
+/// What a reader of a file knows of the name that the file gives a style.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StyleName<'a> {
+    /// The file does not define the style or gives it no name, so its ID has to tell what it is.
+    Unnamed,
+    Whole(&'a str),
+    /// The reader did not keep the name, or not all of it, so nothing tells what the style is.
+    Unknown,
+}
+
+impl<'a> StyleName<'a> {
+    /// A name that is only spaces is none.
+    pub fn whole(name: &'a str) -> Self {
+        if name.trim().is_empty() {
+            Self::Unnamed
+        } else {
+            Self::Whole(name)
+        }
+    }
+}
+
+/// Whether a book layout adds paragraphs in this style.
+pub fn is_generated_style(id: &str, name: StyleName<'_>) -> bool {
     GENERATED.iter().any(|style| is_style(id, name, style))
         || CONTENTS_ENTRIES.iter().any(|(style, word_name)| {
             is_style(id, name, style)
-                || id == *style && name.is_some_and(|name| is_spelled(name, word_name))
+                || id == *style
+                    && matches!(name, StyleName::Whole(name) if is_spelled(name, word_name))
         })
 }
 
 /// Whether this is the style of the line above the contents list.
-pub fn is_contents_title_style(id: &str, name: Option<&str>) -> bool {
+pub fn is_contents_title_style(id: &str, name: StyleName<'_>) -> bool {
     is_style(id, name, CONTENTS_TITLE)
 }
 
 /// Whether Word sets the lines of a contents list in this style, the writer's lists too. Word puts
 /// its own styles in place of the generated ones when it saves or updates a list.
-pub fn is_contents_entry_style(id: &str, name: Option<&str>) -> bool {
-    let name = given_name(name).unwrap_or(id);
+pub fn is_contents_entry_style(id: &str, name: StyleName<'_>) -> bool {
+    let name = match name {
+        StyleName::Unnamed => id,
+        StyleName::Whole(name) => name,
+        StyleName::Unknown => return false,
+    };
     CONTENTS_ENTRIES
         .iter()
         .any(|(_, word_name)| is_spelled(name, word_name))
 }
 
 /// What a title in this style opens, if the style is a divider.
-pub fn divider_style_kind(id: &str, name: Option<&str>) -> Option<NodeKind> {
+pub fn divider_style_kind(id: &str, name: StyleName<'_>) -> Option<NodeKind> {
     DIVIDERS
         .into_iter()
         .find(|(style, _)| is_style(id, name, style))
@@ -108,13 +133,14 @@ pub fn divider_style_kind(id: &str, name: Option<&str>) -> Option<NodeKind> {
 }
 
 /// Word keeps the name of a style and can make its ID anew, so the name decides where there is one.
-/// A writer who renames a style of the layout has made it their own.
-fn is_style(id: &str, name: Option<&str>, style: &str) -> bool {
-    given_name(name).map_or(id == style, |name| is_spelled(name, style))
-}
-
-fn given_name(name: Option<&str>) -> Option<&str> {
-    name.filter(|name| !name.trim().is_empty())
+/// A writer who renames a style of the layout has made it their own, and one with a name that nobody
+/// knows may be such a style.
+fn is_style(id: &str, name: StyleName<'_>, style: &str) -> bool {
+    match name {
+        StyleName::Unnamed => id == style,
+        StyleName::Whole(name) => is_spelled(name, style),
+        StyleName::Unknown => false,
+    }
 }
 
 /// Whether two names are the same but for the case of their letters and the spaces between them.
@@ -129,6 +155,7 @@ fn is_spelled(name: &str, style: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use super::StyleName::{Unknown, Unnamed, Whole};
     use super::*;
 
     /// Names that hold the whole of `style` and are not `style`.
@@ -155,7 +182,7 @@ mod tests {
             .map(|style| (style, None))
             .chain(DIVIDERS.map(|(style, kind)| (style, Some(kind))));
         for (style, kind) in kinds {
-            let reads = |id: &str, name: Option<&str>| {
+            let reads = |id: &str, name: StyleName<'_>| {
                 assert!(!(is_generated_style(id, name) && divider_style_kind(id, name).is_some()));
                 match kind {
                     None => is_generated_style(id, name),
@@ -163,18 +190,19 @@ mod tests {
                 }
             };
             let spaced = style.replacen("Quire", "Quire ", 1);
-            assert!(reads(style, None));
-            assert!(reads(style, Some(" ")));
-            assert!(reads(style, Some(style)));
+            assert!(reads(style, Unnamed));
+            assert!(reads(style, StyleName::whole(" ")));
+            assert!(reads(style, Whole(style)));
             for name in [style, &spaced, &spaced.to_lowercase()] {
-                assert!(reads("a7", Some(name)), "{name}");
+                assert!(reads("a7", Whole(name)), "{name}");
             }
-            // The writer gave the style a name of their own.
-            assert!(!reads(style, Some("Narrator")), "{style}");
+            // The writer gave the style a name of their own, or may have.
+            assert!(!reads(style, Whole("Narrator")), "{style}");
+            assert!(!reads(style, Unknown), "{style}");
             for near in lookalikes(style) {
-                assert!(!reads(&near, None), "{near}");
-                assert!(!reads("AuthorNote", Some(&near)), "{near}");
-                assert!(!reads(style, Some(&near)), "{near}");
+                assert!(!reads(&near, Unnamed), "{near}");
+                assert!(!reads("AuthorNote", Whole(&near)), "{near}");
+                assert!(!reads(style, Whole(&near)), "{near}");
             }
         }
     }
@@ -182,24 +210,25 @@ mod tests {
     #[test]
     fn the_name_of_a_contents_style_of_word_is_generated_only_under_the_id_of_its_level() {
         for (level, (style, word_name)) in CONTENTS_ENTRIES.into_iter().enumerate() {
-            assert!(is_generated_style(style, Some(word_name)));
-            assert!(is_contents_entry_style(style, Some(word_name)));
+            assert!(is_generated_style(style, Whole(word_name)));
+            assert!(is_contents_entry_style(style, Whole(word_name)));
             // Word's own contents styles hold any contents, the writer's too.
             for own in ["TOC1", "a3", CONTENTS_TITLE, "QuireGeneratedToc10"] {
-                assert!(!is_generated_style(own, Some(word_name)), "{own}");
-                assert!(is_contents_entry_style(own, Some(word_name)), "{own}");
+                assert!(!is_generated_style(own, Whole(word_name)), "{own}");
+                assert!(is_contents_entry_style(own, Whole(word_name)), "{own}");
             }
             let (_, other) = CONTENTS_ENTRIES[(level + 1) % CONTENTS_ENTRIES.len()];
-            assert!(!is_generated_style(style, Some(other)), "{style} {other}");
+            assert!(!is_generated_style(style, Whole(other)), "{style} {other}");
         }
     }
 
     #[test]
     fn the_styles_of_a_contents_list_are_known_by_their_whole_name() {
         for name in ["toc 1", "TOC 9", "toc3", "Toc  2 "] {
-            assert!(is_contents_entry_style("a3", Some(name)), "{name}");
+            assert!(is_contents_entry_style("a3", Whole(name)), "{name}");
         }
-        assert!(is_contents_entry_style("TOC4", None));
+        assert!(is_contents_entry_style("TOC4", Unnamed));
+        assert!(!is_contents_entry_style("TOC4", Unknown));
         for name in [
             "toc",
             "toc 0",
@@ -208,12 +237,12 @@ mod tests {
             "stoc 1",
             "\u{539f} toc 1",
         ] {
-            assert!(!is_contents_entry_style("TOC1", Some(name)), "{name}");
-            assert!(!is_contents_entry_style(name, None), "{name}");
+            assert!(!is_contents_entry_style("TOC1", Whole(name)), "{name}");
+            assert!(!is_contents_entry_style(name, Unnamed), "{name}");
         }
-        assert!(is_contents_title_style(CONTENTS_TITLE, None));
-        assert!(is_contents_title_style("a3", Some("Quire Generated Toc")));
-        assert!(!is_contents_title_style("QuireGeneratedToc1", None));
-        assert!(!is_contents_title_style("a3", Some(TITLE)));
+        assert!(is_contents_title_style(CONTENTS_TITLE, Unnamed));
+        assert!(is_contents_title_style("a3", Whole("Quire Generated Toc")));
+        assert!(!is_contents_title_style("QuireGeneratedToc1", Unnamed));
+        assert!(!is_contents_title_style("a3", Whole(TITLE)));
     }
 }

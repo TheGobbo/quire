@@ -4,7 +4,7 @@ use image::ImageFormat;
 
 use super::super::export_docx_with_budget;
 use super::super::style_names::{
-    CONTENTS_ENTRIES, DIVIDERS, GENERATED, GENERATED_BASE, is_generated_style,
+    CONTENTS_ENTRIES, DIVIDERS, GENERATED, GENERATED_BASE, StyleName, is_generated_style,
 };
 use super::super::tests::{
     W, assert_strict_ppr_order, export_parts_with, flat_and_nested_books, make_rgb_image, node,
@@ -39,7 +39,7 @@ fn export(project: &Project) -> Parts {
 }
 
 fn is_generated(style_id: &str) -> bool {
-    is_generated_style(style_id, None)
+    is_generated_style(style_id, StyleName::Unnamed)
 }
 
 fn added_page(kind: AddedPageKind, position: AddedPagePosition, text: &str) -> AddedPage {

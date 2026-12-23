@@ -3021,7 +3021,7 @@
   "errors.splitBlockOutOfRange": "Ce bloc n’est plus dans son chapitre. Choisissez de nouveau le bloc.",
   "errors.splitNotBoundary": "Un chapitre ne peut commencer qu’à un titre, un paragraphe ou une rupture de scène.",
   "errors.splitTitleTooLong": "Ce bloc est trop long pour un titre de chapitre : la limite est de {limit} caractères.",
-  "errors.docxRelationshipLimit": "Un fichier Word accepte au maximum {limit} images, en-têtes, pieds de page, liens et autres éléments en tout, et ce livre en demande plus. Exportez un volume à la fois.",
+  "errors.docxRelationshipLimit": "Un fichier Word créé par Quire peut faire référence à {limit} éléments distincts du document au maximum, comme les images, les en-têtes et les pieds de page, et ce livre en demande plus. Exportez un volume à la fois.",
   "errors.splitEmptyChapter": "Chaque nouveau chapitre doit contenir au moins un bloc. Choisissez des blocs qui ne se suivent pas.",
   "errors.splitAtChapterStart": "Ce bloc ouvre déjà son chapitre.",
   "errors.splitPointRepeated": "Le même bloc a été choisi deux fois. Choisissez chaque bloc une seule fois.",

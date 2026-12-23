@@ -60,11 +60,13 @@ into the release tag, which is where the GitHub release notes come from.
   neither form has it. The warning about a missing footnote or endnote now comes in your language.
 - **Subheadings keep their level in a Word file that Quire exported.** Those in the introduction of a nested
   part came back too deep, and the smallest ones one level up when you asked for the chapters at level 2.
-- **Word export refuses a book with more parts than Quire reads back.** One file holds at most 16,384 pictures,
-  headers, footers, links and other parts together. The pictures past the limit were missing when you opened
-  the file again. Export one volume at a time instead.
-- **A field without an end in a Word table hides no more than its cell.** It hid the rest of the book. An
-  index or a contents list that runs over several paragraphs of a note is now left out whole.
+- **Word export refuses a book that needs more document parts than Quire reads back.** A file from Quire can
+  refer to at most 16,384 distinct parts, such as pictures, headers and footers. A picture that you use many
+  times counts once. The pictures past the limit were missing when you opened the file again. Export one
+  volume at a time instead.
+- **A field without an end in a Word table hides no more than its cell.** It hid the rest of the book, or of
+  the note that the table is in. An index or a contents list that runs over several paragraphs of a note is
+  now left out whole.
 - **A line of ornaments that you typed as text stays text.** With wide gaps between the ornaments, it came
   back from a Word or EPUB export as a scene break. In any Word or EPUB file, one with a ruby reading or a
   footnote now stays in the book with both, also beside the heading that names its chapter.

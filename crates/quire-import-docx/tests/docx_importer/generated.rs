@@ -2,6 +2,7 @@
 //! nothing in them may reach the book, and no damage in them may cost it the text beside them.
 
 use quire_core::diagnostics::WarningDetail;
+use quire_core::export::docx::style_names::{CONTENTS_ENTRIES, DIVIDERS, GENERATED};
 use quire_core::importer::{ImportError, Importer};
 use quire_core::model::{Block, NodeKind, PageDirection, Work};
 use quire_core::policy::MAX_NESTING_DEPTH;
@@ -303,21 +304,32 @@ fn docx_contents_that_word_updated_stay_out_of_the_book_and_its_warnings() {
     }
 }
 
-/// Every text that has fields of its own: the body, a table cell, the cell of a table in a cell, and
-/// a note of either kind. The cell and the note before each hold something too, so nothing can come
-/// over from there.
-fn in_every_text(content: &str) -> [(&'static str, Work); 5] {
+/// Every text that has fields of its own: the body and a note of either kind, a table cell in each,
+/// and the cell of a table in a cell. The cell and the note before each hold something too, so
+/// nothing can come over from there.
+fn in_every_text(content: &str) -> [(&'static str, Work); 8] {
     let cells = table(&[content, &prose("Next.")]);
+    let nested = table(&[&format!("{cells}{}", prose("Last."))]);
     let own = prose("A note.");
+    let above = |table: &str| format!("{table}{}", prose("Below the table."));
     [
         ("the body", import(content)),
-        ("a cell", import(&cells)),
-        (
-            "a table in a cell",
-            import(&table(&[&format!("{cells}{}", prose("Last."))])),
-        ),
+        ("a cell", import(&above(&cells))),
+        ("a table in a cell", import(&above(&nested))),
         ("a footnote", import_notes(STYLES, content, &own)),
         ("an endnote", import_notes(STYLES, &own, content)),
+        (
+            "a cell in a footnote",
+            import_notes(STYLES, &above(&cells), &own),
+        ),
+        (
+            "a cell in an endnote",
+            import_notes(STYLES, &own, &above(&cells)),
+        ),
+        (
+            "a table in a cell in a footnote",
+            import_notes(STYLES, &above(&nested), &own),
+        ),
     ]
 }
 
@@ -428,6 +440,196 @@ fn docx_a_generated_contents_list_ends_with_its_field_in_every_text() {
     }
 }
 
+/// The parts of the field can stand in paragraphs of their own, each in either style of a line. What
+/// the field is comes with its instruction, wherever its beginning is.
+#[test]
+fn docx_a_generated_contents_list_can_begin_lines_before_its_instruction() {
+    let instr = |text: &str| format!(r#"<w:r><w:instrText>{text}</w:instrText></w:r>"#);
+    let entry = entry("Landfall", "5");
+    let toc = instruction(r#"TOC \o "1-3""#);
+    let named = format!("{toc}{SEPARATE}{entry}");
+    let parts: [(&str, Vec<String>); 6] = [
+        (
+            "an empty line first",
+            vec![String::new(), format!("{BEGIN}{named}")],
+        ),
+        ("the beginning alone", vec![BEGIN.into(), named.clone()]),
+        (
+            "every part alone",
+            vec![
+                BEGIN.into(),
+                toc.clone(),
+                SEPARATE.into(),
+                entry.clone(),
+                entry.clone(),
+            ],
+        ),
+        (
+            "empty lines",
+            vec![BEGIN.into(), String::new(), named.clone(), String::new()],
+        ),
+        (
+            "an instruction in pieces",
+            vec![
+                BEGIN.into(),
+                instr("  "),
+                instr(" T"),
+                format!("{}{SEPARATE}{entry}", instr("OC \\h")),
+            ],
+        ),
+        (
+            "a beginning without an end before it",
+            vec![BEGIN.into(), format!("{BEGIN}{named}")],
+        ),
+    ];
+    let own_line = styled("TOC1", &run("A line of the writer"));
+    let prose = prose("The boat came in at dawn.");
+    let after = [prose.clone(), format!("{prose}{own_line}")];
+    for (what, lines) in &parts {
+        for styles in [
+            ["TOC1", "TOC1"],
+            ["QuireGeneratedToc1", "TOC1"],
+            ["TOC1", "QuireGeneratedToc1"],
+            ["QuireGeneratedToc1", "QuireGeneratedToc1"],
+        ] {
+            let mut list = styled("QuireGeneratedToc", &run("Contents"));
+            for (line, style) in lines.iter().zip(styles.iter().cycle()) {
+                list.push_str(&styled(style, line));
+            }
+            let what = format!("{what} in {styles:?}");
+            let end = styled("TOC1", END);
+            for after in &after {
+                assert_same_book(&format!("{list}{after}"), after, &what);
+                assert_same_book(&format!("{list}{end}{after}"), after, &what);
+            }
+        }
+    }
+
+    // A field that never gets an instruction is no list, and hides nothing.
+    let title = styled("QuireGeneratedToc", &run("Contents"));
+    for begin in [
+        styled("TOC1", BEGIN),
+        styled("QuireGeneratedToc1", BEGIN),
+        styled("TOC1", &BEGIN.repeat(40)),
+    ] {
+        for after in [&prose, &format!("{own_line}{prose}")] {
+            assert_same_book(&format!("{title}{begin}{after}"), after, "a beginning only");
+        }
+    }
+}
+
+/// An empty paragraph in a style of the manuscript can come between the lines of the list, and the
+/// end of the field can stand in one. Neither makes the lines after it the writer's.
+#[test]
+fn docx_an_empty_paragraph_leaves_a_generated_contents_list_open() {
+    let after = prose("The boat came in at dawn.");
+    for (what, lines) in generated_lists() {
+        let list = lines.join("<w:p><w:pPr/></w:p>");
+        assert_same_book(&format!("{list}<w:p>{END}</w:p>{after}"), &after, &what);
+    }
+}
+
+/// The fields of a list that lost its end take no room from those of the manuscript.
+#[test]
+fn docx_the_first_field_after_a_broken_generated_list_is_read_as_any_other() {
+    let field = |instr: &str, result: &str| {
+        format!(
+            "{BEGIN}{}{SEPARATE}{}{END}",
+            instruction(instr),
+            run(result)
+        )
+    };
+    let link = r#"HYPERLINK "https://example.com/""#;
+    let omitted = |work: &Work| {
+        (work.structured_import_warnings.iter()).any(|w| {
+            matches!(
+                w.detail,
+                Some(WarningDetail::DocxFieldsOmitted { count: 1 })
+            )
+        })
+    };
+    for depth in [0, 30, 31, 32, 33, 40] {
+        let nested = format!("{BEGIN}{}{SEPARATE}", instruction(link)).repeat(depth);
+        let list = format!(
+            "{}{}",
+            styled("QuireGeneratedToc", &run("Contents")),
+            styled(
+                "TOC1",
+                &format!("{}{nested}{}", contents_field(), run("Landfall"))
+            )
+        );
+        for (first, kept) in [
+            (field("PAGE", "7"), ""),
+            (field("QUOTE", "Said the writer"), "Said the writer"),
+            (field(link, "The harbour"), "The harbour"),
+        ] {
+            let after = format!("<w:p>{first}{}</w:p>", run(" and on."));
+            let work = import(&format!("{list}{after}"));
+            let shown = format!("{kept} and on.");
+            assert_eq!(paragraphs(&work), [shown.trim_start()], "{depth}");
+            assert_eq!(omitted(&work), kept.is_empty(), "{depth}");
+            assert_same_book(
+                &format!("{list}{after}"),
+                &after,
+                &format!("{depth}, {kept}"),
+            );
+        }
+    }
+}
+
+/// XML can write the same characters in several ways, and every text reads them alike.
+#[test]
+fn docx_an_instruction_reads_the_same_however_its_characters_are_written() {
+    let written = |instr: &str, result: &str| {
+        format!(
+            r#"{BEGIN}<w:r><w:instrText xml:space="preserve">{instr}</w:instrText></w:r>{SEPARATE}{}"#,
+            run(result)
+        )
+    };
+    let after = prose("The boat came in at dawn.");
+    let title = styled("QuireGeneratedToc", &run("Contents"));
+    for toc in [
+        "TOC",
+        "T&#79;C",
+        "&#84;&#x4F;&#x43;",
+        "&#32;TOC &#92;o &quot;1-3&quot;",
+        "<![CDATA[ TOC ]]>",
+        "T<![CDATA[O]]>C",
+        "&#32;<!-- . -->T<!-- . -->OC",
+    ] {
+        let list = format!(
+            "{title}{}",
+            styled(
+                "TOC1",
+                &format!(
+                    r#"<w:ins w:id="1" w:author="ed">{}</w:ins>"#,
+                    written(toc, "Landfall")
+                )
+            )
+        );
+        assert_same_book(&format!("{list}{after}"), &after, toc);
+    }
+    for (plain, other) in [
+        ("PAGE", "P&#65;GE"),
+        ("INDEX", "<![CDATA[IND]]>&#x45;X"),
+        (
+            r#"HYPERLINK "a?b&amp;c""#,
+            "HYPER&#76;INK&#32;&quot;a?b&amp;c&quot;",
+        ),
+    ] {
+        let in_line = |instr: &str| {
+            let field = format!("{}{END}", written(instr, "7"));
+            format!("<w:p>{field}{}</w:p>", run(" and on."))
+        };
+        assert_same_book(&in_line(other), &in_line(plain), other);
+    }
+    // So does the text beside the fields.
+    for (place, read) in in_every_text(&prose("Salt &amp; sail<![CDATA[ & tar]]>&#33;")) {
+        let text = format!("{:?}", read.tree);
+        assert!(text.contains("Salt & sail & tar!"), "{place}: {text}");
+    }
+}
+
 /// The field of the list can end in the middle of a line, and the rest of the line is the writer's.
 #[test]
 fn docx_what_stands_around_a_generated_list_in_its_lines_is_the_writers() {
@@ -450,6 +652,20 @@ fn docx_what_stands_around_a_generated_list_in_its_lines_is_the_writers() {
             format!(
                 r#"<w:ins w:id="7" w:author="ed">{}</w:ins>"#,
                 run("Added by the writer")
+            ),
+        ),
+        (
+            "a picture in a tracked change",
+            format!(
+                r#"<w:ins w:id="7" w:author="ed">{}</w:ins>"#,
+                picture_run("rPlate")
+            ),
+        ),
+        (
+            "a deletion",
+            format!(
+                r#"{}<w:del w:id="7" w:author="ed"><w:r><w:delText>Gone</w:delText></w:r></w:del>"#,
+                run("Kept")
             ),
         ),
         (
@@ -498,6 +714,24 @@ fn docx_what_stands_around_a_generated_list_in_its_lines_is_the_writers() {
 #[test]
 fn docx_a_line_in_a_contents_style_without_a_contents_field_is_the_writers() {
     let title = styled("QuireGeneratedToc", &run("Contents"));
+    let named = format!("{}{SEPARATE}", instruction(r#"TOC \o "1-3""#));
+    let tracked = format!(
+        r#"<w:ins w:id="1" w:author="ed">{}</w:ins>"#,
+        run("Added by the writer")
+    );
+    let reported = import(&format!(
+        "{title}{}",
+        styled("TOC1", &format!("{END}{named}{tracked}"))
+    ));
+    assert_eq!(paragraphs(&reported), ["Added by the writer"]);
+    let warnings = &reported.structured_import_warnings;
+    assert!(
+        (warnings.iter()).any(|w| matches!(
+            w.detail,
+            Some(WarningDetail::DocxTrackChangesResolved { .. })
+        )),
+        "{warnings:?}"
+    );
     for (what, line) in [
         ("text", run("A line of the writer")),
         ("a line like those of a list", entry("Landfall", "5")),
@@ -519,6 +753,18 @@ fn docx_a_line_in_a_contents_style_without_a_contents_field_is_the_writers() {
         (
             "the end of a field that never began",
             format!("{END}{}", run("A line of the writer")),
+        ),
+        (
+            "the rest of a field that never began, and a tracked change",
+            format!("{END}{named}{tracked}"),
+        ),
+        (
+            "the rest of a field that is over, and a tracked change",
+            format!("{BEGIN}{END}{named}{tracked}"),
+        ),
+        (
+            "the rest of a field whose beginning is deleted, and a tracked change",
+            format!(r#"<w:del w:id="2" w:author="ed">{BEGIN}</w:del>{named}{tracked}"#),
         ),
         (
             "a field of another kind",
@@ -646,6 +892,38 @@ fn docx_a_field_ends_with_the_cell_or_the_note_it_is_in() {
         assert!(!tree(&read).contains("Boat"), "{place}");
         assert!(reports(&read), "{place}");
     }
+    // In a note, the next cell and the words around the table all stay.
+    let empty = "<w:p/>";
+    for (place, cells) in [
+        (
+            "a cell",
+            [&index, empty].map(|first| table(&[first, &kept])),
+        ),
+        (
+            "a table in a cell",
+            [&index, empty]
+                .map(|first| table(&[&format!("{}{kept}", table(&[first, &kept])), &kept])),
+        ),
+    ] {
+        let [with, without] =
+            cells.map(|cells| format!("{}{cells}{}", prose("Above."), prose("Below.")));
+        for (kind, read, clean) in [
+            (
+                "a footnote",
+                import_notes(STYLES, &with, &kept),
+                import_notes(STYLES, &without, &kept),
+            ),
+            (
+                "an endnote",
+                import_notes(STYLES, &kept, &with),
+                import_notes(STYLES, &kept, &without),
+            ),
+        ] {
+            assert_eq!(tree(&read), tree(&clean), "{place} in {kind}");
+            assert!(tree(&read).contains("Below."), "{place} in {kind}");
+            assert!(reports(&read), "{place} in {kind}");
+        }
+    }
     // A table in a field is part of what the field holds.
     let around = import(&format!(
         "{index}{}{end}{kept}",
@@ -700,6 +978,18 @@ fn paragraph_style(id: &str, name: &str) -> String {
     )
 }
 
+/// Names that start like `style` and go on past what an import keeps of a name, also where the
+/// characters are written in a longer way.
+fn names_cut_after(style: &str) -> [String; 4] {
+    let end = "\u{539f}\u{7a3f}";
+    [
+        format!("{style}{}{end}", " ".repeat(256 - style.len())),
+        format!("{style}{}{end}", " ".repeat(5_000)),
+        format!("{style}{}{end}", "&#x00000020;".repeat(130)),
+        format!("&#{}81;{}", "0".repeat(5_000), &style[1..]),
+    ]
+}
+
 /// Only the styles that Quire writes are generated ones, also after Word made their IDs anew.
 #[test]
 fn docx_a_style_that_only_resembles_a_generated_one_keeps_its_text_pictures_and_notes() {
@@ -747,6 +1037,12 @@ fn docx_a_style_that_only_resembles_a_generated_one_keeps_its_text_pictures_and_
         ("QuireGeneratedToc", "toc 1"),
     ] {
         assert!(keeps(id, name), "{id}, {name}");
+    }
+    // What is left of a long name says nothing, and neither does the ID beside it.
+    for name in names_cut_after("QuireGeneratedTitle") {
+        for id in ["AuthorNote", "QuireGeneratedTitle"] {
+            assert!(keeps(id, &name), "{id}, {name:.60}");
+        }
     }
     for (id, name) in [
         ("QuireGeneratedTitle", "QuireGeneratedTitle"),
@@ -815,7 +1111,57 @@ fn docx_a_divider_is_known_by_its_whole_name() {
         ] {
             assert_eq!(book(&read(id, &name)), book(&ordinary), "{id}, {name}");
         }
+        for name in names_cut_after(style) {
+            for id in ["AuthorNote", style] {
+                assert_eq!(book(&read(id, &name)), book(&ordinary), "{id}, {name:.60}");
+            }
+        }
     }
+}
+
+/// An import keeps a limited number of styles. One past the limit has a name that nobody read, so
+/// its ID alone makes it neither a generated style nor a divider.
+#[test]
+fn docx_a_style_past_the_limit_is_not_taken_for_one_of_the_layout() {
+    let ids: Vec<&'static str> = (GENERATED.into_iter())
+        .chain(CONTENTS_ENTRIES.map(|(style, _)| style))
+        .chain(DIVIDERS.map(|(style, _)| style))
+        .collect();
+    let read = |others: usize, name: &str, body: &str| {
+        let mut styles: String = (0..others)
+            .map(|n| paragraph_style(&format!("Other{n}"), &format!("Other {n}")))
+            .collect();
+        styles.extend(ids.iter().map(|id| paragraph_style(id, name)));
+        let mut builder = DocxBuilder::new();
+        builder.set_styles(&format!("{}{styles}", standard_styles_xml()));
+        DocxImporter
+            .import(&builder.build_with_body(body))
+            .expect("import a document with many styles")
+    };
+    let lines = |id_of: &dyn Fn(usize) -> &'static str| -> String {
+        (0..ids.len())
+            .map(|n| styled(id_of(n), &run(&format!("Line {n}."))))
+            .collect()
+    };
+    let (own, ordinary) = (lines(&|n| ids[n]), lines(&|_| "Narrator"));
+    for others in [0, 4_096] {
+        let work = read(others, "Narrator", &own);
+        assert_eq!(paragraphs(&work).len(), ids.len(), "{others} other styles");
+        assert_eq!(
+            book(&work),
+            book(&read(others, "Narrator", &ordinary)),
+            "{others} other styles"
+        );
+    }
+    // Without a style sheet to say otherwise, the ID is all there is.
+    let (generated, own) = (
+        styled("QuireGeneratedTitle", &run("The Book")),
+        prose("Dawn."),
+    );
+    let work = DocxImporter
+        .import(&DocxBuilder::new().build_with_body(&format!("{generated}{own}")))
+        .expect("import a document without styles");
+    assert_eq!(paragraphs(&work), ["Dawn."]);
 }
 
 fn table(cells: &[&str]) -> String {

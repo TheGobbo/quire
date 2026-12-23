@@ -360,7 +360,7 @@ describe('humanizeError', () => {
     expect(humanizeError(tooLong, en.t).message).toBe('This block is too long for a chapter title: the limit is 500 characters.');
   });
 
-  it('names everything that counts toward the parts of a Word file when a book has too many', () => {
+  it('names the limit on the parts that a Word export refers to when a book needs more', () => {
     const err = new QuireError(
       'the .docx file would need 16385 package relationships for its pictures, headers, footers and other parts',
       'invalid_input',
@@ -368,7 +368,7 @@ describe('humanizeError', () => {
     );
     expectLocalized(err, (t) => t('errors.docxRelationshipLimit', { limit: (16_384).toLocaleString() }));
     expect(humanizeError(err, en.t).message).toBe(
-      `One Word file holds at most ${(16_384).toLocaleString()} pictures, headers, footers, links and other parts together, and this book needs more. Export one volume at a time.`,
+      `A Word file from Quire can refer to at most ${(16_384).toLocaleString()} distinct document parts, such as pictures, headers and footers, and this book needs more. Export one volume at a time.`,
     );
   });
 

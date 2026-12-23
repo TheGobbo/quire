@@ -3021,7 +3021,7 @@
   "errors.splitBlockOutOfRange": "This block is no longer in its chapter. Choose the block again.",
   "errors.splitNotBoundary": "A chapter can only start at a heading, a paragraph or a scene break.",
   "errors.splitTitleTooLong": "This block is too long for a chapter title: the limit is {limit} characters.",
-  "errors.docxRelationshipLimit": "One Word file holds at most {limit} pictures, headers, footers, links and other parts together, and this book needs more. Export one volume at a time.",
+  "errors.docxRelationshipLimit": "A Word file from Quire can refer to at most {limit} distinct document parts, such as pictures, headers and footers, and this book needs more. Export one volume at a time.",
   "errors.splitEmptyChapter": "Each new chapter needs at least one block. Choose blocks that are not next to each other.",
   "errors.splitAtChapterStart": "This block already opens its chapter.",
   "errors.splitPointRepeated": "The same block was chosen twice. Choose each block once.",

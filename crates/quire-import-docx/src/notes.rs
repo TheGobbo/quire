@@ -122,6 +122,8 @@ fn parse_notes_xml(
                     let mut paragraphs: Vec<Vec<Inline>> = Vec::new();
                     let mut has_generated = false;
                     let mut fields = OpenFields::default();
+                    // The table cells that are open, by their depth, with the fields around each.
+                    let mut cells: Vec<(usize, OpenFields)> = Vec::new();
                     let env = RunParserEnv { styles, rels };
 
                     // Read inner paragraphs until matching closing `note_tag`.
@@ -138,7 +140,10 @@ fn parse_notes_xml(
                                     ));
                                 }
                                 content_budget.add_xml_element()?;
-                                if !is_separator && local_name(inner.name().as_ref()) == b"p" {
+                                let tag = local_name(inner.name().into_inner());
+                                if tag == b"tc" {
+                                    cells.push((depth, fields.enter_cell()));
+                                } else if tag == b"p" && !is_separator {
                                     match parse_paragraph_inlines_in_note(
                                         &mut reader,
                                         &mut depth,
@@ -167,6 +172,9 @@ fn parse_notes_xml(
                             }
                             Ok(Event::End(_)) => {
                                 depth = depth.saturating_sub(1);
+                                if let Some((_, around)) = cells.pop_if(|(cell, _)| depth < *cell) {
+                                    fields.leave_cell(around, stats, part_path, warnings);
+                                }
                                 if depth < note_depth {
                                     break;
                                 }
@@ -179,6 +187,10 @@ fn parse_notes_xml(
                             }
                             _ => {}
                         }
+                    }
+                    // A file that is cut short leaves its cells open.
+                    while let Some((_, around)) = cells.pop() {
+                        fields.leave_cell(around, stats, part_path, warnings);
                     }
                     fields.finish(stats, part_path, warnings);
 

@@ -112,10 +112,10 @@ record of finished work here. New features go in [docs/IDEAS.md](docs/IDEAS.md).
   files come back unchanged, but LibreOffice shows their titles, subheadings and lists on the wrong side, and
   a file that follows the standard comes in mirrored. Change the export (`natural_jc` and `jc_val` in
   `export/docx/mod.rs`) and the import (`RawJc::to_text_align`) together, and keep reading files exported before.
-- **Captions of plates in vertical text.** In a Word file with the book layout, the room for the caption of a
-  full-page plate is below the picture, as in print, but Word sets the caption of vertical text at its left.
-  Export a vertical Japanese book with `include_book_layout` and a captioned plate: the space after the picture
-  (`after` in `book_layout/text.rs`) counts from the wrong side, and the caption goes to a page of its own.
+- **Pictures at very small margins in Word files.** A Word file keeps margins of at least 2.54 mm and pages of
+  at most 558.8 mm (`PageSetup`). Plates follow the page of the file. Pictures in the text (`body_w_mm` in
+  `export/docx/mod.rs`), ornaments and page artwork (`emit_art` in `book_layout/artwork.rs`) still take the
+  width of the printed page, so with smaller margins they reach past the line. A fix changes plain files too.
 - **Word lists that share a definition.** Two `w:num`s over one `w:abstractNum` count on from each other in
   LibreOffice. Quire counts each on its own, so the heading after Chapter 1 can be Chapter 1 again
   (`NumberingTracker`).

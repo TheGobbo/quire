@@ -5,7 +5,8 @@ use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
 
 use quire_core::export::docx::style_names::{
-    divider_style_kind, is_contents_entry_style, is_contents_title_style, is_generated_style,
+    StyleName, divider_style_kind, is_contents_entry_style, is_contents_title_style,
+    is_generated_style,
 };
 use quire_core::importer::budget::{ImportContentBudget, format_bounded_display};
 use quire_core::importer::{ImportError, ImportStructureReason};
@@ -14,8 +15,7 @@ use quire_core::policy::MAX_NESTING_DEPTH;
 
 use crate::numbering::{MAX_ILVL, MAX_NUM_ID_BYTES};
 use crate::opc::{
-    attr_id, attr_id_trimmed, attr_value_capped, attr_value_trimmed_capped, local_name,
-    skip_subtree,
+    attr_id, attr_id_trimmed, attr_start, attr_value_trimmed_capped, local_name, skip_subtree,
 };
 
 /// Maximum `w:basedOn` style inheritance hops followed before breaking cleanly (`L5`).
@@ -104,13 +104,15 @@ pub(crate) enum QuireStyle {
     Align(TextAlign),
 }
 
-/// What a paragraph of this style is in a file that Quire wrote. `name` is what the file calls the
-/// style, if it defines it.
-fn quire_style_of(id: &str, name: Option<&str>) -> Option<QuireStyle> {
+/// What a paragraph of this style is in a file that Quire wrote.
+fn quire_style_of(id: &str, name: StyleName<'_>) -> Option<QuireStyle> {
     divider_style_kind(id, name)
         .map(QuireStyle::Leaf)
         .or_else(|| classify_quire_style(id))
-        .or_else(|| name.and_then(classify_quire_style))
+        .or_else(|| match name {
+            StyleName::Whole(name) => classify_quire_style(name),
+            StyleName::Unnamed | StyleName::Unknown => None,
+        })
 }
 
 fn classify_quire_style(raw: &str) -> Option<QuireStyle> {
@@ -374,15 +376,25 @@ impl RawParagraphProps {
 #[derive(Debug, Clone)]
 pub(crate) struct RawStyle {
     pub(crate) style_id: String,
-    pub(crate) name: String,
+    /// The name, or the start of one that is longer than `MAX_STYLE_NAME_BYTES`.
+    name: String,
+    is_name_cut: bool,
     pub(crate) style_type: StyleType,
     pub(crate) based_on: Option<String>,
     pub(crate) p_pr: RawParagraphProps,
 }
 
 impl RawStyle {
+    fn known_name(&self) -> StyleName<'_> {
+        if self.is_name_cut {
+            StyleName::Unknown
+        } else {
+            StyleName::whole(&self.name)
+        }
+    }
+
     fn own_quire_style(&self) -> Option<QuireStyle> {
-        quire_style_of(&self.style_id, Some(&self.name))
+        quire_style_of(&self.style_id, self.known_name())
     }
 }
 
@@ -426,6 +438,8 @@ pub(crate) struct StyleSheet {
     pub(crate) doc_default_r_pr: RawRunProps,
     pub(crate) default_para_style_id: Option<String>,
     pub(crate) styles: HashMap<String, RawStyle>,
+    /// The file defines more styles than `MAX_STYLES`, and `styles` holds only the first ones.
+    is_capped: bool,
     doc_default_resolved_para: ResolvedParagraphStyle,
     resolved_paragraphs: HashMap<String, ResolvedParagraphStyle>,
     resolved_characters: HashMap<String, RawRunProps>,
@@ -506,7 +520,7 @@ impl StyleSheet {
         }
 
         // Direct style-ID classification when `styles.xml` was stripped or omits `target_id`.
-        let qs = quire_style_of(target_id, None);
+        let qs = quire_style_of(target_id, self.name_of(target_id));
         let has_name_role = style_name_has_role(target_id);
         if qs.is_none() && !has_name_role {
             return Cow::Borrowed(&self.doc_default_resolved_para);
@@ -534,11 +548,13 @@ impl StyleSheet {
         }
     }
 
-    fn name_of(&self, style_id: &str) -> Option<&str> {
-        self.styles
-            .get(style_id)
-            .map(|style| style.name.as_str())
-            .filter(|name| !name.is_empty())
+    fn name_of(&self, style_id: &str) -> StyleName<'_> {
+        match self.styles.get(style_id) {
+            Some(style) => style.known_name(),
+            // The file may define it past the limit, under a name of the writer's.
+            None if self.is_capped => StyleName::Unknown,
+            None => StyleName::Unnamed,
+        }
     }
 
     /// Resolves a character style's `rPr` in O(1) by borrowing the precomputed entry.
@@ -781,6 +797,7 @@ pub(crate) fn parse_styles_xml(
                         current_style = style_id.map(|style_id| RawStyle {
                             style_id,
                             name: String::new(),
+                            is_name_cut: false,
                             style_type: st_type,
                             based_on: None,
                             p_pr: RawParagraphProps::default(),
@@ -851,14 +868,18 @@ pub(crate) fn parse_styles_xml(
                     }
                     b"rPr" => in_r_pr = false,
                     b"style" => {
-                        if let Some(st) = current_style.take()
-                            && (sheet.styles.contains_key(&st.style_id)
-                                || sheet.styles.len() < MAX_STYLES)
-                        {
-                            if current_style_is_default && st.style_type == StyleType::Paragraph {
-                                sheet.default_para_style_id = Some(st.style_id.clone());
+                        if let Some(st) = current_style.take() {
+                            if sheet.styles.contains_key(&st.style_id)
+                                || sheet.styles.len() < MAX_STYLES
+                            {
+                                if current_style_is_default && st.style_type == StyleType::Paragraph
+                                {
+                                    sheet.default_para_style_id = Some(st.style_id.clone());
+                                }
+                                sheet.styles.insert(st.style_id.clone(), st);
+                            } else {
+                                sheet.is_capped = true;
                             }
-                            sheet.styles.insert(st.style_id.clone(), st);
                         }
                         current_style_is_default = false;
                         in_p_pr = false;
@@ -900,8 +921,9 @@ fn handle_style_leaf(
         } else {
             match local_name(e.name().into_inner()) {
                 b"name" => {
-                    if let Some(v) = attr_value_capped(e, b"val", MAX_STYLE_NAME_BYTES)? {
-                        st.name = v;
+                    if let Some((name, is_whole)) = attr_start(e, b"val", MAX_STYLE_NAME_BYTES)? {
+                        st.name = name;
+                        st.is_name_cut = !is_whole;
                     }
                 }
                 b"basedOn" => {
