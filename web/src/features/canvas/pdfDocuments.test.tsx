@@ -119,6 +119,28 @@ it('reloads at the new pixel limit and ignores retired worker callbacks', async 
   expect(seen.at(-1)?.skippedImagePages).toEqual(new Set([3]));
 });
 
+it('reopens a failed PDF once when a view returns to the same bytes', async () => {
+  const { store, show, seen, render } = viewer();
+  const bytes = new Uint8Array([1]);
+  store.setState({ compiledPdfBytes: bytes });
+  const first = nextDocument();
+  await show(bytes);
+  await act(async () => first.reject(new Error('offline')));
+  expect(seen.at(-1)?.error).toBe('offline');
+  expect(getDocument).toHaveBeenCalledOnce();
+  await render(null);
+
+  const retry = nextDocument();
+  seen.length = 0;
+  await show(bytes);
+  expect(seen[0].error).toBeNull();
+  await render(null);
+  await show(bytes);
+  expect(getDocument).toHaveBeenCalledTimes(2);
+  await act(async () => retry.resolve(retry.doc));
+  expect(seen.at(-1)?.doc).toBe(retry.doc);
+});
+
 it('replaces a document with missing resources once on reconnect, even between mounts', async () => {
   const { show, seen, render, store } = viewer();
   const bytes = new Uint8Array([1]);
@@ -207,4 +229,81 @@ it('replaces the previous chapter when the reading PDF is unavailable', async ()
   await act(async () => preview.resolve(makePreview(2)));
   expect(store.getState().chapterPreview?.node_id).toBe(2);
   expect(host.querySelector('[data-testid="svg-preview-stage"]')).not.toBeNull();
+});
+
+it.each([{ font_size_pt: 13 }, { chapter_after_space_mm: 12 }])(
+  'keeps the selected chapter loading through a layout change and lets the reader retry (%o)',
+  async (patch) => {
+    const { store, host, render } = viewer();
+    const state = store.getState;
+    const client = createMockClient();
+    const structure = makeEpubReport();
+    store.setState({
+      client, structure, capabilities: structure.capabilities, canvasView: 'spread',
+      volumeSettings: makeTestVolumeSettings(), selectedNodeId: 1, chapterPreview: makePreview(1),
+    });
+    await state().compileActiveVolume();
+    await state().selectNode(2);
+    expect(state().compiledPdfBytes).not.toBeNull();
+    expect(state().chapterPreview).toBeNull();
+    const request = deferred<ReturnType<typeof makePreview>>();
+    vi.mocked(client.previewChapterSvg).mockReturnValueOnce(request.promise);
+    vi.useFakeTimers();
+    onTestFinished(() => { vi.useRealTimers(); });
+    const edit = state().updateTypography(patch);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(state().compiledPdfBytes).toBeNull();
+    await render(<SpreadView />);
+    const waiting = () => {
+      expect(host.textContent).not.toContain('Select a chapter');
+      expect(host.querySelector('[aria-busy=true]')).not.toBeNull();
+    };
+    waiting();
+    await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+    expect(client.previewChapterSvg).toHaveBeenCalledWith(1, 2, 6, 0, true);
+    waiting();
+    await act(async () => {
+      request.reject(new Error('preview failed'));
+      expect(await edit).toBe(true);
+    });
+    expect(state().lastError).toBe('preview failed');
+    expect(host.textContent).not.toContain('Select a chapter');
+    const retry = host.querySelector('button')!;
+    expect(retry.textContent).toBe('Refresh');
+    await act(async () => retry.click());
+    expect(state().chapterPreview?.node_id).toBe(2);
+    expect(state().lastError).toBeNull();
+    expect(host.querySelector('[role=alert]')).toBeNull();
+  },
+);
+
+it('keeps an uncached book loading through its settings and first chapter preview', async () => {
+  const { store, host, render } = viewer();
+  const settings = deferred<ReturnType<typeof makeTestVolumeSettings>>();
+  const preview = deferred<ReturnType<typeof makePreview>>();
+  const client = createMockClient({
+    getVolumeSettings: () => settings.promise, previewChapterSvg: () => preview.promise,
+  });
+  const structure = makeEpubReport();
+  structure.volumes = [1, 2].map((id) => ({
+    ...structure.volumes[0], volume_id: id, first_node: id, last_node: id, node_ids: [id],
+  }));
+  store.setState({
+    client, structure, capabilities: structure.capabilities, canvasView: 'spread',
+    selectedNodeId: 1, chapterPreview: makePreview(1),
+  });
+  await render(<SpreadView />);
+  let opening!: Promise<void>;
+  act(() => { opening = store.getState().selectVolume(2); });
+  expect(store.getState().selectedNodeId).toBe(2);
+  expect(host.querySelector('[aria-busy=true]')).not.toBeNull();
+  await act(async () => settings.resolve({ ...makeTestVolumeSettings(), volume_id: 2 }));
+  expect(host.querySelector('[aria-busy=true]')).not.toBeNull();
+  expect(host.textContent).not.toContain('Select a chapter');
+  await act(async () => {
+    preview.resolve(makePreview(2));
+    await opening;
+  });
+  expect(store.getState().chapterPreview?.node_id).toBe(2);
+  expect(host.querySelector('[aria-busy=true]')).toBeNull();
 });

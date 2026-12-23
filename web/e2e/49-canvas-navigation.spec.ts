@@ -1,4 +1,5 @@
 import { dismissVisibleNotices, openStudio, openTab } from './helpers';
+import { whilePending } from './pendingOperation';
 import { expect, type Page, test } from './test';
 
 // A settled locator misses the opening page if it only survived one frame.
@@ -121,5 +122,17 @@ for (const [theme, memory] of [['light', 'balanced'], ['dark', 'low_memory']] as
     await expect(id('block-prose-7-0')).toBeVisible();
     await openTab(page, 'design');
     await checkSpread(7);
+
+    // Retiring the PDF leaves the selected chapter waiting for its first preview.
+    await whilePending(page, 'preview', async () => {
+      await id('input-font-size').fill('12.5');
+      await id('input-font-size').press('Enter');
+    }, async () => {
+      await expect(page.getByRole('status', { name: 'Loading…' })).toBeVisible();
+      expect(await take()).toEqual([]);
+      await auditCanvas(page);
+    });
+    await expect(id('preview-svg-page-1')).toBeVisible();
+    await auditCanvas(page);
   });
 }

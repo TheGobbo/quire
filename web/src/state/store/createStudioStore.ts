@@ -131,9 +131,6 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
     imposeTimer: null,
     imposeSeq: 0,
     exportRequestSeq: 0,
-    previewDebounceTimer: null,
-    previewInFlight: false,
-    previewFollowUp: null,
     spotlightTimer: null,
     typoPendingByVol: new Map(),
     typoInFlight: false,
@@ -222,6 +219,7 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
     };
 
     const render = createRenderSlice(sliceSet, get, rt, deps, h, internals, selection);
+    internals.cancelQueuedPreview = render.cancelQueuedPreview;
     internals.refreshQuickPreview = render.refreshQuickPreview;
     internals.previewSettled = render.previewSettled;
     internals.scheduleQuickPreview = render.scheduleQuickPreview;
@@ -368,6 +366,7 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
 
       structuralBusyLabel: null,
       previewBusyLabel: null,
+      quickPreviewPending: false,
       structuralBusy: false,
       busyLabel: null,
       previewSpreadPage: 1,

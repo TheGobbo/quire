@@ -336,8 +336,8 @@ export function createBookNavigation(
           }
           return true;
         }
+        const previewPick = selection.beginPreview({ pick, volumeId });
         try {
-          const previewPick = selection.beginPreview({ pick, volumeId });
           const previewPages = MEMORY_PROFILE_VIEW[get().memoryProfile].previewPages;
           const prev = await client.previewChapterSvg(
             volumeId,
@@ -351,7 +351,7 @@ export function createBookNavigation(
             extra: { previewSpreadPage: (prev.page_offset ?? 0) + 1 },
           });
         } catch {
-          selection.showForPick(pick, { preview: null });
+          selection.showForPick(previewPick, { preview: null });
         }
         return true;
       },

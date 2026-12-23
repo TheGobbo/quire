@@ -539,6 +539,8 @@ export interface StudioState {
   structuralBusyLabel: string | null;
   /** Plain-language label of a chapter-open or quick-preview operation in flight. */
   previewBusyLabel: string | null;
+  /** A background preview is queued or rendering, without blocking work on visible pages. */
+  quickPreviewPending: boolean;
   /** True whenever any structural mutation (labeled or unlabeled) is in flight. */
   structuralBusy: boolean;
   /** Derived (`structuralBusyLabel ?? previewBusyLabel`) for progress bar, status bar, and overlay. */
@@ -1106,13 +1108,6 @@ export interface StudioRuntime {
   imposeSeq: number;
   /** Monotonic sequence so only the latest Reading or Imposed PDF export request proceeds. */
   exportRequestSeq: number;
-  previewDebounceTimer: ReturnType<typeof setTimeout> | null;
-  previewInFlight: boolean;
-  /**
-   * The preview asked for while a render was in flight, with the pick snapshot it was asked under:
-   * once the user picks since, the render follows the new selection instead.
-   */
-  previewFollowUp: { volId: number; nodeId: number | null; pick: SelectionPick } | null;
   spotlightTimer: ReturnType<typeof setTimeout> | null;
   typoPendingByVol: Map<number, PendingTypography[]>;
   typoInFlight: boolean;
@@ -1208,6 +1203,7 @@ export interface StoreInternals {
     action: () => Promise<boolean>,
     options?: { stillRequested?: () => boolean; checkpointBookId?: string },
   ) => Promise<boolean>;
+  cancelQueuedPreview: () => void;
   refreshQuickPreview: (volId: number, nodeId: number | null) => Promise<void>;
   /**
    * Resolves when the running preview render loop ends, follow-up renders included: at once when

@@ -44,7 +44,6 @@ import {
   nodeDisplayTitle,
 } from '@/state/structureTree';
 import {
-  cancelQueuedPreview,
   MEMORY_PROFILE_VIEW,
   STUDIO_READ_CHAPTER_OPTS,
   selectCurrentSheets,
@@ -555,7 +554,7 @@ export function createEditorSlice(
       globalThis.clearTimeout(rt.imposeTimer);
       rt.imposeTimer = null;
     }
-    cancelQueuedPreview(rt);
+    internals.cancelQueuedPreview();
     rt.imposeSeq += 1;
     rt.pendingReimpose = false;
   };
@@ -909,14 +908,17 @@ export function createEditorSlice(
       return { targetPage, winStart, inWindow: targetPage >= winStart && targetPage <= winEnd };
     };
     const openPreview = (nodeId: number, known?: ChapterPreview) => (view: SliceStatePatch) => {
-      cancelQueuedPreview(rt);
+      internals.cancelQueuedPreview();
       const volId = s.activeVolumeId;
       const previewPick = selection.beginPreview({ pick: selection.snapshot(), volumeId: volId });
       selection.showForPick(previewPick, { preview: null, extra: view });
       void h.runAction(async (client) => {
         const previewPages = MEMORY_PROFILE_VIEW[s.memoryProfile].previewPages;
-        const prev = known ?? await client.previewChapterSvg(volId, nodeId, previewPages, 0, true);
-        if (!selection.isPickCurrent(previewPick)) return;
+        const prev = known ?? await client.previewChapterSvg(volId, nodeId, previewPages, 0, true).catch((err) => {
+          if (!rt.disposed && selection.isPickCurrent(previewPick)) throw err;
+          return null;
+        });
+        if (!prev || !selection.isPickCurrent(previewPick)) return;
         const { targetPage, winStart, inWindow } = previewPosition(prev);
         // The opening window gives us the page count. Only publish it if it is
         // the destination or the requested window cannot be recovered.
@@ -1570,7 +1572,7 @@ export function createEditorSlice(
 
       const previewTargetId = isContainer ? nodeId : leafId;
       const previewIt = targetView === 'spread' && (!compiled || isExcludedLeaf);
-      if (previewIt) cancelQueuedPreview(rt);
+      if (previewIt) internals.cancelQueuedPreview();
       await h.withBusy(
         previewIt ? deps.i18n.t('busy.preview') : deps.i18n.t('busy.openChapter'),
         async () => {

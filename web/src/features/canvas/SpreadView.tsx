@@ -30,7 +30,7 @@ import {
   nodeDisplayTitle,
 } from '@/state/structureTree';
 import { type PageDesignTarget, useStudioShallow, useStudioStoreApi } from '@/state/studioStore';
-import { LazyDialogSlot, QBadge, QButton, QPendingSpinner, QSheet, usePhoneLayout } from '@/ui';
+import { LazyDialogSlot, QBadge, QButton, QPendingSpinner, QPreviewError, QSheet, usePhoneLayout } from '@/ui';
 import studioStyles from '@/components/studio.module.css';
 import styles from './SpreadView.module.css';
 import {
@@ -492,6 +492,7 @@ export function SpreadView({ markBreaks = false }: {
   /** Keep the widows and orphans marked on every spread opened while this is set. */
   markBreaks?: boolean;
 }) {
+  const { t } = useI18n();
   const {
     compiledPdfBytes,
     diagnostics,
@@ -499,6 +500,7 @@ export function SpreadView({ markBreaks = false }: {
     activeVolumeId,
     projectGen,
     previewBusy,
+    canPreview,
     isPdfProject,
     structure,
     selectedNodeId,
@@ -509,7 +511,9 @@ export function SpreadView({ markBreaks = false }: {
     client: s.client,
     activeVolumeId: s.activeVolumeId,
     projectGen: s.projectGen,
-    previewBusy: s.previewBusyLabel !== null,
+    canPreview: s.capabilities.can_preview_chapter,
+    previewBusy: s.previewBusyLabel !== null || s.structuralBusyLabel !== null ||
+      s.typographyPending || s.quickPreviewPending,
     isPdfProject: s.isPdfProject,
     structure: s.structure,
     selectedNodeId: s.selectedNodeId,
@@ -544,7 +548,8 @@ export function SpreadView({ markBreaks = false }: {
     const fallback = () => {
       if (!current()) return;
       const s = store.getState();
-      if (s.selectedNodeId !== null && s.chapterPreview?.node_id !== s.selectedNodeId && !s.previewBusyLabel) {
+      if (s.selectedNodeId !== null && s.chapterPreview?.node_id !== s.selectedNodeId &&
+          !s.previewBusyLabel && !s.quickPreviewPending) {
         void s.loadPreviewWindow(0, { forSelection: true });
       }
       setUnavailable(needed);
@@ -575,9 +580,22 @@ export function SpreadView({ markBreaks = false }: {
       />
     );
   }
-  if ((!selectedExcluded && compiledPdfBytes) || (needed && unavailable !== needed) ||
-      (!chapterPreview && previewBusy)) {
+  if ((!selectedExcluded && compiledPdfBytes) || (needed && unavailable !== needed)) {
     return <LoadingSpread />;
+  }
+  if (!chapterPreview?.svgs?.length) {
+    if (previewBusy) return <LoadingSpread />;
+    return (
+      <div className={studioStyles.bootLoadingStage} data-testid="svg-preview-stage">
+        {canPreview && selectedNodeId !== null ? (
+          <QPreviewError
+            message={t('canvas.previewUnavailable')}
+            retryLabel={t('common.refresh')}
+            onRetry={() => void store.getState().loadPreviewWindow(0, { forSelection: true })}
+          />
+        ) : <p className={styles.emptyNote}>{t('canvas.previewEmpty')}</p>}
+      </div>
+    );
   }
   return <PreviewSpread location={location} isExcluded={selectedExcluded} />;
 }
@@ -924,7 +942,6 @@ function PreviewSpread({ location, isExcluded }: {
     volumeSettings,
     selectedNodeId,
     chapterPreview,
-    previewBusy,
     previewSpreadPage,
     setPreviewSpreadPage,
     selectNode,
@@ -941,7 +958,6 @@ function PreviewSpread({ location, isExcluded }: {
     volumeSettings: s.volumeSettings,
     selectedNodeId: s.selectedNodeId,
     chapterPreview: s.chapterPreview,
-    previewBusy: s.previewBusyLabel !== null,
     previewSpreadPage: s.previewSpreadPage,
     setPreviewSpreadPage: s.setPreviewSpreadPage,
     selectNode: s.selectNode,
@@ -1290,32 +1306,26 @@ function PreviewSpread({ location, isExcluded }: {
         </div>
       )}
       <div className={studioStyles.stageMeasure} ref={measureRef}>
-        {numPages > 0 ? (
-          <SpreadBook
-            testId="svg-preview-stage"
-            pageTestId={previewPageTestId}
-            numPages={totalChapterPages}
-            page={clampedAbsPage}
-            dir={dir}
-            singlePage={singlePage}
-            compactPad={compactPad}
-            pageSizePt={pageSize}
-            scale={scale}
-            zoom={zoomState}
-            relative={relative}
-            stageWidth={stageWidth}
-            isPageLoaded={isLoaded}
-            onPrev={goPrev}
-            onNext={goNext}
-            onPageDoubleClick={canDoubleClickPage ? handlePageDoubleClick : undefined}
-            renderEmptySlot={showEndCard ? renderEndCard : undefined}
-            renderPage={renderPage}
-          />
-        ) : (
-          <div className={studioStyles.canvasStage} data-testid="svg-preview-stage">
-            {!previewBusy && <p className={styles.emptyNote}>{t('canvas.previewEmpty')}</p>}
-          </div>
-        )}
+        <SpreadBook
+          testId="svg-preview-stage"
+          pageTestId={previewPageTestId}
+          numPages={totalChapterPages}
+          page={clampedAbsPage}
+          dir={dir}
+          singlePage={singlePage}
+          compactPad={compactPad}
+          pageSizePt={pageSize}
+          scale={scale}
+          zoom={zoomState}
+          relative={relative}
+          stageWidth={stageWidth}
+          isPageLoaded={isLoaded}
+          onPrev={goPrev}
+          onNext={goNext}
+          onPageDoubleClick={canDoubleClickPage ? handlePageDoubleClick : undefined}
+          renderEmptySlot={showEndCard ? renderEndCard : undefined}
+          renderPage={renderPage}
+        />
       <CanvasPill
         testId="preview-toolbar"
         ariaLabel={t('canvas.pillLabel')}

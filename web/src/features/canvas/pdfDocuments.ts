@@ -75,13 +75,14 @@ function openDocument(bytes: Uint8Array, maxImageSize: number) {
   let loading: PDFDocumentLoadingTask | null = null;
   let disposed = false;
 
-  const publish = (next: DocumentSnapshot) => {
+  const publish = (next: DocumentSnapshot | null) => {
     snapshot = next;
     for (const notify of listeners) notify();
   };
 
   const reload = async () => {
     if (disposed || loading) return;
+    if (snapshot?.error != null) publish(null);
     window.removeEventListener('online', reload);
     try {
       const pdfjs = await loadPdfJs();
@@ -151,6 +152,8 @@ export function syncCachedPdfDocuments(keep: readonly (Uint8Array | null | undef
 
 export function cachedPdfDocument(bytes: Uint8Array | null, maxImageSize: number) {
   const entry = bytes && documents.get(bytes);
+  // A returning view reads the cache once before it subscribes and starts the retry.
+  if (entry?.snapshot?.error != null && !entry.listeners.size) return pending;
   return entry?.maxImageSize === maxImageSize && entry.snapshot ? entry.snapshot : pending;
 }
 
@@ -162,6 +165,8 @@ export function subscribePdfDocument(bytes: Uint8Array | null, maxImageSize: num
     if (documents.size === 2) evict(documents.keys().next().value!);
     entry = openDocument(bytes, maxImageSize);
     documents.set(bytes, entry);
+  } else if (entry.snapshot?.error != null) {
+    void entry.snapshot.reload();
   }
   const { listeners } = entry;
   listeners.add(notify);

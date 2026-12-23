@@ -5,7 +5,6 @@ import type { ToastNotice } from '@/ui';
 import { noticeReadMs, readingLetters } from '@/ui/readingTime';
 import { createDraftPersistence } from './draftPersistence';
 import {
-  cancelQueuedPreview,
   applyOptimisticImposition,
   applyOptimisticTypography,
   MAX_PROBLEMS,
@@ -712,7 +711,7 @@ export function createRuntimeHelpers(
       globalThis.clearTimeout(rt.imposeTimer);
       rt.imposeTimer = null;
     }
-    cancelQueuedPreview(rt);
+    internals.cancelQueuedPreview();
     if (rt.spotlightTimer !== null) {
       globalThis.clearTimeout(rt.spotlightTimer);
       rt.spotlightTimer = null;

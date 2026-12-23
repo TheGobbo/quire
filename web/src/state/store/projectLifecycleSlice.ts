@@ -18,7 +18,6 @@ import {
   TUTORIAL_STEP_COUNT,
 } from '@/features/tutorial/progress';
 import {
-  cancelQueuedPreview,
   STUDIO_READ_CHAPTER_OPTS,
   closeModalPatch,
   currentReport,
@@ -150,7 +149,7 @@ export function createProjectLifecycleSlice(
     rt.draftBlockedByFull = false;
     rt.shelfCapacityFreed = false;
     rt.draftFullWarnedGen = null;
-    cancelQueuedPreview(rt);
+    internals.cancelQueuedPreview();
     if (rt.imposeTimer !== null) {
       globalThis.clearTimeout(rt.imposeTimer);
       rt.imposeTimer = null;

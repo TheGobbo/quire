@@ -6,7 +6,7 @@ import { type StudioUpdateHandler, subscribeStudioUpdate } from '@/client/studio
 import { checkNativeUpdateIfDue } from '@/client/updateCheck';
 import { APP_VERSION } from '@/client/version';
 import { TUTORIAL_STEP_COUNT } from '@/features/tutorial/progress';
-import { useI18n } from '@/i18n';
+import { type Translate, useI18n } from '@/i18n';
 import { useTheme } from '@/theme/ThemeProvider';
 import { isBackDismissPopState, useBeforeUnloadGuard } from '@/ui';
 import {
@@ -67,6 +67,12 @@ export {
 
 export const StudioStoreContext = createContext<StoreApi<StudioStore> | null>(null);
 
+function updateNotice(t: Translate, nativeVersion?: string) {
+  return nativeVersion === undefined
+    ? { message: t('toast.pwaUpdateReady'), label: t('common.reload') }
+    : { message: t('toast.updateAvailable', { version: nativeVersion }), label: t('common.download') };
+}
+
 /** Browser-only side effects isolated here so StudioProvider itself never re-renders children. */
 export function StudioLifecycle({ handle }: { handle: StudioStoreHandle }) {
   const { t } = useI18n();
@@ -96,6 +102,7 @@ export function StudioLifecycle({ handle }: { handle: StudioStoreHandle }) {
   const pwaReloadExplicitDismissRef = useRef(false);
   const pwaReloadInFlightRef = useRef(false);
   const pwaToastIdRef = useRef<number | null>(null);
+  const nativeToastRef = useRef<{ id: number; version: string } | null>(null);
   const suppressPwaDismissRef = useRef(false);
   const tRef = useRef(t);
   const hasPwaReloadToast = useStore(store, (s) =>
@@ -110,7 +117,20 @@ export function StudioLifecycle({ handle }: { handle: StudioStoreHandle }) {
   );
   useEffect(() => {
     tRef.current = t;
-  }, [t]);
+    // Keep the original action and dismissal callback without repeating the update check.
+    const native = nativeToastRef.current;
+    const { toasts, lastToast } = store.getState();
+    const notice = toasts.find((item) =>
+      item.persistent && (item.id === native?.id || item.id === pwaToastIdRef.current),
+    );
+    if (!notice?.action) return;
+    const { message, label } = updateNotice(t, notice.id === native?.id ? native.version : undefined);
+    const translated = { ...notice, message, action: { ...notice.action, label } };
+    store.setState({
+      toasts: toasts.map((item) => item === notice ? translated : item),
+      ...(lastToast === notice.message && { lastToast: message }),
+    });
+  }, [store, t]);
 
   // Sync document title with the active route and locale.
   useEffect(() => {
@@ -207,15 +227,13 @@ export function StudioLifecycle({ handle }: { handle: StudioStoreHandle }) {
       if (cancelled || outcome.status !== 'available') return;
       const state = store.getState();
       state.setLatestRelease(outcome.manifest);
-      state.pushToast(
-        'neutral',
-        tRef.current('toast.updateAvailable', { version: outcome.manifest.version }),
-        {
-          label: tRef.current('common.download'),
-          onClick: () => store.getState().setRoute('download'),
-        },
-        { persistent: true },
-      );
+      const { version } = outcome.manifest;
+      const { message, label } = updateNotice(tRef.current, version);
+      const id = state.pushToast('neutral', message, {
+        label,
+        onClick: () => store.getState().setRoute('download'),
+      }, { persistent: true });
+      nativeToastRef.current = { id, version };
     });
     return () => {
       cancelled = true;
@@ -354,10 +372,10 @@ export function StudioLifecycle({ handle }: { handle: StudioStoreHandle }) {
     };
 
     const offerToast = (applyUpdate: StudioUpdateHandler) => {
-      const readyMessage = tRef.current('toast.pwaUpdateReady');
-      if (store.getState().toasts.some((toast) => toast.message === readyMessage)) return;
-      showPwaToast('neutral', readyMessage, {
-        label: tRef.current('common.reload'),
+      const { message, label } = updateNotice(tRef.current);
+      if (store.getState().toasts.some((toast) => toast.message === message)) return;
+      showPwaToast('neutral', message, {
+        label,
         onClick: () => void requestReload(applyUpdate),
       }, true);
     };

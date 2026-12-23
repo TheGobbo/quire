@@ -9,7 +9,7 @@ into the release tag, which is where the GitHub release notes come from.
 - **Keep your place when changing views.** Switching chapters or moving between Manuscript,
   Design and Print no longer flashes the opening page or the previous chapter.
 - **Local Native warns when crash recovery is unavailable.** For books with 4 MiB or more of
-  images, the first unsaved edit offers a Save button for the Local Bookshelf.
+  images or PDF data, the first unsaved edit offers a Save button for the Local Bookshelf.
 - **Update notices stay until you act or close them.** Local Native can remind you about the
   same release on the next startup check after 24 hours. Turn off automatic checks in
   Settings under Help to stop reminders.

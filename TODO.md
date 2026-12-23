@@ -7,8 +7,6 @@ record of finished work here. New features go in [docs/IDEAS.md](docs/IDEAS.md).
 
 ## Release checks
 
-- **Illustration zoom.** In `16-image-framing.spec.ts:505`, zoom the Page preview with Ctrl+wheel.
-  The measured horizontal pointer position was 0.451 instead of 0.4 on the untouched baseline.
 - **Print the proof.** Calibration sheet, a Folio, and an Octavo on real printers.
 - **Back on Android.** In Chrome on a real phone, press Back while a dialog refuses to close, then again.
   `useBackDismiss.ts` adds the history entry back without a tap, which Chrome may skip.

@@ -27,7 +27,6 @@ import type {
   StudioModalKind,
   SplitToolState,
   StudioState,
-  StudioRuntime,
 } from './types';
 import type { SmartRule } from '@/client/types';
 
@@ -42,15 +41,6 @@ export const MEMORY_PROFILE_VIEW: Record<
   balanced: { previewPages: 6, maxCanvasDpr: 2, maxPdfPixels: 16_000_000 },
   fast: { previewPages: 6, maxCanvasDpr: 2, maxPdfPixels: 16_000_000 },
 };
-
-/** A direct page request supersedes any scheduled render of the opening window. */
-export function cancelQueuedPreview(rt: StudioRuntime) {
-  if (rt.previewDebounceTimer !== null) {
-    globalThis.clearTimeout(rt.previewDebounceTimer);
-    rt.previewDebounceTimer = null;
-  }
-  rt.previewFollowUp = null;
-}
 
 export const ALL_SMART_RULES: readonly SmartRule[] = [
   'double_quotes',
