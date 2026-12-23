@@ -38,10 +38,25 @@ pub(crate) type FaceVariantKey = (String, FontVariant, bool);
 /// while faces within the same tier/band are staged and committed at the tier boundary so a
 /// same-tier static face never hides a same-tier variable face.
 #[derive(Default)]
+struct FamilyShadow {
+    variants: HashSet<FontVariant>,
+    styles: u8,
+    variable_styles: u8,
+}
+
+impl FamilyShadow {
+    const fn style_bit(style: FontStyle) -> u8 {
+        match style {
+            FontStyle::Normal => 1,
+            FontStyle::Italic => 2,
+            FontStyle::Oblique => 4,
+        }
+    }
+}
+
+#[derive(Default)]
 pub(crate) struct FontShadowState {
-    variants: HashSet<(String, FontVariant)>,
-    family_styles: HashSet<(String, FontStyle)>,
-    variable_styles: HashSet<(String, FontStyle)>,
+    by_family: HashMap<String, FamilyShadow>,
 }
 
 impl FontShadowState {
@@ -51,29 +66,36 @@ impl FontShadowState {
         variant: FontVariant,
         is_variable: bool,
     ) -> bool {
-        if self.variants.contains(&(fam_lower.to_string(), variant)) {
+        let Some(fam) = self.by_family.get(fam_lower) else {
+            return false;
+        };
+        if fam.variants.contains(&variant) {
             return true;
         }
-        let style_key = (fam_lower.to_string(), variant.style);
-        if is_variable && self.family_styles.contains(&style_key) {
+        let bit = FamilyShadow::style_bit(variant.style);
+        if is_variable && (fam.styles & bit) != 0 {
             return true;
         }
-        self.variable_styles.contains(&style_key)
+        (fam.variable_styles & bit) != 0
     }
 
     pub(crate) fn record(&mut self, fam_lower: String, variant: FontVariant, is_variable: bool) {
-        let style_key = (fam_lower.clone(), variant.style);
-        self.variants.insert((fam_lower, variant));
-        self.family_styles.insert(style_key.clone());
+        let fam = self.by_family.entry(fam_lower).or_default();
+        let bit = FamilyShadow::style_bit(variant.style);
+        fam.variants.insert(variant);
+        fam.styles |= bit;
         if is_variable {
-            self.variable_styles.insert(style_key);
+            fam.variable_styles |= bit;
         }
     }
 
     pub(crate) fn merge(&mut self, other: FontShadowState) {
-        self.variants.extend(other.variants);
-        self.family_styles.extend(other.family_styles);
-        self.variable_styles.extend(other.variable_styles);
+        for (fam_lower, other_fam) in other.by_family {
+            let fam = self.by_family.entry(fam_lower).or_default();
+            fam.variants.extend(other_fam.variants);
+            fam.styles |= other_fam.styles;
+            fam.variable_styles |= other_fam.variable_styles;
+        }
     }
 }
 
@@ -654,9 +676,11 @@ impl FontRegistry {
         };
         let declared_faces = container.face_count();
         let name = name.into();
-        let mut embed_policy = font_file_embed_policy(&bytes);
+        let mut embed_policy = Os2EmbedPolicy::Installable;
         let mut valid_indices = Vec::new();
         for face_idx in 0..declared_faces {
+            embed_policy =
+                embed_policy.max(face_embed_policy_in_container(&container, &bytes, face_idx));
             if validate_system_sfnt_face_tables(&container, face_idx).is_ok() {
                 valid_indices.push(face_idx);
             }
@@ -687,7 +711,6 @@ impl FontRegistry {
                 families_lower.push(fam_lower.clone());
                 families_display.push(info.family.clone());
             }
-            embed_policy = embed_policy.max(font_face_embed_policy(&font));
             self.push_face(font, fam_lower);
             added += 1;
         }

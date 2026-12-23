@@ -45,16 +45,17 @@ pub(super) fn read_head(
         title: String::new(),
         local_css: None,
     };
-    for n in dom.elements() {
-        if matches!(dom.tag(n), Tag::Html | Tag::Body) && !dom.self_closed(n) {
+    let mut html_class_len = None;
+    for &n in dom.doc_meta_nodes() {
+        let tag = dom.tag(n);
+        if !dom.self_closed(n) {
             capture_doc_meta(dom, n, &mut head.meta);
         }
+        if html_class_len.is_none() && tag == Tag::Html {
+            html_class_len = Some(dom.attr(n, "class").map_or(0, str::len));
+        }
     }
-    let html_class_len = dom
-        .elements()
-        .find(|&n| dom.tag(n) == Tag::Html)
-        .and_then(|n| dom.attr(n, "class"))
-        .map_or(0, str::len);
+    let html_class_len = html_class_len.unwrap_or(0);
     let mut heads = Vec::new();
     find_heads(dom, ROOT, 0, &mut heads);
     let mut reader = HeadReader {
@@ -76,15 +77,16 @@ pub(super) fn read_head(
 }
 
 /// Every `<head>` with the number of elements around it, in document order.
+/// Never descends into `<body>`, since the DOM builder drops any `<head>` after `<body>` opens.
 fn find_heads(dom: &Dom, n: NodeId, depth: usize, out: &mut Vec<(NodeId, usize)>) {
     for c in dom.children(n) {
         if !dom.is_element(c) {
             continue;
         }
-        if dom.tag(c) == Tag::Head {
-            out.push((c, depth));
-        } else {
-            find_heads(dom, c, depth + 1, out);
+        match dom.tag(c) {
+            Tag::Head => out.push((c, depth)),
+            Tag::Body => {}
+            _ => find_heads(dom, c, depth + 1, out),
         }
     }
 }
@@ -228,13 +230,16 @@ fn capture_doc_meta(dom: &Dom, n: NodeId, meta: &mut XhtmlDocMeta) {
 }
 
 /// An element's own direction: inline `style="direction: ..."` overrides HTML `dir="..."`.
-pub(super) fn element_dir(dom: &Dom, n: NodeId) -> Option<TextDirection> {
-    if let Some(style) = dom.attr(n, "style")
+pub(super) fn element_dir_from_attrs(
+    style_attr: Option<&str>,
+    dir_attr: Option<&str>,
+) -> Option<TextDirection> {
+    if let Some(style) = style_attr
         && let Some(dir) = parse_inline_style_direction(style)
     {
         return Some(dir);
     }
-    let d = dom.attr(n, "dir")?.trim();
+    let d = dir_attr?.trim();
     if d.eq_ignore_ascii_case("rtl") {
         Some(TextDirection::Rtl)
     } else if d.eq_ignore_ascii_case("ltr") {
@@ -242,6 +247,11 @@ pub(super) fn element_dir(dom: &Dom, n: NodeId) -> Option<TextDirection> {
     } else {
         None
     }
+}
+
+/// An element's own direction: inline `style="direction: ..."` overrides HTML `dir="..."`.
+pub(super) fn element_dir(dom: &Dom, n: NodeId) -> Option<TextDirection> {
+    element_dir_from_attrs(dom.attr(n, "style"), dom.attr(n, "dir"))
 }
 
 /// Appends as much of `txt` as fits in `max_bytes` on a char boundary. Returns the bytes added.

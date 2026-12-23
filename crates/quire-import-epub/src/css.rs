@@ -12,6 +12,7 @@
 //!   routes through `ImportContentBudget::note_css_rule_cap_reached` so at most one book-level
 //!   summary warning emits naming the first source that hit the cap.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::io::Read;
 
@@ -609,30 +610,31 @@ pub(crate) fn css_rule_limit_warning(source_path: &str) -> StructuredWarning {
     StructuredWarning::epub_css_rule_limit_reached(short_path(source_path).into_owned())
 }
 
-/// The first token of a declaration value, lowercased, and whether it is `!important`.
-fn decl_value_token(raw: &str) -> (String, bool) {
-    let lowered_full = raw.trim().to_ascii_lowercase();
-    let (val_part, important) = match lowered_full.split_once('!') {
+/// The first token of a declaration value (unallocated slice) and whether it is `!important`.
+fn decl_value_token(raw: &str) -> (&str, bool) {
+    let trimmed = raw.trim();
+    let (val_part, important) = match trimmed.split_once('!') {
         Some((v, rest)) => (
             v.trim(),
-            rest.split_whitespace().next() == Some("important"),
+            rest.split_whitespace()
+                .next()
+                .is_some_and(|w| w.eq_ignore_ascii_case("important")),
         ),
-        None => (lowered_full.as_str(), false),
+        None => (trimmed, false),
     };
-    let first_tok = val_part.split_whitespace().next().unwrap_or("").to_string();
+    let first_tok = val_part.split_whitespace().next().unwrap_or("");
     (first_tok, important)
 }
 
-/// The winning declaration of `prop` in a declaration list: a later one replaces an earlier
-/// one unless only the earlier one is `!important`.
-fn find_decl<T>(
+/// The winning declaration of `prop` in an already comment-stripped declaration list: a later one
+/// replaces an earlier one unless only the earlier one is `!important`.
+fn find_decl_stripped<T>(
     declarations: &str,
     prop: &str,
     parse: impl Fn(&str) -> Option<(T, bool)>,
 ) -> Option<(T, bool)> {
-    let stripped = strip_css_comments(declarations);
     let mut found: Option<(T, bool)> = None;
-    for decl in stripped.split(';') {
+    for decl in declarations.split(';') {
         if let Some((name, val)) = decl.split_once(':')
             && name.trim().eq_ignore_ascii_case(prop)
             && let Some((parsed, imp)) = parse(val)
@@ -644,16 +646,47 @@ fn find_decl<T>(
     found
 }
 
+/// The winning declaration of `prop` in a declaration list: a later one replaces an earlier
+/// one unless only the earlier one is `!important`.
+fn find_decl<T>(
+    declarations: &str,
+    prop: &str,
+    parse: impl Fn(&str) -> Option<(T, bool)>,
+) -> Option<(T, bool)> {
+    let stripped = strip_css_comments(declarations);
+    find_decl_stripped(&stripped, prop, parse)
+}
+
 pub(crate) fn parse_css_align_decl(raw: &str) -> Option<(CssAlignValue, bool)> {
     let (first_tok, important) = decl_value_token(raw);
-    let val = match first_tok.as_str() {
-        "left" | "-webkit-left" | "-moz-left" => CssAlignValue::Left,
-        "center" | "-webkit-center" | "-moz-center" => CssAlignValue::Center,
-        "right" | "-webkit-right" | "-moz-right" => CssAlignValue::Right,
-        "end" => CssAlignValue::End,
-        "justify" | "justify-all" | "start" | "initial" | "unset" => CssAlignValue::Justify,
-        "inherit" => CssAlignValue::Inherit,
-        _ => return None,
+    let val = if first_tok.eq_ignore_ascii_case("left")
+        || first_tok.eq_ignore_ascii_case("-webkit-left")
+        || first_tok.eq_ignore_ascii_case("-moz-left")
+    {
+        CssAlignValue::Left
+    } else if first_tok.eq_ignore_ascii_case("center")
+        || first_tok.eq_ignore_ascii_case("-webkit-center")
+        || first_tok.eq_ignore_ascii_case("-moz-center")
+    {
+        CssAlignValue::Center
+    } else if first_tok.eq_ignore_ascii_case("right")
+        || first_tok.eq_ignore_ascii_case("-webkit-right")
+        || first_tok.eq_ignore_ascii_case("-moz-right")
+    {
+        CssAlignValue::Right
+    } else if first_tok.eq_ignore_ascii_case("end") {
+        CssAlignValue::End
+    } else if first_tok.eq_ignore_ascii_case("justify")
+        || first_tok.eq_ignore_ascii_case("justify-all")
+        || first_tok.eq_ignore_ascii_case("start")
+        || first_tok.eq_ignore_ascii_case("initial")
+        || first_tok.eq_ignore_ascii_case("unset")
+    {
+        CssAlignValue::Justify
+    } else if first_tok.eq_ignore_ascii_case("inherit") {
+        CssAlignValue::Inherit
+    } else {
+        return None;
     };
     Some((val, important))
 }
@@ -666,18 +699,83 @@ pub(crate) fn parse_inline_style_text_align_decl(style: &str) -> Option<(CssAlig
     find_decl(style, "text-align", parse_css_align_decl)
 }
 
+fn parse_white_space_val(raw: &str) -> Option<(Option<WhiteSpace>, bool)> {
+    let (first_tok, important) = decl_value_token(raw);
+    let val = if first_tok.eq_ignore_ascii_case("normal")
+        || first_tok.eq_ignore_ascii_case("nowrap")
+        || first_tok.eq_ignore_ascii_case("initial")
+    {
+        Some(WhiteSpace::Collapse)
+    } else if first_tok.eq_ignore_ascii_case("pre-line") {
+        Some(WhiteSpace::PreserveBreaks)
+    } else if first_tok.eq_ignore_ascii_case("pre-wrap")
+        || first_tok.eq_ignore_ascii_case("break-spaces")
+    {
+        Some(WhiteSpace::Preserve)
+    } else if first_tok.eq_ignore_ascii_case("pre") {
+        Some(WhiteSpace::Pre)
+    } else if first_tok.eq_ignore_ascii_case("inherit") || first_tok.eq_ignore_ascii_case("unset") {
+        None
+    } else {
+        return None;
+    };
+    Some((val, important))
+}
+
 /// The `white-space` a declaration list sets, with its `!important` flag. A `None` value is
 /// `inherit` (or `unset`, the same for an inherited property).
 pub(crate) fn parse_white_space_decl(declarations: &str) -> Option<(Option<WhiteSpace>, bool)> {
-    find_decl(declarations, "white-space", |raw| {
+    find_decl(declarations, "white-space", parse_white_space_val)
+}
+
+fn parse_display_decl_stripped(declarations: &str) -> Option<(Option<CssDisplay>, bool)> {
+    let is_floated = find_decl_stripped(declarations, "float", |raw| {
         let (first_tok, important) = decl_value_token(raw);
-        let val = match first_tok.as_str() {
-            "normal" | "nowrap" | "initial" => Some(WhiteSpace::Collapse),
-            "pre-line" => Some(WhiteSpace::PreserveBreaks),
-            "pre-wrap" | "break-spaces" => Some(WhiteSpace::Preserve),
-            "pre" => Some(WhiteSpace::Pre),
-            "inherit" | "unset" => None,
-            _ => return None,
+        if first_tok.eq_ignore_ascii_case("left")
+            || first_tok.eq_ignore_ascii_case("right")
+            || first_tok.eq_ignore_ascii_case("inline-start")
+            || first_tok.eq_ignore_ascii_case("inline-end")
+        {
+            Some((true, important))
+        } else if first_tok.eq_ignore_ascii_case("none")
+            || first_tok.eq_ignore_ascii_case("initial")
+            || first_tok.eq_ignore_ascii_case("unset")
+        {
+            Some((false, important))
+        } else {
+            None
+        }
+    })
+    .is_some_and(|(floated, _)| floated);
+    find_decl_stripped(declarations, "display", |raw| {
+        let (first_tok, important) = decl_value_token(raw);
+        let val = if first_tok.eq_ignore_ascii_case("block")
+            || first_tok.eq_ignore_ascii_case("list-item")
+            || first_tok.eq_ignore_ascii_case("flow-root")
+            || first_tok.eq_ignore_ascii_case("flex")
+            || first_tok.eq_ignore_ascii_case("grid")
+            || first_tok.eq_ignore_ascii_case("table")
+        {
+            if is_floated {
+                Some(CssDisplay::Inline)
+            } else {
+                Some(CssDisplay::Block)
+            }
+        } else if first_tok.eq_ignore_ascii_case("inline")
+            || first_tok.eq_ignore_ascii_case("inline-block")
+            || first_tok.eq_ignore_ascii_case("inline-flex")
+            || first_tok.eq_ignore_ascii_case("inline-grid")
+            || first_tok.eq_ignore_ascii_case("inline-table")
+            || first_tok.eq_ignore_ascii_case("contents")
+            || first_tok.eq_ignore_ascii_case("initial")
+        {
+            Some(CssDisplay::Inline)
+        } else if first_tok.eq_ignore_ascii_case("inherit")
+            || first_tok.eq_ignore_ascii_case("unset")
+        {
+            None
+        } else {
+            return None;
         };
         Some((val, important))
     })
@@ -687,63 +785,23 @@ pub(crate) fn parse_white_space_decl(declarations: &str) -> Option<(Option<White
 /// Floated elements (`float: left` / `float: right`, such as EPUB dropcaps styled with
 /// `float: left; display: block`) stay inline so they never split a word.
 pub(crate) fn parse_display_decl(declarations: &str) -> Option<(Option<CssDisplay>, bool)> {
-    let is_floated = find_decl(declarations, "float", |raw| {
-        let (first_tok, important) = decl_value_token(raw);
-        match first_tok.as_str() {
-            "left" | "right" | "inline-start" | "inline-end" => Some((true, important)),
-            "none" | "initial" | "unset" => Some((false, important)),
-            _ => None,
-        }
-    })
-    .is_some_and(|(floated, _)| floated);
-    find_decl(declarations, "display", |raw| {
-        let (first_tok, important) = decl_value_token(raw);
-        let val = match first_tok.as_str() {
-            "block" | "list-item" | "flow-root" | "flex" | "grid" | "table" => {
-                if is_floated {
-                    Some(CssDisplay::Inline)
-                } else {
-                    Some(CssDisplay::Block)
-                }
-            }
-            "inline" | "inline-block" | "inline-flex" | "inline-grid" | "inline-table"
-            | "contents" | "initial" => Some(CssDisplay::Inline),
-            "inherit" | "unset" => None,
-            _ => return None,
-        };
-        Some((val, important))
-    })
+    let stripped = strip_css_comments(declarations);
+    parse_display_decl_stripped(&stripped)
 }
 
 /// Parses CSS inline `style="direction: rtl | ltr"` respecting `!important` cascade precedence.
 pub(crate) fn parse_inline_style_direction(style: &str) -> Option<TextDirection> {
-    let stripped = strip_css_comments(style);
-    let mut found: Option<(TextDirection, bool)> = None;
-    for decl in stripped.split(';') {
-        let Some((prop, val)) = decl.split_once(':') else {
-            continue;
-        };
-        if !prop.trim().eq_ignore_ascii_case("direction") {
-            continue;
+    find_decl(style, "direction", |raw| {
+        let (first_tok, imp) = decl_value_token(raw);
+        if first_tok.eq_ignore_ascii_case("rtl") {
+            Some((TextDirection::Rtl, imp))
+        } else if first_tok.eq_ignore_ascii_case("ltr") {
+            Some((TextDirection::Ltr, imp))
+        } else {
+            None
         }
-        let lowered = val.trim().to_ascii_lowercase();
-        let (val_part, imp) = match lowered.split_once('!') {
-            Some((v, rest)) => (
-                v.trim(),
-                rest.split_whitespace().next() == Some("important"),
-            ),
-            None => (lowered.as_str(), false),
-        };
-        let dir = match val_part.split_whitespace().next().unwrap_or("") {
-            "rtl" => TextDirection::Rtl,
-            "ltr" => TextDirection::Ltr,
-            _ => continue,
-        };
-        if found.is_none_or(|(_, prev_imp)| imp || !prev_imp) {
-            found = Some((dir, imp));
-        }
-    }
-    found.map(|(dir, _)| dir)
+    })
+    .map(|(dir, _)| dir)
 }
 
 /// Extracts `.class`, `tag.class`, multi-class, and descendant/child `text-align` rules (such as
@@ -843,9 +901,9 @@ pub(crate) fn parse_css_rules(
         }
         let body_end = i - 1;
         let body = &stripped[body_start..body_end];
-        let align = parse_inline_style_text_align_decl(body);
-        let white_space = parse_white_space_decl(body);
-        let display = parse_display_decl(body);
+        let align = find_decl_stripped(body, "text-align", parse_css_align_decl);
+        let white_space = find_decl_stripped(body, "white-space", parse_white_space_val);
+        let display = parse_display_decl_stripped(body);
         if align.is_none() && white_space.is_none() && display.is_none() {
             continue;
         }
@@ -1154,20 +1212,19 @@ fn parse_selector(
 
 pub(crate) fn css_declares_vertical_rl(css: &str) -> bool {
     let stripped = strip_css_comments(css);
-    let low = stripped.to_ascii_lowercase();
-    for decl in low.split([';', '{', '}']) {
+    for decl in stripped.split([';', '{', '}']) {
         if let Some((prop, val)) = decl.split_once(':') {
             let p = prop.trim();
-            if matches!(
-                p,
-                "writing-mode" | "-epub-writing-mode" | "-webkit-writing-mode"
-            ) {
-                let first_tok = val
-                    .split_whitespace()
-                    .next()
-                    .unwrap_or("")
-                    .trim_end_matches("!important");
-                if matches!(first_tok, "vertical-rl" | "tb-rl") {
+            if p.eq_ignore_ascii_case("writing-mode")
+                || p.eq_ignore_ascii_case("-epub-writing-mode")
+                || p.eq_ignore_ascii_case("-webkit-writing-mode")
+            {
+                let first_tok = val.split_whitespace().next().unwrap_or("");
+                let clean = first_tok
+                    .split_once('!')
+                    .map_or(first_tok, |(prefix, _)| prefix);
+                if clean.eq_ignore_ascii_case("vertical-rl") || clean.eq_ignore_ascii_case("tb-rl")
+                {
                     return true;
                 }
             }
@@ -1176,17 +1233,24 @@ pub(crate) fn css_declares_vertical_rl(css: &str) -> bool {
     false
 }
 
-fn strip_css_comments(css: &str) -> String {
+fn strip_css_comments(css: &str) -> Cow<'_, str> {
+    let Some(first) = css.find("/*") else {
+        return Cow::Borrowed(css);
+    };
     let mut out = String::with_capacity(css.len());
-    let mut rest = css;
+    out.push_str(&css[..first]);
+    let mut rest = match css[first + 2..].find("*/") {
+        Some(end) => &css[first + 2 + end + 2..],
+        None => return Cow::Owned(out),
+    };
     while let Some(start) = rest.find("/*") {
         out.push_str(&rest[..start]);
         if let Some(end) = rest[start + 2..].find("*/") {
             rest = &rest[start + 2 + end + 2..];
         } else {
-            return out;
+            return Cow::Owned(out);
         }
     }
     out.push_str(rest);
-    out
+    Cow::Owned(out)
 }

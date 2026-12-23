@@ -481,10 +481,9 @@ impl NodeBlocks {
         false
     }
 
-    /// Takes the heading that opens these blocks, past any images, as their section title when
-    /// text follows it and it does not only repeat `book_title`. Its notes stay as text in its
-    /// place. A heading with nothing of its own under it names no section and stays where it is.
-    fn take_opening_title(&mut self, book_title: &str) -> Option<String> {
+    /// Peeks the heading that opens these blocks (same rule as [`Self::take_opening_title`])
+    /// without mutating or cloning the block list.
+    fn peek_opening_title(&self, book_title: &str) -> Option<(usize, String, Vec<Inline>)> {
         let at = self
             .blocks
             .iter()
@@ -501,6 +500,10 @@ impl NodeBlocks {
         {
             return None;
         }
+        Some((at, title, footnotes))
+    }
+
+    fn apply_opening_title(&mut self, at: usize, footnotes: Vec<Inline>) {
         if footnotes.is_empty() {
             self.blocks.remove(at);
             for index in &mut self.explicit_align_indices {
@@ -512,7 +515,6 @@ impl NodeBlocks {
                 align: None,
             };
         }
-        Some(title)
     }
 
     fn finish(
@@ -681,29 +683,40 @@ impl<'a> TreeBuilder<'a> {
             return Ok(());
         }
         let id = self.alloc_id()?;
-        let preamble = std::mem::take(&mut self.preamble);
+        let mut preamble = std::mem::take(&mut self.preamble);
         self.decision.chapter_count = self.decision.chapter_count.saturating_add(1);
         // The opening holds whatever comes before the first chapter, so its first heading names
         // it only when the section still prints: a Preface may follow a contents list.
         if !single_chapter
-            && let mut named = preamble.clone()
-            && let Some(title) = named.take_opening_title(self.fallback_title)
+            && let Some((at, title, footnotes)) = preamble.peek_opening_title(self.fallback_title)
         {
-            let (kind, decision) = classify_preamble_kind(&named.blocks, &title);
+            let saved_heading = preamble.blocks[at].clone();
+            let saved_align = preamble.explicit_align_indices.clone();
+            let removed = footnotes.is_empty();
+            preamble.apply_opening_title(at, footnotes);
+            let (kind, decision) = classify_preamble_kind(&preamble.blocks, &title);
             let mut node = LiteraryNode {
                 id,
                 kind,
                 title,
-                blocks: std::mem::take(&mut named.blocks),
+                blocks: std::mem::take(&mut preamble.blocks),
                 children: Vec::new(),
             };
             if !is_auto_excluded_boilerplate(&node) {
-                named.blocks = std::mem::take(&mut node.blocks);
-                node.blocks = named.finish(id, &mut self.explicit_align);
+                preamble.blocks = std::mem::take(&mut node.blocks);
+                node.blocks = preamble.finish(id, &mut self.explicit_align);
                 self.decision.preamble = decision;
                 self.tree.push(node);
                 return Ok(());
             }
+            // Restore the single heading block if the named preamble turned out to be boilerplate.
+            preamble.blocks = node.blocks;
+            if removed {
+                preamble.blocks.insert(at, saved_heading);
+            } else {
+                preamble.blocks[at] = saved_heading;
+            }
+            preamble.explicit_align_indices = saved_align;
         }
         let blocks = preamble.finish(id, &mut self.explicit_align);
         let kind = if single_chapter {

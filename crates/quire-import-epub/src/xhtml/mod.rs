@@ -514,13 +514,79 @@ fn push_styled_inlines(
     Ok(())
 }
 
-pub(crate) fn push_entity_ref(raw: &str, out: &mut String) {
-    let wrapped = format!("&{raw};");
-    if let Ok(resolved) = unescape(&wrapped) {
-        out.push_str(&resolved);
-    } else {
-        out.push(' ');
+/// Resolves an XML/HTML entity reference without heap allocation for standard named and numeric
+/// entities, falling back to `quick_xml::escape::unescape` for rare HTML5 names.
+pub(crate) fn decode_entity_ref<'a>(
+    raw: &str,
+    utf8_buf: &'a mut [u8; 4],
+) -> std::borrow::Cow<'a, str> {
+    use std::borrow::Cow;
+    match raw {
+        "amp" => return Cow::Borrowed("&"),
+        "lt" => return Cow::Borrowed("<"),
+        "gt" => return Cow::Borrowed(">"),
+        "quot" => return Cow::Borrowed("\""),
+        "apos" => return Cow::Borrowed("'"),
+        "nbsp" => return Cow::Borrowed("\u{00A0}"),
+        "mdash" => return Cow::Borrowed("\u{2014}"),
+        "ndash" => return Cow::Borrowed("\u{2013}"),
+        "rsquo" => return Cow::Borrowed("\u{2019}"),
+        "lsquo" => return Cow::Borrowed("\u{2018}"),
+        "ldquo" => return Cow::Borrowed("\u{201C}"),
+        "rdquo" => return Cow::Borrowed("\u{201D}"),
+        "hellip" => return Cow::Borrowed("\u{2026}"),
+        "shy" => return Cow::Borrowed("\u{00AD}"),
+        "thinsp" => return Cow::Borrowed("\u{2009}"),
+        "ensp" => return Cow::Borrowed("\u{2002}"),
+        "emsp" => return Cow::Borrowed("\u{2003}"),
+        "copy" => return Cow::Borrowed("\u{00A9}"),
+        "reg" => return Cow::Borrowed("\u{00AE}"),
+        "trade" => return Cow::Borrowed("\u{2122}"),
+        "times" => return Cow::Borrowed("\u{00D7}"),
+        "deg" => return Cow::Borrowed("\u{00B0}"),
+        "laquo" => return Cow::Borrowed("\u{00AB}"),
+        "raquo" => return Cow::Borrowed("\u{00BB}"),
+        "sect" => return Cow::Borrowed("\u{00A7}"),
+        "para" => return Cow::Borrowed("\u{00B6}"),
+        "bull" => return Cow::Borrowed("\u{2022}"),
+        "middot" => return Cow::Borrowed("\u{00B7}"),
+        _ => {}
     }
+    if let Some(num) = raw.strip_prefix('#') {
+        let code = if let Some(hex) = num.strip_prefix('x').or_else(|| num.strip_prefix('X')) {
+            u32::from_str_radix(hex, 16).ok()
+        } else {
+            num.parse::<u32>().ok()
+        };
+        if let Some(n) = code
+            && matches!(n, 0x09 | 0x0A | 0x0D | 0x20..=0xD7FF | 0xE000..=0xFFFD | 0x10000..=0x10FFFF)
+            && let Some(ch) = char::from_u32(n)
+        {
+            return Cow::Borrowed(ch.encode_utf8(utf8_buf));
+        }
+    }
+    if raw.len() <= 60 {
+        let mut stack = [0u8; 64];
+        stack[0] = b'&';
+        stack[1..1 + raw.len()].copy_from_slice(raw.as_bytes());
+        stack[1 + raw.len()] = b';';
+        if let Ok(wrapped) = std::str::from_utf8(&stack[..raw.len() + 2]) {
+            return match unescape(wrapped) {
+                Ok(resolved) => Cow::Owned(resolved.into_owned()),
+                Err(_) => Cow::Borrowed(" "),
+            };
+        }
+    }
+    let wrapped = format!("&{raw};");
+    match unescape(&wrapped) {
+        Ok(resolved) => Cow::Owned(resolved.into_owned()),
+        Err(_) => Cow::Borrowed(" "),
+    }
+}
+
+pub(crate) fn push_entity_ref(raw: &str, out: &mut String) {
+    let mut utf8_buf = [0u8; 4];
+    out.push_str(&decode_entity_ref(raw, &mut utf8_buf));
 }
 
 #[cfg(test)]

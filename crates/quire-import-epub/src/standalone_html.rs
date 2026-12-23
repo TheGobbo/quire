@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 use quick_xml::Reader;
@@ -395,35 +396,59 @@ fn truncate_tag_name(tag: &str) -> String {
     }
 }
 
+fn html_tag_lower(raw: &str) -> Cow<'_, str> {
+    if raw.bytes().any(|b| b.is_ascii_uppercase()) {
+        Cow::Owned(raw.to_ascii_lowercase())
+    } else {
+        Cow::Borrowed(raw)
+    }
+}
+
 /// Validates that standalone HTML/XHTML input is clean, structurally well-formed XHTML or
 /// AO3-grade HTML5 rather than broken HTML5 tag soup or plain prose renamed `.html`.
 fn validate_clean_html_structure(html: &str, source_label: &str) -> Result<(), ImportError> {
     let mut reader = Reader::from_str(html);
     reader.config_mut().check_end_names = false;
-    let mut stack: Vec<String> = Vec::new();
+    let mut stack: Vec<Cow<'_, str>> = Vec::with_capacity(32);
     let mut saw_html_element = false;
-    let mut raw_text_tag: Option<String> = None;
+    let mut raw_text_tag: Option<Cow<'_, str>> = None;
+    let mut element_count = 0usize;
 
     loop {
         match reader.read_event() {
             Ok(Event::Start(e)) => {
+                element_count += 1;
+                if element_count > quire_core::importer::budget::MAX_IMPORT_XML_ELEMENTS {
+                    return Err(ImportError::ContentLimit(format!(
+                        "source exceeds import content limit (maximum {} XML/HTML elements); split or simplify the source file first",
+                        quire_core::importer::budget::MAX_IMPORT_XML_ELEMENTS
+                    )));
+                }
                 if raw_text_tag.is_some() {
                     continue;
                 }
-                let tag = local_name(e.name().as_ref()).to_ascii_lowercase();
+                let qname = e.name();
+                let raw_name = local_name(qname.as_ref());
+                let tag_cow = html_tag_lower(raw_name);
+                let tag: &str = &tag_cow;
                 saw_html_element = true;
-                if is_html_void(&tag) {
+                if is_html_void(tag) {
                     continue;
                 }
                 if tag == "script" || tag == "style" {
-                    raw_text_tag = Some(tag.clone());
-                    stack.push(tag);
+                    let owned: Cow<'static, str> = if tag == "script" {
+                        Cow::Borrowed("script")
+                    } else {
+                        Cow::Borrowed("style")
+                    };
+                    raw_text_tag = Some(owned.clone());
+                    stack.push(owned);
                     continue;
                 }
                 // Standard HTML5 implicit closing of optional-close siblings (`<p><p>`, `<li><li>`,
                 // `<dt><dd>`, `<td><td>`, `<tr><tr>`).
                 let should_pop_prev = (matches!(
-                    tag.as_str(),
+                    tag,
                     "p" | "div"
                         | "section"
                         | "h1"
@@ -438,18 +463,22 @@ fn validate_clean_html_structure(html: &str, source_label: &str) -> Result<(), I
                         | "dl"
                         | "table"
                         | "hr"
-                ) && stack.last().is_some_and(|top| top == "p"))
-                    || (tag == "li" && stack.last().is_some_and(|top| top == "li"))
-                    || (matches!(tag.as_str(), "dt" | "dd")
-                        && stack.last().is_some_and(|top| top == "dt" || top == "dd"))
-                    || (matches!(tag.as_str(), "td" | "th")
-                        && stack.last().is_some_and(|top| top == "td" || top == "th"));
+                ) && stack.last().is_some_and(|top| &**top == "p"))
+                    || (tag == "li" && stack.last().is_some_and(|top| &**top == "li"))
+                    || (matches!(tag, "dt" | "dd")
+                        && stack
+                            .last()
+                            .is_some_and(|top| &**top == "dt" || &**top == "dd"))
+                    || (matches!(tag, "td" | "th")
+                        && stack
+                            .last()
+                            .is_some_and(|top| &**top == "td" || &**top == "th"));
                 if should_pop_prev {
                     stack.pop();
                 } else if tag == "tr" {
                     while stack
                         .last()
-                        .is_some_and(|top| matches!(top.as_str(), "td" | "th" | "tr"))
+                        .is_some_and(|top| matches!(&**top, "td" | "th" | "tr"))
                     {
                         stack.pop();
                     }
@@ -460,38 +489,88 @@ fn validate_clean_html_structure(html: &str, source_label: &str) -> Result<(), I
                         short_path(source_label)
                     )));
                 }
-                stack.push(tag);
+                stack.push(match tag {
+                    "html" => Cow::Borrowed("html"),
+                    "head" => Cow::Borrowed("head"),
+                    "body" => Cow::Borrowed("body"),
+                    "div" => Cow::Borrowed("div"),
+                    "p" => Cow::Borrowed("p"),
+                    "span" => Cow::Borrowed("span"),
+                    "a" => Cow::Borrowed("a"),
+                    "em" => Cow::Borrowed("em"),
+                    "strong" => Cow::Borrowed("strong"),
+                    "i" => Cow::Borrowed("i"),
+                    "b" => Cow::Borrowed("b"),
+                    "section" => Cow::Borrowed("section"),
+                    "article" => Cow::Borrowed("article"),
+                    "blockquote" => Cow::Borrowed("blockquote"),
+                    "figure" => Cow::Borrowed("figure"),
+                    "figcaption" => Cow::Borrowed("figcaption"),
+                    "ul" => Cow::Borrowed("ul"),
+                    "ol" => Cow::Borrowed("ol"),
+                    "li" => Cow::Borrowed("li"),
+                    "h1" => Cow::Borrowed("h1"),
+                    "h2" => Cow::Borrowed("h2"),
+                    "h3" => Cow::Borrowed("h3"),
+                    "h4" => Cow::Borrowed("h4"),
+                    "h5" => Cow::Borrowed("h5"),
+                    "h6" => Cow::Borrowed("h6"),
+                    "table" => Cow::Borrowed("table"),
+                    "tbody" => Cow::Borrowed("tbody"),
+                    "thead" => Cow::Borrowed("thead"),
+                    "tr" => Cow::Borrowed("tr"),
+                    "td" => Cow::Borrowed("td"),
+                    "th" => Cow::Borrowed("th"),
+                    "title" => Cow::Borrowed("title"),
+                    "sup" => Cow::Borrowed("sup"),
+                    "sub" => Cow::Borrowed("sub"),
+                    "pre" => Cow::Borrowed("pre"),
+                    "code" => Cow::Borrowed("code"),
+                    "dl" => Cow::Borrowed("dl"),
+                    "dt" => Cow::Borrowed("dt"),
+                    "dd" => Cow::Borrowed("dd"),
+                    _ => Cow::Owned(tag_cow.into_owned()),
+                });
             }
             Ok(Event::Empty(_)) => {
+                element_count += 1;
+                if element_count > quire_core::importer::budget::MAX_IMPORT_XML_ELEMENTS {
+                    return Err(ImportError::ContentLimit(format!(
+                        "source exceeds import content limit (maximum {} XML/HTML elements); split or simplify the source file first",
+                        quire_core::importer::budget::MAX_IMPORT_XML_ELEMENTS
+                    )));
+                }
                 if raw_text_tag.is_none() {
                     saw_html_element = true;
                 }
             }
             Ok(Event::End(e)) => {
-                let tag = local_name(e.name().as_ref()).to_ascii_lowercase();
+                let qname = e.name();
+                let tag_cow = html_tag_lower(local_name(qname.as_ref()));
+                let tag: &str = &tag_cow;
                 if let Some(ref raw_tag) = raw_text_tag {
-                    if *raw_tag == tag {
+                    if &**raw_tag == tag {
                         raw_text_tag = None;
-                        if stack.last().is_some_and(|top| top == &tag) {
+                        if stack.last().is_some_and(|top| &**top == tag) {
                             stack.pop();
                         }
                     }
                     continue;
                 }
-                if is_html_void(&tag) {
+                if is_html_void(tag) {
                     continue;
                 }
                 // Pop any HTML5 optional-close tags sitting immediately above the matching ancestor.
                 while stack
                     .last()
-                    .is_some_and(|top| top != &tag && is_html_optional_close(top))
+                    .is_some_and(|top| &**top != tag && is_html_optional_close(top))
                 {
                     stack.pop();
                 }
-                if stack.last().is_some_and(|top| top == &tag) {
+                if stack.last().is_some_and(|top| &**top == tag) {
                     stack.pop();
                 } else {
-                    let short_tag = truncate_tag_name(&tag);
+                    let short_tag = truncate_tag_name(tag);
                     return Err(ImportError::TagSoup(format!(
                         "{}: HTML file contains misnested or unclosed HTML5 tag soup (unexpected '</{short_tag}>'); convert it to .epub or clean XHTML and import that file instead",
                         short_path(source_label)
@@ -521,7 +600,7 @@ fn validate_clean_html_structure(html: &str, source_label: &str) -> Result<(), I
         stack.pop();
     }
     if !stack.is_empty() {
-        let unclosed = stack.last().map(String::as_str).unwrap_or("element");
+        let unclosed = stack.last().map(|s| &**s).unwrap_or("element");
         let short_tag = truncate_tag_name(unclosed);
         return Err(ImportError::TagSoup(format!(
             "{}: HTML file has unclosed '<{short_tag}>' tag (HTML5 tag soup); convert it to .epub or clean XHTML and import that file instead",

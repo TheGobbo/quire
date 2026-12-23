@@ -117,13 +117,14 @@ impl CrossFileFootnotes {
         self.charged_early.contains(path)
     }
 
-    pub(super) fn store_scanned_file(&mut self, path: String, doc: ScannedDoc) {
+    pub(super) fn store_scanned_file(&mut self, path: String, mut doc: ScannedDoc) {
         self.scanned_paths.insert(path.clone());
         self.charged_early.insert(path.clone());
         if !doc.index.defs.is_empty() {
             self.defs_by_file
                 .insert(path.clone(), doc.index.defs.clone());
         }
+        doc.built.dom.shrink_to_fit();
         let bytes = doc.heap_bytes();
         if self.cached_bytes.saturating_add(bytes) <= MAX_CACHED_NOTE_DOM_BYTES {
             self.cached_bytes += bytes;

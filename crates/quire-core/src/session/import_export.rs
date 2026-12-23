@@ -806,6 +806,7 @@ impl QuireSession {
         // matching `rebuild_fonts` so same-tier static + variable faces never shadow each
         // other across the single-face/collection boundary).
         let mut user_stage = FontShadowState::default();
+        let mut seen_digests: HashSet<String> = HashSet::new();
         for (filename, archive_name, entry) in self.active_library_fonts() {
             let variants = entry.parsed.face_variants();
             let has_active_ref = variants.iter().any(|(fam, variant, is_var)| {
@@ -876,6 +877,7 @@ impl QuireSession {
                 &archive_name
             };
             let stored_name = unique_archive_font_name(base_name, &embedded_fonts);
+            seen_digests.insert(entry.digest.clone());
             embedded_fonts.insert(AssetId(stored_name), SelectedFont::from(entry));
         }
         committed.merge(user_stage);
@@ -887,6 +889,7 @@ impl QuireSession {
         let mut next_supp_rank: u32 = 1;
         for (tier, entries) in self.book_font_tiers() {
             let mut rank_entries: Vec<(&str, &super::UserFontEntry)> = Vec::new();
+            let mut rank_digests: HashSet<&str> = HashSet::new();
             let mut rank_stage = FontShadowState::default();
             let mut rank_overlaps_higher = false;
             for single_face_pass in [true, false] {
@@ -898,12 +901,8 @@ impl QuireSession {
                         if single_face_pass
                             && !opts.for_typst_bundle
                             && self.is_font_quarantined(&entry.digest)
-                            && !embedded_fonts
-                                .values()
-                                .any(|existing| existing.bytes == entry.bytes.as_slice())
-                            && !rank_entries
-                                .iter()
-                                .any(|(_, pending)| pending.bytes == entry.bytes)
+                            && !seen_digests.contains(&entry.digest)
+                            && rank_digests.insert(entry.digest.as_str())
                         {
                             projected_total = projected_total.saturating_add(entry.bytes.len());
                             rank_entries.push((fname, entry));
@@ -918,12 +917,8 @@ impl QuireSession {
                         ref_families.contains(fam) && !committed.is_shadowed(fam, *variant, *is_var)
                     });
                     if !has_active_ref
-                        || embedded_fonts
-                            .values()
-                            .any(|existing| existing.bytes == entry.bytes.as_slice())
-                        || rank_entries
-                            .iter()
-                            .any(|(_, pending)| pending.bytes == entry.bytes)
+                        || seen_digests.contains(&entry.digest)
+                        || rank_digests.contains(entry.digest.as_str())
                     {
                         continue;
                     }
@@ -988,6 +983,7 @@ impl QuireSession {
                         }
                     }
                     projected_total = projected_total.saturating_add(entry.bytes.len());
+                    rank_digests.insert(entry.digest.as_str());
                     rank_entries.push((fname, entry));
                 }
             }
@@ -1008,6 +1004,7 @@ impl QuireSession {
                         fname.to_string()
                     };
                     let stored_name = unique_archive_font_name(&base_name, &embedded_fonts);
+                    seen_digests.insert(entry.digest.clone());
                     embedded_fonts.insert(AssetId(stored_name), SelectedFont::from(entry));
                 }
             }
@@ -1062,12 +1059,10 @@ impl QuireSession {
                     }
                     continue;
                 }
-                if embedded_fonts
-                    .values()
-                    .any(|existing| existing.bytes == entry.bytes.as_slice())
+                if seen_digests.contains(&entry.digest)
                     || selected_system_entries.iter().any(
                         |pending: &&crate::typeset::fonts::SystemFontEntry| {
-                            pending.bytes == entry.bytes
+                            pending.digest == entry.digest
                         },
                     )
                 {

@@ -75,7 +75,7 @@ use quire_core::policy::{MAX_NESTING_DEPTH, MAX_REOPENED_FORMATTING_PER_NAME};
 
 use crate::opf::{format_xml_error, local_name};
 
-use super::push_entity_ref;
+use super::decode_entity_ref;
 use super::tags::{
     Close, PARA_SCOPE, STYLES, Tag, TagSet, ascii_lowercase, element_marks, is_pruned_element, mark,
 };
@@ -160,6 +160,9 @@ pub(super) struct Dom {
     strings: String,
     attrs: Vec<Attr>,
     names: Vec<Box<str>>,
+    /// `<html>` and non-self-closed `<body>` elements recorded in document order so `read_head`
+    /// never rescans the full body DOM.
+    doc_meta_nodes: Vec<NodeId>,
 }
 
 pub(super) struct Children<'d> {
@@ -185,23 +188,38 @@ impl Iterator for Children<'_> {
 }
 
 impl Dom {
-    fn new() -> Self {
+    fn new(xhtml_len: usize) -> Self {
+        let mut nodes = Vec::with_capacity((xhtml_len / 64).clamp(16, 2048));
+        nodes.push(Node {
+            first_child: NONE,
+            last_child: NONE,
+            next_sibling: NONE,
+            a: 0,
+            b: 0,
+            c: 0,
+            marks: 0,
+            tag: Tag::Other,
+            kind_flags: pack_kind_flags(Kind::Root, 0),
+        });
         Self {
-            nodes: vec![Node {
-                first_child: NONE,
-                last_child: NONE,
-                next_sibling: NONE,
-                a: 0,
-                b: 0,
-                c: 0,
-                marks: 0,
-                tag: Tag::Other,
-                kind_flags: pack_kind_flags(Kind::Root, 0),
-            }],
-            strings: String::new(),
-            attrs: Vec::new(),
+            nodes,
+            strings: String::with_capacity((xhtml_len / 2).min(64 * 1024)),
+            attrs: Vec::with_capacity((xhtml_len / 128).clamp(8, 1024)),
             names: Vec::new(),
+            doc_meta_nodes: Vec::with_capacity(2),
         }
+    }
+
+    pub(super) fn shrink_to_fit(&mut self) {
+        self.nodes.shrink_to_fit();
+        self.strings.shrink_to_fit();
+        self.attrs.shrink_to_fit();
+        self.names.shrink_to_fit();
+        self.doc_meta_nodes.shrink_to_fit();
+    }
+
+    pub(super) fn doc_meta_nodes(&self) -> &[NodeId] {
+        &self.doc_meta_nodes
     }
 
     fn node(&self, n: NodeId) -> &Node {
@@ -509,15 +527,15 @@ pub(super) fn build(
     source_path: &str,
     content_budget: &mut ImportContentBudget,
 ) -> Result<Built, ImportError> {
-    let mut b = Builder::new();
+    let mut b = Builder::new(xhtml.len());
     let error = b.read(xhtml, source_path, content_budget)?;
     Ok(b.finish(error))
 }
 
 impl Builder {
-    fn new() -> Self {
+    fn new(xhtml_len: usize) -> Self {
         Self {
-            dom: Dom::new(),
+            dom: Dom::new(xhtml_len),
             name_ids: BTreeMap::new(),
             stack: Vec::new(),
             open_names: Vec::new(),
@@ -588,8 +606,8 @@ impl Builder {
                 // A CDATA section is character data: it takes the same path as a text node.
                 Event::CData(e) => self.text(e.as_ref(), budget)?,
                 Event::GeneralRef(e) => {
-                    let mut decoded = String::new();
-                    push_entity_ref(e.as_ref(), &mut decoded);
+                    let mut utf8_buf = [0u8; 4];
+                    let decoded = decode_entity_ref(e.as_ref(), &mut utf8_buf);
                     self.text(&decoded, budget)?;
                 }
                 Event::End(e) => {
@@ -608,10 +626,6 @@ impl Builder {
             self.dom.node_mut(open).set_flag(OPEN_AT_EOF);
         }
         self.end_raw_watch();
-        self.dom.nodes.shrink_to_fit();
-        self.dom.strings.shrink_to_fit();
-        self.dom.attrs.shrink_to_fit();
-        self.dom.names.shrink_to_fit();
         Built {
             dom: self.dom,
             error,
@@ -828,9 +842,13 @@ impl Builder {
         for attr in e.attributes().with_checks(false).flatten() {
             let key = self.dom.push_str(attr.key.as_ref());
             let raw = attr.value.as_ref();
-            let value = match quick_xml::escape::unescape(raw) {
-                Ok(unescaped) => self.dom.push_str(&unescaped),
-                Err(_) => self.dom.push_str(raw),
+            let value = if !raw.as_bytes().contains(&b'&') {
+                self.dom.push_str(raw)
+            } else {
+                match quick_xml::escape::unescape(raw) {
+                    Ok(unescaped) => self.dom.push_str(&unescaped),
+                    Err(_) => self.dom.push_str(raw),
+                }
             };
             self.dom.attrs.push(Attr { key, value });
         }
@@ -839,6 +857,9 @@ impl Builder {
         let node = self
             .dom
             .push_node(Kind::Element, tag, flags, name_id, attr_start, attr_len);
+        if tag == Tag::Html || (tag == Tag::Body && !self_closed) {
+            self.dom.doc_meta_nodes.push(node);
+        }
         // Only an SVG description depends on `in_svg` here, and it closes nothing.
         let in_svg = tag == Tag::Svg || self.stack.last().is_some_and(|o| o.in_svg);
         if is_pruned_element(&self.dom, node, in_svg) {
@@ -1590,7 +1611,7 @@ mod tests {
             "<head>".to_string() + &"<html>".repeat(n),
         ];
         for xhtml in shapes {
-            let mut b = Builder::new();
+            let mut b = Builder::new(xhtml.len());
             let error = b
                 .read(&xhtml, "t.xhtml", &mut ImportContentBudget::new())
                 .unwrap();

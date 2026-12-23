@@ -54,7 +54,7 @@ use super::footnotes::{
     CrossFileFootnotes, FootnoteDef, FootnoteIndex, MAX_NOTEREF_LABEL_BYTES, ScannedDoc,
     is_external_href, looks_like_plain_footnote_marker, strip_leading_note_marker,
 };
-use super::head::{Head, MAX_HTML_TITLE_BYTES, element_dir, push_bounded_utf8};
+use super::head::{Head, MAX_HTML_TITLE_BYTES, element_dir_from_attrs, push_bounded_utf8};
 use super::ruby::{Mode as RubyMode, Role as RubyRole, RubyText, is_ruby_root, role as ruby_role};
 use super::sections::{BlockPosition, DocumentEnd, SectionInput, Sections};
 use super::tags::{
@@ -1402,7 +1402,7 @@ impl Lowerer<'_, '_> {
     }
 
     /// Fills in the direction, alignment, white-space, and display flags that `n` gives its
-    /// children.
+    /// children. Reads `dir`, `style`, `class`, and `align` attributes in one pass over `n`.
     fn resolve_ctx(&mut self, n: NodeId, tag: Tag, ctx: Ctx, inner: &mut Ctx) -> ResolvedCtx {
         let dom = self.dom;
         let (base_align, base_dir) = if tag.is_inline() {
@@ -1410,9 +1410,15 @@ impl Lowerer<'_, '_> {
         } else {
             (ctx.block_align, ctx.block_dir)
         };
-        let own_dir = match dom.copy_of(n) {
+        let copy_of = dom.copy_of(n);
+        let (dir_attr, style_attr, class_attr, align_attr) = if copy_of.is_some() {
+            (None, None, None, None)
+        } else {
+            scan_layout_attrs(dom, n)
+        };
+        let own_dir = match copy_of {
             Some(original) => self.copy_source(original).dir,
-            None => element_dir(dom, n),
+            None => element_dir_from_attrs(style_attr, dir_attr),
         };
         inner.dir = own_dir.or(base_dir);
         if self.budget.take_complex_css_warning() {
@@ -1423,6 +1429,9 @@ impl Lowerer<'_, '_> {
             Some(resolve_element_align(
                 dom,
                 n,
+                style_attr,
+                class_attr,
+                align_attr,
                 &mut self.ancestors,
                 self.input.manifest_css_rules,
                 self.head.local_css.as_ref(),
@@ -1434,32 +1443,36 @@ impl Lowerer<'_, '_> {
             None
         };
         let pushed_ancestor = if self.has_complex_css && !self.budget.is_complex_css_exhausted() {
-            let classes = match dom.copy_of(n) {
+            let classes = match copy_of {
                 Some(original) => self.copy_source(original).classes.clone(),
-                None => ancestor_class_ids(dom, n, self.input, self.head),
+                None => ancestor_class_ids_from_class(class_attr, self.input, self.head),
             };
-            self.ancestors.push(dom.name(n), classes, self.budget)
+            self.ancestors.push(tag, dom.name(n), classes, self.budget)
         } else {
             false
         };
         if self.budget.take_complex_css_warning() {
             self.push_complex_css_budget_warning();
         }
-        let own_white_space = match dom.copy_of(n) {
+        let own_white_space = match copy_of {
             Some(original) => self.copy_source(original).white_space,
             None => resolve_element_white_space(
                 dom,
                 n,
+                style_attr,
+                class_attr,
                 self.input.manifest_css_rules,
                 self.head.local_css.as_ref(),
             ),
         };
         let display_block = if tag.is_inline() {
-            match dom.copy_of(n) {
+            match copy_of {
                 Some(original) => self.copy_source(original).display_block,
                 None => resolve_element_is_display_block(
                     dom,
                     n,
+                    style_attr,
+                    class_attr,
                     self.input.manifest_css_rules,
                     self.head.local_css.as_ref(),
                 ),
@@ -1554,12 +1567,12 @@ impl Lowerer<'_, '_> {
     fn copy_source(&mut self, original: NodeId) -> &mut CopySource {
         let (dom, input, head) = (self.dom, self.input, self.head);
         let has_complex_css = self.has_complex_css;
-        self.copy_sources
-            .entry(original)
-            .or_insert_with(|| CopySource {
-                dir: element_dir(dom, original),
+        self.copy_sources.entry(original).or_insert_with(|| {
+            let (dir_attr, style_attr, class_attr, _) = scan_layout_attrs(dom, original);
+            CopySource {
+                dir: element_dir_from_attrs(style_attr, dir_attr),
                 classes: if has_complex_css {
-                    ancestor_class_ids(dom, original, input, head)
+                    ancestor_class_ids_from_class(class_attr, input, head)
                 } else {
                     Vec::new()
                 },
@@ -1567,6 +1580,8 @@ impl Lowerer<'_, '_> {
                 white_space: resolve_element_white_space(
                     dom,
                     original,
+                    style_attr,
+                    class_attr,
                     input.manifest_css_rules,
                     head.local_css.as_ref(),
                 ),
@@ -1574,10 +1589,13 @@ impl Lowerer<'_, '_> {
                     && resolve_element_is_display_block(
                         dom,
                         original,
+                        style_attr,
+                        class_attr,
                         input.manifest_css_rules,
                         head.local_css.as_ref(),
                     ),
-            })
+            }
+        })
     }
 
     /// Opens anchor `n`. A copy of a reopened link points where its original does, which
@@ -1820,12 +1838,17 @@ impl Lowerer<'_, '_> {
                 && (ctx.in_display_block
                     || matches!(self.text.inlines.last(), Some(Inline::LineBreak))
                     || self.pending_line.newlines > 0
-                    || resolve_element_is_display_block(
-                        dom,
-                        n,
-                        self.input.manifest_css_rules,
-                        self.head.local_css.as_ref(),
-                    ));
+                    || {
+                        let (_, style_attr, class_attr, _) = scan_layout_attrs(dom, n);
+                        resolve_element_is_display_block(
+                            dom,
+                            n,
+                            style_attr,
+                            class_attr,
+                            self.input.manifest_css_rules,
+                            self.head.local_css.as_ref(),
+                        )
+                    });
             if let Some(Run::Para { literal }) = self.text.run
                 && block_or_line_break_in_para
             {
@@ -2783,9 +2806,43 @@ fn plain_anchor_marker(dom: &Dom, n: NodeId) -> Option<(String, bool)> {
     Some((text, sup))
 }
 
+/// Extracts `(dir, style, class, align)` from `n`'s attributes in one pass.
+fn scan_layout_attrs(
+    dom: &Dom,
+    n: NodeId,
+) -> (Option<&str>, Option<&str>, Option<&str>, Option<&str>) {
+    let mut dir = None;
+    let mut style = None;
+    let mut class = None;
+    let mut align = None;
+    for (k, v) in dom.attrs(n) {
+        let local = crate::opf::local_name(k);
+        match local {
+            "dir" => {
+                dir.get_or_insert(v);
+            }
+            "style" => {
+                style.get_or_insert(v);
+            }
+            "class" => {
+                class.get_or_insert(v);
+            }
+            "align" => {
+                align.get_or_insert(v);
+            }
+            _ => {}
+        }
+    }
+    (dir, style, class, align)
+}
+
 /// The interned classes of `n` that complex-CSS ancestor rules of the document name.
-fn ancestor_class_ids(dom: &Dom, n: NodeId, input: &SectionInput<'_>, head: &Head) -> Vec<u32> {
-    dom.attr(n, "class")
+fn ancestor_class_ids_from_class(
+    class_attr: Option<&str>,
+    input: &SectionInput<'_>,
+    head: &Head,
+) -> Vec<u32> {
+    class_attr
         .map(|c| {
             collect_relevant_ancestor_class_ids(
                 c,

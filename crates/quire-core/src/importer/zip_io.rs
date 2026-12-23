@@ -526,7 +526,7 @@ impl ZipIndex {
             ));
         }
         let mut exact = HashSet::with_capacity(archive.len());
-        let mut by_nfc = HashMap::with_capacity(archive.len());
+        let mut by_nfc: HashMap<String, String> = HashMap::new();
         let mut warned_dups: HashSet<String> = HashSet::new();
         let mut has_non_ascii = false;
         for name in archive.file_names().flatten() {
@@ -536,23 +536,39 @@ impl ZipIndex {
                     "source exceeds import content limit (maximum {MAX_IMPORT_PATH_BYTES} bytes per archive path); simplify or repack the source archive first"
                 )));
             }
-            if !owned.is_ascii() {
+            let is_ascii = owned.is_ascii();
+            if !is_ascii {
                 has_non_ascii = true;
             }
-            // ASCII text is already in NFC.
-            let normalized = normalize_path(&owned);
+            let normalized = normalize_path_cow(&owned);
+            let same_as_owned = is_ascii && matches!(normalized, std::borrow::Cow::Borrowed(_));
+            if same_as_owned {
+                if !owned.ends_with('/') {
+                    let is_dup = by_nfc.contains_key(&owned) || !exact.insert(owned.clone());
+                    if is_dup && warned_dups.insert(owned.clone()) {
+                        warnings.push_structured_with(|| {
+                            StructuredWarning::archive_duplicate_entry(
+                                short_path(&owned).into_owned(),
+                            )
+                        });
+                    }
+                }
+                continue;
+            }
             let norm_nfc: String = if normalized.is_ascii() {
-                normalized
+                normalized.into_owned()
             } else {
                 normalized.nfc().collect()
             };
-            if !owned.ends_with('/')
-                && (!exact.insert(owned.clone()) || by_nfc.contains_key(&norm_nfc))
-                && warned_dups.insert(norm_nfc.clone())
-            {
-                warnings.push_structured_with(|| {
-                    StructuredWarning::archive_duplicate_entry(short_path(&owned).into_owned())
-                });
+            if !owned.ends_with('/') {
+                let is_dup = !exact.insert(owned.clone())
+                    || exact.contains(&norm_nfc)
+                    || by_nfc.contains_key(&norm_nfc);
+                if is_dup && warned_dups.insert(norm_nfc.clone()) {
+                    warnings.push_structured_with(|| {
+                        StructuredWarning::archive_duplicate_entry(short_path(&owned).into_owned())
+                    });
+                }
             }
             by_nfc.insert(norm_nfc, owned);
         }
@@ -589,7 +605,7 @@ pub fn read_zip_string<R: Read + std::io::Seek>(
 ) -> Result<String, ImportError> {
     let mut buf = Vec::new();
     read_zip_into(archive, zip_index, path, &mut buf, budget)?;
-    Ok(decode_xml_bytes(&buf, path, warnings))
+    Ok(decode_xml_bytes_owned(buf, path, warnings))
 }
 
 pub fn read_zip_into<R: Read + std::io::Seek>(
@@ -599,12 +615,19 @@ pub fn read_zip_into<R: Read + std::io::Seek>(
     out: &mut Vec<u8>,
     budget: &mut ZipBudget,
 ) -> Result<(), ImportError> {
-    let normalized = normalize_path(path);
+    let normalized = normalize_path_cow(path);
     let actual_name = zip_index.resolve(&normalized).unwrap_or(&normalized);
     let file = archive
         .by_name(actual_name)
         .map_err(|e| ImportError::InvalidArchive(format!("{}: {e}", short_path(&normalized))))?;
     let allowed = MAX_ARCHIVE_ENTRY_BYTES.min(budget.remaining_total);
+    let reserve_hint = usize::try_from(file.size())
+        .unwrap_or(0)
+        .min(allowed)
+        .min(2 * 1024 * 1024);
+    if reserve_hint > 0 {
+        out.reserve(reserve_hint);
+    }
     let start_len = out.len();
     let mut limited = file.take(allowed.saturating_add(1) as u64);
     let read_res = limited.read_to_end(out);
@@ -696,6 +719,28 @@ fn is_valid_utf16_sample(body: &[u8], big_endian: bool) -> bool {
         &units[..]
     };
     String::from_utf16(check).is_ok()
+}
+
+/// Owned variant of [`decode_xml_bytes`] that transfers UTF-8 buffers without BOM directly into
+/// a `String` with zero copy.
+pub fn decode_xml_bytes_owned(raw: Vec<u8>, path: &str, warnings: &mut ImportWarningLog) -> String {
+    if raw.starts_with(&[0xFF, 0xFE])
+        || raw.starts_with(&[0xFE, 0xFF])
+        || raw.starts_with(&[0xEF, 0xBB, 0xBF])
+        || (raw.len() >= 4 && ((raw[0] == b'<' && raw[1] == 0) || (raw[0] == 0 && raw[1] == b'<')))
+    {
+        return decode_xml_bytes(&raw, path, warnings);
+    }
+    match String::from_utf8(raw) {
+        Ok(s) => s,
+        Err(err) => {
+            let bytes = err.into_bytes();
+            warnings.push_structured_with(|| {
+                StructuredWarning::import_legacy_encoding(short_path(path).into_owned())
+            });
+            decode_windows_1252(&bytes)
+        }
+    }
 }
 
 /// Decodes XML/XHTML bytes handling UTF-16 LE/BE (with or without BOM), UTF-8 (with or
@@ -802,6 +847,32 @@ fn count_html_non_data_image_bytes(html: &str) -> usize {
     bytes.len().saturating_sub(embedded_b64_bytes)
 }
 
+/// Normalizes `\r\n` and standalone `\r` to `\n` via contiguous slice copies (zero per-char UTF-8
+/// re-decoding).
+fn normalize_crlf_to_lf(src: &str) -> String {
+    let bytes = src.as_bytes();
+    let mut out = String::with_capacity(src.len());
+    let mut start = 0usize;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'\r' {
+            out.push_str(&src[start..i]);
+            out.push('\n');
+            i += 1;
+            if i < bytes.len() && bytes[i] == b'\n' {
+                i += 1;
+            }
+            start = i;
+        } else {
+            i += 1;
+        }
+    }
+    if start < bytes.len() {
+        out.push_str(&src[start..]);
+    }
+    out
+}
+
 fn decode_text_bytes_bounded(
     raw: &[u8],
     max_utf8_bytes: usize,
@@ -821,59 +892,61 @@ fn decode_text_bytes_bounded(
         ));
     }
 
-    let decoded = if let Some(body) = raw.strip_prefix(&[0xFF, 0xFE]) {
-        decode_strict_utf16(body, false, max_utf8_bytes, limit_msg)?
-    } else if let Some(body) = raw.strip_prefix(&[0xFE, 0xFF]) {
-        decode_strict_utf16(body, true, max_utf8_bytes, limit_msg)?
-    } else {
-        let body = raw.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(raw);
-        if body.len() > max_utf8_bytes {
-            return Err(ImportError::invalid_structure(
-                ImportStructureReason::TextSizeLimit,
-                limit_msg,
-            ));
-        }
-        if body.contains(&0) {
-            return Err(ImportError::TextEncoding(
-                "plain text file must be valid UTF-8 or UTF-16 with BOM (binary or legacy-encoded files are not supported)".into(),
-            ));
-        }
-        std::str::from_utf8(body)
-            .map_err(|_| {
-                ImportError::TextEncoding(
-                    "plain text file must be valid UTF-8 or UTF-16 with BOM (binary or legacy-encoded files are not supported)".into(),
-                )
-            })?
-            .to_string()
-    };
+    if let Some(body) = raw.strip_prefix(&[0xFF, 0xFE]) {
+        let decoded = decode_strict_utf16(body, false, max_utf8_bytes, limit_msg)?;
+        return finalize_decoded_text(decoded, max_utf8_bytes, limit_msg);
+    }
+    if let Some(body) = raw.strip_prefix(&[0xFE, 0xFF]) {
+        let decoded = decode_strict_utf16(body, true, max_utf8_bytes, limit_msg)?;
+        return finalize_decoded_text(decoded, max_utf8_bytes, limit_msg);
+    }
 
+    // Fast path for UTF-8 (the 99.9% case): validate directly on `&[u8]` and normalize CRLF in
+    // one allocation instead of allocating a temporary String and copying it a second time.
+    let body = raw.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(raw);
+    if body.len() > max_utf8_bytes {
+        return Err(ImportError::invalid_structure(
+            ImportStructureReason::TextSizeLimit,
+            limit_msg,
+        ));
+    }
+    if body.contains(&0) {
+        return Err(ImportError::TextEncoding(
+            "plain text file must be valid UTF-8 or UTF-16 with BOM (binary or legacy-encoded files are not supported)".into(),
+        ));
+    }
+    let s = std::str::from_utf8(body).map_err(|_| {
+        ImportError::TextEncoding(
+            "plain text file must be valid UTF-8 or UTF-16 with BOM (binary or legacy-encoded files are not supported)".into(),
+        )
+    })?;
+    let trimmed = s.strip_prefix('\u{FEFF}').unwrap_or(s);
+    if trimmed.as_bytes().contains(&b'\r') {
+        Ok(normalize_crlf_to_lf(trimmed))
+    } else {
+        Ok(trimmed.to_string())
+    }
+}
+
+fn finalize_decoded_text(
+    decoded: String,
+    max_utf8_bytes: usize,
+    limit_msg: &str,
+) -> Result<String, ImportError> {
     if decoded.len() > max_utf8_bytes {
         return Err(ImportError::invalid_structure(
             ImportStructureReason::TextSizeLimit,
             limit_msg,
         ));
     }
-    if decoded.contains('\0') {
+    if decoded.as_bytes().contains(&0) {
         return Err(ImportError::TextEncoding(
             "plain text file must be valid UTF-8 or UTF-16 with BOM (binary or legacy-encoded files are not supported)".into(),
         ));
     }
-    // Strip any stray leading BOM after UTF-16 decode and normalize CRLF/CR to LF.
     let trimmed = decoded.strip_prefix('\u{FEFF}').unwrap_or(&decoded);
-    if trimmed.contains('\r') {
-        let mut norm = String::with_capacity(trimmed.len());
-        let mut chars = trimmed.chars().peekable();
-        while let Some(ch) = chars.next() {
-            if ch == '\r' {
-                if chars.peek() == Some(&'\n') {
-                    chars.next();
-                }
-                norm.push('\n');
-            } else {
-                norm.push(ch);
-            }
-        }
-        Ok(norm)
+    if trimmed.as_bytes().contains(&b'\r') {
+        Ok(normalize_crlf_to_lf(trimmed))
     } else if decoded.starts_with('\u{FEFF}') {
         Ok(trimmed.to_string())
     } else {
@@ -1035,6 +1108,9 @@ pub fn sanitized_filename_stem(filename: Option<&str>) -> Option<String> {
 /// percent-decoding, so a `%23` or `%3F` in a file name stays part of the name.
 pub fn resolve_href(base_dir: &str, raw_href: &str) -> String {
     let file_part = raw_href.split(['#', '?']).next().unwrap_or(raw_href);
+    if !file_part.as_bytes().contains(&b'%') {
+        return resolve_path(base_dir, file_part);
+    }
     resolve_path(base_dir, &percent_decode(file_part))
 }
 
@@ -1071,7 +1147,30 @@ pub fn resolve_path(base_dir: &str, path: &str) -> String {
     normalize_path(&combined)
 }
 
+fn is_already_normalized_path(path: &str) -> bool {
+    if path.is_empty()
+        || path.starts_with('/')
+        || path.ends_with('/')
+        || path.contains('\\')
+        || path.contains("//")
+    {
+        return false;
+    }
+    !path.split('/').any(|seg| seg == "." || seg == "..")
+}
+
+pub fn normalize_path_cow(path: &str) -> std::borrow::Cow<'_, str> {
+    if is_already_normalized_path(path) {
+        std::borrow::Cow::Borrowed(path)
+    } else {
+        std::borrow::Cow::Owned(normalize_path(path))
+    }
+}
+
 pub fn normalize_path(path: &str) -> String {
+    if is_already_normalized_path(path) {
+        return path.to_string();
+    }
     let replaced = path.replace('\\', "/");
     let mut parts: Vec<&str> = Vec::new();
     for seg in replaced.split('/') {

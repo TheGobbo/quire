@@ -487,18 +487,16 @@ pub(super) fn element_marks(dom: &Dom, n: NodeId) -> u16 {
         };
         slot.get_or_insert(value);
     }
-    fn words(raw: Option<&str>) -> Vec<Cow<'_, str>> {
-        raw.unwrap_or_default()
-            .split_whitespace()
-            .map(ascii_lowercase)
-            .collect()
+    fn has(raw: Option<&str>, wanted: &[&str]) -> bool {
+        raw.is_some_and(|s| {
+            s.split_whitespace()
+                .any(|tok| wanted.iter().any(|w| tok.eq_ignore_ascii_case(w)))
+        })
     }
-    let (class, etype, role_words) = (words(class), words(etype), words(role));
-    let has = |list: &[Cow<'_, str>], wanted: &[&str]| list.iter().any(|t| wanted.contains(&&**t));
     let tag = dom.tag(n);
     let id = id.unwrap_or_default();
-    let notes_class = has(&class, &["footnotes", "endnotes"]);
-    let pg = has(&class, &["pg-boilerplate"]);
+    let notes_class = has(class, &["footnotes", "endnotes"]);
+    let pg = has(class, &["pg-boilerplate"]);
     let mut marks = 0;
     let mut set = |bit: u16, on: bool| {
         if on {
@@ -517,8 +515,7 @@ pub(super) fn element_marks(dom: &Dom, n: NodeId) -> u16 {
             "doc-endnotes",
             "doc-footnotes",
         ];
-        is_notes_container =
-            has(&etype, NOTES_TOKENS) || has(&role_words, NOTES_TOKENS) || notes_class;
+        is_notes_container = has(etype, NOTES_TOKENS) || has(role, NOTES_TOKENS) || notes_class;
         set(mark::NOTES_LIST, is_notes_container);
         set(mark::NOTES, is_notes_container);
     }
@@ -526,29 +523,29 @@ pub(super) fn element_marks(dom: &Dom, n: NodeId) -> u16 {
     {
         set(
             mark::NOTE_DEF,
-            has(&etype, &["footnote", "endnote", "rearnote", "note"])
-                || has(&role_words, &["doc-footnote", "doc-endnote"]),
+            has(etype, &["footnote", "endnote", "rearnote", "note"])
+                || has(role, &["doc-footnote", "doc-endnote"]),
         );
     }
     if matches!(tag, Tag::Header | Tag::Section | Tag::Footer | Tag::Div) {
-        let id = ascii_lowercase(id);
-        let footer = id == "pg-footer"
-            || id.starts_with("pg-footer-")
-            || id == "pg-end-separator"
-            || (pg && (has(&class, &["pgfooter"]) || tag == Tag::Footer));
-        let header = !footer && (id == "pg-header" || (pg && has(&class, &["pgheader"])));
+        let footer = id.eq_ignore_ascii_case("pg-footer")
+            || (id.len() >= 10 && id[..10].eq_ignore_ascii_case("pg-footer-"))
+            || id.eq_ignore_ascii_case("pg-end-separator")
+            || (pg && (has(class, &["pgfooter"]) || tag == Tag::Footer));
+        let header =
+            !footer && (id.eq_ignore_ascii_case("pg-header") || (pg && has(class, &["pgheader"])));
         set(mark::PG_HEADER, header);
         set(mark::PG_FOOTER, footer);
     }
     set(
         mark::FRONTMATTER,
         (tag == Tag::Div
-            && (id.trim().eq_ignore_ascii_case("preface") || has(&class, &["preface"])))
-            || (matches!(tag, Tag::Section | Tag::Div) && has(&etype, &["frontmatter"])),
+            && (id.trim().eq_ignore_ascii_case("preface") || has(class, &["preface"])))
+            || (matches!(tag, Tag::Section | Tag::Div) && has(etype, &["frontmatter"])),
     );
     set(
         mark::CHAPTER_TITLE,
-        tag == Tag::H1 && has(&class, &["quire-chapter-title"]),
+        tag == Tag::H1 && has(class, &["quire-chapter-title"]),
     );
     const FIGURE_CLASSES: &[&str] = &[
         "figure",
@@ -562,34 +559,34 @@ pub(super) fn element_marks(dom: &Dom, n: NodeId) -> u16 {
     ];
     set(
         mark::FIGURE,
-        tag == Tag::Figure || (tag == Tag::Div && has(&class, FIGURE_CLASSES)),
+        tag == Tag::Figure || (tag == Tag::Div && has(class, FIGURE_CLASSES)),
     );
     set(
         mark::FIGURE_CAPTION,
-        tag == Tag::Figcaption || has(&class, &["caption", "figcaption", "figure-title"]),
+        tag == Tag::Figcaption || has(class, &["caption", "figcaption", "figure-title"]),
     );
     if tag == Tag::A {
         set(
             mark::NOTEREF,
-            has(&etype, &["noteref"])
-                || has(&role_words, &["doc-noteref"])
-                || has(&class, &["footnote-ref"]),
+            has(etype, &["noteref"])
+                || has(role, &["doc-noteref"])
+                || has(class, &["footnote-ref"]),
         );
         set(
             mark::BACKLINK,
-            has(&etype, &["backlink"])
-                || has(&role_words, &["doc-backlink"])
-                || has(&class, &["footnote-back", "footnote-backref"]),
+            has(etype, &["backlink"])
+                || has(role, &["doc-backlink"])
+                || has(class, &["footnote-back", "footnote-backref"]),
         );
     }
     set(
         mark::UNTITLED,
-        tag == Tag::Section && has(&class, &[crate::UNTITLED_CLASS]),
+        tag == Tag::Section && has(class, &[crate::UNTITLED_CLASS]),
     );
     set(
         mark::LITERAL,
-        (tag == Tag::P && has(&class, &["quire-literal-p"]))
-            || (tag == Tag::Li && has(&class, &["quire-literal-li"])),
+        (tag == Tag::P && has(class, &["quire-literal-p"]))
+            || (tag == Tag::Li && has(class, &["quire-literal-li"])),
     );
     marks
 }
@@ -633,7 +630,7 @@ pub(super) fn has_cover_token(raw: &str) -> bool {
         "backcover",
     ];
     raw.split_whitespace().any(|tok| {
-        let lower = tok.to_ascii_lowercase();
+        let lower = ascii_lowercase(tok);
         lower
             .split(|c: char| !c.is_ascii_alphanumeric())
             .any(|part| {

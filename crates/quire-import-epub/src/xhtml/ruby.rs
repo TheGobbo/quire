@@ -22,16 +22,13 @@ pub(super) enum Role {
 pub(super) fn is_ruby_root(dom: &Dom, n: NodeId) -> bool {
     match dom.tag(n) {
         Tag::Ruby => true,
-        Tag::Span => span_class_tokens(dom, n).any(|t| t == "ruby"),
+        Tag::Span => span_class_tokens(dom, n).any(|t| t.eq_ignore_ascii_case("ruby")),
         _ => false,
     }
 }
 
-fn span_class_tokens(dom: &Dom, n: NodeId) -> impl Iterator<Item = String> + '_ {
-    dom.attr(n, "class")
-        .unwrap_or_default()
-        .split_whitespace()
-        .map(str::to_ascii_lowercase)
+fn span_class_tokens(dom: &Dom, n: NodeId) -> impl Iterator<Item = &str> {
+    dom.attr(n, "class").unwrap_or_default().split_whitespace()
 }
 
 /// The role of an element inside a ruby annotation.
@@ -43,11 +40,12 @@ pub(super) fn role(dom: &Dom, n: NodeId) -> Role {
         Tag::Span => {
             let mut role = Role::Other;
             for tok in span_class_tokens(dom, n) {
-                match tok.as_str() {
-                    "xhtml_rb" | "rb" => role = Role::Rb,
-                    "xhtml_rt" | "rt" => role = Role::Rt,
-                    "xhtml_rp" | "rp" => role = Role::Rp,
-                    _ => {}
+                if tok.eq_ignore_ascii_case("xhtml_rb") || tok.eq_ignore_ascii_case("rb") {
+                    role = Role::Rb;
+                } else if tok.eq_ignore_ascii_case("xhtml_rt") || tok.eq_ignore_ascii_case("rt") {
+                    role = Role::Rt;
+                } else if tok.eq_ignore_ascii_case("xhtml_rp") || tok.eq_ignore_ascii_case("rp") {
+                    role = Role::Rp;
                 }
             }
             role

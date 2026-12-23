@@ -241,8 +241,12 @@ pub(super) fn parse_body_paragraph<R: Read + std::io::Seek>(
         trim_inlines(merge_inlines(raw.inlines))
     };
     if raw.has_page_or_column_break {
-        while matches!(inlines.first(), Some(Inline::LineBreak)) {
-            inlines.remove(0);
+        let leading = inlines
+            .iter()
+            .take_while(|i| matches!(i, Inline::LineBreak))
+            .count();
+        if leading > 0 {
+            inlines.drain(..leading);
         }
         while matches!(inlines.last(), Some(Inline::LineBreak)) {
             inlines.pop();

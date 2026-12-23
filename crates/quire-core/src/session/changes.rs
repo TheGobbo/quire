@@ -195,10 +195,10 @@ impl QuireSession {
         snapshot: Option<ProjectSnapshot>,
     ) -> Result<PendingEdit, SessionError> {
         Ok(PendingEdit {
-            history: HistoryEntry {
-                snap: snapshot.ok_or(SessionError::NoProject)?,
-                exclusions: self.exclusions.clone(),
-            },
+            history: HistoryEntry::new(
+                snapshot.ok_or(SessionError::NoProject)?,
+                self.exclusions.clone(),
+            ),
             next_node_id: self.project()?.work().and_then(|w| w.next_node_id),
             capacity: self.edit_archive_capacity()?,
         })
@@ -243,7 +243,9 @@ impl QuireSession {
                 return Err(error);
             }
         };
-        let HistoryEntry { snap, exclusions } = edit.history;
+        let HistoryEntry {
+            snap, exclusions, ..
+        } = edit.history;
         let kept_history = self.push_snapshot_with_meta(snap, exclusions);
         Ok((value, after, kept_history))
     }
@@ -268,13 +270,7 @@ impl QuireSession {
     ) -> Result<(String, HistoryEntry), SessionError> {
         let (action, inverse_snap) = self.apply_snapshot_to_project(entry.snap)?;
         let inverse_excluded = std::mem::replace(&mut self.exclusions, entry.exclusions);
-        Ok((
-            action,
-            HistoryEntry {
-                snap: inverse_snap,
-                exclusions: inverse_excluded,
-            },
-        ))
+        Ok((action, HistoryEntry::new(inverse_snap, inverse_excluded)))
     }
 
     fn roll_back_edit(

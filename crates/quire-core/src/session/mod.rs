@@ -189,6 +189,21 @@ impl ProjectSnapshot {
 struct HistoryEntry {
     snap: ProjectSnapshot,
     exclusions: ChapterExclusions,
+    cached_asset_bytes: usize,
+    cached_text_bytes: usize,
+}
+
+impl HistoryEntry {
+    fn new(snap: ProjectSnapshot, exclusions: ChapterExclusions) -> Self {
+        let cached_asset_bytes = snap.asset_delta.asset_bytes();
+        let cached_text_bytes = estimate_tree_snapshot_bytes(&snap.tree);
+        Self {
+            snap,
+            exclusions,
+            cached_asset_bytes,
+            cached_text_bytes,
+        }
+    }
 }
 
 /// One staged replacement candidate held inside the active `StagedAssetBatch`.
@@ -1710,7 +1725,8 @@ impl QuireSession {
         if self.undo_stack.len() == MAX_UNDO_DEPTH {
             self.undo_stack.pop_front();
         }
-        self.undo_stack.push_back(HistoryEntry { snap, exclusions });
+        self.undo_stack
+            .push_back(HistoryEntry::new(snap, exclusions));
         self.redo_stack.clear();
         self.trim_history_budgets();
         false
@@ -1743,19 +1759,19 @@ impl QuireSession {
     }
 
     fn trim_asset_history_with_limit(&mut self, max_bytes: usize) {
-        self.trim_budget_with_limit(max_bytes, |e| e.snap.asset_delta.asset_bytes());
+        self.trim_budget_with_limit(max_bytes, |e| e.cached_asset_bytes);
     }
 
     fn total_history_asset_bytes(&self) -> usize {
         self.undo_stack
             .iter()
             .chain(self.redo_stack.iter())
-            .map(|e| e.snap.asset_delta.asset_bytes())
+            .map(|e| e.cached_asset_bytes)
             .fold(0usize, usize::saturating_add)
     }
 
     fn trim_text_history_with_limit(&mut self, max_bytes: usize) {
-        self.trim_budget_with_limit(max_bytes, |e| estimate_tree_snapshot_bytes(&e.snap.tree));
+        self.trim_budget_with_limit(max_bytes, |e| e.cached_text_bytes);
     }
 
     fn trim_budget_with_limit(

@@ -125,16 +125,6 @@ pub struct AppendDelta {
     pub warnings: Vec<StructuredWarning>,
 }
 
-/// Computes a fast 64-bit FNV-1a pre-filter hash for exact-byte asset deduplication.
-fn fnv1a_64(bytes: &[u8]) -> u64 {
-    let mut hash: u64 = 0xcbf29ce484222325;
-    for &b in bytes {
-        hash ^= u64::from(b);
-        hash = hash.wrapping_mul(0x100000001b3);
-    }
-    hash
-}
-
 fn rewrite_block_asset_ids(blocks: &mut [Block], remap: &HashMap<AssetId, AssetId>) {
     if remap.is_empty() {
         return;
@@ -443,9 +433,9 @@ fn work_is_rtl(work: &Work) -> bool {
 fn find_duplicate_asset_id(
     existing: &AssetStore,
     index: &HashMap<(usize, u64), Vec<AssetId>>,
+    key: (usize, u64),
     bytes: &[u8],
 ) -> Option<AssetId> {
-    let key = (bytes.len(), fnv1a_64(bytes));
     let candidates = index.get(&key)?;
     for aid in candidates {
         if existing
@@ -580,8 +570,9 @@ pub fn merge_works_fallible(
         let mut id_remap: HashMap<AssetId, AssetId> = HashMap::new();
         let part_prefix = format!("part-{file_count:02}");
         for (orig_id, asset) in std::mem::take(&mut file_work.assets.items) {
+            let hash_key = (asset.bytes.len(), asset.fast_hash());
             if let Some(existing_id) =
-                find_duplicate_asset_id(&combined_assets, &asset_dedupe, &asset.bytes)
+                find_duplicate_asset_id(&combined_assets, &asset_dedupe, hash_key, &asset.bytes)
             {
                 if existing_id != orig_id {
                     id_remap.insert(orig_id, existing_id);
@@ -602,7 +593,6 @@ pub fn merge_works_fallible(
             if target_id != orig_id {
                 id_remap.insert(orig_id, target_id.clone());
             }
-            let hash_key = (asset.bytes.len(), fnv1a_64(&asset.bytes));
             total_asset_bytes = next_total;
             combined_assets.items.insert(target_id.clone(), asset);
             asset_dedupe.entry(hash_key).or_default().push(target_id);
@@ -966,7 +956,7 @@ pub fn append_into(
     let mut dedupe_index: HashMap<(usize, u64), Vec<AssetId>> =
         HashMap::with_capacity(existing_work.assets.len());
     for (aid, asset) in &existing_work.assets.items {
-        let key = (asset.bytes.len(), fnv1a_64(&asset.bytes));
+        let key = (asset.bytes.len(), asset.fast_hash());
         dedupe_index.entry(key).or_default().push(aid.clone());
     }
 
@@ -988,15 +978,17 @@ pub fn append_into(
     let mut incoming_asset_bytes = 0usize;
 
     for (orig_id, asset) in std::mem::take(&mut incoming.assets.items) {
+        let hash_key = (asset.bytes.len(), asset.fast_hash());
         if let Some(existing_id) =
-            find_duplicate_asset_id(&existing_work.assets, &dedupe_index, &asset.bytes)
+            find_duplicate_asset_id(&existing_work.assets, &dedupe_index, hash_key, &asset.bytes)
         {
             if existing_id != orig_id {
                 id_remap.insert(orig_id, existing_id);
             }
             continue;
         }
-        if let Some(staged_id) = find_duplicate_asset_id(&staged_store, &dedupe_index, &asset.bytes)
+        if let Some(staged_id) =
+            find_duplicate_asset_id(&staged_store, &dedupe_index, hash_key, &asset.bytes)
         {
             if staged_id != orig_id {
                 id_remap.insert(orig_id, staged_id);
@@ -1016,7 +1008,6 @@ pub fn append_into(
                 max_mib: MAX_ARCHIVE_TOTAL_BYTES / (1024 * 1024),
             },
         )?;
-        let hash_key = (asset.bytes.len(), fnv1a_64(&asset.bytes));
         // Move asset once into `staged_store` without cloning.
         staged_store.items.insert(target_id.clone(), asset);
         dedupe_index

@@ -13,6 +13,7 @@
 //!   shared `ImportContentBudget` complex-CSS budget; once exhausted, `AncestorStack` clears its
 //!   state immediately and falls back to simple `.class` / `tag.class` rules.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use quire_core::importer::budget::ImportContentBudget;
@@ -36,11 +37,13 @@ const MAX_ANCESTOR_CACHE_ENTRIES: usize = 4096;
 /// parsed CSS selector tag), bounding tag cloning and hashing on push/pop/remove paths.
 const LONG_TAG_PLACEHOLDER: &str = "__long__";
 
-fn normalize_tracked_tag(tag: &str) -> &str {
-    if tag.len() <= MAX_CSS_TAG_BYTES {
-        tag
+fn normalize_tracked_tag(tag: Tag, raw_name: &str) -> Cow<'static, str> {
+    if tag != Tag::Other {
+        Cow::Borrowed(tag.name())
+    } else if raw_name.len() <= MAX_CSS_TAG_BYTES {
+        Cow::Owned(raw_name.to_string())
     } else {
-        LONG_TAG_PLACEHOLDER
+        Cow::Borrowed(LONG_TAG_PLACEHOLDER)
     }
 }
 
@@ -53,8 +56,8 @@ type StackHash = (u64, u64);
 /// `<style>` adds complex rules, or owned per document when a local overlay adds complex rules).
 #[derive(Debug, Default)]
 pub(crate) struct ComplexCssRuleCache {
-    ancestor_rule_cache: BTreeMap<(StackHash, String), Option<RuleCandidate>>,
-    subject_rule_cache: BTreeMap<(StackHash, String, Vec<u32>), Option<RuleCandidate>>,
+    ancestor_rule_cache: BTreeMap<(StackHash, Cow<'static, str>), Option<RuleCandidate>>,
+    subject_rule_cache: BTreeMap<(StackHash, Cow<'static, str>, Vec<u32>), Option<RuleCandidate>>,
 }
 
 impl ComplexCssRuleCache {
@@ -157,7 +160,7 @@ fn collect_relevant_class_refs<'a>(raw: &'a str, css_rules: &CssRules) -> Vec<&'
 
 #[derive(Debug, Clone)]
 struct ElementContext {
-    tag: String,
+    tag: Cow<'static, str>,
     /// Sorted, deduplicated interned complex-ancestor class IDs (at most `MAX_ELEMENT_CLASSES`).
     classes: Vec<u32>,
 }
@@ -171,7 +174,7 @@ pub(super) struct AncestorStack {
     frame_hashes: Vec<StackHash>,
     overflow_depth: usize,
     class_positions: BTreeMap<u32, Vec<usize>>,
-    tag_positions: BTreeMap<String, Vec<usize>>,
+    tag_positions: BTreeMap<Cow<'static, str>, Vec<usize>>,
     local_cache: ComplexCssRuleCache,
 }
 
@@ -238,7 +241,8 @@ impl AncestorStack {
     /// element took a frame or an overflow slot, which its `pop` must then release.
     pub(super) fn push(
         &mut self,
-        tag: &str,
+        tag_kind: Tag,
+        tag_name: &str,
         sorted_class_ids: Vec<u32>,
         budget: &mut ImportContentBudget,
     ) -> bool {
@@ -249,7 +253,7 @@ impl AncestorStack {
             return false;
         }
         self.push_ctx(ElementContext {
-            tag: normalize_tracked_tag(tag).to_string(),
+            tag: normalize_tracked_tag(tag_kind, tag_name),
             classes: sorted_class_ids,
         });
         true
@@ -331,7 +335,7 @@ impl AncestorStack {
             if let Some(ref tag) = sel.tag {
                 let slice = self
                     .tag_positions
-                    .get(tag)
+                    .get(tag.as_str())
                     .map(Vec::as_slice)
                     .unwrap_or(&[]);
                 if slice.is_empty() {
@@ -399,6 +403,7 @@ impl AncestorStack {
 
     fn best_ancestor_only_rule(
         &mut self,
+        tag_kind: Tag,
         tag: &str,
         sheets: &[&CssRules],
         shared_cache: Option<&mut ComplexCssRuleCache>,
@@ -412,7 +417,7 @@ impl AncestorStack {
         {
             return None;
         }
-        let cache_key = (self.state_hash(), tag.to_string());
+        let cache_key = (self.state_hash(), normalize_tracked_tag(tag_kind, tag));
         if let Some(shared) = shared_cache.as_deref() {
             if let Some(&cached) = shared.ancestor_rule_cache.get(&cache_key) {
                 return cached;
@@ -470,6 +475,7 @@ impl AncestorStack {
 
     fn best_subject_rule(
         &mut self,
+        tag_kind: Tag,
         tag: &str,
         elem_subject_ids: Vec<u32>,
         sheets: &[&CssRules],
@@ -482,7 +488,11 @@ impl AncestorStack {
         {
             return None;
         }
-        let cache_key = (self.state_hash(), tag.to_string(), elem_subject_ids);
+        let cache_key = (
+            self.state_hash(),
+            normalize_tracked_tag(tag_kind, tag),
+            elem_subject_ids,
+        );
         if let Some(shared) = shared_cache.as_deref() {
             if let Some(&cached) = shared.subject_rule_cache.get(&cache_key) {
                 return cached;
@@ -629,6 +639,9 @@ fn css_align_to_entry(
 pub(super) fn resolve_element_align(
     dom: &Dom,
     n: NodeId,
+    style_attr: Option<&str>,
+    class_attr: Option<&str>,
+    align_attr: Option<&str>,
     ancestors: &mut AncestorStack,
     manifest_css: &CssRules,
     local_css: Option<&CssRules>,
@@ -636,8 +649,9 @@ pub(super) fn resolve_element_align(
     budget: &mut ImportContentBudget,
     is_rtl: bool,
 ) -> AlignEntry {
+    let tag_kind = dom.tag(n);
     let tag = dom.name(n);
-    let is_doc_root = matches!(dom.tag(n), Tag::Html | Tag::Body);
+    let is_doc_root = matches!(tag_kind, Tag::Html | Tag::Body);
     let start_edge = if is_rtl {
         TextAlign::Right
     } else {
@@ -645,13 +659,7 @@ pub(super) fn resolve_element_align(
     };
 
     // Parse inline `style="text-align: ..."` with its `!important` flag.
-    let inline_decl = dom
-        .attr(n, "style")
-        .and_then(parse_inline_style_text_align_decl);
-
-    // Find best stylesheet rule across `.class`, `tag.class`, and complex (multi-class /
-    // descendant / child) selectors using standard CSS specificity `(important, classes, tags, order)`.
-    let class_attr = dom.attr(n, "class");
+    let inline_decl = style_attr.and_then(parse_inline_style_text_align_decl);
 
     // Explicit local-evidence Quire alignment classes represent deliberate author overrides
     // and bypass stylesheet OriginId tracking so dominant start-edge suppression never strips them.
@@ -683,6 +691,7 @@ pub(super) fn resolve_element_align(
     let use_shared_cache = local_css.is_none_or(|l| l.complex_rules.is_empty());
 
     let mut best_rule: Option<RuleCandidate> = ancestors.best_ancestor_only_rule(
+        tag_kind,
         tag,
         sheets,
         if use_shared_cache {
@@ -726,6 +735,7 @@ pub(super) fn resolve_element_align(
         let elem_subject_ids =
             collect_sheet_class_ids(raw_attr, sheets, |s| &s.complex_subject_class_ids);
         if let Some(sub) = ancestors.best_subject_rule(
+            tag_kind,
             tag,
             elem_subject_ids,
             sheets,
@@ -759,7 +769,7 @@ pub(super) fn resolve_element_align(
         return css_align_to_entry(val, is_rtl, is_doc_root, start_edge, Some(origin_id));
     }
     // 5. Legacy HTML `align="..."` presentational attribute (specificity 0)
-    if let Some(raw_align) = dom.attr(n, "align")
+    if let Some(raw_align) = align_attr
         && let Some(val) = parse_css_align_value(raw_align)
     {
         return css_align_to_entry(
@@ -771,7 +781,7 @@ pub(super) fn resolve_element_align(
         );
     }
     // 6. Legacy `<center>` element
-    if dom.tag(n) == Tag::Center {
+    if tag_kind == Tag::Center {
         return AlignEntry::Set(AlignSource {
             align: TextAlign::Center,
             css_class: None,
@@ -788,18 +798,25 @@ pub(super) fn resolve_element_align(
 pub(super) fn resolve_element_white_space(
     dom: &Dom,
     n: NodeId,
+    style_attr: Option<&str>,
+    class_attr: Option<&str>,
     manifest_css: &CssRules,
     local_css: Option<&CssRules>,
 ) -> Option<WhiteSpace> {
-    let inline_decl = dom.attr(n, "style").and_then(parse_white_space_decl);
-    let sheets_buf: [&CssRules; 2] = [manifest_css, local_css.unwrap_or(manifest_css)];
-    let sheets: &[&CssRules] = if local_css.is_some() {
-        &sheets_buf[..2]
-    } else {
-        &sheets_buf[..1]
-    };
+    let has_sheet_rules = !manifest_css.white_space.is_empty()
+        || local_css.is_some_and(|l| !l.white_space.is_empty());
+    if style_attr.is_none() && !has_sheet_rules {
+        return (dom.tag(n) == Tag::Pre).then_some(WhiteSpace::Pre);
+    }
+    let inline_decl = style_attr.and_then(parse_white_space_decl);
     let mut best: Option<(CascadeKey, Option<WhiteSpace>)> = None;
-    if sheets.iter().any(|s| !s.white_space.is_empty()) {
+    if has_sheet_rules {
+        let sheets_buf: [&CssRules; 2] = [manifest_css, local_css.unwrap_or(manifest_css)];
+        let sheets: &[&CssRules] = if local_css.is_some() {
+            &sheets_buf[..2]
+        } else {
+            &sheets_buf[..1]
+        };
         let tag = super::tags::ascii_lowercase(dom.name(n));
         let mut consider = |rule: Option<&WhiteSpaceRule>, classes: u16, tags: u16| {
             if let Some(&(order, important, val)) = rule {
@@ -812,7 +829,7 @@ pub(super) fn resolve_element_white_space(
         for &css_rules in sheets {
             let rules = &css_rules.white_space;
             consider(rules.tags.get(&*tag), 0, 1);
-            if let Some(raw_attr) = dom.attr(n, "class") {
+            if let Some(raw_attr) = class_attr {
                 for cls in raw_attr.split_whitespace() {
                     consider(rules.classes.get(cls), 1, 0);
                     consider(rules.tag_classes.get(cls).and_then(|m| m.get(&*tag)), 1, 1);
@@ -840,10 +857,11 @@ pub(super) fn resolve_element_white_space(
 pub(super) fn resolve_element_is_display_block(
     dom: &Dom,
     n: NodeId,
+    style_attr: Option<&str>,
+    class_attr: Option<&str>,
     manifest_css: &CssRules,
     local_css: Option<&CssRules>,
 ) -> bool {
-    let style_attr = dom.attr(n, "style");
     let has_sheet_rules =
         !manifest_css.display.is_empty() || local_css.is_some_and(|l| !l.display.is_empty());
     if style_attr.is_none() && !has_sheet_rules {
@@ -870,7 +888,7 @@ pub(super) fn resolve_element_is_display_block(
         for &css_rules in sheets {
             let rules = &css_rules.display;
             consider(rules.tags.get(&*tag), 0, 1);
-            if let Some(raw_attr) = dom.attr(n, "class") {
+            if let Some(raw_attr) = class_attr {
                 for cls in raw_attr.split_whitespace() {
                     consider(rules.classes.get(cls), 1, 0);
                     consider(rules.tag_classes.get(cls).and_then(|m| m.get(&*tag)), 1, 1);
@@ -914,7 +932,7 @@ mod tests {
         let mut budget = ImportContentBudget::new();
         let mut ancestors = AncestorStack::default();
         for _ in 0..=FLOOD {
-            assert!(ancestors.push("span", Vec::new(), &mut budget));
+            assert!(ancestors.push(Tag::Span, "span", Vec::new(), &mut budget));
         }
         assert_eq!(ancestors.stack.len(), MAX_NESTING_DEPTH);
         assert_eq!(ancestors.frame_hashes.len(), MAX_NESTING_DEPTH);
