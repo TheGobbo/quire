@@ -173,8 +173,9 @@ fn inline_heap_bytes(inlines: &Vec<Inline>) -> usize {
 /// worst-case lookup on `wasm32` without relying on OS hash entropy.
 #[derive(Default)]
 pub(super) struct NoteDefs {
-    /// The note each id names. The one table that says so. The ids of a note that `defs` let go of
-    /// stay, and name one that the book printed in place.
+    /// The block each id names. The one table that says so, for the index and for lowering. An id
+    /// stays also when its block is no note, as one without a word to move is none, and when `defs`
+    /// let go of it. So the id is never read as the escaped form of another one (`find`).
     names: BTreeMap<String, NodeId>,
     defs: BTreeMap<NodeId, FootnoteDef>,
     /// The notes that read in place for what they hold (`NoteLinks::rich`). A reference to one
@@ -185,7 +186,7 @@ pub(super) struct NoteDefs {
 }
 
 impl NoteDefs {
-    /// The note that `fragment` names.
+    /// The block that `fragment` names, which is a note when `get` or `proof` knows it.
     pub(super) fn find(&self, fragment: &str) -> Option<NodeId> {
         find_by_fragment(fragment, |id| self.names.get(id).copied())
     }
@@ -357,7 +358,7 @@ impl NotePass {
 /// The notes of one file as the references of the other files know them.
 struct NoteFile {
     notes: Rc<NoteDefs>,
-    /// The notes that a reference in another file reached.
+    /// The notes that a reference in another file reached, and those the book printed in place.
     states: BTreeMap<NodeId, NoteState>,
     /// The notes of `NoteDefs::rich` that a reference named or the book printed.
     rich: BTreeMap<NodeId, RichState>,
@@ -382,9 +383,11 @@ impl NoteFile {
     /// keeps of them was counted before it came.
     fn most_bytes(&self) -> usize {
         let (defs, rich) = (self.notes.defs.len(), self.notes.rich.len());
+        let let_go = |note: &&NodeId| self.notes.proof(**note).is_none();
+        let printed = self.states.keys().filter(let_go).count();
         // Any note may also wait for `reach_unprinted`.
         self.notes.shared_bytes()
-            + tree_bytes::<(NodeId, NoteState)>(defs + rich)
+            + tree_bytes::<(NodeId, NoteState)>(defs + rich + printed)
             + tree_bytes::<(NodeId, RichState)>(rich)
             + tree_bytes::<NodeId>(defs + rich)
     }
@@ -438,7 +441,7 @@ impl NoteFile {
             if notes.defs.values().all(|def| def.cites.far.is_empty()) {
                 notes.far_places = BTreeMap::new();
             }
-            states.retain(|&note, _| notes.proof(note).is_some());
+            states.retain(|&note, state| state.is_in_text || notes.proof(note).is_some());
         }
     }
 
@@ -687,14 +690,18 @@ impl CrossFileFootnotes {
     pub(super) fn named_note(&self, path: &str, fragment: &str) -> Option<NamedNote> {
         let file = self.notes_of(path)?;
         let note = file.notes.find(fragment)?;
+        // The spine can pass a file without a note in it, as one in a contents list left out.
         if file.notes.is_rich(note) {
-            return file.is_proven(note).then_some(NamedNote::Rich(note));
+            let is_printed = file.rich.get(&note).is_some_and(|state| state.is_printed);
+            let is_there = file.is_proven(note) && (is_printed || !file.is_printed);
+            return is_there.then_some(NamedNote::Rich(note));
         }
         let state = file.states.get(&note);
-        let is_printed = file.is_printed || state.is_some_and(|state| state.is_in_text);
         match file.notes.get(note) {
             Some(def) if file.is_open(note, def) => Some(NamedNote::Note(note)),
-            _ => is_printed.then_some(NamedNote::Printed),
+            _ => state
+                .is_some_and(|state| state.is_in_text)
+                .then_some(NamedNote::Printed),
         }
     }
 
@@ -1233,11 +1240,8 @@ pub(super) fn index_footnotes(
         unclosed_eof_defs,
         ..
     } = ix;
-    let mut names = links.names;
-    // A block without a word to move is no note.
-    names.retain(|_, note| defs.contains_key(note) || rich.contains_key(note));
     let notes = NoteDefs {
-        names,
+        names: links.names,
         defs,
         far_places: BTreeMap::new(),
         rich,
@@ -2218,9 +2222,11 @@ mod tests {
                                 .take("n.xhtml", note, budget)
                                 .is_ok_and(|n| n.is_some())
                         );
-                        // The first half of the notes moved into the text.
+                        // The first half of the notes moved into the text, and the rest printed.
                         if i < NOTES / 2 {
                             pass.moved.insert(note);
+                        } else {
+                            pass.printed.insert(note);
                         }
                     }
                     Some(NamedNote::Rich(note)) => {

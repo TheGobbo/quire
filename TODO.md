@@ -37,7 +37,7 @@ record of finished work here. New features go in [docs/IDEAS.md](docs/IDEAS.md).
   `<link rel="stylesheet">` of each chapter in its own order, and parse a shared sheet once.
 - **List numbers in Text view.** Studio's Text view numbers every ordered list 1, 2, 3 from 1, so a list that
   starts later, goes on after a picture, or counts in letters or Roman numerals does not match the printed
-  page. Expose `start` and `list-style-type` through `EditableBlock` (`crates/quire-core/src/edit/mod.rs`) and
+  page. Expose `start` and `list-style-type` through `ReadableBlock` (`crates/quire-core/src/edit/mod.rs`) and
   bind them in `web/src/features/canvas/ReadOnlyBlockContent.tsx`.
 - **Manuscript tools for MCP.** Defer `set_nodes_excluded`, `split_paragraph`, `join_paragraph` and
   `move_figure` until both transports have room in the `tools/list` byte budget.

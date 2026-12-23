@@ -86,6 +86,9 @@ pub(super) enum Mode {
     Label {
         /// It reads as a note marker, not as a word.
         is_marker: bool,
+        /// The one pair it is in (`RubyText::pair`), for a reference that its own `</a>` never
+        /// closed. The text of that link after the pair is base text.
+        only_in: Option<usize>,
     },
     Annotation,
     Parenthesis,
@@ -189,9 +192,14 @@ impl RubyText {
         (kept, rt)
     }
 
+    /// The place of the current pair.
+    pub(super) fn pair(&self) -> usize {
+        self.pairs.len()
+    }
+
     /// Puts `note`, cited here, after the pair around it.
     pub(super) fn push_note(&mut self, note: Inline) {
-        self.notes.push((self.pairs.len(), note));
+        self.notes.push((self.pair(), note));
     }
 
     pub(super) fn push_text(
@@ -206,11 +214,9 @@ impl RubyText {
                 content_budget.add_text_bytes(txt.len())?;
                 self.rt.push_str(txt);
             }
-            Mode::Base => {
-                content_budget.add_text_words(txt)?;
-                self.base.push_str(txt);
-            }
-            Mode::Label { is_marker } => {
+            Mode::Label { is_marker, only_in }
+                if only_in.is_none_or(|pair| pair == self.pair()) =>
+            {
                 content_budget.add_text_words(txt)?;
                 let start = self.base.len();
                 self.base.push_str(txt);
@@ -218,6 +224,10 @@ impl RubyText {
                     bytes: start..self.base.len(),
                     is_marker,
                 });
+            }
+            Mode::Base | Mode::Label { .. } => {
+                content_budget.add_text_words(txt)?;
+                self.base.push_str(txt);
             }
         }
         Ok(())

@@ -506,8 +506,8 @@ impl Scope<'_> {
 enum Lowered {
     All,
     None,
-    /// This child and every one after it. A note reference that its own `</a>` never closed
-    /// hides only the label before this child.
+    /// This child and every one after it. A note reference hides only the label before this child
+    /// (`Lowerer::label_end`).
     From(NodeId),
 }
 
@@ -1050,13 +1050,15 @@ impl Lowerer<'_, '_> {
             Tag::A => match self.anchor_action(n, ctx, sc)? {
                 AnchorAction::Note => {
                     let is_marker = || reference_marker(dom, n, ctx.font.style.sup).is_some();
-                    let rest = unclosed_label_end(dom, n);
+                    let rest = self.label_end(n);
                     match ctx.ruby {
                         // The base keeps a label with more text after it in the same element.
                         Some(RubyMode::Base) if rest.is_some() => {}
                         Some(RubyMode::Base) => {
                             let is_marker = is_marker();
-                            inner.ruby = Some(RubyMode::Label { is_marker });
+                            let open = sc.ruby.as_deref().filter(|_| !dom.closed_by_end_tag(n));
+                            let only_in = open.map(|open| open.text.pair());
+                            inner.ruby = Some(RubyMode::Label { is_marker, only_in });
                         }
                         // An annotation keeps its words, whatever they cite.
                         Some(RubyMode::Annotation) if !is_marker() => {}
@@ -2700,7 +2702,7 @@ impl Lowerer<'_, '_> {
             match named {
                 Some(NamedNote::Note(note)) if is_noteref => {
                     if let Some(taken) = self.take_note(path, note)? {
-                        let label = noteref_label(dom, n, unclosed_label_end(dom, n));
+                        let label = noteref_label(dom, n, self.label_end(n));
                         self.emit_note(taken, label.as_deref(), ctx.block_align, sc)?;
                     }
                     return Ok(AnchorAction::Note);
@@ -2890,6 +2892,26 @@ impl Lowerer<'_, '_> {
         Ok(AnchorAction::Note)
     }
 
+    /// Where the label of note reference `n` ends, so the rest of its content is prose: at the first
+    /// child with a note of its own in it. When its own `</a>` never closed it, at its first child
+    /// when it stays open to the end of the document, else at its first block child. `None` when all
+    /// of its content is the label.
+    fn label_end(&self, n: NodeId) -> Option<NodeId> {
+        fn holds_note(dom: &Dom, notes: &NoteDefs, n: NodeId) -> bool {
+            dom.is_element(n)
+                && (notes.is_proven_here(n) || dom.children(n).any(|c| holds_note(dom, notes, c)))
+        }
+        let dom = self.dom;
+        let is_closed = dom.closed_by_end_tag(n);
+        if dom.open_at_eof(n) {
+            return dom.children_with_stray_ends(n).next();
+        }
+        dom.children_with_stray_ends(n).find(|&c| {
+            let is_block = dom.is_element(c) && !dom.tag(c).is_inline();
+            (is_block && !is_closed) || holds_note(dom, &self.notes.defs, c)
+        })
+    }
+
     /// Emits a note where its reference stands, or after the ruby pair around that. A leading marker
     /// in the note that repeats the reference label is removed.
     fn emit_note(
@@ -2968,20 +2990,6 @@ fn resume_list(item: u32, sc: &mut Scope<'_>) {
         next_ordinal: next,
         ..list.state
     });
-}
-
-/// Where the label of note reference `n` ends when its own `</a>` never closed it, so the
-/// rest of its content is prose: at its first child when it stays open to the end of the
-/// document, else at its first block child. `None` when all of its content is the label.
-fn unclosed_label_end(dom: &Dom, n: NodeId) -> Option<NodeId> {
-    if dom.closed_by_end_tag(n) {
-        return None;
-    }
-    if dom.open_at_eof(n) {
-        return dom.children_with_stray_ends(n).next();
-    }
-    dom.children_with_stray_ends(n)
-        .find(|&c| dom.is_element(c) && !dom.tag(c).is_inline())
 }
 
 /// The text of a note reference before `label_end`, kept to find its copy at the start of the

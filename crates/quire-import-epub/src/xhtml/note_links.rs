@@ -5,8 +5,8 @@
 //! a marker to a paragraph and the paragraph back to the marker, often with the target id on an
 //! anchor at the start of the note. A block is a note here on one of three proofs:
 //! - **Declared:** the EPUB 3 or ARIA markup, or an `<li id>` of an HTML footnotes list.
-//! - **Styled:** a note class (`footnote`, `endnote-text`, ...), or a place in a notes container,
-//!   on a short block with one id to link to.
+//! - **Styled:** a note class (`footnote`, `endnote-text`, ...), or a place in a notes container or
+//!   in another note by its markup or class, on a short block with one id to link to.
 //! - **Linked:** a short block of one paragraph that links back to the text around a reference to
 //!   it, or that sits under a "Notes" heading and starts with the marker of the reference. This
 //!   proof holds only together with that reference: a chapter that links back to the contents
@@ -29,24 +29,28 @@
 //! see that is not text ends a stretch, also in the middle of a paragraph, and an id on it, around
 //! it alone, or right before it names no text.
 //!
-//! An element without its own end tag is no note unless its markup declares it one.
+//! An element without its own end tag is no note unless its markup declares it one, or it is an
+//! item of a list of notes that has its end tag.
 //!
 //! **Rich notes.** A printed footnote is one run of text, with no place for a picture, a table, a
 //! heading, preformatted text, or another note. A note that holds one of them is *rich*, whatever
 //! proves it a note: it stays in the flow with all it holds, and its reference stays text. One that
 //! the markup or a note class names needs no text of its own, and an id on what it shows names it
 //! too. Any note answers only the references with its own marker (`NoteProof::answers`), rich or
-//! not.
+//! not. The marker of a note that stays inside it is not its own.
 //!
-//! **Notes in notes.** A block that its markup or its class makes a note is a *marked* note. It is
-//! one note with all the plain blocks in it, whose ids name it too, also where their place in a
-//! notes container or under a "Notes" heading, or their links back, would make notes of them.
+//! **Notes in notes.** A block that its markup or its class makes a note is a *marked* note. So is
+//! an item of a list with a class for notes, and of an ordered list that opens a note by its class,
+//! with nothing but a heading before it. A marked note is one note with all the plain blocks in it,
+//! whose ids name it too, also where their place in a notes container or under a "Notes" heading, or
+//! their links back, would make notes of them. A link around it is no part of it.
 //! - A note with EPUB 3 or ARIA markup that is not rich takes in the marked notes inside it too. So
 //!   does one by its class that holds a single other note by its class and no other text with an id.
 //!   Any other note by its class that holds marked notes is rich, and those stay notes of their own.
 //! - When two or more plain blocks each start with a marker, or each link back, or when they have
 //!   more ids than one note can, a class on the element around them does not make them one note.
-//!   They stay what they are without it, and the element is a rich note under its own id.
+//!   Each is a note of its own, and the element is a rich note under its own id. A note by its
+//!   markup leaves out notes in it only when they have too many ids.
 //! - Each id names one note. One that is left without an id beside those of the notes in it is no
 //!   note, and takes nothing in.
 
@@ -642,6 +646,8 @@ struct Opening<'d> {
     ids: Vec<&'d str>,
     lead: Option<MaybeBack<'d>>,
     head: String,
+    /// The marker it starts with, as `marker_key` reduces it.
+    marker: Option<String>,
     /// The position of its first stretch in the document.
     stretch: u32,
     in_notes_section: bool,
@@ -688,20 +694,6 @@ impl NamedRuns {
     fn is_one_note(self) -> bool {
         self.is_plain_text_of_one_note() && self.notes + self.plain.min(1) <= 1
     }
-
-    /// The same runs seen from around a note that holds them, with the notes that stay in it.
-    fn as_note(self, is_rich: bool) -> Self {
-        let own = u32::from(self.plain > 0);
-        let notes = if is_rich {
-            self.notes + own
-        } else {
-            (self.notes + own).min(1)
-        };
-        Self {
-            notes,
-            ..Self::default()
-        }
-    }
 }
 
 /// An open block-level element.
@@ -714,18 +706,28 @@ struct OpenBlock<'d> {
     ids_before: Vec<&'d str>,
     /// Ids that name a picture in it, or a block in it that shows one without text.
     shown_ids: Vec<&'d str>,
-    /// Ids that name its text after `opening`, outside the marked notes in it. Bounded by
-    /// `add_later_id`.
+    /// Ids that name its text after `opening`, outside the notes in it. Bounded by `add_later_id`.
     later_ids: Vec<&'d str>,
     /// `Survey::objects` when it opened.
     objects_before: u32,
     /// The document's markup makes it a note, and it has an id of its own.
     is_declared: bool,
+    /// Inside an element that can hold notes: a notes container, or a note by its markup or class.
     in_notes_container: bool,
     /// Inside an HTML footnotes list, whose `<li id>` items are declared notes.
     in_notes_list: bool,
+    /// Inside a note by its class, with nothing but headings and other notes before it there. An
+    /// ordered list that starts so numbers notes, and one after other text belongs to that text.
+    opens_class_note: bool,
+    /// An item of a list of notes: one by the class of the list, or an ordered one that opens a
+    /// note by its class.
+    is_note_item: bool,
+    /// It holds text besides headings and notes.
+    has_prose: bool,
     in_table: bool,
     opening: Option<Opening<'d>>,
+    /// The position and the marker of its first text outside the notes found in it.
+    own_marker: Option<(u32, Option<String>)>,
     returns: Vec<MaybeBack<'d>>,
     runs: u32,
     named_runs: NamedRuns,
@@ -770,7 +772,8 @@ struct Found<'d> {
     backs: Vec<MaybeBack<'d>>,
     /// It stays in the flow for what it holds.
     is_rich: bool,
-    /// Only its place, in a notes container or under a "Notes" heading, makes it a note.
+    /// Only its place, in a notes container or under a "Notes" heading, makes it a note, so one
+    /// around it may take it in. Not set for one that a note around it left out before.
     is_placed: bool,
     has_text: bool,
 }
@@ -931,7 +934,9 @@ impl<'d> Survey<'d> {
                 // A drawing stands in the text as a picture does, on a marked link too.
                 let is_block = tag.is_block_level() && tag != Tag::Svg;
                 if is_block && !is_empty {
-                    self.enter_block(n, tag);
+                    if self.enter_block(n, tag) {
+                        inner.link = LinkText::Prose;
+                    }
                     steps.push(Step::LeaveBlock);
                 } else {
                     if is_block {
@@ -1037,15 +1042,29 @@ impl<'d> Survey<'d> {
         }
     }
 
-    fn enter_block(&mut self, n: NodeId, tag: Tag) {
+    /// Opens block `n`. Returns whether it is a marked note, which is no part of a link around it.
+    fn enter_block(&mut self, n: NodeId, tag: Tag) -> bool {
         let dom = self.dom;
         self.finish_run();
         let own_id = dom.attr(n, "id").filter(|id| !id.is_empty());
         let place = self.note_place(n);
         let parent = self.blocks.last();
-        let is_container = |b: &OpenBlock<'_>| dom.marked(b.node, mark::NOTES | mark::NOTE_AREA);
+        let is_marked_note = |b: &OpenBlock<'_>| {
+            dom.marked(b.node, mark::NOTE_DEF | mark::NOTE_CLASS) && dom.closed_by_end_tag(b.node)
+        };
+        let is_container = |b: &OpenBlock<'_>| {
+            dom.marked(b.node, mark::NOTES | mark::NOTE_AREA) || is_marked_note(b)
+        };
         let in_notes_list =
             parent.is_some_and(|p| p.in_notes_list || dom.marked(p.node, mark::NOTES_LIST));
+        let is_note_item = tag == Tag::Li
+            && parent.is_some_and(|p| match dom.tag(p.node) {
+                Tag::Ol => p.opens_class_note || dom.marked(p.node, mark::NOTE_AREA),
+                Tag::Ul => dom.marked(p.node, mark::NOTE_AREA),
+                _ => false,
+            });
+        let is_declared = own_id.is_some()
+            && (dom.marked(n, mark::NOTE_DEF) || (tag == Tag::Li && in_notes_list));
         self.blocks.push(OpenBlock {
             node: n,
             own_id,
@@ -1054,12 +1073,20 @@ impl<'d> Survey<'d> {
             shown_ids: Vec::new(),
             later_ids: Vec::new(),
             objects_before: self.objects,
-            is_declared: own_id.is_some()
-                && (dom.marked(n, mark::NOTE_DEF) || (tag == Tag::Li && in_notes_list)),
+            is_declared,
             in_notes_container: parent.is_some_and(|p| p.in_notes_container || is_container(p)),
             in_notes_list,
+            opens_class_note: parent.is_some_and(|p| {
+                !p.has_prose
+                    && !p.is_note_item
+                    && !p.is_declared
+                    && (p.opens_class_note || is_marked_note(p))
+            }),
+            is_note_item,
+            has_prose: false,
             in_table: parent.is_some_and(|p| p.in_table || dom.tag(p.node) == Tag::Table),
             opening: None,
+            own_marker: None,
             returns: Vec::new(),
             runs: 0,
             named_runs: NamedRuns::default(),
@@ -1073,6 +1100,7 @@ impl<'d> Survey<'d> {
         if tag == Tag::Table {
             self.see_object();
         }
+        is_declared || is_note_item || dom.marked(n, mark::NOTE_DEF | mark::NOTE_CLASS)
     }
 
     /// An inline element, or an empty one.
@@ -1283,12 +1311,13 @@ impl<'d> Survey<'d> {
         let Some(block) = self.blocks.last_mut() else {
             return;
         };
-        let is_numbered = run.lead.as_ref().is_some_and(|lead| lead.label.is_some())
+        let label = run.lead.as_ref().and_then(|lead| lead.label.clone());
+        let marker = label.or_else(|| decorated_marker(&run.head));
+        let is_numbered = marker.is_some()
             || run
                 .head
                 .trim_start()
-                .starts_with(|c: char| c.is_ascii_digit())
-            || decorated_marker(&run.head).is_some();
+                .starts_with(|c: char| c.is_ascii_digit());
         let links_back =
             !run.returns.is_empty() || run.lead.as_ref().is_some_and(|lead| lead.label.is_none());
         block.runs += 1;
@@ -1296,6 +1325,10 @@ impl<'d> Survey<'d> {
             block.named_runs.add_run(is_numbered, links_back);
         }
         block.has_own_run = true;
+        block.has_prose = true;
+        if block.own_marker.is_none() {
+            block.own_marker = Some((run.first_stretch, marker.clone()));
+        }
         block.has_body |= run.has_body;
         block.bytes = block.bytes.saturating_add(run.bytes);
         block.returns = run.returns;
@@ -1310,6 +1343,7 @@ impl<'d> Survey<'d> {
                 ids: run.ids,
                 lead: run.lead,
                 head: run.head,
+                marker,
                 stretch: run.first_stretch,
                 in_notes_section: self.notes_level.is_some(),
                 is_numbered,
@@ -1379,14 +1413,16 @@ impl<'d> Survey<'d> {
             let excess = self.waiting_ids.len().saturating_sub(MAX_NOTE_IDS);
             self.waiting_ids.drain(..excess);
         }
-        self.track_notes_section(&block, tag);
+        let is_title = self.track_notes_section(&block, tag);
         self.find_note(&block, tag);
-        let note = self.found.last();
-        let marked_note = note.filter(|f| f.node == block.node && f.is_marked());
-        let is_marked_note = marked_note.is_some();
-        if let Some(note) = marked_note {
-            block.named_runs = block.named_runs.as_note(note.is_rich);
-            block.later_ids.clear();
+        let note = self.found.last().filter(|f| f.node == block.node);
+        let (is_note, is_marked_note) = (note.is_some(), note.is_some_and(Found::is_marked));
+        if is_marked_note {
+            // It, and the notes in it that it did not take in.
+            block.named_runs = NamedRuns {
+                notes: (self.found.len() - block.first_found) as u32,
+                ..NamedRuns::default()
+            };
         }
         let Some(parent) = self.blocks.last_mut() else {
             return;
@@ -1397,15 +1433,21 @@ impl<'d> Survey<'d> {
             parent.runs += block.runs;
             parent.named_runs.add(block.named_runs);
             parent.has_body |= block.has_body;
+            parent.has_prose |=
+                block.has_prose && !is_title && !is_marked_note && !block.is_note_item;
+            if !is_note && parent.own_marker.is_none() {
+                parent.own_marker = block.own_marker;
+            }
             parent.bytes = parent.bytes.saturating_add(block.bytes);
             parent.returns = block.returns;
             let mut later_ids = block.later_ids;
             if parent.opening.is_none() {
                 parent.opening = block.opening;
-            } else if let Some(opening) = block.opening.filter(|_| !is_marked_note) {
+            } else if let Some(opening) = block.opening {
                 later_ids.splice(..0, opening.ids);
             }
-            for id in later_ids {
+            // A note brings its ids along when this one takes it in.
+            for id in later_ids.into_iter().filter(|_| !is_note) {
                 add_later_id(&mut parent.later_ids, id);
             }
         } else {
@@ -1416,8 +1458,9 @@ impl<'d> Survey<'d> {
     }
 
     /// A "Notes" heading starts a notes section, which lasts until a heading of its level or
-    /// above. Converted books often write their headings as plain paragraphs.
-    fn track_notes_section(&mut self, block: &OpenBlock<'_>, tag: Tag) {
+    /// above. Converted books often write their headings as plain paragraphs. Returns whether
+    /// `block` is a heading of either kind.
+    fn track_notes_section(&mut self, block: &OpenBlock<'_>, tag: Tag) -> bool {
         let is_title = block.runs == 1
             && block
                 .opening
@@ -1431,6 +1474,7 @@ impl<'d> Survey<'d> {
             None if is_title && self.notes_level.is_none() => self.notes_level = Some(7),
             _ => {}
         }
+        is_title || tag.heading_level().is_some()
     }
 
     /// Records `block` as a note when something proves it one.
@@ -1441,12 +1485,13 @@ impl<'d> Survey<'d> {
         if block.is_declared {
             // An element without content defines nothing, and leaves its id to the next one.
             if opening.is_some() || block.is_rich {
-                self.record(block, None, Proof::Declared, block.is_rich, false);
+                self.record(block, Proof::Declared, block.is_rich, false);
             }
             return;
         }
         let is_marked = dom.marked(n, mark::NOTE_DEF | mark::NOTE_CLASS)
-            || (tag == Tag::Li && block.in_notes_list);
+            || (tag == Tag::Li && block.in_notes_list)
+            || block.is_note_item;
         // A picture can be all that a note holds when the document itself says what it is.
         let has_content =
             block.has_body || (block.is_rich && (is_marked || block.in_notes_container));
@@ -1459,6 +1504,13 @@ impl<'d> Survey<'d> {
         } else {
             named.notes + named.plain <= 1
         };
+        // An item ends where the next one starts, so the end tag of its list is enough.
+        let is_closed = dom.closed_by_end_tag(n)
+            || (block.is_note_item
+                && self
+                    .blocks
+                    .last()
+                    .is_some_and(|list| dom.closed_by_end_tag(list.node)));
         // One that stays in the flow can hold other notes, each with an id of its own.
         let stays_marked = is_marked
             && (block.is_rich || !is_one_note)
@@ -1470,17 +1522,15 @@ impl<'d> Survey<'d> {
             || !has_content
             || block.bytes > MAX_INFERRED_NOTE_BYTES
             || block.first_ids().is_empty()
-            || !dom.closed_by_end_tag(n)
+            || !is_closed
             || dom.marked(n, mark::NOTES | mark::NOTE_AREA)
             || (holds_declared && !stays_marked)
         {
             return;
         }
-        let lead = opening.and_then(|opening| opening.lead.as_ref());
-        let marker = lead
-            .and_then(|lead| lead.label.clone())
-            .or_else(|| decorated_marker(&opening?.head));
-        let has_backlink = lead.is_some() || !block.returns.is_empty();
+        let has_marker = opening.is_some_and(|opening| opening.marker.is_some());
+        let has_lead = opening.is_some_and(|opening| opening.lead.is_some());
+        let has_backlink = has_lead || !block.returns.is_empty();
         let is_line = block.runs <= 1 || tag == Tag::Li;
         // A plain wrapper around one paragraph is not the note: the paragraph is.
         let is_the_block = matches!(tag, Tag::P | Tag::Li)
@@ -1489,7 +1539,7 @@ impl<'d> Survey<'d> {
             || !block.ids_before.is_empty();
         let holds_styled = inner.iter().any(Found::is_styled);
         if is_marked
-            || (block.in_notes_container && (is_line || marker.is_some() || has_backlink))
+            || (block.in_notes_container && (is_line || has_marker || has_backlink))
             || (holds_styled && is_line && is_the_block)
         {
             let is_placed = !is_marked && !inner.iter().any(Found::is_marked);
@@ -1499,7 +1549,7 @@ impl<'d> Survey<'d> {
             let is_around_notes = holds_styled && !matches!(inner, [f] if is_picture(f));
             if stays_marked || !(block.is_rich && is_around_notes) {
                 let stays = block.is_rich || stays_marked;
-                self.record(block, marker, Proof::Styled, stays, is_placed);
+                self.record(block, Proof::Styled, stays, is_placed);
             }
             return;
         }
@@ -1508,31 +1558,27 @@ impl<'d> Survey<'d> {
             .map(|opening| collapse_ws(&opening.head));
         if is_line && is_the_block && !holds_styled && (has_backlink || head.is_some()) {
             let proof = Proof::Linked { head };
-            self.record(block, marker, proof, block.is_rich, !has_backlink);
+            self.record(block, proof, block.is_rich, !has_backlink);
         }
     }
 
     /// Records `block` as a note, with the notes found inside it that are part of it. One that
     /// moves takes in all of them. One that stays in the flow, as `is_rich` says, takes in those
     /// that are not marked, when its plain blocks are one note, and all their ids go with them.
-    /// Without an id besides those of the notes that stay in it, it is none, and what it holds stays
-    /// as it was.
-    fn record(
-        &mut self,
-        block: &OpenBlock<'d>,
-        marker: Option<String>,
-        proof: Proof,
-        is_rich: bool,
-        is_placed: bool,
-    ) {
+    /// When those are more ids than one note can have, it takes in none of them and stays in the
+    /// flow around them. Without an id besides those of the notes that stay in it, it is none, and
+    /// what it holds stays as it was.
+    fn record(&mut self, block: &OpenBlock<'d>, proof: Proof, mut is_rich: bool, is_placed: bool) {
         let first = block.first_found;
         let takes_plain = match proof {
             Proof::Declared => true,
             Proof::Styled => block.named_runs.is_plain_text_of_one_note(),
             Proof::Linked { .. } => false,
         };
-        let is_part = |f: &Found<'_>| !is_rich || (takes_plain && !f.is_marked());
+        let takes_marked = !is_rich;
+        let is_part = |f: &Found<'_>| takes_marked || (takes_plain && !f.is_marked());
         let mut ids = block.first_ids().to_vec();
+        let mut takes_parts = true;
         if !matches!(proof, Proof::Linked { .. }) {
             for &id in &block.later_ids {
                 if !ids.contains(&id) {
@@ -1543,31 +1589,56 @@ impl<'d> Survey<'d> {
             for f in inner.iter().filter(|f| !is_part(f)) {
                 ids.retain(|id| !f.has_id(id));
             }
-            for id in inner.iter().filter(|f| is_part(f)).flat_map(Found::ids) {
-                add_later_id(&mut ids, id);
+            let parts = || inner.iter().filter(|f| is_part(f));
+            let mut all_ids = ids.clone();
+            for id in parts().flat_map(Found::ids) {
+                add_later_id(&mut all_ids, id);
             }
-            if ids.len() > MAX_NOTE_IDS {
-                ids.truncate(MAX_NOTE_IDS);
-                // One that would lose an id stays a note, with all of them.
-                for f in inner.iter().filter(|f| is_rich && is_part(f)) {
-                    if !f.ids().all(|id| ids.contains(&id)) {
-                        ids.retain(|id| !f.has_id(id));
-                    }
+            takes_parts = all_ids.len() <= MAX_NOTE_IDS;
+            if takes_parts {
+                ids = all_ids;
+            } else {
+                is_rich |= parts().next().is_some();
+                for f in parts() {
+                    ids.retain(|id| !f.has_id(id));
                 }
+                ids.truncate(MAX_NOTE_IDS);
             }
         }
         let Some(&id) = ids.first() else {
             return;
         };
+        let parts: Vec<Found<'d>> = self
+            .found
+            .extract_if(first.., |f| takes_parts && is_part(f))
+            .collect();
+        // What a note that stays in this one starts and ends with says nothing about this one.
+        let marker = if matches!(proof, Proof::Declared) {
+            None
+        } else {
+            let own = block.own_marker.iter().map(|(at, marker)| (*at, marker));
+            let taken = parts.iter().filter(|f| f.has_text);
+            own.chain(taken.map(|f| (f.stretch, &f.marker)))
+                .min_by_key(|&(at, _)| at)
+                .and_then(|(_, marker)| marker.clone())
+        };
+        let kept = &self.found[first..];
+        let is_own = |back: &&MaybeBack<'_>| {
+            !kept
+                .iter()
+                .flat_map(|f| &f.backs)
+                .any(|b| b.node == back.node)
+        };
         let lead = block.opening.as_ref().and_then(|o| o.lead.as_ref());
-        let mut backs: Vec<_> = lead.into_iter().chain(&block.returns).cloned().collect();
-        let taken_in = self.found.extract_if(first.., |f| {
-            is_part(f) && (!is_rich || f.ids().all(|id| ids.contains(&id)))
-        });
-        for back in taken_in.flat_map(|f| f.backs) {
+        let ends = lead.into_iter().chain(&block.returns);
+        let mut backs: Vec<_> = ends.filter(is_own).cloned().collect();
+        for back in parts.into_iter().flat_map(|f| f.backs) {
             if backs.len() < MAX_BACKLINKS && backs.iter().all(|b| b.node != back.node) {
                 backs.push(back);
             }
+        }
+        for f in &mut self.found[first..] {
+            f.is_placed = false;
         }
         self.found.push(Found {
             node: block.node,
