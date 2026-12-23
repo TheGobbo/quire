@@ -205,7 +205,7 @@ pub struct PdfProject {
     pub info: PdfSourceInfo,
     pub source_page_direction: Option<PageDirection>,
     pub import_warnings: Vec<crate::diagnostics::StructuredWarning>,
-    pub bytes: Vec<u8>,
+    pub bytes: SharedBytes,
 }
 
 /// Discriminated project source: literary reflowable document vs. pre-typeset PDF.
@@ -444,7 +444,7 @@ impl Project {
         page_direction: Option<PageDirection>,
         import_warnings: Vec<crate::diagnostics::StructuredWarning>,
         pdf_info: PdfSourceInfo,
-        pdf_bytes: Vec<u8>,
+        pdf_bytes: impl Into<SharedBytes>,
     ) -> Self {
         Self::with_default_book(ProjectSource::PreTypesetPdf(PdfProject {
             title,
@@ -452,7 +452,7 @@ impl Project {
             info: pdf_info,
             source_page_direction: page_direction,
             import_warnings,
-            bytes: pdf_bytes,
+            bytes: pdf_bytes.into(),
         }))
     }
 

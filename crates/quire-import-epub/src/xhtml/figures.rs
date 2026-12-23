@@ -207,11 +207,12 @@ pub(super) fn attach_figure_caption<T>(
     }
 }
 
-/// Concrete image source pinned to `Cursor<&'a [u8]>` so `EpubImporter` and `HtmlImporter` share
-/// one monomorphisation of lowering and `ImageImporter` (`L8`).
+/// Concrete image source pinned to `&'a mut (dyn ReadSeek + 'a)` so `EpubImporter` (both
+/// in-memory slices and disk-backed `BufReader<File>`) and `HtmlImporter` share one
+/// monomorphisation of lowering and `ImageImporter` (`L8`).
 pub(crate) enum ImageSource<'b, 'a> {
     Zip {
-        archive: &'b mut ZipArchive<Cursor<&'a [u8]>>,
+        archive: &'b mut ZipArchive<&'a mut (dyn quire_core::importer::ReadSeek + 'a)>,
         zip_index: &'b ZipIndex,
         zip_budget: &'b mut ZipBudget,
         manifest_by_path: &'b HashMap<String, String>,

@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, HashSet};
-use std::io::{Cursor, Seek, Write};
+use std::io::{Cursor, Read, Seek, SeekFrom, Write};
 use std::sync::Arc;
 
 use zip::write::SimpleFileOptions;
@@ -7,7 +7,8 @@ use zip::{CompressionMethod, ZipWriter};
 
 use crate::archive::{
     ArchiveError, EditCapacity, MAX_ARCHIVE_ENTRY_BYTES, MAX_ARCHIVE_TOTAL_BYTES,
-    export_project_archive_with_metadata, import_project_archive_with_metadata,
+    export_project_archive_to_writer, export_project_archive_with_metadata,
+    import_project_archive_from_reader, import_project_archive_with_metadata,
 };
 use crate::diagnostics::{
     BookDiagnostics, StructuredWarning, SystemFontSkipReason, TypstFontSkipReason, WarningCode,
@@ -28,8 +29,9 @@ use crate::export::{
 use crate::importer::budget::{ImportContentBudget, ImportWarningLog};
 use crate::importer::zip_io::ZipBudget;
 use crate::importer::{
-    AppendOptions, CombineOptions, ImportContext, Importer, ImporterRegistry, SniffedSource,
-    StructurePolicy, append_into, merge_works, merge_works_fallible, open_combine_bundle_zip,
+    AppendOptions, CombineOptions, ImportContext, Importer, ImporterRegistry, ReadSeek,
+    SniffedSource, StructurePolicy, append_into, merge_works, merge_works_fallible,
+    open_combine_bundle_zip,
 };
 use crate::impose::{
     CreepMode, DuplexMode, ImposedResult, LoadedPdf, effective_creep_mm,
@@ -422,6 +424,79 @@ impl QuireSession {
         self.import_source_named_with_policy(importer, filename, bytes, StructurePolicy::Auto)
     }
 
+    /// Streaming counterpart of [`Self::import_with_registry_and_policy`] over a seekable reader
+    /// (e.g. `BufReader<File>` on native hosts).
+    ///
+    /// For ZIP-backed manuscripts (EPUB, DOCX), opens `ZipArchive` directly on `reader` without
+    /// buffering the entire compressed container in RAM. For PDFs, checks the active runtime PDF
+    /// byte ceiling upfront before reading.
+    pub fn import_source_from_reader(
+        &mut self,
+        registry: &ImporterRegistry,
+        filename: Option<&str>,
+        reader: &mut dyn ReadSeek,
+        file_len: u64,
+        structure_policy: StructurePolicy,
+    ) -> Result<StructureReport, SessionError> {
+        match registry.sniff_reader(filename, reader, file_len) {
+            Ok(SniffedSource::Pdf) => {
+                if structure_policy != StructurePolicy::Auto {
+                    return Err(SessionError::UnsupportedForPdf("structure_policy"));
+                }
+                let max_pdf = crate::policy::runtime_max_source_pdf_bytes();
+                if file_len > max_pdf as u64 {
+                    let mib = (file_len as f64 / (1024.0 * 1024.0) * 10.0).ceil() / 10.0;
+                    return Err(SessionError::PdfImport(crate::pdf::ImposeError::TooLarge(
+                        format!(
+                            "source PDF is too large ({mib:.1} MiB; maximum is {} MiB)",
+                            max_pdf / (1024 * 1024)
+                        ),
+                    )));
+                }
+                reader
+                    .seek(SeekFrom::Start(0))
+                    .map_err(|e| SessionError::InvalidInput(format!("read source PDF: {e}")))?;
+                let mut bytes = Vec::with_capacity(file_len as usize);
+                reader
+                    .take((max_pdf as u64).saturating_add(1))
+                    .read_to_end(&mut bytes)
+                    .map_err(|e| SessionError::InvalidInput(format!("read source PDF: {e}")))?;
+                self.import_pdf(filename, bytes)
+            }
+            Ok(SniffedSource::Literary(imp)) => {
+                let sw = Stopwatch::start();
+                let format_id = imp.format_id();
+                let res = (|| {
+                    let mut content_budget = ImportContentBudget::new();
+                    let mut zip_budget = ZipBudget::for_runtime();
+                    let mut warnings = ImportWarningLog::new();
+                    let mut ctx = ImportContext {
+                        filename,
+                        structure_policy,
+                        content_budget: &mut content_budget,
+                        zip_budget: &mut zip_budget,
+                        warnings: &mut warnings,
+                    };
+                    let mut work = imp.import_from_reader(reader, file_len, &mut ctx)?;
+                    work.attach_import_warnings(warnings);
+                    self.replace_project(Project::from_work(work), AssetStore::default());
+                    self.inspect_structure(0, 40)
+                })();
+                self.record_result("import_source", &sw, res, |r| {
+                    format!(
+                        "format={format_id} input={file_len}B chapters={} words={} assets={}",
+                        r.chapter_count, r.total_words, r.asset_count
+                    )
+                })
+            }
+            Err(mut rej) => {
+                let trace = SessionError::InvalidInput(std::mem::take(&mut rej.trace_message));
+                self.record_trace_error(rej.op, &trace);
+                Err(rej.into_session_error())
+            }
+        }
+    }
+
     pub fn import_source_named_with_policy(
         &mut self,
         importer: &dyn Importer,
@@ -434,7 +509,7 @@ impl QuireSession {
         let input_bytes = bytes.len();
         let res = (|| {
             let mut content_budget = ImportContentBudget::new();
-            let mut zip_budget = ZipBudget::new();
+            let mut zip_budget = ZipBudget::for_runtime();
             let mut warnings = ImportWarningLog::new();
             let mut ctx = ImportContext {
                 filename,
@@ -625,7 +700,7 @@ impl QuireSession {
             let (inspected, preloaded) = crate::pdf::inspect_pdf_and_load(
                 &bytes,
                 filename,
-                crate::model::MAX_SOURCE_PDF_BYTES,
+                crate::policy::runtime_max_source_pdf_bytes(),
             )
             .map_err(SessionError::PdfImport)?;
             let project = Project::from_pdf(
@@ -657,10 +732,29 @@ impl QuireSession {
     }
 
     pub fn load_project_archive(&mut self, bytes: &[u8]) -> Result<StructureReport, SessionError> {
+        self.load_project_archive_inner(bytes.len() as u64, || {
+            import_project_archive_with_metadata(bytes)
+        })
+    }
+
+    /// Streaming `.quire` archive loader over a seekable reader (such as `BufReader<File>` on
+    /// native hosts), avoiding a redundant full-file RAM buffer on large illustrated/PDF projects.
+    pub fn load_project_archive_from_reader<R: Read + Seek>(
+        &mut self,
+        reader: R,
+        input_bytes: u64,
+    ) -> Result<StructureReport, SessionError> {
+        self.load_project_archive_inner(input_bytes, || import_project_archive_from_reader(reader))
+    }
+
+    fn load_project_archive_inner(
+        &mut self,
+        input_bytes: u64,
+        load: impl FnOnce() -> Result<crate::archive::ImportedArchive, ArchiveError>,
+    ) -> Result<StructureReport, SessionError> {
         let sw = Stopwatch::start();
-        let input_bytes = bytes.len();
         let res = (|| {
-            let imported = import_project_archive_with_metadata(bytes)?;
+            let imported = load()?;
             let mut project = imported.project;
             let newer = is_future_archive_version(&project.version)
                 .then(|| StructuredWarning::archive_newer_version(&project.version));
@@ -1481,6 +1575,90 @@ impl QuireSession {
             Some(crate::diagnostics::WarningDetail::FallbackFontsNotEmbedded),
         ));
         Ok((bytes, selected.warnings))
+    }
+
+    /// Streaming counterpart of [`Self::export_project_archive_with_options`] that writes the
+    /// `.quire` ZIP directly into `dest` (`BufWriter<File>`) without buffering the entire archive
+    /// in RAM.
+    pub fn export_project_archive_to_writer<W: Write + Seek>(
+        &mut self,
+        embed_system_fonts: bool,
+        dest: &mut W,
+    ) -> Result<(Vec<String>, Vec<StructuredWarning>), SessionError> {
+        let sw = Stopwatch::start();
+        let res = (|| {
+            let project = self.project()?;
+            project
+                .validate()
+                .map_err(|e| SessionError::Archive(ArchiveError::InvalidProject(e)))?;
+            let (filtered_custom_assets, asset_bytes) =
+                archive_files(archive_artwork(project, &project.volumes), true);
+            let manifest_reserve = match &project.source {
+                ProjectSource::Literary(work) => {
+                    ARCHIVE_MANIFEST_RESERVE_BYTES.max(work.total_words().saturating_mul(24))
+                }
+                ProjectSource::PreTypesetPdf(_) => ARCHIVE_MANIFEST_RESERVE_BYTES,
+            };
+            let mut initial_projected_bytes = manifest_reserve;
+            if let Some(pdf_bytes) = project.source_pdf_bytes() {
+                initial_projected_bytes = initial_projected_bytes.saturating_add(pdf_bytes.len());
+            }
+            if let ProjectSource::Literary(work) = &project.source {
+                for asset in work.assets.items.values() {
+                    initial_projected_bytes =
+                        initial_projected_bytes.saturating_add(asset.bytes.len());
+                }
+            }
+            initial_projected_bytes = initial_projected_bytes.saturating_add(asset_bytes);
+
+            let options = ExportFontOptions::archive(embed_system_fonts, initial_projected_bytes);
+            let configured = project.referenced_font_families();
+            let mut families = self.archive_font_families(project);
+            let selected = self.select_export_fonts(&families, &configured, &options);
+            let mut structured_warnings = selected.warnings.clone();
+            let write_res = export_project_archive_to_writer(
+                project,
+                &filtered_custom_assets,
+                &selected.assets(),
+                &self.exclusions,
+                dest,
+            );
+            match write_res {
+                Ok(()) => {}
+                Err(failure @ ArchiveError::SizeLimitExceeded(_)) => {
+                    let before = families.len();
+                    self.required_archive_families(&configured, &mut families);
+                    if families.len() == before {
+                        return Err(SessionError::Archive(failure));
+                    }
+                    let retry_selected = self.select_export_fonts(&families, &configured, &options);
+                    dest.seek(SeekFrom::Start(0))
+                        .map_err(|e| SessionError::InvalidInput(format!("rewind archive: {e}")))?;
+                    export_project_archive_to_writer(
+                        project,
+                        &filtered_custom_assets,
+                        &retry_selected.assets(),
+                        &self.exclusions,
+                        dest,
+                    )?;
+                    structured_warnings = retry_selected.warnings;
+                    structured_warnings.push(StructuredWarning::new(
+                        WarningCode::General,
+                        "Automatic fallback fonts were omitted to fit the archive size limit. Check font coverage on other devices.".into(),
+                        Some(crate::diagnostics::WarningDetail::FallbackFontsNotEmbedded),
+                    ));
+                }
+                Err(err) => return Err(SessionError::Archive(err)),
+            }
+            let warnings = structured_warnings
+                .iter()
+                .map(|w| w.message.clone())
+                .collect();
+            Ok((warnings, structured_warnings))
+        })();
+        self.record_result("export_project_archive", &sw, res, |(w, _)| {
+            format!("streamed warnings={}", w.len())
+        })
     }
 
     /// Exports a `.quire` archive with explicit control over whether referenced non-bundled OS

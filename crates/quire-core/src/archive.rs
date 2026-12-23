@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::{Cursor, Read, Write};
+use std::io::{Cursor, Read, Seek, Write};
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -279,14 +279,28 @@ impl EditCapacity {
                 (json_bytes(&manifest), None)
             }
         };
-        let cap = Self::new(
-            manifest_bytes,
-            work.assets
-                .total_bytes()
-                .saturating_add(extra_bytes)
-                .saturating_add(project.source_pdf_bytes().map_or(0, <[u8]>::len)),
-        );
+        let binary = work
+            .assets
+            .total_bytes()
+            .saturating_add(extra_bytes)
+            .saturating_add(project.source_pdf_bytes().map_or(0, <[u8]>::len));
+        let cap = if binary > MAX_ARCHIVE_TOTAL_BYTES {
+            Self::with_total_limit(
+                manifest_bytes,
+                binary,
+                crate::policy::runtime_max_archive_total_bytes(),
+            )
+        } else {
+            Self::new(manifest_bytes, binary)
+        };
         (cap, work_bytes_out)
+    }
+
+    fn with_total_limit(manifest: i64, binary: usize, total_limit: usize) -> Self {
+        Self {
+            manifest_left: MAX_ARCHIVE_ENTRY_BYTES as i64 - manifest,
+            archive_left: total_limit as i64 - manifest - binary as i64,
+        }
     }
 
     pub(crate) fn changed(self, manifest: i64, binary: i64) -> Self {
@@ -440,12 +454,34 @@ pub(crate) fn export_project_archive_with_metadata(
     custom_fonts: &AssetStore,
     exclusions: &ChapterExclusions,
 ) -> Result<Vec<u8>, ArchiveError> {
+    let mut cursor = Cursor::new(Vec::new());
+    export_project_archive_to_writer(
+        project,
+        custom_assets,
+        custom_fonts,
+        exclusions,
+        &mut cursor,
+    )?;
+    Ok(cursor.into_inner())
+}
+
+/// Streams a `.quire` project archive directly into `dest` (`BufWriter<File>` or `Cursor<Vec<u8>>`),
+/// avoiding double-buffering multi-hundred-megabyte illustrated books or 1 GiB+ PDFs in RAM.
+pub(crate) fn export_project_archive_to_writer<W: Write + Seek>(
+    project: &Project,
+    custom_assets: &AssetStore,
+    custom_fonts: &AssetStore,
+    exclusions: &ChapterExclusions,
+    dest: &mut W,
+) -> Result<(), ArchiveError> {
     // Fast Deflate level 1 keeps archive exports snappy on large manifests while still compressing
     // repetitive JSON cleanly; binary assets/PDFs are stored uncompressed (`Stored`).
     let json_opts = SimpleFileOptions::default()
         .compression_method(CompressionMethod::Deflated)
         .compression_level(Some(1));
-    let bin_opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+    let max_total = crate::policy::runtime_max_archive_total_bytes();
+    let max_pdf = crate::policy::runtime_max_source_pdf_bytes();
+    let max_media = crate::policy::runtime_max_media_entry_bytes();
 
     let work_ref = archive_work(project);
     let source_pdf_bytes = project.source_pdf_bytes();
@@ -469,19 +505,19 @@ pub(crate) fn export_project_archive_with_metadata(
         }
         total_uncompressed = total_uncompressed
             .checked_add(len)
-            .ok_or(ArchiveError::SizeLimitExceeded(MAX_ARCHIVE_TOTAL_BYTES))?;
-        if total_uncompressed > MAX_ARCHIVE_TOTAL_BYTES {
-            return Err(ArchiveError::SizeLimitExceeded(MAX_ARCHIVE_TOTAL_BYTES));
+            .ok_or(ArchiveError::SizeLimitExceeded(max_total))?;
+        if total_uncompressed > max_total {
+            return Err(ArchiveError::SizeLimitExceeded(max_total));
         }
         Ok(())
     };
 
     if let Some(pdf_bytes) = source_pdf_bytes {
-        add_entry_bytes(pdf_bytes.len(), MAX_ARCHIVE_SOURCE_PDF_BYTES)?;
+        add_entry_bytes(pdf_bytes.len(), max_pdf)?;
     }
     if let ProjectSource::Literary(work) = &project.source {
         for asset in work.assets.items.values() {
-            add_entry_bytes(asset.bytes.len(), MAX_ARCHIVE_ENTRY_BYTES)?;
+            add_entry_bytes(asset.bytes.len(), max_media)?;
         }
     }
     for asset in custom_assets.items.values() {
@@ -491,19 +527,21 @@ pub(crate) fn export_project_archive_with_metadata(
         add_entry_bytes(font.bytes.len(), MAX_ARCHIVE_ENTRY_BYTES)?;
     }
 
-    // Pre-size output buffer to avoid repeated reallocations on multi-megabyte PDF/image projects.
-    let binary_bytes = total_uncompressed.saturating_sub(manifest.len());
-    let estimated_zip_bytes = binary_bytes
-        .saturating_add(manifest.len() / 2)
-        .saturating_add(8192);
-    let mut cursor = Cursor::new(Vec::with_capacity(estimated_zip_bytes));
-    let mut writer = ZipWriter::new(&mut cursor);
+    let use_zip64 = total_uncompressed > 2 * 1024 * 1024 * 1024;
+    let bin_opts = SimpleFileOptions::default()
+        .compression_method(CompressionMethod::Stored)
+        .large_file(use_zip64);
+
+    let mut writer = ZipWriter::new(dest);
 
     writer.start_file("project.json", json_opts)?;
     writer.write_all(&manifest)?;
 
     if let Some(pdf_bytes) = source_pdf_bytes {
-        writer.start_file("source.pdf", bin_opts)?;
+        writer.start_file(
+            "source.pdf",
+            bin_opts.large_file(use_zip64 || pdf_bytes.len() > 2 * 1024 * 1024 * 1024),
+        )?;
         writer.write_all(pdf_bytes)?;
     }
 
@@ -528,7 +566,7 @@ pub(crate) fn export_project_archive_with_metadata(
     }
 
     writer.finish()?;
-    Ok(cursor.into_inner())
+    Ok(())
 }
 
 /// Read only the shelf artwork, without creating a session, deserializing the chapter tree,
@@ -554,7 +592,7 @@ pub fn shelf_cover_png<R: Read + std::io::Seek>(reader: R) -> Option<Vec<u8>> {
         return None;
     }
 
-    let mut remaining = MAX_ARCHIVE_TOTAL_BYTES;
+    let mut remaining = crate::policy::runtime_max_archive_total_bytes();
     let json = read_bounded(
         archive.by_name("project.json").ok()?,
         MAX_ARCHIVE_ENTRY_BYTES,
@@ -596,9 +634,17 @@ pub fn import_project_archive(bytes: &[u8]) -> Result<Project, ArchiveError> {
 pub(crate) fn import_project_archive_with_metadata(
     bytes: &[u8],
 ) -> Result<ImportedArchive, ArchiveError> {
-    let mut archive = ZipArchive::new(Cursor::new(bytes))?;
+    import_project_archive_from_reader(Cursor::new(bytes))
+}
+
+/// Streaming `.quire` archive loader over any `Read + Seek` (such as `BufReader<File>` on
+/// native hosts), avoiding a redundant full-file RAM buffer when opening large books.
+pub(crate) fn import_project_archive_from_reader<R: Read + Seek>(
+    reader: R,
+) -> Result<ImportedArchive, ArchiveError> {
+    let mut archive = ZipArchive::new(reader)?;
     validate_archive_entry_paths(&archive)?;
-    let mut remaining_total = MAX_ARCHIVE_TOTAL_BYTES;
+    let mut remaining_total = crate::policy::runtime_max_archive_total_bytes();
 
     let manifest_bytes = match archive.by_name("project.json") {
         Ok(f) => read_bounded(f, MAX_ARCHIVE_ENTRY_BYTES, &mut remaining_total)?,
@@ -693,7 +739,11 @@ pub(crate) fn import_project_archive_with_metadata(
                 .pdf_source
                 .ok_or(ArchiveError::MissingPdfMetadata)?;
             let pdf_bytes = match archive.by_name("source.pdf") {
-                Ok(f) => read_bounded(f, MAX_ARCHIVE_SOURCE_PDF_BYTES, &mut remaining_total)?,
+                Ok(f) => read_bounded(
+                    f,
+                    crate::policy::runtime_max_source_pdf_bytes(),
+                    &mut remaining_total,
+                )?,
                 Err(zip::result::ZipError::FileNotFound) => {
                     return Err(ArchiveError::MissingSourcePdf);
                 }
@@ -709,7 +759,7 @@ pub(crate) fn import_project_archive_with_metadata(
                 info,
                 source_page_direction: manifest.work.source_page_direction,
                 import_warnings: manifest.work.structured_import_warnings,
-                bytes: pdf_bytes,
+                bytes: pdf_bytes.into(),
             })
         }
     };
@@ -823,15 +873,20 @@ fn read_archive_asset<R: Read + std::io::Seek>(
     let primary = format!("{prefix}/{}", encode_asset_key(id));
     let legacy = format!("{prefix}/{}", encode_asset_key_legacy(id));
 
+    let entry_limit = if prefix == "assets" {
+        crate::policy::runtime_max_media_entry_bytes()
+    } else {
+        MAX_ARCHIVE_ENTRY_BYTES
+    };
     match archive.by_name(&primary) {
-        Ok(f) => return read_bounded(f, MAX_ARCHIVE_ENTRY_BYTES, remaining_total),
+        Ok(f) => return read_bounded(f, entry_limit, remaining_total),
         Err(zip::result::ZipError::FileNotFound) => {}
         Err(err) => return Err(ArchiveError::Zip(err)),
     }
 
     if legacy != primary {
         match archive.by_name(&legacy) {
-            Ok(f) => return read_bounded(f, MAX_ARCHIVE_ENTRY_BYTES, remaining_total),
+            Ok(f) => return read_bounded(f, entry_limit, remaining_total),
             Err(zip::result::ZipError::FileNotFound) => {}
             Err(err) => return Err(ArchiveError::Zip(err)),
         }
@@ -859,7 +914,7 @@ fn read_bounded<R: Read>(
             if max_entry <= *remaining_total {
                 max_entry
             } else {
-                MAX_ARCHIVE_TOTAL_BYTES
+                crate::policy::runtime_max_archive_total_bytes()
             },
         ));
     }

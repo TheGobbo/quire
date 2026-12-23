@@ -187,6 +187,68 @@ pub const MAX_ARCHIVE_ENTRY_BYTES: usize = 64 * 1024 * 1024;
 /// twice that and stays within browser WASM memory.
 pub const MAX_ARCHIVE_TOTAL_BYTES: usize = 256 * 1024 * 1024;
 
+/// Maximum source PDF size accepted on 64-bit native hosts (2 GiB).
+///
+/// Calibration: scanned print-ready monographs and illustrated books reach 500 MiB–1.5 GiB.
+/// Zero-clone `PdfOverlay` imposition and streaming file I/O let 64-bit native hosts impose up to
+/// 2 GiB cleanly while 32-bit Browser WASM remains capped at `MAX_SOURCE_PDF_BYTES` (128 MiB).
+pub const NATIVE_MAX_SOURCE_PDF_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+
+/// Maximum aggregate archive / illustrated manuscript byte budget on 64-bit native hosts (2 GiB).
+///
+/// Calibration: text/XML content remains capped at `MAX_IMPORT_TEXT_BYTES` (48 MiB) and
+/// `project.json` manifests at `MAX_ARCHIVE_ENTRY_BYTES` (64 MiB); this widens only aggregate
+/// binary media and PDF storage on 64-bit native hosts while Browser WASM remains capped at
+/// `MAX_ARCHIVE_TOTAL_BYTES` (256 MiB).
+pub const NATIVE_MAX_ARCHIVE_TOTAL_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+
+/// Maximum single binary media asset entry accepted on 64-bit native hosts (256 MiB).
+///
+/// Calibration: high-resolution uncompressed plates or color-separated scans in native art books
+/// can exceed the 64 MiB WASM entry cap; 256 MiB keeps 4x headroom on 64-bit native hosts.
+pub const NATIVE_MAX_MEDIA_ENTRY_BYTES: u64 = 256 * 1024 * 1024;
+
+/// Active runtime maximum source PDF byte size (`2 GiB` on 64-bit native, `128 MiB` on WASM/32-bit).
+#[inline]
+pub const fn runtime_max_source_pdf_bytes() -> usize {
+    #[cfg(all(not(target_arch = "wasm32"), target_pointer_width = "64"))]
+    {
+        NATIVE_MAX_SOURCE_PDF_BYTES as usize
+    }
+    #[cfg(not(all(not(target_arch = "wasm32"), target_pointer_width = "64")))]
+    {
+        crate::model::MAX_SOURCE_PDF_BYTES
+    }
+}
+
+/// Active runtime aggregate archive/import byte ceiling (`2 GiB` on 64-bit native, `256 MiB` on
+/// WASM/32-bit).
+#[inline]
+pub const fn runtime_max_archive_total_bytes() -> usize {
+    #[cfg(all(not(target_arch = "wasm32"), target_pointer_width = "64"))]
+    {
+        NATIVE_MAX_ARCHIVE_TOTAL_BYTES as usize
+    }
+    #[cfg(not(all(not(target_arch = "wasm32"), target_pointer_width = "64")))]
+    {
+        MAX_ARCHIVE_TOTAL_BYTES
+    }
+}
+
+/// Active runtime per-entry binary media ceiling (`256 MiB` on 64-bit native, `64 MiB` on
+/// WASM/32-bit). JSON manifests remain capped at `MAX_ARCHIVE_ENTRY_BYTES` (64 MiB) everywhere.
+#[inline]
+pub const fn runtime_max_media_entry_bytes() -> usize {
+    #[cfg(all(not(target_arch = "wasm32"), target_pointer_width = "64"))]
+    {
+        NATIVE_MAX_MEDIA_ENTRY_BYTES as usize
+    }
+    #[cfg(not(all(not(target_arch = "wasm32"), target_pointer_width = "64")))]
+    {
+        MAX_ARCHIVE_ENTRY_BYTES
+    }
+}
+
 /// Maximum central-directory entries accepted in a manuscript or project ZIP archive
 /// (`.quire`, EPUB, DOCX, Markdown bundles).
 ///

@@ -1,4 +1,5 @@
 use std::fs;
+use std::io::{BufWriter, Write as _};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -7,9 +8,9 @@ use serde_json::{Value, json};
 
 use quire_core::command::{
     ApplyPresetArgs, CompileBookArgs, CoreCommand, CoreOutput, ExportPresetArgs,
-    ExportTestPrintArgs, GenerateCalibrationSheetArgs, ImposePdfArgs, NudgeTrailingPagesArgs,
-    PreviewChapterArgs, PreviewImpositionArgs, ResetSettingsArgs, SetImpositionArgs,
-    SetTypographyArgs, default_volume_id,
+    ExportTestPrintArgs, GenerateCalibrationSheetArgs, NudgeTrailingPagesArgs, PreviewChapterArgs,
+    PreviewImpositionArgs, ResetSettingsArgs, SetImpositionArgs, SetTypographyArgs,
+    default_volume_id,
 };
 use quire_core::diagnostics::StructuredWarning;
 use quire_core::export::{
@@ -21,13 +22,17 @@ use quire_core::typeset::{
     PreviewFormat, preset_json_cjk_requirements, typography_patch_needs_cjk_fonts,
 };
 
+use crate::files::StreamStoreError;
 use crate::mcp::args::{
     ApplyPresetMcpArgs, CompileBookMcpArgs, ExportManuscriptMcpArgs, ExportPresetMcpArgs,
     ExportTestPrintMcpArgs, GenerateCalibrationSheetMcpArgs, ImposePdfMcpArgs,
     ImpositionPreviewView, PreviewChapterMcpArgs, PreviewImpositionMcpArgs, SetImpositionMcpArgs,
     SetTypographyMcpArgs,
 };
-use crate::mcp::io::{ensure_parent_dir, resolve_output_path, trim_size_slug, write_output_file};
+use crate::mcp::io::{
+    ensure_parent_dir, resolve_output_path, trim_size_slug, write_output_file,
+    write_output_file_streamed,
+};
 use crate::mcp::validate::parse_args;
 use crate::mcp::{HttpContext, McpServer, McpToolError, to_json};
 
@@ -516,83 +521,140 @@ impl McpServer {
         if full_volume && !parsed.proof {
             self.session.ensure_imposed_print_ready(volume_id, None)?;
         }
-        let output = self.session.execute(CoreCommand::ImposePdf(ImposePdfArgs {
-            volume_id,
-            signature_index: parsed.signature_index,
-            all_signatures_zip: parsed.all_signatures_zip,
-        }))?;
-        let spec = &self
-            .session
-            .project()?
-            .volume(volume_id)
-            .ok_or(quire_core::error::SessionError::VolumeNotFound(volume_id))?
-            .imposition;
-        let pass = spec.duplex_mode.filename_suffix();
-        let mut out = match output {
-            CoreOutput::ImposedSignaturesZip {
-                zip_bytes,
-                signature_count,
-                structured_warnings,
-            } => {
+        if parsed.all_signatures_zip && parsed.signature_index.is_some() {
+            return Err(McpToolError::invalid_input(
+                "all_signatures_zip cannot be combined with signature_index",
+            ));
+        }
+
+        // Snapshot volume imposition metadata for download filename construction (after checking
+        // the volume exists).
+        let (duplex_mode, reverse_manual_backs, pass, sheet_tag) = {
+            let spec = &self
+                .session
+                .project()?
+                .volume(volume_id)
+                .ok_or(quire_core::error::SessionError::VolumeNotFound(volume_id))?
+                .imposition;
+            (
+                spec.duplex_mode,
+                spec.reverse_manual_backs,
+                spec.duplex_mode.filename_suffix(),
+                quire_core::impose::sheet_size_slug(spec),
+            )
+        };
+
+        let mut out = if parsed.all_signatures_zip {
+            let (download_url, bytes_len, signature_count, structured_warnings) =
                 if let Some(path) = output_path {
-                    write_output_file(path, &zip_bytes)?;
-                }
-                let download_url = if let Some(ctx) = http_ctx {
+                    let (written, (structured_warnings, signature_count)) =
+                        write_output_file_streamed(path, |writer| {
+                            self.session
+                                .export_signatures_to_writer(volume_id, writer)
+                                .map_err(McpToolError::from)
+                        })?;
+                    (None, written, signature_count, structured_warnings)
+                } else if let Some(ctx) = http_ctx {
                     let fname =
                         self.volume_download_slug(volume_id, &format!("signatures{pass}.zip"));
-                    let (token, _) =
-                        ctx.files
-                            .put(&ctx.session_id, &fname, "application/zip", &zip_bytes)?;
-                    Some(format!("{}/api/files/{token}", ctx.base_url))
+                    let (token, stored, (structured_warnings, signature_count)) = ctx
+                        .files
+                        .put_output_from_writer(
+                            &ctx.session_id,
+                            &fname,
+                            "application/zip",
+                            |file| {
+                                let mut writer = BufWriter::with_capacity(64 * 1024, file);
+                                let res = self
+                                    .session
+                                    .export_signatures_to_writer(volume_id, &mut writer)
+                                    .map_err(McpToolError::from)?;
+                                writer.flush().map_err(|e| {
+                                    McpToolError::io_error(format!("flush signatures zip: {e}"))
+                                })?;
+                                Ok(res)
+                            },
+                        )
+                        .map_err(|e| match e {
+                            StreamStoreError::Host(h) => McpToolError::from(h),
+                            StreamStoreError::Source(s) => s,
+                        })?;
+                    (
+                        Some(format!("{}/api/files/{token}", ctx.base_url)),
+                        stored.size as u64,
+                        signature_count,
+                        structured_warnings,
+                    )
                 } else {
-                    None
+                    unreachable!("stdio requires output_path")
                 };
-                json!({
-                    "download_url": download_url,
-                    "bytes": zip_bytes.len(),
-                    "signature_count": signature_count,
-                    "warnings": warning_messages(&structured_warnings),
-                    "structured_warnings": structured_warnings
-                })
-            }
-            CoreOutput::ImposedPdf(imposed) => {
-                if full_volume && !parsed.proof {
-                    imposed.ensure_pages_visible()?;
-                }
-                if let Some(path) = output_path {
-                    write_output_file(path, &imposed.pdf_bytes)?;
-                }
-                let download_url = if let Some(ctx) = http_ctx {
-                    let sheet_tag = quire_core::impose::sheet_size_slug(spec);
-                    let suffix = match parsed.signature_index {
-                        Some(sig) => format!("imposed-sig-{sig}{pass}-{sheet_tag}.pdf"),
-                        None => format!("imposed{pass}-{sheet_tag}.pdf"),
-                    };
-                    let fname = self.volume_download_slug(volume_id, &suffix);
-                    let (token, _) = ctx.files.put(
-                        &ctx.session_id,
-                        &fname,
-                        "application/pdf",
-                        &imposed.pdf_bytes,
-                    )?;
-                    Some(format!("{}/api/files/{token}", ctx.base_url))
-                } else {
-                    None
+            json!({
+                "download_url": download_url,
+                "bytes": bytes_len,
+                "signature_count": signature_count,
+                "warnings": warning_messages(&structured_warnings),
+                "structured_warnings": structured_warnings
+            })
+        } else {
+            let sig_idx = parsed.signature_index;
+            let (download_url, bytes_len, imposed) = if let Some(path) = output_path {
+                let (written, imposed) = write_output_file_streamed(path, |writer| {
+                    let imposed = self
+                        .session
+                        .impose_volume_signature_to_writer(volume_id, sig_idx, writer)
+                        .map_err(McpToolError::from)?;
+                    if full_volume && !parsed.proof {
+                        imposed.ensure_pages_visible()?;
+                    }
+                    Ok(imposed)
+                })?;
+                (None, written, imposed)
+            } else if let Some(ctx) = http_ctx {
+                let suffix = match sig_idx {
+                    Some(sig) => format!("imposed-sig-{sig}{pass}-{sheet_tag}.pdf"),
+                    None => format!("imposed{pass}-{sheet_tag}.pdf"),
                 };
-                json!({
-                    "download_url": download_url,
-                    "bytes": imposed.pdf_bytes.len(),
-                    "output_pdf_pages": imposed.output_pdf_pages,
-                    "scale_factor": imposed.scale_factor,
-                    "warnings": imposed.warnings,
-                    "structured_warnings": imposed.structured_warnings,
-                    "plan": imposed.plan
-                })
-            }
-            _ => unreachable!(),
+                let fname = self.volume_download_slug(volume_id, &suffix);
+                let (token, stored, imposed) = ctx
+                    .files
+                    .put_output_from_writer(&ctx.session_id, &fname, "application/pdf", |file| {
+                        let mut writer = BufWriter::with_capacity(64 * 1024, file);
+                        let imposed = self
+                            .session
+                            .impose_volume_signature_to_writer(volume_id, sig_idx, &mut writer)
+                            .map_err(McpToolError::from)?;
+                        if full_volume && !parsed.proof {
+                            imposed.ensure_pages_visible()?;
+                        }
+                        writer.flush().map_err(|e| {
+                            McpToolError::io_error(format!("flush imposed PDF: {e}"))
+                        })?;
+                        Ok(imposed)
+                    })
+                    .map_err(|e| match e {
+                        StreamStoreError::Host(h) => McpToolError::from(h),
+                        StreamStoreError::Source(s) => s,
+                    })?;
+                (
+                    Some(format!("{}/api/files/{token}", ctx.base_url)),
+                    stored.size as u64,
+                    imposed,
+                )
+            } else {
+                unreachable!("stdio requires output_path")
+            };
+            json!({
+                "download_url": download_url,
+                "bytes": bytes_len,
+                "output_pdf_pages": imposed.output_pdf_pages,
+                "scale_factor": imposed.scale_factor,
+                "warnings": imposed.warnings,
+                "structured_warnings": imposed.structured_warnings,
+                "plan": imposed.plan
+            })
         };
-        out["duplex_mode"] = json!(spec.duplex_mode);
-        out["reverse_manual_backs"] = json!(spec.reverse_manual_backs);
+        out["duplex_mode"] = json!(duplex_mode);
+        out["reverse_manual_backs"] = json!(reverse_manual_backs);
         if http_ctx.is_none() {
             out["output_path"] = json!(output_path);
         }

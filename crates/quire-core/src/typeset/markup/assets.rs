@@ -6,10 +6,12 @@ use crate::images::{
     FramedImageGeometry, compute_framed_geometry, fade_image_for_print, image_mime_to_ext,
     page_artwork_frame_mm, prepare_image_for_print, sniff_safe_image_mime,
 };
+#[cfg(not(target_arch = "wasm32"))]
+use crate::model::Asset;
 use crate::model::{
-    Asset, AssetId, AssetStore, Block, ChapterHeadingOrnamentPosition, DropCapStyle,
-    ImagePlacement, ImageRotation, ImageSpec, LayoutSpec, LiteraryNode, PageArtworkFit,
-    PageArtworkFraming, PhysicalBook,
+    AssetId, AssetStore, Block, ChapterHeadingOrnamentPosition, DropCapStyle, ImagePlacement,
+    ImageRotation, ImageSpec, LayoutSpec, LiteraryNode, PageArtworkFit, PageArtworkFraming,
+    PhysicalBook,
 };
 
 use super::inlines::escape_typst_string;

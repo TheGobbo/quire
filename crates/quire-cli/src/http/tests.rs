@@ -1878,9 +1878,12 @@ fn upload_rejects_a_missing_or_unknown_session_before_reading_the_body() {
     );
 
     // The size cap still answers first for a body no session could send.
+    let too_big_len = crate::files::MAX_FILE_BYTES + 1;
     let oversized = send_raw_http(
         &state,
-        "POST /api/upload?filename=big.epub HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nContent-Length: 999999999\r\n\r\n",
+        &format!(
+            "POST /api/upload?filename=big.epub HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nContent-Length: {too_big_len}\r\n\r\n"
+        ),
     );
     assert!(
         oversized.starts_with("HTTP/1.1 413 Payload Too Large"),
@@ -2679,9 +2682,12 @@ fn body_memory_budget_bounds_concurrent_bodies_and_upload_errors_carry_structure
         "{bad_sid}"
     );
 
+    let too_big_len = crate::files::MAX_FILE_BYTES + 1;
     let oversized = send_raw_http(
         &state,
-        "POST /api/upload?filename=a.epub HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nContent-Length: 999999999\r\n\r\n",
+        &format!(
+            "POST /api/upload?filename=a.epub HTTP/1.1\r\nHost: 127.0.0.1:7420\r\nContent-Length: {too_big_len}\r\n\r\n"
+        ),
     );
     assert!(
         oversized.starts_with("HTTP/1.1 413 Payload Too Large"),

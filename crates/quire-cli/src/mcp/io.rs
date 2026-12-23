@@ -1,6 +1,6 @@
 use std::borrow::Cow;
-use std::fs::{self, File};
-use std::io::Read as _;
+use std::fs::{self, File, OpenOptions};
+use std::io::{BufReader, BufWriter, Read as _, Write as _};
 use std::path::Path;
 
 use base64::Engine as _;
@@ -12,6 +12,11 @@ use crate::files::MAX_FILE_BYTES;
 
 use super::args::FileInputArg;
 use super::{HttpContext, McpServer, McpToolError};
+
+pub(super) enum ResolvedInput {
+    Reader { reader: BufReader<File>, len: u64 },
+    Bytes(Vec<u8>),
+}
 
 impl FileInputArg {
     pub(super) fn resolve_bytes(
@@ -43,6 +48,169 @@ impl FileInputArg {
             default_filename,
         )
     }
+
+    /// Streams a disk-backed input (`path` over stdio or `upload_id` over HTTP) directly via a
+    /// `BufReader<File>` without buffering the entire file in RAM; falls back to `Bytes` only
+    /// for inline `base64_data`.
+    pub(super) fn with_input<T>(
+        &self,
+        http_ctx: Option<&HttpContext>,
+        default_filename: Option<&str>,
+        consume: impl FnOnce(Option<String>, ResolvedInput) -> Result<T, McpToolError>,
+    ) -> Result<T, McpToolError> {
+        let filename_override = self
+            .filename
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        if self.path.is_some()
+            && let Some(ctx) = http_ctx
+        {
+            let hint = default_filename.unwrap_or("<filename>");
+            return Err(McpToolError::invalid_input(format!(
+                "server filesystem 'path' is disabled over HTTP for security. Upload your file via `POST {}/api/upload?filename={hint}` and pass the returned `upload_id`, or pass `base64_data`.",
+                ctx.base_url
+            )));
+        }
+
+        let supplied: Vec<&str> = [
+            ("path", self.path.is_some()),
+            ("upload_id", self.upload_id.is_some()),
+            ("base64_data", self.base64_data.is_some()),
+        ]
+        .iter()
+        .filter_map(|(name, given)| given.then_some(*name))
+        .collect();
+        if supplied.len() > 1 {
+            return Err(McpToolError::invalid_input(format!(
+                "conflicting input sources ({}); pass exactly one",
+                supplied.join(", ")
+            )));
+        }
+
+        if let Some(upload_id) = self.upload_id.as_deref() {
+            let ctx = http_ctx.ok_or_else(|| {
+                McpToolError::invalid_input(
+                    "upload_id is only available when connected via HTTP (`quire serve`)",
+                )
+            })?;
+            return ctx.files.read_file_with_meta_for_session(
+                upload_id,
+                &ctx.session_id,
+                McpToolError::from,
+                |entry, file| {
+                    let fname = filename_override
+                        .map(ToString::to_string)
+                        .unwrap_or_else(|| entry.filename.clone());
+                    let len = entry.size as u64;
+                    consume(
+                        Some(fname),
+                        ResolvedInput::Reader {
+                            reader: BufReader::with_capacity(64 * 1024, file),
+                            len,
+                        },
+                    )
+                },
+            );
+        }
+
+        if let Some(path) = self.path.as_deref() {
+            let file = File::open(path).map_err(|e| {
+                if e.kind() == std::io::ErrorKind::NotFound {
+                    McpToolError::invalid_input(format!("read '{path}': {e}"))
+                } else {
+                    McpToolError::io_error(format!("read '{path}': {e}"))
+                }
+            })?;
+            let len = file
+                .metadata()
+                .map_err(|e| McpToolError::io_error(format!("read '{path}': {e}")))?
+                .len();
+            if len > MAX_FILE_BYTES as u64 {
+                return Err(McpToolError::invalid_input(format!(
+                    "'{path}' exceeds the {} MiB input limit",
+                    MAX_FILE_BYTES / (1024 * 1024)
+                )));
+            }
+            let fname = filename_override.unwrap_or(path).to_string();
+            return consume(
+                Some(fname),
+                ResolvedInput::Reader {
+                    reader: BufReader::with_capacity(64 * 1024, file),
+                    len,
+                },
+            );
+        }
+
+        let (fname_opt, bytes) = self.resolve_bytes_opt(http_ctx, default_filename)?;
+        consume(fname_opt, ResolvedInput::Bytes(bytes))
+    }
+}
+
+/// Streams output directly to a sibling temporary file and atomically renames it into `path` on
+/// success, removing the temporary file if writing or post-write validation fails.
+pub(super) fn write_output_file_streamed<T>(
+    path: &str,
+    write_fn: impl FnOnce(&mut BufWriter<File>) -> Result<T, McpToolError>,
+) -> Result<(u64, T), McpToolError> {
+    ensure_parent_dir(path)?;
+    let target = Path::new(path);
+    let parent = target
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let stem = target
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("output");
+    let pid = std::process::id();
+    let mut attempt = 0u32;
+    let (tmp_path, file) = loop {
+        let candidate = parent.join(format!(".{stem}.quire-tmp-{pid}-{attempt}"));
+        match OpenOptions::new()
+            .write(true)
+            .read(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(f) => break (candidate, f),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && attempt < 100 => {
+                attempt += 1;
+            }
+            Err(e) => return Err(McpToolError::io_error(format!("write '{path}': {e}"))),
+        }
+    };
+    struct Cleanup {
+        path: Option<std::path::PathBuf>,
+    }
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            if let Some(p) = self.path.take() {
+                let _ = fs::remove_file(p);
+            }
+        }
+    }
+    let mut guard = Cleanup {
+        path: Some(tmp_path.clone()),
+    };
+    let mut writer = BufWriter::with_capacity(64 * 1024, file);
+    let val = write_fn(&mut writer)?;
+    writer
+        .flush()
+        .map_err(|e| McpToolError::io_error(format!("write '{path}': {e}")))?;
+    let file = writer
+        .into_inner()
+        .map_err(|e| McpToolError::io_error(format!("write '{path}': {}", e.error())))?;
+    let written = file
+        .metadata()
+        .map_err(|e| McpToolError::io_error(format!("stat '{path}': {e}")))?
+        .len();
+    drop(file);
+    fs::rename(&tmp_path, target)
+        .map_err(|e| McpToolError::io_error(format!("write '{path}': {e}")))?;
+    guard.path = None;
+    Ok((written, val))
 }
 
 /// Validates a local `output_path` against the active transport: always forbidden over HTTP,
@@ -337,6 +505,23 @@ pub(super) fn slug_download_name(title: &str, suffix: &str) -> String {
 /// Decodes standard RFC 4648 base64 with canonical padding. ASCII whitespace is dropped first
 /// so wrapped input decodes; a misplaced `=`, a stray byte, or a truncated tail is an error.
 fn decode_base64(input: &str) -> Result<Vec<u8>, String> {
+    // Reject oversized inline base64 payloads upfront before allocating a compacted buffer or
+    // decoding (large binaries belong on `path` over stdio or `POST /api/upload` over HTTP).
+    const MAX_BASE64_RAW_BYTES: usize = 64 * 1024 * 1024;
+    const MAX_BASE64_ENCODED_BYTES: usize = (MAX_BASE64_RAW_BYTES / 3 + 2) * 4;
+    if input.len() > MAX_BASE64_ENCODED_BYTES {
+        let non_ws = input
+            .bytes()
+            .filter(|b| !b.is_ascii_whitespace())
+            .take(MAX_BASE64_ENCODED_BYTES + 1)
+            .count();
+        if non_ws > MAX_BASE64_ENCODED_BYTES {
+            return Err(format!(
+                "base64_data exceeds the {} MiB inline limit; pass large files via path or upload_id",
+                MAX_BASE64_RAW_BYTES / (1024 * 1024)
+            ));
+        }
+    }
     let compact: Cow<'_, [u8]> = if input.bytes().any(|b| b.is_ascii_whitespace()) {
         Cow::Owned(input.bytes().filter(|b| !b.is_ascii_whitespace()).collect())
     } else {

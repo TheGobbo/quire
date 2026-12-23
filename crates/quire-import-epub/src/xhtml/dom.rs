@@ -217,6 +217,7 @@ impl Dom {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn is_parallel_lower_safe(&self) -> bool {
         self.parallel_flags == 0
     }

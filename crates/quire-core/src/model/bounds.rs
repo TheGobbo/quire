@@ -379,6 +379,12 @@ pub struct ImportBounds {
     pub max_combine_files: usize,
     pub max_combine_input_bytes: usize,
     pub max_preset_json_bytes: usize,
+    /// Active runtime maximum source PDF byte size (`128 MiB` on Browser WASM, `2 GiB` on 64-bit native).
+    pub max_source_pdf_bytes: usize,
+    /// Active runtime maximum aggregate archive/manuscript byte size (`256 MiB` on Browser WASM, `2 GiB` on 64-bit native).
+    pub max_archive_total_bytes: usize,
+    /// Maximum single manifest/entry byte size (`64 MiB`).
+    pub max_archive_entry_bytes: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -704,6 +710,9 @@ impl ContractBounds {
                 max_combine_files: MAX_COMBINE_FILES,
                 max_combine_input_bytes: MAX_COMBINE_INPUT_BYTES,
                 max_preset_json_bytes: crate::policy::MAX_PRESET_JSON_BYTES,
+                max_source_pdf_bytes: crate::policy::runtime_max_source_pdf_bytes(),
+                max_archive_total_bytes: crate::policy::runtime_max_archive_total_bytes(),
+                max_archive_entry_bytes: crate::policy::MAX_ARCHIVE_ENTRY_BYTES,
             },
             chapter_split: ChapterSplitBounds {
                 max_chars: IntBound {

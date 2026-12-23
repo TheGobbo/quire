@@ -9,9 +9,7 @@ use thiserror::Error;
 
 use crate::diagnostics::{StructuredWarning, WarningCode};
 use crate::error::ErrorReason;
-use crate::model::{
-    MAX_PAGE_RANGE_PAGES, MAX_SOURCE_PDF_BYTES, MM_TO_PT, PageDirection, PdfSourceInfo,
-};
+use crate::model::{MAX_PAGE_RANGE_PAGES, MM_TO_PT, PageDirection, PdfSourceInfo};
 use crate::policy::{PAGE_TREE_DEPTH, PDF_RENUMBER_AT_ID};
 use contents::PageContents;
 
@@ -209,7 +207,12 @@ impl PageSizeRange {
 /// and inherited `/Rotate`, reads `/Info` metadata and `/ViewerPreferences /Direction`, and
 /// surfaces non-fatal notices (such as mixed page sizes or damaged/truncated streams).
 pub fn inspect_pdf(bytes: &[u8], filename: Option<&str>) -> Result<InspectedPdf, ImposeError> {
-    inspect_pdf_with_limit(bytes, filename, MAX_SOURCE_PDF_BYTES).map(|(inspected, _)| inspected)
+    inspect_pdf_with_limit(
+        bytes,
+        filename,
+        crate::policy::runtime_max_source_pdf_bytes(),
+    )
+    .map(|(inspected, _)| inspected)
 }
 
 /// Inspects a PDF AND returns a ready-to-impose [`LoadedPdf`] from the SAME single `lopdf` parse

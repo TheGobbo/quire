@@ -98,7 +98,19 @@ export type PageDesignBounds = { max_added_pages: number, max_title_chars: numbe
 
 export type EditBounds = { max_find_replace_chars: number, max_block_bytes: number, max_undo_depth: number, };
 
-export type ImportBounds = { max_combine_files: number, max_combine_input_bytes: number, max_preset_json_bytes: number, };
+export type ImportBounds = { max_combine_files: number, max_combine_input_bytes: number, max_preset_json_bytes: number, 
+/**
+ * Active runtime maximum source PDF byte size (`128 MiB` on Browser WASM, `2 GiB` on 64-bit native).
+ */
+max_source_pdf_bytes: number, 
+/**
+ * Active runtime maximum aggregate archive/manuscript byte size (`256 MiB` on Browser WASM, `2 GiB` on 64-bit native).
+ */
+max_archive_total_bytes: number, 
+/**
+ * Maximum single manifest/entry byte size (`64 MiB`).
+ */
+max_archive_entry_bytes: number, };
 
 export type ChapterBreakMatch = "headings" | "chapter_label" | "numeral" | "starts_with" | "centered" | "bold" | "scene_breaks" | "regex";
 

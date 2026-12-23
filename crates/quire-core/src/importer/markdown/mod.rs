@@ -71,6 +71,7 @@ fn import_markdown_bundle_zip(
     bytes: &[u8],
     ctx: &mut ImportContext<'_>,
 ) -> Result<Work, ImportError> {
+    ctx.zip_budget.check_container_bytes(bytes.len() as u64)?;
     let mut archive = zip::ZipArchive::new(Cursor::new(bytes))
         .map_err(|e| ImportError::InvalidArchive(format!("invalid Markdown bundle ZIP: {e}")))?;
     let zip_index = ZipIndex::build(&archive, ctx.warnings)?;

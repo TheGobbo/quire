@@ -491,11 +491,14 @@ export const MANUSCRIPT_ACCEPT =
 /** File input `accept` list for every import: manuscripts, a PDF to impose, or a saved `.quire` project. */
 export const IMPORT_ACCEPT = `${MANUSCRIPT_ACCEPT},.pdf,application/pdf,.quire`;
 
-// mirrors crates/quire-core/src/model/bounds.rs (MAX_COMBINE_FILES, MAX_COMBINE_INPUT_BYTES, MAX_PRESET_JSON_BYTES)
+// mirrors crates/quire-core/src/model/bounds.rs (MAX_COMBINE_FILES, MAX_COMBINE_INPUT_BYTES, MAX_PRESET_JSON_BYTES, MAX_SOURCE_PDF_BYTES, MAX_ARCHIVE_TOTAL_BYTES, MAX_ARCHIVE_ENTRY_BYTES)
 export const DEFAULT_IMPORT_BOUNDS = {
   max_combine_files: 200,
   max_combine_input_bytes: 256 * 1024 * 1024,
   max_preset_json_bytes: 256 * 1024,
+  max_source_pdf_bytes: 128 * 1024 * 1024,
+  max_archive_total_bytes: 256 * 1024 * 1024,
+  max_archive_entry_bytes: 64 * 1024 * 1024,
 } as const;
 
 export type CombineFileBadge = 'epub' | 'docx' | 'html' | 'md' | 'txt' | 'pdf' | 'quire' | 'other';

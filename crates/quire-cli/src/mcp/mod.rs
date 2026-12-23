@@ -619,29 +619,40 @@ pub fn run_stdio(verbose: bool) -> Result<(), String> {
     let mut reader = stdin.lock();
     let mut out = stdout.lock();
     let mut buf = Vec::new();
+    /// Upper bound on a single newline-delimited JSON-RPC frame over stdio (64 MiB).
+    /// Large inputs on stdio belong in local `path` rather than inline `base64_data`.
+    const MAX_STDIO_LINE_BYTES: usize = 64 * 1024 * 1024;
 
     loop {
         buf.clear();
-        let n = reader
-            .read_until(b'\n', &mut buf)
+        let (n, overflowed) = read_bounded_line(&mut reader, &mut buf, MAX_STDIO_LINE_BYTES)
             .map_err(|e| format!("stdin read: {e}"))?;
         if n == 0 {
             break;
         }
-        let reply = match std::str::from_utf8(&buf) {
-            Ok(line) => {
-                let trimmed = line.trim();
-                if trimmed.is_empty() {
-                    continue;
-                }
-                server.handle_message(trimmed, None)
-            }
-            Err(_) => Some(json_rpc_error(
+        let reply = if overflowed {
+            Some(json_rpc_error(
                 Value::Null,
-                -32700,
+                -32600,
                 ErrorCode::InvalidInput.as_str(),
-                "parse error: invalid UTF-8 input",
-            )),
+                "invalid request: JSON-RPC line exceeds 64 MiB limit; pass large files via 'path'",
+            ))
+        } else {
+            match std::str::from_utf8(&buf) {
+                Ok(line) => {
+                    let trimmed = line.trim();
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                    server.handle_message(trimmed, None)
+                }
+                Err(_) => Some(json_rpc_error(
+                    Value::Null,
+                    -32700,
+                    ErrorCode::InvalidInput.as_str(),
+                    "parse error: invalid UTF-8 input",
+                )),
+            }
         };
         if let Some(reply) = reply {
             let encoded = serde_json::to_string(&reply).map_err(|e| e.to_string())?;
@@ -651,6 +662,39 @@ pub fn run_stdio(verbose: bool) -> Result<(), String> {
     }
     server.host.abandon_font_quarantine_on_shutdown();
     Ok(())
+}
+
+/// Reads up to `max_bytes` of a single newline-delimited line into `out`. If the incoming line
+/// exceeds `max_bytes`, drains the remainder through the terminating `\n` (or EOF) without
+/// growing `out` and reports `(total_read, true)`.
+fn read_bounded_line<R: BufRead>(
+    reader: &mut R,
+    out: &mut Vec<u8>,
+    max_bytes: usize,
+) -> std::io::Result<(usize, bool)> {
+    let mut total = 0usize;
+    let mut overflowed = false;
+    loop {
+        let avail = reader.fill_buf()?;
+        if avail.is_empty() {
+            return Ok((total, overflowed));
+        }
+        let newline_pos = avail.iter().position(|&b| b == b'\n');
+        let take = newline_pos.map_or(avail.len(), |idx| idx + 1);
+        if !overflowed {
+            if out.len().saturating_add(take) <= max_bytes {
+                out.extend_from_slice(&avail[..take]);
+            } else {
+                overflowed = true;
+                out.clear();
+            }
+        }
+        reader.consume(take);
+        total = total.saturating_add(take);
+        if newline_pos.is_some() {
+            return Ok((total, overflowed));
+        }
+    }
 }
 
 pub(crate) fn panic_payload_message(payload: &(dyn Any + Send)) -> String {

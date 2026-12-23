@@ -5,7 +5,7 @@ mod parser;
 mod styles;
 mod tree;
 
-use std::io::Cursor;
+use std::io::{Cursor, Read, Seek, SeekFrom};
 
 use zip::ZipArchive;
 
@@ -14,7 +14,7 @@ use quire_core::importer::outline::emit_structure_decision_warnings;
 use quire_core::importer::zip_io::{
     ZipIndex, has_zip_magic, read_zip_string, sanitized_filename_stem,
 };
-use quire_core::importer::{ImportContext, ImportError, ImportStructureReason, Importer};
+use quire_core::importer::{ImportContext, ImportError, ImportStructureReason, Importer, ReadSeek};
 use quire_core::model::{
     AssetStore, PageDirection, SourceFormat, SourceWritingMode, Work, WorkMetadata, is_rtl_language,
 };
@@ -52,8 +52,34 @@ impl Importer for DocxImporter {
         bytes: &[u8],
         ctx: &mut ImportContext<'_>,
     ) -> Result<Work, ImportError> {
-        let mut archive = ZipArchive::new(Cursor::new(bytes))
+        ctx.zip_budget.check_container_bytes(bytes.len() as u64)?;
+        let archive = ZipArchive::new(Cursor::new(bytes))
             .map_err(|e| ImportError::InvalidArchive(format!("invalid .docx archive: {e}")))?;
+        self.import_zip_archive(archive, ctx)
+    }
+
+    fn import_from_reader(
+        &self,
+        reader: &mut dyn ReadSeek,
+        len: u64,
+        ctx: &mut ImportContext<'_>,
+    ) -> Result<Work, ImportError> {
+        ctx.zip_budget.check_container_bytes(len)?;
+        reader
+            .seek(SeekFrom::Start(0))
+            .map_err(|e| ImportError::InvalidArchive(format!("invalid .docx archive: {e}")))?;
+        let archive = ZipArchive::new(reader)
+            .map_err(|e| ImportError::InvalidArchive(format!("invalid .docx archive: {e}")))?;
+        self.import_zip_archive(archive, ctx)
+    }
+}
+
+impl DocxImporter {
+    fn import_zip_archive<R: Read + Seek>(
+        &self,
+        mut archive: ZipArchive<R>,
+        ctx: &mut ImportContext<'_>,
+    ) -> Result<Work, ImportError> {
         let zip_index = ZipIndex::build(&archive, ctx.warnings)?;
 
         // 1. Validate `[Content_Types].xml`.

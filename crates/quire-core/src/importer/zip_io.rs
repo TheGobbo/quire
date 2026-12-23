@@ -1,5 +1,5 @@
 use std::collections::{HashMap, HashSet};
-use std::io::Read;
+use std::io::{Read, Seek, SeekFrom};
 
 use base64::Engine as _;
 use unicode_normalization::UnicodeNormalization;
@@ -223,9 +223,12 @@ pub fn sniff_zip_container(bytes: &[u8]) -> Result<ZipContainerKind, ZipSniffErr
 /// Bounded fallback check for valid OPC Word packages whose `officeDocument` part lives outside
 /// `word/` (e.g. `custom/dir/main.xml` or root `document.xml`). Reads at most 256 KiB of
 /// `[Content_Types].xml` only when `[Content_Types].xml` and `_rels/.rels` are both present.
-fn zip_has_wordprocessingml_content_type(bytes: &[u8]) -> bool {
+fn zip_has_wordprocessingml_content_type_reader<R: Read + Seek + ?Sized>(reader: &mut R) -> bool {
     const MAX_CT_SNIFF_BYTES: u64 = 256 * 1024;
-    let Ok(mut archive) = ZipArchive::new(std::io::Cursor::new(bytes)) else {
+    if reader.seek(SeekFrom::Start(0)).is_err() {
+        return false;
+    }
+    let Ok(mut archive) = ZipArchive::new(reader) else {
         return false;
     };
     let Ok(file) = archive.by_name("[Content_Types].xml") else {
@@ -239,6 +242,295 @@ fn zip_has_wordprocessingml_content_type(bytes: &[u8]) -> bool {
     let text = decode_xml_bytes(&buf, "[Content_Types].xml", &mut ignored);
     text.contains("wordprocessingml.document.main+xml")
         || text.contains("wordprocessingml.template.main+xml")
+}
+
+fn zip_has_wordprocessingml_content_type(bytes: &[u8]) -> bool {
+    let mut cur = std::io::Cursor::new(bytes);
+    zip_has_wordprocessingml_content_type_reader(&mut cur)
+}
+
+/// Streaming equivalent of [`sniff_zip_container`] that inspects only the magic header, trailing
+/// EOCD window, and central directory slice without reading the full file into memory.
+pub fn sniff_zip_container_reader<R: Read + Seek + ?Sized>(
+    reader: &mut R,
+    file_len: u64,
+) -> Result<ZipContainerKind, ZipSniffError> {
+    const MAX_CD_READ_BYTES: u64 = 32 * 1024 * 1024;
+    if file_len < 4 {
+        return Err(ZipSniffError::NotZip);
+    }
+    reader
+        .seek(SeekFrom::Start(0))
+        .map_err(|_| ZipSniffError::Malformed)?;
+    let mut magic = [0u8; 4];
+    reader
+        .read_exact(&mut magic)
+        .map_err(|_| ZipSniffError::Malformed)?;
+    if !has_zip_magic(&magic) {
+        return Err(ZipSniffError::NotZip);
+    }
+    if file_len < 22 {
+        return Err(ZipSniffError::Malformed);
+    }
+
+    let tail_len = file_len.min(MAX_EOCD_SCAN_BYTES as u64) as usize;
+    let tail_start = file_len - tail_len as u64;
+    reader
+        .seek(SeekFrom::Start(tail_start))
+        .map_err(|_| ZipSniffError::Malformed)?;
+    let mut tail = vec![0u8; tail_len];
+    reader
+        .read_exact(&mut tail)
+        .map_err(|_| ZipSniffError::Malformed)?;
+
+    let mut found: Option<(u64, u64)> = None;
+    let mut i = tail_len - 22;
+    loop {
+        if tail.get(i..i + 4) == Some(b"PK\x05\x06") {
+            let comment_len = usize::from(u16::from_le_bytes([tail[i + 20], tail[i + 21]]));
+            if i.checked_add(22)
+                .and_then(|n| n.checked_add(comment_len))
+                .is_some_and(|end| end <= tail_len)
+            {
+                let entries_16 = u16::from_le_bytes([tail[i + 10], tail[i + 11]]);
+                let cd_size_32 =
+                    u32::from_le_bytes([tail[i + 12], tail[i + 13], tail[i + 14], tail[i + 15]]);
+                let cd_offset_32 =
+                    u32::from_le_bytes([tail[i + 16], tail[i + 17], tail[i + 18], tail[i + 19]]);
+                let mut total_entries = u64::from(entries_16);
+                let mut cd_size = u64::from(cd_size_32);
+                let mut cd_offset = u64::from(cd_offset_32);
+                let entries_z64 = entries_16 == u16::MAX;
+                let size_z64 = cd_size_32 == u32::MAX;
+                let off_z64 = cd_offset_32 == u32::MAX;
+                let mut ok = true;
+                if entries_z64 || size_z64 || off_z64 {
+                    ok = false;
+                    if let Some(loc) = i.checked_sub(20)
+                        && tail.get(loc..loc + 4) == Some(b"PK\x06\x07")
+                    {
+                        let z64_off = u64::from_le_bytes([
+                            tail[loc + 8],
+                            tail[loc + 9],
+                            tail[loc + 10],
+                            tail[loc + 11],
+                            tail[loc + 12],
+                            tail[loc + 13],
+                            tail[loc + 14],
+                            tail[loc + 15],
+                        ]);
+                        let mut z64 = [0u8; 56];
+                        if z64_off.checked_add(56).is_some_and(|e| e <= file_len)
+                            && reader.seek(SeekFrom::Start(z64_off)).is_ok()
+                            && reader.read_exact(&mut z64).is_ok()
+                            && &z64[..4] == b"PK\x06\x06"
+                        {
+                            if entries_z64 {
+                                total_entries = u64::from_le_bytes([
+                                    z64[32], z64[33], z64[34], z64[35], z64[36], z64[37], z64[38],
+                                    z64[39],
+                                ]);
+                            }
+                            if size_z64 {
+                                cd_size = u64::from_le_bytes([
+                                    z64[40], z64[41], z64[42], z64[43], z64[44], z64[45], z64[46],
+                                    z64[47],
+                                ]);
+                            }
+                            if off_z64 {
+                                cd_offset = u64::from_le_bytes([
+                                    z64[48], z64[49], z64[50], z64[51], z64[52], z64[53], z64[54],
+                                    z64[55],
+                                ]);
+                            }
+                            ok = true;
+                        }
+                    }
+                }
+                if ok {
+                    if total_entries > MAX_IMPORT_ZIP_ENTRIES as u64 {
+                        return Err(ZipSniffError::TooManyEntries(total_entries));
+                    }
+                    let eocd_abs = tail_start + i as u64;
+                    if let Some(cd_end) = cd_offset.checked_add(cd_size)
+                        && cd_end <= eocd_abs
+                    {
+                        if cd_size == 0 {
+                            found = Some((cd_offset, 0));
+                            break;
+                        }
+                        let mut sig = [0u8; 4];
+                        if reader.seek(SeekFrom::Start(cd_offset)).is_ok()
+                            && reader.read_exact(&mut sig).is_ok()
+                            && &sig == b"PK\x01\x02"
+                        {
+                            found = Some((cd_offset, cd_size));
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        if i == 0 {
+            break;
+        }
+        i -= 1;
+    }
+    let (cd_offset, cd_size) = found.ok_or(ZipSniffError::Malformed)?;
+    if cd_size > MAX_CD_READ_BYTES {
+        return Err(ZipSniffError::PathTooLong);
+    }
+    let mut cd = vec![0u8; cd_size as usize];
+    if cd_size > 0 {
+        reader
+            .seek(SeekFrom::Start(cd_offset))
+            .map_err(|_| ZipSniffError::Malformed)?;
+        reader
+            .read_exact(&mut cd)
+            .map_err(|_| ZipSniffError::Malformed)?;
+    }
+
+    let mut has_project_json = false;
+    let mut has_epub_container = false;
+    let mut has_epub_mimetype = false;
+    let mut has_odt_mimetype = false;
+    let mut has_word_document = false;
+    let mut has_content_types = false;
+    let mut has_root_rels = false;
+    let mut has_word_prefix = false;
+    let mut has_non_word_ooxml_prefix = false;
+    let mut has_combine_manifest = false;
+    let mut has_manuscript_md = false;
+    let mut root_md_count = 0usize;
+    let mut has_non_bundle_file = false;
+    let mut entry_count = 0usize;
+
+    let mut pos = 0usize;
+    let cd_end = cd.len();
+    while pos < cd_end {
+        let Some(hdr_end) = pos.checked_add(46) else {
+            return Err(ZipSniffError::Malformed);
+        };
+        if hdr_end > cd_end || cd.get(pos..pos + 4) != Some(b"PK\x01\x02") {
+            return Err(ZipSniffError::Malformed);
+        }
+        entry_count += 1;
+        if entry_count > MAX_IMPORT_ZIP_ENTRIES {
+            return Err(ZipSniffError::TooManyEntries(entry_count as u64));
+        }
+        let compression_method = u16::from_le_bytes([cd[pos + 10], cd[pos + 11]]);
+        let comp_size =
+            u32::from_le_bytes([cd[pos + 20], cd[pos + 21], cd[pos + 22], cd[pos + 23]]);
+        let uncomp_size =
+            u32::from_le_bytes([cd[pos + 24], cd[pos + 25], cd[pos + 26], cd[pos + 27]]);
+        let name_len = usize::from(u16::from_le_bytes([cd[pos + 28], cd[pos + 29]]));
+        let extra_len = usize::from(u16::from_le_bytes([cd[pos + 30], cd[pos + 31]]));
+        let comment_len = usize::from(u16::from_le_bytes([cd[pos + 32], cd[pos + 33]]));
+        let local_header_offset =
+            u32::from_le_bytes([cd[pos + 42], cd[pos + 43], cd[pos + 44], cd[pos + 45]]);
+        if name_len > MAX_IMPORT_PATH_BYTES {
+            return Err(ZipSniffError::PathTooLong);
+        }
+        let name_end = hdr_end
+            .checked_add(name_len)
+            .ok_or(ZipSniffError::Malformed)?;
+        let next_pos = name_end
+            .checked_add(extra_len)
+            .and_then(|n| n.checked_add(comment_len))
+            .ok_or(ZipSniffError::Malformed)?;
+        if next_pos > cd_end {
+            return Err(ZipSniffError::Malformed);
+        }
+        let name = strip_leading_slash_dot(&cd[hdr_end..name_end]);
+        if cd_path_eq(name, b"project.json") {
+            has_project_json = true;
+        } else if cd_path_eq(name, b"META-INF/container.xml") {
+            has_epub_container = true;
+        } else if cd_path_eq(name, b"word/document.xml") {
+            has_word_document = true;
+        } else if cd_path_eq(name, b"[Content_Types].xml") {
+            has_content_types = true;
+        } else if cd_path_eq(name, b"_rels/.rels") {
+            has_root_rels = true;
+        } else if cd_path_eq(name, b"0000-manifest.json") {
+            has_combine_manifest = true;
+        } else if cd_path_eq(name, b"mimetype")
+            && compression_method == 0
+            && comp_size == uncomp_size
+            && comp_size <= 128
+            && local_header_offset != u32::MAX
+            && let Some(payload) = read_stored_mimetype_payload_reader(
+                reader,
+                u64::from(local_header_offset),
+                comp_size,
+            )
+        {
+            if payload == b"application/epub+zip" {
+                has_epub_mimetype = true;
+            } else if payload.starts_with(b"application/vnd.oasis.opendocument.") {
+                has_odt_mimetype = true;
+            }
+        }
+        if cd_path_starts_with(name, b"word/") {
+            has_word_prefix = true;
+        } else if cd_path_starts_with(name, b"xl/") || cd_path_starts_with(name, b"ppt/") {
+            has_non_word_ooxml_prefix = true;
+        }
+        classify_md_bundle_cd_entry(
+            name,
+            &mut has_manuscript_md,
+            &mut root_md_count,
+            &mut has_non_bundle_file,
+        );
+        pos = next_pos;
+    }
+
+    let kind = if has_epub_container || has_epub_mimetype {
+        ZipContainerKind::Epub
+    } else if has_word_document
+        || (has_content_types && has_word_prefix)
+        || (has_content_types
+            && has_root_rels
+            && !has_non_word_ooxml_prefix
+            && zip_has_wordprocessingml_content_type_reader(reader))
+    {
+        ZipContainerKind::Docx
+    } else if has_project_json {
+        ZipContainerKind::QuireArchive
+    } else if has_odt_mimetype {
+        ZipContainerKind::OpenDocument
+    } else if !has_combine_manifest
+        && (has_manuscript_md || (root_md_count == 1 && !has_non_bundle_file))
+    {
+        ZipContainerKind::MarkdownBundle
+    } else {
+        ZipContainerKind::OtherZip
+    };
+    let _ = reader.seek(SeekFrom::Start(0));
+    Ok(kind)
+}
+
+fn read_stored_mimetype_payload_reader<R: Read + Seek + ?Sized>(
+    reader: &mut R,
+    local_header_offset: u64,
+    comp_size: u32,
+) -> Option<Vec<u8>> {
+    reader.seek(SeekFrom::Start(local_header_offset)).ok()?;
+    let mut header = [0u8; 30];
+    reader.read_exact(&mut header).ok()?;
+    if &header[..4] != b"PK\x03\x04" {
+        return None;
+    }
+    let lh_name_len = u64::from(u16::from_le_bytes([header[26], header[27]]));
+    let lh_extra_len = u64::from(u16::from_le_bytes([header[28], header[29]]));
+    let data_start = local_header_offset
+        .checked_add(30)?
+        .checked_add(lh_name_len)?
+        .checked_add(lh_extra_len)?;
+    reader.seek(SeekFrom::Start(data_start)).ok()?;
+    let mut buf = vec![0u8; comp_size as usize];
+    reader.read_exact(&mut buf).ok()?;
+    Some(buf.trim_ascii().to_vec())
 }
 
 fn classify_md_bundle_cd_entry(
@@ -487,6 +779,8 @@ fn cd_path_starts_with(name: &[u8], prefix: &[u8]) -> bool {
 
 pub struct ZipBudget {
     pub remaining_total: usize,
+    pub max_total_bytes: usize,
+    pub max_entry_bytes: usize,
 }
 
 impl Default for ZipBudget {
@@ -497,9 +791,37 @@ impl Default for ZipBudget {
 
 impl ZipBudget {
     pub fn new() -> Self {
+        Self::with_limits(MAX_ARCHIVE_TOTAL_BYTES, MAX_ARCHIVE_ENTRY_BYTES)
+    }
+
+    /// Creates a budget sized for the active host runtime (`2 GiB` total / `256 MiB` media entry
+    /// on 64-bit native; `256 MiB` / `64 MiB` on `wasm32`).
+    pub fn for_runtime() -> Self {
+        Self::with_limits(
+            crate::policy::runtime_max_archive_total_bytes(),
+            crate::policy::runtime_max_media_entry_bytes(),
+        )
+    }
+
+    pub const fn with_limits(max_total_bytes: usize, max_entry_bytes: usize) -> Self {
         Self {
-            remaining_total: MAX_ARCHIVE_TOTAL_BYTES,
+            remaining_total: max_total_bytes,
+            max_total_bytes,
+            max_entry_bytes,
         }
+    }
+
+    /// Rejects oversized raw ZIP containers upfront before central-directory parsing or
+    /// inflation, closing unreferenced-payload bypasses while keeping error messages honest.
+    pub fn check_container_bytes(&self, raw_bytes: u64) -> Result<(), ImportError> {
+        if raw_bytes > self.max_total_bytes as u64 {
+            let mib = (raw_bytes as f64 / (1024.0 * 1024.0) * 10.0).ceil() / 10.0;
+            return Err(ImportError::SizeLimit(format!(
+                "source archive is too large ({mib:.1} MiB; maximum is {} MiB)",
+                self.max_total_bytes / (1024 * 1024)
+            )));
+        }
+        Ok(())
     }
 }
 
@@ -620,13 +942,20 @@ pub fn read_zip_into<R: Read + std::io::Seek>(
     let file = archive
         .by_name(actual_name)
         .map_err(|e| ImportError::InvalidArchive(format!("{}: {e}", short_path(&normalized))))?;
-    let allowed = MAX_ARCHIVE_ENTRY_BYTES.min(budget.remaining_total);
-    let reserve_hint = usize::try_from(file.size())
-        .unwrap_or(0)
-        .min(allowed)
-        .min(2 * 1024 * 1024);
+    let allowed = budget.max_entry_bytes.min(budget.remaining_total);
+    // Bound pre-allocation by compressed size so a spoofed header cannot reserve tens of MiB,
+    // while allocating `size + 1` bytes for legitimate entries so `read_to_end`'s trailing EOF
+    // probe never triggers a 2x Vec doubling reallocation on multi-megabyte media assets.
+    let safe_hint = (file.compressed_size().saturating_mul(16).max(64 * 1024))
+        .min(file.size())
+        .min(allowed as u64);
+    let reserve_hint = usize::try_from(safe_hint).unwrap_or(0);
     if reserve_hint > 0 {
-        out.reserve(reserve_hint);
+        if out.is_empty() {
+            out.reserve_exact(reserve_hint.saturating_add(1));
+        } else {
+            out.reserve(reserve_hint.saturating_add(1));
+        }
     }
     let start_len = out.len();
     let mut limited = file.take(allowed.saturating_add(1) as u64);
@@ -643,16 +972,21 @@ pub fn read_zip_into<R: Read + std::io::Seek>(
     }
     if read_bytes > allowed {
         budget.remaining_total = budget.remaining_total.saturating_sub(read_bytes);
-        if read_bytes > MAX_ARCHIVE_ENTRY_BYTES {
+        if read_bytes > budget.max_entry_bytes {
             return Err(ImportError::SizeLimit(format!(
-                "{}: entry exceeds per-entry decompressed size limit ({MAX_ARCHIVE_ENTRY_BYTES} bytes)",
-                short_path(&normalized)
+                "{}: entry exceeds per-entry decompressed size limit ({} bytes)",
+                short_path(&normalized),
+                budget.max_entry_bytes
             )));
         }
         return Err(ImportError::SizeLimit(format!(
-            "{}: archive exceeds aggregate decompressed size limit ({MAX_ARCHIVE_TOTAL_BYTES} bytes total)",
-            short_path(&normalized)
+            "{}: archive exceeds aggregate decompressed size limit ({} bytes total)",
+            short_path(&normalized),
+            budget.max_total_bytes
         )));
+    }
+    if out.capacity() > out.len().saturating_add(64 * 1024) {
+        out.shrink_to_fit();
     }
     budget.remaining_total = budget.remaining_total.saturating_sub(read_bytes);
     Ok(())
@@ -1457,6 +1791,7 @@ mod tests {
         let index = ZipIndex::build(&archive, &mut warnings).unwrap();
         let mut budget = ZipBudget {
             remaining_total: 256 * 1024,
+            ..ZipBudget::new()
         };
         let mut out = Vec::new();
         assert!(
@@ -1594,7 +1929,10 @@ mod tests {
             Some(crate::warning_classify::WarningDetail::ArchiveDuplicateEntry { .. })
         ));
 
-        let mut tiny_budget = ZipBudget { remaining_total: 2 };
+        let mut tiny_budget = ZipBudget {
+            remaining_total: 2,
+            ..ZipBudget::new()
+        };
         let mut out = Vec::new();
         let err = read_zip_into(&mut archive, &idx, "a.xml", &mut out, &mut tiny_budget)
             .expect_err("exhausted aggregate ZipBudget must fail");
@@ -1603,5 +1941,20 @@ mod tests {
             msg.contains("aggregate decompressed size limit"),
             "expected aggregate budget distinction, got: {msg}"
         );
+        assert!(
+            !msg.contains("corrupt or unreadable container"),
+            "SizeLimit must report a truthful size error, got: {msg}"
+        );
+
+        let budget_10m = ZipBudget::with_limits(10 * 1024 * 1024, 4 * 1024 * 1024);
+        assert!(budget_10m.check_container_bytes(10 * 1024 * 1024).is_ok());
+        let over = budget_10m
+            .check_container_bytes(11 * 1024 * 1024)
+            .expect_err("oversized raw ZIP container must be rejected upfront");
+        assert_eq!(
+            over.reason(),
+            Some(crate::error::ErrorReason::ImportSizeLimit)
+        );
+        assert!(over.to_string().contains("source archive is too large"));
     }
 }

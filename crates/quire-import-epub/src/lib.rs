@@ -6,7 +6,7 @@ mod toc_structure;
 mod xhtml;
 
 use std::collections::{HashMap, HashSet};
-use std::io::Cursor;
+use std::io::{Cursor, SeekFrom};
 
 use zip::ZipArchive;
 
@@ -24,7 +24,7 @@ use quire_core::importer::zip_io::{
     ZipBudget, ZipIndex, decode_xml_bytes, is_xhtml_media_type, parent_dir, read_zip_into,
     read_zip_string,
 };
-use quire_core::importer::{ImportContext, ImportError, Importer, TocResolution};
+use quire_core::importer::{ImportContext, ImportError, Importer, ReadSeek, TocResolution};
 use quire_core::model::{
     AssetId, Block, LiteraryNode, NodeId, NodeKind, PageDirection, SourceFormat, SourceWritingMode,
     TextDirection, Work, is_rtl_language, names_no_language, primary_lang_subtag,
@@ -71,8 +71,36 @@ impl Importer for EpubImporter {
         bytes: &[u8],
         ctx: &mut ImportContext<'_>,
     ) -> Result<Work, ImportError> {
-        let mut archive = ZipArchive::new(Cursor::new(bytes))
+        ctx.zip_budget.check_container_bytes(bytes.len() as u64)?;
+        let mut cur = Cursor::new(bytes);
+        let reader: &mut dyn ReadSeek = &mut cur;
+        let archive =
+            ZipArchive::new(reader).map_err(|e| ImportError::InvalidArchive(e.to_string()))?;
+        self.import_zip_archive(archive, ctx)
+    }
+
+    fn import_from_reader(
+        &self,
+        reader: &mut dyn ReadSeek,
+        len: u64,
+        ctx: &mut ImportContext<'_>,
+    ) -> Result<Work, ImportError> {
+        ctx.zip_budget.check_container_bytes(len)?;
+        reader
+            .seek(SeekFrom::Start(0))
             .map_err(|e| ImportError::InvalidArchive(e.to_string()))?;
+        let archive =
+            ZipArchive::new(reader).map_err(|e| ImportError::InvalidArchive(e.to_string()))?;
+        self.import_zip_archive(archive, ctx)
+    }
+}
+
+impl EpubImporter {
+    fn import_zip_archive<'a>(
+        &self,
+        mut archive: ZipArchive<&'a mut (dyn ReadSeek + 'a)>,
+        ctx: &mut ImportContext<'_>,
+    ) -> Result<Work, ImportError> {
         let structure_policy = ctx.structure_policy;
         let import_warnings = &mut *ctx.warnings;
         let zip_index = ZipIndex::build(&archive, import_warnings)?;
@@ -221,6 +249,8 @@ impl Importer for EpubImporter {
                 let mut chunk_seen_paths: HashSet<&str> = HashSet::with_capacity(chunk_len);
                 let mut probe_zip_budget = ZipBudget {
                     remaining_total: budget.remaining_total,
+                    max_total_bytes: budget.max_total_bytes,
+                    max_entry_bytes: budget.max_entry_bytes,
                 };
                 for (offset, chunk_idref) in opf.spine[chunk_start..chunk_end].iter().enumerate() {
                     let Some(c_item) = opf.manifest.get(chunk_idref) else {
@@ -350,7 +380,7 @@ impl Importer for EpubImporter {
                         return Err(ImportError::SizeLimit(format!(
                             "{}: archive exceeds aggregate decompressed size limit ({} bytes total)",
                             short_path(&item.path),
-                            quire_core::policy::MAX_ARCHIVE_TOTAL_BYTES
+                            budget.max_total_bytes
                         )));
                     }
                     budget.remaining_total -= pre.read_bytes;

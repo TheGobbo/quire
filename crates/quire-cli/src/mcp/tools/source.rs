@@ -1,3 +1,5 @@
+use std::io::{BufWriter, Write as _};
+
 use serde_json::{Value, json};
 
 use quire_core::command::{
@@ -13,12 +15,15 @@ use quire_core::session::{
 use quire_import_docx::DocxImporter;
 use quire_import_epub::{EpubImporter, HtmlImporter};
 
+use crate::files::StreamStoreError;
 use crate::mcp::args::{
     AppendManuscriptMcpArgs, DiscardStagedMcpArgs, FileOnlyMcpArgs, ImportManuscriptsMcpArgs,
     ImportSourceMcpArgs, OpenFromBookshelfMcpArgs, ProjectIdMcpArgs, SaveProjectArchiveMcpArgs,
     SaveToBookshelfMcpArgs, StageReplaceManuscriptMcpArgs, StagedKind,
 };
-use crate::mcp::io::{resolve_input_bytes_opt, resolve_output_path, write_output_file};
+use crate::mcp::io::{
+    ResolvedInput, resolve_input_bytes_opt, resolve_output_path, write_output_file_streamed,
+};
 use crate::mcp::validate::parse_args;
 use crate::mcp::{ActiveBook, HttpContext, McpServer, McpToolError, to_json};
 
@@ -60,13 +65,32 @@ impl McpServer {
         http_ctx: Option<&HttpContext>,
     ) -> Result<Value, McpToolError> {
         let parsed: ImportSourceMcpArgs = parse_args(args)?;
-        let (filename_opt, bytes) = parsed.input.resolve_bytes_opt(http_ctx, None)?;
-        let mut report = self.session.import_with_registry_and_policy(
-            &full_importer_registry(),
-            filename_opt.as_deref(),
-            bytes,
-            parsed.structure_policy.unwrap_or_default(),
-        )?;
+        let policy = parsed.structure_policy.unwrap_or_default();
+        let registry = full_importer_registry();
+        let mut report =
+            parsed
+                .input
+                .with_input(http_ctx, None, |filename_opt, input| match input {
+                    ResolvedInput::Reader { mut reader, len } => self
+                        .session
+                        .import_source_from_reader(
+                            &registry,
+                            filename_opt.as_deref(),
+                            &mut reader,
+                            len,
+                            policy,
+                        )
+                        .map_err(McpToolError::from),
+                    ResolvedInput::Bytes(bytes) => self
+                        .session
+                        .import_with_registry_and_policy(
+                            &registry,
+                            filename_opt.as_deref(),
+                            bytes,
+                            policy,
+                        )
+                        .map_err(McpToolError::from),
+                })?;
         self.finish_project_open(None, &mut report);
         to_json(report)
     }
@@ -266,29 +290,62 @@ impl McpServer {
             "use the returned download_url",
         )?;
         self.ensure_cjk_fonts_if_needed(&[], false);
-        let exported = self
-            .session
-            .export_project_archive_with_options(parsed.include_system_fonts)?;
-        if let Some(p) = output_path {
-            write_output_file(p, &exported.bytes)?;
-        }
-        let download_url = if let Some(ctx) = http_ctx {
+        let include_system_fonts = parsed.include_system_fonts;
+        let (download_url, bytes_len, warnings, structured_warnings) = if let Some(p) = output_path
+        {
+            let (written, (warnings, structured_warnings)) =
+                write_output_file_streamed(p, |writer| {
+                    self.session
+                        .export_project_archive_to_writer(include_system_fonts, writer)
+                        .map_err(McpToolError::from)
+                })?;
+            (None, written, warnings, structured_warnings)
+        } else if let Some(ctx) = http_ctx {
             let fname = self.project_download_slug("project.quire");
-            let (token, _) = ctx.files.put(
-                &ctx.session_id,
-                &fname,
-                "application/octet-stream",
-                &exported.bytes,
-            )?;
-            Some(format!("{}/api/files/{token}", ctx.base_url))
+            let (token, stored, (warnings, structured_warnings)) = ctx
+                .files
+                .put_output_from_writer(
+                    &ctx.session_id,
+                    &fname,
+                    "application/octet-stream",
+                    |file| {
+                        let mut writer = BufWriter::with_capacity(64 * 1024, file);
+                        let res = self
+                            .session
+                            .export_project_archive_to_writer(include_system_fonts, &mut writer)
+                            .map_err(McpToolError::from)?;
+                        writer.flush().map_err(|e| {
+                            McpToolError::io_error(format!("flush project archive: {e}"))
+                        })?;
+                        Ok(res)
+                    },
+                )
+                .map_err(|e| match e {
+                    StreamStoreError::Host(h) => McpToolError::from(h),
+                    StreamStoreError::Source(s) => s,
+                })?;
+            (
+                Some(format!("{}/api/files/{token}", ctx.base_url)),
+                stored.size as u64,
+                warnings,
+                structured_warnings,
+            )
         } else {
-            None
+            let exported = self
+                .session
+                .export_project_archive_with_options(include_system_fonts)?;
+            (
+                None,
+                exported.bytes.len() as u64,
+                exported.warnings,
+                exported.structured_warnings,
+            )
         };
         let mut out = json!({
             "download_url": download_url,
-            "bytes": exported.bytes.len(),
-            "warnings": exported.warnings,
-            "structured_warnings": exported.structured_warnings
+            "bytes": bytes_len,
+            "warnings": warnings,
+            "structured_warnings": structured_warnings
         });
         if http_ctx.is_none()
             && let Some(obj) = out.as_object_mut()
@@ -304,8 +361,18 @@ impl McpServer {
         http_ctx: Option<&HttpContext>,
     ) -> Result<Value, McpToolError> {
         let parsed: FileOnlyMcpArgs = parse_args(args)?;
-        let (_, bytes) = parsed.input.resolve_bytes(http_ctx, "project.quire")?;
-        let mut report = self.session.load_project_archive(&bytes)?;
+        let mut report = parsed
+            .input
+            .with_input(http_ctx, Some("project.quire"), |_, input| match input {
+                ResolvedInput::Reader { reader, len } => self
+                    .session
+                    .load_project_archive_from_reader(reader, len)
+                    .map_err(McpToolError::from),
+                ResolvedInput::Bytes(bytes) => self
+                    .session
+                    .load_project_archive(&bytes)
+                    .map_err(McpToolError::from),
+            })?;
         self.finish_project_open(None, &mut report);
         to_json(report)
     }

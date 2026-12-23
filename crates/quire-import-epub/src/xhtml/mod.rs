@@ -694,7 +694,9 @@ mod tests {
             zw.finish().unwrap();
         }
         let raw = buf.into_inner();
-        let mut archive = ZipArchive::new(Cursor::new(raw.as_slice())).unwrap();
+        let mut cur = Cursor::new(raw.as_slice());
+        let reader: &mut dyn quire_core::importer::ReadSeek = &mut cur;
+        let mut archive = ZipArchive::new(reader).unwrap();
         let mut warnings = ImportWarningLog::new();
         let zip_index = ZipIndex::build(&archive, &mut warnings).unwrap();
         let mut zip_budget = ZipBudget::new();

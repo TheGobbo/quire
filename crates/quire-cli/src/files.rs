@@ -12,12 +12,20 @@ pub(crate) use quire_core::library_rules::{
 
 use crate::host::HostOpError;
 
-/// Maximum size of a single stored upload/download artifact (272 MiB; accommodates full
-/// 256 MiB `.quire` project archives and `export_book_assets_zip` bundles plus ZIP framing).
+/// Maximum size of a single stored upload/download artifact.
+/// On 64-bit native hosts, accommodates 2 GiB PDF/illustrated EPUB sources and signature exports
+/// plus ZIP framing (`2,112 MiB`). On 32-bit hosts, remains bounded at `272 MiB`.
+#[cfg(target_pointer_width = "64")]
+pub const MAX_FILE_BYTES: usize = 2 * 1024 * 1024 * 1024 + 64 * 1024 * 1024;
+#[cfg(not(target_pointer_width = "64"))]
 pub const MAX_FILE_BYTES: usize = 272 * 1024 * 1024;
 /// Maximum number of stored temporary artifacts before oldest entries are evicted.
 pub const MAX_STORED_FILES: usize = 256;
-/// Maximum aggregate bytes kept on disk in the temporary store (768 MiB).
+/// Maximum aggregate bytes kept on disk in the temporary store (`4 GiB` on 64-bit native,
+/// `768 MiB` on 32-bit hosts).
+#[cfg(target_pointer_width = "64")]
+pub const MAX_STORE_TOTAL_BYTES: usize = 4 * 1024 * 1024 * 1024;
+#[cfg(not(target_pointer_width = "64"))]
 pub const MAX_STORE_TOTAL_BYTES: usize = 768 * 1024 * 1024;
 /// Maximum lifetime of an uploaded or downloadable temp artifact before eviction (1 hour).
 pub const MAX_FILE_AGE: Duration = Duration::from_secs(60 * 60);
@@ -188,6 +196,78 @@ impl FileStore {
         {
             *fetched = true;
         }
+    }
+
+    /// Streams a generated output artifact (such as a 1 GiB imposed PDF or signatures ZIP)
+    /// directly into a private temporary file on disk without buffering the output in RAM.
+    pub fn put_output_from_writer<T, E>(
+        &self,
+        session_id: &str,
+        filename: &str,
+        content_type: &str,
+        write_fn: impl FnOnce(&mut fs::File) -> Result<T, E>,
+    ) -> Result<(String, StoredFile, T), StreamStoreError<E>> {
+        self.ensure_root().map_err(StreamStoreError::Host)?;
+        let safe_name = sanitize_download_filename(filename);
+        let token = generate_opaque_token()
+            .map_err(HostOpError::io)
+            .map_err(StreamStoreError::Host)?;
+        let disk_path = self.root.join(&token);
+        let mut file = OpenOptions::new()
+            .write(true)
+            .read(true)
+            .create_new(true)
+            .open(&disk_path)
+            .map_err(|e| {
+                StreamStoreError::Host(HostOpError::io(format!("create temp file: {e}")))
+            })?;
+        struct TempFileGuard {
+            path: Option<PathBuf>,
+        }
+        impl Drop for TempFileGuard {
+            fn drop(&mut self) {
+                if let Some(p) = self.path.take() {
+                    let _ = fs::remove_file(p);
+                }
+            }
+        }
+        let mut temp_guard = TempFileGuard {
+            path: Some(disk_path.clone()),
+        };
+        let value = match write_fn(&mut file) {
+            Ok(v) => v,
+            Err(err) => {
+                drop(file);
+                return Err(StreamStoreError::Source(err));
+            }
+        };
+        let meta = file.metadata().map_err(|e| {
+            StreamStoreError::Host(HostOpError::io(format!("stat output file: {e}")))
+        })?;
+        drop(file);
+        let written = usize::try_from(meta.len()).unwrap_or(usize::MAX);
+        if written > MAX_FILE_BYTES {
+            return Err(StreamStoreError::Host(HostOpError::invalid_input(format!(
+                "artifact exceeds maximum size ({} bytes)",
+                MAX_FILE_BYTES
+            ))));
+        }
+        let (tok, stored) = self
+            .commit_stored_file(
+                token,
+                StoredFile {
+                    session_id: session_id.to_string(),
+                    filename: safe_name,
+                    content_type: content_type.to_string(),
+                    path: disk_path,
+                    size: written,
+                    created_at: Instant::now(),
+                    role: FileRole::Output { fetched: false },
+                },
+            )
+            .map_err(StreamStoreError::Host)?;
+        temp_guard.path = None;
+        Ok((tok, stored, value))
     }
 
     pub fn put(
@@ -523,6 +603,38 @@ impl FileStore {
         self.read_for_session(token, session_id, |entry| {
             fs::read(&entry.path).map_err(|e| HostOpError::io(format!("read stored file: {e}")))
         })
+    }
+
+    /// Stream an upload (or stored file) with its filename and byte length without buffering it
+    /// into RAM first. Only a successful read marks an upload as consumed.
+    pub fn read_file_with_meta_for_session<T, E>(
+        &self,
+        token: &str,
+        session_id: &str,
+        map_host_err: impl FnOnce(HostOpError) -> E,
+        read: impl FnOnce(&StoredFile, fs::File) -> Result<T, E>,
+    ) -> Result<T, E> {
+        let entry = match self.get_for_session(token, session_id) {
+            Some(e) => e,
+            None => {
+                return Err(map_host_err(HostOpError::invalid_input(
+                    "unknown or expired upload_id / file token",
+                )));
+            }
+        };
+        let file = match fs::File::open(&entry.path) {
+            Ok(f) => f,
+            Err(e) => return Err(map_host_err(HostOpError::io(format!("open upload: {e}")))),
+        };
+        let result = read(&entry, file)?;
+        if let Ok(mut inner) = self.inner.lock()
+            && let Some(stored) = inner.entries.get_mut(token)
+            && stored.session_id == session_id
+            && matches!(stored.role, FileRole::Upload { consumed: false })
+        {
+            stored.role = FileRole::Upload { consumed: true };
+        }
+        Ok(result)
     }
 
     /// Stream an upload into its final buffers. Only a successful read lowers its eviction priority.
