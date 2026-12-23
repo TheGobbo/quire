@@ -28,7 +28,7 @@ fn printed(text: Option<&str>) -> Option<&str> {
 impl<'a> DocxBuildCtx<'a> {
     pub(super) fn emit_title_page(&mut self, edition: &Edition<'_>) -> Result<(), SessionError> {
         let layout: &'a LayoutSpec = self.layout;
-        if self.emit_page_art(layout.title_page_asset.as_ref())? {
+        if self.emit_page_art(ImageRole::TitlePage, layout.title_page_asset.as_ref())? {
             return Ok(());
         }
         let lines = resolve_title_page_lines(self.work, &edition.book);
@@ -42,7 +42,8 @@ impl<'a> DocxBuildCtx<'a> {
             stack.push(words(styles::SUBTITLE, subtitle, line_gap(layout, 4.0)));
         }
         let spec = &layout.title_page_ornament;
-        let mut stack = with_ornament(stack, spec.ornament(ImageRole::TitlePageOrnament));
+        let ornament = self.ornament(spec.ornament(ImageRole::TitlePageOrnament))?;
+        let mut stack = with_ornament(stack, ornament);
         if spec.show_rule {
             stack.push(StackPart::Rule {
                 length_mm: PAGE_RULE_MM,
@@ -56,7 +57,7 @@ impl<'a> DocxBuildCtx<'a> {
 
     pub(super) fn emit_end_page(&mut self, edition: &Edition<'_>) -> Result<(), SessionError> {
         let layout: &'a LayoutSpec = self.layout;
-        if self.emit_page_art(layout.end_page_asset.as_ref())? {
+        if self.emit_page_art(ImageRole::EndPage, layout.end_page_asset.as_ref())? {
             return Ok(());
         }
         let lines = resolve_end_page_lines_for_work(self.work, &edition.book);
@@ -73,7 +74,8 @@ impl<'a> DocxBuildCtx<'a> {
             });
         }
         let spec = &layout.end_page_ornament;
-        let mut stack = with_ornament(stack, spec.ornament(ImageRole::EndPageOrnament));
+        let ornament = self.ornament(spec.ornament(ImageRole::EndPageOrnament))?;
+        let mut stack = with_ornament(stack, ornament);
         if spec.show_rule {
             stack.push(StackPart::Rule {
                 length_mm: END_RULE_MM,
@@ -93,7 +95,7 @@ impl<'a> DocxBuildCtx<'a> {
         for (i, part) in stack.iter().enumerate() {
             let next_is_words = matches!(stack.get(i + 1), Some(StackPart::Words { .. }));
             let takes_gap = match part {
-                StackPart::Art { .. } => i + 1 < stack.len(),
+                StackPart::Art(_) => i + 1 < stack.len(),
                 _ => i + 1 < stack.len() && !next_is_words,
             };
             let space = StackSpace {
@@ -112,14 +114,20 @@ impl<'a> DocxBuildCtx<'a> {
 
     /// Art that takes the place of the words of a page. `false` when there is none to show, so the
     /// page falls back to its words as it does in print.
-    fn emit_page_art(&mut self, asset: Option<&'a AssetId>) -> Result<bool, SessionError> {
+    fn emit_page_art(
+        &mut self,
+        role: ImageRole,
+        asset: Option<&AssetId>,
+    ) -> Result<bool, SessionError> {
         let Some(asset) = asset else {
             return Ok(false);
         };
-        let before = self.body_xml.len();
         // The line that holds the art is a little taller than the art.
-        self.emit_art(asset, self.body_h_mm * 0.94, None, Space::default())?;
-        Ok(self.body_xml.len() > before)
+        let Some(art) = self.layout_art(role, asset, None, self.body_h_mm * 0.94)? else {
+            return Ok(false);
+        };
+        self.emit_art(art, Space::default())?;
+        Ok(true)
     }
 
     pub(super) fn emit_added_page(
@@ -152,7 +160,7 @@ impl<'a> DocxBuildCtx<'a> {
                 &marker,
             )?;
         }
-        if self.emit_page_art(page.asset_id.as_ref())? {
+        if self.emit_page_art(ImageRole::AddedPage, page.asset_id.as_ref())? {
             return Ok(());
         }
 
@@ -283,10 +291,10 @@ impl<'a> DocxBuildCtx<'a> {
                     containers, title, ..
                 } => {
                     for title in containers.iter().chain([title]) {
-                        let level = title.depth + 1;
-                        if level <= usize::from(contents.levels) {
+                        let level = title.level();
+                        if level <= contents.levels {
                             entries.push((
-                                level as u8,
+                                level,
                                 edition.printed_title(title.node).to_string(),
                                 title_bookmark(title.node.node_id),
                             ));

@@ -6,6 +6,7 @@
 //! [`book_layout`], which lays the same manuscript out as the printed book.
 
 mod book_layout;
+pub mod style_names;
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -16,13 +17,14 @@ use image::{ImageFormat, ImageReader, Rgba, RgbaImage};
 
 use crate::archive::MAX_ARCHIVE_TOTAL_BYTES;
 use crate::diagnostics::StructuredWarning;
-use crate::error::SessionError;
+use crate::error::{ErrorReason, SessionError};
 use crate::images::{ImageIntrinsicDims, MAX_IMAGE_PIXELS, fit_contain_f64};
 use crate::model::bounds::BOUNDS;
 use crate::model::{
-    Asset, AssetId, Inline, LayoutSpec, NodeKind, OrderedListStyle, PageDirection, Project,
-    SourceWritingMode, TextAlign, Work,
+    Asset, AssetId, ImageRotation, Inline, LayoutSpec, NodeKind, OrderedListStyle, PageDirection,
+    Project, SourceWritingMode, TextAlign, Work,
 };
+use crate::policy::MAX_DOCX_RELATIONSHIPS;
 
 use super::{
     BoundedZipWriter, ExportBinding, ExportBlock, ExportManuscriptArgs, ExportManuscriptFormat,
@@ -34,12 +36,10 @@ use super::{
 };
 use book_layout::{BookStyles, MarginPart};
 
-/// How the ID of every paragraph style starts that a book layout adds around the manuscript. The
-/// importer leaves such paragraphs out, so the manuscript comes back without them.
-pub const GENERATED_STYLE_PREFIX: &str = "QuireGenerated";
-
 const MM_TO_TWIPS: f64 = 56.6929133858;
 const MM_TO_EMU: f64 = 36_000.0;
+const DRAWING_PICTURE_NS: &str = "http://schemas.openxmlformats.org/drawingml/2006/picture";
+const DRAWING_GROUP_NS: &str = "http://schemas.microsoft.com/office/word/2010/wordprocessingGroup";
 const MAX_DOCX_PAGE_TWIPS: u32 = 31_680; // Word OOXML schema maximum (22 in)
 /// Longest font name Word accepts in `w:rFonts` (MS-OI29500 2.1.88: fewer than 32 characters). A
 /// book can hold a longer one.
@@ -86,6 +86,72 @@ impl BlockFlow {
     }
 }
 
+/// A picture of the file as one drawing shows it.
+struct Drawing<'s> {
+    /// Its place in `DocxBuildCtx::media`.
+    media: usize,
+    /// The size of the part it shows, before it turns, in EMU.
+    cx: i64,
+    cy: i64,
+    alt: &'s str,
+    /// The strength it is faded to.
+    opacity: Option<f64>,
+    rotation: ImageRotation,
+    /// What it cuts from the left, top, right and bottom of the picture, as shares of its size
+    /// before it turns.
+    crop: [f64; 4],
+}
+
+impl Drawing<'_> {
+    /// The turn, in the attribute of `a:xfrm`.
+    fn turn_xml(&self) -> String {
+        match self.rotation.degrees() {
+            0 => String::new(),
+            degrees => format!(" rot=\"{}\"", u32::from(degrees) * 60_000),
+        }
+    }
+
+    /// `wp:extent` has the size before the turn. A picture that lies on its side takes this much
+    /// more above and below, or at its sides.
+    fn turned_overhang_xml(&self) -> String {
+        if !self.rotation.swaps_dimensions() {
+            return String::new();
+        }
+        let beside = ((self.cy - self.cx) / 2).max(0);
+        let above = ((self.cx - self.cy) / 2).max(0);
+        format!("<wp:effectExtent l=\"{beside}\" t=\"{above}\" r=\"{beside}\" b=\"{above}\"/>")
+    }
+
+    fn crop_xml(&self) -> String {
+        let [left, top, right, bottom] = self
+            .crop
+            .map(|share| (share * 100_000.0).round().max(0.0) as u32);
+        if left + top + right + bottom == 0 {
+            return String::new();
+        }
+        format!("<a:srcRect l=\"{left}\" t=\"{top}\" r=\"{right}\" b=\"{bottom}\"/>")
+    }
+}
+
+/// What a `wp:inline` holds.
+struct InlineShape {
+    /// The room it takes in its line, in EMU.
+    size: (i64, i64),
+    /// `wp:effectExtent`, for a shape that reaches out of that room.
+    overhang: String,
+    /// The namespace of the shape, which names its kind.
+    uri: &'static str,
+    shape: String,
+}
+
+/// What a figure sets apart from its styles, as children of `w:pPr` and a `w:rPr`.
+#[derive(Default)]
+struct FigureLook<'s> {
+    figure_p_pr: &'s str,
+    figure_r_pr: &'s str,
+    caption_p_pr: &'s str,
+}
+
 struct DocxBuildCtx<'a> {
     work: &'a Work,
     project: &'a Project,
@@ -111,6 +177,9 @@ struct DocxBuildCtx<'a> {
     svg_compat_count: usize,
     omitted_images: Vec<StructuredWarning>,
     warned_omitted_assets: HashSet<AssetId>,
+    /// Pictures of the layout already reported as unreadable. The manuscript can hold the same
+    /// picture, which has a policy of its own.
+    unreadable_layout_assets: HashSet<AssetId>,
     ordered_list_nums: Vec<(u32, OrderedListStyle, u32)>,
 }
 
@@ -612,68 +681,147 @@ impl<'a> DocxBuildCtx<'a> {
                 asset_id,
                 alt,
                 caption,
+                ..
             } => {
-                let Some(media_idx) = self.register_image(asset_id)? else {
+                let Some(media) = self.register_image(asset_id)? else {
                     return Ok(());
                 };
-                let fig_before = self.body_xml.len();
-                let keep_figure = if self.book_layout && caption.is_some() {
-                    "<w:keepNext/>"
-                } else {
-                    keep_next
+                let drawing = Drawing {
+                    media,
+                    cx: self.media[media].width_emu,
+                    cy: self.media[media].height_emu,
+                    alt,
+                    opacity: None,
+                    rotation: ImageRotation::Deg0,
+                    crop: [0.0; 4],
                 };
-                let (cx, cy) = (
-                    self.media[media_idx].width_emu,
-                    self.media[media_idx].height_emu,
-                );
-                let drawing = self.inline_drawing_xml(media_idx, cx, cy, alt, None);
-                let _ = writeln!(
-                    self.body_xml,
-                    "<w:p><w:pPr><w:pStyle w:val=\"QuireFigure\"/>{keep_figure}</w:pPr><w:r>{drawing}</w:r></w:p>"
-                );
-                if let Some(cap) = caption {
-                    if self.total_bytes_budget.saturating_add(cap.len()) > self.max_total_bytes {
-                        return Err(SessionError::ProjectArchiveFull {
-                            max_mib: MAX_ARCHIVE_TOTAL_BYTES / (1024 * 1024),
-                        });
-                    }
-                    let _ = write!(
-                        self.body_xml,
-                        "<w:p><w:pPr><w:pStyle w:val=\"Caption\"/>{keep_next}"
-                    );
-                    if self.is_rtl {
-                        self.body_xml.push_str("<w:bidi/>");
-                    }
-                    self.body_xml
-                        .push_str("</w:pPr><w:r><w:t xml:space=\"preserve\">");
-                    push_xml_text(&mut self.body_xml, cap);
-                    self.body_xml.push_str("</w:t></w:r></w:p>\n");
-                }
-                self.check_xml_growth(fig_before)?;
+                let look = FigureLook {
+                    figure_p_pr: if self.book_layout && caption.is_some() {
+                        "<w:keepNext/>"
+                    } else {
+                        keep_next
+                    },
+                    caption_p_pr: keep_next,
+                    ..FigureLook::default()
+                };
+                self.emit_figure(&drawing, caption.as_deref(), &look)?;
             }
         }
         Ok(())
     }
 
-    /// The `w:drawing` of a registered image, `cx` by `cy` EMU and faded to `opacity`.
-    fn inline_drawing_xml(
+    /// A picture of the manuscript in a paragraph of its own, with the caption the book gives it.
+    fn emit_figure(
         &mut self,
-        media_idx: usize,
-        cx: i64,
-        cy: i64,
-        alt: &str,
-        opacity: Option<f64>,
-    ) -> String {
-        let docpr_id = self.alloc_docpr_id();
-        let entry = &self.media[media_idx];
-        let media_rel = &entry.rel_id;
-        let media_name = escape_xml_attr(&entry.filename);
-        let descr_attr = if alt.trim().is_empty() {
+        drawing: &Drawing<'_>,
+        caption: Option<&str>,
+        look: &FigureLook<'_>,
+    ) -> Result<(), SessionError> {
+        let before = self.body_xml.len();
+        let drawing = self.inline_drawing_xml(drawing);
+        let _ = writeln!(
+            self.body_xml,
+            "<w:p><w:pPr><w:pStyle w:val=\"QuireFigure\"/>{}</w:pPr><w:r>{}{drawing}</w:r></w:p>",
+            look.figure_p_pr, look.figure_r_pr
+        );
+        if let Some(caption) = caption {
+            if self.total_bytes_budget.saturating_add(caption.len()) > self.max_total_bytes {
+                return Err(SessionError::ProjectArchiveFull {
+                    max_mib: MAX_ARCHIVE_TOTAL_BYTES / (1024 * 1024),
+                });
+            }
+            let _ = write!(
+                self.body_xml,
+                "<w:p><w:pPr><w:pStyle w:val=\"Caption\"/>{}",
+                look.caption_p_pr
+            );
+            if self.is_rtl {
+                self.body_xml.push_str("<w:bidi/>");
+            }
+            self.body_xml
+                .push_str("</w:pPr><w:r><w:t xml:space=\"preserve\">");
+            push_xml_text(&mut self.body_xml, caption);
+            self.body_xml.push_str("</w:t></w:r></w:p>\n");
+        }
+        self.check_xml_growth(before)
+    }
+
+    /// A picture of the file as part of a line. A line keeps room for the size that a picture has
+    /// before it turns, so one that lies on its side comes in a group of the size that it takes up.
+    /// A reader that knows no groups takes the picture alone.
+    fn inline_drawing_xml(&mut self, drawing: &Drawing<'_>) -> String {
+        let &Drawing { cx, cy, .. } = drawing;
+        let id = self.alloc_docpr_id();
+        let alone = InlineShape {
+            size: (cx, cy),
+            overhang: drawing.turned_overhang_xml(),
+            uri: DRAWING_PICTURE_NS,
+            shape: self.picture_xml(drawing, id, (0, 0)),
+        };
+        let alone = self.inline_shape_xml(drawing, id, &alone);
+        if !drawing.rotation.swaps_dimensions() {
+            return alone;
+        }
+        let (group_id, id) = (self.alloc_docpr_id(), self.alloc_docpr_id());
+        // The picture turns around its middle, which is the middle of the group.
+        let picture = self.picture_xml(drawing, id, ((cy - cx) / 2, (cx - cy) / 2));
+        let group = InlineShape {
+            size: (cy, cx),
+            overhang: String::new(),
+            uri: DRAWING_GROUP_NS,
+            shape: format!(
+                "<wpg:wgp><wpg:cNvGrpSpPr/><wpg:grpSpPr><a:xfrm>\
+                 <a:off x=\"0\" y=\"0\"/><a:ext cx=\"{cy}\" cy=\"{cx}\"/>\
+                 <a:chOff x=\"0\" y=\"0\"/><a:chExt cx=\"{cy}\" cy=\"{cx}\"/>\
+                 </a:xfrm></wpg:grpSpPr>{picture}</wpg:wgp>"
+            ),
+        };
+        let group = self.inline_shape_xml(drawing, group_id, &group);
+        format!(
+            "<mc:AlternateContent \
+             xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\" \
+             xmlns:wpg=\"{DRAWING_GROUP_NS}\">\
+             <mc:Choice Requires=\"wpg\">{group}</mc:Choice>\
+             <mc:Fallback>{alone}</mc:Fallback></mc:AlternateContent>"
+        )
+    }
+
+    fn inline_shape_xml(&self, drawing: &Drawing<'_>, id: usize, inline: &InlineShape) -> String {
+        let InlineShape {
+            size: (cx, cy),
+            overhang,
+            uri,
+            shape,
+        } = inline;
+        let name = escape_xml_attr(&self.media[drawing.media].filename);
+        let descr_attr = if drawing.alt.trim().is_empty() {
             String::new()
         } else {
-            format!(" descr=\"{}\"", escape_xml_attr(alt))
+            format!(" descr=\"{}\"", escape_xml_attr(drawing.alt))
         };
-        let fade = opacity
+        format!(
+            "<w:drawing>\
+             <wp:inline distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\">\
+               <wp:extent cx=\"{cx}\" cy=\"{cy}\"/>{overhang}\
+               <wp:docPr id=\"{id}\" name=\"{name}\"{descr_attr}/>\
+               <a:graphic xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\">\
+                 <a:graphicData uri=\"{uri}\">{shape}</a:graphicData>\
+               </a:graphic>\
+             </wp:inline>\
+             </w:drawing>"
+        )
+    }
+
+    /// The `pic:pic` of a drawing, with its top left corner here before it turns.
+    fn picture_xml(&self, drawing: &Drawing<'_>, id: usize, (x, y): (i64, i64)) -> String {
+        let &Drawing { cx, cy, .. } = drawing;
+        let turn = drawing.turn_xml();
+        let crop = drawing.crop_xml();
+        let entry = &self.media[drawing.media];
+        let media_rel = &entry.rel_id;
+        let name = escape_xml_attr(&entry.filename);
+        let fade = drawing
+            .opacity
             .map(|o| {
                 format!(
                     "<a:alphaModFix amt=\"{}\"/>",
@@ -698,27 +846,17 @@ impl<'a> DocxBuildCtx<'a> {
             format!("<a:blip r:embed=\"{media_rel}\">{fade}</a:blip>")
         };
         format!(
-            "<w:drawing>\
-             <wp:inline distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\">\
-               <wp:extent cx=\"{cx}\" cy=\"{cy}\"/>\
-               <wp:docPr id=\"{docpr_id}\" name=\"{media_name}\"{descr_attr}/>\
-               <a:graphic xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\">\
-                 <a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/picture\">\
-                   <pic:pic xmlns:pic=\"http://schemas.openxmlformats.org/drawingml/2006/picture\">\
-                     <pic:nvPicPr>\
-                       <pic:cNvPr id=\"{docpr_id}\" name=\"{media_name}\"/>\
-                       <pic:cNvPicPr/>\
-                     </pic:nvPicPr>\
-                     <pic:blipFill>{blip_xml}<a:stretch><a:fillRect/></a:stretch></pic:blipFill>\
-                     <pic:spPr>\
-                       <a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"{cx}\" cy=\"{cy}\"/></a:xfrm>\
-                       <a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom>\
-                     </pic:spPr>\
-                   </pic:pic>\
-                 </a:graphicData>\
-               </a:graphic>\
-             </wp:inline>\
-             </w:drawing>"
+            "<pic:pic xmlns:pic=\"{DRAWING_PICTURE_NS}\">\
+               <pic:nvPicPr>\
+                 <pic:cNvPr id=\"{id}\" name=\"{name}\"/>\
+                 <pic:cNvPicPr/>\
+               </pic:nvPicPr>\
+               <pic:blipFill>{blip_xml}{crop}<a:stretch><a:fillRect/></a:stretch></pic:blipFill>\
+               <pic:spPr>\
+                 <a:xfrm{turn}><a:off x=\"{x}\" y=\"{y}\"/><a:ext cx=\"{cx}\" cy=\"{cy}\"/></a:xfrm>\
+                 <a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom>\
+               </pic:spPr>\
+             </pic:pic>"
         )
     }
 
@@ -1435,6 +1573,33 @@ fn build_footnotes_xml(
     Ok(out)
 }
 
+/// Refuses a file for which `build_doc_rels_xml` would write more relationships than an import
+/// reads, because the pictures past the limit would not come back.
+fn check_relationship_count(
+    media: &[DocxMediaEntry<'_>],
+    has_svg_placeholder: bool,
+    has_footnotes: bool,
+    margin_parts: &[MarginPart],
+) -> Result<(), SessionError> {
+    // Styles, numbering and settings.
+    let count = 3
+        + usize::from(has_footnotes)
+        + usize::from(has_svg_placeholder)
+        + media.len()
+        + margin_parts.len();
+    if count <= MAX_DOCX_RELATIONSHIPS {
+        return Ok(());
+    }
+    Err(SessionError::Rejected {
+        reason: ErrorReason::DocxRelationshipLimit,
+        message: format!(
+            "the .docx file would need {count} package relationships for its pictures, headers and \
+             footers, more than the {MAX_DOCX_RELATIONSHIPS} that an import reads back; export one \
+             volume at a time or fewer pictures"
+        ),
+    })
+}
+
 fn build_doc_rels_xml(
     media: &[DocxMediaEntry<'_>],
     svg_placeholder_rel_id: Option<&str>,
@@ -1524,6 +1689,7 @@ struct SectionProps {
 }
 
 /// The pages of the whole file: trim, margins and the way the text runs, in twips.
+#[derive(Clone)]
 struct PageSetup {
     width: u32,
     height: u32,
@@ -1601,6 +1767,34 @@ impl PageSetup {
             self.text_width()
         } else {
             self.text_height()
+        }
+    }
+
+    /// The page of a picture that reaches the edges of the paper. Its lines keep the length they
+    /// have on the other pages, with even margins at both ends, so a caption keeps its place on
+    /// left and right pages.
+    fn bleeding(&self) -> Self {
+        let mut page = Self {
+            header: 0,
+            footer: 0,
+            ..self.clone()
+        };
+        if self.is_vertical_rl {
+            (page.left, page.right) = (0, 0);
+        } else {
+            (page.top, page.bottom) = (0, 0);
+            page.left = (self.left + self.right) / 2;
+            page.right = self.left + self.right - page.left;
+        }
+        page
+    }
+
+    /// The margins before and after a line of the body.
+    fn line_margins(&self) -> (u32, u32) {
+        if self.is_vertical_rl {
+            (self.top, self.bottom)
+        } else {
+            (self.left, self.right)
         }
     }
 
@@ -1710,6 +1904,7 @@ fn export_docx_with_budget(
         svg_compat_count: 0,
         omitted_images: Vec::new(),
         warned_omitted_assets: HashSet::new(),
+        unreadable_layout_assets: HashSet::new(),
         ordered_list_nums: Vec::new(),
     };
 
@@ -1727,6 +1922,12 @@ fn export_docx_with_budget(
     };
 
     let has_footnotes = !ctx.footnotes.is_empty();
+    check_relationship_count(
+        &ctx.media,
+        ctx.svg_placeholder_rel_id.is_some(),
+        has_footnotes,
+        &frame.margin_parts,
+    )?;
     let content_types = build_content_types_xml(
         &ctx.media,
         ctx.svg_placeholder_bytes.is_some(),

@@ -194,11 +194,14 @@ pub enum ErrorReason {
     InvalidParagraphSplit,
     InvalidParagraphJoin,
     InvalidFigureMove,
+    /// A `.docx` export would hold more pictures, headers and footers than an import reads back
+    /// (`limit`, in package relationships).
+    DocxRelationshipLimit,
 }
 
 impl ErrorReason {
-    /// The cap in files, pixels, selected pages, page-tree levels, characters or bytes, according
-    /// to the reason.
+    /// The cap in files, pixels, selected pages, page-tree levels, package relationships,
+    /// characters or bytes, according to the reason.
     const fn limit(self) -> Option<u64> {
         match self {
             Self::CombineTooManyFiles => Some(crate::model::bounds::MAX_COMBINE_FILES as u64),
@@ -212,6 +215,7 @@ impl ErrorReason {
             }
             Self::PatternTooComplex => Some(crate::policy::MAX_REGEX_COMPILED_BYTES as u64),
             Self::SplitTitleTooLong => Some(crate::policy::MAX_TITLE_CHARS as u64),
+            Self::DocxRelationshipLimit => Some(crate::policy::MAX_DOCX_RELATIONSHIPS as u64),
             _ => None,
         }
     }

@@ -27,8 +27,10 @@ pub(crate) const MAX_NOTE_ID_BYTES: usize = 64;
 /// Pre-parsed footnote or endnote definition with precomputed budget metrics so repeated
 /// `w:footnoteReference` / `w:endnoteReference` occurrences can charge `ImportContentBudget`
 /// before cloning.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub(crate) struct ParsedNote {
+    /// Nothing for a note that holds only paragraphs of a book layout. It is kept, so a reference
+    /// to it is no broken one.
     pub(crate) inlines: Vec<Inline>,
     pub(crate) inline_count: usize,
     pub(crate) word_count: usize,
@@ -118,6 +120,7 @@ fn parse_notes_xml(
                     }
                     let note_depth = depth;
                     let mut paragraphs: Vec<Vec<Inline>> = Vec::new();
+                    let mut has_generated = false;
                     let env = RunParserEnv { styles, rels };
 
                     // Read inner paragraphs until matching closing `note_tag`.
@@ -135,7 +138,7 @@ fn parse_notes_xml(
                                 }
                                 content_budget.add_xml_element()?;
                                 if !is_separator && local_name(inner.name().as_ref()) == b"p" {
-                                    let p_inlines = parse_paragraph_inlines_in_note(
+                                    match parse_paragraph_inlines_in_note(
                                         &mut reader,
                                         &mut depth,
                                         part_path,
@@ -143,9 +146,10 @@ fn parse_notes_xml(
                                         content_budget,
                                         warnings,
                                         stats,
-                                    )?;
-                                    if !p_inlines.is_empty() {
-                                        paragraphs.push(p_inlines);
+                                    )? {
+                                        None => has_generated = true,
+                                        Some(inlines) if inlines.is_empty() => {}
+                                        Some(inlines) => paragraphs.push(inlines),
                                     }
                                 }
                             }
@@ -176,30 +180,30 @@ fn parse_notes_xml(
                         }
                     }
 
-                    if !is_separator && !paragraphs.is_empty() {
-                        let mut joined = Vec::new();
-                        for (idx, p) in paragraphs.into_iter().enumerate() {
-                            if idx > 0 {
-                                joined.push(Inline::LineBreak);
-                            }
-                            joined.extend(p);
+                    let mut joined = Vec::new();
+                    for (idx, p) in paragraphs.into_iter().enumerate() {
+                        if idx > 0 {
+                            joined.push(Inline::LineBreak);
                         }
-                        let cleaned = trim_inlines(merge_inlines(joined));
-                        if !cleaned.is_empty() {
-                            let inline_count = count_inline_nodes(&cleaned);
-                            let word_count = count_inline_words(&cleaned);
-                            let text_bytes = count_inline_bytes(&cleaned);
-                            content_budget.add_inlines(inline_count)?;
-                            notes.insert(
-                                note_id,
-                                ParsedNote {
-                                    inlines: cleaned,
-                                    inline_count,
-                                    word_count,
-                                    text_bytes,
-                                },
-                            );
-                        }
+                        joined.extend(p);
+                    }
+                    let cleaned = trim_inlines(merge_inlines(joined));
+                    if !cleaned.is_empty() {
+                        let inline_count = count_inline_nodes(&cleaned);
+                        let word_count = count_inline_words(&cleaned);
+                        let text_bytes = count_inline_bytes(&cleaned);
+                        content_budget.add_inlines(inline_count)?;
+                        notes.insert(
+                            note_id,
+                            ParsedNote {
+                                inlines: cleaned,
+                                inline_count,
+                                word_count,
+                                text_bytes,
+                            },
+                        );
+                    } else if has_generated {
+                        notes.insert(note_id, ParsedNote::default());
                     }
                 }
             }

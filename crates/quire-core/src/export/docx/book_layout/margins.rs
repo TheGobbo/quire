@@ -66,7 +66,7 @@ pub(super) enum SectionStart {
 /// What the margins of a section hold.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Margins {
-    /// Title, added, divider and end pages.
+    /// Title, added, divider and end pages, and full-page plates.
     Blank,
     /// Contents pages have a page number and no running head.
     Contents,
@@ -85,6 +85,10 @@ pub(super) struct Section {
     pub(super) margins: Margins,
     /// `w:vAlign`, for a page of words that do not start at its top.
     pub(super) vertical_align: &'static str,
+    /// Whether its first page opens a chapter or an introduction, which sets that page apart.
+    pub(super) opens_text: bool,
+    /// Whether a picture reaches the edges of its pages.
+    pub(super) bleeds: bool,
 }
 
 /// A side of the page as it lies open.
@@ -125,6 +129,8 @@ pub(super) fn set_margin_lines(page: &mut PageSetup, layout: &LayoutSpec) {
 pub(super) struct MarginParts {
     parts: Vec<MarginPart>,
     by_content: HashMap<(MarginKind, String), usize>,
+    /// How many parts there are of each kind, which numbers their files.
+    counts: HashMap<MarginKind, usize>,
 }
 
 impl MarginParts {
@@ -153,7 +159,8 @@ impl MarginParts {
         );
         ctx.charge_bytes(xml.len())?;
         let rel_id = ctx.alloc_rel_id();
-        let number = self.parts.iter().filter(|part| part.kind == kind).count() + 1;
+        let number = self.counts.entry(kind).or_default();
+        *number += 1;
         self.by_content.insert(key, self.parts.len());
         self.parts.push(MarginPart {
             kind,
@@ -177,16 +184,11 @@ impl MarginParts {
             right_bound: edition.page.binding.side == PageDirection::Rtl,
             edition,
         };
-        // A chapter opens without its running head. One that continues a page has no first page,
-        // and with nothing at the top of any page the first one is like the others.
+        // A chapter opens without its running head. With nothing at the top of any page the first
+        // one is like the others.
         let has_top_line = ctx.layout.running_headers
             || ctx.layout.page_number_position == PageNumberPosition::TopOuter;
-        let opens_page = has_top_line
-            && section.start != SectionStart::SamePage
-            && matches!(
-                section.margins,
-                Margins::Introduction | Margins::Chapters { .. }
-            );
+        let opens_page = has_top_line && section.opens_text;
         let mut pages = vec![("default", lines.of_page(&section.margins, true))];
         if facing_pages_differ(ctx.layout) {
             pages.push(("even", lines.of_page(&section.margins, false)));

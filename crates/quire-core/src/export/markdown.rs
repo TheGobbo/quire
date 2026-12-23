@@ -336,6 +336,7 @@ impl<'a> MdBuildCtx<'a> {
                 asset_id,
                 alt,
                 caption,
+                ..
             } => {
                 if !self.bundle_images {
                     if self.work.assets.get(asset_id).is_some() {

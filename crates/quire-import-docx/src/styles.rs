@@ -4,7 +4,9 @@ use std::collections::HashMap;
 use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
 
-use quire_core::export::docx::GENERATED_STYLE_PREFIX;
+use quire_core::export::docx::style_names::{
+    is_contents_entry_style_name, is_contents_title_style, is_generated_style,
+};
 use quire_core::importer::budget::{ImportContentBudget, format_bounded_display};
 use quire_core::importer::{ImportError, ImportStructureReason};
 use quire_core::model::{NodeKind, TextAlign};
@@ -109,9 +111,13 @@ pub(crate) fn classify_quire_style(raw: &str) -> Option<QuireStyle> {
         "quirebook" => Some(QuireStyle::Container(NodeKind::Book)),
         "quirevolume" => Some(QuireStyle::Container(NodeKind::Volume)),
         "quirepart" => Some(QuireStyle::Container(NodeKind::Part)),
-        "quirefrontmatter" => Some(QuireStyle::Leaf(NodeKind::FrontMatter)),
-        "quirechapter" => Some(QuireStyle::Leaf(NodeKind::Chapter)),
-        "quirebackmatter" => Some(QuireStyle::Leaf(NodeKind::BackMatter)),
+        "quirefrontmatter" | "quirefrontmatterdivider" => {
+            Some(QuireStyle::Leaf(NodeKind::FrontMatter))
+        }
+        "quirechapter" | "quirechapterdivider" => Some(QuireStyle::Leaf(NodeKind::Chapter)),
+        "quirebackmatter" | "quirebackmatterdivider" => {
+            Some(QuireStyle::Leaf(NodeKind::BackMatter))
+        }
         "quireheading2" => Some(QuireStyle::Subheading(2)),
         "quireheading3" => Some(QuireStyle::Subheading(3)),
         "quireheading4" => Some(QuireStyle::Subheading(4)),
@@ -125,15 +131,6 @@ pub(crate) fn classify_quire_style(raw: &str) -> Option<QuireStyle> {
         "quirealignright" => Some(QuireStyle::Align(TextAlign::Right)),
         _ => None,
     }
-}
-
-/// Whether `raw` is the ID or the name of a style that a book layout adds around the manuscript.
-/// Word makes a new ID from the name when it saves, so the spaces and the case do not count.
-fn names_generated_style(raw: &str) -> bool {
-    let mut letters = raw.bytes().filter(u8::is_ascii_alphanumeric);
-    GENERATED_STYLE_PREFIX
-        .bytes()
-        .all(|b| letters.next().is_some_and(|l| l.eq_ignore_ascii_case(&b)))
 }
 
 fn normalize_style_key_buf<'a>(raw: &str, buf: &'a mut [u8; 32]) -> Option<&'a str> {
@@ -378,6 +375,12 @@ pub(crate) struct RawStyle {
     pub(crate) p_pr: RawParagraphProps,
 }
 
+impl RawStyle {
+    fn own_quire_style(&self) -> Option<QuireStyle> {
+        classify_quire_style(&self.style_id).or_else(|| classify_quire_style(&self.name))
+    }
+}
+
 #[derive(Debug, Default, Clone)]
 pub(crate) struct ResolvedParagraphStyle {
     pub(crate) p_pr: RawParagraphProps,
@@ -390,6 +393,14 @@ pub(crate) struct ResolvedParagraphStyle {
     /// A code style (`Source Code` as pandoc writes it, `HTML Preformatted`, `Code`): the
     /// paragraph is preformatted text.
     pub(crate) is_code: bool,
+}
+
+impl ResolvedParagraphStyle {
+    /// Whether the style itself says that a paragraph belongs to the manuscript, even one without
+    /// words: an untitled chapter keeps an empty title.
+    pub(crate) fn names_manuscript_part(&self) -> bool {
+        self.quire_style.is_some() || self.heading_name_level.is_some()
+    }
 }
 
 #[derive(Debug, Default)]
@@ -437,11 +448,20 @@ impl StyleSheet {
         apply_style_name_roles(target_id, &mut out);
 
         for style in self.collect_chain(target_id) {
+            let own_quire_style = style.own_quire_style();
+            let (inherited_caps, inherited_jc) = (out.p_pr.r_pr.caps, out.p_pr.jc);
             out.p_pr.merge_from(&style.p_pr);
-            if out.quire_style.is_none() {
-                out.quire_style = classify_quire_style(&style.style_id)
-                    .or_else(|| classify_quire_style(&style.name));
+            // The case and the alignment that a Quire title style sets are settings of the book.
+            // Any other style that sets them, also a style based on a title, has them from the
+            // writer.
+            if matches!(
+                own_quire_style,
+                Some(QuireStyle::Container(_) | QuireStyle::Leaf(_))
+            ) {
+                out.p_pr.r_pr.caps = inherited_caps;
+                out.p_pr.jc = inherited_jc;
             }
+            out.quire_style = out.quire_style.or(own_quire_style);
             apply_style_name_roles(&style.style_id, &mut out);
             apply_style_name_roles(&style.name, &mut out);
         }
@@ -487,11 +507,24 @@ impl StyleSheet {
     /// Whether the style puts a paragraph around the manuscript, not in it. A style that is only
     /// based on such a style is one the writer made, and its text is the writer's.
     pub(crate) fn is_generated(&self, style_id: &str) -> bool {
-        names_generated_style(style_id)
-            || self
-                .styles
-                .get(style_id)
-                .is_some_and(|style| names_generated_style(&style.name))
+        is_generated_style(style_id, self.name_of(style_id))
+    }
+
+    /// Whether the style sets the line above a contents list that Quire generated.
+    pub(crate) fn is_generated_contents_title(&self, style_id: &str) -> bool {
+        is_contents_title_style(style_id, self.name_of(style_id))
+    }
+
+    /// Whether the style is one that Word sets the lines of any contents list in.
+    pub(crate) fn is_contents_entry(&self, style_id: &str) -> bool {
+        is_contents_entry_style_name(self.name_of(style_id).unwrap_or(style_id))
+    }
+
+    fn name_of(&self, style_id: &str) -> Option<&str> {
+        self.styles
+            .get(style_id)
+            .map(|style| style.name.as_str())
+            .filter(|name| !name.is_empty())
     }
 
     /// Resolves a character style's `rPr` in O(1) by borrowing the precomputed entry.

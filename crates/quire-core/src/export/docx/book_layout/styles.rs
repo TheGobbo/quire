@@ -2,6 +2,7 @@
 
 use std::fmt::Write as _;
 
+use super::super::style_names::{CONTENTS_TITLE_STYLE, GENERATED_STYLE_PREFIX};
 use super::super::{DocxBuildCtx, PageSetup, push_xml_text, run_fonts_xml};
 use super::{Edition, twips};
 use crate::error::SessionError;
@@ -12,11 +13,12 @@ use crate::model::bounds::{
 use crate::model::{ChapterHeadingStyle, LayoutSpec, TextCase, TocStyle};
 use crate::typeset::markup::{FOLIO_SIZE_PT, divider_title_size_pt, heading_title_size_pt};
 
-/// Every style here starts with `GENERATED_STYLE_PREFIX`, by which the importer knows it.
+// The importer knows a style of a paragraph that is not in the manuscript by
+// `GENERATED_STYLE_PREFIX`.
 pub(super) const TITLE: &str = "QuireGeneratedTitle";
 pub(super) const SUBTITLE: &str = "QuireGeneratedSubtitle";
 pub(super) const AUTHOR: &str = "QuireGeneratedAuthor";
-pub(super) const TOC: &str = "QuireGeneratedToc";
+pub(super) const TOC: &str = CONTENTS_TITLE_STYLE;
 pub(super) const ADDED: &str = "QuireGeneratedAdded";
 pub(super) const END: &str = "QuireGeneratedEnd";
 pub(super) const END_SUBTITLE: &str = "QuireGeneratedEndSubtitle";
@@ -28,10 +30,14 @@ pub(super) const RULE: &str = "QuireGeneratedRule";
 pub(super) const ART: &str = "QuireGeneratedArt";
 pub(super) const HEADER: &str = "QuireGeneratedHeader";
 pub(super) const FOLIO: &str = "QuireGeneratedFolio";
+/// The titles of nodes that are chapters in the file and open with a page of their own.
+pub(super) const FRONT_MATTER_DIVIDER: &str = "QuireFrontMatterDivider";
+pub(super) const CHAPTER_DIVIDER: &str = "QuireChapterDivider";
+pub(super) const BACK_MATTER_DIVIDER: &str = "QuireBackMatterDivider";
 /// An empty paragraph that ends a section which has no paragraph of its own to end it.
 pub(super) const PAGE_BREAK: &str = "QuireGeneratedPageBreak";
 
-const BASE: &str = "QuireGenerated";
+const BASE: &str = GENERATED_STYLE_PREFIX;
 
 /// A line too low to see or to push anything to another page.
 pub(super) const COLLAPSED_LINE: &str = "w:line=\"20\" w:lineRule=\"exact\"";
@@ -294,6 +300,9 @@ impl BookStyles {
             ("QuireFrontMatter", false),
             ("QuireChapter", false),
             ("QuireBackMatter", false),
+            (FRONT_MATTER_DIVIDER, true),
+            (CHAPTER_DIVIDER, true),
+            (BACK_MATTER_DIVIDER, true),
         ] {
             Style {
                 id,
@@ -315,8 +324,12 @@ impl BookStyles {
         // An import reads `left` and `right` as the sides of the page, so text that runs from the
         // right names neither here. Its last line starts from the right all the same.
         let subheading_jc = if edition.page.is_rtl { "both" } else { "left" };
-        for (level, outline_level) in [(2, 6), (3, 6), (4, 6), (5, 7), (6, 8)] {
+        // Outline levels count from 0, so this one is below every title. Word's contents would
+        // list the headings inside a chapter with the chapters otherwise. 9 is that of plain text.
+        let below_titles = edition.deepest_title.max(6);
+        for (level, deeper) in [(2, 0), (3, 0), (4, 0), (5, 1), (6, 2)] {
             let id = format!("QuireHeading{level}");
+            let outline_level = (below_titles + deeper).min(9);
             Style {
                 id: &id,
                 name: &id,
@@ -436,7 +449,8 @@ fn contents_entry_styles(out: &mut String, contents: &super::Contents, page: &Pa
     };
     let compact = contents.style == TocStyle::Compact;
     for level in 1..=contents.levels {
-        let indent = u32::from(level - 1) * if compact { 160 } else { 240 };
+        // Print has three levels, and the deepest one holds every chapter below it.
+        let indent = u32::from(level.min(3) - 1) * if compact { 160 } else { 240 };
         Style {
             id: &contents_entry_style(level),
             name: &format!("toc {level}"),

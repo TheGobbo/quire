@@ -99,10 +99,11 @@ record of finished work here. New features go in [docs/IDEAS.md](docs/IDEAS.md).
   - Stem buckets, a resolver comment, an NBSP edge run, and the Hebrew language code.
   - Neon's four Lows: caption raw compare, empty Emphasis, edge-trim asymmetry, and duplicate picture-only
     WebP chapters that do not pair after Word.
-- **Typing in an exported Word file.** No exported style names the style of the next paragraph (`w:next`), so
-  Enter after a chapter title or a scene break starts another one. The import then takes every paragraph in
-  the scene-break style for a break and drops its words without a notice, unless it has a ruby, a note or a
-  picture (`parser/paragraph.rs`).
+- **Typing in an exported Word file.** The styles of a plain manuscript file do not name the style of the next
+  paragraph (`w:next`), so Enter after a chapter title starts another one. A file with the book layout has it
+  for titles. The scene-break style lacks it in both files. The import then takes every paragraph in that style
+  for a break and drops its words without a notice, unless it has a ruby, a note or a picture
+  (`parser/paragraph.rs`).
 - **Vertical EPUBs that name no page direction.** Quire starts them bound on the left, and an export binds them
   on the right (`export_binding` in `export/mod.rs`), as their text runs. Someone who wants the left gets the
   right in the exported file. Start them on the right in `ProjectSource::book_defaults`, and drop the exception.

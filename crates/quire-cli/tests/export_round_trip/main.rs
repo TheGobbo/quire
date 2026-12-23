@@ -17,8 +17,9 @@ mod trip;
 use std::sync::OnceLock;
 
 use audit::Audit;
-use quire_core::diagnostics::WarningDetail;
+use quire_core::diagnostics::{StructuredWarning, WarningDetail};
 use quire_core::model::{PageDirection, SourceWritingMode};
+use quire_core::policy::MAX_DOCX_RELATIONSHIPS;
 use quire_core::testkit::book_diff::assert_same_book;
 use trip::{Chapters, Format};
 
@@ -86,6 +87,22 @@ fn a_book_layout_comes_back_as_the_clean_file_does() {
             );
         }
     }
+}
+
+/// The largest Word file that an export writes is one that an import reads whole.
+#[test]
+fn a_word_file_at_the_relationship_limit_brings_every_picture_back() {
+    // Styles, numbering, settings and footnotes take the other four.
+    let count = u32::try_from(MAX_DOCX_RELATIONSHIPS - 4).expect("a small limit");
+    let book = books::of_pictures(count);
+    let trip = trip::chain(&book, &[Format::Docx], Chapters::Printed);
+    let back = trip.project.work().expect("literary");
+    assert_same_book(book.work().expect("literary"), back);
+    let reported = &back.structured_import_warnings;
+    assert!(
+        reported.iter().all(StructuredWarning::is_informational),
+        "{reported:?}"
+    );
 }
 
 /// What the writer typed as text is never read as a scene break. Markdown has no mark that tells

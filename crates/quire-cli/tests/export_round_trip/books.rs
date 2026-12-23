@@ -642,6 +642,39 @@ pub fn untitled_picture_chapter() -> Project {
 
 pub const EVERY_FEATURE: &str = "every-feature";
 
+/// A chapter of `count` pictures, no two alike, before a paragraph with a footnote.
+pub fn of_pictures(count: u32) -> Project {
+    let mut assets = AssetStore::default();
+    let mut blocks: Vec<Block> = (0..count)
+        .map(|i| {
+            let [_, r, g, b] = i.to_be_bytes();
+            Block::Image {
+                asset_id: assets.insert(
+                    format!("scan-{i:05}.png"),
+                    "image/png",
+                    png(1, 1, [r, g, b]),
+                ),
+                alt: String::new(),
+                caption: None,
+            }
+        })
+        .collect();
+    blocks.push(para(vec![
+        text("The last page"),
+        Inline::Footnote(vec![text("Of the album.")]),
+    ]));
+    Project::from_work(Work {
+        metadata: WorkMetadata {
+            title: "The Album".into(),
+            language: Some("en".into()),
+            ..Default::default()
+        },
+        tree: vec![node(1, NodeKind::Chapter, "Scans", blocks)],
+        assets,
+        ..Default::default()
+    })
+}
+
 pub fn all() -> Vec<(&'static str, Project)> {
     vec![
         (EVERY_FEATURE, every_feature()),

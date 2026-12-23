@@ -8,48 +8,64 @@
 //! Word lays the pages out again with its own line breaks, so the page numbers are fields and only
 //! the order of the pages and their left and right sides follow print.
 
+mod artwork;
 mod margins;
 mod opener;
 mod pages;
+mod sections;
 mod styles;
 #[cfg(test)]
 mod tests;
+mod text;
 
 use std::borrow::Cow;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::ops::Range;
 
 pub(super) use margins::MarginPart;
-use margins::{MarginParts, Margins, Section, SectionStart, facing_pages_differ, set_margin_lines};
+use margins::{Margins, Section, SectionStart, facing_pages_differ, set_margin_lines};
+use sections::{BodySections, PageEnd};
 pub(super) use styles::BookStyles;
-use styles::{Generated, UNTITLED_CHAPTER, chapter_space};
+use styles::{UNTITLED_CHAPTER, chapter_space};
 
 use super::{
-    BlockFlow, BodyFrame, DocxBuildCtx, MM_TO_TWIPS, PageSetup, build_settings_xml,
-    structural_style_id,
+    BodyFrame, DocxBuildCtx, MM_TO_TWIPS, PageSetup, build_settings_xml, structural_style_id,
 };
 use crate::error::SessionError;
 use crate::export::{
-    ExportBlock, ExportManuscriptArgs, ExportNode, ExportScope, inlines_plain_text,
-    resolve_export_blocks_with_source, resolve_target_volume,
+    ExportBlock, ExportManuscriptArgs, ExportNode, ExportScope, resolve_export_blocks_with_source,
+    resolve_target_volume,
 };
 use crate::model::{
-    AddedPageKind, AddedPagePosition, AddedPageStart, Block, Caption, ChapterNumbers, ChapterStart,
-    LayoutSpec, NodeId, PhysicalBook, TocStyle, has_visible_text, image_source_caption,
+    AddedPageKind, AddedPagePosition, AddedPageStart, ChapterNumbers, ChapterStart, LayoutSpec,
+    LiteraryNode, NodeId, PhysicalBook, TocStyle, Work,
 };
+use crate::structure::volume_openings;
 use crate::typeset::{effective_chapter_break_space_mm, volume_zero_heading_tracking};
 
-/// Deepest level the contents list, for the chapters of a tree with more than two levels of
-/// containers. The headings inside a chapter start below it.
-const MAX_CONTENTS_LEVELS: u8 = 6;
+/// The deepest level that Word counts titles to and has contents styles for. Titles below it
+/// belong to it.
+const MAX_CONTENTS_LEVELS: u8 = 9;
 
 fn twips(mm: f64) -> u32 {
     (mm * MM_TO_TWIPS).round().max(0.0) as u32
 }
 
-/// A node whose title the file prints, `depth` containers down.
+/// The blocks of a node, each with its place in the source of the node.
+type NodeText<'a> = Vec<(Range<usize>, ExportBlock<'a>)>;
+
+/// A node whose title and text the file prints, `depth` containers down.
 struct Titled<'n, 'a> {
     node: &'n ExportNode<'a>,
+    text: &'n [(Range<usize>, ExportBlock<'a>)],
     depth: usize,
+}
+
+impl Titled<'_, '_> {
+    /// The level of the title, `1` for an outermost node.
+    fn level(&self) -> u8 {
+        (self.depth + 1).min(usize::from(MAX_CONTENTS_LEVELS)) as u8
+    }
 }
 
 /// One stretch of the book, in reading order.
@@ -94,6 +110,8 @@ struct Edition<'e> {
     zero_tracking: bool,
     page: PageSetup,
     contents: Option<Contents>,
+    /// The level of the deepest title. The headings inside a chapter are below it.
+    deepest_title: u8,
 }
 
 impl Edition<'_> {
@@ -112,8 +130,9 @@ impl Edition<'_> {
 /// Lists the units of a book in the order of `typeset::markup`.
 struct Planner<'n, 'a> {
     layout: &'a LayoutSpec,
-    /// Containers that opened in an earlier volume. They get no second divider.
-    continued: BTreeSet<NodeId>,
+    texts: &'n HashMap<NodeId, NodeText<'a>>,
+    /// The nodes that a divider opens.
+    dividers: HashSet<NodeId>,
     units: Vec<Unit<'n, 'a>>,
     /// Containers that wait for the next unit with a title.
     waiting: Vec<Titled<'n, 'a>>,
@@ -129,27 +148,28 @@ impl<'n, 'a> Planner<'n, 'a> {
         );
     }
 
+    fn titled(&self, node: &'n ExportNode<'a>, depth: usize) -> Titled<'n, 'a> {
+        let text = self.texts.get(&node.node_id).map_or(&[][..], Vec::as_slice);
+        Titled { node, text, depth }
+    }
+
     fn add_nodes(&mut self, nodes: &'n [ExportNode<'a>], path: &mut Vec<&'n ExportNode<'a>>) {
         for node in nodes {
-            let depth = path.len();
-            let title = Titled { node, depth };
-            if node.children.is_empty() {
-                self.add_chapter(title, path);
-                continue;
-            }
-            if depth < 2 && !self.continued.contains(&node.node_id) {
+            let title = self.titled(node, path.len());
+            if self.dividers.contains(&node.node_id) {
                 let containers = std::mem::take(&mut self.waiting);
                 self.units.push(Unit::Divider { containers, title });
                 self.add_pages_at(&AddedPagePosition::AfterDivider {
                     node_id: node.node_id,
                 });
                 if !node.blocks.is_empty() {
-                    self.units.push(Unit::Introduction(Titled { node, depth }));
+                    let introduction = self.titled(node, path.len());
+                    self.units.push(Unit::Introduction(introduction));
                 }
-            } else if node.blocks.is_empty() {
-                self.waiting.push(title);
-            } else {
+            } else if holds_text(node) {
                 self.add_chapter(title, path);
+            } else {
+                self.waiting.push(title);
             }
             path.push(node);
             self.add_nodes(&node.children, path);
@@ -166,7 +186,87 @@ impl<'n, 'a> Planner<'n, 'a> {
     }
 }
 
+/// Whether a node is one of those that a volume prints one after the other. Others only hold them.
+fn holds_text(node: &ExportNode<'_>) -> bool {
+    !node.blocks.is_empty() || node.children.is_empty()
+}
+
+/// How the book opens the nodes of this file.
+struct Openings {
+    dividers: HashSet<NodeId>,
+    /// Whether the contents have titles of containers to set apart.
+    has_containers: bool,
+}
+
+impl Openings {
+    /// `nodes` are the part of the tree that this file holds. What opens them depends on the whole
+    /// tree, because a container stays one when all of its chapters are in another volume.
+    fn new(work: &Work, nodes: &[ExportNode<'_>], continued: &BTreeSet<NodeId>) -> Self {
+        fn collect<'w>(
+            nodes: &[ExportNode<'_>],
+            tree: &HashMap<NodeId, &'w LiteraryNode>,
+            out: &mut Vec<&'w LiteraryNode>,
+        ) {
+            for node in nodes {
+                if holds_text(node) {
+                    out.extend(tree.get(&node.node_id));
+                }
+                collect(&node.children, tree, out);
+            }
+        }
+        let mut in_volume = Vec::new();
+        collect(nodes, &work.node_map(), &mut in_volume);
+        let ancestors = work.ancestor_containers_map();
+        let has_containers = in_volume.iter().any(|node| {
+            !node.children.is_empty() || ancestors.get(&node.id).is_some_and(|a| !a.is_empty())
+        });
+        Self {
+            dividers: volume_openings(&in_volume, &ancestors, continued).divider_ids(),
+            has_containers,
+        }
+    }
+}
+
 impl<'a> DocxBuildCtx<'a> {
+    /// The text of every node in `nodes`. Puts its pictures in the file, before any that the layout
+    /// adds.
+    fn resolve_texts(
+        &mut self,
+        nodes: &[ExportNode<'a>],
+        texts: &mut HashMap<NodeId, NodeText<'a>>,
+    ) -> Result<(), SessionError> {
+        for node in nodes {
+            let text = resolve_export_blocks_with_source(
+                node.node_id,
+                node.blocks,
+                &self.project.image_overrides,
+                self.include_hidden_images,
+                &mut self.hidden_images_omitted,
+            );
+            for (_, block) in &text {
+                self.register_images(block)?;
+            }
+            texts.insert(node.node_id, text);
+            self.resolve_texts(&node.children, texts)?;
+        }
+        Ok(())
+    }
+
+    fn register_images(&mut self, block: &ExportBlock<'a>) -> Result<(), SessionError> {
+        match block {
+            ExportBlock::Image { asset_id, .. } => {
+                self.register_image(asset_id)?;
+            }
+            ExportBlock::BlockQuote(inner) => {
+                for block in inner {
+                    self.register_images(block)?;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
     /// Writes the body as a book and returns what the other parts take from it. `title` is the
     /// title of the file.
     pub(super) fn emit_book(
@@ -191,13 +291,18 @@ impl<'a> DocxBuildCtx<'a> {
             Cow::Borrowed(volume)
         };
 
+        let mut texts = HashMap::new();
+        self.resolve_texts(nodes, &mut texts)?;
+        let continued = if is_whole_work {
+            BTreeSet::new()
+        } else {
+            self.project.containers_continued_in(volume.id)
+        };
+        let openings = Openings::new(self.work, nodes, &continued);
         let mut planner = Planner {
             layout,
-            continued: if is_whole_work {
-                BTreeSet::new()
-            } else {
-                self.project.containers_continued_in(volume.id)
-            },
+            texts: &texts,
+            dividers: openings.dividers,
             units: Vec::new(),
             waiting: Vec::new(),
         };
@@ -217,6 +322,7 @@ impl<'a> DocxBuildCtx<'a> {
             planner.units.push(Unit::EndPage);
         }
         let units = planner.units;
+        let deepest_title = deepest_title_level(&units);
 
         let numbers = self.project.chapter_numbers();
         let edition = {
@@ -237,42 +343,27 @@ impl<'a> DocxBuildCtx<'a> {
                 contents: book.toc.enabled.then(|| Contents {
                     title: book.toc.effective_title(lang).to_string(),
                     style: book.toc.style,
-                    levels: contents_levels(book.toc.depth, &units),
-                    bold_outer_level: book.toc.depth >= 2 && super::has_containers(nodes),
+                    levels: contents_levels(book.toc.depth, deepest_title),
+                    bold_outer_level: book.toc.depth >= 2 && openings.has_containers,
                 }),
+                deepest_title,
                 book,
             }
         };
 
-        let mut parts = MarginParts::default();
-        // The section being written, and where it starts in the body.
-        let mut open: Option<(Section, usize)> = None;
-        for (idx, unit) in units.iter().enumerate() {
-            let after_text = idx
-                .checked_sub(1)
-                .is_some_and(|i| matches!(units[i], Unit::Introduction(_) | Unit::Chapter { .. }));
-            let section = self.section_of(unit, after_text, &edition);
+        let mut sections = BodySections::default();
+        let mut page_end = PageEnd::Page;
+        for unit in &units {
+            let section = self.section_of(unit, page_end, &edition);
             let flows = section.start == SectionStart::SamePage;
-            let stays = flows
-                && open
-                    .as_ref()
-                    .is_some_and(|(current, _)| current.margins == section.margins);
-            if !stays {
-                if let Some((ended, from)) = open.take() {
-                    let props = parts.section_props(self, &ended, &edition)?;
-                    self.end_section(from, &edition.page.sect_pr_xml(&props))?;
-                }
-                open = Some((section, self.body_xml.len()));
-            }
-            self.emit_unit(unit, flows, &units, &edition)?;
+            sections.begin(self, section, &edition)?;
+            self.emit_unit(unit, flows, &units, &mut sections, &edition)?;
+            page_end = match unit {
+                Unit::Introduction(_) | Unit::Chapter { .. } => sections.end_of_text(),
+                _ => PageEnd::Page,
+            };
         }
-        let last_sect_pr_xml = match open {
-            Some((last, _)) => {
-                let props = parts.section_props(self, &last, &edition)?;
-                edition.page.sect_pr_xml(&props)
-            }
-            None => edition.page.sect_pr_xml(&Default::default()),
-        };
+        let (last_sect_pr_xml, margin_parts) = sections.finish(self, &edition)?;
 
         let mut settings = String::new();
         if layout.hyphenate {
@@ -285,21 +376,24 @@ impl<'a> DocxBuildCtx<'a> {
             settings.push_str("<w:updateFields w:val=\"true\"/>\n");
         }
         Ok(BodyFrame {
-            margin_parts: parts.into_parts(),
+            margin_parts,
             styles: Some(BookStyles::new(layout, &edition)),
             settings_xml: build_settings_xml(&settings),
             last_sect_pr_xml,
         })
     }
 
-    /// The section `unit` prints in. `after_text` tells whether a chapter or an introduction comes
-    /// right before it, which a chapter that starts on the same page follows.
-    fn section_of(&self, unit: &Unit<'_, 'a>, after_text: bool, edition: &Edition<'_>) -> Section {
-        let start_of_text = match self.layout.chapter_start {
-            ChapterStart::Recto => SectionStart::Recto,
-            ChapterStart::NextPage => SectionStart::NextPage,
-            ChapterStart::SamePage if after_text => SectionStart::SamePage,
-            ChapterStart::SamePage => SectionStart::Recto,
+    /// The section `unit` prints in. `page_end` is what comes right before it: a chapter that
+    /// starts on the same page goes under text, and on a new page after a plate.
+    fn section_of(&self, unit: &Unit<'_, 'a>, page_end: PageEnd, edition: &Edition<'_>) -> Section {
+        let start_of_text = match (self.layout.chapter_start, page_end) {
+            (ChapterStart::SamePage, PageEnd::Text) => SectionStart::SamePage,
+            (ChapterStart::SamePage, PageEnd::Plate) | (ChapterStart::NextPage, _) => {
+                SectionStart::NextPage
+            }
+            (ChapterStart::SamePage, PageEnd::Page) | (ChapterStart::Recto, _) => {
+                SectionStart::Recto
+            }
         };
         let (start, margins, vertical_align) = match unit {
             Unit::TitlePage | Unit::Divider { .. } | Unit::EndPage => {
@@ -331,9 +425,13 @@ impl<'a> DocxBuildCtx<'a> {
             }
         };
         Section {
+            // One that continues a page does not open it.
+            opens_text: matches!(unit, Unit::Introduction(_) | Unit::Chapter { .. })
+                && start != SectionStart::SamePage,
             start,
             margins,
             vertical_align,
+            bleeds: false,
         }
     }
 
@@ -342,6 +440,7 @@ impl<'a> DocxBuildCtx<'a> {
         unit: &Unit<'_, 'a>,
         flows: bool,
         units: &[Unit<'_, 'a>],
+        sections: &mut BodySections,
         edition: &Edition<'_>,
     ) -> Result<(), SessionError> {
         match unit {
@@ -352,7 +451,7 @@ impl<'a> DocxBuildCtx<'a> {
             },
             Unit::Added(idx) => self.emit_added_page(*idx, edition),
             Unit::Divider { containers, title } => self.emit_divider(containers, title, edition),
-            Unit::Introduction(title) => self.emit_text(title),
+            Unit::Introduction(title) => self.emit_text(title, sections, edition),
             Unit::Chapter {
                 containers, title, ..
             } => {
@@ -362,97 +461,26 @@ impl<'a> DocxBuildCtx<'a> {
                     chapter_space(self.layout).0
                 };
                 self.emit_chapter_opening(containers, title, space_above, edition)?;
-                self.emit_text(title)
+                self.emit_text(title, sections, edition)
             }
             Unit::EndPage => self.emit_end_page(edition),
         }
     }
+}
 
-    /// The blocks of a node.
-    fn emit_text(&mut self, title: &Titled<'_, 'a>) -> Result<(), SessionError> {
-        let node = title.node;
-        let resolved = resolve_export_blocks_with_source(
-            node.node_id,
-            node.blocks,
-            &self.project.image_overrides,
-            self.include_hidden_images,
-            &mut self.hidden_images_omitted,
-        );
-        let kept = self.layout.keep_with_next_blocks.get(&node.node_id);
-        // Print starts these paragraphs flush: the first one, and any after a heading or a scene
-        // break.
-        let mut opens_text = true;
-        for (source, block) in &resolved {
-            let has_caption_below = matches!(node.blocks[source.start], Block::Image { .. })
-                && source.len() == 1
-                && matches!(
-                    image_source_caption(node.blocks, source.start),
-                    Some(Caption::Paired(_))
-                );
-            let flow = BlockFlow {
-                keep_next: has_caption_below
-                    || kept.is_some_and(|kept| kept.range(source.clone()).next().is_some()),
-                no_indent: opens_text,
-            };
-            self.emit_block(block, title.depth + 1, false, flow)?;
-            opens_text = match block {
-                ExportBlock::Heading { .. } | ExportBlock::SceneBreak => true,
-                ExportBlock::Paragraph { content, .. }
-                    if !has_visible_text(&inlines_plain_text(content)) =>
-                {
-                    opens_text
-                }
-                _ => false,
-            };
-        }
-        Ok(())
-    }
-
-    /// Ends the section that starts at `from` in the body. Word reads the properties of a section
-    /// from its last paragraph.
-    fn end_section(&mut self, from: usize, sect_pr: &str) -> Result<(), SessionError> {
-        const P_PR_END: &str = "</w:pPr>";
-        let written = &self.body_xml[from..];
-        let last_p_pr = written
-            .trim_end()
-            .ends_with("</w:p>")
-            .then(|| written.rfind(P_PR_END))
-            .flatten();
-        let sect_pr = sect_pr.trim_end();
-        match last_p_pr {
-            Some(at) => {
-                self.body_xml.insert_str(from + at, sect_pr);
-                self.charge_bytes(sect_pr.len())
-            }
-            // A table, or nothing at all, has no paragraph to hold them.
-            None => {
-                self.emit_generated(
-                    &Generated {
-                        style: styles::PAGE_BREAK,
-                        ..Generated::default()
-                    },
-                    "",
-                )?;
-                self.end_section(from, sect_pr)
-            }
-        }
-    }
+fn deepest_title_level(units: &[Unit<'_, '_>]) -> u8 {
+    let levels = units.iter().filter_map(|unit| match unit {
+        Unit::Divider { title, .. } | Unit::Chapter { title, .. } => Some(title.level()),
+        _ => None,
+    });
+    levels.max().unwrap_or(1)
 }
 
 /// How deep the contents go. Print counts every chapter as level 3 at most, so contents of full
-/// depth reach the deepest one here.
-fn contents_levels(depth: u8, units: &[Unit<'_, '_>]) -> u8 {
-    let depth = depth.clamp(1, 3);
-    if depth < 3 {
-        return depth;
+/// depth reach the deepest title here.
+fn contents_levels(depth: u8, deepest_title: u8) -> u8 {
+    match depth.clamp(1, 3) {
+        3 => deepest_title.max(3),
+        depth => depth,
     }
-    let deepest = units
-        .iter()
-        .filter_map(|unit| match unit {
-            Unit::Chapter { title, .. } => Some(title.depth + 1),
-            _ => None,
-        })
-        .max()
-        .unwrap_or(1);
-    (deepest as u8).clamp(3, MAX_CONTENTS_LEVELS)
 }

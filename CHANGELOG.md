@@ -58,6 +58,10 @@ into the release tag, which is where the GitHub release notes come from.
 - **Word import warns about every picture that it cannot find.** One with a broken link inside the file, or
   with no link at all, was left out in silence. One that the file keeps in two forms is reported only when
   neither form has it. The warning about a missing footnote or endnote now comes in your language.
+- **Subheadings in the introduction of a nested part keep their level.** They came back too deep from a Word
+  file that Quire exported.
+- **Word export refuses a book with more pictures than Quire reads back.** One file holds at most 16,384. The
+  pictures past the limit were missing when you opened the file again. Export one volume at a time instead.
 - **A line of ornaments that you typed as text stays text.** With wide gaps between the ornaments, it came
   back from a Word or EPUB export as a scene break. In any Word or EPUB file, one with a ruby reading or a
   footnote now stays in the book with both, also beside the heading that names its chapter.

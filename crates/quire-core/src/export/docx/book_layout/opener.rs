@@ -2,14 +2,15 @@
 
 use std::fmt::Write as _;
 
-use super::super::{DocxBuildCtx, MM_TO_EMU, PageSetup, push_xml_text, structural_style_id};
+use super::super::{DocxBuildCtx, ExportNode, PageSetup, push_xml_text, structural_style_id};
+use super::artwork::{Art, Ornament};
 use super::styles::{self, COLLAPSED_LINE, Generated, RunLook, Space, chapter_space};
 use super::{Edition, Titled, twips};
 use crate::error::SessionError;
-use crate::images::{ImageRole, body_width_mm, fit_contain_f64};
+use crate::images::ImageRole;
 use crate::model::bounds::BOUNDS;
 use crate::model::{
-    AssetId, ChapterHeadingOrnamentPosition, LayoutSpec, NodeId, PageOrnamentSpec, TitleOrnament,
+    ChapterHeadingOrnamentPosition, LayoutSpec, NodeId, NodeKind, PageOrnamentSpec,
 };
 use crate::typeset::markup::{
     chapter_label, divider_title_size_pt, heading_gap_mm, heading_prints_rule,
@@ -25,11 +26,7 @@ const PAGE_WORDS_TOP: f64 = 0.28;
 
 /// One line of a stack, from top to bottom.
 pub(super) enum StackPart<'n, 'a> {
-    Art {
-        asset: &'a AssetId,
-        height_mm: f64,
-        opacity: Option<f64>,
-    },
+    Art(Art),
     Label(String),
     /// The title of a container.
     Container(&'n Titled<'n, 'a>),
@@ -58,16 +55,12 @@ pub(super) struct StackSpace {
 /// them, as faint as it prints, because each word processor places floating art its own way.
 pub(super) fn with_ornament<'n, 'a>(
     words: Vec<StackPart<'n, 'a>>,
-    ornament: Option<TitleOrnament<'a>>,
+    ornament: Option<Ornament>,
 ) -> Vec<StackPart<'n, 'a>> {
     let Some(ornament) = ornament else {
         return words;
     };
-    let art = StackPart::Art {
-        asset: ornament.asset,
-        height_mm: ornament.height_mm,
-        opacity: ornament.fade(),
-    };
+    let art = StackPart::Art(ornament.art);
     let mut stack = words;
     match ornament.position {
         ChapterHeadingOrnamentPosition::Below => stack.push(art),
@@ -80,6 +73,17 @@ pub(super) fn with_ornament<'n, 'a>(
 
 pub(super) fn page_gap(spec: &PageOrnamentSpec) -> u32 {
     twips(BOUNDS.page_ornament.gap_mm.clamp(spec.gap_mm))
+}
+
+/// The style of a title on a page of its own. A container whose chapters are all in another volume
+/// is a chapter in this file, so its style brings it back as one.
+fn divider_style_id(node: &ExportNode<'_>) -> &'static str {
+    match node.kind {
+        _ if !node.children.is_empty() => structural_style_id(node),
+        NodeKind::FrontMatter => styles::FRONT_MATTER_DIVIDER,
+        NodeKind::BackMatter => styles::BACK_MATTER_DIVIDER,
+        _ => styles::CHAPTER_DIVIDER,
+    }
 }
 
 /// The bookmark a contents entry finds the title of `id` by.
@@ -102,18 +106,23 @@ impl<'a> DocxBuildCtx<'a> {
             .chain([divider])
             .map(StackPart::Container)
             .collect();
-        let stack = if let Some(asset) = layout.divider_page_assets.get(&divider.node.node_id) {
+        let id = divider.node.node_id;
+        let art = match layout.divider_page_assets.get(&id) {
+            Some(asset) => {
+                let height_mm = self.body_h_mm * 0.7;
+                self.layout_art(ImageRole::DividerPage, asset, Some(id), height_mm)?
+            }
+            None => None,
+        };
+        let stack = if let Some(art) = art {
             // The page prints this art alone. The title stays under it, because the file is the
             // manuscript too.
-            let mut stack = vec![StackPart::Art {
-                asset,
-                height_mm: self.body_h_mm * 0.7,
-                opacity: None,
-            }];
+            let mut stack = vec![StackPart::Art(art)];
             stack.extend(words);
             stack
         } else {
-            let mut stack = with_ornament(words, spec.ornament(ImageRole::DividerOrnament));
+            let ornament = self.ornament(spec.ornament(ImageRole::DividerOrnament))?;
+            let mut stack = with_ornament(words, ornament);
             if spec.show_rule {
                 stack.push(StackPart::Rule {
                     length_mm: PAGE_RULE_MM,
@@ -134,7 +143,7 @@ impl<'a> DocxBuildCtx<'a> {
         let art: f64 = stack
             .iter()
             .map(|part| match part {
-                StackPart::Art { height_mm, .. } => *height_mm,
+                StackPart::Art(art) => art.height_mm,
                 _ => 0.0,
             })
             .sum();
@@ -161,7 +170,7 @@ impl<'a> DocxBuildCtx<'a> {
         } else {
             StackPart::Container(chapter)
         });
-        let ornament = layout.heading_ornament();
+        let ornament = self.ornament(layout.heading_ornament())?;
         let rule = heading_prints_rule(layout, ornament.as_ref().map(|o| o.position));
         let mut stack = with_ornament(words, ornament);
         if rule {
@@ -195,11 +204,7 @@ impl<'a> DocxBuildCtx<'a> {
                 after: Some(after),
             };
             match part {
-                StackPart::Art {
-                    asset,
-                    height_mm,
-                    opacity,
-                } => self.emit_art(asset, *height_mm, *opacity, own)?,
+                StackPart::Art(art) => self.emit_art(*art, own)?,
                 StackPart::Label(text) => self.emit_generated(
                     &Generated {
                         style: styles::LABEL,
@@ -214,7 +219,8 @@ impl<'a> DocxBuildCtx<'a> {
                     } else {
                         RunLook::sized(divider_title_size_pt(title.depth + 1))
                     };
-                    self.emit_title(title, styles::UNTITLED_DIVIDER, own, &look, edition)?;
+                    let styles = (divider_style_id(title.node), styles::UNTITLED_DIVIDER);
+                    self.emit_title(title, styles, own, &look, edition)?;
                 }
                 StackPart::Chapter(title) => {
                     // A space the style already sets stays there, where one edit moves every
@@ -225,7 +231,8 @@ impl<'a> DocxBuildCtx<'a> {
                         after: Some(after).filter(|a| *a != style_after),
                     };
                     let look = RunLook::default();
-                    self.emit_title(title, styles::UNTITLED_CHAPTER, own, &look, edition)?;
+                    let styles = (structural_style_id(title.node), styles::UNTITLED_CHAPTER);
+                    self.emit_title(title, styles, own, &look, edition)?;
                 }
                 StackPart::Words {
                     style,
@@ -260,11 +267,11 @@ impl<'a> DocxBuildCtx<'a> {
     }
 
     /// The title paragraph of a node, which brings the node back on import. A node without a title
-    /// keeps an empty one and prints its fallback title in `untitled_style`.
+    /// keeps an empty one and prints its fallback title in the second style.
     fn emit_title(
         &mut self,
         title: &Titled<'_, 'a>,
-        untitled_style: &'static str,
+        (style, untitled_style): (&'static str, &'static str),
         space: Space,
         look: &RunLook,
         edition: &Edition<'_>,
@@ -273,11 +280,7 @@ impl<'a> DocxBuildCtx<'a> {
         let is_untitled = node.title.trim().is_empty();
         let outline_level = title.depth.min(8);
         let before = self.body_xml.len();
-        let _ = write!(
-            self.body_xml,
-            "<w:p><w:pPr><w:pStyle w:val=\"{}\"/>",
-            structural_style_id(node)
-        );
+        let _ = write!(self.body_xml, "<w:p><w:pPr><w:pStyle w:val=\"{style}\"/>");
         if self.is_rtl {
             self.body_xml.push_str("<w:bidi/>");
         }
@@ -332,36 +335,6 @@ impl<'a> DocxBuildCtx<'a> {
         let id = self.alloc_docpr_id();
         format!(
             "<w:bookmarkStart w:id=\"{id}\" w:name=\"{name}\"/>{runs}<w:bookmarkEnd w:id=\"{id}\"/>"
-        )
-    }
-
-    /// Art as wide as the text at most, in a paragraph of its own. Nothing when the image is not
-    /// one that a `.docx` can hold.
-    pub(super) fn emit_art(
-        &mut self,
-        asset: &AssetId,
-        height_mm: f64,
-        opacity: Option<f64>,
-        space: Space,
-    ) -> Result<(), SessionError> {
-        // Art comes from the book or from the pictures the user added to it, as in print.
-        let stored = self.work.assets.get(asset);
-        let stored = stored.or_else(|| self.project.custom_assets.get(asset));
-        let Some(idx) = self.register_asset(asset, stored)? else {
-            return Ok(());
-        };
-        let (w, h) = (self.media[idx].width_emu, self.media[idx].height_emu);
-        let (w_mm, h_mm) =
-            fit_contain_f64(w as f64, h as f64, body_width_mm(self.layout), height_mm);
-        let emu = |mm: f64| (mm * MM_TO_EMU).round().max(1.0) as i64;
-        let drawing = self.inline_drawing_xml(idx, emu(w_mm), emu(h_mm), "", opacity);
-        self.emit_generated_runs(
-            &Generated {
-                style: styles::ART,
-                space,
-                ..Generated::default()
-            },
-            &format!("<w:r>{drawing}</w:r>"),
         )
     }
 }

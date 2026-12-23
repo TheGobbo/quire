@@ -339,6 +339,8 @@ pub(crate) enum ExportBlock<'a> {
         asset_id: &'a AssetId,
         alt: &'a str,
         caption: Option<String>,
+        /// Whether the next block is the paragraph that captions the image.
+        caption_follows: bool,
     },
     Preformatted {
         content: &'a [Inline],
@@ -500,8 +502,9 @@ fn resolve_export_blocks_inner<'a>(
                         Some(s) => s.resolve_caption(source),
                         None => source,
                     };
+                    // Unchanged, a paired caption is written next, as itself.
+                    let caption_follows = matches!(resolved, Some(Caption::Paired(_)));
                     let caption = match resolved {
-                        // Unchanged: the paragraph is written next, as itself.
                         Some(Caption::Paired(_)) => None,
                         other => {
                             consumed_caption = matches!(source, Some(Caption::Paired(_)));
@@ -517,6 +520,7 @@ fn resolve_export_blocks_inner<'a>(
                             asset_id,
                             alt,
                             caption,
+                            caption_follows,
                         },
                     ));
                 }

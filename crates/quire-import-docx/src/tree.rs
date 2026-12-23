@@ -262,18 +262,48 @@ fn default_quire_leaf_level(has_containers: bool) -> u8 {
     if has_containers { 2 } else { 1 }
 }
 
-fn effective_docx_heading_level(p: &ParsedParagraph, has_containers: bool) -> Option<u8> {
-    p.heading_level.or_else(|| match p.quire_style {
-        Some(QuireStyle::Container(_)) => {
-            Some(p.direct_outline_lvl.map_or(1, |o| o.saturating_add(1)))
+/// Reads the heading level of each paragraph of a document in turn, as Word counts them.
+struct HeadingLevels {
+    has_containers: bool,
+    /// The level of the title that the text is under.
+    title: u8,
+}
+
+impl HeadingLevels {
+    fn of(items: &[ParsedItem]) -> Self {
+        let has_containers = items.iter().any(|it| {
+            matches!(
+                it,
+                ParsedItem::Paragraph(p) if matches!(p.quire_style, Some(QuireStyle::Container(_)))
+            )
+        });
+        Self {
+            has_containers,
+            title: 1,
         }
-        Some(QuireStyle::Leaf(_)) => Some(p.direct_outline_lvl.map_or_else(
-            || default_quire_leaf_level(has_containers),
-            |o| o.saturating_add(1),
-        )),
-        Some(QuireStyle::Subheading(lvl)) => Some(lvl),
-        _ => None,
-    })
+    }
+
+    fn next(&mut self, p: &ParsedParagraph) -> Option<u8> {
+        if let Some(level) = p.heading_level {
+            self.title = self.title.min(level);
+            return Some(level);
+        }
+        let title = match p.quire_style? {
+            QuireStyle::Container(_) => p.direct_outline_lvl.map_or(1, |o| o.saturating_add(1)),
+            QuireStyle::Leaf(_) => p.direct_outline_lvl.map_or_else(
+                || default_quire_leaf_level(self.has_containers),
+                |o| o.saturating_add(1),
+            ),
+            // A Quire subheading has its level inside its chapter: the first one is level 2, however
+            // deep the chapter is.
+            QuireStyle::Subheading(level) => {
+                return Some(self.title.saturating_add(level.saturating_sub(1)));
+            }
+            _ => return None,
+        };
+        self.title = title;
+        Some(title)
+    }
 }
 
 /// Converts standard OOXML items into [`OutlineItem`]s and delegates to `build_outline_tree`.
@@ -320,19 +350,14 @@ fn build_standard_heading_tree(
         }
     }
 
-    let has_containers = items.iter().any(|it| {
-        matches!(
-            it,
-            ParsedItem::Paragraph(p) if matches!(p.quire_style, Some(QuireStyle::Container(_)))
-        )
-    });
+    let mut levels = HeadingLevels::of(&items);
     let mut outline = Vec::with_capacity(items.len());
     let mut acc = BlockAccumulator::default();
 
     for item in items {
         match item {
             ParsedItem::Paragraph(p) => {
-                if let Some(level) = effective_docx_heading_level(&p, has_containers) {
+                if let Some(level) = levels.next(&p) {
                     acc.drain_into_outline(&mut outline);
                     let footnotes = extract_footnotes(&p.inlines);
                     outline.push(OutlineItem::Heading {
@@ -374,6 +399,7 @@ fn build_standard_heading_tree(
 fn build_quire_style_tree(items: Vec<ParsedItem>, fallback_title: &str) -> OutlineTreeResult {
     struct OpenContainer {
         depth: u8,
+        heading_level: u8,
         node: LiteraryNode,
     }
     struct ActiveLeaf {
@@ -459,6 +485,15 @@ fn build_quire_style_tree(items: Vec<ParsedItem>, fallback_title: &str) -> Outli
             }
         }
 
+        /// The heading level of the title that the text comes under.
+        fn title_level(&self) -> u8 {
+            self.active_leaf
+                .as_ref()
+                .map(|leaf| leaf.chapter_heading_level)
+                .or(self.stack.last().map(|container| container.heading_level))
+                .unwrap_or(1)
+        }
+
         fn target_acc(&mut self) -> &mut BlockAccumulator {
             self.active_leaf
                 .as_mut()
@@ -513,17 +548,13 @@ fn build_quire_style_tree(items: Vec<ParsedItem>, fallback_title: &str) -> Outli
             toc: None,
         },
     };
-    let has_containers = items.iter().any(|it| {
-        matches!(
-            it,
-            ParsedItem::Paragraph(p) if matches!(p.quire_style, Some(QuireStyle::Container(_)))
-        )
-    });
+    let mut levels = HeadingLevels::of(&items);
 
     for item in items {
         match item {
             ParsedItem::Paragraph(p) => {
-                if let Some(lvl) = effective_docx_heading_level(&p, has_containers) {
+                let level = levels.next(&p);
+                if let Some(lvl) = level {
                     let idx = (lvl.clamp(1, 6) - 1) as usize;
                     st.decision.heading_counts[idx] =
                         st.decision.heading_counts[idx].saturating_add(1);
@@ -539,6 +570,7 @@ fn build_quire_style_tree(items: Vec<ParsedItem>, fallback_title: &str) -> Outli
                         st.decision.untitled_parts += usize::from(p.plain.is_empty());
                         st.stack.push(OpenContainer {
                             depth,
+                            heading_level: level.unwrap_or(1),
                             node: LiteraryNode {
                                 id: NodeId(0),
                                 kind,
@@ -559,11 +591,7 @@ fn build_quire_style_tree(items: Vec<ParsedItem>, fallback_title: &str) -> Outli
                         st.flush_pending_prose();
                         let depth = p.direct_outline_lvl.unwrap_or_else(|| rank_depth(kind));
                         st.pop_to_depth(depth);
-                        let ch_lvl = p.direct_outline_lvl.map_or_else(
-                            || default_quire_leaf_level(has_containers),
-                            |o| o.saturating_add(1),
-                        );
-                        st.open_leaf(kind, p.plain, ch_lvl, &p.inlines);
+                        st.open_leaf(kind, p.plain, level.unwrap_or(1), &p.inlines);
                     }
                     Some(QuireStyle::Subheading(lvl)) => {
                         st.target_acc().push_paragraph(p, Some(lvl));
@@ -593,10 +621,7 @@ fn build_quire_style_tree(items: Vec<ParsedItem>, fallback_title: &str) -> Outli
                                 continue;
                             }
                         }
-                        let base = st
-                            .active_leaf
-                            .as_ref()
-                            .map_or(1, |l| l.chapter_heading_level);
+                        let base = st.title_level();
                         let sub = p
                             .heading_level
                             .map(|lvl| (lvl.saturating_sub(base) + 1).clamp(2, 6));

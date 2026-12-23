@@ -14,7 +14,7 @@ use quire_core::importer::zip_io::{
     ZipBudget, ZipIndex, parent_dir, percent_decode, read_zip_string,
 };
 use quire_core::importer::{ImportError, ImportStructureReason};
-use quire_core::policy::MAX_NESTING_DEPTH;
+use quire_core::policy::{MAX_DOCX_RELATIONSHIPS, MAX_NESTING_DEPTH};
 
 use crate::styles::{MAX_STYLE_ID_BYTES, StyleSheet};
 
@@ -22,8 +22,6 @@ use crate::styles::{MAX_STYLE_ID_BYTES, StyleSheet};
 /// Strictly larger than `MAX_IMPORT_PATH_BYTES` (2048) so oversized OPC target paths still
 /// trigger `resolve_opc_target`'s explicit path-limit error.
 pub(crate) const MAX_ATTR_VALUE_BYTES: usize = 4_096;
-/// Maximum relationships parsed per OPC `.rels` part (`L8`).
-const MAX_RELS: usize = 16_384;
 /// Longest relationship ID kept, in UTF-8 bytes (`L5`/`L8`).
 const MAX_REL_ID_BYTES: usize = 256;
 /// Maximum `[Content_Types].xml` entries retained (`L8`).
@@ -488,7 +486,7 @@ fn record_relationship(e: &BytesStart<'_>, map: &mut RelMap) -> Result<(), Impor
     let Some(id) = attr_id(e, b"Id", MAX_REL_ID_BYTES)? else {
         return Ok(());
     };
-    if !map.by_id.contains_key(&id) && map.by_id.len() >= MAX_RELS {
+    if !map.by_id.contains_key(&id) && map.by_id.len() >= MAX_DOCX_RELATIONSHIPS {
         return Ok(());
     }
     let Some(written) = raw_attr(e, b"Target")? else {
@@ -850,6 +848,10 @@ pub(crate) fn header_footer_has_content(
                 content_budget.add_xml_element()?;
                 match local_name(e.name().into_inner()) {
                     _ if generated.is_some() => {}
+                    // What the paragraph was before a tracked change says nothing of its style now.
+                    b"pPrChange" => {
+                        skip_subtree(&mut reader, &mut depth, part_path, content_budget)?;
+                    }
                     b"p" => para_depth = depth,
                     b"t" => in_text = true,
                     b"pStyle" if names_generated_paragraph(&e, styles)? => {

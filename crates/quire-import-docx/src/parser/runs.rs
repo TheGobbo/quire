@@ -14,10 +14,11 @@ use quire_core::model::{Block, Inline};
 use quire_core::policy::MAX_NESTING_DEPTH;
 
 use super::fields::{
-    ActiveField, FieldKind, MAX_FIELD_INSTR_BYTES, classify_field_instr, count_field,
-    field_in_instruction, field_suppresses_output, flush_unterminated_fields, handle_fld_char,
+    ActiveField, FieldKind, classify_field_instr, count_field, field_in_instruction,
+    field_suppresses_output, flush_unterminated_fields, handle_fld_char, push_instr,
 };
 use super::media::{parse_drawing, parse_pict};
+use super::paragraph::skip_generated_runs;
 use super::{DocxParseContext, DocxStats, RunParserEnv};
 use crate::opc::{
     RelTarget, attr_id, attr_value, decode_xml_ref, local_name, rel_id, skip_subtree,
@@ -239,12 +240,8 @@ pub(super) fn parse_run<R: Read + std::io::Seek>(
             Ok(Event::Text(e)) => {
                 let t = e.as_ref();
                 if in_instr_text && field_in_instruction(&ctx.field_stack) {
-                    if let Some(top) = ctx.field_stack.last_mut()
-                        && top.instr.len() < MAX_FIELD_INSTR_BYTES
-                    {
-                        let rem = MAX_FIELD_INSTR_BYTES.saturating_sub(top.instr.len());
-                        let take: String = t.chars().take(rem).collect();
-                        top.instr.push_str(&take);
+                    if let Some(top) = ctx.field_stack.last_mut() {
+                        push_instr(&mut top.instr, t);
                     }
                 } else if in_text && !field_suppresses_output(&ctx.field_stack) {
                     raw_pieces.push(RunPiece::Text(t.to_string()));
@@ -253,10 +250,8 @@ pub(super) fn parse_run<R: Read + std::io::Seek>(
             Ok(Event::GeneralRef(e)) => {
                 if let Some(decoded) = decode_xml_ref(&e) {
                     if in_instr_text && field_in_instruction(&ctx.field_stack) {
-                        if let Some(top) = ctx.field_stack.last_mut()
-                            && top.instr.len() < MAX_FIELD_INSTR_BYTES
-                        {
-                            top.instr.push_str(&decoded);
+                        if let Some(top) = ctx.field_stack.last_mut() {
+                            push_instr(&mut top.instr, &decoded);
                         }
                     } else if in_text && !field_suppresses_output(&ctx.field_stack) {
                         raw_pieces.push(RunPiece::Text(decoded));
@@ -512,6 +507,7 @@ pub(super) fn extract_omath_text(
 
 /// Lightweight inline-only paragraph parser used by `notes.rs` for `word/footnotes.xml` and
 /// `word/endnotes.xml` (strips leading `w:footnoteRef` / `w:endnoteRef` markers automatically).
+/// `None` for a paragraph that a book layout generated, which holds nothing of the manuscript.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn parse_paragraph_inlines_in_note(
     reader: &mut Reader<&[u8]>,
@@ -521,7 +517,7 @@ pub(crate) fn parse_paragraph_inlines_in_note(
     content_budget: &mut ImportContentBudget,
     warnings: &mut ImportWarningLog,
     stats: &mut DocxStats,
-) -> Result<Vec<Inline>, ImportError> {
+) -> Result<Option<Vec<Inline>>, ImportError> {
     let para_depth = *depth;
     let mut style_id: Option<String> = None;
     let mut in_p_pr = false;
@@ -729,10 +725,8 @@ pub(crate) fn parse_paragraph_inlines_in_note(
             Ok(Event::Text(e)) => {
                 let t = e.as_ref();
                 if in_instr && field_in_instruction(&field_stack) {
-                    if let Some(top) = field_stack.last_mut()
-                        && top.instr.len() < MAX_FIELD_INSTR_BYTES
-                    {
-                        top.instr.push_str(t);
+                    if let Some(top) = field_stack.last_mut() {
+                        push_instr(&mut top.instr, t);
                     }
                 } else if in_t && !field_suppresses_output(&field_stack) {
                     run_text.push_str(t);
@@ -751,6 +745,18 @@ pub(crate) fn parse_paragraph_inlines_in_note(
                 let loc = local_name(e.name().into_inner());
                 if in_p_pr && loc == b"pPr" && *depth == para_depth {
                     in_p_pr = false;
+                    if (style_id.as_deref()).is_some_and(|id| env.styles.is_generated(id)) {
+                        skip_generated_runs(
+                            reader,
+                            depth,
+                            para_depth,
+                            part_path,
+                            content_budget,
+                            &mut field_stack,
+                            stats,
+                        )?;
+                        return Ok(None);
+                    }
                 } else if in_r_pr && loc == b"rPr" {
                     in_r_pr = false;
                 } else if in_r && loc == b"r" {
@@ -787,7 +793,7 @@ pub(crate) fn parse_paragraph_inlines_in_note(
         let plain = inlines_plain_text(&cleaned);
         content_budget.add_text_words(&plain)?;
     }
-    Ok(cleaned)
+    Ok(Some(cleaned))
 }
 
 fn map_word_symbol(font: &str, hex_code: &str) -> Option<char> {

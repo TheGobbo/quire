@@ -1028,6 +1028,17 @@ pub fn resolve_asset<'a>(
     work_assets.get(id).or_else(|| extra_assets.get(id))
 }
 
+/// The file with this ID when it can print, or the reason why it cannot.
+pub(crate) fn printable_asset<'a>(
+    id: &AssetId,
+    work_assets: &'a AssetStore,
+    extra_assets: &'a AssetStore,
+) -> Result<(&'a Asset, ImageIntrinsicDims), &'a str> {
+    let asset =
+        resolve_asset(id, work_assets, extra_assets).ok_or("missing from project assets")?;
+    Ok((asset, asset.cached_intrinsic_dims()?))
+}
+
 /// Whether the typesetter can print the file with this ID. Page artwork without one falls back to
 /// the words of its page.
 pub(crate) fn asset_loads(
@@ -1035,8 +1046,7 @@ pub(crate) fn asset_loads(
     work_assets: &AssetStore,
     extra_assets: &AssetStore,
 ) -> bool {
-    resolve_asset(id, work_assets, extra_assets)
-        .is_some_and(|asset| asset.cached_intrinsic_dims().is_ok())
+    printable_asset(id, work_assets, extra_assets).is_ok()
 }
 
 /// Maximum length of the type or subtype token in a sanitized MIME essence.

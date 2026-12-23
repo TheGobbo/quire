@@ -232,6 +232,14 @@ pub const MAX_ARCHIVE_TOTAL_BYTES: usize = 256 * 1024 * 1024;
 /// 20,000 keeps 4x headroom while bounding central-directory scans against ZIP entry bombs.
 pub const MAX_IMPORT_ZIP_ENTRIES: usize = 20_000;
 
+/// Maximum relationships of one part in a `.docx` package. An export with more is refused, because
+/// an import reads no further and would report the pictures past the limit as missing.
+///
+/// Calibration: each distinct picture, header and footer takes one, and the large serials that
+/// `MAX_IMPORT_ZIP_ENTRIES` is measured on hold up to about 5,000 files in all. 16,384 keeps 3x
+/// headroom while bounding the map that an import builds from a hostile file.
+pub const MAX_DOCX_RELATIONSHIPS: usize = 16_384;
+
 /// Maximum central-directory entries inspected in an illustration batch-replacement ZIP.
 ///
 /// Calibration: bulk illustration batches accept at most 500 image files (`MAX_BATCH_FILES`),

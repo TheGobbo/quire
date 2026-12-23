@@ -507,6 +507,7 @@ impl<'a> EpubBuildCtx<'a> {
                 asset_id,
                 alt,
                 caption,
+                ..
             } => {
                 let Some(fname) = self.register_image(asset_id)? else {
                     return Ok(());

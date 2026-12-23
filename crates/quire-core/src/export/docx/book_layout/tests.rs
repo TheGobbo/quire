@@ -2,11 +2,12 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use image::ImageFormat;
 
+use super::super::export_docx_with_budget;
+use super::super::style_names::GENERATED_STYLE_PREFIX;
 use super::super::tests::{
     W, assert_strict_ppr_order, export_parts_with, flat_and_nested_books, make_rgb_image, node,
     part, style, text, w_child, w_val,
 };
-use super::super::{GENERATED_STYLE_PREFIX, export_docx_with_budget};
 use crate::error::SessionError;
 use crate::export::{ExportManuscriptArgs, ExportManuscriptFormat, ExportScope};
 use crate::model::{
@@ -15,6 +16,10 @@ use crate::model::{
     PageArtworkFraming, PageDirection, PageNumberPosition, Project, RunningHeadRecto, TextCase,
     TextDirection, Work,
 };
+
+mod art;
+mod openings;
+mod plates;
 
 const R: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 
@@ -131,6 +136,21 @@ fn plain_book() -> Project {
         tree: vec![node(1, NodeKind::Part, Vec::new(), chapters)],
         ..Default::default()
     })
+}
+
+/// One chapter of `blocks` whose title has this level, with the contents at full depth.
+fn book_with_a_chapter_at(level: usize, blocks: Vec<Block>) -> Project {
+    let mut tree = node(level as u32, NodeKind::Chapter, blocks, Vec::new());
+    for id in (1..level as u32).rev() {
+        tree = node(id, NodeKind::Part, Vec::new(), vec![tree]);
+    }
+    let mut project = Project::from_work(Work {
+        tree: vec![tree],
+        ..Default::default()
+    });
+    project.volumes[0].toc.enabled = true;
+    project.volumes[0].toc.depth = 3;
+    project
 }
 
 fn w_all<'a, 'i>(xml: Node<'a, 'i>, tag: &'static str) -> impl Iterator<Item = Node<'a, 'i>> {
@@ -297,8 +317,9 @@ fn a_clean_file_holds_nothing_of_the_book_layout() {
     }
 }
 
-#[test]
-fn every_layout_writes_a_package_in_schema_order_with_no_loose_ends() {
+/// The parts of a file refer only to what it holds, and their elements stand in the order of the
+/// schema.
+fn assert_well_formed(parts: &Parts) {
     const SECT_PR: [&str; 10] = [
         "headerReference",
         "footerReference",
@@ -328,83 +349,88 @@ fn every_layout_writes_a_package_in_schema_order_with_no_loose_ends() {
         "rtl",
         "lang",
     ];
+    let styles = part(parts, "word/styles.xml");
+    let defined: HashSet<&str> = w_all(styles.root_element(), "style")
+        .filter_map(|n| n.attribute((W, "styleId")))
+        .collect();
+    let settings = part(parts, "word/settings.xml");
+    assert_order(
+        settings.root_element(),
+        &[
+            "mirrorMargins",
+            "autoHyphenation",
+            "evenAndOddHeaders",
+            "updateFields",
+        ],
+        "settings",
+    );
+    let written = ["word/document.xml", "word/styles.xml"].map(str::to_string);
+    let margins = parts
+        .keys()
+        .filter(|n| n.starts_with("word/header") || n.starts_with("word/footer"));
+    for name in written.iter().chain(margins) {
+        assert_strict_ppr_order(std::str::from_utf8(&parts[name]).expect("UTF-8"), name);
+        let xml = part(parts, name);
+        let root = xml.root_element();
+        for props in w_all(root, "rPr") {
+            assert_order(props, &R_PR, name);
+        }
+        for used in w_all(root, "pStyle").chain(w_all(root, "basedOn")) {
+            let id = used.attribute((W, "val")).expect("style ID");
+            assert!(defined.contains(id), "{name}: {id} is not defined");
+        }
+        let mut open_fields = 0;
+        for mark in w_all(root, "fldChar") {
+            match mark.attribute((W, "fldCharType")) {
+                Some("begin") => open_fields += 1,
+                Some("end") => open_fields -= 1,
+                _ => assert!(open_fields > 0, "{name}"),
+            }
+            assert!((0..=2).contains(&open_fields), "{name}");
+        }
+        assert_eq!(open_fields, 0, "{name}");
+    }
+
+    let document = part(parts, "word/document.xml");
+    let root = document.root_element();
+    for (content, props) in sections(&document) {
+        assert!(!content.is_empty(), "a section with no paragraph");
+        assert_order(props, &SECT_PR, "sectPr");
+        assert_eq!(
+            props
+                .children()
+                .filter(|n| n.has_tag_name((W, "type")))
+                .count(),
+            1
+        );
+        let opens_blank = w_child(props, "titlePg").is_some();
+        for kind in ["headerReference", "footerReference"] {
+            margin_part(parts, props, kind, "default");
+            if opens_blank {
+                margin_part(parts, props, kind, "first");
+            }
+        }
+    }
+    let marks: Vec<Node<'_, '_>> = w_all(root, "bookmarkStart").collect();
+    for attribute in ["id", "name"] {
+        let distinct: HashSet<_> = marks.iter().map(|n| n.attribute((W, attribute))).collect();
+        assert_eq!(distinct.len(), marks.len(), "bookmark {attribute}s");
+    }
+    assert_eq!(w_all(root, "bookmarkEnd").count(), marks.len());
+    let names: HashSet<_> = marks.iter().map(|n| n.attribute((W, "name"))).collect();
+    for link in w_all(root, "hyperlink") {
+        let anchor = link.attribute((W, "anchor"));
+        assert!(names.contains(&anchor), "{anchor:?} leads nowhere");
+    }
+}
+
+#[test]
+fn every_layout_writes_a_package_in_schema_order_with_no_loose_ends() {
     for project in dressed_books().iter().flat_map(layout_variants) {
         let parts = export(&project);
-        let styles = part(&parts, "word/styles.xml");
-        let defined: HashSet<&str> = w_all(styles.root_element(), "style")
-            .filter_map(|n| n.attribute((W, "styleId")))
-            .collect();
-        let settings = part(&parts, "word/settings.xml");
-        assert_order(
-            settings.root_element(),
-            &[
-                "mirrorMargins",
-                "autoHyphenation",
-                "evenAndOddHeaders",
-                "updateFields",
-            ],
-            "settings",
-        );
-        let written = ["word/document.xml", "word/styles.xml"].map(str::to_string);
-        let margins = parts
-            .keys()
-            .filter(|n| n.starts_with("word/header") || n.starts_with("word/footer"));
-        for name in written.iter().chain(margins) {
-            assert_strict_ppr_order(std::str::from_utf8(&parts[name]).expect("UTF-8"), name);
-            let xml = part(&parts, name);
-            let root = xml.root_element();
-            for props in w_all(root, "rPr") {
-                assert_order(props, &R_PR, name);
-            }
-            for used in w_all(root, "pStyle").chain(w_all(root, "basedOn")) {
-                let id = used.attribute((W, "val")).expect("style ID");
-                assert!(defined.contains(id), "{name}: {id} is not defined");
-            }
-            let mut open_fields = 0;
-            for mark in w_all(root, "fldChar") {
-                match mark.attribute((W, "fldCharType")) {
-                    Some("begin") => open_fields += 1,
-                    Some("end") => open_fields -= 1,
-                    _ => assert!(open_fields > 0, "{name}"),
-                }
-                assert!((0..=2).contains(&open_fields), "{name}");
-            }
-            assert_eq!(open_fields, 0, "{name}");
-        }
-
+        assert_well_formed(&parts);
         let document = part(&parts, "word/document.xml");
-        let root = document.root_element();
-        for (content, props) in sections(&document) {
-            assert!(!content.is_empty(), "a section with no paragraph");
-            assert_order(props, &SECT_PR, "sectPr");
-            assert_eq!(
-                props
-                    .children()
-                    .filter(|n| n.has_tag_name((W, "type")))
-                    .count(),
-                1
-            );
-            let opens_blank = w_child(props, "titlePg").is_some();
-            for kind in ["headerReference", "footerReference"] {
-                margin_part(&parts, props, kind, "default");
-                if opens_blank {
-                    margin_part(&parts, props, kind, "first");
-                }
-            }
-        }
-        let marks: Vec<Node<'_, '_>> = w_all(root, "bookmarkStart").collect();
-        for attribute in ["id", "name"] {
-            let distinct: HashSet<_> = marks.iter().map(|n| n.attribute((W, attribute))).collect();
-            assert_eq!(distinct.len(), marks.len(), "bookmark {attribute}s");
-        }
-        assert_eq!(w_all(root, "bookmarkEnd").count(), marks.len());
-        let names: HashSet<_> = marks.iter().map(|n| n.attribute((W, "name"))).collect();
-        let links: Vec<_> = w_all(root, "hyperlink").collect();
-        assert!(!links.is_empty());
-        for link in links {
-            let anchor = link.attribute((W, "anchor"));
-            assert!(names.contains(&anchor), "{anchor:?} leads nowhere");
-        }
+        assert!(w_all(document.root_element(), "hyperlink").next().is_some());
     }
 }
 
@@ -805,21 +831,30 @@ fn contents_list_the_titles_of_the_book() {
 /// Subheadings have outline levels too, and contents that go by them would list every one.
 #[test]
 fn subheadings_stay_below_every_level_of_the_contents() {
-    for project in dressed_books() {
+    for depth in [1, 4, 6, 7, 8, 9, 12] {
+        let subheading = Block::Heading {
+            level: 2,
+            content: text("Subheading"),
+            align: None,
+        };
+        let project = book_with_a_chapter_at(depth, vec![subheading]);
         let parts = export(&project);
         let document = part(&parts, "word/document.xml");
         let styles = part(&parts, "word/styles.xml");
-        let deepest = usize::from(super::MAX_CONTENTS_LEVELS);
-        let mut seen = 0;
-        for p in w_all(document.root_element(), "p") {
-            if words(p).starts_with("Subheading") {
-                let p_pr = w_child(style(&styles, style_of(p)), "pPr").expect("pPr");
-                let level = w_val(p_pr, "outlineLvl").expect("level");
-                assert!(level.parse::<usize>().expect("number") >= deepest);
-                seen += 1;
-            }
-        }
-        assert!(seen > 0);
+        let toc = instructions(document.root_element());
+        let listed = depth.clamp(3, 9);
+        assert!(
+            toc.contains(&format!("TOC \\o \"1-{listed}\" \\h \\z \\u")),
+            "{toc:?}"
+        );
+        let p = w_all(document.root_element(), "p")
+            .find(|p| words(*p) == "Subheading")
+            .expect("subheading");
+        let p_pr = w_child(style(&styles, style_of(p)), "pPr").expect("pPr");
+        let level = w_val(p_pr, "outlineLvl").expect("level");
+        // The first level is 0, and 9 is no level at all.
+        let level: usize = level.parse().expect("number");
+        assert!((listed..=9).contains(&level), "{depth}: {level}");
     }
 }
 

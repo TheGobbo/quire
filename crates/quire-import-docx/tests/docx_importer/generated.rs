@@ -8,8 +8,9 @@ use quire_core::policy::MAX_NESTING_DEPTH;
 use quire_import_docx::DocxImporter;
 
 use super::{
-    DocxBuilder, TRANS_FOOTER_REL, TRANS_FOOTNOTES_REL, TRANS_HEADER_REL, TRANS_HYPERLINK_REL,
-    TRANS_IMAGE_REL, collect_plain, picture_run, standard_styles_xml, tiny_png,
+    DocxBuilder, TRANS_ENDNOTES_REL, TRANS_FOOTER_REL, TRANS_FOOTNOTES_REL, TRANS_HEADER_REL,
+    TRANS_HYPERLINK_REL, TRANS_IMAGE_REL, collect_plain, picture_run, standard_styles_xml,
+    tiny_png,
 };
 
 /// A generated style as Quire writes it, one whose ID Word changed but whose name it kept, and a
@@ -216,37 +217,317 @@ fn docx_broken_fields_in_generated_paragraphs_never_hide_the_text_after_them() {
     }
 }
 
-/// Word gives the lines of the contents its own `TOC 1` style when it updates them, and only the
-/// paragraph that closes the field keeps the style that Quire gave it.
+/// The line of a chapter in a contents list, with the number of its page in a field of its own.
+fn entry(text: &str, page: &str) -> String {
+    format!(
+        r#"<w:hyperlink w:anchor="_Toc1">{}{BEGIN}{}{SEPARATE}{}{END}</w:hyperlink>"#,
+        run(text),
+        instruction(r#"PAGEREF _Toc1 \h"#),
+        run(page)
+    )
+}
+
+/// How the field of a contents list starts, up to its first line.
+fn contents_field() -> String {
+    format!(
+        "{BEGIN}{}{SEPARATE}",
+        instruction(r#"TOC \o "1-3" \h \z \u"#)
+    )
+}
+
+fn harbour_chapter() -> String {
+    format!(
+        "{}{}",
+        styled("Heading1", &run("Landfall")),
+        prose("The boat came in at dawn.")
+    )
+}
+
+/// Word gives the lines of the contents its own `TOC 1` style when it updates them. It can update
+/// all of them or only some, and the paragraph that closes the field keeps the style of Quire's.
 #[test]
-fn docx_contents_that_word_updated_stay_out_of_the_book() {
-    let entry = |text: &str, page: &str| {
-        format!(
-            "{}{BEGIN}{}{SEPARATE}{}{END}",
-            run(text),
-            instruction(r#"PAGEREF _Toc1 \h"#),
-            run(page)
-        )
-    };
-    let work = import(&format!(
-        "{}{}{}{}{}{}",
+fn docx_contents_that_word_updated_stay_out_of_the_book_and_its_warnings() {
+    let chapter = harbour_chapter();
+    let clean = import(&chapter);
+    assert_eq!(paragraphs(&clean), ["The boat came in at dawn."]);
+
+    let (own, words) = ("QuireGeneratedToc1", "TOC1");
+    for styles in [
+        [own, own, own],
+        [words, words, words],
+        [own, words, own],
+        [words, own, words],
+        [own, words, words],
+        [words, own, own],
+    ] {
+        let list = [
+            styled("QuireGeneratedToc", &run("Contents")),
+            styled(
+                styles[0],
+                &format!("{}{}", contents_field(), entry("Landfall", "5")),
+            ),
+            styled(styles[1], &entry("The Harbour", "19")),
+            styled(styles[2], &entry("The Hill", "31")),
+            styled("QuireGeneratedPageBreak", END),
+        ]
+        .concat();
+        for body in [format!("{list}{chapter}"), format!("{chapter}{list}")] {
+            assert_eq!(book(&import(&body)), book(&clean), "{styles:?}");
+        }
+    }
+}
+
+/// A contents list whose field lost its end hides nothing that follows it.
+#[test]
+fn docx_generated_contents_without_an_end_stop_at_the_manuscript() {
+    let list = format!(
+        "{}{}{}",
         styled("QuireGeneratedToc", &run("Contents")),
         styled(
-            "TOC1",
-            &format!(
-                "{BEGIN}{}{SEPARATE}{}",
-                instruction(r#"TOC \o "1-3" \h \z \u"#),
-                entry("Landfall", "5")
-            )
+            "QuireGeneratedToc1",
+            &format!("{}{}", contents_field(), entry("Landfall", "5"))
         ),
         styled("TOC1", &entry("The Harbour", "19")),
-        styled("QuireGeneratedToc", END),
-        styled("Heading1", &run("Landfall")),
-        prose("The boat came in at dawn."),
-    ));
-    assert_eq!(work.tree.len(), 1);
-    assert_eq!(work.tree[0].title, "Landfall");
-    assert_eq!(paragraphs(&work), ["The boat came in at dawn."]);
+    );
+    let section_end = r#"<w:p><w:pPr><w:sectPr/></w:pPr></w:p>"#;
+    let cell = "<w:tbl><w:tr><w:tc>{}</w:tc></w:tr></w:tbl>".replace("{}", &prose("In a cell."));
+    // A line in one of Word's contents styles is the writer's again once the list is over.
+    let own_line = styled("TOC1", &run("A line of the writer"));
+    for (what, after) in [
+        ("a heading", harbour_chapter()),
+        ("prose", prose("The boat came in at dawn.")),
+        (
+            "prose, then a line",
+            format!("{}{own_line}", prose("Dawn.")),
+        ),
+        ("the end of a section", format!("{section_end}{own_line}")),
+        ("a table", format!("{cell}{own_line}")),
+        (
+            "an untitled chapter",
+            format!("{}{own_line}", styled("Heading1", "")),
+        ),
+    ] {
+        let clean = import(&after);
+        assert_eq!(
+            book(&import(&format!("{list}{after}"))),
+            book(&clean),
+            "{what}"
+        );
+    }
+}
+
+/// The same styles of Word's hold the contents that a writer made, which the import reports.
+#[test]
+fn docx_contents_of_the_writers_own_are_left_out_with_a_warning() {
+    let list = format!(
+        "{}{}{}",
+        styled(
+            "TOC1",
+            &format!("{}{}", contents_field(), entry("Landfall", "5"))
+        ),
+        styled("TOC1", &entry("The Harbour", "19")),
+        styled("TOC1", END),
+    );
+    let chapter = harbour_chapter();
+    let plain = import(&chapter);
+    for body in [
+        format!("{list}{chapter}"),
+        format!(
+            "{}{chapter}{list}",
+            styled("QuireGeneratedTitle", &run("The Book"))
+        ),
+        // Other words came between the title that Quire wrote and this list.
+        format!(
+            "{}{}{list}{chapter}",
+            styled("QuireGeneratedToc", &run("Contents")),
+            prose("Before.")
+        ),
+    ] {
+        let work = import(&body);
+        assert_eq!(paragraphs(&work).last(), paragraphs(&plain).last());
+        assert!(!paragraphs(&work).iter().any(|p| p.contains("The Harbour")));
+        assert!(
+            (work.structured_import_warnings.iter())
+                .any(|w| matches!(w.detail, Some(WarningDetail::DocxFieldsOmitted { .. }))),
+            "{:?}",
+            work.structured_import_warnings
+        );
+    }
+}
+
+/// Only the styles that Quire writes are generated ones, also after Word made their IDs anew.
+#[test]
+fn docx_a_style_that_only_resembles_a_generated_one_keeps_its_text_and_pictures() {
+    let read = |id: &str, name: &str| {
+        let mut builder = DocxBuilder::new();
+        builder.set_styles(&format!(
+            r#"{}<w:style w:type="paragraph" w:customStyle="1" w:styleId="{id}">
+              <w:name w:val="{name}"/>
+            </w:style>"#,
+            standard_styles_xml()
+        ));
+        builder.add_entry("word/media/plate.png", tiny_png());
+        builder.add_doc_rel("rPlate", TRANS_IMAGE_REL, "media/plate.png", false);
+        let note = styled(
+            id,
+            &format!("{}{}", run("Hold fast."), picture_run("rPlate")),
+        );
+        let body = format!("{note}{}", prose("The boat came in at dawn."));
+        DocxImporter
+            .import(&builder.build_with_body(&body))
+            .expect("import")
+    };
+    let holds_note = |work: &Work| {
+        let tree = format!("{:?}", work.tree);
+        let pictures = tree.matches("Image {").count();
+        assert_eq!(pictures, work.assets.len());
+        assert_eq!(tree.contains("Hold fast."), pictures == 1);
+        pictures == 1
+    };
+    for (id, name) in [
+        ("AuthorNote", "\u{539f}\u{7a3f} Quire Generated Title"),
+        ("AuthorNote", "My Quire Generated Title"),
+        ("AuthorNote", "Quire Generated Title \u{539f}\u{7a3f}"),
+        ("AuthorNote", "Quire-Generated Title"),
+        // The writer took a generated style over and gave it a name.
+        ("QuireGeneratedTitle", "Motto of the Harbour"),
+    ] {
+        assert!(holds_note(&read(id, name)), "{id}, {name}");
+    }
+    for (id, name) in [
+        ("QuireGeneratedTitle", "QuireGeneratedTitle"),
+        ("QuireGeneratedTitle1", "QuireGeneratedTitle"),
+        ("a3", "QuireGeneratedTitle"),
+        ("Quiregeneratedtitle0", "Quire Generated Title"),
+        ("QuireGeneratedToc1", "toc 1"),
+    ] {
+        assert!(!holds_note(&read(id, name)), "{id}, {name}");
+    }
+}
+
+fn table(cells: &[&str]) -> String {
+    let cells: String = (cells.iter())
+        .map(|content| format!("<w:tc>{content}</w:tc>"))
+        .collect();
+    format!("<w:tbl><w:tr>{cells}</w:tr></w:tbl>")
+}
+
+#[test]
+fn docx_a_table_of_generated_paragraphs_is_no_table_of_the_book() {
+    let generated = styled("QuireGeneratedAdded", &run("Printed in Porto"));
+    let (before, after) = (prose("Before."), prose("After."));
+    let clean = import(&format!("{before}{after}"));
+    for extra in [
+        table(&[&generated]),
+        table(&[&generated, &format!("{generated}{generated}")]),
+        table(&[&format!("{}{generated}", table(&[&generated]))]),
+    ] {
+        let work = import(&format!("{before}{extra}{after}"));
+        assert_eq!(book(&work), book(&clean), "{extra}");
+    }
+
+    let tables = |body: &str| {
+        let work = import(&format!("{before}{body}{after}"));
+        let blocks = work.tree.into_iter().flat_map(|node| node.blocks);
+        blocks.filter(|b| matches!(b, Block::Table { .. })).count()
+    };
+    // The writer can leave a table empty on purpose, to be filled in by hand.
+    for empty in [
+        "<w:p/>",
+        "<w:p></w:p>",
+        r#"<w:p><w:pPr><w:jc w:val="center"/></w:pPr></w:p>"#,
+    ] {
+        assert_eq!(tables(&table(&[empty, empty])), 1, "{empty}");
+        assert_eq!(tables(&table(&[&generated, empty])), 1, "{empty}");
+        let nested = format!("{}{generated}", table(&[empty]));
+        assert_eq!(tables(&table(&[&nested])), 1, "{empty}");
+    }
+    assert_eq!(tables(&table(&[&generated, &prose("Kept.")])), 1);
+}
+
+#[test]
+fn docx_generated_paragraphs_in_a_note_stay_out_of_the_note() {
+    let read = |note: &str, endnote: &str| {
+        let mut builder = DocxBuilder::new();
+        builder.set_styles(&format!("{}{STYLES}", standard_styles_xml()));
+        for (id, ty, kind, content) in [
+            ("rNotes", TRANS_FOOTNOTES_REL, "footnote", note),
+            ("rEnds", TRANS_ENDNOTES_REL, "endnote", endnote),
+        ] {
+            builder.add_doc_rel(id, ty, &format!("{kind}s.xml"), false);
+            builder.add_entry(
+                &format!("word/{kind}s.xml"),
+                format!(
+                    r#"<w:{kind}s xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:{kind} w:id="2">{content}</w:{kind}></w:{kind}s>"#
+                ),
+            );
+        }
+        let body = format!(
+            r#"<w:p>{}<w:r><w:footnoteReference w:id="2"/></w:r>{}<w:r><w:endnoteReference w:id="2"/></w:r></w:p>"#,
+            run("One"),
+            run(" two")
+        );
+        DocxImporter
+            .import(&builder.build_with_body(&body))
+            .expect("import a document with notes")
+    };
+    let page_number = format!("{BEGIN}{}{SEPARATE}{}{END}", instruction("PAGE"), run("7"));
+    let generated = styled("a7", &format!("{}{page_number}", run("Set by Quire")));
+    let own = prose("A note.");
+
+    let clean = read(&own, &own);
+    let notes = |work: &Work| format!("{:?}", work.tree).matches("Footnote(").count();
+    assert_eq!(notes(&clean), 2);
+    for note in [format!("{generated}{own}"), format!("{own}{generated}")] {
+        assert_eq!(book(&read(&note, &note)), book(&clean));
+    }
+    // A note with nothing else is no note, and its number is no broken link either.
+    let without = read(&generated, &generated);
+    assert_eq!(notes(&without), 0);
+    assert_eq!(book(&without), book(&import(&prose("One two"))));
+}
+
+/// The case of a Quire title is a setting of the book. Any other one is lost, and the import says
+/// so.
+#[test]
+fn docx_only_the_case_that_a_quire_title_sets_goes_unreported() {
+    let reported = |styles: &str, body: &str| {
+        let mut builder = DocxBuilder::new();
+        builder.set_styles(&format!("{}{styles}", standard_styles_xml()));
+        let body = format!("{body}{}", prose("The boat came in at dawn."));
+        let work = DocxImporter
+            .import(&builder.build_with_body(&body))
+            .expect("import");
+        let warnings = format!("{:?}", work.structured_import_warnings);
+        warnings.contains("Casing")
+    };
+    let title = |r_pr: &str| {
+        format!(
+            r#"<w:style w:type="paragraph" w:styleId="QuireChapter"><w:name w:val="QuireChapter"/>
+            <w:basedOn w:val="Normal"/><w:rPr>{r_pr}</w:rPr></w:style>"#
+        )
+    };
+    let based = |on: &str, r_pr: &str| {
+        format!(
+            r#"<w:style w:type="paragraph" w:customStyle="1" w:styleId="Mine"><w:name w:val="Mine"/>
+            <w:basedOn w:val="{on}"/><w:rPr>{r_pr}</w:rPr></w:style>"#
+        )
+    };
+    let capitals = r#"<w:r><w:rPr><w:caps/></w:rPr><w:t>Landfall</w:t></w:r>"#;
+    for case in ["<w:caps/>", "<w:smallCaps/>"] {
+        let words = run("Landfall");
+        assert!(!reported(&title(case), &styled("QuireChapter", &words)));
+        // A style that is only based on the title says nothing of the case itself.
+        let plain = format!("{}{}", title(case), based("QuireChapter", ""));
+        assert!(!reported(&plain, &styled("Mine", &words)));
+
+        let derived = format!("{}{}", title(""), based("QuireChapter", case));
+        assert!(reported(&derived, &styled("Mine", &words)));
+        let both = format!("{}{}", title(case), based("QuireChapter", case));
+        assert!(reported(&both, &styled("Mine", &words)));
+        assert!(reported(&based("Heading1", case), &styled("Mine", &words)));
+        assert!(reported(&title(case), &styled("QuireChapter", capitals)));
+    }
 }
 
 /// A field can run over many paragraphs, and a generated page can stand between two of them.
@@ -309,6 +590,17 @@ fn docx_only_running_heads_of_the_writers_own_are_reported() {
     assert_eq!(reported(&own, &folio), Some(1));
     assert_eq!(reported(&format!("{head}{own}"), &folio), Some(1));
     assert_eq!(reported(&own, &format!("{own}{folio}")), Some(2));
+    // A tracked change says what the paragraph was before, not what it is.
+    let taken_over = format!(
+        r#"<w:p><w:pPr><w:jc w:val="left"/><w:pPrChange w:id="1" w:author="ed"><w:pPr><w:pStyle w:val="QuireGeneratedHeader"/></w:pPr></w:pPrChange></w:pPr>{}</w:p>"#,
+        run("Draft of 3 May")
+    );
+    assert_eq!(reported(&taken_over, &folio), Some(1));
+    let given_back = format!(
+        r#"<w:p><w:pPr><w:pStyle w:val="QuireGeneratedHeader"/><w:pPrChange w:id="1" w:author="ed"><w:pPr><w:pStyle w:val="Normal"/></w:pPr></w:pPrChange></w:pPr>{}</w:p>"#,
+        run("Landfall")
+    );
+    assert_eq!(reported(&given_back, &folio), None);
 }
 
 #[test]

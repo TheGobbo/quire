@@ -439,6 +439,9 @@ function localize(err: QuireError, t: Translate): string | HumanError | null {
   if (stageCause) return t(stageCause[0], { cause: t(stageCause[1]) });
   if (limit !== undefined) {
     if (reason === 'split_title_too_long') return t('errors.splitTitleTooLong', { limit: limit.toLocaleString() });
+    if (reason === 'docx_relationship_limit') {
+      return t('errors.docxRelationshipLimit', { limit: limit.toLocaleString() });
+    }
     if (reason === 'too_many_selected_pages') return t('warn.pageRangeTooManyPages', { limit });
     if (reason === 'image_pixel_limit') return t('errors.imagePixelLimit', { max: limit / 1_000_000 });
     if (reason === 'combine_too_many_files') return t('errors.combineTooManyFiles', { max: limit });

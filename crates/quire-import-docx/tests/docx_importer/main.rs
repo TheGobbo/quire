@@ -1,3 +1,4 @@
+mod book_layout;
 mod generated;
 
 use std::io::{Cursor, Write};
