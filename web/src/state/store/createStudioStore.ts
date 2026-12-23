@@ -102,7 +102,6 @@ export function createStudioStore(overrides?: Partial<StudioDeps>): StudioStoreH
     toastPaused: false,
     problemSeq: initialProblems.reduce((max, p) => Math.max(max, p.id), 0) + 1,
     shelf: null,
-    openedSourceBytes: 0,
     structureUnknownGen: null,
     draftBlockedByFull: false,
     shelfCapacityFreed: false,

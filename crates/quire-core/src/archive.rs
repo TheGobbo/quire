@@ -296,7 +296,6 @@ impl EditCapacity {
             &work,
             custom_assets,
             custom_fonts,
-            manifest_bytes.max(0) as usize,
             total_limit > 2 * 1024 * 1024 * 1024,
         );
         let framing_excess =
@@ -574,7 +573,6 @@ pub(crate) fn export_project_archive_to_writer_with_limit<W: Write + Seek>(
         &work_ref,
         custom_assets,
         custom_fonts,
-        manifest.len(),
         use_zip64,
     );
     let projected_container = total_uncompressed
@@ -1009,6 +1007,12 @@ const fn zip_entry_framing_upper_bound(name_len: usize, large_file: bool) -> usi
     fixed.saturating_add(name_len.saturating_mul(2))
 }
 
+/// Worst-case Deflate stored-block expansion slack for any valid `project.json` manifest
+/// (`<= MAX_ARCHIVE_ENTRY_BYTES`). Keeping this constant (independent of live `manifest_len`)
+/// guarantees `estimate_zip_framing_bytes` is invariant across text/metadata edits, so
+/// `EditCapacity::changed` and `export_project_archive_to_writer_with_limit` agree to the byte.
+const MAX_MANIFEST_DEFLATE_SLACK: usize = (MAX_ARCHIVE_ENTRY_BYTES / 1024) + 64;
+
 /// Conservative upper bound on total ZIP container overhead (all headers, central directory,
 /// EOCD/ZIP64 trailers, and worst-case Deflate expansion on `project.json`) for a `.quire` export.
 pub(crate) fn estimate_zip_framing_bytes(
@@ -1016,16 +1020,14 @@ pub(crate) fn estimate_zip_framing_bytes(
     work: &Work,
     custom_assets: &AssetStore,
     custom_fonts: &AssetStore,
-    manifest_len: usize,
     use_zip64: bool,
 ) -> usize {
     // EOCD (22) + optional ZIP64 EOCD (56) + locator (20) + margin.
     let mut total: usize = 256;
-    // `project.json` (Deflate level 1 worst-case expansion on incompressible data is <0.01%).
-    let manifest_deflate_slack = (manifest_len / 1024).saturating_add(64);
+    // `project.json` framing + constant worst-case Deflate expansion slack.
     total = total
         .saturating_add(zip_entry_framing_upper_bound("project.json".len(), false))
-        .saturating_add(manifest_deflate_slack);
+        .saturating_add(MAX_MANIFEST_DEFLATE_SLACK);
     if has_source_pdf {
         total = total.saturating_add(zip_entry_framing_upper_bound("source.pdf".len(), use_zip64));
     }
@@ -1892,7 +1894,6 @@ mod tests {
             project.work().unwrap(),
             &project.custom_assets,
             &project.custom_fonts,
-            1024 * 1024,
             false,
         );
         assert!(
@@ -1943,7 +1944,6 @@ mod tests {
             huge_proj.work().unwrap(),
             &huge_proj.custom_assets,
             &huge_proj.custom_fonts,
-            0,
             false,
         );
         assert!(
@@ -2003,5 +2003,106 @@ mod tests {
             cap.archive_left < 0,
             "EditCapacity must account for ZIP framing exceeding ARCHIVE_CONTAINER_OVERHEAD_BYTES"
         );
+    }
+
+    #[test]
+    fn edit_capacity_accepts_manifest_growth_only_when_export_stays_within_container_bound() {
+        use std::io::Cursor;
+
+        use super::{EditCapacity, export_project_archive_to_writer_with_limit};
+        use crate::model::ChapterExclusions;
+
+        // Build a book with 8,500 long CJK keys so ZIP framing exceeds the 32 MiB slack.
+        let mut assets = AssetStore::default();
+        let prefix = "葉".repeat(245);
+        for i in 0..8_500usize {
+            let id = format!("{prefix}{i:05}");
+            assets.insert(id, "application/octet-stream", vec![1u8; 4]);
+        }
+        let make_project = |extra_chars: usize| {
+            let text = "a".repeat(extra_chars);
+            let work = Work {
+                metadata: WorkMetadata {
+                    title: "Boundary Growth".into(),
+                    ..Default::default()
+                },
+                tree: vec![LiteraryNode {
+                    id: NodeId(1),
+                    kind: NodeKind::Chapter,
+                    title: "Ch".into(),
+                    blocks: vec![Block::paragraph(vec![Inline::Text(text)])],
+                    children: Vec::new(),
+                }],
+                assets: assets.clone(),
+                ..Default::default()
+            };
+            Project::from_work(work)
+        };
+
+        let exclusions = ChapterExclusions::default();
+        let base_proj = make_project(0);
+        let (probe_cap, _) = EditCapacity::project_with_work_bytes_and_limit(
+            &base_proj,
+            &base_proj.volumes,
+            &base_proj.custom_assets,
+            &base_proj.custom_fonts,
+            &exclusions,
+            0,
+            None,
+            crate::policy::MAX_ARCHIVE_TOTAL_BYTES,
+        );
+        let used =
+            (crate::policy::MAX_ARCHIVE_TOTAL_BYTES as i64 - probe_cap.archive_left) as usize;
+
+        // Place total_limit so exactly 65,536 bytes of manifest growth fit inside EditCapacity.
+        for growth in [4_096usize, 32_768, 65_536] {
+            let exact_limit = used + growth;
+            let (cap_before, _) = EditCapacity::project_with_work_bytes_and_limit(
+                &base_proj,
+                &base_proj.volumes,
+                &base_proj.custom_assets,
+                &base_proj.custom_fonts,
+                &exclusions,
+                0,
+                None,
+                exact_limit,
+            );
+            assert_eq!(cap_before.archive_left, growth as i64);
+            cap_before
+                .after(growth as i64)
+                .expect("exact-fit manifest growth must be accepted by EditCapacity");
+
+            let grown_proj = make_project(growth);
+            let mut out = Cursor::new(Vec::new());
+            export_project_archive_to_writer_with_limit(
+                &grown_proj,
+                &grown_proj.custom_assets,
+                &grown_proj.custom_fonts,
+                &exclusions,
+                &mut out,
+                exact_limit,
+            )
+            .expect("every edit accepted by EditCapacity must succeed on archive export");
+            assert!(
+                out.into_inner().len()
+                    <= exact_limit + crate::policy::ARCHIVE_CONTAINER_OVERHEAD_BYTES
+            );
+
+            // One extra byte above EditCapacity's remaining budget is refused by BOTH.
+            assert!(cap_before.after(growth as i64 + 1).is_err());
+            let over_proj = make_project(growth + 1);
+            let mut over_out = Cursor::new(Vec::new());
+            assert!(
+                export_project_archive_to_writer_with_limit(
+                    &over_proj,
+                    &over_proj.custom_assets,
+                    &over_proj.custom_fonts,
+                    &exclusions,
+                    &mut over_out,
+                    exact_limit,
+                )
+                .is_err()
+            );
+        }
     }
 }

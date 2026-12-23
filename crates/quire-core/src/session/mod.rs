@@ -1110,7 +1110,7 @@ impl QuireSession {
         families
     }
 
-    fn referenced_custom_font_bytes(&self, project: &Project) -> usize {
+    pub(super) fn referenced_custom_font_bytes(&self, project: &Project) -> usize {
         if self.user_fonts.is_empty() && self.archive_fonts.is_empty() {
             return 0;
         }
@@ -2181,7 +2181,6 @@ impl QuireSession {
                     work,
                     &project.custom_assets,
                     &project.custom_fonts,
-                    manifest_headroom,
                     self.archive_total_limit_bytes > 2 * 1024 * 1024 * 1024,
                 )
             })

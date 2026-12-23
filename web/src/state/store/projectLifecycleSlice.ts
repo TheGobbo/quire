@@ -250,7 +250,6 @@ export function createProjectLifecycleSlice(
   });
 
   const resetWorkspaceState = (nextCompileState: CompileState) => {
-    rt.openedSourceBytes = 0;
     rt.structureUnknownGen = null;
     resetRuntimeForProjectTransition({ bumpImportSeq: true, savedUndoDepth: 0 });
     deps.browserDraftStore.releaseActiveDoc();
@@ -309,7 +308,6 @@ export function createProjectLifecycleSlice(
         : null;
     // Do not bump rt.importSeq here: syncAfterProjectLoad runs inside enqueueImport's own turn.
     resetRuntimeForProjectTransition({ bumpImportSeq: false, savedUndoDepth: report.undo_depth });
-    rt.openedSourceBytes = opts?.openedSourceBytes ?? report.asset_bytes ?? 0;
     rt.structureUnknownGen = null;
     rt.savedShelfEntry = opts?.savedShelfEntry ?? null;
 
@@ -522,19 +520,8 @@ export function createProjectLifecycleSlice(
     }
     const latest = currentReport(get().structure, report);
     if (!current() || !latest) return null;
-    const prevAssetBytes = get().structure?.asset_bytes;
     report = latest;
     const stillLatest = () => current() && (get().structure?.state_version ?? 0) <= report.state_version;
-    // Keep native crash-recovery suppression synchronized with live manuscript size whenever a
-    // whole-book replacement, append, undo/redo, or unconfirmed-write reconciliation changes it.
-    if (report.source_kind !== 'pdf') {
-      if (opts?.resetOpenedSourceBytes) {
-        rt.openedSourceBytes = report.asset_bytes ?? 0;
-      } else if (prevAssetBytes !== undefined && report.asset_bytes !== prevAssetBytes) {
-        const nonAssetOverhead = Math.max(0, rt.openedSourceBytes - prevAssetBytes);
-        rt.openedSourceBytes = nonAssetOverhead + (report.asset_bytes ?? 0);
-      }
-    }
 
     // Reconcile the active book and selected node only once the report arrives, so picks made
     // while the structure was read stay intact.
@@ -548,6 +535,7 @@ export function createProjectLifecycleSlice(
       // An unconfirmed write or a move another writer joined reads as a new change.
       extra: structureSlicePatch(report, !!opts?.fromHistory && !opts.historyEvicted),
     });
+    const recoveredUnknown = missingStructureGen === gen || rt.structureUnknownGen === gen;
     missingStructureGen = null;
     rt.structureUnknownGen = null;
     if (!opts?.recovery) {
@@ -556,6 +544,10 @@ export function createProjectLifecycleSlice(
       } else {
         h.markUnsaved();
       }
+      h.scheduleDraftSnapshot(report.title, report.asset_bytes);
+    } else if (recoveredUnknown && !h.browserAutosaves() && get().hasUnsavedChanges) {
+      // A prior Local Native recovery snapshot was withheld while live structure/size were unknown.
+      // Now that structure inspection succeeded, resume crash recovery if edits remain unsaved.
       h.scheduleDraftSnapshot(report.title, report.asset_bytes);
     }
 
@@ -790,10 +782,7 @@ export function createProjectLifecycleSlice(
           }
           if (!isLatest()) return false;
           set({ recoveredDraft: null, treeLimit: 200, tutorialStep: null });
-          if (
-            !(await syncAfterProjectLoad(report, 1, { openedSourceBytes: file.size })) ||
-            !isLatest()
-          ) {
+          if (!(await syncAfterProjectLoad(report, 1)) || !isLatest()) {
             return false;
           }
           onLoaded?.(report);
@@ -839,12 +828,8 @@ export function createProjectLifecycleSlice(
           }
           const report = await client.importManuscripts(payload, options);
           if (!isLatest()) return false;
-          const openedSourceBytes = files.reduce((sum, f) => sum + f.size, 0);
           set({ recoveredDraft: null, treeLimit: 200, tutorialStep: null });
-          if (
-            !(await syncAfterProjectLoad(report, 1, { openedSourceBytes })) ||
-            !isLatest()
-          ) {
+          if (!(await syncAfterProjectLoad(report, 1)) || !isLatest()) {
             return false;
           }
           announceImportedReport(report);
@@ -1100,9 +1085,6 @@ export function createProjectLifecycleSlice(
             if (!bytes || !current()) return false;
             const report = await h.writeBook(client, () => client.appendManuscript(file.name, bytes, options));
             if (gen !== get().projectGen) return false;
-            // Record the post-append asset footprint immediately so even a failed follow-up
-            // structure read never schedules a Local Native recovery export of an enlarged book.
-            rt.openedSourceBytes = Math.max(rt.openedSourceBytes, report.asset_bytes ?? 0);
             if (report.undo_depth !== prevUndoDepth + 1) {
               rt.savedUndoDepth = null;
             }
@@ -1227,9 +1209,6 @@ export function createProjectLifecycleSlice(
               throw err;
             }
             if (get().projectGen !== genAtStart) return false;
-            // Reset source-size recovery suppression to the replacement manuscript's actual asset
-            // footprint BEFORE refreshStructureAndSettings schedules the next recovery draft.
-            rt.openedSourceBytes = report.asset_bytes ?? 0;
             if (report.undo_depth !== prevUndoDepth + 1) {
               rt.savedUndoDepth = null;
             }

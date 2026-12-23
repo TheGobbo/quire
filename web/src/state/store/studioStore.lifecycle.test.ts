@@ -6231,4 +6231,203 @@ describe('createStudioStore (boot concurrency & PDF fetch elision)', () => {
       vi.useRealTimers();
     }
   });
+
+  it('retains native crash recovery across overlapping rejected/read-only actions, below-threshold appends/shrinks, and recovered structure reads', async () => {
+    vi.useFakeTimers();
+    const MIB = 1024 * 1024;
+    try {
+      // 1. Overlapping rejected mutation or read-only Find dry run during an in-flight native
+      //    recovery export retries once settled instead of silently stranding recovery.
+      for (const kind of ['rejectedAppend', 'rejectedReplace', 'staleReplace', 'failedDelete', 'findDryRun'] as const) {
+        const { browserDraftStore } = browserStorage(`native-overlap-${kind}`);
+        const saved = vi.spyOn(browserDraftStore, 'save');
+        const orig = makeEpubReport({ title: 'Book', asset_bytes: 0, state_version: 1, undo_depth: 0 });
+        const edited = makeEpubReport({ title: 'Book', asset_bytes: 0, state_version: 2, undo_depth: 1 });
+        let live = orig;
+        let exports = 0;
+        const slowReject = (code: 'import_failed' | 'stale_preview' = 'import_failed') => async () => {
+          await new Promise((r) => setTimeout(r, 800));
+          throw new QuireError('refused', code);
+        };
+        const client = createShelfClient({
+          importManuscript: async () => orig,
+          inspectStructure: async () => live,
+          joinParagraph: async () => ({
+            node_id: 1,
+            block_index: 0,
+            state_version: 2,
+            total_blocks: 1,
+            warnings: [],
+            structured_warnings: [],
+          }),
+          appendManuscript: slowReject(),
+          applyReplaceManuscript: slowReject(kind === 'staleReplace' ? 'stale_preview' : 'import_failed'),
+          deleteBlock: slowReject(),
+          replaceText: async () => {
+            await new Promise((r) => setTimeout(r, 800));
+            return {
+              dry_run: true,
+              replacements: 0,
+              affected_nodes: [],
+              by_node: [],
+              samples: [],
+              samples_total: 0,
+              state_version: 2,
+            };
+          },
+          exportProjectArchive: async () => {
+            exports += 1;
+            await new Promise((r) => setTimeout(r, 500));
+            return new Uint8Array([1, 2, 3]);
+          },
+        });
+        client.info.capabilities.draftRecovery = true;
+        const handle = createStudioStore({
+          createClient: async () => client,
+          browserDraftStore,
+          localStorage: null,
+          sessionStorage: null,
+          triggerDownload: vi.fn(),
+        });
+        try {
+          const state = () => handle.store.getState();
+          await state().connectClient();
+          await state().importManuscript(makeFile('orig.epub', [1]));
+          await vi.advanceTimersByTimeAsync(2500);
+          saved.mockClear();
+          live = edited;
+          await state().joinParagraph(1, 1, 1);
+          exports = 0;
+          // Fire the 1,400 ms recovery debounce so exportProjectArchive is mid-flight.
+          await vi.advanceTimersByTimeAsync(1450);
+          expect(exports).toBe(1);
+          const overlapping =
+            kind === 'rejectedAppend'
+              ? state().appendManuscript(makeFile('bad.epub', [2]))
+              : kind === 'rejectedReplace' || kind === 'staleReplace'
+                ? state().applyReplaceManuscript({
+                    stage_id: 's',
+                    expected_state_version: 2,
+                    source_digest: 'a'.repeat(64),
+                  })
+                : kind === 'failedDelete'
+                  ? state().deleteBlock(1, 0)
+                  : state().replaceText({ find: 'a', replace: '', caseSensitive: false, includeTitles: false, dryRun: true });
+          await vi.advanceTimersByTimeAsync(2500);
+          await overlapping;
+          await vi.advanceTimersByTimeAsync(10000);
+          expect(saved, `${kind} overlapping native recovery export must still save`).toHaveBeenCalled();
+        } finally {
+          handle.dispose();
+        }
+      }
+
+      // 2. Appending or replacing assets below 32 MiB never double-counts bytes, and shrinking
+      //    from 30 MiB to 3 MiB keeps recovery enabled.
+      for (const [fromMib, toMib, mode] of [
+        [0, 17, 'append'],
+        [0, 22, 'append'],
+        [5, 19, 'append'],
+        [10, 22, 'append'],
+        [0, 22, 'replace'],
+        [30, 3, 'replace'],
+      ] as const) {
+        const { browserDraftStore } = browserStorage(`native-size-${mode}-${fromMib}-${toMib}`);
+        const saved = vi.spyOn(browserDraftStore, 'save');
+        const orig = makeEpubReport({ title: 'O', asset_bytes: fromMib * MIB, state_version: 1, undo_depth: 0 });
+        const next = makeEpubReport({ title: 'O', asset_bytes: toMib * MIB, state_version: 2, undo_depth: 1 });
+        let live = orig;
+        const client = createShelfClient({
+          importManuscript: async () => orig,
+          appendManuscript: async () => (live = next),
+          applyReplaceManuscript: async () => (live = next),
+          inspectStructure: async () => live,
+          exportProjectArchive: async () => new Uint8Array([7]),
+        });
+        client.info.capabilities.draftRecovery = true;
+        const handle = createStudioStore({
+          createClient: async () => client,
+          browserDraftStore,
+          localStorage: null,
+          sessionStorage: null,
+          triggerDownload: vi.fn(),
+        });
+        try {
+          const state = () => handle.store.getState();
+          await state().connectClient();
+          await state().importManuscript(makeFile('o.epub', [1]));
+          await vi.advanceTimersByTimeAsync(1500);
+          expect(saved).toHaveBeenCalledTimes(1);
+          saved.mockClear();
+
+          if (mode === 'append') {
+            expect(await state().appendManuscript(makeFile('x.epub', [2]))).toBe(true);
+          } else {
+            const res = await state().applyReplaceManuscript({
+              stage_id: 's',
+              expected_state_version: 1,
+              source_digest: 'b'.repeat(64),
+            });
+            expect(res.ok).toBe(true);
+          }
+          await vi.advanceTimersByTimeAsync(6000);
+          expect(saved, `${mode} ${fromMib}->${toMib} MiB must keep native recovery enabled`).toHaveBeenCalledTimes(1);
+        } finally {
+          handle.dispose();
+        }
+      }
+
+      // 3. When a failed post-append structure read later recovers, unsaved edits get a recovery draft.
+      {
+        const { browserDraftStore } = browserStorage('native-recover-after-inspect-fail');
+        const saved = vi.spyOn(browserDraftStore, 'save');
+        const orig = makeEpubReport({ title: 'O', asset_bytes: 0, state_version: 1, undo_depth: 0 });
+        const next = makeEpubReport({ title: 'O', asset_bytes: MIB, state_version: 2, undo_depth: 1 });
+        let live = orig;
+        let down = false;
+        const client = createShelfClient({
+          importManuscript: async () => orig,
+          appendManuscript: async () => {
+            down = true;
+            return (live = next);
+          },
+          inspectStructure: async () => {
+            if (down) throw new QuireError('down', 'internal');
+            return live;
+          },
+          exportProjectArchive: async () => new Uint8Array([9]),
+        });
+        client.info.capabilities.draftRecovery = true;
+        const handle = createStudioStore({
+          createClient: async () => client,
+          browserDraftStore,
+          localStorage: null,
+          sessionStorage: null,
+          triggerDownload: vi.fn(),
+        });
+        try {
+          const state = () => handle.store.getState();
+          await state().connectClient();
+          await state().importManuscript(makeFile('o.epub', [1]));
+          await vi.advanceTimersByTimeAsync(1500);
+          saved.mockClear();
+
+          await state().appendManuscript(makeFile('x.epub', [2]));
+          await vi.advanceTimersByTimeAsync(3000);
+          expect(saved).not.toHaveBeenCalled();
+
+          down = false;
+          const compile = state().compileActiveVolume();
+          await vi.advanceTimersByTimeAsync(10000);
+          await compile;
+          expect(state().structure?.state_version).toBe(2);
+          expect(saved, 'recovered structure read must schedule deferred native recovery draft').toHaveBeenCalled();
+        } finally {
+          handle.dispose();
+        }
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

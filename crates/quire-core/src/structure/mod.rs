@@ -861,9 +861,16 @@ pub(crate) fn set_physical_splits_with_table(
             .iter()
             .flat_map(|vol| vol.node_ids.iter().copied())
             .collect();
+        // Match `Work::default_book_node_ids()`: if every chapter looks like boilerplate, fall
+        // back to treating all leaves as printable chapters so omitted ones still warn.
+        let has_non_boilerplate = reading_flags.iter().any(|(_, is_bp)| !*is_bp);
         reading_flags
             .iter()
-            .filter(|(id, is_bp)| !*is_bp && !assigned.contains(id) && !excluded.contains(id))
+            .filter(|(id, is_bp)| {
+                (!*is_bp || !has_non_boilerplate)
+                    && !assigned.contains(id)
+                    && !excluded.contains(id)
+            })
             .map(|(id, _)| id.0)
             .collect()
     } else {

@@ -641,9 +641,13 @@ pub(crate) fn decode_entity_ref<'a>(
     }
     if let Some(num) = raw.strip_prefix('#') {
         let code = if let Some(hex) = num.strip_prefix('x').or_else(|| num.strip_prefix('X')) {
-            u32::from_str_radix(hex, 16).ok()
+            (!hex.is_empty() && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+                .then(|| u32::from_str_radix(hex, 16).ok())
+                .flatten()
         } else {
-            num.parse::<u32>().ok()
+            (!num.is_empty() && num.bytes().all(|b| b.is_ascii_digit()))
+                .then(|| num.parse::<u32>().ok())
+                .flatten()
         };
         if let Some(n) = code
             && matches!(n, 0x09 | 0x0A | 0x0D | 0x20..=0xD7FF | 0xE000..=0xFFFD | 0x10000..=0x10FFFF)
@@ -782,5 +786,16 @@ mod tests {
         );
         assert_eq!(image_caption(&blocks), None);
         assert!(blocks.iter().any(|b| b.plain_text() == "Plates I and II."));
+    }
+
+    #[test]
+    fn decode_entity_ref_rejects_signed_numeric_entities() {
+        let mut buf = [0u8; 4];
+        assert_eq!(decode_entity_ref("#65", &mut buf), "A");
+        assert_eq!(decode_entity_ref("#x41", &mut buf), "A");
+        assert_eq!(decode_entity_ref("#X41", &mut buf), "A");
+        assert_eq!(decode_entity_ref("#+65", &mut buf), " ");
+        assert_eq!(decode_entity_ref("#x+41", &mut buf), " ");
+        assert_eq!(decode_entity_ref("#-65", &mut buf), " ");
     }
 }

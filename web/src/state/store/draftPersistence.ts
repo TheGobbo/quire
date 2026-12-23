@@ -22,9 +22,10 @@ export function createDraftPersistence(
     rt.shelf?.kind === 'browser_storage' && Boolean(get().runtime?.capabilities.draftRecovery);
 
   // On Local Native, skip IndexedDB crash-recovery snapshots for large pre-typeset PDFs
-  // (>= 4 MiB, which have no text edits), very large illustrated manuscripts (>= 32 MiB),
-  // and books whose post-mutation structure/size could not yet be verified, so recovery never
-  // pulls tens or hundreds of MiB over HTTP into IndexedDB or saves under a stale title.
+  // (>= 4 MiB, which have no text edits), very large illustrated manuscripts (>= 32 MiB,
+  // using core's authoritative `StructureReport.asset_bytes` covering book assets, referenced
+  // custom artwork, referenced fonts, and source PDF bytes), and books whose post-mutation
+  // structure/size could not yet be verified.
   const isNativeRecoverySuppressed = (
     client: QuireClient,
     structure: StructureReport | null,
@@ -32,7 +33,7 @@ export function createDraftPersistence(
   ): boolean => {
     if (client.info.mode !== 'local_native') return false;
     if (!structure || rt.structureUnknownGen === get().projectGen) return true;
-    const sourceBytes = Math.max(assetBytes ?? 0, structure.asset_bytes ?? 0, rt.openedSourceBytes);
+    const sourceBytes = Math.max(assetBytes ?? 0, structure.asset_bytes ?? 0);
     const isPdf = structure.source_kind === 'pdf';
     return (isPdf && sourceBytes >= 4 * 1024 * 1024) || sourceBytes >= 32 * 1024 * 1024;
   };
@@ -59,30 +60,46 @@ export function createDraftPersistence(
       // Never snapshot mid-open or while a book/editor mutation (append, replace, undo, redo,
       // rewind, image replace, structural write) is settling. Waiting here guarantees we evaluate
       // size suppression and capture the title against the settled book without cancelling an
-      // armed Browser Mode autosave if a mutation is later rejected.
+      // armed Browser Mode autosave or losing Local Native recovery if a mutation is later rejected.
+      let bytes: Uint8Array | null = null;
+      let rev = 0;
+      let undoDepth = 0;
+      let title = '';
+      let sourceKind: StructureReport['source_kind'] = 'epub';
       while (current()) {
-        const opening =
-          rt.opening && (get().openingProject || get().activeShelfDocId === null)
-            ? rt.opening
-            : null;
-        const mutations = h.pendingBookMutations();
-        if (!opening && !mutations) break;
-        await Promise.allSettled([opening, mutations]);
+        while (current()) {
+          const opening =
+            rt.opening && (get().openingProject || get().activeShelfDocId === null)
+              ? rt.opening
+              : null;
+          const mutations = h.pendingBookMutations();
+          if (!opening && !mutations) break;
+          await Promise.allSettled([opening, mutations]);
+        }
+        if (!current()) return;
+        const { client, structure } = get();
+        if (!client || !structure) return;
+        if (isNativeRecoverySuppressed(client, structure)) return;
+        rev = rt.editRevision;
+        undoDepth = structure.undo_depth;
+        title = structure.title;
+        sourceKind = structure.source_kind;
+        bytes = await client.exportProjectArchive();
+        if (!current()) return;
+        if (!browserAutosaves()) {
+          const overlapping = h.pendingBookMutations();
+          if (overlapping) {
+            // A tracked action (including a read-only dry run or a later-rejected mutation)
+            // started while export was in flight. Wait for it to settle; if it succeeds it bumps
+            // draftWriteSeq (`!current()`), and if it rejects/does not write we re-export cleanly.
+            await overlapping;
+            continue;
+          }
+          if (isNativeRecoverySuppressed(client, get().structure)) return;
+        }
+        break;
       }
-      if (!current()) return;
-      const { client, structure } = get();
-      if (!client || !structure) return;
-      if (isNativeRecoverySuppressed(client, structure)) return;
-      const rev = rt.editRevision;
-      const undoDepth = structure.undo_depth;
-      const title = structure.title;
-      const sourceKind = structure.source_kind;
-      const bytes = await client.exportProjectArchive();
-      if (!current()) return;
-      if (!browserAutosaves()) {
-        const live = get().structure;
-        if (h.pendingBookMutations() || isNativeRecoverySuppressed(client, live)) return;
-      }
+      if (!current() || !bytes) return;
       let id = deps.browserDraftStore.getActiveDocId();
       if (!id) {
         id = await deps.browserDraftStore.startNewDoc(current);

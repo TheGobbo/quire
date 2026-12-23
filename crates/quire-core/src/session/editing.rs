@@ -364,7 +364,20 @@ impl QuireSession {
                         .count(),
                     total_words: own_words.values().sum(),
                     asset_count: work.assets.len(),
-                    asset_bytes: work.assets.total_bytes(),
+                    asset_bytes: {
+                        let ref_custom = project.referenced_custom_asset_ids();
+                        let custom_bytes: usize = project
+                            .custom_assets
+                            .items
+                            .iter()
+                            .filter(|(id, _)| ref_custom.contains(*id))
+                            .map(|(_, a)| a.bytes.len())
+                            .sum();
+                        work.assets
+                            .total_bytes()
+                            .saturating_add(custom_bytes)
+                            .saturating_add(self.referenced_custom_font_bytes(project))
+                    },
                     loaded_font_families: self.fonts.families(),
                     undo_depth: self.undo_stack.len(),
                     redo_depth: self.redo_stack.len(),

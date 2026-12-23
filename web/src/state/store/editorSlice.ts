@@ -309,14 +309,9 @@ export function createEditorSlice(
         return image.page == null ? image : { ...image, page: null };
       });
     };
-    const prevAssetBytes = get().structure?.asset_bytes ?? 0;
     if (change.kind !== 'configure') {
       if (latest && applicable) {
         rt.structureUnknownGen = null;
-        if (applicable.source_kind !== 'pdf') {
-          const nonAssetOverhead = Math.max(0, rt.openedSourceBytes - prevAssetBytes);
-          rt.openedSourceBytes = nonAssetOverhead + (applicable.asset_bytes ?? 0);
-        }
       } else if (!report) {
         rt.structureUnknownGen = gen;
       }
@@ -643,7 +638,6 @@ export function createEditorSlice(
         const report = await internals.refreshStructureAndSettings(undefined, get().treeLimit, {
           fromHistory: true,
           historyEvicted,
-          resetOpenedSourceBytes: isWholeBookAssetChange,
         });
         if (!report || gen !== get().projectGen) return;
         if (isWholeBookAssetChange) {
@@ -727,7 +721,6 @@ export function createEditorSlice(
         if (textChanged) set({ textSelection: null });
         await internals.refreshStructureAndSettings(undefined, get().treeLimit, {
           fromHistory: true,
-          resetOpenedSourceBytes: true,
         });
         if (gen !== get().projectGen) return;
         if (textChanged) {

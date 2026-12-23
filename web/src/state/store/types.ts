@@ -1041,8 +1041,6 @@ export interface StudioRuntime {
   toastPaused: boolean;
   problemSeq: number;
   shelf: Shelf | null;
-  /** Size in bytes of the most recently opened local file (covers PDFs whose `asset_bytes` is 0). */
-  openedSourceBytes: number;
   /** Project generation whose live structure/asset size is unknown after a failed follow-up read. */
   structureUnknownGen: number | null;
   /** True when the latest browser autosave failed with `full`; clears once saved or project changes. */
@@ -1133,7 +1131,6 @@ export interface StoreInternals {
       savedShelfEntry?: StudioRuntime['savedShelfEntry'];
       skipInitialDraft?: boolean;
       markUnsaved?: boolean;
-      openedSourceBytes?: number;
     },
   ) => Promise<boolean>;
   /**
@@ -1150,8 +1147,6 @@ export interface StoreInternals {
       historyEvicted?: boolean;
       /** Re-read a failed structural refresh without counting the same edit twice. */
       recovery?: boolean;
-      /** Replace `openedSourceBytes` from the refreshed report's live `asset_bytes` (whole-book mutations/history). */
-      resetOpenedSourceBytes?: boolean;
       selectResult?: { started: SelectionPick; nodeId: number };
       changedChapters?: readonly number[];
       fallbackNodeId?: number | null;

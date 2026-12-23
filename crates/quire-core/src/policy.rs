@@ -200,7 +200,7 @@ pub const NATIVE_MAX_SOURCE_PDF_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 /// Calibration: text/XML content remains capped at `MAX_IMPORT_TEXT_BYTES` (48 MiB) and
 /// `project.json` manifests at `MAX_ARCHIVE_ENTRY_BYTES` (64 MiB); adding 64 MiB above
 /// `NATIVE_MAX_SOURCE_PDF_BYTES` ensures a 2 GiB source PDF can always save its `.quire`
-/// archive with a nonempty manifest, matching `FileStore`'s 2,112 MiB single-artifact limit.
+/// archive with a nonempty manifest, well within `FileStore`'s 2,144 MiB single-artifact limit.
 /// Browser WASM remains capped at `MAX_ARCHIVE_TOTAL_BYTES` (256 MiB).
 pub const NATIVE_MAX_ARCHIVE_TOTAL_BYTES: u64 =
     2 * 1024 * 1024 * 1024 + MAX_ARCHIVE_ENTRY_BYTES as u64;

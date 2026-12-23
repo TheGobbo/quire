@@ -3719,6 +3719,15 @@ mod tests {
             .clone()
             .expect("promoted title_page_asset must be set");
 
+        // Promoted custom artwork must be reflected in StructureReport.asset_bytes so Studio's
+        // Local Native recovery suppression sees the true archive payload footprint.
+        let report_after = session.inspect_structure(0, 40).expect("inspect structure");
+        assert!(
+            report_after.asset_bytes >= big_len,
+            "StructureReport.asset_bytes ({}) must include promoted custom artwork ({big_len})",
+            report_after.asset_bytes
+        );
+
         // Any applied Replace Source plan must export AND reopen cleanly.
         let exported = session
             .export_project_archive()

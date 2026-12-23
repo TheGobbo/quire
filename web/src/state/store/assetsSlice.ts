@@ -165,6 +165,7 @@ export function createAssetsSlice(
     gen: number,
     change: 'fonts' | 'upload' | 'remove' | 'peer',
     pageIds?: readonly string[],
+    refreshStructure = false,
   ) => {
     if (!current(gen)) return;
     const fonts = change === 'fonts' || change === 'peer';
@@ -200,7 +201,7 @@ export function createAssetsSlice(
       if (!current(gen)) return;
       if (change === 'remove' || (change === 'peer' && !replacing)) set((s) => ({ assetVersion: s.assetVersion + 1 }));
       if (!get().structure) return;
-      if (fonts) {
+      if (fonts || refreshStructure) {
         const updated = await retryRead(
           () => client.inspectStructure(0, get().treeLimit), () => current(gen),
         );
@@ -269,21 +270,22 @@ export function createAssetsSlice(
     file: File,
     overwrite: boolean,
     libraryRevision?: string,
-  ) => {
+  ): Promise<'changed' | 'unchanged' | null> => {
     const bytes = await readLocalFile(file);
-    if (gen !== get().projectGen || rt.disposed) return false;
+    if (gen !== get().projectGen || rt.disposed) return null;
     const result = await writeAsset(client, gen, () =>
       client.registerCraftAsset(category, assetId, file.name, bytes, overwrite, libraryRevision),
     );
-    if (gen !== get().projectGen || rt.disposed) return false;
+    if (gen !== get().projectGen || rt.disposed) return null;
     const { structure } = get();
     // Older hosts cannot distinguish a library overwrite from an embedded artwork change.
     // Save conservatively there.
-    if ((result.project_changed ?? overwrite) && structure?.capabilities.can_typeset) {
+    const changed = Boolean((result.project_changed ?? overwrite) && structure?.capabilities.can_typeset);
+    if (changed) {
       markAssetChange(get, rt, h);
       await internals.invalidateCompiled(false);
     }
-    return true;
+    return changed ? 'changed' : 'unchanged';
   };
 
   return {
@@ -423,8 +425,10 @@ export function createAssetsSlice(
           );
           return false;
         }
+        let outcome: 'changed' | 'unchanged' | null;
         try {
-          if (!(await uploadCraftAsset(client, gen, category, assetId, file, overwrite, revision))) return false;
+          outcome = await uploadCraftAsset(client, gen, category, assetId, file, overwrite, revision);
+          if (!outcome) return false;
         } catch (err) {
           if (!current(gen)) return false;
           if (!overwrite && err instanceof QuireError && err.code === 'asset_exists' && opts?.onConflict) {
@@ -434,7 +438,13 @@ export function createAssetsSlice(
           reportUploadProblem(err, file);
           return false;
         }
-        await refreshAfterAssetChange(client, gen, 'upload', category === 'pages' ? [assetId] : undefined);
+        await refreshAfterAssetChange(
+          client,
+          gen,
+          'upload',
+          category === 'pages' ? [assetId] : undefined,
+          outcome === 'changed',
+        );
         h.pushToast(
           'ok',
           deps.i18n.t(existed ? 'toast.assetReplaced' : 'toast.assetRegistered', {
@@ -453,12 +463,14 @@ export function createAssetsSlice(
       const conflicts: string[] = [];
       const gen = get().projectGen;
       await runLibraryWrite(category, opts, async (client, revision) => {
+        let projectChanged = false;
         for (const item of items) {
           if (opts?.current && !opts.current()) break;
           const replace = typeof overwrite === 'boolean' ? overwrite : overwrite.has(item.assetId);
           try {
-            const ok = await uploadCraftAsset(client, gen, category, item.assetId, item.file, replace, revision);
-            if (!ok) return;
+            const outcome = await uploadCraftAsset(client, gen, category, item.assetId, item.file, replace, revision);
+            if (!outcome) return;
+            if (outcome === 'changed') projectChanged = true;
             uploaded.push(item.assetId);
           } catch (err) {
             if (!current(gen)) return;
@@ -475,7 +487,13 @@ export function createAssetsSlice(
           }
         }
         if (uploaded.length > 0) {
-          await refreshAfterAssetChange(client, gen, 'upload', category === 'pages' ? uploaded : undefined);
+          await refreshAfterAssetChange(
+            client,
+            gen,
+            'upload',
+            category === 'pages' ? uploaded : undefined,
+            projectChanged,
+          );
         } else if (!report.hasWriteError) await refreshLibrary(client, gen);
         if (!current(gen)) return;
         report.finish(uploaded.length, () => deps.i18n.t(
