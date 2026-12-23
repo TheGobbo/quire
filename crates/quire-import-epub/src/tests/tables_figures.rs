@@ -240,6 +240,111 @@ fn nested_block_containers_keep_their_paragraphs() {
 }
 
 #[test]
+fn images_inside_sentences_are_counted_in_one_notice_per_book() {
+    use quire_core::diagnostics::WarningDetail;
+
+    let moved = |work: &Work| -> Vec<usize> {
+        work.structured_import_warnings
+            .iter()
+            .filter_map(|w| match w.detail {
+                Some(WarningDetail::ImportInlineImagesMoved { count }) => Some(count),
+                _ => None,
+            })
+            .collect()
+    };
+    let img = r#"<img src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==" alt="rune"/>"#;
+    let import = |chapters: [&str; 2]| {
+        let opf = r#"<?xml version="1.0"?><package version="2.0" xmlns="http://www.idpf.org/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>Runes</dc:title><dc:language>en</dc:language></metadata><manifest><item id="a" href="a.xhtml" media-type="application/xhtml+xml"/><item id="b" href="b.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="a"/><itemref idref="b"/></spine></package>"#;
+        let docs = chapters.map(|body| {
+            format!(
+                r#"<html xmlns="http://www.w3.org/1999/xhtml"><head/><body>{body}</body></html>"#
+            )
+        });
+        EpubImporter
+            .import(&build_epub(&[
+                ("OEBPS/content.opf", opf.as_bytes()),
+                ("OEBPS/a.xhtml", docs[0].as_bytes()),
+                ("OEBPS/b.xhtml", docs[1].as_bytes()),
+            ]))
+            .expect("two chapters")
+    };
+
+    // Two in one paragraph, one each in a heading, a list item, and a table cell.
+    let work = import([
+        &format!("<h1>One</h1><p>The rune {img} means journey, and {img} means home.</p>"),
+        &format!(
+            "<h1>Two</h1><h2>The {img} rune</h2><ul><li>Take {img} along</li></ul><table><tr><td>Read {img} here</td></tr></table>"
+        ),
+    ]);
+    assert_eq!(moved(&work), [5]);
+
+    // An image on a line of its own interrupts no sentence in any kind of text: after a break with
+    // styled space behind it, in a block of its own, or styled as one.
+    let shapes = [
+        format!("A<br/>{img}<br/>B"),
+        format!("A<br/><em> </em><b>\n</b>{img}<br/>B"),
+        format!(r#"A<span style="display: block">{img}</span>B"#),
+        // At the end of its line, with the next line after it.
+        format!(r#"<span style="display: block">A{img}</span>B"#),
+        format!("A{img}<br/>B"),
+        format!(
+            "A{}B",
+            img.replace("<img ", r#"<img style="display: block" "#)
+        ),
+    ];
+    for shape in &shapes {
+        for (open, close) in [
+            ("<p>", "</p>"),
+            ("<h2>", "</h2>"),
+            ("<ul><li>", "</li></ul>"),
+            ("<table><tr><td>", "</td></tr></table>"),
+            ("<table><tr><th>", "</th></tr></table>"),
+        ] {
+            let work = import([&format!("<h1>One</h1>{open}{shape}{close}"), "<h1>Two</h1>"]);
+            assert_eq!(moved(&work), [] as [usize; 0], "{open}{shape}");
+            let blocks = &work.tree[0].blocks;
+            let images = blocks
+                .iter()
+                .filter(|b| matches!(b, Block::Image { .. }))
+                .count();
+            assert_eq!(images, 1, "{open}{shape}");
+        }
+    }
+    let boxed = format!("<ul><li><p>A</p><p>{img}</p><p>B</p></li></ul>");
+    let work = import([&format!("<h1>One</h1>{boxed}"), "<h1>Two</h1>"]);
+    assert_eq!(moved(&work), [] as [usize; 0]);
+    // Text on both sides of it on one line is a sentence, also after an earlier line.
+    let work = import([
+        &format!(
+            "<h1>One</h1><ul><li>A {img}<br/>B {img} C</li></ul><h2>A {img}<br/>B {img} C</h2>"
+        ),
+        "<h1>Two</h1>",
+    ]);
+    assert_eq!(moved(&work), [2]);
+    // A block around the whole sentence does not put the image on a line of its own.
+    for (open, close) in [("<ul><li>", "</li></ul>"), ("<h2>", "</h2>")] {
+        let sentence = format!(r#"{open}<span style="display: block">A{img}B</span>{close}"#);
+        let work = import([&format!("<h1>One</h1>{sentence}"), "<h1>Two</h1>"]);
+        assert_eq!(moved(&work), [1], "{open}");
+    }
+
+    // An image before the text, after it, or on a line of its own keeps its place.
+    let work = import([
+        &format!("<h1>One</h1><p>{img}Text after.</p><p>Text before. {img}</p>"),
+        &format!(
+            "<h1>Two</h1><p>First line<br/>{img}<br/>second line</p><p>{img}</p><ul><li>{img} item</li><li>item {img}</li></ul><table><tr><td>{img}</td><td>Cell</td></tr></table>"
+        ),
+    ]);
+    assert_eq!(moved(&work), [] as [usize; 0]);
+
+    let html = format!("<html><body><h1>One</h1><p>The rune {img} is old.</p></body></html>");
+    let work = crate::HtmlImporter
+        .import(html.as_bytes())
+        .expect("HTML file");
+    assert_eq!(moved(&work), [1]);
+}
+
+#[test]
 fn inline_images_and_hr_stay_contained_in_paragraphs_blockquotes_tables_and_lists() {
     let png_bytes: &[u8] = &[
         0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, b'I', b'H', b'D',

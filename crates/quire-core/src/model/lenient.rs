@@ -476,6 +476,18 @@ impl Compound for WarningDetail {
             Some("import_preformatted_blocks_flattened") => {
                 count.map(|count| WarningDetail::ImportPreformattedBlocksFlattened { count })
             }
+            Some("import_inline_images_moved") => {
+                count.map(|count| WarningDetail::ImportInlineImagesMoved { count })
+            }
+            Some("import_notes_inferred") => {
+                count.map(|count| WarningDetail::ImportNotesInferred { count })
+            }
+            Some("import_emptied_notes_removed") => {
+                count.map(|count| WarningDetail::ImportEmptiedNotesRemoved { count })
+            }
+            Some("import_rich_notes_kept") => {
+                count.map(|count| WarningDetail::ImportRichNotesKept { count })
+            }
             Some("markdown_strikethrough_flattened") => {
                 count.map(|count| WarningDetail::MarkdownStrikethroughFlattened { count })
             }

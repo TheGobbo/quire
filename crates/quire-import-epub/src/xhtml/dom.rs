@@ -80,7 +80,7 @@ use super::tags::{
     Close, PARA_SCOPE, STYLES, Tag, TagSet, ascii_lowercase, element_marks, is_pruned_element, mark,
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(super) struct NodeId(u32);
 
 pub(super) const ROOT: NodeId = NodeId(0);

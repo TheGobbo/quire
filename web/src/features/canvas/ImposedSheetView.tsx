@@ -24,6 +24,7 @@ import {
   PillDivider,
   PillMoreButton,
   PillMoreRow,
+  pillMoreTrigger,
   usePillMoreSheet,
   ZoomControls,
 } from './CanvasPill';
@@ -339,8 +340,8 @@ export function ImposedSheetView({ sewingSide }: { sewingSide?: number | null })
               onClick={() => {
                 showPagePaperControl(
                   isPdfProject
-                    ? { selector: '[data-testid="select-scaling-mode"]', label: t('inspector.beaconScalingMode') }
-                    : { selector: '[data-testid="select-trim-preset-dialog"]', label: t('pagePaper.adjustPageSize') },
+                    ? { selector: '[data-field="scaling_mode"] [data-q-slot="select"] button', label: t('inspector.beaconScalingMode') }
+                    : { selector: '[data-field="trim_preset"] [data-q-slot="select"] button', label: t('pagePaper.adjustPageSize') },
                 );
               }}
             >
@@ -539,7 +540,7 @@ export function ImposedSheetView({ sewingSide }: { sewingSide?: number | null })
             testId="pill-more-sheet"
             title={t('canvas.pillLabel')}
             closeAriaLabel={t('common.close')}
-            returnFocusTo={() => document.querySelector<HTMLElement>('[data-testid="btn-pill-more"]')}
+            returnFocusTo={pillMoreTrigger}
           >
             <div className={styles.pillMoreList}>
               <PillMoreRow

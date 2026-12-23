@@ -539,6 +539,8 @@ export interface StudioState {
   structuralBusyLabel: string | null;
   /** Plain-language label of a chapter-open or quick-preview operation in flight. */
   previewBusyLabel: string | null;
+  /** A background preview is queued or rendering, without blocking work on visible pages. */
+  quickPreviewPending: boolean;
   /** True whenever any structural mutation (labeled or unlabeled) is in flight. */
   structuralBusy: boolean;
   /** Derived (`structuralBusyLabel ?? previewBusyLabel`) for progress bar, status bar, and overlay. */
@@ -774,8 +776,8 @@ export interface StudioActions {
     tone: ToastNotice['tone'],
     message: string,
     action?: ToastNotice['action'],
-    opts?: { onDismiss?: () => void },
-  ) => void;
+    opts?: Pick<ToastNotice, 'onDismiss' | 'persistent'>,
+  ) => number;
   openDiagnostics: () => void;
   /** Opens Settings on the section that holds `focus`. */
   openSettingsAt: (focus: SettingsFocus) => void;
@@ -855,7 +857,7 @@ export interface StudioActions {
   toggleKeepWithNext: (nodeId: number, blockIndex: number) => Promise<void>;
   loadPreviewWindow: (
     pageOffset: number,
-    opts?: { maxPages?: number; targetSpreadPage?: number; fromSync?: boolean },
+    opts?: { maxPages?: number; targetSpreadPage?: number; forSelection?: boolean },
   ) => Promise<void>;
   loadMoreBlocks: (edge?: 'before' | 'after') => Promise<void>;
   jumpToPageChapter: (pageNumber: number) => Promise<void>;
@@ -1094,6 +1096,7 @@ export interface StudioRuntime {
   shelfCapacityFreed: boolean;
   /** Project generation for which the storage-full warning toast has already been shown. */
   draftFullWarnedGen: number | null;
+  nativeLargeDraftWarning: { projectGen: number; id: number } | null;
   /** Monotonic sequence bumped on explicit shelf saves, deletes, and project transitions to drop stale autosaves. */
   draftWriteSeq: number;
   editorWrites: Set<Promise<unknown>>;
@@ -1105,13 +1108,6 @@ export interface StudioRuntime {
   imposeSeq: number;
   /** Monotonic sequence so only the latest Reading or Imposed PDF export request proceeds. */
   exportRequestSeq: number;
-  previewDebounceTimer: ReturnType<typeof setTimeout> | null;
-  previewInFlight: boolean;
-  /**
-   * The preview asked for while a render was in flight, with the pick snapshot it was asked under:
-   * once the user picks since, the render follows the new selection instead.
-   */
-  previewFollowUp: { volId: number; nodeId: number | null; pick: SelectionPick } | null;
   spotlightTimer: ReturnType<typeof setTimeout> | null;
   typoPendingByVol: Map<number, PendingTypography[]>;
   typoInFlight: boolean;
@@ -1207,6 +1203,7 @@ export interface StoreInternals {
     action: () => Promise<boolean>,
     options?: { stillRequested?: () => boolean; checkpointBookId?: string },
   ) => Promise<boolean>;
+  cancelQueuedPreview: () => void;
   refreshQuickPreview: (volId: number, nodeId: number | null) => Promise<void>;
   /**
    * Resolves when the running preview render loop ends, follow-up renders included: at once when

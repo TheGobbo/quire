@@ -81,12 +81,23 @@ export function createRenderSlice(
   selection: SelectionController,
 ): {
   actions: RenderSliceActions;
+  cancelQueuedPreview: StoreInternals['cancelQueuedPreview'];
   refreshQuickPreview: StoreInternals['refreshQuickPreview'];
   previewSettled: StoreInternals['previewSettled'];
   scheduleQuickPreview: StoreInternals['scheduleQuickPreview'];
   invalidateCompiled: StoreInternals['invalidateCompiled'];
   scheduleAutoImpose: StoreInternals['scheduleAutoImpose'];
 } {
+  const askPreview = (volId: number, nodeId: number | null) => ({
+    volId,
+    nodeId,
+    pick: selection.snapshot(),
+  });
+  type PreviewAsk = ReturnType<typeof askPreview>;
+  let previewTimer: ReturnType<typeof setTimeout> | null = null;
+  let previewInFlight = false;
+  let followUp: PreviewAsk | null = null;
+
   /** Callers of `previewSettled`, let go when the render loop ends or the store is disposed. */
   const settleWaiters: Array<() => void> = [];
   const releaseSettleWaiters = () => {
@@ -94,34 +105,43 @@ export function createRenderSlice(
   };
 
   const previewSettled = (): Promise<void> => {
-    if (!rt.previewInFlight || rt.disposed) return Promise.resolve();
+    if (!previewInFlight || rt.disposed) return Promise.resolve();
     return new Promise<void>((resolve) => settleWaiters.push(resolve));
   };
 
-  type PreviewAsk = NonNullable<StudioRuntime['previewFollowUp']>;
-  const askPreview = (volId: number, nodeId: number | null): PreviewAsk => ({
-    volId,
-    nodeId,
-    pick: selection.snapshot(),
-  });
   /** The node asked for, or what is selected now once the user has picked since. */
   const currentTarget = (ask: PreviewAsk): PreviewAsk =>
     selection.isPickCurrent(ask.pick)
       ? ask
       : askPreview(get().activeVolumeId, get().selectedNodeId);
 
+  const publishPreviewPending = () => {
+    const quickPreviewPending = previewInFlight || previewTimer !== null;
+    if (get().quickPreviewPending !== quickPreviewPending) set({ quickPreviewPending });
+  };
+
+  // A direct page request supersedes any queued render of the opening window.
+  const cancelQueuedPreview = () => {
+    if (previewTimer !== null) globalThis.clearTimeout(previewTimer);
+    previewTimer = null;
+    followUp = null;
+    publishPreviewPending();
+  };
+
   const renderPreview = async (ask: PreviewAsk) => {
-    const client = get().client;
-    if (!client || !get().capabilities.can_preview_chapter) return;
-    if (rt.previewDebounceTimer !== null) {
-      globalThis.clearTimeout(rt.previewDebounceTimer);
-      rt.previewDebounceTimer = null;
-    }
-    if (rt.previewInFlight) {
-      rt.previewFollowUp = ask;
+    const { client, capabilities } = get();
+    if (!client || !capabilities.can_preview_chapter || rt.disposed) {
+      cancelQueuedPreview();
       return;
     }
-    rt.previewInFlight = true;
+    if (previewTimer !== null) globalThis.clearTimeout(previewTimer);
+    previewTimer = null;
+    if (previewInFlight) {
+      followUp = ask;
+      return;
+    }
+    previewInFlight = true;
+    publishPreviewPending();
     let nextReq: PreviewAsk | null = ask;
     try {
       while (nextReq) {
@@ -130,7 +150,7 @@ export function createRenderSlice(
         nextReq = null;
         const previewPick = selection.beginPreview({
           volumeId: current.volId,
-          checkNodeSeq: false,
+          pick: current.pick,
         });
         try {
           const previewPages = MEMORY_PROFILE_VIEW[get().memoryProfile].previewPages;
@@ -146,20 +166,27 @@ export function createRenderSlice(
           selection.showForPick(previewPick, {
             preview: prev,
             extra: (s) => ({
-              previewSpreadPage: Math.max(start, Math.min(s.previewSpreadPage, end)),
+              previewSpreadPage: s.chapterPreview?.node_id === prev.node_id
+                ? Math.max(start, Math.min(s.previewSpreadPage, end))
+                : start,
             }),
           });
-        } catch {
-          // Keep settings applied even if selected node cannot preview yet.
+        } catch (err) {
+          // The edit succeeded. Only report a failure that leaves the current pick without pages.
+          if (!rt.disposed && selection.isPickCurrent(previewPick) &&
+              !get().chapterPreview && !followUp && previewTimer === null) {
+            h.reportProblem(err, deps.i18n.t('busy.preview'));
+          }
         }
-        if (rt.previewFollowUp) {
-          nextReq = rt.previewFollowUp;
-          rt.previewFollowUp = null;
+        if (followUp) {
+          nextReq = followUp;
+          followUp = null;
         }
         if (rt.disposed) releaseSettleWaiters();
       }
     } finally {
-      rt.previewInFlight = false;
+      previewInFlight = false;
+      publishPreviewPending();
       releaseSettleWaiters();
     }
   };
@@ -168,15 +195,14 @@ export function createRenderSlice(
     renderPreview(askPreview(volId, nodeId));
 
   const scheduleQuickPreview = (volId: number, nodeId: number | null, delayMs = 140) => {
-    if (rt.previewDebounceTimer !== null) {
-      globalThis.clearTimeout(rt.previewDebounceTimer);
-    }
-    if (rt.disposed) return;
+    if (rt.disposed || !get().capabilities.can_preview_chapter) return;
+    if (previewTimer !== null) globalThis.clearTimeout(previewTimer);
     const ask = askPreview(volId, nodeId);
-    rt.previewDebounceTimer = globalThis.setTimeout(() => {
-      rt.previewDebounceTimer = null;
+    previewTimer = globalThis.setTimeout(() => {
+      previewTimer = null;
       void renderPreview(ask);
     }, delayMs);
+    publishPreviewPending();
   };
 
   // Labels and file names follow the optimistic ribbon immediately. Until
@@ -831,21 +857,17 @@ export function createRenderSlice(
   };
 
   const actions: RenderSliceActions = {
-    loadPreviewWindow: async (
-      pageOffset: number,
-      opts?: { maxPages?: number; targetSpreadPage?: number; fromSync?: boolean },
-    ) => {
+    loadPreviewWindow: async (pageOffset, opts) => {
       const s = get();
       if (!s.client || !s.capabilities.can_preview_chapter) return;
-      if (rt.previewDebounceTimer !== null) {
-        globalThis.clearTimeout(rt.previewDebounceTimer);
-        rt.previewDebounceTimer = null;
-      }
-      rt.previewFollowUp = null;
+      cancelQueuedPreview();
       const volId = s.activeVolumeId;
-      const previewPick = selection.beginPreview({ volumeId: volId, checkNodeSeq: false });
-      const nodeId = s.chapterPreview?.node_id ?? s.selectedNodeId ?? undefined;
-      if (!opts?.fromSync) {
+      const previewPick = selection.beginPreview({ volumeId: volId, checkNodeSeq: !!opts?.forSelection });
+      const nodeId = (opts?.forSelection ? s.selectedNodeId : s.chapterPreview?.node_id ?? s.selectedNodeId) ?? undefined;
+      if (opts?.forSelection) {
+        // A missing reading PDF needs a preview of the current selection, without a page turn.
+        selection.showForPick(previewPick, { preview: null });
+      } else {
         rt.navAuthority = {
           kind: 'preview',
           volumeId: volId,
@@ -856,7 +878,7 @@ export function createRenderSlice(
       await h.withBusy(
         deps.i18n.t('busy.preview'),
         async () => {
-          await h.runAction(async (c) => {
+          await runOutput(() => !rt.disposed && selection.isPickCurrent(previewPick), async (c) => {
             const prev = await c.previewChapterSvg(
               volId,
               nodeId,
@@ -1080,6 +1102,7 @@ export function createRenderSlice(
 
   return {
     actions,
+    cancelQueuedPreview,
     refreshQuickPreview,
     previewSettled,
     scheduleQuickPreview,

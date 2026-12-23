@@ -24,7 +24,7 @@ use quire_core::policy::{MAX_NESTING_DEPTH, MAX_TITLE_CHARS, truncate_title};
 use crate::css::{CssRules, OriginAllocator};
 use crate::opf::{format_xml_error, local_name};
 use crate::xhtml::{
-    ComplexCssRuleCache, ImageSource, PendingNode, SectionToc, SpineDoc,
+    ComplexCssRuleCache, DocBase, ImageSource, PendingNode, SectionToc, SpineDoc,
     finalize_pending_nodes_with_alignment, parse_xhtml_sections, push_outline_items,
     strip_duplicate_leading_headings,
 };
@@ -86,9 +86,9 @@ impl Importer for HtmlImporter {
 
         let (sections, doc_meta) = parse_xhtml_sections(
             SpineDoc::Text(html),
-            &source_label,
-            "",
+            DocBase::standalone(&source_label),
             SectionToc::default(),
+            None,
             true,
             &manifest_css_rules,
             &mut origin_alloc,
@@ -294,6 +294,15 @@ impl Importer for HtmlImporter {
                 StructuredWarning::import_vertical_writing_fallback(false, "HTML file"),
             );
         }
+        if doc_meta.images_moved_out_of_text > 0 {
+            ctx.warnings
+                .push_structured_summary(StructuredWarning::from(
+                    WarningDetail::ImportInlineImagesMoved {
+                        count: doc_meta.images_moved_out_of_text,
+                    },
+                ));
+        }
+        doc_meta.notes.report(ctx.warnings);
         if doc_meta.reopened_formatting_count > 0 {
             let msg = if doc_meta.reopened_formatting_count == 1 {
                 "Recovered 1 inline formatting tag reopened across a block boundary.".to_string()

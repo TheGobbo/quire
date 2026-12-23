@@ -2,6 +2,8 @@ import { sumShelfBytes } from '@/client/shelf';
 import type { RuntimeHelpers } from './runtimeHelpers';
 import type { SliceSet, StoreGet, StudioDeps, StudioRuntime } from './types';
 
+const NATIVE_DRAFT_LIMIT_MIB = 4;
+
 type PersistenceHelpers = Pick<RuntimeHelpers,
   'tutorial' | 'markSaved' | 'refreshShelfState' | 'notifyDraftStorageFull' | 'pushToast' |
   'waitForOutput' | 'hasPendingPatches' | 'pendingBookWrites'
@@ -107,11 +109,22 @@ export function createDraftPersistence(
   };
 
   const scheduleDraftSnapshot = (title: string, assetBytes?: number) => {
-    const { client, memoryProfile } = get();
+    const { client, memoryProfile, hasUnsavedChanges, projectGen } = get();
     if (!client?.info.capabilities.draftRecovery || rt.disposed) return;
-    // Large native archives need a full HTTP download. Leave those to the local library.
-    if (client.info.mode === 'local_native' && (assetBytes ?? 0) >= 4 * 1024 * 1024) return;
     cancelDraftSnapshot();
+    // A pending smaller snapshot would still download the whole, now larger archive.
+    if (client.info.mode === 'local_native' && (assetBytes ?? 0) >= NATIVE_DRAFT_LIMIT_MIB * 1024 * 1024) {
+      if (hasUnsavedChanges && rt.nativeLargeDraftWarning?.projectGen !== projectGen) {
+        const id = h.pushToast('warn', deps.i18n.t('toast.nativeLargeDraft', { limit: NATIVE_DRAFT_LIMIT_MIB }), {
+          label: deps.i18n.t('common.save'),
+          onClick: () => {
+            if (!rt.disposed && get().projectGen === projectGen) void get().saveToBookshelf();
+          },
+        });
+        rt.nativeLargeDraftWarning = { projectGen, id };
+      }
+      return;
+    }
     const seq = rt.draftWriteSeq;
     if (browserAutosaves()) set({ browserSave: 'pending' });
     timer = globalThis.setTimeout(async () => {

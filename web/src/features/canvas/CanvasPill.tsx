@@ -75,6 +75,10 @@ export function usePillMoreSheet(
   return [openState && !blocked, setOpen];
 }
 
+export function pillMoreTrigger() {
+  return document.querySelector<HTMLButtonElement>('[data-quire-pill-more] button');
+}
+
 /** Phone More trigger pinned outside the pill scroll track (`phone/spec.md` §2.10). */
 export function PillMoreButton({
   open,
@@ -87,7 +91,7 @@ export function PillMoreButton({
 }) {
   const { t } = useI18n();
   return (
-    <span className={styles.pillMoreWrap}>
+    <span className={styles.pillMoreWrap} data-quire-pill-more="">
       <QButton
         variant="ghost"
         size="xs"

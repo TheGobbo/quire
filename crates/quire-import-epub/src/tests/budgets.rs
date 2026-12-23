@@ -350,7 +350,7 @@ fn css_descendant_matcher_resists_combinatorial_backtracking_and_noteref_stack_l
         work_budget
             .import_warnings
             .iter()
-            .filter(|w| w.contains("complex CSS alignment selector matching reached safety budget"))
+            .filter(|w| w.contains("complex CSS selector matching reached safety budget"))
             .count(),
         1,
         "expected exactly one complex CSS budget warning across multi-file spine, got {:?}",
@@ -643,9 +643,10 @@ fn epub_importer_hardens_shared_css_cache_budgets_warnings_and_figure_noteref() 
             ]))
             .expect("2200-itemref shared CSS cache import succeeds");
         assert!(
-            !work.import_warnings.iter().any(
-                |w| w.contains("complex CSS alignment selector matching reached safety budget")
-            ),
+            !work
+                .import_warnings
+                .iter()
+                .any(|w| w.contains("complex CSS selector matching reached safety budget")),
             "shared manifest cache must prevent complex-CSS budget exhaustion across spine refs: {:?}",
             work.import_warnings
         );
@@ -941,7 +942,7 @@ fn epub_importer_hardens_shared_css_cache_budgets_warnings_and_figure_noteref() 
                 format!("t{i}"),
                 "c".into(),
                 css::CssAlignValue::Center,
-                false,
+                (false, 1, i),
                 None,
                 &mut alloc,
             );
@@ -998,9 +999,7 @@ fn epub_importer_meters_late_styles_html_class_path_work_and_empty_toc_hrefs() {
         assert_eq!(
             work.import_warnings
                 .iter()
-                .filter(
-                    |w| w.contains("complex CSS alignment selector matching reached safety budget")
-                )
+                .filter(|w| w.contains("complex CSS selector matching reached safety budget"))
                 .count(),
             1,
             "expected complex-CSS budget warning from metered <html class> refreshes: {:?}",
@@ -1043,9 +1042,7 @@ fn epub_importer_meters_late_styles_html_class_path_work_and_empty_toc_hrefs() {
         assert_eq!(
             work.import_warnings
                 .iter()
-                .filter(
-                    |w| w.contains("complex CSS alignment selector matching reached safety budget")
-                )
+                .filter(|w| w.contains("complex CSS selector matching reached safety budget"))
                 .count(),
             1,
             "repeated bodyless late <head><style> at depth 200 must trip complex-CSS budget: {:?}",
@@ -1169,9 +1166,7 @@ fn epub_importer_meters_late_styles_html_class_path_work_and_empty_toc_hrefs() {
         assert_eq!(
             work.import_warnings
                 .iter()
-                .filter(
-                    |w| w.contains("complex CSS alignment selector matching reached safety budget")
-                )
+                .filter(|w| w.contains("complex CSS selector matching reached safety budget"))
                 .count(),
             1,
             "64-class ancestor push flood must trip complex-CSS budget: {:?}",
@@ -1695,6 +1690,58 @@ fn import_time_grows_linearly_with_every_hostile_shape() {
                 )
             },
         ),
+        (
+            "a long class under complex font rules, reopened in a note and in the text",
+            &[],
+            |n| {
+                hostile_doc(
+                    "<style>.a .b { font-style: italic } .b { font-weight: bold }</style>",
+                    &format!(
+                        r#"{NOTE_REF}<div class="a"><p><em class="{0}b">a</p>{1}</div><aside epub:type="footnote" id="n"><p><em class="{0}b">a</p>{1}</aside>"#,
+                        "c ".repeat(4 * n),
+                        "<p>b</p>".repeat(n)
+                    ),
+                )
+            },
+        ),
+        // Each block leads back to the last reference and answers none of them, so each is looked
+        // up against all.
+        ("blocks that share the id every reference names", &[], |n| {
+            hostile_doc(
+                "",
+                &format!(
+                    r##"{}<p>Text<sup><a id="last" href="#n">1</a></sup>.</p>{}"##,
+                    r##"<p>Text<sup><a href="#n">1</a></sup>.</p>"##.repeat(8 * n),
+                    r##"<p id="n"><a href="#last">2</a> Another marker.</p>"##.repeat(8 * n)
+                ),
+            )
+        }),
+        ("blocks under a notes heading that share one id", &[], |n| {
+            let references: String = (0..8 * n)
+                .map(|i| format!(r##"<p>Text<sup><a href="#n">{i}</a></sup>.</p>"##))
+                .collect();
+            hostile_doc(
+                "",
+                &format!(
+                    "{references}<h2>Notes</h2>{}",
+                    r##"<p id="n">x. Another marker.</p>"##.repeat(8 * n)
+                ),
+            )
+        }),
+        (
+            "links back into other files between the words of a note",
+            &[],
+            |n| {
+                hostile_doc(
+                    "",
+                    &format!(
+                    r##"{NOTE_REF}<aside epub:type="footnote" id="n">Note.{}</aside>"##,
+                    r##" [<a epub:type="backlink" href="#r">^</a>] <a href="ch2.xhtml#r">↩</a>"##
+                        .repeat(n)
+                ),
+                )
+            },
+        ),
         ("whitespace a note gathers across many blocks", &[], |n| {
             hostile_doc(
                 "",
@@ -1711,6 +1758,73 @@ fn import_time_grows_linearly_with_every_hostile_shape() {
                     r##"{NOTE_REF}<aside epub:type="footnote" id="n">{}{}Note.</aside>"##,
                     "<em> </em>".repeat(n),
                     r##"<a epub:type="backlink" href="#r">^</a><a href="#r"> </a>"##.repeat(n)
+                ),
+            )
+        }),
+        (
+            "removed links in a note that is cited many times",
+            &[],
+            |n| {
+                hostile_doc(
+                    "",
+                    &format!(
+                        r##"{}<aside epub:type="footnote" id="n">Note.{}</aside>"##,
+                        r##"<p id="r">x<a epub:type="noteref" href="#n">1</a></p>"##.repeat(n),
+                        r##" <a epub:type="backlink" href="#r">^</a>"##.repeat(n)
+                    ),
+                )
+            },
+        ),
+        (
+            "empty anchors between empty sections with an id",
+            &[],
+            |n| {
+                hostile_doc(
+                    "",
+                    &format!(
+                        r#"<p>x</p>{}"#,
+                        r#"<a id="a"></a><section id="s"></section>"#.repeat(48 * n)
+                    ),
+                )
+            },
+        ),
+        ("links back to a paragraph full of pictures", &[], |n| {
+            hostile_doc(
+                "",
+                &format!(
+                    r##"<p id="p">{}</p>{}"##,
+                    r##"x<input/><sup><a href="#n">1</a></sup>"##.repeat(4 * n),
+                    r##"<p id="n"><a href="#p">2</a> Another marker.</p>"##.repeat(4 * n)
+                ),
+            )
+        }),
+        ("groups of notes in one container", &[], |n| {
+            let groups: String = (0..n)
+                .map(|i| {
+                    format!(
+                        r##"<h2>A</h2><h3>B</h3><p id="r{i}">x<a epub:type="noteref" href="#n{i}">1</a></p><h3>C</h3><aside epub:type="footnote" id="n{i}">Note.</aside>"##
+                    )
+                })
+                .collect();
+            hostile_doc(
+                "",
+                &format!(r#"<h1>Notes</h1><section epub:type="endnotes">{groups}</section>"#),
+            )
+        }),
+        ("comments between the names of a stylesheet", &[], |n| {
+            let css = format!(".a/**/b{} {{ font: x/**/y; }}", "/**/.c".repeat(8 * n));
+            hostile_doc(&format!("<style>{css}</style>"), "<p>x</p>")
+        }),
+        ("font values of nothing but separators", &[], |n| {
+            let value = "/,".repeat(8 * n);
+            hostile_doc(
+                &format!(
+                    "<style>{}</style>",
+                    format!(".a {{ font: {value}; font-style: {value} }}").repeat(8)
+                ),
+                &format!(
+                    r#"<p class="a" style="font: 1em {}">x</p>"#,
+                    "a,".repeat(8 * n)
                 ),
             )
         }),
@@ -1875,6 +1989,90 @@ fn toc_parent_lookup_time_grows_linearly_with_nesting_depth() {
     }
 }
 
+fn xml_elements(budget: &budget::ImportContentBudget) -> usize {
+    let debug = format!("{budget:?}");
+    let rest = &debug[debug.find("xml_elements: ").expect("a counted field") + 14..];
+    rest[..rest.find(',').unwrap()].parse().unwrap()
+}
+
+/// However many notes a file outside the reading order prints, and however far apart the links that
+/// name them are, the file is read, built, and charged once.
+#[test]
+fn a_file_outside_the_reading_order_is_charged_once_for_all_its_notes() {
+    use quire_core::importer::{ImportContext, StructurePolicy};
+
+    const NOTES: usize = 300;
+    let page = |body: String| {
+        format!(
+            r#"<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>T</title></head><body>{body}</body></html>"#
+        )
+    };
+    // Each note names the one after it, in its own file or in the other. The same books with links
+    // that lead nowhere print the first note only.
+    let notes = |file: usize, crosses: bool, is_chain: bool| -> String {
+        (0..NOTES)
+            .filter(|i| !crosses || i % 2 == file)
+            .map(|i| {
+                let target = match crosses {
+                    true => format!("n{}.xhtml", 1 - file),
+                    false => format!("n{file}.xhtml"),
+                };
+                let id = if is_chain { i + 1 } else { NOTES + 9 };
+                format!(
+                    r##"<aside epub:type="footnote" id="n{i:03}"><pre>{i}</pre><a epub:type="noteref" href="{target}#n{id:03}">*</a></aside>"##
+                )
+            })
+            .collect()
+    };
+    let opf = r#"<?xml version="1.0"?><package version="3.0" xmlns="http://www.idpf.org/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>Chain</dc:title><dc:language>en</dc:language></metadata><manifest><item id="a" href="a.xhtml" media-type="application/xhtml+xml"/><item id="n0" href="n0.xhtml" media-type="application/xhtml+xml"/><item id="n1" href="n1.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="a"/></spine></package>"#;
+    for crosses in [false, true] {
+        let [chain, alone] = [true, false].map(|is_chain| {
+            let chapter = page(
+                r##"<p>Text<a epub:type="noteref" href="n0.xhtml#n000">1</a><a epub:type="noteref" href="n1.xhtml#x">2</a>.</p>"##.into(),
+            );
+            let files = [0, 1].map(|file| page(notes(file, crosses, is_chain)));
+            let epub = build_epub(&[
+                ("OEBPS/content.opf", opf.as_bytes()),
+                ("OEBPS/a.xhtml", chapter.as_bytes()),
+                ("OEBPS/n0.xhtml", files[0].as_bytes()),
+                ("OEBPS/n1.xhtml", files[1].as_bytes()),
+            ]);
+            let mut content_budget = budget::ImportContentBudget::new();
+            let mut zip_budget = zip_io::ZipBudget::new();
+            let work = EpubImporter
+                .import_with_context(
+                    &epub,
+                    &mut ImportContext {
+                        filename: None,
+                        structure_policy: StructurePolicy::Auto,
+                        content_budget: &mut content_budget,
+                        zip_budget: &mut zip_budget,
+                        warnings: &mut budget::ImportWarningLog::new(),
+                    },
+                )
+                .expect("the book imports");
+            let mut archive = zip::ZipArchive::new(Cursor::new(&epub)).unwrap();
+            let read: usize = (0..archive.len())
+                .map(|i| archive.by_index(i).unwrap().size() as usize)
+                .sum();
+            let charged = zip_io::ZipBudget::new().remaining_total - zip_budget.remaining_total;
+            assert_eq!(charged, read, "crosses={crosses} chain={is_chain}");
+            let printed: Vec<String> = work.tree[1..]
+                .iter()
+                .flat_map(|node| &node.blocks)
+                .filter(|b| matches!(b, Block::Preformatted { .. }))
+                .map(Block::plain_text)
+                .collect();
+            (xml_elements(&content_budget), printed)
+        });
+        assert_eq!(chain.0, alone.0, "crosses={crosses}");
+        assert_eq!(alone.1, ["0"]);
+        let mut numbers: Vec<usize> = chain.1.iter().map(|text| text.parse().unwrap()).collect();
+        numbers.sort_unstable();
+        assert_eq!(numbers, (0..NOTES).collect::<Vec<_>>(), "crosses={crosses}");
+    }
+}
+
 /// Every archive entry an import reads is charged to the archive budget once, and every XML
 /// element once, whether a document was built before its spine turn (for the TOC structure or
 /// for a note reference into it) and whether the cache of such documents could keep it. The
@@ -1920,12 +2118,6 @@ fn every_document_is_charged_once_whatever_the_early_build_cache_kept() {
             ("OEBPS/first.xhtml".into(), first.into_bytes()),
             ("OEBPS/notes.xhtml".into(), notes.into_bytes()),
         ]
-    }
-
-    fn xml_elements(budget: &budget::ImportContentBudget) -> usize {
-        let debug = format!("{budget:?}");
-        let rest = &debug[debug.find("xml_elements: ").expect("a counted field") + 14..];
-        rest[..rest.find(',').unwrap()].parse().unwrap()
     }
 
     let large = "w".repeat(quire_core::policy::MAX_CACHED_NOTE_DOM_BYTES + 1024);

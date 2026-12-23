@@ -580,6 +580,17 @@ impl ZipIndex {
         let key: String = normalized_path.nfc().collect();
         self.by_nfc.get(&key).map(String::as_str)
     }
+
+    /// The one name of the archive member that `normalized_path` reaches, with `/` between its
+    /// parts: links that spell the member in another Unicode form get the same name, so the name
+    /// can be the key of a table. A path that reaches no member keeps its own.
+    pub fn canonical_path(&self, normalized_path: String) -> String {
+        let member = self
+            .resolve(&normalized_path)
+            .filter(|member| *member != normalized_path)
+            .map(normalize_path);
+        member.unwrap_or(normalized_path)
+    }
 }
 
 pub fn read_zip_string<R: Read + std::io::Seek>(
@@ -1374,6 +1385,36 @@ mod tests {
         );
         let huge_non_ascii = "é".repeat(MAX_IMPORT_PATH_BYTES * 3);
         assert!(index.resolve(&huge_non_ascii).is_none());
+    }
+
+    /// Every spelling of a member has the name of the member, and a name stays as it is when it is
+    /// looked up again, so it can be a key.
+    #[test]
+    fn every_spelling_of_a_member_has_one_canonical_path() {
+        const NFC: &str = "OEBPS/n\u{f3}tas.xhtml";
+        const NFD: &str = "OEBPS/no\u{301}tas.xhtml";
+        let canonical = |members: &[&str], path: &str| {
+            let entries: Vec<_> = members
+                .iter()
+                .map(|name| (*name, &b"x"[..], zip::CompressionMethod::Stored))
+                .collect();
+            let archive = ZipArchive::new(Cursor::new(make_zip(&entries))).unwrap();
+            let index = ZipIndex::build(&archive, &mut ImportWarningLog::new()).unwrap();
+            let name = index.canonical_path(path.to_string());
+            assert_eq!(index.canonical_path(name.clone()), name);
+            name
+        };
+        for member in [NFC, NFD] {
+            assert_eq!(canonical(&[member], NFC), member);
+            assert_eq!(canonical(&[member], NFD), member);
+            // Two members are two files, each under its own name.
+            assert_eq!(canonical(&[NFC, NFD], member), member);
+        }
+        assert_eq!(
+            canonical(&["OEBPS\\a.xhtml"], "OEBPS/a.xhtml"),
+            "OEBPS/a.xhtml"
+        );
+        assert_eq!(canonical(&["a.xhtml"], "missing.xhtml"), "missing.xhtml");
     }
 
     #[test]

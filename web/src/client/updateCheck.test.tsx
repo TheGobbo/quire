@@ -13,13 +13,10 @@ import { registerStudioCache, resetStudioUpdateForTests } from './studioCache';
 import {
   AUTO_CHECK_UPDATES_KEY,
   checkNativeUpdateIfDue,
-  DISMISSED_UPDATE_VERSION_KEY,
   LAST_UPDATE_CHECK_KEY,
   readAutoCheckUpdates,
   UPDATE_CHECK_INTERVAL_MS,
   writeAutoCheckUpdates,
-  writeDismissedUpdateVersion,
-  writeLastUpdateCheckAt,
   type UpdateStorage,
 } from './updateCheck';
 import { DEFAULT_RELEASE_MANIFEST_URL, type ReleaseManifest } from './version';
@@ -185,7 +182,7 @@ describe('updateCheck (Local Native quiet daily check)', () => {
       fetchManifest,
       ignoreAutomationGuard: true,
     });
-    expect(first).toEqual({ status: 'available', manifest, notify: true });
+    expect(first).toEqual({ status: 'available', manifest });
     expect(storage.data.get(LAST_UPDATE_CHECK_KEY)).toBe(String(t0));
     expect(fetchManifest).toHaveBeenCalledTimes(1);
 
@@ -210,7 +207,7 @@ describe('updateCheck (Local Native quiet daily check)', () => {
       fetchManifest,
       ignoreAutomationGuard: true,
     });
-    expect(nextDay).toEqual({ status: 'available', manifest, notify: true });
+    expect(nextDay).toEqual({ status: 'available', manifest });
     expect(fetchManifest).toHaveBeenCalledTimes(2);
   });
 
@@ -236,42 +233,34 @@ describe('updateCheck (Local Native quiet daily check)', () => {
     expect(warnSpy).not.toHaveBeenCalled();
   });
 
-  it('never re-toasts a dismissed version, but DOES toast when a newer version ships', async () => {
-    const storage = memoryStorage();
-    const t0 = 1_700_000_000_000;
-    writeDismissedUpdateVersion(storage, '2026.12.25');
-    expect(storage.data.get(DISMISSED_UPDATE_VERSION_KEY)).toBe('2026.12.25');
-
-    const same = await checkNativeUpdateIfDue({
-      isNative: true,
-      currentVersion: '2026.12.20',
-      autoCheckEnabled: true,
-      storage,
-      now: () => t0,
-      fetchManifest: async () => ({ version: '2026.12.25' }),
-      ignoreAutomationGuard: true,
-    });
-    expect(same).toEqual({
-      status: 'available',
-      manifest: { version: '2026.12.25' },
-      notify: false,
-    });
-
-    writeLastUpdateCheckAt(storage, t0 - UPDATE_CHECK_INTERVAL_MS);
-    const newer = await checkNativeUpdateIfDue({
-      isNative: true,
-      currentVersion: '2026.12.20',
-      autoCheckEnabled: true,
-      storage,
-      now: () => t0,
-      fetchManifest: async () => ({ version: '2026.12.26' }),
-      ignoreAutomationGuard: true,
-    });
-    expect(newer).toEqual({
-      status: 'available',
-      manifest: { version: '2026.12.26' },
-      notify: true,
-    });
+  it('keeps persistent notices through timer expiry, pause and timed overflow', () => {
+    vi.useFakeTimers();
+    const handle = createStudioStore({ localStorage: null, sessionStorage: null });
+    const state = handle.store.getState;
+    const messages = () => state().toasts.map((item) => item.message);
+    try {
+      const onDismiss = vi.fn();
+      const before = vi.getTimerCount();
+      const id = state().pushToast('neutral', 'Update', undefined, { persistent: true, onDismiss });
+      expect(vi.getTimerCount()).toBe(before);
+      state().setToastsPaused(true);
+      for (const message of ['Saved', 'Compiled', 'Imposed']) state().pushToast('ok', message);
+      expect(messages()).toEqual(['Update', 'Compiled', 'Imposed']);
+      state().setToastsPaused(false);
+      vi.advanceTimersByTime(60_000);
+      expect(messages()).toEqual(['Update']);
+      expect(onDismiss).not.toHaveBeenCalled();
+      state().dismissToast(id);
+      expect(onDismiss).toHaveBeenCalledOnce();
+      expect(messages()).toEqual([]);
+      for (const message of ['A', 'B', 'C', 'D']) {
+        state().pushToast('neutral', message, undefined, { persistent: true });
+      }
+      expect(messages()).toEqual(['B', 'C', 'D']);
+    } finally {
+      handle.dispose();
+      vi.useRealTimers();
+    }
   });
 
   it('invokes toast onDismiss only on explicit user dismissal and persists autoCheckUpdates in store', () => {
@@ -296,7 +285,7 @@ describe('updateCheck (Local Native quiet daily check)', () => {
     expect(handle.store.getState().toasts).toHaveLength(0);
   });
 
-  it('exercises the real Local Native startup path through StudioLifecycle without automation bypass', async () => {
+  it.each(['close', 'download'])('offers the same native update next day after %s', async (action) => {
     const originalWebdriver = Object.getOwnPropertyDescriptor(navigator, 'webdriver');
     Object.defineProperty(navigator, 'webdriver', { value: false, configurable: true });
     onTestFinished(() => {
@@ -361,15 +350,23 @@ describe('updateCheck (Local Native quiet daily check)', () => {
       );
     });
 
-    // Dismissing via the real QToastStack dismiss button persists the dismissed release version.
-    const dismissBtn = document.body.querySelector<HTMLButtonElement>(
-      '[data-testid="toast-neutral"] button[aria-label="Dismiss notification"]',
-    );
-    expect(dismissBtn).not.toBeNull();
-    await act(async () => {
-      dismissBtn!.click();
+    expect(handle.store.getState().toasts.at(-1)?.persistent).toBe(true);
+    const selector = action === 'close'
+      ? '[data-testid="toast-neutral"] button[aria-label="Dismiss notification"]'
+      : '[data-testid="toast-action-neutral"]';
+    await act(async () => { document.body.querySelector<HTMLButtonElement>(selector)!.click(); });
+    expect(handle.store.getState().toasts).toHaveLength(0);
+    expect(handle.store.getState().route).toBe(action === 'download' ? 'download' : 'studio');
+
+    const checked = Number(storage.getItem(LAST_UPDATE_CHECK_KEY));
+    const again = (elapsed: number) => checkNativeUpdateIfDue({
+      storage, isNative: true, autoCheckEnabled: true, currentVersion: client.info.version,
+      now: () => checked + elapsed,
     });
-    expect(storage.data.get(DISMISSED_UPDATE_VERSION_KEY)).toBe('2026.12.25');
+    expect(await again(UPDATE_CHECK_INTERVAL_MS - 1)).toMatchObject({ reason: 'throttled' });
+    expect(await again(UPDATE_CHECK_INTERVAL_MS)).toMatchObject({
+      status: 'available', manifest: { version: '2026.12.25' },
+    });
   });
 
   it('renders the subtle accent dot on the TopBar Settings button only when a newer native release is available', async () => {
@@ -555,6 +552,7 @@ describe('updateCheck (Local Native quiet daily check)', () => {
       expect(document.body.querySelector('[data-testid="toast-action-neutral"]')?.textContent).toBe('Reload');
     });
 
+    expect(handle.store.getState().toasts.at(-1)?.persistent).toBe(true);
     // Never auto-reloads on its own.
     expect(waiting.postMessage).not.toHaveBeenCalled();
     expect(reload).not.toHaveBeenCalled();
@@ -641,6 +639,7 @@ describe('updateCheck (Local Native quiet daily check)', () => {
     });
     expect(reload).not.toHaveBeenCalled();
 
+    expect(handle.store.getState().toasts.at(-1)?.persistent).toBeFalsy();
     // Simulate the warning toast expiring automatically (timer expiry removes it without onDismiss).
     await act(async () => {
       handle.store.setState({ toasts: [] });
@@ -648,7 +647,8 @@ describe('updateCheck (Local Native quiet daily check)', () => {
     await vi.waitFor(() => {
       expect(document.body.querySelector('[data-testid="toast-action-neutral"]')?.textContent).toBe('Reload');
     });
-    // Even if that re-offered toast also expires, focusing the tab after closing peer tabs re-offers Reload.
+    expect(handle.store.getState().toasts.at(-1)?.persistent).toBe(true);
+    // A stack replacement can also remove the offer. Returning focus restores it.
     await act(async () => {
       handle.store.setState({ toasts: [] });
       window.dispatchEvent(new Event('focus'));

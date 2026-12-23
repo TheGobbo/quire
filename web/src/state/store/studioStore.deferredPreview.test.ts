@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { QuireClient } from '@/client/types';
 import { createStudioStore } from './createStudioStore';
-import { createMockClient, makeFile } from './testHarness';
+import { createMockClient, makeFile, makePreview } from './testHarness';
 import { DEFERRED_PREVIEW_BUSY_DELAY_MS } from './uiSlice';
 
 interface Deferred<T> {
@@ -83,6 +83,39 @@ describe('Edits with a visible spread', () => {
   afterEach(() => {
     vi.useRealTimers();
   });
+
+  it.each(['failed', 'superseded'])(
+    'starts a new chapter at its window start after a %s opening render, preserving later turns',
+    async (outcome) => {
+      vi.useFakeTimers();
+      const { handle, store, client } = await openBook();
+      const state = store.getState;
+      const windowFor = (node: number) => ({
+        ...makePreview(node), total_chapter_pages: 6, rendered_pages: 6, svgs: Array(6).fill('<svg/>'),
+      });
+      const opening = deferred<ReturnType<typeof makePreview>>();
+      try {
+        store.setState({ chapterPreview: windowFor(1), previewSpreadPage: 5 });
+        await state().selectNode(2, true);
+        vi.mocked(client.previewChapterSvg).mockReturnValueOnce(opening.promise).mockResolvedValue(windowFor(2));
+        state().switchCanvasView('spread');
+        expect(state().chapterPreview).toBeNull();
+        if (outcome === 'failed') {
+          opening.reject(new Error('preview unavailable'));
+          await vi.advanceTimersByTimeAsync(0);
+        }
+        await state().updateTypography({ font_size_pt: 13 });
+        if (outcome === 'superseded') opening.reject(new Error('late failure'));
+        await vi.runAllTimersAsync();
+        expect(state()).toMatchObject({ chapterPreview: { node_id: 2 }, previewSpreadPage: 1, lastError: null });
+        state().setPreviewSpreadPage(4);
+        await state().updateTypography({ font_size_pt: 14 });
+        expect(state().previewSpreadPage).toBe(4);
+      } finally {
+        handle.dispose();
+      }
+    },
+  );
 
   it('acknowledges a saved block while its updated chapter preview is still rendering', async () => {
     vi.useFakeTimers();

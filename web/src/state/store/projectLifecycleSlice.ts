@@ -142,22 +142,20 @@ export function createProjectLifecycleSlice(
     rt.explicitSave = null;
     rt.pendingReplace = null;
     for (const toast of get().toasts) {
-      if (toast.tone === 'ok') h.dismissToast(toast.id);
+      if ((toast.tone === 'ok' && !toast.persistent) || toast.id === rt.nativeLargeDraftWarning?.id) {
+        h.dismissToast(toast.id);
+      }
     }
     rt.draftBlockedByFull = false;
     rt.shelfCapacityFreed = false;
     rt.draftFullWarnedGen = null;
-    if (rt.previewDebounceTimer !== null) {
-      globalThis.clearTimeout(rt.previewDebounceTimer);
-      rt.previewDebounceTimer = null;
-    }
+    internals.cancelQueuedPreview();
     if (rt.imposeTimer !== null) {
       globalThis.clearTimeout(rt.imposeTimer);
       rt.imposeTimer = null;
     }
     get().clearSpotlight();
     h.clearPendingPatches();
-    rt.previewFollowUp = null;
     rt.pendingPreviewRefresh = false;
     rt.pendingReimpose = false;
     h.invalidateOutput();

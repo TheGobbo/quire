@@ -1,21 +1,70 @@
 // @vitest-environment happy-dom
-import { act } from 'react';
+import { act, createRef, useImperativeHandle } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createBrowserDraftStore } from '@/client/draftStore';
+import * as cache from '@/client/studioCache';
 import { createVirtualBrowser } from '@/client/testBrowserStorage';
+import * as updates from '@/client/updateCheck';
 import { TopBarEnd } from '@/components/TopBar';
-import { I18nProvider } from '@/i18n';
+import { I18nProvider, useI18n } from '@/i18n';
 import { ThemeProvider } from '@/theme/ThemeProvider';
 import { PHONE_LAYOUT_MEDIA_QUERY } from '@/ui';
 import * as factory from './store/createStudioStore';
 import { createMockClient, createShelfClient, makeFile } from './store/testHarness';
-import { StudioProvider } from './studioStore';
+import { StudioLifecycle, StudioProvider } from './studioStore';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 describe('Studio page lifecycle', () => {
   afterEach(() => { vi.restoreAllMocks(); });
+
+  it.each(['local_native', 'browser_wasm'])(
+    'translates a visible %s update in place and leaves a dismissed update closed',
+    async (mode) => {
+      const native = mode === 'local_native';
+      const client = native ? createShelfClient() : createMockClient();
+      const handle = factory.createStudioStore({ createClient: async () => client });
+      const state = handle.store.getState;
+      const check = vi.spyOn(updates, 'checkNativeUpdateIfDue').mockResolvedValue({
+        status: 'available', manifest: { version: '2026.12.25' },
+      });
+      const subscribe = vi.spyOn(cache, 'subscribeStudioUpdate').mockImplementation((offer) => {
+        offer(async () => 'unavailable');
+        return () => {};
+      });
+      const locale = createRef<ReturnType<typeof useI18n>>();
+      function LocaleProbe() {
+        const current = useI18n();
+        useImperativeHandle(locale, () => current);
+        return null;
+      }
+      const root = createRoot(document.createElement('div'));
+      try {
+        await act(async () => root.render(
+          <I18nProvider initialLocale="en">
+            <StudioLifecycle handle={handle} />
+            <LocaleProbe />
+          </I18nProvider>,
+        ));
+        const original = state().toasts[0];
+        expect(original.message).toBe(native ? 'Quire 2026.12.25 is available' : 'New version ready');
+        await act(async () => locale.current!.setLocale('fr'));
+        expect(state().toasts).toEqual([{
+          ...original,
+          persistent: true,
+          message: native ? 'Quire 2026.12.25 est disponible' : 'Nouvelle version prête',
+          action: { ...original.action, label: native ? 'Télécharger' : 'Recharger' },
+        }]);
+        act(() => state().dismissToast(original.id));
+        await act(async () => locale.current!.setLocale('en'));
+        expect(state().toasts).toEqual([]);
+        expect(native ? check : subscribe).toHaveBeenCalledOnce();
+      } finally {
+        act(() => root.unmount());
+      }
+    },
+  );
 
   it('keeps drafts guarded through a pending or refused quit until shutdown is acknowledged', async () => {
     let refuse!: (error: Error) => void;

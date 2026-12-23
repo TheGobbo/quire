@@ -9,7 +9,6 @@ export type UpdateStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
 
 export const AUTO_CHECK_UPDATES_KEY = 'quire.autoCheckUpdates';
 export const LAST_UPDATE_CHECK_KEY = 'quire.lastUpdateCheckAt';
-export const DISMISSED_UPDATE_VERSION_KEY = 'quire.dismissedUpdateVersion';
 export const UPDATE_CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000;
 const STORAGE_PROBE_KEY = 'quire.updateStorageProbe';
 
@@ -76,30 +75,6 @@ export function writeLastUpdateCheckAt(storage: UpdateStorage | null, atMs: numb
   }
 }
 
-export function readDismissedUpdateVersion(storage: UpdateStorage | null): string | null {
-  if (!storage) return null;
-  try {
-    const raw = storage.getItem(DISMISSED_UPDATE_VERSION_KEY)?.trim();
-    return raw ? raw : null;
-  } catch {
-    return null;
-  }
-}
-
-export function writeDismissedUpdateVersion(
-  storage: UpdateStorage | null,
-  version: string,
-): boolean {
-  if (!storage) return false;
-  const expected = version.trim();
-  try {
-    storage.setItem(DISMISSED_UPDATE_VERSION_KEY, expected);
-    return storage.getItem(DISMISSED_UPDATE_VERSION_KEY) === expected;
-  } catch {
-    return false;
-  }
-}
-
 export function isUpdateCheckDue(
   storage: UpdateStorage | null,
   nowMs = Date.now(),
@@ -112,11 +87,6 @@ export function isUpdateCheckDue(
   return nowMs - stored.value >= intervalMs;
 }
 
-export function isUpdateDismissed(storage: UpdateStorage | null, version: string): boolean {
-  const dismissed = readDismissedUpdateVersion(storage);
-  return dismissed !== null && compareCalVer(dismissed, version) >= 0;
-}
-
 /** Suppresses unsolicited live network fetches during automated browser tests or explicit opt-out. */
 export function isAutomatedEnvironment(): boolean {
   if (import.meta.env.VITE_DISABLE_AUTO_UPDATE === '1') return true;
@@ -127,7 +97,7 @@ export function isAutomatedEnvironment(): boolean {
 export type NativeUpdateCheckOutcome =
   | { status: 'skipped'; reason: 'disabled' | 'automated' | 'throttled' | 'storage_unavailable' }
   | { status: 'up_to_date'; manifest: ReleaseManifest }
-  | { status: 'available'; manifest: ReleaseManifest; notify: boolean }
+  | { status: 'available'; manifest: ReleaseManifest }
   | { status: 'error' };
 
 export interface NativeUpdateCheckOptions {
@@ -179,11 +149,7 @@ export async function checkNativeUpdateIfDue({
   try {
     const manifest = await fetchManifest(url);
     if (compareCalVer(currentVersion, manifest.version) < 0) {
-      return {
-        status: 'available',
-        manifest,
-        notify: !isUpdateDismissed(storage, manifest.version),
-      };
+      return { status: 'available', manifest };
     }
     return { status: 'up_to_date', manifest };
   } catch {

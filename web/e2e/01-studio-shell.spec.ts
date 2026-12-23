@@ -191,7 +191,7 @@ test.describe('Studio Shell, Theme & Explicit Updates', () => {
     await expect(page.getByTestId('welcome-dropzone')).toBeVisible();
   });
 
-  test('Local Native startup checks a controlled manifest once, shows the notice and dot, and silences on dismiss', async ({
+  test('Local Native shows the update notice and dot and checks at most once in 24 hours', async ({
     page,
   }, testInfo) => {
     test.skip(testInfo.project.name !== 'local-native', 'Auto startup update checks run only in Local Native');
@@ -218,7 +218,7 @@ test.describe('Studio Shell, Theme & Explicit Updates', () => {
     await expect(page.getByTestId('toast-neutral')).toContainText(futureVersion);
     expect(releaseFetches).toBe(1);
 
-    // Dismissing silences this release, and throttling skips a second fetch within 24 hours.
+    // Dismissal closes this notice. The 24-hour check interval prevents another fetch on reload.
     await page.getByTestId('toast-neutral').getByRole('button', { name: 'Dismiss notification' }).click();
     await page.reload();
     await expect(page.getByTestId('welcome-dropzone')).toBeVisible();

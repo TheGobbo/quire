@@ -15,6 +15,26 @@ record of finished work here. New features go in [docs/IDEAS.md](docs/IDEAS.md).
 
 ## After release
 
+- **Local Native crash recovery.** Write session drafts directly to disk in `quire-cli`, without
+  transferring the archive over HTTP. Recover unsaved work after a reload or restart regardless
+  of image size.
+- **Fonts and Markdown (`DA-07`, `DA-12`).** Reconsider `pulldown-cmark` and loading web fonts as
+  separate files for the next release. The optimized release WASM is about 15.4 MiB against a
+  24.50 MiB limit.
+- **Pull request checks (`DA-05`, `DA-06`).** Revisit CI triggers and add a Chromium smoke test
+  for pull requests. Standard GitHub Actions runners are free for public repositories.
+- **MCP tools and downloads (`DA-15`).** Revisit the `tools/list` byte limit to fit
+  `set_nodes_excluded`, `split_paragraph`, `join_paragraph` and `move_figure` on both transports.
+  In `crates/quire-cli/src/http/router.rs`, let HTTP MCP clients and browsers follow a PDF or
+  export `download_url` at `GET /api/files/<token>` without supplying `Mcp-Session-Id`. Keep
+  downloads isolated between sessions.
+- **EPUB linked notes.** Give `note_links.rs` and `footnotes.rs` one shared decision about which
+  element owns a note and whether it moves or stays. Cover an `<aside>` nested in a `<span>`
+  inside its own noteref, notes in a skipped `<nav epub:type="toc">`, a declared `<aside>` with
+  more than 12 anchored blocks containing only numbers, duplicate note IDs wrapped in links,
+  and an empty element whose literal `%XX` ID collides with a decoded ID. Extend the warning
+  for rich notes kept in place to wrappers with multiple blocks.
+
 - **Parts with introductory text.** List each Part once in the Contents preview and match its
   estimated divider page before compilation to the printed page.
 - **Chapter ornament resolution.** Check the DPI estimate for a `SamePage` heading when the
@@ -26,8 +46,17 @@ record of finished work here. New features go in [docs/IDEAS.md](docs/IDEAS.md).
   test print and the calibration sheet after the engine made them. A print settings reset that commits in
   between lets the old file download under the new settings' name. Retire those renders when `resetSettings`
   commits (`layoutSlice.ts`), as the full sheets PDF already is.
-- **Manuscript tools for MCP.** Defer `set_nodes_excluded`, `split_paragraph`, `join_paragraph` and
-  `move_figure` until both transports have room in the `tools/list` byte budget.
+- **Images inside a sentence.** EPUB and HTML import moves an image that stands inside a sentence below its
+  text, with a warning. Keep it in the line instead: an `Inline::Image` in the core model that Typst sets,
+  that Word, EPUB and Markdown read and write, and that the paragraph editor keeps.
+- **EPUB stylesheets by chapter.** The import reads all the stylesheets of a book as one, in the order of
+  their file names, whichever chapters link them (`scan_css_styles` in `css.rs`). When two chapters link two
+  sheets that style the same class in different ways, both take the later sheet. Follow the
+  `<link rel="stylesheet">` of each chapter in its own order, and parse a shared sheet once.
+- **List numbers in Text view.** Studio's Text view numbers every ordered list 1, 2, 3 from 1, so a list that
+  starts later, goes on after a picture, or counts in letters or Roman numerals does not match the printed
+  page. Expose `start` and `list-style-type` through `ReadableBlock` (`crates/quire-core/src/edit/mod.rs`) and
+  bind them in `web/src/features/canvas/ReadOnlyBlockContent.tsx`.
 
 - **`HEAD` errors with a body.** `HEAD /api/asset` without a session, `HEAD /api/info` (404), and a
   cross-origin `HEAD` (403) send the error text after the headers, which HTTP forbids. `Rejection::for_method`
@@ -146,8 +175,8 @@ record of finished work here. New features go in [docs/IDEAS.md](docs/IDEAS.md).
   gives eight chapters. Comparing how many sections each split starts is not enough: it still fails with one
   subheading in each chapter. A title page, ten level 2 chapters, and a level 1 afterword must keep the ten
   (`split_lone_chapter_at_headings`).
-- **EPUB chapters titled with separators.** A title such as `· · ·` or `— — —` has no text left once its
-  punctuation is folded, so the heading that repeats it stays under the title
+- **EPUB chapters titled with separators.** A title made of `· · ·` or three spaced em dashes leaves no text
+  after punctuation is folded, so the heading that repeats it stays under the title
   (`duplicate_leading_heading_range` in `importer/postprocess.rs`). `❦` and `* * *` work.
 - **A contents page hides the text after it.** When headings split a one-file EPUB, a contents section takes
   a following level 1 heading with its text, and is then left out of print. Seen only in a book merged by

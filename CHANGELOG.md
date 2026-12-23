@@ -6,6 +6,13 @@ into the release tag, which is where the GitHub release notes come from.
 
 ## Unreleased
 
+- **Keep your place when changing views.** Switching chapters or moving between Manuscript,
+  Design and Print no longer flashes the opening page or the previous chapter.
+- **Local Native warns when crash recovery is unavailable.** For books with 4 MiB or more of
+  images or PDF data, the first unsaved edit offers a Save button for the Local Bookshelf.
+- **Update notices stay until you act or close them.** Local Native can remind you about the
+  same release on the next startup check after 24 hours. Turn off automatic checks in
+  Settings under Help to stop reminders.
 - **Split a chapter at any paragraph, not only at a heading.** A heading or short paragraph becomes
   the new chapter's title, and a scene break starts an untitled chapter.
 - **MCP `split_chapter_at_heading` is now `split_chapter`.** It takes `block_indices`, the
@@ -84,6 +91,21 @@ into the release tag, which is where the GitHub release notes come from.
   was exported with the spine on the right. So was a right-bound book that you had set to the left.
 - **Every import says when it moves the spine to the right.** Text that runs from right to left starts bound
   on the right, also when the file binds it on the left. Only EPUB import said so.
+- **EPUB import keeps the italics and bold that a stylesheet sets.** Many publishers mark thoughts, letters
+  and emphasis with a class instead of an italic tag, and those passages came in as plain text. Styles set
+  on the element itself count too, also in footnotes, and upright text inside an italic passage stays
+  upright. Chapter headings, captions and table header cells keep the look that Quire gives them.
+- **EPUB import finds more footnotes.** A note no longer needs EPUB 3 markup or a file with "note" in its
+  name: Quire also reads the note classes of older books, and a short paragraph whose link leads back to the
+  number that cites it, in the same chapter or in another file. They print at the foot of the page, and a
+  "Notes" heading or chapter that has given up all its notes is left out. The import report counts both, so
+  look there if a book links its own paragraphs back and forth by number.
+- **A note with a picture stays in the text on EPUB import.** The picture used to be lost. A note with a
+  table, a heading or preformatted text stays too, with its lines as they were. A note from a file outside
+  the reading order prints in a section after the book. The number that cites the note stays as text, and
+  the import report counts these notes.
+- **EPUB and HTML import says when it moves a picture out of a sentence.** The picture goes below the text it
+  stood in, and one warning counts them for the whole book.
 
 ## 2026.12.20
 

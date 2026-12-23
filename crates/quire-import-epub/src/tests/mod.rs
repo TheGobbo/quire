@@ -1,6 +1,8 @@
 mod budgets;
 mod css_align;
+mod css_font;
 mod footnotes_encoding;
+mod linked_notes;
 mod structure;
 mod tables_figures;
 mod tag_soup;
@@ -122,6 +124,18 @@ pub(super) fn import_document_blocks(xhtml: &str) -> Vec<Block> {
     work.tree.into_iter().flat_map(|n| n.blocks).collect()
 }
 
+/// Imports one chapter beside a manifest stylesheet and returns the work.
+pub(super) fn import_styled_chapter(css: &str, chapter_xhtml: &str) -> Work {
+    let opf = br#"<?xml version="1.0"?><package version="3.0" xmlns="http://www.idpf.org/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>Styled</dc:title><dc:language>en</dc:language></metadata><manifest><item id="css" href="styles.css" media-type="text/css"/><item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/></spine></package>"#;
+    EpubImporter
+        .import(&build_epub(&[
+            ("OEBPS/content.opf", opf),
+            ("OEBPS/styles.css", css.as_bytes()),
+            ("OEBPS/ch1.xhtml", chapter_xhtml.as_bytes()),
+        ]))
+        .expect("styled chapter import")
+}
+
 /// The import's warnings besides the structure summary that every import emits.
 pub(super) fn warnings_besides_summary(work: &Work) -> Vec<&str> {
     work.structured_import_warnings
@@ -180,4 +194,38 @@ pub(super) fn imported_note_text(label: &str, note_html: &str) -> String {
         inline.plain_text(&mut text);
     }
     text
+}
+
+/// `inlines` with its styling as marks: `_italic_`, `*bold*`, `^raised^`, and `{note}`.
+pub(super) fn styled_text(inlines: &[Inline]) -> String {
+    let mut out = String::new();
+    for inline in inlines {
+        let (open, body, close) = match inline {
+            Inline::Text(s) => ("", s.clone(), ""),
+            Inline::Emphasis(c) => ("_", styled_text(c), "_"),
+            Inline::Strong(c) => ("*", styled_text(c), "*"),
+            Inline::Superscript(s) => ("^", s.clone(), "^"),
+            Inline::Subscript(s) => ("~", s.clone(), "~"),
+            Inline::Footnote(c) => ("{", styled_text(c), "}"),
+            Inline::LineBreak => ("", "|".to_string(), ""),
+            Inline::Ruby { base, .. } => ("", base.clone(), ""),
+        };
+        out.push_str(open);
+        out.push_str(&body);
+        out.push_str(close);
+    }
+    out
+}
+
+/// The `styled_text` of every heading and paragraph in `blocks`.
+pub(super) fn styled_blocks(blocks: &[Block]) -> Vec<String> {
+    blocks
+        .iter()
+        .filter_map(|b| match b {
+            Block::Paragraph { content, .. } | Block::Heading { content, .. } => {
+                Some(styled_text(content))
+            }
+            _ => None,
+        })
+        .collect()
 }

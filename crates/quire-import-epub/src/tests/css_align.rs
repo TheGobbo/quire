@@ -556,18 +556,6 @@ fn css_descendant_child_and_multiclass_alignment_selectors_respect_specificity_a
     assert_eq!(align_of("Sheet important wins"), Some(TextAlign::Center));
 }
 
-/// Imports one chapter beside a manifest stylesheet and returns the work.
-fn import_styled_chapter(css: &str, chapter_xhtml: &str) -> quire_core::model::Work {
-    let opf = br#"<?xml version="1.0"?><package version="3.0" xmlns="http://www.idpf.org/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/"><metadata><dc:title>Styled</dc:title><dc:language>en</dc:language></metadata><manifest><item id="css" href="styles.css" media-type="text/css"/><item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/></spine></package>"#;
-    EpubImporter
-        .import(&build_epub(&[
-            ("OEBPS/content.opf", opf),
-            ("OEBPS/styles.css", css.as_bytes()),
-            ("OEBPS/ch1.xhtml", chapter_xhtml.as_bytes()),
-        ]))
-        .expect("styled chapter import")
-}
-
 fn align_of(blocks: &[Block], text: &str) -> Option<TextAlign> {
     blocks
         .iter()
@@ -668,12 +656,260 @@ fn style_media_escaped_selectors_and_direction_precedence_resolve_like_a_reader(
     );
 }
 
+/// An element hides only when `none` is the `display` that wins in its `style`, as a reader drops a
+/// declaration that is not valid and keeps the one before it.
+#[test]
+fn an_inline_display_hides_an_element_only_when_none_wins() {
+    for (style, is_hidden) in [
+        ("display:none", true),
+        ("DISPLAY : NONE ;", true),
+        ("display:/**/none", true),
+        ("display:none/* until the next edition */", true),
+        ("display:none !important", true),
+        ("display:none ! important", true),
+        ("display:none!/**/IMPORTANT", true),
+        ("display:block; display:none", true),
+        ("display:none!important; display:block", true),
+        ("display:none; display:nonsense", true),
+        ("display:none; display:block!bogus", true),
+        ("display:none; display:block bogus", true),
+        ("display:none; display:flow-root table", true),
+        ("display:none; display:", true),
+        ("display:none; visibility:visible", true),
+        ("display:/**/none; display:block", false),
+        ("display:none; display:block!important", false),
+        ("display:none; display:inline", false),
+        ("display:none; display:table-cell", false),
+        ("display:none; display:block flow-root", false),
+        ("display:none; display:inline flow list-item", false),
+        ("display:none; display:inherit", false),
+        ("display:none; display:revert", false),
+        ("display:none; display:var(--shown)", false),
+        ("display:none; display:VAR( --shown, block )", false),
+        ("display:none; display:block var(--shown)", false),
+        ("display:none; display:myvar(bogus)", true),
+        ("display:none; display:-var(bogus)", true),
+        ("display:none; display:\"var(--shown)\"", true),
+        ("display:none; display:évar(bogus)", true),
+        ("display:block!important; display:none", false),
+        ("display:none!bogus", false),
+        ("display:none!important bogus", false),
+        ("display:none!", false),
+        ("display:none bogus", false),
+        ("display:no/**/ne", false),
+        ("display:\"none\"", false),
+        ("content:'display:none'", false),
+        ("", false),
+    ] {
+        let style = style.replace('"', "&quot;");
+        let blocks = import_chapter_blocks(&format!(
+            r#"<p>Before.</p><p style="{style}">Visible</p><p>After.</p>"#
+        ));
+        let expected = if is_hidden {
+            vec!["Before.", "After."]
+        } else {
+            vec!["Before.", "Visible", "After."]
+        };
+        assert_eq!(block_texts(&blocks), expected, "{style}");
+    }
+}
+
+/// The words of a `display` value say how the element stands in the text around it: a block parts
+/// the words beside it, an inline box does not, and a box without an outer kind is what its inner
+/// one makes it. Any other value changes nothing.
+#[test]
+fn the_words_of_a_display_value_part_the_text_or_not() {
+    for (value, is_block) in [
+        ("block", true),
+        ("list-item", true),
+        ("block flow", true),
+        ("block flow-root", true),
+        ("flow-root block", true),
+        ("block flex", true),
+        ("block ruby", true),
+        ("block flow list-item", true),
+        ("list-item flow", true),
+        ("flow-root list-item", true),
+        ("inline", false),
+        ("inline flow", false),
+        ("inline flow-root", false),
+        ("inline grid", false),
+        ("table inline", false),
+        ("inline list-item", false),
+        ("inline flow list-item", false),
+        ("run-in", false),
+        ("run-in flow", false),
+        ("ruby", false),
+        ("block block", false),
+        ("block inline", false),
+        ("flex list-item", false),
+        ("block bogus", false),
+    ] {
+        let expected = if is_block {
+            "one two three"
+        } else {
+            "onetwothree"
+        };
+        let css = format!(".box {{ display: {value}; }}");
+        for (css, attr) in [
+            ("", format!(r#"style="display: {value}""#)),
+            (css.as_str(), r#"class="box""#.to_string()),
+        ] {
+            let html = format!(
+                r#"<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Box</title></head><body><p>one<span {attr}>two</span>three</p></body></html>"#
+            );
+            let work = import_styled_chapter(css, &html);
+            assert_eq!(
+                block_texts(&work.tree[0].blocks),
+                [expected],
+                "{attr} {css}"
+            );
+        }
+    }
+}
+
+/// `white-space` names how spaces collapse and how lines wrap in one word or in two, in any order.
+/// Both spellings of a value read alike, and one with a word too many leaves the value before it.
+#[test]
+fn both_spellings_of_white_space_read_alike() {
+    let read = |value: &str| {
+        import_chapter_blocks(&format!(
+            "<p style=\"white-space: {value}\">one  two\nthree</p>"
+        ))
+    };
+    let (normal, pre, pre_wrap, pre_line) = (
+        read("normal"),
+        read("pre"),
+        read("pre-wrap"),
+        read("pre-line"),
+    );
+    for (i, a) in [&normal, &pre, &pre_wrap, &pre_line]
+        .into_iter()
+        .enumerate()
+    {
+        for b in [&normal, &pre, &pre_wrap, &pre_line]
+            .into_iter()
+            .skip(i + 1)
+        {
+            assert_ne!(a, b);
+        }
+    }
+    for (values, expected) in [
+        (
+            &[
+                "nowrap",
+                "wrap",
+                "collapse",
+                "collapse wrap",
+                "nowrap collapse",
+                "collapse balance",
+                "pretty",
+            ][..],
+            &normal,
+        ),
+        (&["preserve nowrap", "nowrap preserve"], &pre),
+        (
+            &[
+                "preserve",
+                "preserve wrap",
+                "wrap preserve",
+                "PRESERVE STABLE",
+                "break-spaces",
+                "break-spaces nowrap",
+                "preserve/**/wrap",
+            ],
+            &pre_wrap,
+        ),
+        (
+            &[
+                "preserve-breaks",
+                "preserve-breaks nowrap",
+                "wrap preserve-breaks",
+            ],
+            &pre_line,
+        ),
+    ] {
+        for value in values {
+            assert_eq!(&read(value), expected, "{value}");
+            let important = format!("{value} !important; white-space: normal");
+            assert_eq!(&read(&important), expected, "{important}");
+        }
+    }
+    // Spaces stay, and a newline is one of them.
+    for value in ["preserve-spaces", "nowrap preserve-spaces"] {
+        assert_eq!(
+            block_texts(&read(value)),
+            ["one\u{a0} two three"],
+            "{value}"
+        );
+    }
+    for wrong in [
+        "bogus",
+        "normal wrap",
+        "pre nowrap",
+        "pre-wrap preserve",
+        "wrap nowrap",
+        "preserve collapse",
+        "preserve wrap bogus",
+        "preserve inherit",
+        "preserve wrap!bogus",
+        "",
+    ] {
+        assert_eq!(
+            read(&format!("pre-line; white-space: {wrong}")),
+            pre_line,
+            "{wrong}"
+        );
+    }
+}
+
+/// A declaration with a priority other than `!important`, or with words after its value, sets
+/// nothing, whatever its property.
+#[test]
+fn a_declaration_that_is_not_valid_leaves_the_one_before_it() {
+    use quire_core::model::OrderedListStyle;
+
+    for wrong in ["center!bogus", "center bogus", "center!important bogus"] {
+        let blocks = import_chapter_blocks(&format!(
+            r#"<p>One.</p><p style="text-align:right; text-align:{wrong}">Aligned.</p><p>Two.</p>"#
+        ));
+        assert_eq!(
+            align_of(&blocks, "Aligned."),
+            Some(TextAlign::Right),
+            "{wrong}"
+        );
+    }
+    for (style, expected) in [
+        ("list-style-type:lower-roman", OrderedListStyle::LowerRoman),
+        (
+            "list-style-type:decimal; list-style-type:lower-roman",
+            OrderedListStyle::LowerRoman,
+        ),
+        (
+            "list-style-type:upper-alpha!important; list-style-type:lower-roman",
+            OrderedListStyle::UpperAlpha,
+        ),
+        (
+            "list-style-type:upper-alpha; list-style-type:lower-roman!bogus",
+            OrderedListStyle::UpperAlpha,
+        ),
+    ] {
+        let blocks = import_chapter_blocks(&format!(r#"<ol style="{style}"><li>One</li></ol>"#));
+        let items = vec![vec![Inline::Text("One".into())]];
+        assert_eq!(
+            blocks,
+            [Block::ordered_list(items, None, Some(expected))],
+            "{style}"
+        );
+    }
+}
+
 #[test]
 fn css_alignment_rule_caps_warn_once_per_book_with_a_typed_detail() {
     use quire_core::diagnostics::WarningDetail;
 
     let over_cap = |prefix: &str| {
-        (0..css::MAX_COMPLEX_ALIGN_RULES + 8)
+        (0..css::MAX_COMPLEX_CSS_RULES + 8)
             .map(|i| format!(".{prefix}{i} p {{ text-align: center; }}\n"))
             .collect::<String>()
     };
@@ -762,7 +998,7 @@ fn css_alignment_rule_caps_warn_once_per_book_with_a_typed_detail() {
     );
 
     // A stylesheet exactly at the cap applies every rule and stays silent.
-    let at_cap: String = (0..css::MAX_COMPLEX_ALIGN_RULES)
+    let at_cap: String = (0..css::MAX_COMPLEX_CSS_RULES)
         .map(|i| format!(".c{i} p {{ text-align: center; }}\n"))
         .collect();
     let quiet = import_styled_chapter(

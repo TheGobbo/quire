@@ -87,8 +87,8 @@ export interface RuntimeHelpers extends ReturnType<typeof createWriteRecovery> {
     tone: ToastNotice['tone'],
     content: NoticeContent,
     action?: ToastNotice['action'],
-    opts?: { onDismiss?: () => void },
-  ) => void;
+    opts?: Pick<ToastNotice, 'onDismiss' | 'persistent'>,
+  ) => number;
   dismissToast: (id: number) => void;
   setToastsPaused: (paused: boolean) => void;
   reportProblem: (errOrRaw: unknown, context: string | null, shown?: NoticeContent, tone?: 'warn' | 'danger') => void;
@@ -271,16 +271,13 @@ export function createRuntimeHelpers(
           deduped.push(item);
         }
       }
-      const overflow = Math.max(0, deduped.length - 2);
-      for (let i = 0; i < overflow; i += 1) {
-        removedIds.push(deduped[i].id);
+      while (deduped.length >= 3) {
+        const oldestTimed = deduped.findIndex((item) => !item.persistent);
+        removedIds.push(deduped.splice(Math.max(0, oldestTimed), 1)[0].id);
       }
       return {
         lastToast: message,
-        toasts: [
-          ...deduped.slice(-2),
-          { id, tone, message, summary, action, ...(opts?.onDismiss && { onDismiss: opts.onDismiss }) },
-        ],
+        toasts: [...deduped, { id, tone, message, summary, action, ...opts }],
       };
     });
     for (const oldId of removedIds) {
@@ -291,9 +288,11 @@ export function createRuntimeHelpers(
       }
       rt.toastDeadlines.delete(oldId);
     }
+    if (opts?.persistent) return id;
     // The stack shows the message, or the summary where only a compact row fits.
     const letters = Math.max(readingLetters(message), readingLetters(summary?.label, summary?.subject));
     scheduleToastTimer(id, noticeReadMs(tone, letters));
+    return id;
   };
 
   const reportProblem = (
@@ -712,10 +711,7 @@ export function createRuntimeHelpers(
       globalThis.clearTimeout(rt.imposeTimer);
       rt.imposeTimer = null;
     }
-    if (rt.previewDebounceTimer !== null) {
-      globalThis.clearTimeout(rt.previewDebounceTimer);
-      rt.previewDebounceTimer = null;
-    }
+    internals.cancelQueuedPreview();
     if (rt.spotlightTimer !== null) {
       globalThis.clearTimeout(rt.spotlightTimer);
       rt.spotlightTimer = null;

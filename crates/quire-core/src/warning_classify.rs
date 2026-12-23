@@ -815,6 +815,28 @@ pub enum WarningDetail {
     /// No longer emitted (`<pre>` imports as preformatted text); older archives carry it.
     #[error("{count} preformatted block(s) imported as blockquotes")]
     ImportPreformattedBlocksFlattened { count: usize },
+    /// Images that stood inside a sentence and were placed below its text.
+    #[error(
+        "{count} image(s) inside sentences were moved below that text; images print on their own line"
+    )]
+    ImportInlineImagesMoved { count: usize },
+    /// Notes without note markup that print as footnotes on the evidence of their class, their
+    /// place, or their links.
+    #[error(
+        "{count} note(s) without note markup now print as footnotes, recognized by their class, their place, or their links"
+    )]
+    ImportNotesInferred { count: usize },
+    /// "Notes" headings and sections left out because their notes all print as footnotes.
+    #[error(
+        "{count} notes heading(s) or section(s) were left out because all of their notes now print as footnotes"
+    )]
+    ImportEmptiedNotesRemoved { count: usize },
+    /// Notes that a reference names and that stayed regular text because they hold an image, a
+    /// table, a heading, or preformatted text.
+    #[error(
+        "{count} note(s) with an image, a table, a heading, or preformatted text were kept as regular text, because a footnote cannot hold that; the reference(s) to them are plain text"
+    )]
+    ImportRichNotesKept { count: usize },
     #[error("{count} strikethrough span(s) imported as plain text")]
     MarkdownStrikethroughFlattened { count: usize },
     #[error("unresolved footnote reference '[^{label}]' kept as literal text")]
@@ -1055,11 +1077,11 @@ pub enum WarningDetail {
     )]
     EpubRemoteSpineItemOmitted { idref: String, url: String },
     #[error(
-        "{path}: complex CSS alignment selector matching reached safety budget; remaining elements use simple class rules"
+        "{path}: complex CSS selector matching reached safety budget; for the remaining elements, rules that combine classes or name surrounding elements no longer set alignment, italics, or bold, and other styles still apply"
     )]
     EpubComplexCssBudgetReached { path: String },
     #[error(
-        "{path}: CSS alignment rule limit reached; remaining stylesheet alignment rules were skipped"
+        "{path}: CSS rule limit reached; further stylesheet rules may be skipped, including new properties for selectors already read, so some alignment, italics, or bold may be missing; rules already read and inline styles still apply"
     )]
     EpubCssRuleLimitReached { path: String },
     #[error("... and {count} additional import warning(s) omitted")]
@@ -1288,6 +1310,8 @@ impl WarningDetail {
             | Self::ExportWebpTranscodedToPng { .. }
             | Self::ImportStructureSummary { .. }
             | Self::ImportTitleParagraphRemoved { .. }
+            | Self::ImportNotesInferred { .. }
+            | Self::ImportEmptiedNotesRemoved { .. }
             | Self::VerseParagraphsSet { .. }
             | Self::PreformattedWithoutMonospaceFont
             | Self::DrawnSmallCaps { .. } => true,
@@ -2469,11 +2493,15 @@ mod tests {
             ("font_missing_style_face", General, false),
             ("heading_ornament_not_faded", General, false),
             ("html_structure_policy_ignored", General, false),
+            ("import_emptied_notes_removed", General, true),
+            ("import_inline_images_moved", General, false),
             ("import_missing_image", General, false),
             ("import_no_headings_single_chapter", General, false),
+            ("import_notes_inferred", General, true),
             ("import_policy_levels_missing", General, false),
             ("import_preformatted_blocks_flattened", General, false),
             ("import_remote_image_omitted", General, false),
+            ("import_rich_notes_kept", General, false),
             ("import_structure_summary", General, true),
             ("import_text_hidden_by_unclosed_tag", DroppedContent, false),
             ("import_title_paragraph_removed", General, true),
@@ -2860,6 +2888,10 @@ mod tests {
             WarningDetail::MarkdownNestedListsFlattened { count: 2 },
             WarningDetail::MarkdownCodeBlocksFlattened { count: 1 },
             WarningDetail::ImportPreformattedBlocksFlattened { count: 2 },
+            WarningDetail::ImportInlineImagesMoved { count: 2 },
+            WarningDetail::ImportNotesInferred { count: 2 },
+            WarningDetail::ImportEmptiedNotesRemoved { count: 1 },
+            WarningDetail::ImportRichNotesKept { count: 1 },
             WarningDetail::MarkdownStrikethroughFlattened { count: 3 },
             WarningDetail::MarkdownUnresolvedFootnote {
                 label: "fn1".into(),
