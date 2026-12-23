@@ -2,6 +2,7 @@
 
 use super::super::{
     BlockFlow, DocxBuildCtx, Drawing, ExportBlock, FigureLook, MM_TO_EMU, MM_TO_TWIPS, PageSetup,
+    ParagraphLook, TWIPS_PER_PT,
 };
 use super::sections::BodySections;
 use super::{Edition, Titled};
@@ -11,7 +12,8 @@ use crate::images::{
     FramedImageGeometry, compute_framed_geometry, plate_frame_mm_with_caption, printable_asset,
 };
 use crate::model::{
-    AssetId, ImagePlacement, ImageSpec, LayoutSpec, MM_TO_PT, PageArtworkFit, has_visible_text,
+    AssetId, ImagePlacement, ImageSpec, Inline, LayoutSpec, MM_TO_PT, PageArtworkFit,
+    has_visible_text, plain_lines,
 };
 
 /// The gap print leaves between a plate and its caption.
@@ -37,8 +39,6 @@ const SMALL_FONT: FontRoom = FontRoom {
     capital: 0.55,
     letter: 0.4,
 };
-/// Twips in a point.
-const PT_TO_TWIPS: f64 = 20.0;
 /// What a plate that fills its page leaves free of it: the empty lines of the header and the footer,
 /// and what the line that holds the picture is taller than the picture.
 const PLATE_SLACK_MM: f64 = 4.0 / MM_TO_PT;
@@ -122,63 +122,62 @@ impl Shown {
 }
 
 /// The paragraph that follows a plate on its page, by what Word sets it in.
-struct PlateCaption<'t> {
-    text: &'t str,
-    size_pt: f64,
-    /// The least height of a line.
-    leading_pt: f64,
-    /// The space above it, in twips.
-    before: u32,
-    /// The indent at each end of its lines, in twips.
-    indent: u32,
-    /// How much further its first line starts.
-    first_line_em: f64,
+struct PlateCaption {
+    /// The words as print measures them, which takes a line break of a paragraph for a space.
+    text: String,
+    /// The words between the breaks that the file has. Word can break these lines further.
+    lines: Vec<String>,
+    look: ParagraphLook,
 }
 
-impl<'t> PlateCaption<'t> {
-    /// A caption that the picture has, in the style `Caption`.
-    fn of_picture(text: &'t str) -> Self {
+impl PlateCaption {
+    /// A caption that the picture has.
+    fn of_picture(text: &str) -> Self {
         Self {
-            text,
-            size_pt: 8.5,
-            leading_pt: 0.0,
-            before: 60,
-            indent: 0,
-            first_line_em: 0.0,
+            text: text.to_string(),
+            lines: text.trim().split('\n').map(str::to_string).collect(),
+            look: ParagraphLook::CAPTION,
         }
     }
 
-    /// A paragraph of the text, in the style `Normal` or `Quote`.
-    fn of_text(text: &'t str, layout: &LayoutSpec, in_quote: bool) -> Self {
+    /// A paragraph of the text.
+    fn of_text(content: &[Inline], layout: &LayoutSpec, in_quote: bool) -> Self {
         Self {
-            text,
-            size_pt: layout.font_size_pt.max(1.0),
-            leading_pt: layout.leading_pt,
-            before: if in_quote { 120 } else { 0 },
-            indent: if in_quote { 720 } else { 0 },
-            first_line_em: if in_quote { 0.0 } else { layout.indent_em },
+            text: inlines_plain_text(content),
+            lines: plain_lines(content),
+            look: if in_quote {
+                ParagraphLook::quote(layout)
+            } else {
+                ParagraphLook::normal(layout)
+            },
         }
     }
 
     /// The room that it takes in `font`, in mm, on a page with lines of this many twips.
     fn depth_mm(&self, line_length: u32, font: &FontRoom) -> f64 {
-        let line = f64::from(line_length.saturating_sub(2 * self.indent)) / PT_TO_TWIPS;
-        let lines = self.line_count((line / self.size_pt).max(1.0), font);
-        let pitch = (self.size_pt * font.line).max(self.leading_pt);
-        (f64::from(self.before) / PT_TO_TWIPS + f64::from(lines) * pitch) / MM_TO_PT
+        let look = &self.look;
+        let pt = |twips: u32| f64::from(twips) / TWIPS_PER_PT;
+        let size = look.size_pt();
+        let line = pt(line_length.saturating_sub(2 * look.indent));
+        let first_line_em = pt(look.first_line) / size;
+        let lines = self.line_count((line / size).max(1.0), first_line_em, font);
+        let pitch = (size * font.line).max(pt(look.leading));
+        (pt(look.before) + f64::from(lines) * pitch) / MM_TO_PT
     }
 
-    /// How many lines of this length it takes in `font`.
-    fn line_count(&self, line_em: f64, font: &FontRoom) -> u32 {
+    /// How many lines of this length it takes in `font`, when the first one starts this much further.
+    fn line_count(&self, line_em: f64, first_line_em: f64, font: &FontRoom) -> u32 {
         let letter_em = |c| match c {
             _ if fills_square(c) => 1.0,
             _ if c.is_uppercase() => font.capital,
             _ => font.letter,
         };
         let mut count = 0;
-        for line in self.text.trim().split('\n') {
+        let mut start = first_line_em;
+        for line in &self.lines {
             count += 1;
-            let mut used = self.first_line_em;
+            // A line after a break starts where those that Word breaks do.
+            let mut used = std::mem::take(&mut start);
             for word in line.split_whitespace() {
                 let mut space = if used > 0.0 { font.letter } else { 0.0 };
                 // A line can end after any letter that fills a square.
@@ -212,7 +211,7 @@ fn fills_square(c: char) -> bool {
 fn plate_frame_mm(
     layout: &LayoutSpec,
     fit: PageArtworkFit,
-    caption: Option<&PlateCaption<'_>>,
+    caption: Option<&PlateCaption>,
     page: &PageSetup,
     margin: u32,
 ) -> (f64, f64) {
@@ -236,7 +235,7 @@ fn plate_frame_mm(
     // Print has the caption under the picture, also where the file has it at the left.
     let above = caption
         .filter(|_| !page.is_vertical_rl)
-        .map(|caption| caption.text);
+        .map(|caption| caption.text.as_str());
     let ((width, height), _) = plate_frame_mm_with_caption(layout, fit, above);
     let (file_w, file_h) = if fit == PageArtworkFit::Margins {
         (page.text_width(), page.text_height())
@@ -420,17 +419,15 @@ impl<'a> TextWriter<'_, 'a, '_> {
             } => {
                 if let Some(plate) = self.ctx.plate(asset_id) {
                     self.captions_plate = *caption_follows;
-                    let paired = match next {
-                        Some(ExportBlock::Paragraph { content, .. }) if *caption_follows => {
-                            Some(inlines_plain_text(content))
+                    let below = match (caption, next) {
+                        (Some(text), _) => Some(PlateCaption::of_picture(text)),
+                        (None, Some(ExportBlock::Paragraph { content, .. }))
+                            if *caption_follows =>
+                        {
+                            Some(PlateCaption::of_text(content, self.ctx.layout, in_quote))
                         }
                         _ => None,
                     };
-                    let layout = self.ctx.layout;
-                    let below = (caption.as_deref().map(PlateCaption::of_picture)).or_else(|| {
-                        let text = paired.as_deref()?;
-                        Some(PlateCaption::of_text(text, layout, in_quote))
-                    });
                     return self.plate(&plate, alt, caption.as_deref(), below.as_ref());
                 }
             }
@@ -453,7 +450,7 @@ impl<'a> TextWriter<'_, 'a, '_> {
         plate: &Plate<'_>,
         alt: &str,
         caption: Option<&str>,
-        below: Option<&PlateCaption<'_>>,
+        below: Option<&PlateCaption>,
     ) -> Result<(), SessionError> {
         let layout = self.ctx.layout;
         let spec = plate.spec;

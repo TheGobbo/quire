@@ -10,9 +10,9 @@ use quire_core::policy::MAX_NESTING_DEPTH;
 use quire_import_docx::DocxImporter;
 
 use super::{
-    DocxBuilder, TRANS_ENDNOTES_REL, TRANS_FOOTER_REL, TRANS_FOOTNOTES_REL, TRANS_HEADER_REL,
-    TRANS_HYPERLINK_REL, TRANS_IMAGE_REL, collect_plain, picture_run, standard_styles_xml,
-    tiny_png,
+    DocxBuilder, TRANS_COMMENTS_REL, TRANS_CORE_REL, TRANS_ENDNOTES_REL, TRANS_FOOTER_REL,
+    TRANS_FOOTNOTES_REL, TRANS_HEADER_REL, TRANS_HYPERLINK_REL, TRANS_IMAGE_REL, collect_plain,
+    picture_run, standard_styles_xml, tiny_png,
 };
 
 /// A generated style as Quire writes it, one whose ID Word changed but whose name it kept, and a
@@ -38,6 +38,11 @@ fn run(text: &str) -> String {
 
 fn instruction(text: &str) -> String {
     format!(r#"<w:r><w:instrText xml:space="preserve"> {text} </w:instrText></w:r>"#)
+}
+
+/// A tracked insertion of `content`.
+fn inserted(content: &str) -> String {
+    format!(r#"<w:ins w:id="7" w:author="ed">{content}</w:ins>"#)
 }
 
 fn styled(style: &str, content: &str) -> String {
@@ -555,7 +560,8 @@ const WAYS_TO_WRITE_A_LETTER: [fn(char) -> String; 3] = [
     |c| format!("<![CDATA[{c}]]>"),
 ];
 
-/// The name of the field can come apart anywhere, over paragraphs of either style.
+/// The name of the field can come apart anywhere, over paragraphs of either style. The tracked
+/// changes around its beginning are Quire's with it.
 #[test]
 fn docx_a_generated_contents_list_is_known_however_its_name_is_split() {
     let title = styled("QuireGeneratedToc", &run("Contents"));
@@ -565,7 +571,7 @@ fn docx_a_generated_contents_list_is_known_however_its_name_is_split() {
         styled("TOC1", &run("A line of the writer"))
     );
     for write in WAYS_TO_WRITE_A_LETTER {
-        let mut parts = vec![BEGIN.to_string()];
+        let mut parts = vec![inserted(BEGIN)];
         parts.extend(letter_by_letter("TOC", write));
         parts.push(format!("{SEPARATE}{}", entry("Landfall", "5")));
         for lines in split_over_lines(&parts) {
@@ -586,22 +592,221 @@ fn docx_a_generated_contents_list_is_known_however_its_name_is_split() {
 }
 
 /// A field whose name only starts like that of a contents list is the writer's from its beginning,
-/// with the tracked changes around it.
+/// with the tracked changes around it. The whole of that name can be such a start too.
 #[test]
 fn docx_a_field_that_is_no_contents_list_is_the_writers_however_its_name_is_split() {
     let title = styled("QuireGeneratedToc", &run("Contents"));
     let after = prose("The boat came in at dawn.");
-    for name in ["T", "TO", "TC", "TOA", "TITLE", "QUOTE", "PAGE"] {
+    let assert_is_the_writers = |name: &str, lines: &[String]| {
+        let own = format!("{}{after}", styled_in_turn(&["TOC1"], lines));
+        let work = import(&format!("{title}{own}"));
+        assert_eq!(book(&work), book(&import(&own)), "{name}: {lines:?}");
+    };
+    for name in [
+        "T", "TO", "TC", "TOA", "TITLE", "QUOTE", "PAGE", "TOCX", "TOC1", "TOC_",
+    ] {
+        let result = format!("{SEPARATE}{}{END}", run("Landfall"));
         for write in WAYS_TO_WRITE_A_LETTER {
-            let mut parts = vec![format!(r#"<w:ins w:id="1" w:author="ed">{BEGIN}</w:ins>"#)];
+            let mut parts = vec![inserted(BEGIN)];
             parts.extend(letter_by_letter(name, write));
-            parts.push(format!("{SEPARATE}{}{END}", run("Landfall")));
+            parts.push(result.clone());
             for lines in split_over_lines(&parts) {
-                let own = format!("{}{after}", styled_in_turn(&["TOC1"], &lines));
-                let work = import(&format!("{title}{own}"));
-                assert_eq!(book(&work), book(&import(&own)), "{name}: {lines:?}");
+                assert_is_the_writers(name, &lines);
+            }
+            // The letters of one instruction can be written in different ways too.
+            for at in 0..name.len() {
+                let written: String = name[at..].chars().map(write).collect();
+                let instr = format!("<w:instrText>{}{written}</w:instrText>", &name[..at]);
+                let line = format!("{}<w:r>{instr}</w:r>{result}", inserted(BEGIN));
+                assert_is_the_writers(name, &[line]);
             }
         }
+    }
+}
+
+/// The tracked changes around the start of a generated list are Quire's. Those that come before it in
+/// its line, or in a line above it, are the writer's, whatever they are around.
+#[test]
+fn docx_a_tracked_change_before_a_generated_list_is_reported() {
+    let title = styled("QuireGeneratedToc", &run("Contents"));
+    let list = format!(
+        "{}{}{END}",
+        inserted(&contents_field()),
+        entry("Landfall", "5")
+    );
+    let typed = |element: &str| inserted(&format!("<w:r><w:{element}/></w:r>"));
+    let instr = |text: &str| format!(r#"<w:r><w:instrText>{text}</w:instrText></w:r>"#);
+    let xe = format!("{BEGIN}{}", instr("XE "));
+    let harbour = instr("\"Harbour\"");
+    let quote = format!("{BEGIN}{}", instr("QUOTE"));
+    let deleted = r#"<w:del w:id="8" w:author="ed"><w:r><w:delInstrText>"Port"</w:delInstrText></w:r></w:del>"#;
+    // Words come before the first ones, and the others show nothing at all.
+    let among_words = [
+        ("spaces", inserted(&run(" "))),
+        ("a tab", typed("tab")),
+        ("a line break", typed("br")),
+        ("a carriage return", typed("cr")),
+        ("a soft hyphen", typed("softHyphen")),
+        (
+            "the separator of a field",
+            format!("{quote}{}{}{END}", inserted(SEPARATE), run("Said")),
+        ),
+        (
+            "the end of a field with words",
+            format!("{quote}{SEPARATE}{}{}", run("Said"), inserted(END)),
+        ),
+    ];
+    let without_words = [
+        (
+            "a part of an instruction",
+            format!("{xe}{}{END}", inserted(&harbour)),
+        ),
+        (
+            "nothing, in an instruction",
+            format!("{xe}{}{harbour}{END}", inserted("")),
+        ),
+        (
+            "words that an instruction lost",
+            format!("{xe}{deleted}{harbour}{END}"),
+        ),
+        (
+            "the end of a field",
+            format!("{xe}{harbour}{}", inserted(END)),
+        ),
+    ];
+    let after = run(" After");
+    let prose = prose("The boat came in at dawn.");
+    let in_words = among_words.map(|(what, own)| (what, format!("{}{own}", run("Before"))));
+    for (what, own) in in_words.iter().chain(&without_words) {
+        let clean = styled("TOC1", &format!("{own}{after}"));
+        for (place, work) in in_every_text(&clean) {
+            let warnings = &work.structured_import_warnings;
+            assert!(
+                (warnings.iter()).any(|w| matches!(
+                    w.detail,
+                    Some(WarningDetail::DocxTrackChangesResolved { .. })
+                )),
+                "{what} in {place}: {warnings:?}"
+            );
+        }
+        let with = styled("TOC1", &format!("{own}{list}{after}"));
+        assert_same_book(&format!("{title}{with}"), &clean, what);
+    }
+    for (what, own) in &without_words {
+        let own = styled("TOC1", own);
+        let with = format!("{title}{own}{}{prose}", styled("TOC1", &list));
+        let in_lines = format!("{what}, in a line above");
+        assert_same_book(&with, &format!("{own}{prose}"), &in_lines);
+    }
+    // Nothing above the title belongs to the list, also where a field that lost its end came first.
+    let begun = styled("QuireGeneratedToc1", BEGIN);
+    let own = styled("TOC1", &typed("tab"));
+    let with = format!("{begun}{own}{title}{}{prose}", styled("TOC1", &list));
+    assert_same_book(&with, &format!("{own}{prose}"), "a tab above the title");
+}
+
+/// A field of Quire's can come apart over its paragraphs inside one of the writer's, which goes on to
+/// an end of its own. The end that a field of Quire's lost is not taken from the writer's.
+#[test]
+fn docx_a_generated_field_inside_one_of_the_writers_leaves_that_one_as_it_is() {
+    let child = [
+        BEGIN.to_string(),
+        instruction("PAGE"),
+        SEPARATE.to_string(),
+        run("7"),
+        END.to_string(),
+    ];
+    let mut whole: Vec<String> = split_over_lines(&child)
+        .iter()
+        .map(|lines| styled_in_turn(&["QuireGeneratedToc1"], lines))
+        .collect();
+    // An empty paragraph and the end of a section can come between the parts.
+    let section = r#"<w:pPr><w:pStyle w:val="QuireGeneratedPageBreak"/><w:sectPr/></w:pPr>"#;
+    let in_sections = child
+        .each_ref()
+        .map(|part| format!("<w:p>{section}{part}</w:p>"));
+    whole.push(in_sections.concat());
+    let in_lines = child
+        .each_ref()
+        .map(|part| styled("QuireGeneratedToc1", part));
+    whole.push(in_lines.join("<w:p/>"));
+    // Word can take a line over with the end of the field in it.
+    whole.push(format!(
+        "{}{}",
+        styled("QuireGeneratedToc1", &child[..4].concat()),
+        styled("TOC1", END)
+    ));
+    let broken: Vec<String> = (1..child.len())
+        .flat_map(|parts| split_over_lines(&child[..parts]))
+        .map(|lines| styled_in_turn(&["QuireGeneratedToc1"], &lines))
+        .collect();
+    let lists: Vec<String> = generated_lists()
+        .iter()
+        .map(|(_, list)| {
+            format!(
+                "{}{}",
+                list.concat(),
+                styled("QuireGeneratedPageBreak", END)
+            )
+        })
+        .collect();
+
+    for (outer, is_hidden) in [("INDEX", true), ("QUOTE", false)] {
+        let parts = [
+            BEGIN.to_string(),
+            instruction(outer),
+            SEPARATE.to_string(),
+            run("Boat, 7"),
+            format!("{END}{}", run(" It came in at dawn.")),
+        ];
+        for style in ["Normal", "TOC1"] {
+            // What Quire generated can stand between any two parts of the field.
+            for at in 1..parts.len() {
+                let before = styled(style, &parts[..at].concat());
+                let after = format!("{}{}", styled(style, &parts[at..].concat()), prose("Kept."));
+                let clean = format!("{before}{after}");
+                for (place, work) in in_every_text(&clean) {
+                    let text = format!("{:?}", work.tree);
+                    let what = format!("{outer} in {place}: {text}");
+                    assert_eq!(text.contains("Boat, 7"), !is_hidden, "{what}");
+                    assert!(text.contains("It came in at dawn."), "{what}");
+                }
+                let mut inside = whole.clone();
+                // No list starts in an instruction.
+                if at >= 3 {
+                    inside.extend(lists.clone());
+                }
+                // Nothing tells whose end comes first in a line that Word may have taken over.
+                if at < 4 || style == "Normal" {
+                    inside.extend(broken.clone());
+                }
+                for inside in inside {
+                    let what = format!("{outer} in {style} at {at}: {inside}");
+                    assert_same_book(&format!("{before}{inside}{after}"), &clean, &what);
+                }
+            }
+        }
+    }
+}
+
+/// The list that Quire starts under its title is known, whatever fields without an end came before.
+#[test]
+fn docx_broken_generated_fields_leave_room_for_the_list_after_them() {
+    let page = format!("{BEGIN}{}{SEPARATE}{}", instruction("PAGE"), run("7"));
+    let list = [
+        styled("QuireGeneratedToc", &run("Contents")),
+        styled(
+            "TOC1",
+            &format!("{}{}", contents_field(), entry("Landfall", "5")),
+        ),
+        styled("TOC1", &format!("{}{END}", entry("The Hill", "31"))),
+    ]
+    .concat();
+    let after = format!("{}{}", styled("TOC1", &run("Own line")), prose("Dawn."));
+    for (broken, count) in [(BEGIN, 1), (BEGIN, 40), (&page, 1), (&page, 40)] {
+        let fields = styled("QuireGeneratedTitle", broken).repeat(count);
+        let what = format!("{count} of {broken}");
+        assert_same_book(&format!("{fields}{list}{after}"), &after, &what);
     }
 }
 
@@ -718,13 +923,27 @@ fn docx_whatever_the_writer_has_in_a_paragraph_ends_a_broken_generated_list() {
 }
 
 /// An empty paragraph in a style of the manuscript can come between the lines of the list, and the
-/// end of the field can stand in one. Neither makes the lines after it the writer's.
+/// end of the field can stand in one. Neither makes the lines after it the writer's. Spaces and
+/// breaks do not fill a paragraph.
 #[test]
 fn docx_an_empty_paragraph_leaves_a_generated_contents_list_open() {
     let after = prose("The boat came in at dawn.");
-    for (what, lines) in generated_lists() {
-        let list = lines.join("<w:p><w:pPr/></w:p>");
-        assert_same_book(&format!("{list}<w:p>{END}</w:p>{after}"), &after, &what);
+    let typed = |element: &str| format!("<w:p><w:r><w:{element}/></w:r></w:p>");
+    for empty in [
+        "<w:p><w:pPr/></w:p>".to_string(),
+        prose(" "),
+        typed("tab"),
+        typed("br"),
+        typed("softHyphen"),
+    ] {
+        for (what, lines) in generated_lists() {
+            let own = empty.repeat(lines.len() - 1);
+            assert_same_book(
+                &format!("{}<w:p>{END}</w:p>{after}", lines.join(&empty)),
+                &format!("{own}{after}"),
+                &format!("{what} around {empty}"),
+            );
+        }
     }
 }
 
@@ -1416,17 +1635,22 @@ fn docx_the_contents_styles_of_word_are_known_past_the_limit_on_styles() {
         }
     }
 
-    // Under any other name the style is one of the writer's, and so is what stands in it.
+    // Under any other name the style is one of the writer's, and so is what stands in it, also
+    // where the list of Quire's would start.
     let word = paragraph_style("TOC1", "toc 1");
-    let of_the_writer = |id: &str| {
-        let list = styled(id, &format!("{field}{END}"));
-        format!("{title}{}{list}{after}", styled(id, &run("Hold fast.")))
-    };
-    let ordinary = read("", &of_the_writer("Narrator"));
+    let words_in = |id: &str| format!("{title}{}{after}", styled(id, &run("Hold fast.")));
+    let field_in = |id: &str| format!("{title}{}{after}", styled(id, &format!("{field}{END}")));
+    let ordinary_words = read("", &words_in("Narrator"));
     assert_eq!(
-        paragraphs(&ordinary),
+        paragraphs(&ordinary_words),
         ["Hold fast.", "The boat came in at dawn."]
     );
+    let ordinary_field = read("", &field_in("Narrator"));
+    let omits_a_field = |work: &Work| {
+        (work.structured_import_warnings.iter())
+            .any(|w| matches!(w.detail, Some(WarningDetail::DocxFieldsOmitted { .. })))
+    };
+    assert!(omits_a_field(&ordinary_field) && !omits_a_field(&clean));
     let named = |name: &str| paragraph_style("TOC1", name);
     let cut = names_cut_after("toc 1").map(|name| named(&name));
     for contents in [
@@ -1440,8 +1664,10 @@ fn docx_the_contents_styles_of_word_are_known_past_the_limit_on_styles() {
     .into_iter()
     .chain(cut)
     {
-        let work = read(&contents, &of_the_writer("TOC1"));
-        assert_eq!(book(&work), book(&ordinary), "{contents:.80}");
+        let [words, field] =
+            [words_in("TOC1"), field_in("TOC1")].map(|body| read(&contents, &body));
+        assert_eq!(book(&words), book(&ordinary_words), "{contents:.80}");
+        assert_eq!(book(&field), book(&ordinary_field), "{contents:.80}");
     }
 }
 
@@ -1662,6 +1888,90 @@ fn docx_generated_paragraphs_keep_the_limits_of_the_importer() {
     let damaged =
         package(r#"<w:p><w:pPr><w:pStyle w:val="QuireGeneratedEnd"/></w:pPr><w:r></w:p>"#);
     assert!(DocxImporter.import(&damaged).is_err());
+}
+
+/// An element nests as deep written as one empty tag as with an end tag, so both reach the limit at
+/// the same depth, in every part of the file that nests freely.
+#[test]
+fn docx_an_empty_tag_reaches_the_limit_on_nesting_where_a_pair_of_tags_does() {
+    let notes = |note: &str| {
+        let mut builder = DocxBuilder::new();
+        builder.add_doc_rel("rNotes", TRANS_FOOTNOTES_REL, "footnotes.xml", false);
+        builder.add_entry(
+            "word/footnotes.xml",
+            format!(
+                r#"<w:footnotes xmlns:w="w"><w:footnote w:id="2">{note}</w:footnote></w:footnotes>"#
+            ),
+        );
+        builder.build_with_body(&prose("Dawn."))
+    };
+    let body =
+        |content: &str| DocxBuilder::new().build_with_body(&format!("{}{content}", prose("Dawn.")));
+    let beside = |ty: &str, name: &str, xml: String| {
+        let mut builder = DocxBuilder::new();
+        builder.add_doc_rel("rPart", ty, name, false);
+        builder.add_entry(&format!("word/{name}"), xml);
+        builder.build_with_body(&prose("Dawn."))
+    };
+    let core = |properties: &str| {
+        let mut builder = DocxBuilder::new();
+        builder.add_root_rel("rCore", TRANS_CORE_REL, "docProps/core.xml");
+        builder.add_entry(
+            "docProps/core.xml",
+            format!(r#"<cp:coreProperties xmlns:cp="cp">{properties}</cp:coreProperties>"#),
+        );
+        builder.build_with_body(&prose("Dawn."))
+    };
+    type Package<'p> = &'p dyn Fn(&str) -> Vec<u8>;
+    let places: [(&str, &str, &str, Package<'_>); 9] = [
+        ("a note", "w:ins", r#"w:fldSimple w:instr="PAGE""#, &|x| {
+            notes(&format!("<w:p>{x}</w:p>"))
+        }),
+        ("a run of a note", "w:x", "w:tab", &|x| {
+            notes(&format!("<w:p><w:r>{x}</w:r></w:p>"))
+        }),
+        ("a ruby of a note", "w:x", "w:x", &|x| {
+            notes(&format!("<w:p><w:r><w:ruby>{x}</w:ruby></w:r></w:p>"))
+        }),
+        ("the body", "w:ins", r#"w:fldSimple w:instr="PAGE""#, &|x| {
+            body(&format!("<w:p>{x}</w:p>"))
+        }),
+        ("a ruby", "w:x", "w:x", &|x| {
+            body(&format!("<w:p><w:r><w:ruby>{x}</w:ruby></w:r></w:p>"))
+        }),
+        ("an equation", "m:e", "m:r", &|x| {
+            body(&format!("<w:p><m:oMath>{x}</m:oMath></w:p>"))
+        }),
+        ("the comments", "w:x", "w:comment", &|x| {
+            let xml = format!(r#"<w:comments xmlns:w="w">{x}</w:comments>"#);
+            beside(TRANS_COMMENTS_REL, "comments.xml", xml)
+        }),
+        ("a header", "w:x", "w:x", &|x| {
+            let xml = format!(r#"<w:hdr xmlns:w="w">{x}</w:hdr>"#);
+            beside(TRANS_HEADER_REL, "header1.xml", xml)
+        }),
+        ("the properties", "cp:x", "cp:x", &core),
+    ];
+    for (place, around, leaf, package) in places {
+        let tag = leaf.split(' ').next().expect("a tag");
+        // The most elements that can stand around the leaf, and how one more is refused.
+        let [pair, empty] = [format!("<{leaf}></{tag}>"), format!("<{leaf}/>")].map(|leaf| {
+            (0..=MAX_NESTING_DEPTH)
+                .find_map(|levels| {
+                    let (open, close) = (format!("<{around}>"), format!("</{around}>"));
+                    let nested = format!("{}{leaf}{}", open.repeat(levels), close.repeat(levels));
+                    let refused = DocxImporter.import(&package(&nested)).err()?;
+                    assert!(
+                        matches!(refused, ImportError::InvalidStructure { .. }),
+                        "{place}: {refused:?}"
+                    );
+                    Some((levels, refused.to_string()))
+                })
+                .unwrap_or_else(|| panic!("no limit in {place}"))
+        });
+        assert!(pair.0 > MAX_NESTING_DEPTH / 2, "{place}: {pair:?}");
+        assert_eq!(empty, pair, "{place}");
+    }
 }
 
 /// A section ends in its last paragraph, and in a book layout that is often a generated one.

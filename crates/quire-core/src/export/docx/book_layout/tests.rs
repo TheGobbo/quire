@@ -159,8 +159,14 @@ fn w_all<'a, 'i>(xml: Node<'a, 'i>, tag: &'static str) -> impl Iterator<Item = N
     xml.descendants().filter(move |n| n.has_tag_name((W, tag)))
 }
 
+/// The words under `node`, with a line feed for each line break.
 fn words(node: Node<'_, '_>) -> String {
-    w_all(node, "t").filter_map(|n| n.text()).collect()
+    let shown = |n: Node<'_, '_>| match n {
+        _ if n.has_tag_name((W, "br")) => Some("\n".to_string()),
+        _ if n.has_tag_name((W, "t")) => n.text().map(str::to_string),
+        _ => None,
+    };
+    node.descendants().filter_map(shown).collect()
 }
 
 fn instructions(node: Node<'_, '_>) -> Vec<String> {

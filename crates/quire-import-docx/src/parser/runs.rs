@@ -16,7 +16,10 @@ use quire_core::policy::MAX_NESTING_DEPTH;
 use super::fields::OpenFields;
 use super::media::{parse_drawing, parse_pict};
 use super::{DocxParseContext, DocxStats, RunParserEnv};
-use crate::opc::{RelTarget, attr_id, attr_value, event_text, local_name, rel_id, skip_subtree};
+use crate::opc::{
+    RelTarget, attr_id, attr_value, count_empty_element, event_text, local_name, rel_id,
+    skip_subtree,
+};
 use crate::styles::{MAX_STYLE_ID_BYTES, RawRunProps, VertAlign};
 
 #[allow(clippy::too_many_arguments)]
@@ -390,9 +393,7 @@ fn parse_ruby(
                     _ => {}
                 }
             }
-            Ok(Event::Empty(_)) => {
-                content_budget.add_xml_element()?;
-            }
+            Ok(Event::Empty(_)) => count_empty_element(*depth, part_path, content_budget)?,
             Ok(event @ (Event::Text(_) | Event::CData(_) | Event::GeneralRef(_))) if in_t => {
                 if let Some(text) = event_text(&event) {
                     if in_rt {
@@ -448,9 +449,7 @@ pub(super) fn extract_omath_text(
                     in_t = true;
                 }
             }
-            Ok(Event::Empty(_)) => {
-                content_budget.add_xml_element()?;
-            }
+            Ok(Event::Empty(_)) => count_empty_element(*depth, part_path, content_budget)?,
             Ok(event @ (Event::Text(_) | Event::CData(_) | Event::GeneralRef(_))) if in_t => {
                 if let Some(text) = event_text(&event) {
                     out.push_str(&text);
@@ -651,7 +650,7 @@ pub(crate) fn parse_paragraph_inlines_in_note(
                 }
             }
             Ok(Event::Empty(e)) => {
-                content_budget.add_xml_element()?;
+                count_empty_element(*depth, part_path, content_budget)?;
                 let loc = local_name(e.name().into_inner());
                 if in_p_pr {
                     if loc == b"pStyle" {

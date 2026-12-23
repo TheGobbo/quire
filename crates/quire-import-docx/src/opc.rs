@@ -97,6 +97,22 @@ pub(crate) fn skip_subtree(
     Ok(())
 }
 
+/// Counts an element written as one empty tag inside `depth` others. It nests as deep as one with an
+/// end tag, so it has the same limit.
+pub(crate) fn count_empty_element(
+    depth: usize,
+    part_path: &str,
+    content_budget: &mut ImportContentBudget,
+) -> Result<(), ImportError> {
+    if depth + 1 > MAX_NESTING_DEPTH {
+        return Err(ImportError::invalid_structure(
+            ImportStructureReason::DocxStructure,
+            format!("{part_path}: XML nesting exceeds maximum depth of {MAX_NESTING_DEPTH}"),
+        ));
+    }
+    content_budget.add_xml_element()
+}
+
 /// Strips any XML namespace prefix (`w:p` -> `p`).
 #[inline]
 pub(crate) fn local_name(raw: &str) -> &[u8] {
@@ -684,9 +700,7 @@ pub(crate) fn parse_core_properties_xml(
                 };
                 buf.clear();
             }
-            Ok(Event::Empty(_)) => {
-                content_budget.add_xml_element()?;
-            }
+            Ok(Event::Empty(_)) => count_empty_element(depth, part_path, content_budget)?,
             Ok(Event::Text(e)) if active_tag.is_some() => {
                 let cap = match active_tag {
                     Some("title") => MAX_CORE_TITLE_BYTES,
@@ -830,7 +844,7 @@ pub(crate) fn count_comments_xml(
                 }
             }
             Ok(Event::Empty(e)) => {
-                content_budget.add_xml_element()?;
+                count_empty_element(depth, part_path, content_budget)?;
                 if local_name(e.name().into_inner()) == b"comment" {
                     count = count.saturating_add(1);
                 }
@@ -887,7 +901,7 @@ pub(crate) fn header_footer_has_content(
                 }
             }
             Ok(Event::Empty(e)) => {
-                content_budget.add_xml_element()?;
+                count_empty_element(depth, part_path, content_budget)?;
                 match local_name(e.name().into_inner()) {
                     _ if generated.is_some() => {}
                     b"pStyle" if names_generated_paragraph(&e, styles)? => {

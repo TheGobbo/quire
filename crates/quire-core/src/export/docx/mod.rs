@@ -38,6 +38,7 @@ use book_layout::{BookStyles, MarginPart};
 
 const MM_TO_TWIPS: f64 = 56.6929133858;
 const MM_TO_EMU: f64 = 36_000.0;
+const TWIPS_PER_PT: f64 = 20.0;
 const DRAWING_PICTURE_NS: &str = "http://schemas.openxmlformats.org/drawingml/2006/picture";
 const DRAWING_GROUP_NS: &str = "http://schemas.microsoft.com/office/word/2010/wordprocessingGroup";
 const MAX_DOCX_PAGE_TWIPS: u32 = 31_680; // Word OOXML schema maximum (22 in)
@@ -1324,6 +1325,65 @@ fn clean_title_styles_xml(containerized: bool, natural_jc: &str, title_fonts: &s
     )
 }
 
+/// How a style of the file sets the lines of its paragraphs, in the whole units that Word reads.
+/// What measures a paragraph takes this too: the settings of the book are not always those of the
+/// file, which has limits of its own.
+struct ParagraphLook {
+    half_pt: u32,
+    /// The least height of a line in twips, or 0 where the font alone sets it.
+    leading: u32,
+    /// The space above the paragraph, in twips.
+    before: u32,
+    /// The indent at each end of the lines, in twips.
+    indent: u32,
+    /// How much further the first line starts, in twips.
+    first_line: u32,
+}
+
+impl ParagraphLook {
+    /// The style `Caption`.
+    const CAPTION: Self = Self {
+        half_pt: 17,
+        leading: 0,
+        before: 60,
+        indent: 0,
+        first_line: 0,
+    };
+
+    /// The style `Normal`.
+    fn normal(layout: &LayoutSpec) -> Self {
+        let first_line = if layout.indent_em > 0.0 {
+            (layout.indent_em * layout.font_size_pt * TWIPS_PER_PT)
+                .round()
+                .clamp(0.0, 1440.0) as u32
+        } else {
+            0
+        };
+        let leading_pt = BOUNDS.layout.leading_pt.clamp(layout.leading_pt);
+        Self {
+            half_pt: (layout.font_size_pt * 2.0).round().clamp(14.0, 48.0) as u32,
+            leading: (leading_pt * TWIPS_PER_PT).round() as u32,
+            before: 0,
+            indent: 0,
+            first_line,
+        }
+    }
+
+    /// The style `Quote`, which is based on `Normal`.
+    fn quote(layout: &LayoutSpec) -> Self {
+        Self {
+            before: 120,
+            indent: 720,
+            first_line: 0,
+            ..Self::normal(layout)
+        }
+    }
+
+    fn size_pt(&self) -> f64 {
+        f64::from(self.half_pt) / 2.0
+    }
+}
+
 fn build_styles_xml(
     layout: &LayoutSpec,
     lang: Option<&str>,
@@ -1331,29 +1391,27 @@ fn build_styles_xml(
     is_rtl: bool,
     book: Option<&BookStyles>,
 ) -> String {
-    let body_half_pt = (layout.font_size_pt * 2.0).round().clamp(14.0, 48.0) as u32;
+    let normal = ParagraphLook::normal(layout);
+    let body_half_pt = normal.half_pt;
     let code_half_pt = (layout.font_size_pt * 1.8).round().clamp(12.0, 44.0) as u32;
-    let indent_twips = if layout.indent_em > 0.0 {
-        (layout.indent_em * layout.font_size_pt * 20.0)
-            .round()
-            .clamp(0.0, 1440.0) as u32
-    } else {
-        0
-    };
     let natural_jc = if is_rtl { "right" } else { "left" };
     let normal_jc = if layout.justify {
         "<w:jc w:val=\"both\"/>"
     } else {
         ""
     };
-    let normal_ind = if indent_twips > 0 {
-        format!("<w:ind w:firstLine=\"{indent_twips}\"/>")
+    let normal_ind = if normal.first_line > 0 {
+        format!("<w:ind w:firstLine=\"{}\"/>", normal.first_line)
     } else {
         String::new()
     };
     // `atLeast` keeps the book's leading and lets a line with ruby or a raised note grow. Captions
     // and footnotes, set smaller, go back to single spacing.
-    let leading_twips = (BOUNDS.layout.leading_pt.clamp(layout.leading_pt) * 20.0).round() as u32;
+    let leading_twips = normal.leading;
+    let quote = ParagraphLook::quote(layout);
+    let (quote_space, quote_indent) = (quote.before, quote.indent);
+    let caption = ParagraphLook::CAPTION;
+    let (caption_half_pt, caption_space) = (caption.half_pt, caption.before);
     let widow_control = if layout.widow_orphan_control {
         "<w:widowControl/>"
     } else {
@@ -1458,12 +1516,12 @@ fn build_styles_xml(
            </w:style>\n\
            <w:style w:type=\"paragraph\" w:styleId=\"Quote\">\n\
              <w:name w:val=\"Quote\"/><w:basedOn w:val=\"Normal\"/>\n\
-             <w:pPr><w:spacing w:before=\"120\" w:after=\"120\"/><w:ind w:left=\"720\" w:right=\"720\" w:firstLine=\"0\"/><w:jc w:val=\"{natural_jc}\"/></w:pPr>\n\
+             <w:pPr><w:spacing w:before=\"{quote_space}\" w:after=\"{quote_space}\"/><w:ind w:left=\"{quote_indent}\" w:right=\"{quote_indent}\" w:firstLine=\"0\"/><w:jc w:val=\"{natural_jc}\"/></w:pPr>\n\
            </w:style>\n\
            <w:style w:type=\"paragraph\" w:styleId=\"Caption\">\n\
              <w:name w:val=\"caption\"/><w:basedOn w:val=\"Normal\"/>\n\
-             <w:pPr><w:spacing w:before=\"60\" w:after=\"160\" w:line=\"240\" w:lineRule=\"auto\"/><w:ind w:firstLine=\"0\"/><w:jc w:val=\"center\"/></w:pPr>\n\
-             <w:rPr><w:i/><w:sz w:val=\"17\"/><w:szCs w:val=\"17\"/></w:rPr>\n\
+             <w:pPr><w:spacing w:before=\"{caption_space}\" w:after=\"160\" w:line=\"240\" w:lineRule=\"auto\"/><w:ind w:firstLine=\"0\"/><w:jc w:val=\"center\"/></w:pPr>\n\
+             <w:rPr><w:i/><w:sz w:val=\"{caption_half_pt}\"/><w:szCs w:val=\"{caption_half_pt}\"/></w:rPr>\n\
            </w:style>\n\
            <w:style w:type=\"paragraph\" w:styleId=\"ListParagraph\">\n\
              <w:name w:val=\"List Paragraph\"/><w:basedOn w:val=\"Normal\"/>\n\

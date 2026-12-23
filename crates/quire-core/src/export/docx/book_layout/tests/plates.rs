@@ -380,26 +380,29 @@ fn depth_of_text(
         .into_iter()
         .find(|p_pr| w_child(*p_pr, "ind").is_some_and(|n| n.has_attribute((W, "firstLine"))))
         .map_or(0.0, |p_pr| twips(p_pr, "ind", "firstLine"));
-    let mut lines = 1.0;
-    let mut used = first_line / size;
-    for word in words(p).split(' ') {
-        // The letters of East Asia fill a square, and a line can end after each.
-        for part in word.split_inclusive(|c| c >= '\u{2E80}') {
-            let width: f64 = (part.chars())
-                .map(|c| if c >= '\u{2E80}' { 1.0 } else { letter_em })
-                .sum();
-            if used > 0.0 && used + width > em_in_line {
-                lines += 1.0;
-                used = 0.0;
+    let mut lines = 0.0;
+    for (at, line) in words(p).split('\n').enumerate() {
+        lines += 1.0;
+        let mut used = if at == 0 { first_line / size } else { 0.0 };
+        for word in line.split(' ') {
+            // The letters of East Asia fill a square, and a line can end after each.
+            for part in word.split_inclusive(|c| c >= '\u{2E80}') {
+                let width: f64 = (part.chars())
+                    .map(|c| if c >= '\u{2E80}' { 1.0 } else { letter_em })
+                    .sum();
+                if used > 0.0 && used + width > em_in_line {
+                    lines += 1.0;
+                    used = 0.0;
+                }
+                used += width;
+                // A word that is longer than a line goes on in the next ones.
+                while used > em_in_line {
+                    lines += 1.0;
+                    used -= em_in_line;
+                }
             }
-            used += width;
-            // A word that is longer than a line goes on in the next ones.
-            while used > em_in_line {
-                lines += 1.0;
-                used -= em_in_line;
-            }
+            used += letter_em;
         }
-        used += letter_em;
     }
     twips(p_pr(own), "spacing", "before") + lines * (line_em * size).max(least_line)
 }
@@ -423,6 +426,7 @@ fn assert_shares_its_page_with_its_caption(parts: &Parts, is_vertical: bool, con
         .expect("figure");
     let caption = paragraphs.next().expect("caption");
     let p_pr = w_child(figure, "pPr").expect("pPr");
+    assert!(w_child(p_pr, "keepNext").is_some(), "{context}: a caption");
     let spaces = twips(p_pr, "spacing", "before") + twips(p_pr, "spacing", "after");
     // In an ordinary font, and in one that takes hardly any room.
     let [depth_of_caption, least_depth] =
@@ -444,11 +448,10 @@ fn assert_shares_its_page_with_its_caption(parts: &Parts, is_vertical: bool, con
                 "{context}: {spaces} + {depth} + {depth_of_caption} on {page_depth}"
             );
         } else if !holds_both(least_depth) {
-            // Print gives such a caption 55% of the page at most.
-            assert!(
-                depth >= 0.45 * page_depth - TWIP,
-                "{context}: {depth} on {page_depth}"
-            );
+            // Print gives such a caption 55% of the page at most, and a square is no deeper than its
+            // line is long.
+            let least = (0.45 * page_depth).min(0.9 * line_length) - TWIP;
+            assert!(depth >= least, "{context}: {depth} on {page_depth}");
         }
     }
 }
@@ -633,6 +636,126 @@ fn a_plate_leaves_its_caption_the_room_that_its_own_style_needs() {
                     (l.margin_top_mm, l.margin_bottom_mm) = (16.0, 18.0);
                 });
                 assert_shares_its_page_with_its_caption(&export(&project), is_vertical, &context);
+            }
+        }
+    }
+}
+
+/// A book with a square plate that `caption`, a paragraph of the text, follows on paper of this size.
+fn book_with_a_caption_in_the_text(
+    paper: (f64, f64),
+    caption: Vec<Inline>,
+    in_quote: bool,
+    is_vertical: bool,
+) -> Project {
+    let mut blocks = vec![picture("wide.png"), Block::paragraph(caption)];
+    if in_quote {
+        blocks = vec![Block::BlockQuote(blocks)];
+    }
+    let mut project = book_with_a_picture_of((30, 30), vec![blocks], plate());
+    if is_vertical {
+        let work = project.work_mut().expect("literary");
+        work.source_writing_mode = Some(SourceWritingMode::VerticalRl);
+    }
+    with_layout(&project, |l| {
+        (l.trim_width_mm, l.trim_height_mm) = paper;
+        (l.margin_inner_mm, l.margin_outer_mm) = (18.0, 16.0);
+        (l.margin_top_mm, l.margin_bottom_mm) = (16.0, 18.0);
+    })
+}
+
+/// The writer can break the lines of a caption, and each takes a line of the page however short it
+/// is.
+#[test]
+fn a_plate_leaves_its_caption_room_for_every_line_that_the_writer_broke() {
+    let broken = |lines: [&str; 3]| {
+        let mut content = text(lines[0]);
+        for line in &lines[1..] {
+            content.push(Inline::LineBreak);
+            if !line.is_empty() {
+                content.extend(text(line));
+            }
+        }
+        content
+    };
+    let captions = [
+        broken(["Figure 1.", "North", "South"]),
+        vec![Inline::Emphasis(broken(["Figure 1.", "North", "South"]))],
+        // A line that shows nothing is as high as any.
+        broken(["Figure 1.", "", "South"]),
+        broken(["Figure 1.", "North", ""]),
+    ];
+    for paper in [(148.0, 210.0), (210.0, 148.0), (60.0, 60.0), (80.0, 120.0)] {
+        for caption in &captions {
+            for (in_quote, is_vertical) in
+                [(false, false), (false, true), (true, false), (true, true)]
+            {
+                let context = format!("{paper:?} {caption:?} {in_quote} {is_vertical}");
+                let project =
+                    book_with_a_caption_in_the_text(paper, caption.clone(), in_quote, is_vertical);
+                let parts = export(&project);
+                assert_shares_its_page_with_its_caption(&parts, is_vertical, &context);
+                let document = part(&parts, "word/document.xml");
+                let shown = w_all(document.root_element(), "p")
+                    .map(words)
+                    .find(|words| words.starts_with("Figure 1."))
+                    .expect("caption");
+                assert_eq!(shown.split('\n').count(), 3, "{context}");
+            }
+        }
+    }
+}
+
+/// Word gets the size of the text, its leading and its indent within limits, and lays out a caption
+/// in the text with those. The settings of the book go further both ways.
+#[test]
+fn a_plate_leaves_its_caption_room_at_every_size_that_the_text_can_have() {
+    let bounds = crate::model::bounds::BOUNDS.layout;
+    let sea = |count: usize| format!("Figure 1. {}", "\u{6d77}".repeat(count));
+    let captions = [
+        sea(8),
+        sea(24),
+        "Figure 1. The old lighthouse at dawn".into(),
+    ];
+    let sizes = [
+        bounds.font_size_pt.min,
+        5.5,
+        7.0,
+        bounds.font_size_pt.default,
+        24.0,
+        36.0,
+        bounds.font_size_pt.max,
+    ];
+    let ratio = bounds.leading_ratio;
+    for paper in [(50.0, 50.0), (50.0, 80.0), (80.0, 50.0), (148.0, 210.0)] {
+        for caption in &captions {
+            for (in_quote, is_vertical) in
+                [(false, false), (false, true), (true, false), (true, true)]
+            {
+                let caption = text(caption);
+                let project =
+                    book_with_a_caption_in_the_text(paper, caption, in_quote, is_vertical);
+                for size in sizes {
+                    for (leading, indent_em) in [
+                        (ratio.min, bounds.indent_em.min),
+                        (ratio.default, bounds.indent_em.default),
+                        (ratio.min, bounds.indent_em.max),
+                        (ratio.max, bounds.indent_em.default),
+                    ] {
+                        let project = with_layout(&project, |l| {
+                            l.font_size_pt = size;
+                            l.leading_pt = size * leading;
+                            l.indent_em = indent_em;
+                        });
+                        let context = format!(
+                            "{paper:?} {in_quote} {is_vertical} {size} pt x {leading}, \
+                             {indent_em} em: {:?}",
+                            project.work().expect("literary").tree[0].blocks
+                        );
+                        let parts = export(&project);
+                        assert_shares_its_page_with_its_caption(&parts, is_vertical, &context);
+                    }
+                }
             }
         }
     }
