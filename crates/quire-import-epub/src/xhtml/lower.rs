@@ -43,7 +43,7 @@ use quire_core::importer::postprocess::{
 use quire_core::importer::zip_io::resolve_href;
 use quire_core::model::{Block, Inline, LastLineMeasure, OrderedListStyle, TextDirection};
 
-use crate::css::{OriginId, WhiteSpace, declarations, strip_css_comments};
+use crate::css::{OriginId, WhiteSpace, parse_list_style_type};
 
 use super::align::{
     AlignEntry, AlignSource, AncestorStack, BookCss, ComplexCssRuleCache, ComplexMatch,
@@ -183,6 +183,8 @@ struct Slot {
     inlines: Vec<Inline>,
     has_visible: bool,
     had_leading_image: bool,
+    /// The images in it, which are the last blocks beside its list or table while it is open.
+    images: usize,
     line: TextLine,
     literal: bool,
     /// Preserved indentation opens the first line, which cleaning keeps.
@@ -241,7 +243,10 @@ impl Beside {
         self.blocks.push((!self.has_visible, block, origin));
     }
 
-    fn push_image(&mut self, slot: Option<&mut Slot>, image: Block, on_own_line: bool) {
+    fn push_image(&mut self, mut slot: Option<&mut Slot>, image: Block, on_own_line: bool) {
+        if let Some(slot) = slot.as_deref_mut() {
+            slot.images += 1;
+        }
         let leading = match slot {
             Some(slot) if self.accepts_leading_images && !slot.has_visible => {
                 slot.had_leading_image = true;
@@ -277,7 +282,8 @@ struct ListState {
     start: Option<u32>,
     style: Option<OrderedListStyle>,
     next_ordinal: u32,
-    /// The number of the next item when the items before it are not in the flow.
+    /// The number of the next item when the items right before it are not in the list: they left the
+    /// flow, or all they hold is images, which stand beside the list.
     resume_at: Option<u32>,
 }
 
@@ -952,8 +958,9 @@ impl Lowerer<'_, '_> {
         sc: &mut Scope<'_>,
     ) -> Result<(), ImportError> {
         let tag = self.dom.tag(n);
-        if open.inner.is_selected && self.shown > open.shown_before && self.notes.defs.is_rich(n) {
-            self.notes.pass.printed_rich.insert(n);
+        let is_printed = open.inner.is_selected && self.shown > open.shown_before;
+        if is_printed && self.notes.defs.proof(n).is_some() {
+            self.notes.pass.printed.insert(n);
         }
         let mut owned = open.owned;
         if let Owned::Ruby(ruby) = owned {
@@ -2191,9 +2198,9 @@ impl Lowerer<'_, '_> {
         }
     }
 
-    /// Applies the number of an ordered list item, when its `value` or the items before it that
-    /// are not in the flow set one: on the first item it moves the list start; on a later item that
-    /// breaks the count it ends the list so far and starts a new one there.
+    /// Applies the number of an ordered list item, when its `value` or `ListState::resume_at` sets
+    /// one: on the first item it moves the list start; on a later item that breaks the count it ends
+    /// the list so far, with what stands beside it, and starts a new one there.
     fn apply_list_item_value(&mut self, n: NodeId, sc: &mut Scope<'_>) -> Result<(), ImportError> {
         let Some(list) = sc.list() else {
             return Ok(());
@@ -2210,19 +2217,18 @@ impl Lowerer<'_, '_> {
             list.state.start = Some(val);
         } else if val != list.state.next_ordinal {
             let items = std::mem::take(&mut list.items);
+            let beside = std::mem::take(&mut list.beside);
             let blk = Block::ordered_list(items, list.state.start, list.state.style);
             list.state.start = Some(val);
             list.state.next_ordinal = val;
-            self.budget.add_blocks(1)?;
-            self.push_block(blk, None);
-            return Ok(());
+            return self.push_beside(beside, Some(blk));
         }
         list.state.next_ordinal = val;
         Ok(())
     }
 
     /// Ends the open list item. An item with nothing visible (only whitespace, bidi marks, or
-    /// line breaks) is dropped.
+    /// line breaks) is dropped. One that holds an image still counts in an ordered list.
     fn close_list_item(&mut self, sc: &mut Scope<'_>) -> Result<(), ImportError> {
         let Some(list) = sc.list() else {
             return Ok(());
@@ -2231,6 +2237,7 @@ impl Lowerer<'_, '_> {
             return Ok(());
         };
         let literal = item.literal;
+        let images = item.images;
         let mut cleaned = item.cleaned();
         if !literal {
             strip_leading_list_bullet(&mut cleaned);
@@ -2240,6 +2247,13 @@ impl Lowerer<'_, '_> {
             list.items.push(cleaned);
             if list.state.ordered {
                 list.state.next_ordinal = list.state.next_ordinal.saturating_add(1);
+            }
+        } else if images > 0 && list.state.ordered {
+            list.state.resume_at = Some(list.state.next_ordinal.saturating_add(1));
+            // The list breaks here, so its images go out after the items before it.
+            if !list.items.is_empty() {
+                let own = list.beside.blocks.iter_mut().rev().take(images);
+                own.for_each(|(is_leading, ..)| *is_leading = false);
             }
         }
         Ok(())
@@ -2878,6 +2892,7 @@ impl Lowerer<'_, '_> {
                 continue;
             }
             if let Some(def) = self.notes.defs.get(note) {
+                pass.printed.insert(note);
                 self.budget.add_blocks(1)?;
                 let (text, _) = def.text(Answered::default());
                 self.out
@@ -3006,7 +3021,8 @@ fn list_state(dom: &Dom, n: NodeId, ordered: bool) -> ListState {
         .flatten();
     let style = ordered
         .then(|| {
-            inline_list_style_type(dom, n).or_else(|| {
+            let style = dom.attr(n, "style").and_then(parse_list_style_type);
+            style.or_else(|| {
                 dom.attr(n, "type")
                     .and_then(OrderedListStyle::from_html_type)
             })
@@ -3026,13 +3042,6 @@ fn parse_ordinal(raw: &str) -> Option<u32> {
         .parse::<i64>()
         .ok()
         .map(|n| n.clamp(0, u32::MAX as i64) as u32)
-}
-
-fn inline_list_style_type(dom: &Dom, n: NodeId) -> Option<OrderedListStyle> {
-    let style = strip_css_comments(dom.attr(n, "style")?);
-    declarations(&style)
-        .filter(|(name, _)| name.eq_ignore_ascii_case("list-style-type"))
-        .find_map(|(_, value)| OrderedListStyle::from_css_list_style_type(value))
 }
 
 /// Ends the line of `run`. A space at the end of the line goes, as a reader drops it.

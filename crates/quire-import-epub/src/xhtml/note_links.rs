@@ -36,6 +36,11 @@
 //! note: it stays in the flow with all it holds, and its reference stays text. One that the markup
 //! or a note class names needs no text of its own, and an id on what it shows names it too. Any
 //! note answers only the references with its own marker (`NoteProof::answers`), rich or not.
+//!
+//! **Notes in notes.** A note that is not rich takes in every note inside it. A rich one leaves
+//! them alone, but not the blocks that only their place, in a notes container or under a "Notes"
+//! heading, makes notes: a block that its markup or its class makes a note is the note there, and
+//! their ids name it.
 
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -677,7 +682,10 @@ enum Proof {
 
 struct Found<'d> {
     node: NodeId,
-    ids: Vec<&'d str>,
+    /// The id nearest to its text, which it must own to be a note.
+    id: &'d str,
+    /// Its other ids, nearest to its text first.
+    other_ids: Vec<&'d str>,
     marker: Option<String>,
     /// The position of its first stretch of text.
     stretch: u32,
@@ -685,6 +693,24 @@ struct Found<'d> {
     /// The links that may lead back to a reference, the one that opens the note first.
     backs: Vec<MaybeBack<'d>>,
     is_rich: bool,
+    /// Only its place, in a notes container or under a "Notes" heading, makes it a note.
+    is_placed: bool,
+    has_text: bool,
+}
+
+impl<'d> Found<'d> {
+    fn ids(&self) -> impl Iterator<Item = &'d str> {
+        std::iter::once(self.id).chain(self.other_ids.iter().copied())
+    }
+
+    fn is_styled(&self) -> bool {
+        matches!(self.proof, Proof::Styled)
+    }
+
+    /// Whether its own markup or class makes it a note.
+    fn is_marked(&self) -> bool {
+        matches!(self.proof, Proof::Declared) || (self.is_styled() && !self.is_placed)
+    }
 }
 
 struct CitingLink<'d> {
@@ -758,11 +784,14 @@ fn push_id<'d>(ids: &mut Vec<&'d str>, id: &'d str) {
     ids.push(id);
 }
 
-/// Adds `id` to the ids of a note, unless they are complete.
-fn add_note_id<'d>(ids: &mut Vec<&'d str>, id: &'d str) {
-    if ids.len() < MAX_NOTE_IDS && !ids.contains(&id) {
+/// Adds `id` to the ids of a note, unless they are complete. Returns whether it is one of them.
+fn add_note_id<'d>(ids: &mut Vec<&'d str>, id: &'d str) -> bool {
+    let is_there = ids.contains(&id);
+    let has_room = ids.len() < MAX_NOTE_IDS;
+    if !is_there && has_room {
         ids.push(id);
     }
+    is_there || has_room
 }
 
 impl<'d> Survey<'d> {
@@ -773,6 +802,7 @@ impl<'d> Survey<'d> {
             Enter(NodeId, Around),
             LeaveBlock,
             LeaveInline(usize),
+            LeaveDrawing,
         }
         let dom = self.dom;
         let body = Around {
@@ -791,6 +821,10 @@ impl<'d> Survey<'d> {
                     self.leave_place(place);
                     continue;
                 }
+                Step::LeaveDrawing => {
+                    self.leave_drawing();
+                    continue;
+                }
             };
             let mut inner = around;
             if dom.is_text(n) {
@@ -805,15 +839,20 @@ impl<'d> Survey<'d> {
                     continue;
                 }
                 let is_empty = dom.self_closed(n) || tag.is_void();
-                if tag.is_block_level() && !is_empty {
+                // A drawing stands in the text as a picture does, on a marked link too.
+                let is_block = tag.is_block_level() && tag != Tag::Svg;
+                if is_block && !is_empty {
                     self.enter_block(n, tag);
                     steps.push(Step::LeaveBlock);
                 } else {
-                    if tag.is_block_level() {
+                    if is_block {
                         self.finish_run();
                     }
                     let place = self.note_place(n);
                     self.inline(n, tag, is_empty, around, &mut inner);
+                    if tag == Tag::Svg && around.link != LinkText::Marker {
+                        steps.push(Step::LeaveDrawing);
+                    }
                     match place {
                         Some(place) if is_empty => self.leave_place(place),
                         Some(place) => steps.push(Step::LeaveInline(place)),
@@ -886,6 +925,16 @@ impl<'d> Survey<'d> {
         self.stretch = self.stretch.saturating_add(1);
     }
 
+    /// A drawing ends the stretch of its own text, and an id on it or right before it names nothing
+    /// after it.
+    fn leave_drawing(&mut self) {
+        self.see_object();
+        self.waiting_ids.clear();
+        if let Some(run) = &mut self.run {
+            run.late_ids.clear();
+        }
+    }
+
     /// Closes the place of an element with an id.
     fn leave_place(&mut self, place: usize) {
         if let Some(open) = self.open_places.pop_if(|open| open.place == place) {
@@ -927,11 +976,11 @@ impl<'d> Survey<'d> {
             has_own_run: false,
             has_body: false,
             bytes: 0,
-            is_barred: is_rich_block(tag) || matches!(tag, Tag::Svg | Tag::Figure),
+            is_barred: is_rich_block(tag) || tag == Tag::Figure,
             is_rich: matches!(tag, Tag::Table | Tag::Pre),
             first_found: self.found.len(),
         });
-        if matches!(tag, Tag::Svg | Tag::Table) {
+        if tag == Tag::Table {
             self.see_object();
         }
     }
@@ -962,6 +1011,12 @@ impl<'d> Survey<'d> {
                     for id in anchor_ids(dom, n).chain(before.iter().copied()) {
                         add_note_id(&mut block.shown_ids, id);
                     }
+                }
+            }
+            Tag::Svg if around.link != LinkText::Marker => {
+                self.see_object();
+                if let Some(block) = self.blocks.last_mut() {
+                    block.is_barred = true;
                 }
             }
             Tag::Hr | Tag::Embed | Tag::Input => self.see_object(),
@@ -1205,7 +1260,10 @@ impl<'d> Survey<'d> {
             block.shown_ids = ids;
             self.waiting_ids.clear();
         } else {
-            // An empty block holds nothing but anchors for the text after it.
+            // An empty block holds nothing but anchors for the text after it, so an empty heading or
+            // `<pre>` keeps no note in the flow.
+            block.is_barred = false;
+            block.is_rich = false;
             block.ids_before.append(&mut self.waiting_ids);
             self.waiting_ids = std::mem::take(&mut block.ids_before);
             let excess = self.waiting_ids.len().saturating_sub(MAX_NOTE_IDS);
@@ -1252,7 +1310,7 @@ impl<'d> Survey<'d> {
         }
     }
 
-    /// Records `block` as a note when something proves it one, in place of the notes inside it.
+    /// Records `block` as a note when something proves it one.
     fn find_note(&mut self, block: &OpenBlock<'d>, tag: Tag) {
         let dom = self.dom;
         let n = block.node;
@@ -1262,7 +1320,7 @@ impl<'d> Survey<'d> {
         if block.is_declared {
             // An element without content defines nothing, and leaves its id to the next one.
             if opening.is_some() || block.is_rich {
-                self.record(block, ids.clone(), None, stretch, Proof::Declared);
+                self.record(block, ids, None, stretch, Proof::Declared, false);
             }
             return;
         }
@@ -1271,18 +1329,24 @@ impl<'d> Survey<'d> {
         // A picture can be all that a note holds when the document itself says what it is.
         let has_content =
             block.has_body || (block.is_rich && (is_marked || block.in_notes_container));
+        let inner = &self.found[block.first_found..];
+        // One that stays in the flow can hold other marked notes, each with an id of its own.
+        let stays_marked = is_marked && block.is_rich;
+        let most_named_runs = if stays_marked {
+            1 + inner.iter().filter(|f| f.is_marked()).count()
+        } else {
+            1
+        };
         if !matches!(tag, Tag::P | Tag::Li | Tag::Div | Tag::Aside | Tag::Section)
             || block.in_table
             || (block.is_barred && !block.is_rich)
-            || block.named_runs > 1
+            || block.named_runs as usize > most_named_runs
             || !has_content
             || block.bytes > MAX_INFERRED_NOTE_BYTES
             || ids.is_empty()
             || !dom.closed_by_end_tag(n)
             || dom.marked(n, mark::NOTES | mark::NOTE_AREA)
-            || self.found[block.first_found..]
-                .iter()
-                .any(|f| matches!(f.proof, Proof::Declared))
+            || (!stays_marked && inner.iter().any(|f| matches!(f.proof, Proof::Declared)))
         {
             return;
         }
@@ -1297,17 +1361,18 @@ impl<'d> Survey<'d> {
             || block.has_own_run
             || block.own_id.is_some()
             || !block.ids_before.is_empty();
-        let holds_styled = self.found[block.first_found..]
-            .iter()
-            .any(|f| matches!(f.proof, Proof::Styled));
-        let is_styled = is_marked
+        let holds_styled = inner.iter().any(Found::is_styled);
+        if is_marked
             || (block.in_notes_container && (is_line || marker.is_some() || has_backlink))
-            || (holds_styled && is_line && is_the_block);
-        let ids = ids.clone();
-        if is_styled {
-            // The picture of a wrapper can stay without the note inside it.
-            if !(block.is_rich && holds_styled) {
-                self.record(block, ids, marker, stretch, Proof::Styled);
+            || (holds_styled && is_line && is_the_block)
+        {
+            let is_placed = !is_marked && !inner.iter().any(Found::is_marked);
+            // The picture of a wrapper can stay without the note inside it, unless that is no more
+            // than the picture.
+            let is_picture = |f: &Found<'_>| f.is_placed && !f.has_text;
+            let is_around_notes = holds_styled && !matches!(inner, [f] if is_picture(f));
+            if stays_marked || !(block.is_rich && is_around_notes) {
+                self.record(block, ids, marker, stretch, Proof::Styled, is_placed);
             }
             return;
         }
@@ -1315,32 +1380,54 @@ impl<'d> Survey<'d> {
             .filter(|opening| opening.in_notes_section)
             .map(|opening| collapse_ws(&opening.head));
         if is_line && is_the_block && !holds_styled && (has_backlink || head.is_some()) {
-            self.record(block, ids, marker, stretch, Proof::Linked { head });
+            self.record(
+                block,
+                ids,
+                marker,
+                stretch,
+                Proof::Linked { head },
+                !has_backlink,
+            );
         }
     }
 
+    /// Records `block` as the note that `ids` name, in place of the notes inside it that are not
+    /// notes of their own.
     fn record(
         &mut self,
         block: &OpenBlock<'d>,
-        ids: Vec<&'d str>,
+        ids: &[&'d str],
         marker: Option<String>,
         stretch: u32,
         proof: Proof,
+        is_placed: bool,
     ) {
+        let Some(&id) = ids.first() else {
+            return;
+        };
         let lead = block.opening.as_ref().and_then(|o| o.lead.as_ref());
         let backs = lead.into_iter().chain(&block.returns).cloned().collect();
-        // A note takes in the notes inside it. A rich one stays, and leaves them alone.
+        let mut ids = ids.to_vec();
         if !block.is_rich {
             self.found.truncate(block.first_found);
+        } else if !matches!(proof, Proof::Linked { .. }) {
+            self.found
+                .extract_if(block.first_found.., |f| {
+                    f.is_placed && f.ids().all(|id| add_note_id(&mut ids, id))
+                })
+                .for_each(drop);
         }
         self.found.push(Found {
             node: block.node,
-            ids,
+            id,
+            other_ids: ids.split_off(1),
             marker,
             stretch,
             proof,
             backs,
             is_rich: block.is_rich,
+            is_placed,
+            has_text: block.opening.is_some(),
         });
     }
 
@@ -1359,8 +1446,7 @@ impl<'d> Survey<'d> {
             place_of,
             ..
         } = self;
-        let ids = found.iter().flat_map(|f| &f.ids);
-        let mut index = CiteIndex::new(ids.copied());
+        let mut index = CiteIndex::new(found.iter().flat_map(Found::ids));
         for link in &links {
             if link.href.contains('#')
                 && let Some(LinkTarget::Here(fragment)) = link_target(link.href, base, budget)?
@@ -1372,7 +1458,7 @@ impl<'d> Survey<'d> {
         let mut owners = Owners::default();
         let is_linked = |f: &Found<'_>| matches!(f.proof, Proof::Linked { .. });
         for (i, f) in found.iter().enumerate().filter(|(_, f)| !is_linked(f)) {
-            owners.claim(f.ids[0], i);
+            owners.claim(f.id, i);
         }
         for (i, f) in found.iter().enumerate() {
             owners.claim_others(f, i);
@@ -1383,8 +1469,8 @@ impl<'d> Survey<'d> {
         let mut waiting = Vec::new();
         for (i, f) in found.iter().enumerate() {
             let is_open = match &f.proof {
-                Proof::Linked { .. } => !owners.is_taken(f.ids[0]),
-                _ => owners.owns(f.ids[0], i),
+                Proof::Linked { .. } => !owners.is_taken(f.id),
+                _ => owners.owns(f.id, i),
             };
             if !is_open {
                 continue;
@@ -1410,7 +1496,7 @@ impl<'d> Survey<'d> {
                 });
             }
             if let Proof::Linked { head } = &f.proof {
-                let free = || f.ids.iter().filter(|id| !owners.is_taken(id));
+                let free = || f.ids().filter(|id| !owners.is_taken(id));
                 let is_proven = f.backs.iter().zip(&leads).any(|(back, lead)| {
                     matches!(lead, Lead::Place(place)
                         if free().any(|id| index.proves(id, *place, back.label.as_deref(), f.stretch)))
@@ -1418,7 +1504,7 @@ impl<'d> Survey<'d> {
                     .as_deref()
                     .is_some_and(|head| free().any(|id| index.answers_head(id, head, f.stretch)));
                 if is_proven {
-                    owners.claim(f.ids[0], i);
+                    owners.claim(f.id, i);
                     owners.claim_others(f, i);
                 } else if head.is_some() || leads.iter().any(|lead| matches!(lead, Lead::Other(_)))
                 {
@@ -1431,7 +1517,7 @@ impl<'d> Survey<'d> {
         }
         let proven_here = owners.notes.clone();
         for i in waiting {
-            owners.claim(found[i].ids[0], i);
+            owners.claim(found[i].id, i);
             owners.claim_others(&found[i], i);
         }
 
@@ -1444,10 +1530,10 @@ impl<'d> Survey<'d> {
             if !owners.notes.contains(&i) {
                 continue;
             }
-            let own_ids = || f.ids.iter().filter(|id| owners.owns(id, i));
+            let own_ids = || f.ids().filter(|id| owners.owns(id, i));
             for id in own_ids() {
                 budget.add_text_bytes(id.len())?;
-                out.names.insert((*id).to_string(), f.node);
+                out.names.insert(id.to_string(), f.node);
             }
             let is_waiting = !proven_here.contains(&i);
             let mut backlinks = Vec::new();
@@ -1527,7 +1613,7 @@ impl<'d> Owners<'d> {
     /// Gives note `i` those of its other ids that are free.
     fn claim_others(&mut self, note: &Found<'d>, i: usize) {
         if self.notes.contains(&i) {
-            for id in &note.ids[1..] {
+            for id in &note.other_ids {
                 self.by_id.entry(id).or_insert(i);
             }
         }

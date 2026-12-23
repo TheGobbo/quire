@@ -48,8 +48,9 @@ struct NoteMark {
     note: NodeId,
     /// A reference took it.
     is_taken: bool,
-    /// The highest level of the headings over it that went. A heading that stays before the mark and
-    /// is of that level or below ended at the one that went, so it does not cover the note.
+    /// The highest level of the headings over it that went. A heading before the mark that is of that
+    /// level or below, in the container or around it, ended at the one that went, so it does not
+    /// cover the note.
     cut: Option<u8>,
 }
 
@@ -218,7 +219,7 @@ struct OpenHeading {
     at: usize,
     level: u8,
     is_notes_title: bool,
-    /// It stands in the explicit notes container that is being read, or joined to the text around it.
+    /// It stands in the explicit notes container that is being read.
     in_container: bool,
     /// A note that a reference took stood under it.
     held_notes: bool,
@@ -370,8 +371,9 @@ impl Flow {
     }
 
     fn join_note(&mut self, note: &NoteMark) {
-        if let Some(level) = note.cut {
-            self.end_headings(|heading| heading.in_container && heading.level >= level);
+        // A paragraph that serves as a heading ends none.
+        if let Some(level) = note.cut.filter(|&level| level < TITLE_PARAGRAPH_LEVEL) {
+            self.end_headings(|heading| heading.level >= level);
         }
         self.pass_note(note.is_taken);
     }

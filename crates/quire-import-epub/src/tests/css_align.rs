@@ -656,6 +656,99 @@ fn style_media_escaped_selectors_and_direction_precedence_resolve_like_a_reader(
     );
 }
 
+/// An element hides only when `none` is the `display` that wins in its `style`, as a reader drops a
+/// declaration that is not valid and keeps the one before it.
+#[test]
+fn an_inline_display_hides_an_element_only_when_none_wins() {
+    for (style, is_hidden) in [
+        ("display:none", true),
+        ("DISPLAY : NONE ;", true),
+        ("display:/**/none", true),
+        ("display:none/* until the next edition */", true),
+        ("display:none !important", true),
+        ("display:none ! important", true),
+        ("display:none!/**/IMPORTANT", true),
+        ("display:block; display:none", true),
+        ("display:none!important; display:block", true),
+        ("display:none; display:nonsense", true),
+        ("display:none; display:block!bogus", true),
+        ("display:none; display:block bogus", true),
+        ("display:none; display:flow-root table", true),
+        ("display:none; display:", true),
+        ("display:none; visibility:visible", true),
+        ("display:/**/none; display:block", false),
+        ("display:none; display:block!important", false),
+        ("display:none; display:inline", false),
+        ("display:none; display:table-cell", false),
+        ("display:none; display:block flow-root", false),
+        ("display:none; display:inline flow list-item", false),
+        ("display:none; display:inherit", false),
+        ("display:none; display:revert", false),
+        ("display:none; display:var(--shown)", false),
+        ("display:block!important; display:none", false),
+        ("display:none!bogus", false),
+        ("display:none!important bogus", false),
+        ("display:none!", false),
+        ("display:none bogus", false),
+        ("display:no/**/ne", false),
+        ("display:\"none\"", false),
+        ("content:'display:none'", false),
+        ("", false),
+    ] {
+        let style = style.replace('"', "&quot;");
+        let blocks = import_chapter_blocks(&format!(
+            r#"<p>Before.</p><p style="{style}">Visible</p><p>After.</p>"#
+        ));
+        let expected = if is_hidden {
+            vec!["Before.", "After."]
+        } else {
+            vec!["Before.", "Visible", "After."]
+        };
+        assert_eq!(block_texts(&blocks), expected, "{style}");
+    }
+}
+
+/// A declaration with a priority other than `!important`, or with words after its value, sets
+/// nothing, whatever its property.
+#[test]
+fn a_declaration_that_is_not_valid_leaves_the_one_before_it() {
+    use quire_core::model::OrderedListStyle;
+
+    for wrong in ["center!bogus", "center bogus", "center!important bogus"] {
+        let blocks = import_chapter_blocks(&format!(
+            r#"<p>One.</p><p style="text-align:right; text-align:{wrong}">Aligned.</p><p>Two.</p>"#
+        ));
+        assert_eq!(
+            align_of(&blocks, "Aligned."),
+            Some(TextAlign::Right),
+            "{wrong}"
+        );
+    }
+    for (style, expected) in [
+        ("list-style-type:lower-roman", OrderedListStyle::LowerRoman),
+        (
+            "list-style-type:decimal; list-style-type:lower-roman",
+            OrderedListStyle::LowerRoman,
+        ),
+        (
+            "list-style-type:upper-alpha!important; list-style-type:lower-roman",
+            OrderedListStyle::UpperAlpha,
+        ),
+        (
+            "list-style-type:upper-alpha; list-style-type:lower-roman!bogus",
+            OrderedListStyle::UpperAlpha,
+        ),
+    ] {
+        let blocks = import_chapter_blocks(&format!(r#"<ol style="{style}"><li>One</li></ol>"#));
+        let items = vec![vec![Inline::Text("One".into())]];
+        assert_eq!(
+            blocks,
+            [Block::ordered_list(items, None, Some(expected))],
+            "{style}"
+        );
+    }
+}
+
 #[test]
 fn css_alignment_rule_caps_warn_once_per_book_with_a_typed_detail() {
     use quire_core::diagnostics::WarningDetail;

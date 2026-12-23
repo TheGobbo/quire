@@ -5,7 +5,7 @@ use std::borrow::Cow;
 
 use quire_core::model::NodeKind;
 
-use crate::css::{decl_value_token, declarations, strip_css_comments};
+use crate::css::declares_display_none;
 
 use super::dom::{Dom, NodeId};
 
@@ -794,10 +794,7 @@ fn is_hidden_element(dom: &Dom, n: NodeId) -> bool {
         }
         if k.eq_ignore_ascii_case("style") && !seen_style {
             seen_style = true;
-            let is_none = |(name, value): (&str, &str)| {
-                name.eq_ignore_ascii_case("display") && decl_value_token(value).0 == "none"
-            };
-            if declarations(&strip_css_comments(value)).any(is_none) {
+            if declares_display_none(value) {
                 return true;
             }
         }

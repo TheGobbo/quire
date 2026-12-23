@@ -590,10 +590,6 @@ fn a_link_back_proves_a_note_only_when_it_leads_to_the_reference() {
             format!(r##"<p>Intro{object}<a id="top"></a>See <a href="#s">[1]</a></p>"##),
             format!(r##"<p>Intro{object}<span id="top">See <a href="#s">[1]</a></span></p>"##),
         ] {
-            // A drawing ends the paragraph itself.
-            if object.starts_with("<svg") && chapter.starts_with("<p id") {
-                continue;
-            }
             let text = read_chapter(&(chapter.clone() + &prose("#top"))).join(" ");
             assert!(text.contains("See {Ordinary prose.}"), "{chapter}: {text}");
             let chapter = chapter.replace("#s", "b.xhtml#s");
@@ -1254,8 +1250,138 @@ fn a_note_that_only_a_moved_note_names_still_prints() {
     }
 }
 
+/// A link that prints as text in a ruby, or as the way back of a note, names a note as any other
+/// does, whether the note around it stays inside another one or moves into the text.
+#[test]
+fn a_link_that_a_note_prints_without_reading_it_still_brings_its_note() {
+    let rich = r##"<aside epub:type="footnote" id="r"><pre>Rich</pre></aside>"##;
+    let aside =
+        |id: &str, text: &str| format!(r##"<aside epub:type="footnote" id="{id}">{text}</aside>"##);
+    let cite =
+        |id: &str| format!(r##"<p>Text<a epub:type="noteref" href="notes.xhtml#{id}">1</a>.</p>"##);
+    for (what, link) in [
+        (
+            "a ruby base",
+            r##"<ruby><a epub:type="noteref" href="#r">2</a><rt>two</rt></ruby>"##,
+        ),
+        (
+            "a ruby annotation, raised",
+            r##"<ruby>two<rt><sup><b><a href="#r">x</a></b></sup></rt></ruby>"##,
+        ),
+    ] {
+        for (links, notes_of_r) in [
+            (link.to_string(), ""),
+            (link.replace("#r", "more.xhtml#r"), rich),
+        ] {
+            let child = aside("p", &format!("See {links}."));
+            let here = if notes_of_r.is_empty() { rich } else { "" };
+            let notes = format!(
+                r##"{}{here}"##,
+                aside("outer", &format!("<pre>Outer</pre>{child}"))
+            );
+            let others = [("notes.xhtml", notes.as_str()), ("more.xhtml", notes_of_r)];
+
+            // The note around the ruby stays in the one that the book names.
+            let work = import_book_with(&[("a.xhtml", &cite("outer"))], &others);
+            let text = book_lines(&work).join("\n");
+            assert_eq!(text.matches("Outer").count(), 1, "{what}: {text}");
+            assert_eq!(text.matches("See ").count(), 1, "{what}: {text}");
+            assert_eq!(text.matches("Rich").count(), 1, "{what}: {text}");
+            assert_eq!(note_decisions(&work), (0, 0, 2), "{what}");
+
+            // It moves into the text.
+            let work = import_book_with(&[("a.xhtml", &cite("p"))], &others);
+            let text = book_lines(&work).join("\n");
+            assert!(text.contains("Text{See "), "{what}: {text}");
+            assert!(!text.contains("Outer"), "{what}: {text}");
+            assert_eq!(text.matches("Rich").count(), 1, "{what}: {text}");
+            assert_eq!(note_decisions(&work), (0, 0, 1), "{what}");
+        }
+    }
+
+    for (what, child, target) in [
+        (
+            "a link back by its markup",
+            aside("p", r##"Child. <a epub:type="backlink" href="#r">2</a>"##),
+            rich.to_string(),
+        ),
+        (
+            "a link back to a reference with another marker",
+            r##"<p class="footnote" id="p">1. Child. <sup><a href="#r">↩</a></sup></p>"##.to_string(),
+            r##"<p class="footnote" id="r"><img src="fig.png"/>Rich <a href="#p">[2]</a> words.</p>"##
+                .to_string(),
+        ),
+    ] {
+        let notes = aside("outer", &format!("<pre>Outer</pre>{child}")) + &target;
+        let work = import_book_with(&[("a.xhtml", &cite("outer"))], &[("notes.xhtml", &notes)]);
+        let text = book_lines(&work).join("\n");
+        assert_eq!(text.matches("Child.").count(), 1, "{what}: {text}");
+        assert_eq!(text.matches("Rich").count(), 1, "{what}: {text}");
+    }
+}
+
+/// A note that only its class or its links prove prints once: in the note around it, which prints
+/// after the book, or in the text that names it, whichever file comes first.
+#[test]
+fn a_note_in_a_note_after_the_book_prints_in_one_place() {
+    let cite = |path: &str| format!(r##"<a epub:type="noteref" href="{path}">1</a>"##);
+    let around = |id: &str, text: &str| {
+        format!(r##"<aside epub:type="footnote" id="{id}"><pre>{id}</pre>{text}</aside>"##)
+    };
+    for (what, child, reference) in [
+        (
+            "a class",
+            r##"<p class="footnote" id="p">Child.</p>"##,
+            cite("CHILD#p"),
+        ),
+        (
+            "the links between them",
+            r##"<p id="p"><a href="OTHER#back">1</a> Child.</p>"##,
+            r##"<sup><a id="back" href="CHILD#p">1</a></sup>"##.to_string(),
+        ),
+    ] {
+        for (first, second) in [("a.xhtml", "b.xhtml"), ("b.xhtml", "a.xhtml")] {
+            // `first` is the file of the child.
+            let with_child = around("one", &child.replace("OTHER", second));
+            let with_link = around(
+                "two",
+                &format!("<p>See{}.</p>", reference.replace("CHILD", first)),
+            );
+            let chapter = format!(
+                "<p>Text{} and{}.</p>",
+                cite(&format!("{first}#one")),
+                cite(&format!("{second}#two"))
+            );
+            let work = import_book_with(
+                &[("c.xhtml", &chapter)],
+                &[(first, &with_child), (second, &with_link)],
+            );
+            let text = book_lines(&work).join(" ");
+            assert_eq!(text.matches("Child.").count(), 1, "{what}, {first}: {text}");
+            for id in ["one", "two"] {
+                assert_eq!(text.matches(id).count(), 1, "{what}, {first}: {text}");
+            }
+        }
+    }
+
+    // A reference in the part of the file that does not print takes the note out of the one around
+    // it. The note prints after that one, and not again where a later file names it.
+    let first = around("one", r##"<p class="footnote" id="p">Child.</p>"##)
+        + r##"<p>Unprinted<a epub:type="noteref" href="#p">1</a>.</p>"##;
+    let second = around("two", &format!("<p>See{}.</p>", cite("a.xhtml#p")));
+    let chapter = format!("<p>Text{}{}.</p>", cite("a.xhtml#one"), cite("b.xhtml#two"));
+    let work = import_book_with(
+        &[("c.xhtml", &chapter)],
+        &[("a.xhtml", &first), ("b.xhtml", &second)],
+    );
+    let text = book_lines(&work).join(" ");
+    assert_eq!(text.matches("Child.").count(), 1, "{text}");
+    assert!(!text.contains("Unprinted"), "{text}");
+}
+
 /// Whatever notes stand in each other and wherever their links lead, the ones that print after the
-/// book are those the book reaches through the links in the ones that print, each once.
+/// book are those the book reaches through the links in the ones that print, each once. A note
+/// inside them that only its class proves prints there or where a link names it, never in both.
 #[test]
 fn random_notes_inside_each_other_print_once_when_the_book_reaches_them() {
     use std::collections::BTreeSet;
@@ -1273,7 +1399,9 @@ fn random_notes_inside_each_other_print_once_when_the_book_reaches_them() {
         };
         // Each note, its file, the note around it, and what its links name. A note stands after the
         // one around it. Every fourth is text alone, which moves into the book and holds no other.
+        // Half of those are notes by their class alone.
         let is_rich = |i: usize| i % 4 != 3;
+        let is_inferred = |i: usize| i % 8 == 7;
         let count = 2 + pick(12);
         let mut around: Vec<Option<usize>> = Vec::new();
         let mut file: Vec<usize> = Vec::new();
@@ -1295,11 +1423,17 @@ fn random_notes_inside_each_other_print_once_when_the_book_reaches_them() {
             if kind < 3 {
                 cites.push(to);
             }
-            match kind {
+            let link = match kind {
                 0 => format!(r##"x<a epub:type="noteref" href="{path}#i{to}">any</a>"##),
                 1 => format!(r##"x<sup><a href="{path}#i{to}">{to}</a></sup>"##),
                 2 => format!(r##"x <a href="{path}#i{to}">[{to}]</a>"##),
                 _ => format!(r##"x <a href="{path}#i{to}">see there</a>"##),
+            };
+            // A ruby holds some of them.
+            match pick(4) {
+                0 => format!("<ruby>{link}<rt>r</rt></ruby>"),
+                1 => format!("<ruby>r<rt>{link}</rt></ruby>"),
+                _ => link,
             }
         };
         let texts: Vec<String> = (0..count)
@@ -1328,6 +1462,13 @@ fn random_notes_inside_each_other_print_once_when_the_book_reaches_them() {
             );
         }
         fn write(i: usize, around: &[Option<usize>], texts: &[String]) -> String {
+            if i % 8 == 7 {
+                return texts[i].replacen(
+                    "<p>",
+                    &format!(r##"<p class="footnote" id="i{i}">"##),
+                    1,
+                );
+            }
             let inner: String = (0..around.len())
                 .filter(|&n| around[n] == Some(i))
                 .map(|n| write(n, around, texts))
@@ -1376,6 +1517,7 @@ fn random_notes_inside_each_other_print_once_when_the_book_reaches_them() {
             .map(Block::plain_text)
             .collect();
         let book = book_lines(&work).concat();
+        let places = Printed::read(&work);
         for i in 0..count {
             let word = format!("«{i}»");
             let context = || format!("note {i} of book {seed}: {chapter} {docs:#?}");
@@ -1388,6 +1530,15 @@ fn random_notes_inside_each_other_print_once_when_the_book_reaches_them() {
                 assert!(
                     times == 0 || may_be_reached.contains(&i),
                     "extra {}",
+                    context()
+                );
+            } else if is_inferred(i) {
+                let word = i.to_string();
+                let in_text = places.in_text.get(&word).copied().unwrap_or(0);
+                let is_in_notes = places.in_notes.contains_key(&word);
+                assert!(
+                    in_text <= usize::from(!is_in_notes),
+                    "repeated {}",
                     context()
                 );
             }
@@ -1524,6 +1675,180 @@ fn a_note_that_only_shows_a_picture_needs_no_text() {
     assert_eq!(book_lines(&work), ["# ", "Text^1^."]);
 }
 
+/// A block without anything to see is no note, whatever its markup says, and leaves the links to it
+/// as text. An empty heading or `<pre>` keeps no note from moving either.
+#[test]
+fn an_empty_block_is_no_note_and_keeps_none_in_the_text() {
+    for content in [
+        "",
+        "<pre></pre>",
+        "<pre> \n </pre>",
+        "<table></table>",
+        "<table><tr><td></td></tr></table>",
+        "<h3></h3>",
+        "<figure></figure>",
+        "<div><pre></pre><h3></h3></div>",
+    ] {
+        for note in [
+            format!(r##"<aside epub:type="footnote" id="n">{content}</aside>"##),
+            format!(r##"<aside epub:type="footnote"><div id="n">{content}</div></aside>"##),
+            format!(r##"<div class="footnote" id="n">{content}</div>"##),
+            format!(
+                r##"<section epub:type="footnotes"><ol><li id="n">{content}</li></ol></section>"##
+            ),
+        ] {
+            assert_eq!(
+                read_chapter(&format!("<p>Body</p>{note}")),
+                ["Body"],
+                "{note}"
+            );
+            for reference in [
+                r##"<p>Body<a epub:type="noteref" href="#n">1</a></p>"##,
+                r##"<p>Body <a href="#n">[1]</a></p>"##,
+            ] {
+                let elsewhere = reference.replace("#n", "b.xhtml#n");
+                for work in [
+                    import_book(&[("ch1.xhtml", &format!("{reference}{note}"))]),
+                    import_book(&[("a.xhtml", &elsewhere), ("b.xhtml", &note)]),
+                    import_book_with(&[("a.xhtml", &elsewhere)], &[("b.xhtml", &note)]),
+                ] {
+                    let text = book_lines(&work).concat().replace("# ", "");
+                    assert_eq!(text.replace(['[', ']', ' '], ""), "Body1", "{note}");
+                    assert_eq!(note_decisions(&work), (0, 0, 0), "{note}");
+                }
+            }
+        }
+    }
+    for empty in ["<pre></pre>", "<h3> </h3>", "<figure></figure>"] {
+        let reference = r##"<p>Body<sup><a href="#n">1</a></sup>.</p>"##;
+        for note in [
+            format!(r##"<aside epub:type="footnote" id="n">{empty}<p>Note.</p></aside>"##),
+            format!(r##"<div class="footnote" id="n"><p>Note.</p>{empty}</div>"##),
+        ] {
+            assert_eq!(
+                read_chapter(&format!("{reference}{note}")),
+                ["Body{Note.}."],
+                "{note}"
+            );
+        }
+    }
+}
+
+/// A block that its markup or its class makes a note is one note with the picture and the text in
+/// it, also in a notes container, where every block with an id could be one of its own. The ids in
+/// it name the whole note. Only a block inside it that says that it is a note stays one.
+#[test]
+fn a_marked_note_takes_in_the_blocks_that_only_their_place_makes_notes() {
+    let endnotes = |note: &str| format!(r##"<section epub:type="endnotes">{note}</section>"##);
+    let cite = |id: &str| format!(r##"<p>Body<sup><a href="notes.xhtml#{id}">1</a></sup>.</p>"##);
+    const WHOLE: &str = r##"<p id="plate"><img src="fig.png"/></p><p>Explanation.</p>"##;
+    for (what, note) in [
+        (
+            "its class",
+            format!(r##"<div class="footnote" id="n">{WHOLE}</div>"##),
+        ),
+        (
+            "its markup",
+            format!(r##"<aside epub:type="footnote" id="n">{WHOLE}</aside>"##),
+        ),
+        ("its list", format!(r##"<ol><li id="n">{WHOLE}</li></ol>"##)),
+        (
+            "its place, around a picture",
+            format!(r##"<div id="n">{WHOLE}</div>"##),
+        ),
+        (
+            "its class, with an id on the text too",
+            format!(
+                r##"<div class="footnote" id="n">{}</div>"##,
+                WHOLE.replace("<p>", r##"<p id="text">"##)
+            ),
+        ),
+    ] {
+        let has_text_id = note.contains(r##"id="text""##);
+        for id in ["n", "plate", "text"] {
+            if id == "text" && !has_text_id {
+                continue;
+            }
+            let work = import_book_with(
+                &[("a.xhtml", &cite(id))],
+                &[("notes.xhtml", &endnotes(&note))],
+            );
+            assert_eq!(
+                book_lines(&work).join("\n").replace("- ", ""),
+                "# \nBody^1^.\n# \n[image]\nExplanation.",
+                "{what}, #{id}"
+            );
+            assert_eq!(note_decisions(&work), (0, 0, 1), "{what}, #{id}");
+        }
+        // In the reading order it stays where it is, once.
+        let work = import_book(&[("a.xhtml", &cite("n")), ("notes.xhtml", &endnotes(&note))]);
+        assert_eq!(
+            book_lines(&work).join("\n").replace("- ", ""),
+            "# \nBody^1^.\n# \n[image]\nExplanation.",
+            "{what}"
+        );
+    }
+
+    // Under a "Notes" heading too, where a paragraph that starts with its marker could be a note.
+    for (open, close) in [
+        (r##"<div class="footnote" id="n">"##, "</div>"),
+        (r##"<aside epub:type="footnote" id="n">"##, "</aside>"),
+    ] {
+        for id in ["n", "text"] {
+            let notes = format!(
+                r##"<h2>Notes</h2>{open}<p><img src="fig.png"/></p><p id="text">1. Explanation.</p>{close}"##
+            );
+            let work = import_book_with(&[("a.xhtml", &cite(id))], &[("notes.xhtml", &notes)]);
+            assert_eq!(
+                book_lines(&work)[1..],
+                ["Body^1^.", "# ", "[image]", "1. Explanation."],
+                "{open}, #{id}"
+            );
+        }
+    }
+
+    // A note inside it that its own markup or class names is one for its references, and the note
+    // around it one for its own.
+    for inner in [
+        r##"<aside epub:type="footnote" id="m">Inner.</aside>"##,
+        r##"<p class="footnote" id="m">Inner.</p>"##,
+    ] {
+        for outer in [
+            r##"<div class="footnote" id="n">"##,
+            r##"<aside epub:type="footnote" id="n">"##,
+        ] {
+            let end = if outer.starts_with("<div") {
+                "</div>"
+            } else {
+                "</aside>"
+            };
+            let notes = endnotes(&format!("{outer}{WHOLE}{inner}{end}"));
+            for (chapter, expected) in [
+                (
+                    cite("n"),
+                    vec!["Body^1^.", "# ", "[image]", "Explanation.", "Inner."],
+                ),
+                (cite("m"), vec!["Body{Inner.}."]),
+                (
+                    cite("n") + &cite("m"),
+                    vec!["Body^1^.", "Body{Inner.}.", "# ", "[image]", "Explanation."],
+                ),
+            ] {
+                let work = import_book_with(&[("a.xhtml", &chapter)], &[("notes.xhtml", &notes)]);
+                assert_eq!(book_lines(&work)[1..], expected, "{notes}: {chapter}");
+            }
+        }
+    }
+
+    // A picture beside several notes that only their place names takes none of them in.
+    let several = r##"<div id="page"><img src="fig.png"/><p id="m">1. One.</p></div>"##;
+    let work = import_book_with(
+        &[("a.xhtml", &cite("m"))],
+        &[("notes.xhtml", &endnotes(several))],
+    );
+    assert_eq!(book_lines(&work), ["# ", "Body{One.}."]);
+}
+
 /// A note that stays in the text answers the marker it starts with and no other, as one that moves
 /// does, in its own file, in another, and outside the reading order.
 #[test]
@@ -1644,6 +1969,107 @@ fn a_list_goes_on_after_a_note_that_stays_in_it() {
         let text = book_lines(&work).join(" ");
         assert_eq!(text.matches("Next item").count(), 1, "{what}: {text}");
     }
+}
+
+/// An item that holds nothing but a picture leaves its number out of the list, not to the item after
+/// it, and its picture stands between the items around it.
+#[test]
+fn an_item_with_only_a_picture_keeps_its_number() {
+    const IMG: &str = r#"<img src="fig.png"/>"#;
+    let list = |start: u32, items: &[&str]| {
+        let items = items.iter().map(|text| vec![Inline::Text((*text).into())]);
+        // A list that starts at its first item says nothing about its start.
+        Block::ordered_list(items.collect(), (start > 0).then_some(start), None)
+    };
+    for (what, body, expected) in [
+        (
+            "the first item",
+            format!(r##"<ol epub:type="footnotes"><li id="n">{IMG}</li><li>Next</li></ol>"##),
+            vec![None, Some(list(2, &["Next"]))],
+        ),
+        (
+            "the first item of a list that starts later",
+            format!(
+                r##"<ol epub:type="footnotes" start="5"><li id="n">{IMG}</li><li>Next</li></ol>"##
+            ),
+            vec![None, Some(list(6, &["Next"]))],
+        ),
+        (
+            "an item with a number of its own",
+            format!(
+                r##"<ol epub:type="footnotes"><li id="n" value="10">{IMG}</li><li>Next</li></ol>"##
+            ),
+            vec![None, Some(list(11, &["Next"]))],
+        ),
+        (
+            "an item before one with a number of its own",
+            format!(
+                r##"<ol epub:type="footnotes"><li id="n">{IMG}</li><li value="4">Next</li><li>Last</li></ol>"##
+            ),
+            vec![None, Some(list(4, &["Next", "Last"]))],
+        ),
+        (
+            "an item in the middle",
+            format!("<ol><li>One</li><li>{IMG}</li><li>Three</li><li>Four</li></ol>"),
+            vec![
+                Some(list(0, &["One"])),
+                None,
+                Some(list(3, &["Three", "Four"])),
+            ],
+        ),
+        (
+            "an item after one that starts with a picture",
+            format!("<ol><li>{IMG} One</li><li>{IMG}{IMG}</li><li>Three</li></ol>"),
+            vec![
+                None,
+                Some(list(0, &["One"])),
+                None,
+                None,
+                Some(list(3, &["Three"])),
+            ],
+        ),
+        (
+            "two items in a row",
+            format!("<ol><li>{IMG}</li><li><p>{IMG}</p></li><li>Three</li></ol>"),
+            vec![None, None, Some(list(3, &["Three"]))],
+        ),
+        (
+            "the last item",
+            format!("<ol><li>One</li><li>{IMG}</li></ol>"),
+            vec![Some(list(0, &["One"])), None],
+        ),
+        (
+            "an item of a list without numbers",
+            format!("<ul><li>One</li><li>{IMG}</li><li>Three</li></ul>"),
+            vec![
+                Some(Block::list(
+                    false,
+                    ["One", "Three"]
+                        .map(|t| vec![Inline::Text(t.into())])
+                        .to_vec(),
+                )),
+                None,
+            ],
+        ),
+    ] {
+        let work = import_book(&[("ch1.xhtml", &body)]);
+        let found: Vec<Option<&Block>> = work
+            .tree
+            .iter()
+            .flat_map(|node| &node.blocks)
+            .map(|block| (!matches!(block, Block::Image { .. })).then_some(block))
+            .collect();
+        let expected: Vec<Option<&Block>> = expected.iter().map(Option::as_ref).collect();
+        assert_eq!(found, expected, "{what}");
+    }
+
+    // The note beside it that a reference moved counts too.
+    let body = format!(
+        r##"<p>Body<a epub:type="noteref" href="#b">2</a>.</p><ol epub:type="footnotes"><li id="a">{IMG}</li><li id="b">Moved.</li><li id="c">Third.</li></ol>"##
+    );
+    let work = import_book(&[("ch1.xhtml", &body)]);
+    let last = work.tree.last().unwrap().blocks.last();
+    assert_eq!(last, Some(&list(3, &["Third."])));
 }
 
 /// Files whose names differ only in how Unicode composes their letters are one file of the archive,
@@ -1876,6 +2302,30 @@ fn only_the_heading_over_the_notes_goes_with_them() {
             "two groups around text that stays",
             format!(r##"<p>Two<sup><a href="#m">2</a></sup>.</p>{REF}<h1>Notes</h1><section epub:type="endnotes"><h2>One</h2>{NOTE}<h2>Credits</h2><p>Thanks.</p><h2>Two</h2><p class="footnote" id="m">2. More.</p></section>"##),
             vec!["Two{More.}.", "Body{Note.}.", "## Notes", "## Credits", "Thanks."],
+            2,
+        ),
+        (
+            "a heading in the container that ends the one around it and goes with its notes",
+            format!(r##"{REF}<h2>Notes</h2><section epub:type="endnotes"><h2>Credits</h2>{NOTE}<h2>After</h2><p>Keep.</p></section>"##),
+            vec!["Body{Note.}.", "## Notes", "## After", "Keep."],
+            1,
+        ),
+        (
+            "a heading in the container below the one around it",
+            format!(r##"{REF}<h1>Notes</h1><section epub:type="endnotes"><h2>Credits</h2>{NOTE}<h2>After</h2><p>Keep.</p></section>"##),
+            vec!["Body{Note.}.", "## Notes", "## After", "Keep."],
+            1,
+        ),
+        (
+            "headings around the container, of which one ends in it",
+            format!(r##"{REF}<h1>Notes</h1><h3>Sources</h3><section epub:type="endnotes"><h2>Credits</h2>{NOTE}</section>"##),
+            vec!["Body{Note.}."],
+            2,
+        ),
+        (
+            "a paragraph as the heading in the container, which ends no other",
+            format!(r##"{REF}<p>Notes</p><section epub:type="endnotes"><p>Notes</p>{NOTE}</section>"##),
+            vec!["Body{Note.}."],
             2,
         ),
         (

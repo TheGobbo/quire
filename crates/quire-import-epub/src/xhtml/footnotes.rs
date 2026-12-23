@@ -334,6 +334,8 @@ struct NoteState {
     is_taken: bool,
     /// It left the flow of its file.
     has_moved: bool,
+    /// Its file printed it in place.
+    is_in_text: bool,
     /// `reach_unprinted` followed the links in it.
     is_reached: bool,
     /// A link that `reach_unprinted` followed names it and has its marker, whether anything proved
@@ -348,14 +350,14 @@ pub(super) struct NotePass {
     pub(super) moved: BTreeSet<NodeId>,
     /// The rich notes that a reference in the document names.
     pub(super) cited_rich: BTreeSet<NodeId>,
-    /// The rich notes that went into the book in place.
-    pub(super) printed_rich: BTreeSet<NodeId>,
+    /// The notes, rich or not, that went into the book in place.
+    pub(super) printed: BTreeSet<NodeId>,
 }
 
 impl NotePass {
     /// How many rich notes a reference of the document names and the document printed.
     pub(super) fn kept_rich(&self) -> usize {
-        self.cited_rich.intersection(&self.printed_rich).count()
+        self.cited_rich.intersection(&self.printed).count()
     }
 }
 
@@ -395,11 +397,12 @@ impl NoteFile {
     }
 
     /// Whether a reference in another file can take `note` now. The text of a file the spine has
-    /// passed is printed, so what no reference had moved out of it by then stays text, unless its
-    /// own markup says it is a note.
+    /// passed is printed, and so is the text in a rich note that prints after the book. What no
+    /// reference had moved out of it by then stays text, unless its own markup says it is a note.
     fn is_open(&self, note: NodeId, def: &FootnoteDef) -> bool {
-        if self.is_printed {
-            !def.is_inferred() || self.states.get(&note).is_some_and(|s| s.has_moved)
+        let state = self.states.get(&note).copied().unwrap_or_default();
+        if self.is_printed || state.is_in_text {
+            !def.is_inferred() || state.has_moved
         } else {
             self.is_proven(note)
         }
@@ -410,9 +413,17 @@ impl NoteFile {
         self.notes.is_proven_here(note) || self.states.get(&note).is_some_and(|s| s.is_proven)
     }
 
-    fn print_rich(&mut self, notes: &BTreeSet<NodeId>) {
-        for &note in notes {
-            self.rich.entry(note).or_default().is_printed = true;
+    /// Records which notes `pass` printed in place and which it moved into the text.
+    fn print(&mut self, pass: &NotePass) {
+        for &note in &pass.printed {
+            if self.notes.is_rich(note) {
+                self.rich.entry(note).or_default().is_printed = true;
+            } else {
+                self.states.entry(note).or_default().is_in_text = true;
+            }
+        }
+        for &note in &pass.moved {
+            self.states.entry(note).or_default().has_moved = true;
         }
     }
 
@@ -420,12 +431,9 @@ impl NoteFile {
     /// reference can take, and of the links in those that stay, which lowering followed.
     fn finish(&mut self, pass: &NotePass) {
         self.is_printed = true;
-        self.print_rich(&pass.printed_rich);
+        self.print(pass);
         for &note in &pass.cited_rich {
             self.rich.entry(note).or_default().is_cited = true;
-        }
-        for &note in &pass.moved {
-            self.states.entry(note).or_default().has_moved = true;
         }
         let states = &mut self.states;
         if let Some(notes) = Rc::get_mut(&mut self.notes) {
@@ -629,11 +637,11 @@ impl CrossFileFootnotes {
         }
     }
 
-    /// Records what became of the rich notes of `path`, a file outside the reading order, when
-    /// those that references name were printed on their own.
+    /// Records what became of the notes of `path`, a file outside the reading order, when the rich
+    /// ones that references name were printed on their own.
     pub(super) fn finish_unprinted(&mut self, path: &str, pass: &NotePass) {
         if let Some(file) = self.notes_mut(path) {
-            file.print_rich(&pass.printed_rich);
+            file.print(pass);
         }
         for &note in &pass.cited_rich {
             self.cite_rich(path, note);
@@ -710,8 +718,9 @@ impl CrossFileFootnotes {
             return Ok(None);
         };
         let state = states.entry(note).or_default();
-        // A note in a file already in the book is copied, not moved, so it is charged in full.
-        let is_first = !std::mem::replace(&mut state.is_taken, true) && !*is_printed;
+        // A note already in the book is copied, not moved, so it is charged in full.
+        let is_in_book = *is_printed || state.has_moved || state.is_in_text;
+        let is_first = !std::mem::replace(&mut state.is_taken, true) && !is_in_book;
         def.take(is_first, state.answered, budget).map(Some)
     }
 
@@ -1323,6 +1332,47 @@ impl Indexer<'_, '_> {
         }
     }
 
+    /// Records what link `n` in the text of a note cites, for that note and for the rich note
+    /// around it.
+    fn cite_from_def(
+        &mut self,
+        n: NodeId,
+        scope: BodyScope,
+        def: &mut DefText,
+    ) -> Result<(), ImportError> {
+        if let Some(cite) = self.read_link(n, scope)? {
+            self.cite_from_rich(scope, &cite);
+            match cite {
+                Cite::Here(cited) => def.refs.push(cited),
+                Cite::Far(link) => def.far.push(link),
+            }
+        }
+        Ok(())
+    }
+
+    /// Records what the links in `n` cite, when `walk_def` reads its text without them. `n` prints
+    /// as it stands when its note does not move, so none of them may be missing from the index.
+    fn cite_from_inside(
+        &mut self,
+        n: NodeId,
+        scope: BodyScope,
+        def: &mut DefText,
+    ) -> Result<(), ImportError> {
+        let dom = self.dom;
+        for c in dom.children(n) {
+            if !dom.is_element(c) || dom.pruned(c) || dom.self_closed(c) {
+                continue;
+            }
+            let (font, entered) = self.fonts.enter(dom, c, scope.font, self.content_budget);
+            if dom.tag(c) == Tag::A {
+                self.cite_from_def(c, scope, def)?;
+            }
+            self.cite_from_inside(c, BodyScope { font, ..scope }, def)?;
+            self.fonts.leave(entered);
+        }
+        Ok(())
+    }
+
     fn walk_body(&mut self, n: NodeId, scope: BodyScope) -> Result<(), ImportError> {
         let dom = self.dom;
         for c in dom.children(n) {
@@ -1485,18 +1535,25 @@ impl Indexer<'_, '_> {
                 }
                 continue;
             }
-            if dom.marked(c, mark::BACKLINK) {
-                def.drop_backlink(!is_return_text(&anchor_text(dom, c)));
+            let back = self.links.backs.get(&c).copied();
+            let is_marked_back = dom.marked(c, mark::BACKLINK);
+            let is_return = matches!(
+                back,
+                Some(Back {
+                    is_marker: false,
+                    backlink: None
+                })
+            );
+            if is_marked_back || is_return {
+                // Only a note that stays in place prints it, and there it reads as any link does.
+                if let Some(cite) = self.read_link(c, scope)? {
+                    self.cite_from_rich(scope, &cite);
+                }
+                def.drop_backlink(is_marked_back && !is_return_text(&anchor_text(dom, c)));
                 continue;
             }
-            let back = self.links.backs.get(&c).copied();
-            match back {
-                Some(back) if back.is_marker => def.lead = Some(back),
-                Some(Back { backlink: None, .. }) => {
-                    def.drop_backlink(false);
-                    continue;
-                }
-                _ => {}
+            if let Some(back) = back.filter(|back| back.is_marker) {
+                def.lead = Some(back);
             }
             let (font, entered) = self.fonts.enter(dom, c, scope.font, self.content_budget);
             let inner = BodyScope { font, ..scope };
@@ -1511,16 +1568,11 @@ impl Indexer<'_, '_> {
                 self.fonts.leave(entered);
                 continue;
             }
-            if tag == Tag::A
-                && let Some(cite) = self.read_link(c, scope)?
-            {
-                self.cite_from_rich(scope, &cite);
-                match cite {
-                    Cite::Here(cited) => def.refs.push(cited),
-                    Cite::Far(link) => def.far.push(link),
-                }
+            if tag == Tag::A {
+                self.cite_from_def(c, scope, def)?;
             }
             if is_ruby_root(dom, c) {
+                self.cite_from_inside(c, inner, def)?;
                 let budget = &mut *self.content_budget;
                 def.append(|buf| {
                     RubyText::collect(dom, c, budget)?.finish_into(buf, font.style, budget)
@@ -2154,7 +2206,7 @@ mod tests {
                     }
                     Some(NamedNote::Rich(note)) => {
                         cross.cite_rich("n.xhtml", note);
-                        pass.printed_rich.insert(note);
+                        pass.printed.insert(note);
                     }
                     None => panic!("{kind}{i} is a note"),
                 }

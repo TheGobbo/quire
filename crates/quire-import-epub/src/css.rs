@@ -22,8 +22,9 @@ use zip::ZipArchive;
 
 use quire_core::diagnostics::StructuredWarning;
 use quire_core::importer::budget::{ImportContentBudget, ImportWarningLog, short_path};
+use quire_core::importer::postprocess::collapse_ws;
 use quire_core::importer::zip_io::{ZipBudget, ZipIndex, read_zip_string};
-use quire_core::model::TextDirection;
+use quire_core::model::{OrderedListStyle, TextDirection};
 
 use crate::opf::ManifestItem;
 
@@ -660,18 +661,16 @@ pub(crate) fn css_rule_limit_warning(source_path: &str) -> StructuredWarning {
     StructuredWarning::epub_css_rule_limit_reached(short_path(source_path).into_owned())
 }
 
-/// The first token of a declaration value, lowercased, and whether it is `!important`.
-pub(crate) fn decl_value_token(raw: &str) -> (String, bool) {
-    let lowered_full = raw.trim().to_ascii_lowercase();
-    let (val_part, important) = match lowered_full.split_once('!') {
-        Some((v, rest)) => (
-            v.trim(),
-            rest.split_whitespace().next() == Some("important"),
-        ),
-        None => (lowered_full.as_str(), false),
+/// The keywords of a declaration value, lowercased with one space between them, and whether it is
+/// `!important`. `None` when anything else follows a `!`, as a reader drops such a declaration.
+fn decl_keywords(raw: &str) -> Option<(String, bool)> {
+    let value = raw.to_ascii_lowercase().replace(EMPTY_COMMENT, " ");
+    let (value, important) = match value.split_once('!') {
+        Some((value, priority)) if priority.trim() == "important" => (value, true),
+        Some(_) => return None,
+        None => (value.as_str(), false),
     };
-    let first_tok = val_part.split_whitespace().next().unwrap_or("").to_string();
-    (first_tok, important)
+    Some((collapse_ws(value), important))
 }
 
 /// The winning declaration of `prop` in a declaration list: a later one replaces an earlier
@@ -695,8 +694,8 @@ fn find_decl<T>(
 }
 
 pub(crate) fn parse_css_align_decl(raw: &str) -> Option<(CssAlignValue, bool)> {
-    let (first_tok, important) = decl_value_token(raw);
-    let val = match first_tok.as_str() {
+    let (value, important) = decl_keywords(raw)?;
+    let val = match value.as_str() {
         "left" | "-webkit-left" | "-moz-left" => CssAlignValue::Left,
         "center" | "-webkit-center" | "-moz-center" => CssAlignValue::Center,
         "right" | "-webkit-right" | "-moz-right" => CssAlignValue::Right,
@@ -720,8 +719,8 @@ pub(crate) fn parse_inline_style_text_align_decl(style: &str) -> Option<(CssAlig
 /// `inherit` (or `unset`, the same for an inherited property).
 pub(crate) fn parse_white_space_decl(declarations: &str) -> Option<(Option<WhiteSpace>, bool)> {
     find_decl(declarations, "white-space", |raw| {
-        let (first_tok, important) = decl_value_token(raw);
-        let val = match first_tok.as_str() {
+        let (value, important) = decl_keywords(raw)?;
+        let val = match value.as_str() {
             "normal" | "nowrap" | "initial" => Some(WhiteSpace::Collapse),
             "pre-line" => Some(WhiteSpace::PreserveBreaks),
             "pre-wrap" | "break-spaces" => Some(WhiteSpace::Preserve),
@@ -738,8 +737,8 @@ pub(crate) fn parse_white_space_decl(declarations: &str) -> Option<(Option<White
 /// `float: left; display: block`) stay inline so they never split a word.
 pub(crate) fn parse_display_decl(declarations: &str) -> Option<(Option<CssDisplay>, bool)> {
     let is_floated = find_decl(declarations, "float", |raw| {
-        let (first_tok, important) = decl_value_token(raw);
-        match first_tok.as_str() {
+        let (value, important) = decl_keywords(raw)?;
+        match value.as_str() {
             "left" | "right" | "inline-start" | "inline-end" => Some((true, important)),
             "none" | "initial" | "unset" => Some((false, important)),
             _ => None,
@@ -747,29 +746,100 @@ pub(crate) fn parse_display_decl(declarations: &str) -> Option<(Option<CssDispla
     })
     .is_some_and(|(floated, _)| floated);
     find_decl(declarations, "display", |raw| {
-        let (first_tok, important) = decl_value_token(raw);
-        let val = match first_tok.as_str() {
-            "block" | "list-item" | "flow-root" | "flex" | "grid" | "table" => {
-                if is_floated {
-                    Some(CssDisplay::Inline)
-                } else {
-                    Some(CssDisplay::Block)
-                }
-            }
-            "inline" | "inline-block" | "inline-flex" | "inline-grid" | "inline-table"
-            | "contents" | "initial" => Some(CssDisplay::Inline),
-            "inherit" | "unset" => None,
-            _ => return None,
+        let (value, important) = decl_keywords(raw)?;
+        let val = match display_box(&value)? {
+            DisplayBox::Block if !is_floated => Some(CssDisplay::Block),
+            DisplayBox::Block | DisplayBox::Inline => Some(CssDisplay::Inline),
+            DisplayBox::Inherited => None,
+            DisplayBox::None | DisplayBox::Other => return None,
         };
         Some((val, important))
     })
 }
 
+/// Whether a declaration list hides its element: the `display` that wins in it is `none`.
+pub(crate) fn declares_display_none(style: &str) -> bool {
+    let display = find_decl(style, "display", |raw| {
+        let (value, important) = decl_keywords(raw)?;
+        Some((display_box(&value)?, important))
+    });
+    matches!(display, Some((DisplayBox::None, _)))
+}
+
+/// What a `display` value makes of an element.
+enum DisplayBox {
+    None,
+    Block,
+    Inline,
+    Inherited,
+    /// A box that is neither, such as a table cell, or one that only the reader can tell.
+    Other,
+}
+
+/// Reads the keywords of a `display` value. `None` when it is not one, as a reader keeps the
+/// declaration that won before it.
+fn display_box(value: &str) -> Option<DisplayBox> {
+    Some(match value {
+        "none" => DisplayBox::None,
+        "block" | "list-item" | "flow-root" | "flex" | "grid" | "table" => DisplayBox::Block,
+        "inline" | "inline-block" | "inline-flex" | "inline-grid" | "inline-table" | "contents"
+        | "initial" => DisplayBox::Inline,
+        "inherit" | "unset" => DisplayBox::Inherited,
+        "table-row-group"
+        | "table-header-group"
+        | "table-footer-group"
+        | "table-row"
+        | "table-cell"
+        | "table-column-group"
+        | "table-column"
+        | "table-caption"
+        | "ruby-base"
+        | "ruby-text"
+        | "ruby-base-container"
+        | "ruby-text-container"
+        | "-webkit-box"
+        | "-webkit-flex"
+        | "-webkit-inline-box"
+        | "-webkit-inline-flex"
+        | "revert"
+        | "revert-layer" => DisplayBox::Other,
+        _ if value.contains("var(") => DisplayBox::Other,
+        _ => return is_display_pair(value).then_some(DisplayBox::Other),
+    })
+}
+
+/// Whether `value` names the outer kind of a box, its inner kind, or both, as in `run-in`, `ruby`,
+/// or `inline flow list-item`, each at most once and in any order.
+fn is_display_pair(value: &str) -> bool {
+    let (mut outer, mut inner, mut is_item) = (None, None, false);
+    let is_new = |word| match word {
+        "block" | "inline" | "run-in" => outer.replace(word).is_none(),
+        "flow" | "flow-root" | "table" | "flex" | "grid" | "ruby" | "math" => {
+            inner.replace(word).is_none()
+        }
+        "list-item" => !std::mem::replace(&mut is_item, true),
+        _ => false,
+    };
+    !value.is_empty()
+        && value.split(' ').all(is_new)
+        && (!is_item || matches!(inner, None | Some("flow" | "flow-root")))
+}
+
+/// The numbering a declaration list gives an ordered list.
+pub(crate) fn parse_list_style_type(style: &str) -> Option<OrderedListStyle> {
+    let found = find_decl(style, "list-style-type", |raw| {
+        let (value, important) = decl_keywords(raw)?;
+        let numbering = OrderedListStyle::from_css_list_style_type(&value)?;
+        Some((numbering, important))
+    });
+    found.map(|(numbering, _)| numbering)
+}
+
 /// The direction a declaration list sets.
 pub(crate) fn parse_inline_style_direction(style: &str) -> Option<TextDirection> {
     let found = find_decl(style, "direction", |raw| {
-        let (first_tok, important) = decl_value_token(raw);
-        let dir = match first_tok.as_str() {
+        let (value, important) = decl_keywords(raw)?;
+        let dir = match value.as_str() {
             "rtl" => TextDirection::Rtl,
             "ltr" => TextDirection::Ltr,
             _ => return None,
@@ -1128,7 +1198,8 @@ pub(crate) fn css_declares_vertical_rl(css: &str) -> bool {
     };
     every_rule.into_iter().any(|(name, value)| {
         PROPERTIES.iter().any(|p| name.eq_ignore_ascii_case(p))
-            && matches!(decl_value_token(value).0.as_str(), "vertical-rl" | "tb-rl")
+            && decl_keywords(value)
+                .is_some_and(|(value, _)| matches!(value.as_str(), "vertical-rl" | "tb-rl"))
     })
 }
 
@@ -1137,14 +1208,14 @@ pub(crate) fn css_declares_vertical_rl(css: &str) -> bool {
 ///
 /// A `;` ends a declaration unless it is inside a string, a `url()`, or brackets. The text comes
 /// from `strip_css_comments`, so the only comments in a value are the empty ones between two tokens.
-pub(crate) fn declarations(list: &str) -> Declarations<'_> {
+fn declarations(list: &str) -> Declarations<'_> {
     Declarations {
         rest: list,
         in_blocks: false,
     }
 }
 
-pub(crate) struct Declarations<'c> {
+struct Declarations<'c> {
     rest: &'c str,
     /// The text is a whole stylesheet, where the braces of a rule end a declaration too.
     in_blocks: bool,
@@ -1238,7 +1309,7 @@ fn css_unit_end(css: &str, at: usize) -> usize {
 /// A comment separates the tokens around it: `nor/**/mal` is two names, not one, and
 /// `.a/**/.b` is still one selector, as a comment is not a space. So one stays, as `/**/`, where
 /// its two sides would otherwise read as a single token.
-pub(crate) fn strip_css_comments(css: &str) -> Cow<'_, str> {
+fn strip_css_comments(css: &str) -> Cow<'_, str> {
     if !css.contains("/*") {
         return Cow::Borrowed(css);
     }

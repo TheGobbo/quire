@@ -6,7 +6,9 @@
 //! note that prints. So `CrossFileFootnotes::reach_unprinted` follows the links in all of those
 //! first, through what the index of each file says about them, and no document is built for it but a
 //! file that was not read yet. Each file then prints all of its notes at once, in document order. A
-//! note inside another one that prints comes with it, whichever of the two was named first.
+//! note inside another one that prints comes with it, whichever of the two was named first. One that
+//! could move stays there too, unless a reference took it before its file prints, and then only its
+//! own markup lets a later reference print it again (`NoteFile::is_open`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
