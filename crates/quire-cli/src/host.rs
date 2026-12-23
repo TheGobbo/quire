@@ -270,9 +270,23 @@ impl PendingFile {
         Self::prepare(target, "tmp", |file| file.write_all(bytes))
     }
 
-    /// Streaming a checkpoint keeps a second copy of the whole archive out of memory.
-    pub(crate) fn copy(source: &Path, target: &Path) -> Result<Self, HostOpError> {
-        Self::copy_as(source, target, "tmp")
+    /// Links `source` into a sibling staging path for `target` in O(1) time and zero extra disk
+    /// bytes (safe because Quire never mutates published `.quire` files in place), falling back
+    /// transparently to streaming [`Self::copy_as`] on filesystems that disallow hard links.
+    pub(crate) fn link_or_copy(source: &Path, target: &Path) -> Result<Self, HostOpError> {
+        let seq = ATOMIC_WRITE_SEQ.fetch_add(1, Ordering::Relaxed);
+        let name = target
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("quire-file");
+        let path = target.with_file_name(format!(".{name}.tmp-{}-{seq}", std::process::id()));
+        match fs::hard_link(source, &path) {
+            Ok(()) => Ok(Self {
+                path,
+                target: target.to_path_buf(),
+            }),
+            Err(_) => Self::copy_as(source, target, "tmp"),
+        }
     }
 
     fn copy_as(source: &Path, target: &Path, kind: &str) -> Result<Self, HostOpError> {

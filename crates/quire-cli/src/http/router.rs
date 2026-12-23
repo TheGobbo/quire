@@ -1046,14 +1046,27 @@ fn handle_asset(
     let preview = query_param(query, "preview").as_deref() == Some("1");
     let download =
         !preview && category.is_none() && query_param(query, "download").as_deref() == Some("1");
+    enum AssetBytes {
+        Shared(quire_core::model::SharedBytes),
+        Owned(Vec<u8>),
+    }
+    impl AssetBytes {
+        fn as_slice(&self) -> &[u8] {
+            match self {
+                Self::Shared(b) => b.as_slice(),
+                Self::Owned(b) => b.as_slice(),
+            }
+        }
+    }
+
     let Some((session_asset, export_name, library_updates)) =
         with_session(stream, state, sid, &srv, reply.cors_origin, |server| {
             server.sync_library();
             let id = AssetId(asset_id.clone());
             let asset = server
                 .session
-                .get_asset(&id)
-                .map(|(mime, bytes)| (mime.to_string(), bytes.to_vec()));
+                .get_asset_shared(&id)
+                .map(|(mime, bytes)| (mime.to_string(), AssetBytes::Shared(bytes)));
             let export_name = if download {
                 server.session.book_asset_export_name(&id)
             } else {
@@ -1069,8 +1082,9 @@ fn handle_asset(
             .host
             .assets()
             .read_craft_asset(category.as_deref(), &asset_id)
+            .map(|(mime, bytes)| (mime, AssetBytes::Owned(bytes)))
     });
-    let Some((mime, bytes)) = asset_data else {
+    let Some((mime, bytes_handle)) = asset_data else {
         // A thumbnail can outlive its row during a removal or project switch.
         // Explicit downloads still report the missing asset.
         if preview {
@@ -1098,7 +1112,8 @@ fn handle_asset(
         )?;
         return Ok(ConnAction::Close);
     };
-    let safe_mime = quire_core::sanitize_mime_type(&mime, &bytes);
+    let bytes = bytes_handle.as_slice();
+    let safe_mime = quire_core::sanitize_mime_type(&mime, bytes);
     let disposition = export_name.map(|name| format_content_disposition("attachment", &name));
     let opts = ResponseOptions {
         content_type: Some(&safe_mime),
@@ -1109,12 +1124,12 @@ fn handle_asset(
         content_security_policy: Some(SANDBOXED_ASSET_CSP),
         ..reply.ok_opts()
     };
-    if preview && quire_core::images::check_image_preview(&safe_mime, &bytes).is_err() {
+    if preview && quire_core::images::check_image_preview(&safe_mime, bytes).is_err() {
         write_response(stream, "204 No Content", &[], opts)?;
     } else if method == "HEAD" {
         write_head_response(stream, "200 OK", bytes.len() as u64, opts)?;
     } else {
-        write_response(stream, "200 OK", &bytes, opts)?;
+        write_response(stream, "200 OK", bytes, opts)?;
     }
     Ok(reply.ok_action())
 }
@@ -1147,13 +1162,23 @@ fn handle_bookshelf_file(
     let checkpoint = query_param(query, "checkpoint").filter(|s| !s.trim().is_empty());
     let book_key = query_param(query, "book_key");
     let shelf = state.host.bookshelf();
-    let file = if cover {
-        shelf.cover(&project_id, book_key.as_deref())
+
+    enum ShelfPayload {
+        Bytes(Vec<u8>),
+        Stream(fs::File, u64),
+    }
+
+    let payload = if cover {
+        shelf
+            .cover(&project_id, book_key.as_deref())
+            .map(|opt| opt.map(ShelfPayload::Bytes))
     } else {
-        shelf.read_archive(&project_id, checkpoint.as_deref(), book_key.as_deref())
+        shelf
+            .open_archive(&project_id, checkpoint.as_deref(), book_key.as_deref())
+            .map(|opt| opt.map(|(file, len)| ShelfPayload::Stream(file, len)))
     };
-    let bytes = match file {
-        Ok(Some(bytes)) => bytes,
+    let payload = match payload {
+        Ok(Some(p)) => p,
         Ok(None) if cover => {
             write_response(
                 stream,
@@ -1230,10 +1255,22 @@ fn handle_bookshelf_file(
         content_security_policy: Some(SANDBOXED_ASSET_CSP),
         ..reply.ok_opts()
     };
-    if method == "HEAD" {
-        write_head_response(stream, "200 OK", bytes.len() as u64, opts)?;
-    } else {
-        write_response(stream, "200 OK", &bytes, opts)?;
+    match payload {
+        ShelfPayload::Bytes(bytes) => {
+            if method == "HEAD" {
+                write_head_response(stream, "200 OK", bytes.len() as u64, opts)?;
+            } else {
+                write_response(stream, "200 OK", &bytes, opts)?;
+            }
+        }
+        ShelfPayload::Stream(mut file, len) => {
+            if method == "HEAD" {
+                write_head_response(stream, "200 OK", len, opts)?;
+            } else {
+                write_stream_response(stream, "200 OK", &mut file, len, opts)
+                    .map_err(|e| e.to_string())?;
+            }
+        }
     }
     Ok(reply.ok_action())
 }

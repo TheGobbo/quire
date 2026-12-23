@@ -842,6 +842,18 @@ impl QuireSession {
             .map(|a| (a.mime.as_str(), a.bytes.as_slice()))
     }
 
+    /// Zero-copy counterpart to [`Self::get_asset`] returning an `Arc`-backed [`SharedBytes`]
+    /// handle so HTTP asset routes can release the session lock immediately without copying
+    /// multi-megabyte images.
+    pub fn get_asset_shared(&self, id: &AssetId) -> Option<(&str, crate::model::SharedBytes)> {
+        let project = self.project.as_ref()?;
+        project
+            .work()
+            .and_then(|w| w.assets.get(id))
+            .or_else(|| project.custom_assets.get(id))
+            .map(|a| (a.mime.as_str(), a.bytes.clone()))
+    }
+
     /// Returns whether the active project currently holds a custom craft asset with `id`
     /// (embedded in the opened `.quire` archive or synced from the local library).
     pub fn has_custom_asset(&self, id: &str) -> bool {

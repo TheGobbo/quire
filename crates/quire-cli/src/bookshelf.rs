@@ -1,6 +1,8 @@
-use std::fs::{self, File};
-use std::io::Read;
+use std::collections::HashMap;
+use std::fs::{self, File, OpenOptions};
+use std::io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write as _};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -8,7 +10,9 @@ use serde::{Deserialize, Serialize};
 
 use quire_core::model::SourceKind;
 use quire_core::session::{QuireSession, StructureReport};
-use quire_core::sha256::{Sha256Hasher, sha256_bytes};
+use quire_core::sha256::Sha256Hasher;
+#[cfg(test)]
+use quire_core::sha256::sha256_bytes;
 
 use crate::files::generate_opaque_token;
 use crate::host::{HostOpError, PendingFile};
@@ -17,7 +21,9 @@ mod save;
 
 const CHECKPOINT_WINDOW: usize = 8;
 const AUTO_TAG: &str = "auto";
+const MAX_COVER_CACHE_ENTRIES: usize = 64;
 static SLUG_FALLBACK_SEQ: AtomicU64 = AtomicU64::new(1);
+static STAGING_SEQ: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BookshelfEntry {
@@ -57,6 +63,7 @@ struct ArchiveRevision {
 }
 
 impl ArchiveRevision {
+    #[cfg(test)]
     fn of(bytes: &[u8]) -> Self {
         Self {
             len: bytes.len() as u64,
@@ -64,42 +71,89 @@ impl ArchiveRevision {
         }
     }
 
+    fn from_file(file: &mut File) -> Result<Self, std::io::Error> {
+        let len = file.metadata()?.len();
+        file.seek(SeekFrom::Start(0))?;
+        let hash = stream_sha256_reader(&mut *file)?;
+        file.seek(SeekFrom::Start(0))?;
+        Ok(Self { len, hash })
+    }
+
     fn current(path: &Path) -> Result<Option<Self>, HostOpError> {
         let read_error = |e| HostOpError::io(format!("read current bookshelf project: {e}"));
-        let file = match File::open(path) {
+        let mut file = match File::open(path) {
             Ok(file) => file,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(read_error(e)),
         };
-        Ok(Some(Self {
-            len: file.metadata().map_err(read_error)?.len(),
-            hash: stream_sha256_reader(file).map_err(read_error)?,
-        }))
+        Ok(Some(Self::from_file(&mut file).map_err(read_error)?))
     }
 }
 
+enum ShelfPayload<'a> {
+    #[cfg(test)]
+    Bytes(&'a [u8]),
+    File(&'a Path),
+}
+
 struct ShelfArchive<'a> {
-    bytes: &'a [u8],
+    payload: ShelfPayload<'a>,
     revision: ArchiveRevision,
 }
 
 impl<'a> ShelfArchive<'a> {
+    #[cfg(test)]
     fn new(bytes: &'a [u8]) -> Self {
         Self {
-            bytes,
+            payload: ShelfPayload::Bytes(bytes),
             revision: ArchiveRevision::of(bytes),
+        }
+    }
+
+    fn from_file(path: &'a Path, revision: ArchiveRevision) -> Self {
+        Self {
+            payload: ShelfPayload::File(path),
+            revision,
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.revision.len as usize
+    }
+
+    fn stage_to(&self, target: &Path) -> Result<PendingFile, HostOpError> {
+        match self.payload {
+            #[cfg(test)]
+            ShelfPayload::Bytes(bytes) => PendingFile::write(target, bytes),
+            ShelfPayload::File(path) => PendingFile::link_or_copy(path, target),
         }
     }
 }
 
+struct StagedTempArchive {
+    path: PathBuf,
+}
+
+impl Drop for StagedTempArchive {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+type CoverCacheEntry = (u64, u128, Option<Vec<u8>>);
+
 /// Persistent `.quire`-backed local Bookshelf bound to an injected root directory.
 pub struct BookshelfStore {
     root: PathBuf,
+    cover_cache: Mutex<HashMap<String, CoverCacheEntry>>,
 }
 
 impl BookshelfStore {
     pub fn new(root: PathBuf) -> Self {
-        Self { root }
+        Self {
+            root,
+            cover_cache: Mutex::new(HashMap::new()),
+        }
     }
 
     fn lock(&self, acquire: fn(&File) -> std::io::Result<()>) -> Result<File, HostOpError> {
@@ -118,8 +172,8 @@ impl BookshelfStore {
         label: Option<&str>,
         active: Option<&ActiveBook>,
     ) -> Result<(BookshelfEntry, ActiveBook), HostOpError> {
-        // Export archive bytes BEFORE taking the store write lock so compression never blocks
-        // concurrent bookshelf reads or other sessions' listings.
+        // Stream the archive directly to a staging file BEFORE taking the store write lock so
+        // compression and disk I/O never block concurrent bookshelf reads or buffer 1 GiB in RAM.
         let (source_kind, page_count, title, authors, volume_count, total_words) = {
             let p = session.project().map_err(HostOpError::from_session)?;
             (
@@ -134,11 +188,38 @@ impl BookshelfStore {
         if let Some(raw) = project_id {
             validate_slug_id(raw, "project_id")?;
         }
-        let archive_bytes = session
-            .export_project_archive()
-            .map_err(HostOpError::from_session)?;
+        fs::create_dir_all(&self.root)
+            .map_err(|e| HostOpError::io(format!("create bookshelf dir: {e}")))?;
+        let seq = STAGING_SEQ.fetch_add(1, Ordering::Relaxed);
+        let staged_path = self
+            .root
+            .join(format!(".stage-{}-{seq}.quire", std::process::id()));
+        let mut staged_file = OpenOptions::new()
+            .write(true)
+            .read(true)
+            .create_new(true)
+            .open(&staged_path)
+            .map_err(|e| HostOpError::io(format!("create bookshelf staging file: {e}")))?;
+        let _stage_guard = StagedTempArchive {
+            path: staged_path.clone(),
+        };
+        {
+            let mut writer = BufWriter::with_capacity(64 * 1024, &mut staged_file);
+            session
+                .export_project_archive_to_writer(false, &mut writer)
+                .map_err(HostOpError::from_session)?;
+            writer
+                .flush()
+                .map_err(|e| HostOpError::io(format!("flush bookshelf staging file: {e}")))?;
+        }
+        staged_file
+            .sync_data()
+            .map_err(|e| HostOpError::io(format!("sync bookshelf staging file: {e}")))?;
+        let revision = ArchiveRevision::from_file(&mut staged_file)
+            .map_err(|e| HostOpError::io(format!("hash bookshelf staging file: {e}")))?;
+        drop(staged_file);
 
-        let archive = ShelfArchive::new(&archive_bytes);
+        let archive = ShelfArchive::from_file(&staged_path, revision);
         let _guard = self.lock(File::lock)?;
         let expected = active.filter(|book| project_id.is_none_or(|id| book.matches(id)));
         let pid = match (project_id, expected) {
@@ -174,6 +255,9 @@ impl BookshelfStore {
             now_unix,
             expected,
         )?;
+        if let Ok(mut cache) = self.cover_cache.lock() {
+            cache.remove(&entry.project_id);
+        }
         let active = ActiveBook {
             project_id: entry.project_id.clone(),
             book_key: entry.book_key.clone(),
@@ -189,17 +273,25 @@ impl BookshelfStore {
         checkpoint: Option<&str>,
         book_key: Option<&str>,
     ) -> Result<(StructureReport, ActiveBook), HostOpError> {
-        let (bytes, book_key, current) = {
+        let (mut file, opened_rev, book_key, current) = {
             let _guard = self.lock(File::lock_shared)?;
             let key = checked_book_key(&self.root, project_id, book_key)?;
-            let bytes = read_bookshelf_archive_in(&self.root, project_id, checkpoint)?;
+            let mut file = open_bookshelf_archive_in(&self.root, project_id, checkpoint)?;
+            let opened_rev = ArchiveRevision::from_file(&mut file).map_err(|e| {
+                HostOpError::io(format!("read bookshelf project '{project_id}': {e}"))
+            })?;
             // A checkpoint restore may replace only the current copy observed on open.
             let current = if checkpoint.is_some() {
                 ArchiveRevision::current(&self.root.join(project_id).join("current.quire"))?
             } else {
                 None
             };
-            (bytes, key.ok_or(HostOpError::BookshelfChanged)?, current)
+            (
+                file,
+                opened_rev,
+                key.ok_or(HostOpError::BookshelfChanged)?,
+                current,
+            )
         };
         let active = ActiveBook {
             project_id: project_id.to_owned(),
@@ -207,47 +299,101 @@ impl BookshelfStore {
             revision: if checkpoint.is_some() {
                 current
             } else {
-                Some(ArchiveRevision::of(&bytes))
+                Some(opened_rev)
             },
         };
+        let _ = file.seek(SeekFrom::Start(0));
         let report = session
-            .load_project_archive(&bytes)
+            .load_project_archive_from_reader(
+                BufReader::with_capacity(64 * 1024, file),
+                opened_rev.len,
+            )
             .map_err(HostOpError::from_session)?;
         Ok((report, active))
     }
 
+    /// Opens a saved bookshelf `.quire` archive (or checkpoint) for streaming download without
+    /// buffering the whole file in memory.
+    pub fn open_archive(
+        &self,
+        project_id: &str,
+        checkpoint: Option<&str>,
+        book_key: Option<&str>,
+    ) -> Result<Option<(File, u64)>, HostOpError> {
+        let _guard = self.lock(File::lock_shared)?;
+        if book_key.is_some() {
+            checked_book_key(&self.root, project_id, book_key)?;
+        }
+        let Some(file) = open_bookshelf_archive_opt_in(&self.root, project_id, checkpoint)? else {
+            return Ok(None);
+        };
+        let len = file
+            .metadata()
+            .map_err(|e| HostOpError::io(format!("stat bookshelf project '{project_id}': {e}")))?
+            .len();
+        Ok(Some((file, len)))
+    }
+
     /// Reads the raw `.quire` archive bytes for a saved bookshelf project (or checkpoint).
-    /// Returns `Ok(None)` when the requested project or checkpoint does not exist, and
-    /// `Err(HostOpError::InvalidInput(_))` when `project_id` or `checkpoint` fails path validation.
+    #[cfg(test)]
     pub fn read_archive(
         &self,
         project_id: &str,
         checkpoint: Option<&str>,
         book_key: Option<&str>,
     ) -> Result<Option<Vec<u8>>, HostOpError> {
-        let _guard = self.lock(File::lock_shared)?;
-        if book_key.is_some() {
-            checked_book_key(&self.root, project_id, book_key)?;
-        }
-        read_bookshelf_archive_opt_in(&self.root, project_id, checkpoint)
+        let Some((mut file, len)) = self.open_archive(project_id, checkpoint, book_key)? else {
+            return Ok(None);
+        };
+        let mut bytes = Vec::with_capacity(len as usize);
+        file.read_to_end(&mut bytes)
+            .map_err(|e| HostOpError::io(format!("read bookshelf project '{project_id}': {e}")))?;
+        Ok(Some(bytes))
     }
 
     /// Seek the cover inside the saved archive without opening a live project or loading
-    /// the manuscript and its other images. Failure is a missing thumbnail, never a failed open.
+    /// the manuscript and its other images. Results are cached in memory keyed by
+    /// `current.quire`'s `(len, mtime)` so repeated Landing loads serve thumbnails in O(1).
     pub fn cover(
         &self,
         project_id: &str,
         book_key: Option<&str>,
     ) -> Result<Option<Vec<u8>>, HostOpError> {
         validate_slug_id(project_id, "project_id")?;
-        let file = {
+        let opened = {
             let _guard = self.lock(File::lock_shared)?;
             if book_key.is_some() {
                 checked_book_key(&self.root, project_id, book_key)?;
             }
-            File::open(self.root.join(project_id).join("current.quire")).ok()
+            let path = self.root.join(project_id).join("current.quire");
+            File::open(path).ok().and_then(|file| {
+                let meta = file.metadata().ok()?;
+                let mtime_ns = meta
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                    .map_or(0, |d| d.as_nanos());
+                Some((file, meta.len(), mtime_ns))
+            })
         };
-        Ok(file.and_then(quire_core::archive::shelf_cover_png))
+        let Some((file, len, mtime_ns)) = opened else {
+            return Ok(None);
+        };
+        if let Ok(cache) = self.cover_cache.lock()
+            && let Some((c_len, c_mtime, cached)) = cache.get(project_id)
+            && *c_len == len
+            && *c_mtime == mtime_ns
+        {
+            return Ok(cached.clone());
+        }
+        let png = quire_core::archive::shelf_cover_png(file);
+        if let Ok(mut cache) = self.cover_cache.lock() {
+            if cache.len() >= MAX_COVER_CACHE_ENTRIES && !cache.contains_key(project_id) {
+                cache.clear();
+            }
+            cache.insert(project_id.to_owned(), (len, mtime_ns, png.clone()));
+        }
+        Ok(png)
     }
 
     pub fn delete(&self, project_id: &str, book_key: Option<&str>) -> Result<bool, HostOpError> {
@@ -255,7 +401,11 @@ impl BookshelfStore {
         if book_key.is_some() {
             checked_book_key(&self.root, project_id, book_key)?;
         }
-        delete_from_bookshelf_in(&self.root, project_id)
+        let deleted = delete_from_bookshelf_in(&self.root, project_id)?;
+        if deleted && let Ok(mut cache) = self.cover_cache.lock() {
+            cache.remove(project_id);
+        }
+        Ok(deleted)
     }
 }
 
@@ -344,20 +494,18 @@ fn commit_bookshelf_save_at(
     let cp_dir = proj_dir.join("checkpoints");
     let mut save = save::PendingSave::start(&proj_dir)?;
     let current = (!unchanged)
-        .then(|| PendingFile::write(&current_path, archive.bytes))
+        .then(|| archive.stage_to(&current_path))
         .transpose()?;
 
     let (backup, tag) = plan_checkpoints(&cp_dir, existing, archive.revision, label);
     if backup {
         save.checkpoint(now_unix, AUTO_TAG, |path| {
-            PendingFile::copy(&current_path, path)
+            PendingFile::link_or_copy(&current_path, path)
         })?;
     }
 
     if let Some(tag) = tag {
-        save.checkpoint(now_unix, &tag, |path| {
-            PendingFile::write(path, archive.bytes)
-        })?;
+        save.checkpoint(now_unix, &tag, |path| archive.stage_to(path))?;
     }
 
     let entry = BookshelfEntry {
@@ -370,17 +518,17 @@ fn commit_bookshelf_save_at(
         volume_count,
         total_words,
         saved_at_unix: now_unix,
-        archive_bytes: archive.bytes.len(),
+        archive_bytes: archive.len(),
         checkpoints: Vec::new(),
     };
     save.publish(entry, current)
 }
 
-fn read_bookshelf_archive_opt_in(
+fn open_bookshelf_archive_opt_in(
     root: &Path,
     project_id: &str,
     checkpoint: Option<&str>,
-) -> Result<Option<Vec<u8>>, HostOpError> {
+) -> Result<Option<File>, HostOpError> {
     validate_slug_id(project_id, "project_id")?;
     let proj_dir = root.join(project_id);
     let archive_path = match checkpoint {
@@ -390,8 +538,8 @@ fn read_bookshelf_archive_opt_in(
         }
         None => proj_dir.join("current.quire"),
     };
-    match fs::read(&archive_path) {
-        Ok(bytes) => Ok(Some(bytes)),
+    match File::open(&archive_path) {
+        Ok(file) => Ok(Some(file)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(HostOpError::io(format!(
             "read bookshelf project '{project_id}': {e}"
@@ -399,16 +547,29 @@ fn read_bookshelf_archive_opt_in(
     }
 }
 
+fn open_bookshelf_archive_in(
+    root: &Path,
+    project_id: &str,
+    checkpoint: Option<&str>,
+) -> Result<File, HostOpError> {
+    open_bookshelf_archive_opt_in(root, project_id, checkpoint)?.ok_or_else(|| {
+        HostOpError::invalid_input(format!(
+            "bookshelf project '{project_id}' (or checkpoint) not found"
+        ))
+    })
+}
+
+#[cfg(test)]
 fn read_bookshelf_archive_in(
     root: &Path,
     project_id: &str,
     checkpoint: Option<&str>,
 ) -> Result<Vec<u8>, HostOpError> {
-    read_bookshelf_archive_opt_in(root, project_id, checkpoint)?.ok_or_else(|| {
-        HostOpError::invalid_input(format!(
-            "bookshelf project '{project_id}' (or checkpoint) not found"
-        ))
-    })
+    let mut file = open_bookshelf_archive_in(root, project_id, checkpoint)?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)
+        .map_err(|e| HostOpError::io(format!("read bookshelf project '{project_id}': {e}")))?;
+    Ok(bytes)
 }
 
 fn delete_from_bookshelf_in(root: &Path, project_id: &str) -> Result<bool, HostOpError> {
