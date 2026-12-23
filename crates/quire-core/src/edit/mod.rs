@@ -15,9 +15,8 @@ pub use crate::model::is_auto_excluded_boilerplate;
 use crate::model::{
     AssetId, Block, Caption, ImagePlacement, ImageSpec, Inline, LiteraryNode,
     MAX_IMAGE_CAPTION_CHARS, NodeId, NodeKind, PlainInlineSpan, PlainSpanKind, TextAlign, Work,
-    auto_exclusion_reason, boilerplate_sample, collect_plain_inline_spans, format_image_plain_text,
-    image_source_caption, is_title_page_title, normalize_preformatted, preformatted_plain_text,
-    validate_text_field,
+    collect_plain_inline_spans, format_image_plain_text, image_source_caption, is_title_page_title,
+    normalize_preformatted, preformatted_plain_text, validate_text_field,
 };
 
 use crate::diagnostics::StructuredWarning;
@@ -1146,9 +1145,10 @@ pub fn delete_blocks(
 /// boilerplate in one go keeps a title page the user put back.
 pub fn detect_boilerplate(work: &Work) -> Vec<BoilerplateCandidate> {
     let mut out = Vec::new();
+    let mut sample = String::new();
     for node in work.reading_order_nodes() {
-        let reason = auto_exclusion_reason(node).or_else(|| suspected_boilerplate_reason(node));
-        if let Some(r) = reason {
+        let (auto_reason, suspected) = classify_node_boilerplate(node, &mut sample);
+        if let Some(r) = auto_reason.or(suspected) {
             out.push(BoilerplateCandidate {
                 node_id: node.id,
                 title: node.title.clone(),
@@ -1162,10 +1162,29 @@ pub fn detect_boilerplate(work: &Work) -> Vec<BoilerplateCandidate> {
     out
 }
 
-/// Boilerplate a node only looks like: flagged in the structure report, kept in default volumes.
-fn suspected_boilerplate_reason(node: &LiteraryNode) -> Option<&'static str> {
+/// Evaluates both auto-exclusion and suspected-boilerplate rules in a single pass over the
+/// node's opening sample, reusing `sample_buf` across nodes.
+pub(crate) fn classify_node_boilerplate(
+    node: &LiteraryNode,
+    sample_buf: &mut String,
+) -> (Option<&'static str>, Option<&'static str>) {
     let title_low = node.title.trim().to_ascii_lowercase();
-    let sample = boilerplate_sample(node);
+    crate::model::work::boilerplate_sample_into(node, sample_buf);
+    let auto = crate::model::work::auto_exclusion_reason_with_sample(node, &title_low, sample_buf);
+    let suspected = if auto.is_some() {
+        None
+    } else {
+        suspected_boilerplate_reason_with_sample(node, &title_low, sample_buf)
+    };
+    (auto, suspected)
+}
+
+/// Boilerplate a node only looks like: flagged in the structure report, kept in default volumes.
+fn suspected_boilerplate_reason_with_sample(
+    node: &LiteraryNode,
+    title_low: &str,
+    sample: &str,
+) -> Option<&'static str> {
     if (title_low == "information" || title_low == "notes" || node.has_fewer_words_than(200))
         && (sample.contains("9kafe.com")
             || sample.contains("ebook from ")

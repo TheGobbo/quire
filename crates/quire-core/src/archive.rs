@@ -129,6 +129,11 @@ pub(crate) fn json_bytes(value: &(impl Serialize + ?Sized)) -> i64 {
     counter.0
 }
 
+fn empty_work_json_bytes() -> i64 {
+    static EMPTY: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
+    *EMPTY.get_or_init(|| json_bytes(&Work::default()))
+}
+
 fn archive_work(project: &Project) -> std::borrow::Cow<'_, Work> {
     // For PDF projects, materialize the lightweight compatibility Work shell only for project.json.
 
@@ -204,6 +209,7 @@ impl EditCapacity {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn project(
         project: &Project,
         volumes: &[PhysicalBook],
@@ -212,17 +218,75 @@ impl EditCapacity {
         exclusions: &ChapterExclusions,
         extra_bytes: usize,
     ) -> Self {
+        Self::project_with_work_bytes(
+            project,
+            volumes,
+            custom_assets,
+            custom_fonts,
+            exclusions,
+            extra_bytes,
+            None,
+        )
+        .0
+    }
+
+    /// Exact equivalent of [`Self::project`] that reuses a cached `serde_json` byte length for
+    /// `project.source`'s `Work` when supplied, avoiding re-serializing multi-megabyte chapter
+    /// trees across volume, split, imposition, typography, and undo/redo operations.
+    pub(crate) fn project_with_work_bytes(
+        project: &Project,
+        volumes: &[PhysicalBook],
+        custom_assets: &AssetStore,
+        custom_fonts: &AssetStore,
+        exclusions: &ChapterExclusions,
+        extra_bytes: usize,
+        cached_work_json_bytes: Option<i64>,
+    ) -> (Self, Option<i64>) {
         let work = archive_work(project);
-        let mut manifest =
-            ExportManifest::new(project, &work, custom_assets, custom_fonts, exclusions);
-        manifest.volumes = volumes;
-        Self::new(
-            json_bytes(&manifest),
+        let (manifest_bytes, work_bytes_out) = match (&project.source, cached_work_json_bytes) {
+            (ProjectSource::Literary(live_work), Some(work_bytes)) => {
+                let empty_work = Work::default();
+                let mut shell = ExportManifest::new(
+                    project,
+                    &empty_work,
+                    custom_assets,
+                    custom_fonts,
+                    exclusions,
+                );
+                shell.volumes = volumes;
+                let _ = live_work;
+                let total = json_bytes(&shell) - empty_work_json_bytes() + work_bytes;
+                (total, Some(work_bytes))
+            }
+            (ProjectSource::Literary(live_work), None) => {
+                let work_bytes = json_bytes(live_work);
+                let empty_work = Work::default();
+                let mut shell = ExportManifest::new(
+                    project,
+                    &empty_work,
+                    custom_assets,
+                    custom_fonts,
+                    exclusions,
+                );
+                shell.volumes = volumes;
+                let total = json_bytes(&shell) - empty_work_json_bytes() + work_bytes;
+                (total, Some(work_bytes))
+            }
+            (ProjectSource::PreTypesetPdf(_), _) => {
+                let mut manifest =
+                    ExportManifest::new(project, &work, custom_assets, custom_fonts, exclusions);
+                manifest.volumes = volumes;
+                (json_bytes(&manifest), None)
+            }
+        };
+        let cap = Self::new(
+            manifest_bytes,
             work.assets
                 .total_bytes()
                 .saturating_add(extra_bytes)
                 .saturating_add(project.source_pdf_bytes().map_or(0, <[u8]>::len)),
-        )
+        );
+        (cap, work_bytes_out)
     }
 
     pub(crate) fn changed(self, manifest: i64, binary: i64) -> Self {
@@ -543,7 +607,15 @@ pub(crate) fn import_project_archive_with_metadata(
     };
 
     let mut manifest = parse_import_manifest(&manifest_bytes)?;
-    restore_legacy_printer_checks(&manifest_bytes, &mut manifest.volumes);
+    // Legacy archives omitted `printer_checked` on calibrated volumes. Only re-probe the raw JSON
+    // when at least one volume could actually change (`!printer_checked && is_calibrated()`).
+    if manifest
+        .volumes
+        .iter()
+        .any(|v| !v.imposition.printer_checked && v.imposition.is_calibrated())
+    {
+        restore_legacy_printer_checks(&manifest_bytes, &mut manifest.volumes);
+    }
     manifest
         .work
         .validate_tree_depth()
@@ -769,12 +841,17 @@ fn read_archive_asset<R: Read + std::io::Seek>(
 }
 
 fn read_bounded<R: Read>(
-    reader: R,
+    reader: zip::read::ZipFile<'_, R>,
     max_entry: usize,
     remaining_total: &mut usize,
 ) -> Result<Vec<u8>, ArchiveError> {
     let allowed = max_entry.min(*remaining_total);
-    let mut out = Vec::new();
+    // Pre-size from the ZIP header while bounding initial allocation by compressed size so a
+    // spoofed uncompressed size header cannot reserve tens of MiB up front.
+    let safe_hint = (reader.compressed_size().saturating_mul(16).max(64 * 1024))
+        .min(reader.size())
+        .min(allowed as u64) as usize;
+    let mut out = Vec::with_capacity(safe_hint);
     let mut limited = reader.take(allowed.saturating_add(1) as u64);
     limited.read_to_end(&mut out)?;
     if out.len() > allowed {
@@ -1492,5 +1569,68 @@ mod tests {
                 valid.then_some(&NodeId(1))
             );
         }
+    }
+
+    #[test]
+    fn edit_capacity_with_cached_work_bytes_matches_full_manifest_serialization_exactly() {
+        use std::collections::{BTreeMap, BTreeSet};
+
+        use super::EditCapacity;
+        use crate::model::ChapterExclusions;
+
+        let work = Work {
+            metadata: WorkMetadata {
+                title: "Cached Work Bytes".into(),
+                authors: vec!["Binder".into()],
+                ..Default::default()
+            },
+            tree: vec![LiteraryNode {
+                id: NodeId(1),
+                kind: NodeKind::Chapter,
+                title: "Chapter 1".into(),
+                blocks: vec![Block::paragraph(vec![Inline::Text(
+                    "First paragraph with \"quotes\" and \\backslashes\\.".into(),
+                )])],
+                children: Vec::new(),
+            }],
+            ..Default::default()
+        };
+        let project = Project::from_work(work);
+        let exclusions = ChapterExclusions {
+            ids: BTreeSet::from([NodeId(1)]),
+            anchors: BTreeMap::new(),
+        };
+        let direct = EditCapacity::project(
+            &project,
+            &project.volumes,
+            &project.custom_assets,
+            &project.custom_fonts,
+            &exclusions,
+            1234,
+        );
+        let (cold, work_bytes) = EditCapacity::project_with_work_bytes(
+            &project,
+            &project.volumes,
+            &project.custom_assets,
+            &project.custom_fonts,
+            &exclusions,
+            1234,
+            None,
+        );
+        assert!(work_bytes.is_some());
+        let (warm, work_bytes_2) = EditCapacity::project_with_work_bytes(
+            &project,
+            &project.volumes,
+            &project.custom_assets,
+            &project.custom_fonts,
+            &exclusions,
+            1234,
+            work_bytes,
+        );
+        assert_eq!(work_bytes, work_bytes_2);
+        assert_eq!(direct.manifest_left, cold.manifest_left);
+        assert_eq!(direct.archive_left, cold.archive_left);
+        assert_eq!(direct.manifest_left, warm.manifest_left);
+        assert_eq!(direct.archive_left, warm.archive_left);
     }
 }

@@ -1722,8 +1722,17 @@ pub fn is_auto_excluded_boilerplate(node: &LiteraryNode) -> bool {
 /// lists every node this names, so an exclusion never goes unexplained.
 pub fn auto_exclusion_reason(node: &LiteraryNode) -> Option<&'static str> {
     let title_low = node.title.trim().to_ascii_lowercase();
+    let mut sample = String::new();
+    boilerplate_sample_into(node, &mut sample);
+    auto_exclusion_reason_with_sample(node, &title_low, &sample)
+}
+
+pub(crate) fn auto_exclusion_reason_with_sample(
+    node: &LiteraryNode,
+    title_low: &str,
+    sample: &str,
+) -> Option<&'static str> {
     let has_images = node.blocks.iter().any(Block::contains_image);
-    let sample = boilerplate_sample(node);
 
     // Dedicated Project Gutenberg full license / header block (never exclude real image plates)
     if !has_images
@@ -1749,7 +1758,7 @@ pub fn auto_exclusion_reason(node: &LiteraryNode) -> Option<&'static str> {
     }
     // Source HTML table of contents (Quire generates a print TOC with exact page numbers)
     if matches!(
-        title_low.as_str(),
+        title_low,
         "table of contents" | "contents" | "indice" | "índice" | "sumario" | "sumário"
     ) {
         return Some(
@@ -1760,12 +1769,12 @@ pub fn auto_exclusion_reason(node: &LiteraryNode) -> Option<&'static str> {
     // shell (intentional short front matter like Dedication, Epigraph, or About This Book stays).
     if node.kind == NodeKind::FrontMatter
         && node.has_fewer_words_than(15)
-        && (is_cover_title(&title_low)
+        && (is_cover_title(title_low)
             || (!has_images
                 && (node.has_fewer_words_than(1)
-                    || is_sparse_front_boilerplate(&title_low, &sample))))
+                    || is_sparse_front_boilerplate(title_low, sample))))
     {
-        if is_title_page_title(&title_low) {
+        if is_title_page_title(title_low) {
             return Some(
                 "Title page or half title from the source (Quire can print its own title page)",
             );
@@ -1778,15 +1787,26 @@ pub fn auto_exclusion_reason(node: &LiteraryNode) -> Option<&'static str> {
     None
 }
 
-/// The lowercased plain text of a node's first five blocks, which the boilerplate checks read.
-pub(crate) fn boilerplate_sample(node: &LiteraryNode) -> String {
-    node.blocks
-        .iter()
-        .take(5)
-        .map(Block::plain_text)
-        .collect::<Vec<_>>()
-        .join(" ")
-        .to_ascii_lowercase()
+/// Writes the lowercased plain text of a node's first five blocks into `buf` (clearing it first),
+/// avoiding intermediate `Vec<String>` and `.join()` allocations during whole-book scans.
+pub(crate) fn boilerplate_sample_into(node: &LiteraryNode, buf: &mut String) {
+    buf.clear();
+    for (idx, block) in node.blocks.iter().take(5).enumerate() {
+        if idx > 0 {
+            buf.push(' ');
+        }
+        match block {
+            Block::Paragraph { content, .. }
+            | Block::Heading { content, .. }
+            | Block::Preformatted { content, .. } => {
+                for inline in content {
+                    inline.plain_text(buf);
+                }
+            }
+            _ => buf.push_str(&block.plain_text()),
+        }
+    }
+    buf.make_ascii_lowercase();
 }
 
 pub(crate) fn format_image_plain_text(

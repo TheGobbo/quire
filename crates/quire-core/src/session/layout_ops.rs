@@ -21,8 +21,7 @@ use crate::structure::{
 use crate::trace::Stopwatch;
 use crate::typeset::{
     ChapterPreview, CompileOptions, MemoryProfile, PreviewFormat, PreviewPageKind,
-    compile_book_with_cache, preview_added_page_with_cache, preview_chapter_window_with_cache,
-    preview_divider_page_with_cache, preview_special_page_with_cache, shared_library,
+    compile_book_with_cache, preview_added_page_with_cache, preview_divider_page_with_cache, preview_special_page_with_cache, shared_library,
 };
 
 use super::{
@@ -1354,7 +1353,7 @@ impl QuireSession {
                 .find_node(target_id)
                 .ok_or(SessionError::NodeNotFound(target_id.0))?;
 
-            let preview = preview_chapter_window_with_cache(
+            let preview = crate::typeset::preview_chapter_window_with_doc_cache(
                 work,
                 vol,
                 node,
@@ -1368,6 +1367,9 @@ impl QuireSession {
                 self.memory_profile,
                 &project.chapter_numbers(),
                 Some(&mut self.prepared_asset_cache),
+                Some(&mut self.chapter_preview_cache),
+                self.state_version,
+                self.font_rev,
             )?;
             Ok(preview)
         })();

@@ -324,11 +324,14 @@ impl ImageImporter<'_, '_> {
                     let ext = mime_to_ext(&mime);
                     let id_str = format!("embedded/data-image-{:04}.{ext}", *self.data_uri_seq);
                     let asset_id = match maybe_dims {
-                        Some(dims) => {
+                        Some(dims)
+                            if matches!(dims, quire_core::images::ImageIntrinsicDims::Svg { .. })
+                                || dims.check_pixels().is_err() =>
+                        {
                             self.assets
                                 .insert_with_dims(id_str, mime, img_bytes, Ok(dims))
                         }
-                        None => self.assets.insert(id_str, mime, img_bytes),
+                        _ => self.assets.insert(id_str, mime, img_bytes),
                     };
                     if let Some(link) = active_link_href {
                         self.linked_image_targets

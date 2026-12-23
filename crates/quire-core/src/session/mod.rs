@@ -260,6 +260,83 @@ struct CachedFontRefs {
     refs: Vec<ActiveFontRef>,
 }
 
+/// Per-node derived metrics reused across `inspect_structure`, `summarize_volumes`,
+/// `LeafEstimateTable`, and `EditCapacity`. Keyed by `work_gen` with per-node invalidation on
+/// single-block edits so 3,000-chapter books never re-walk unchanged chapters.
+#[derive(Debug, Clone)]
+pub(super) struct CachedNodeMetrics {
+    pub(super) own_word_count: usize,
+    pub(super) auto_exclusion_reason: Option<&'static str>,
+    pub(super) suspected_boilerplate_reason: Option<&'static str>,
+    pub(super) skip_in_bulk_exclusion: bool,
+    pub(super) raw_pages: Option<(crate::structure::LeafMetricsLayoutKey, f64, f64)>,
+}
+
+#[derive(Default)]
+pub(super) struct WorkMetricsCache {
+    pub(super) work_gen: u64,
+    pub(super) nodes: HashMap<NodeId, CachedNodeMetrics>,
+    pub(super) work_json_bytes: Option<i64>,
+}
+
+impl WorkMetricsCache {
+    pub(super) fn sync_gen(&mut self, work_gen: u64) {
+        if self.work_gen != work_gen {
+            self.work_gen = work_gen;
+            self.nodes.clear();
+            self.work_json_bytes = None;
+        }
+    }
+
+    pub(super) fn populate_missing(&mut self, work: &crate::model::Work) {
+        fn walk(
+            nodes: &[LiteraryNode],
+            map: &mut HashMap<NodeId, CachedNodeMetrics>,
+            sample_buf: &mut String,
+        ) {
+            for node in nodes {
+                map.entry(node.id).or_insert_with(|| {
+                    let own_word_count = node.own_word_count();
+                    let (auto_exclusion_reason, suspected_boilerplate_reason) =
+                        crate::edit::classify_node_boilerplate(node, sample_buf);
+                    let skip_in_bulk_exclusion = crate::model::is_title_page_title(&node.title);
+                    CachedNodeMetrics {
+                        own_word_count,
+                        auto_exclusion_reason,
+                        suspected_boilerplate_reason,
+                        skip_in_bulk_exclusion,
+                        raw_pages: None,
+                    }
+                });
+                if !node.children.is_empty() {
+                    walk(&node.children, map, sample_buf);
+                }
+            }
+        }
+        let mut sample_buf = String::new();
+        walk(&work.tree, &mut self.nodes, &mut sample_buf);
+    }
+
+    pub(super) fn raw_pages_for(
+        &mut self,
+        node: &LiteraryNode,
+        layout: &crate::model::LayoutSpec,
+    ) -> (f64, f64) {
+        let key = crate::structure::LeafMetricsLayoutKey::from_layout(layout);
+        if let Some(entry) = self.nodes.get(&node.id)
+            && let Some((ref cached_key, w, n)) = entry.raw_pages
+            && *cached_key == key
+        {
+            return (w, n);
+        }
+        let pair = crate::structure::estimate_node_raw_pages_pair_for_layout(node, layout);
+        if let Some(entry) = self.nodes.get_mut(&node.id) {
+            entry.raw_pages = Some((key, pair.0, pair.1));
+        }
+        pair
+    }
+}
+
 /// Layer 2 stateful command bus serving MCP, CLI, tests, and the browser WASM worker.
 /// Zero duplicated domain logic across presentation layers.
 pub struct QuireSession {
@@ -304,6 +381,13 @@ pub struct QuireSession {
     nudge_cache: Option<nudge::CachedNudgePreview>,
     /// Reuse the serialized baseline across sample pages of the same edit preview.
     edit_capacity: std::sync::OnceLock<crate::archive::EditCapacity>,
+    /// Monotonic generation bumped whenever `project.source` (`Work`) may have been mutated.
+    work_gen: u64,
+    /// Per-node derived word counts, boilerplate flags, page estimates, and serialized `Work` byte
+    /// length cached across `inspect_structure`, split planning/apply, and `EditCapacity`.
+    work_metrics_cache: std::sync::Mutex<WorkMetricsCache>,
+    /// Cached compiled chapter preview document for instant page flips within the open chapter.
+    chapter_preview_cache: Option<crate::typeset::CachedChapterPreviewDoc>,
     leaf_estimate_cache: Option<(u64, crate::structure::LeafEstimateTable)>,
     memory_profile: MemoryProfile,
     /// Optional user override for the single-volume page ceiling (`None` = profile default,
@@ -335,6 +419,7 @@ impl Drop for QuireSession {
         self.staged_asset_batch = None;
         self.staged_replace = None;
         self.nudge_cache = None;
+        self.chapter_preview_cache = None;
         self.leaf_estimate_cache = None;
         if had_state {
             evict_typst_cache();
@@ -368,6 +453,9 @@ impl QuireSession {
             staged_replace: None,
             nudge_cache: None,
             edit_capacity: Default::default(),
+            work_gen: 0,
+            work_metrics_cache: std::sync::Mutex::new(WorkMetricsCache::default()),
+            chapter_preview_cache: None,
             leaf_estimate_cache: None,
             memory_profile: MemoryProfile::Balanced,
             max_compile_pages_override: None,
@@ -414,11 +502,32 @@ impl QuireSession {
                 .first()
                 .map(|v| v.layout.clone())
                 .unwrap_or_default();
-            let table = crate::structure::LeafEstimateTable::build(
-                work,
-                &layout,
-                &project.chapter_numbers(),
-            );
+            let chapter_numbers = project.chapter_numbers();
+            let work_gen = self.work_gen;
+            let table = if let Ok(mut cache) = self.work_metrics_cache.lock() {
+                cache.sync_gen(work_gen);
+                cache.populate_missing(work);
+                crate::structure::LeafEstimateTable::build_with_metrics(
+                    work,
+                    &layout,
+                    &chapter_numbers,
+                    |node| {
+                        let (raw_with, raw_no) = cache.raw_pages_for(node, &layout);
+                        let (words, is_bp) = cache.nodes.get(&node.id).map_or_else(
+                            || {
+                                (
+                                    node.own_word_count(),
+                                    crate::model::is_auto_excluded_boilerplate(node),
+                                )
+                            },
+                            |m| (m.own_word_count, m.auto_exclusion_reason.is_some()),
+                        );
+                        (words, is_bp, raw_with, raw_no)
+                    },
+                )
+            } else {
+                crate::structure::LeafEstimateTable::build(work, &layout, &chapter_numbers)
+            };
             self.leaf_estimate_cache = Some((ver, table));
         }
         Ok(&self
@@ -426,6 +535,50 @@ impl QuireSession {
             .as_ref()
             .expect("populated leaf_estimate_cache")
             .1)
+    }
+
+    pub(super) fn bump_work_gen(&mut self) {
+        self.work_gen = self.work_gen.wrapping_add(1);
+    }
+
+    /// Invalidates cached metrics for a single edited node (plus any ancestor containers) and
+    /// adjusts the cached `work_json_bytes` by `block_json_delta` so unchanged chapters stay warm.
+    pub(super) fn invalidate_node_metrics(
+        &mut self,
+        node_id: NodeId,
+        work_json_delta: Option<i64>,
+    ) {
+        let work_gen = self.work_gen;
+        let container_ids: Vec<NodeId> = self
+            .project
+            .as_ref()
+            .and_then(Project::work)
+            .map(|work| {
+                fn collect(nodes: &[LiteraryNode], out: &mut Vec<NodeId>) {
+                    for n in nodes {
+                        if !n.children.is_empty() {
+                            out.push(n.id);
+                            collect(&n.children, out);
+                        }
+                    }
+                }
+                let mut out = Vec::new();
+                collect(&work.tree, &mut out);
+                out
+            })
+            .unwrap_or_default();
+        if let Ok(mut cache) = self.work_metrics_cache.lock()
+            && cache.work_gen == work_gen
+        {
+            cache.nodes.remove(&node_id);
+            for cid in container_ids {
+                cache.nodes.remove(&cid);
+            }
+            match (cache.work_json_bytes, work_json_delta) {
+                (Some(prev), Some(delta)) => cache.work_json_bytes = Some(prev + delta),
+                _ => cache.work_json_bytes = None,
+            }
+        }
     }
 
     pub(super) fn bump_state_version(&mut self) {
@@ -457,6 +610,7 @@ impl QuireSession {
         self.compiled_cache.clear();
         self.compiled_limits_rev.clear();
         self.loaded_pdf_cache = None;
+        self.chapter_preview_cache = None;
         self.staged_asset_batch = None;
         self.staged_replace = None;
         self.nudge_cache = None;
@@ -466,6 +620,13 @@ impl QuireSession {
     pub(super) fn invalidate_compiled_volume(&mut self, volume_id: u32) {
         self.compiled_cache.remove(&volume_id);
         self.compiled_limits_rev.remove(&volume_id);
+        if self
+            .chapter_preview_cache
+            .as_ref()
+            .is_some_and(|c| c.volume_id == volume_id)
+        {
+            self.chapter_preview_cache = None;
+        }
         if self
             .loaded_pdf_cache
             .as_ref()
@@ -536,6 +697,7 @@ impl QuireSession {
             self.compiled_cache.clear();
             self.compiled_limits_rev.clear();
             self.loaded_pdf_cache = None;
+            self.chapter_preview_cache = None;
             self.nudge_cache = None;
         }
         profile.evict_typst_cache();
@@ -634,6 +796,7 @@ impl QuireSession {
         let had_project = self.project.take().is_some();
         self.repaired_pdf = None;
         self.prepared_asset_cache.clear();
+        self.bump_work_gen();
         self.staged_asset_batch = None;
         self.staged_replace = None;
         self.invalidate_compiled_all();
@@ -1266,6 +1429,7 @@ impl QuireSession {
         self.project = Some(project);
         self.repaired_pdf = repaired_pdf;
         self.prepared_asset_cache.clear();
+        self.bump_work_gen();
         self.staged_asset_batch = None;
         self.staged_replace = None;
         self.invalidate_compiled_all();
@@ -1385,6 +1549,13 @@ impl QuireSession {
     }
 
     fn project_mut(&mut self) -> Result<&mut Project, SessionError> {
+        self.bump_work_gen();
+        self.project.as_mut().ok_or(SessionError::NoProject)
+    }
+
+    /// Mutable access for mutations that only touch `project.volumes`, `image_overrides`, or
+    /// `custom_assets` (or that manually invalidate `work_metrics_cache`) without rewriting `work`.
+    pub(super) fn project_mut_preserving_work(&mut self) -> Result<&mut Project, SessionError> {
         self.project.as_mut().ok_or(SessionError::NoProject)
     }
 
@@ -1631,6 +1802,14 @@ impl QuireSession {
         &mut self,
         snap: ProjectSnapshot,
     ) -> Result<(String, ProjectSnapshot), SessionError> {
+        let mutates_work = !matches!(snap.tree, TreeSnapshot::Unchanged)
+            || !snap.asset_delta.remove_asset_ids.is_empty()
+            || !snap.asset_delta.restore_assets.is_empty()
+            || snap.work_meta.is_some()
+            || !snap.replaced_asset_ids_delta.is_empty();
+        if mutates_work {
+            self.bump_work_gen();
+        }
         let project = self.project.as_mut().ok_or(SessionError::NoProject)?;
         let action = snap.action;
         let inverse_tree = match snap.tree {

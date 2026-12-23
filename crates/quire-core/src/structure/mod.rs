@@ -117,7 +117,7 @@ pub struct LeafEstimateRow {
 
 /// Layout fields that affect `estimate_node_raw_pages_with_sink`.
 #[derive(Debug, Clone, PartialEq)]
-struct LeafMetricsLayoutKey {
+pub(crate) struct LeafMetricsLayoutKey {
     trim_width_mm: f64,
     trim_height_mm: f64,
     margin_inner_mm: f64,
@@ -130,7 +130,7 @@ struct LeafMetricsLayoutKey {
 }
 
 impl LeafMetricsLayoutKey {
-    fn from_layout(layout: &LayoutSpec) -> Self {
+    pub(crate) fn from_layout(layout: &LayoutSpec) -> Self {
         Self {
             trim_width_mm: layout.trim_width_mm,
             trim_height_mm: layout.trim_height_mm,
@@ -145,6 +145,14 @@ impl LeafMetricsLayoutKey {
     }
 }
 
+/// Computes `(raw_pages_with_sink, raw_pages_no_sink)` for a single node under `layout`.
+pub(crate) fn estimate_node_raw_pages_pair_for_layout(
+    node: &LiteraryNode,
+    layout: &LayoutSpec,
+) -> (f64, f64) {
+    BodyMetrics::new(layout).node_raw_pages_pair(node, layout)
+}
+
 /// Precomputed per-leaf table built once per `(state_version, base_layout)`.
 #[derive(Debug, Clone)]
 pub struct LeafEstimateTable {
@@ -155,12 +163,29 @@ pub struct LeafEstimateTable {
 
 impl LeafEstimateTable {
     pub fn build(work: &Work, layout: &LayoutSpec, chapter_numbers: &ChapterNumbers) -> Self {
+        let metrics = BodyMetrics::new(layout);
+        Self::build_with_metrics(work, layout, chapter_numbers, |node| {
+            let (raw_with, raw_no) = metrics.node_raw_pages_pair(node, layout);
+            (
+                node.own_word_count(),
+                crate::model::is_auto_excluded_boilerplate(node),
+                raw_with,
+                raw_no,
+            )
+        })
+    }
+
+    pub(crate) fn build_with_metrics(
+        work: &Work,
+        layout: &LayoutSpec,
+        chapter_numbers: &ChapterNumbers,
+        mut node_metrics: impl FnMut(&LiteraryNode) -> (usize, bool, f64, f64),
+    ) -> Self {
         let reading = work.reading_order_nodes();
         let resolved_titles = work.resolved_titles_for(layout, chapter_numbers);
         let ancestors_map = work.resolved_ancestor_containers_map(&resolved_titles);
         let mut rows = Vec::with_capacity(reading.len());
         let mut by_id = HashMap::with_capacity(reading.len());
-        let metrics = BodyMetrics::new(layout);
         for node in reading {
             let trail: Vec<(NodeId, String)> = ancestors_map
                 .get(&node.id)
@@ -170,18 +195,18 @@ impl LeafEstimateTable {
                 .first()
                 .map(|(id, t)| (Some(*id), Some(t.clone())))
                 .unwrap_or((None, None));
-            let (raw_with, raw_no) = metrics.node_raw_pages_pair(node, layout);
+            let (word_count, boilerplate, raw_with, raw_no) = node_metrics(node);
             let weight_pages = weight_pages_for_raw(raw_with, layout.chapter_start);
             let idx = rows.len();
             by_id.insert(node.id, idx);
             rows.push(LeafEstimateRow {
                 node_id: node.id,
                 kind: node.kind,
-                word_count: node.own_word_count(),
+                word_count,
                 raw_pages_with_sink: raw_with,
                 raw_pages_no_sink: raw_no,
                 weight_pages,
-                boilerplate: crate::model::is_auto_excluded_boilerplate(node),
+                boilerplate,
                 group_id,
                 group_title,
                 ancestor_trail: trail,
@@ -198,7 +223,7 @@ impl LeafEstimateTable {
         self.by_id.get(&id).map(|&idx| &self.rows[idx])
     }
 
-    fn matches_raw_pages_layout(&self, layout: &LayoutSpec) -> bool {
+    pub(crate) fn matches_raw_pages_layout(&self, layout: &LayoutSpec) -> bool {
         self.layout_key == LeafMetricsLayoutKey::from_layout(layout)
     }
 }
@@ -739,6 +764,19 @@ pub(crate) fn set_physical_splits_with_pattern_and_exclusions(
     subtitle_pattern: Option<&str>,
     excluded: &BTreeSet<NodeId>,
 ) -> Result<Vec<VolumeEstimate>, SpecError> {
+    set_physical_splits_with_table(project, None, specs, subtitle_pattern, excluded)
+}
+
+/// Applies explicit splits, reusing a precomputed [`LeafEstimateTable`] when supplied so
+/// applying splits on multi-thousand-chapter books avoids re-walking all blocks and boilerplate
+/// samples.
+pub(crate) fn set_physical_splits_with_table(
+    project: &mut Project,
+    table: Option<&LeafEstimateTable>,
+    specs: Vec<PhysicalSplitSpec>,
+    subtitle_pattern: Option<&str>,
+    excluded: &BTreeSet<NodeId>,
+) -> Result<Vec<VolumeEstimate>, SpecError> {
     let Some(work) = project.work() else {
         return Err(SpecError::Structure(
             "physical volume splits are only available for literary projects".into(),
@@ -746,16 +784,32 @@ pub(crate) fn set_physical_splits_with_pattern_and_exclusions(
     };
 
     let node_map = work.node_map();
-    let reading_order = work.reading_order_nodes();
-    let reading_pos: HashMap<NodeId, usize> = reading_order
-        .iter()
-        .enumerate()
-        .map(|(i, n)| (n.id, i))
-        .collect();
-    let reading_flags: Vec<(NodeId, bool)> = reading_order
-        .iter()
-        .map(|n| (n.id, crate::model::is_auto_excluded_boilerplate(n)))
-        .collect();
+    let (reading_pos, reading_flags) = if let Some(tbl) = table {
+        let pos: HashMap<NodeId, usize> = tbl
+            .rows
+            .iter()
+            .enumerate()
+            .map(|(i, r)| (r.node_id, i))
+            .collect();
+        let flags: Vec<(NodeId, bool)> = tbl
+            .rows
+            .iter()
+            .map(|r| (r.node_id, r.boilerplate))
+            .collect();
+        (pos, flags)
+    } else {
+        let reading_order = work.reading_order_nodes();
+        let pos: HashMap<NodeId, usize> = reading_order
+            .iter()
+            .enumerate()
+            .map(|(i, n)| (n.id, i))
+            .collect();
+        let flags: Vec<(NodeId, bool)> = reading_order
+            .iter()
+            .map(|n| (n.id, crate::model::is_auto_excluded_boilerplate(n)))
+            .collect();
+        (pos, flags)
+    };
 
     let built = build_draft_volumes(
         work,
@@ -767,7 +821,29 @@ pub(crate) fn set_physical_splits_with_pattern_and_exclusions(
     )?;
 
     project.volumes = built.volumes;
-    let mut estimates = summarize_volumes(project);
+    let mut estimates = if let Some(tbl) = table {
+        let work = project.work().expect("literary work checked");
+        let node_map = work.node_map();
+        let continued = Project::containers_continued_for(work, &project.volumes, &node_map);
+        let empty_continued = BTreeSet::new();
+        project
+            .volumes
+            .iter()
+            .map(|vol| {
+                estimate_volume_from_table(
+                    vol,
+                    tbl,
+                    &node_map,
+                    1.0,
+                    continued.get(&vol.id).unwrap_or(&empty_continued),
+                    None,
+                )
+                .0
+            })
+            .collect()
+    } else {
+        summarize_volumes(project)
+    };
 
     // Surface an explicit warning when non-boilerplate nodes were skipped inside a volume's span
     // or left out of every physical book, so gaps like `[17, 19]` never drop chapters silently.
@@ -779,7 +855,20 @@ pub(crate) fn set_physical_splits_with_pattern_and_exclusions(
         excluded,
     );
 
-    let omitted_chapters = unassigned_non_boilerplate_nodes_excluding(project, excluded);
+    let omitted_chapters: Vec<u32> = if table.is_some() {
+        let assigned: HashSet<NodeId> = project
+            .volumes
+            .iter()
+            .flat_map(|vol| vol.node_ids.iter().copied())
+            .collect();
+        reading_flags
+            .iter()
+            .filter(|(id, is_bp)| !*is_bp && !assigned.contains(id) && !excluded.contains(id))
+            .map(|(id, _)| id.0)
+            .collect()
+    } else {
+        unassigned_non_boilerplate_nodes_excluding(project, excluded)
+    };
     append_partition_warnings(&mut estimates, built.partition_warnings, &omitted_chapters);
 
     Ok(estimates)
@@ -1562,7 +1651,9 @@ pub fn estimate_volume_pagination(
         &node_map,
         &resolved_titles,
         &ancestors_map,
+        true,
         LiteraryNode::own_word_count,
+        |node, layout| BodyMetrics::new(layout).node_raw_pages_pair(node, layout),
     )
 }
 
@@ -1872,6 +1963,7 @@ fn walk_volume_pagination<A: AncestorEntry>(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn estimate_volume_pagination_indexed<'a>(
     vol: &PhysicalBook,
     scale: f64,
@@ -1879,14 +1971,15 @@ fn estimate_volume_pagination_indexed<'a>(
     node_map: &HashMap<NodeId, &'a LiteraryNode>,
     resolved_titles: &'a HashMap<NodeId, String>,
     ancestors_map: &'a HashMap<NodeId, Vec<(NodeId, &'a str)>>,
-    own_words: impl Fn(&LiteraryNode) -> usize,
+    collect_toc: bool,
+    mut own_words: impl FnMut(&LiteraryNode) -> usize,
+    mut raw_pages: impl FnMut(&LiteraryNode, &LayoutSpec) -> (f64, f64),
 ) -> VolumePaginationEstimate {
     let layout = &vol.layout;
     let expanded = Work::expand_node_ids_with_map(&vol.node_ids, node_map)
         .unwrap_or_else(|_| vol.node_ids.clone());
     let nodes = volume_nodes_with_index(&expanded, node_map, ancestors_map);
 
-    let metrics = BodyMetrics::new(layout);
     let mut words = 0usize;
     let mut containers: Vec<String> = Vec::new();
     let mut seen_containers: HashSet<&str> = HashSet::new();
@@ -1898,11 +1991,15 @@ fn estimate_volume_pagination_indexed<'a>(
                 containers.push((*title).to_string());
             }
         }
-        let leaf_title = resolved_titles
-            .get(&node.id)
-            .map(String::as_str)
-            .unwrap_or(node.title.as_str());
-        let (raw_pages_with_sink, raw_pages_no_sink) = metrics.node_raw_pages_pair(node, layout);
+        let leaf_title = if collect_toc {
+            resolved_titles
+                .get(&node.id)
+                .map(String::as_str)
+                .unwrap_or(node.title.as_str())
+        } else {
+            ""
+        };
+        let (raw_pages_with_sink, raw_pages_no_sink) = raw_pages(node, layout);
         leaves.push(PaginationLeaf {
             node_id: node.id,
             title: leaf_title,
@@ -1918,7 +2015,7 @@ fn estimate_volume_pagination_indexed<'a>(
         &vol.toc,
         scale,
         continued_containers,
-        true,
+        collect_toc,
         false,
     );
 
@@ -2912,6 +3009,31 @@ pub(crate) fn auto_split_physical_books_with_exclusions(
     respect_containers: bool,
     excluded: &BTreeSet<NodeId>,
 ) -> Result<Vec<VolumeEstimate>, SpecError> {
+    auto_split_physical_books_with_table(
+        project,
+        None,
+        node_ids,
+        target_pages,
+        title_prefix,
+        subtitle_pattern,
+        calibration_scale,
+        respect_containers,
+        excluded,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn auto_split_physical_books_with_table(
+    project: &mut Project,
+    cached_table: Option<&LeafEstimateTable>,
+    node_ids: &[NodeId],
+    target_pages: usize,
+    title_prefix: Option<&str>,
+    subtitle_pattern: Option<&str>,
+    calibration_scale: Option<f64>,
+    respect_containers: bool,
+    excluded: &BTreeSet<NodeId>,
+) -> Result<Vec<VolumeEstimate>, SpecError> {
     if !(SPLIT_TARGET_PAGES_MIN..=SPLIT_TARGET_PAGES_MAX).contains(&target_pages) {
         return Err(SpecError::Structure(format!(
             "target_pages must be between {SPLIT_TARGET_PAGES_MIN} and {SPLIT_TARGET_PAGES_MAX} (got {target_pages})"
@@ -2939,12 +3061,15 @@ pub(crate) fn auto_split_physical_books_with_exclusions(
         .map(|v| v.layout.clone())
         .unwrap_or_default();
     let scale = calibration_scale.unwrap_or(1.0).clamp(0.5, 2.0);
-    let table = LeafEstimateTable::build(work, &layout, &project.chapter_numbers());
+    let owned_table = cached_table
+        .is_none()
+        .then(|| LeafEstimateTable::build(work, &layout, &project.chapter_numbers()));
+    let table = cached_table.or(owned_table.as_ref()).expect("table built");
     let planned = plan_auto_splits_from_table(
         work,
         &project.volumes,
         &layout,
-        &table,
+        table,
         &expanded,
         target_pages,
         title_prefix,
@@ -2953,8 +3078,9 @@ pub(crate) fn auto_split_physical_books_with_exclusions(
         respect_containers,
     )?;
 
-    let mut estimates = set_physical_splits_with_pattern_and_exclusions(
+    let mut estimates = set_physical_splits_with_table(
         project,
+        Some(table),
         planned.specs,
         planned.subtitle_pattern.as_deref(),
         excluded,
@@ -3005,6 +3131,18 @@ pub(crate) fn summarize_volumes_counted(
     project: &Project,
     scale: f64,
     own_words: &HashMap<NodeId, usize>,
+) -> Vec<VolumeEstimate> {
+    summarize_volumes_with_metrics(project, scale, own_words, |node, layout| {
+        BodyMetrics::new(layout).node_raw_pages_pair(node, layout)
+    })
+}
+
+/// [`summarize_volumes_counted`] allowing callers to supply cached per-node raw page estimates.
+pub(crate) fn summarize_volumes_with_metrics(
+    project: &Project,
+    scale: f64,
+    own_words: &HashMap<NodeId, usize>,
+    mut raw_pages: impl FnMut(&LiteraryNode, &LayoutSpec) -> (f64, f64),
 ) -> Vec<VolumeEstimate> {
     match &project.source {
         crate::model::ProjectSource::PreTypesetPdf(pdf) => project
@@ -3071,7 +3209,9 @@ pub(crate) fn summarize_volumes_counted(
                         &node_map,
                         &resolved_titles,
                         &ancestors_map,
+                        false,
                         |node| own_words.get(&node.id).copied().unwrap_or(0),
+                        &mut raw_pages,
                     );
                     let est_sig_plan = plan_signatures_for_document(est_pages, &vol.imposition);
                     let spine_mm = estimate_spine_thickness_mm(

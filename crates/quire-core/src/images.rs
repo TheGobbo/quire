@@ -1154,13 +1154,47 @@ impl From<ImageRejection> for SessionError {
 }
 
 /// Import keeps the original and its place in the manuscript even when raster
-/// decoding is unsafe. Direct asset replacement uses strict admission instead.
+/// decoding is unsafe, probing headers without decoding full pixel buffers (matching EPUB and
+/// DOCX import speed). Direct asset replacement uses strict admission instead.
 pub(crate) fn manuscript_image(
     mime: &str,
     bytes: &[u8],
 ) -> Option<(&'static str, ImageIntrinsicDims)> {
-    match validate_and_decode_image_asset(mime, bytes) {
-        Ok(image) => Some(image),
+    if bytes.is_empty() || bytes.len() > MAX_IMAGE_ASSET_BYTES {
+        return None;
+    }
+    let canonical = if let Ok(fmt) = image::guess_format(bytes) {
+        match fmt {
+            ImageFormat::Png => "image/png",
+            ImageFormat::Jpeg => "image/jpeg",
+            ImageFormat::Gif => "image/gif",
+            ImageFormat::WebP => "image/webp",
+            _ => return None,
+        }
+    } else {
+        let clean_hint = sanitize_mime_type(mime, bytes);
+        if clean_hint == "image/svg+xml"
+            || looks_like_svg_bytes(bytes)
+            || (clean_hint == "application/octet-stream"
+                && std::str::from_utf8(bytes).ok().is_some_and(|s| {
+                    s.trim_start_matches('\u{feff}')
+                        .trim_start()
+                        .starts_with('<')
+                }))
+        {
+            "image/svg+xml"
+        } else {
+            match clean_hint.as_str() {
+                "image/png" => "image/png",
+                "image/jpeg" | "image/jpg" => "image/jpeg",
+                "image/gif" => "image/gif",
+                "image/webp" => "image/webp",
+                _ => return None,
+            }
+        }
+    };
+    match probe_image_intrinsic_dims(canonical, bytes) {
+        Ok(dims) => Some((canonical, dims)),
         Err(ImageRejection::PixelLimit(RasterOverflow {
             width_px,
             height_px,
@@ -1358,12 +1392,18 @@ pub fn probe_image_intrinsic_dims(
         return Err(format!("unsupported raster image format {fmt:?}").into());
     }
     if fmt == ImageFormat::Png {
-        // On wasm32 the decoder can reject the output buffer size before returning
-        // dimensions. Only skip the remaining header checks for unrenderable scans.
+        // On wasm32 the `image` crate can reject the output buffer size before returning
+        // dimensions. `png::Decoder::read_header_info()` validates signature, IHDR CRC, and
+        // reaches IDAT in a single pass without decoding pixels.
         let mut decoder = png::Decoder::new(Cursor::new(bytes));
         let header = decoder
             .read_header_info()
             .map_err(|e| format!("failed to read PNG header: {e}"))?;
+        if header.width == 0 || header.height == 0 {
+            return Err(ImageRejection::Invalid(
+                "raster image has zero width or height".into(),
+            ));
+        }
         let dims = ImageIntrinsicDims::Raster {
             width_px: header.width,
             height_px: header.height,
@@ -1371,6 +1411,12 @@ pub fn probe_image_intrinsic_dims(
         if dims.check_pixels().is_err() {
             return Ok(dims);
         }
+        // `read_header_info()` stops right before the first IDAT; confirm an IDAT marker exists
+        // for permitted frames without re-parsing the PNG header from scratch.
+        if decoder.read_info().is_err() {
+            return Err("failed to read raster image dimensions".to_string().into());
+        }
+        return Ok(dims);
     }
     let (width_px, height_px) = reader
         .into_dimensions()

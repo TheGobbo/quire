@@ -650,9 +650,17 @@ impl<'a> MdParseState<'a> {
                     let id_str = format!("embedded/data-image-{:04}.{ext}", self.data_uri_seq);
                     ctx.content_budget
                         .add_text_bytes(alt.len() + caption.as_deref().map_or(0, str::len))?;
-                    let asset_id = self
-                        .assets
-                        .insert_with_dims(id_str, mime, img_bytes, Ok(dims));
+                    let asset_id = if matches!(
+                        dims,
+                        crate::images::ImageIntrinsicDims::Svg { .. }
+                    ) || dims.check_pixels().is_err()
+                    {
+                        self.assets
+                            .insert_with_dims(id_str, mime, img_bytes, Ok(dims))
+                    } else {
+                        // Raster pixel decode is deferred to compile/inspection (matching EPUB and DOCX).
+                        self.assets.insert(id_str, mime, img_bytes)
+                    };
                     return Ok(Some(Block::Image {
                         asset_id,
                         alt: alt.to_string(),
@@ -740,12 +748,17 @@ impl<'a> MdParseState<'a> {
             };
             ctx.content_budget
                 .add_text_bytes(alt.len() + caption.as_deref().map_or(0, str::len))?;
-            let asset_id = self.assets.insert_with_dims(
-                rel_path.clone(),
-                mime.to_string(),
-                img_bytes,
-                Ok(dims),
-            );
+            let asset_id = if matches!(
+                dims,
+                crate::images::ImageIntrinsicDims::Svg { .. }
+            ) || dims.check_pixels().is_err()
+            {
+                self.assets
+                    .insert_with_dims(rel_path.clone(), mime.to_string(), img_bytes, Ok(dims))
+            } else {
+                self.assets
+                    .insert(rel_path.clone(), mime.to_string(), img_bytes)
+            };
             bundle.loaded_images.insert(rel_path, asset_id.clone());
             return Ok(Some(Block::Image {
                 asset_id,

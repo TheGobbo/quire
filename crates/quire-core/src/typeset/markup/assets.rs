@@ -8,9 +8,9 @@ use crate::images::{
     page_artwork_frame_mm, prepare_image_for_print, sniff_safe_image_mime,
 };
 use crate::model::{
-    AssetId, AssetStore, Block, ChapterHeadingOrnamentPosition, DropCapStyle, ImagePlacement,
-    ImageRotation, ImageSpec, LayoutSpec, LiteraryNode, PageArtworkFit, PageArtworkFraming,
-    PhysicalBook,
+    Asset, AssetId, AssetStore, Block, ChapterHeadingOrnamentPosition, DropCapStyle,
+    ImagePlacement, ImageRotation, ImageSpec, LayoutSpec, LiteraryNode, PageArtworkFit,
+    PageArtworkFraming, PhysicalBook,
 };
 
 use super::inlines::escape_typst_string;
@@ -273,6 +273,37 @@ fn prepare_virtual_assets_bytes_with_prefix(
     let mut prepared: HashMap<AssetId, PreparedAsset> = HashMap::new();
     let mut bad_assets: HashMap<AssetId, String> = HashMap::new();
     let mut seq = 0usize;
+
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        use rayon::prelude::*;
+        let mut to_probe: Vec<&Asset> = Vec::new();
+        let mut seen: HashSet<&AssetId> = HashSet::new();
+        for store in [work_assets, extra_assets] {
+            for (id, asset) in &store.items {
+                if !seen.insert(id) {
+                    continue;
+                }
+                if let Some(allowed) = filter
+                    && !allowed.contains(id)
+                {
+                    continue;
+                }
+                let spec = image_overrides.get(id).unwrap_or(ImageSpec::default_ref());
+                if spec.placement == ImagePlacement::Hidden && !layout_artwork.contains(id) {
+                    continue;
+                }
+                if !asset.has_cached_intrinsic_dims() {
+                    to_probe.push(asset);
+                }
+            }
+        }
+        if to_probe.len() > 1 {
+            to_probe.par_iter().for_each(|asset| {
+                let _ = asset.cached_intrinsic_dims();
+            });
+        }
+    }
 
     for store in [work_assets, extra_assets] {
         for (id, asset) in &store.items {

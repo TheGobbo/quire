@@ -219,6 +219,7 @@ impl QuireSession {
             // Infallible swap block: records every delta directly into `before_snap` so any
             // post-swap validation or headroom rejection rolls back atomically.
             {
+                self.bump_work_gen();
                 let project = self.project.as_mut().expect("validated active project");
                 for (target_id, asset_clone) in promoted_pairs {
                     match project

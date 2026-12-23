@@ -11,9 +11,9 @@ use crate::command::BlockRepairResult;
 use crate::diagnostics::{StructuredWarning, WarningDetail, analyze_pdf_document};
 use crate::edit::repair::BlockRepair;
 use crate::edit::{
-    BlockAlignPatch, ChangeOccurrence, ChapterNeighbor, ChapterView, EditBlockResult, EditBudget,
-    EditError, ReadChapterOptions, ReplaceOptions, ReplaceReport, SampleWindow,
-    SmartTypographyOptions, TextFormat, TypographyCleanReport, delete_blocks, detect_boilerplate,
+    BlockAlignPatch, BoilerplateCandidate, ChangeOccurrence, ChapterNeighbor, ChapterView,
+    EditBlockResult, EditBudget, EditError, ReadChapterOptions, ReplaceOptions, ReplaceReport,
+    SampleWindow, SmartTypographyOptions, TextFormat, TypographyCleanReport, delete_blocks,
     edit_block_text_with_detail, read_chapter_with, replace_text_with_budget,
     smarten::apply_smart_typography_with_budget,
 };
@@ -42,14 +42,13 @@ use crate::policy::SINGLE_CHAPTER_SPLIT_HINT_MIN_WORDS;
 use crate::structure::{
     ChapterBreakReport, FindChapterBreaksArgs, PhysicalSplitSpec, SplitError, SplitLiteraryDelta,
     SplitPoint, SplitPreviewReport, VolumeEstimate, apply_split,
-    auto_split_physical_books_with_exclusions, build_book_pages_sequence,
-    build_compiled_toc_preview, estimate_volume_pagination, find_chapter_breaks,
-    group_literary_nodes_with_detail, holds_labelled_chapters, merge_literary_with_previous,
-    plan_split, preceding_leaf_sibling_id, preview_auto_splits_from_table_with_exclusions,
+    auto_split_physical_books_with_table, build_book_pages_sequence, build_compiled_toc_preview,
+    estimate_volume_pagination, find_chapter_breaks, group_literary_nodes_with_detail,
+    holds_labelled_chapters, merge_literary_with_previous, plan_split, preceding_leaf_sibling_id,
+    preview_auto_splits_from_table_with_exclusions,
     preview_explicit_splits_from_table_with_exclusions, relocation::BlockRelocation,
-    set_physical_splits_with_pattern_and_exclusions, summarize_volumes, summarize_volumes_counted,
-    unassigned_non_boilerplate_nodes_excluding, ungroup_literary_node,
-    update_node_metadata_with_detail,
+    set_physical_splits_with_table, summarize_volumes, summarize_volumes_with_metrics,
+    ungroup_literary_node, update_node_metadata_with_detail,
 };
 use crate::trace::Stopwatch;
 use crate::typeset::{
@@ -212,8 +211,35 @@ impl QuireSession {
                     &work.tree[tree_offset..slice_end]
                 };
 
-                let unassigned =
-                    unassigned_non_boilerplate_nodes_excluding(project, &self.exclusions.ids);
+                let mut metrics_guard = self
+                    .work_metrics_cache
+                    .lock()
+                    .expect("work_metrics_cache mutex");
+                metrics_guard.sync_gen(self.work_gen);
+                metrics_guard.populate_missing(work);
+
+                let resolved_titles = work.resolved_titles_across(&project.volumes);
+                let own_words: HashMap<NodeId, usize> = metrics_guard
+                    .nodes
+                    .iter()
+                    .map(|(&id, m)| (id, m.own_word_count))
+                    .collect();
+                let owner_volumes = work.owner_volume_indices(&project.volumes);
+                let leaves = work.reading_order_nodes();
+
+                let unassigned: Vec<u32> = leaves
+                    .iter()
+                    .filter(|node| {
+                        let is_bp = metrics_guard
+                            .nodes
+                            .get(&node.id)
+                            .is_some_and(|m| m.auto_exclusion_reason.is_some());
+                        !is_bp
+                            && !owner_volumes.contains_key(&node.id)
+                            && !self.exclusions.ids.contains(&node.id)
+                    })
+                    .map(|node| node.id.0)
+                    .collect();
                 if !unassigned.is_empty() {
                     structured_warnings.push(StructuredWarning::unassigned_chapters(
                         unassigned.len(),
@@ -269,10 +295,44 @@ impl QuireSession {
                     .map(|w| w.message.clone())
                     .collect();
 
-                let resolved_titles = work.resolved_titles_across(&project.volumes);
-                let own_words = work.own_word_counts();
-                let owner_volumes = work.owner_volume_indices(&project.volumes);
-                let leaves = work.reading_order_nodes();
+                let volumes = summarize_volumes_with_metrics(project, 1.0, &own_words, |node, l| {
+                    metrics_guard.raw_pages_for(node, l)
+                });
+                let boilerplate_candidates: Vec<BoilerplateCandidate> = leaves
+                    .iter()
+                    .filter_map(|node| {
+                        let m = metrics_guard.nodes.get(&node.id)?;
+                        let reason = m.auto_exclusion_reason.or(m.suspected_boilerplate_reason)?;
+                        if m.skip_in_bulk_exclusion && owner_volumes.contains_key(&node.id) {
+                            return None;
+                        }
+                        let word_count = if node.children.is_empty() {
+                            m.own_word_count
+                        } else {
+                            fn subtree_words(
+                                n: &LiteraryNode,
+                                own: &HashMap<NodeId, usize>,
+                            ) -> usize {
+                                own.get(&n.id).copied().unwrap_or(0)
+                                    + n.children
+                                        .iter()
+                                        .map(|c| subtree_words(c, own))
+                                        .sum::<usize>()
+                            }
+                            subtree_words(node, &own_words)
+                        };
+                        Some(BoilerplateCandidate {
+                            node_id: node.id,
+                            title: node.title.clone(),
+                            kind: node.kind,
+                            word_count,
+                            reason: reason.to_string(),
+                            skip_in_bulk_exclusion: m.skip_in_bulk_exclusion,
+                        })
+                    })
+                    .collect();
+                drop(metrics_guard);
+
                 let preceding_top = if tree_offset > 0 && tree_offset <= total_top {
                     work.tree.get(tree_offset - 1)
                 } else {
@@ -309,7 +369,7 @@ impl QuireSession {
                     redo_depth: self.redo_stack.len(),
                     undo_scope: self.undo_stack.back().map(|e| e.snap.scope.clone()),
                     redo_scope: self.redo_stack.back().map(|e| e.snap.scope.clone()),
-                    volumes: summarize_volumes_counted(project, 1.0, &own_words),
+                    volumes,
                     excluded_openers: excluded_openers(
                         &leaves,
                         &project.volumes,
@@ -317,12 +377,7 @@ impl QuireSession {
                         &self.exclusions.anchors,
                     ),
                     // A title page the user put back is printed, so it is not listed as left out.
-                    boilerplate_candidates: detect_boilerplate(work)
-                        .into_iter()
-                        .filter(|c| {
-                            !c.skip_in_bulk_exclusion || !owner_volumes.contains_key(&c.node_id)
-                        })
-                        .collect(),
+                    boilerplate_candidates,
                     import_warnings,
                     structured_import_warnings,
                     warnings,
@@ -1287,21 +1342,33 @@ impl QuireSession {
         action: &'static str,
         apply: impl FnOnce(
             &mut super::Project,
+            Option<&crate::structure::LeafEstimateTable>,
             &BTreeSet<NodeId>,
         ) -> Result<Vec<VolumeEstimate>, SpecError>,
     ) -> Result<Vec<VolumeEstimate>, SessionError> {
+        let _ = self.ensure_leaf_estimate_table()?;
         let edit = self.begin_edit(self.capture_meta_snapshot(action))?;
-        let result =
-            apply(self.project_mut()?, &edit.history.exclusions.ids).map_err(SessionError::from);
+        let table = self.leaf_estimate_cache.take();
+        let result = apply(
+            self.project_mut_preserving_work()?,
+            table.as_ref().map(|(_, tbl)| tbl),
+            &edit.history.exclusions.ids,
+        )
+        .map_err(SessionError::from);
         if result.is_ok() {
             let volumes = &self.project()?.volumes;
             let exclusions = self.partition_exclusions(volumes);
             if volumes == &edit.history.snap.volumes && self.exclusions == exclusions {
+                self.leaf_estimate_cache = table;
                 return result;
             }
             self.exclusions = exclusions;
         }
-        self.finish_structure_edit(Some(edit), result)
+        let finished = self.finish_structure_edit(Some(edit), result);
+        if finished.is_err() {
+            self.leaf_estimate_cache = table;
+        }
+        finished
     }
 
     pub fn set_physical_splits_with_options(
@@ -1315,13 +1382,8 @@ impl QuireSession {
             self.require_editable_work("set_physical_splits")?;
             self.check_expected_state_version(expected_state_version)?;
 
-            self.change_partition("set_physical_splits", |project, excluded| {
-                set_physical_splits_with_pattern_and_exclusions(
-                    project,
-                    specs,
-                    subtitle_pattern,
-                    excluded,
-                )
+            self.change_partition("set_physical_splits", |project, table, excluded| {
+                set_physical_splits_with_table(project, table, specs, subtitle_pattern, excluded)
             })
         })();
         self.record_result("set_physical_splits", &sw, res, |vols| {
@@ -1521,9 +1583,10 @@ impl QuireSession {
                 .ok_or(SessionError::UnsupportedForPdf("auto_split_volumes"))?
                 .expand_node_ids(&raw_ids)
                 .map_err(SessionError::InvalidInput)?;
-            self.change_partition("auto_split_volumes", |project, excluded| {
-                auto_split_physical_books_with_exclusions(
+            self.change_partition("auto_split_volumes", |project, table, excluded| {
+                auto_split_physical_books_with_table(
                     project,
+                    table,
                     &ids,
                     target_pages,
                     title_prefix,
@@ -1658,34 +1721,53 @@ impl QuireSession {
                 && new_text
                     .as_ref()
                     .is_some_and(|s| s.len() <= crate::edit::MAX_MARKUP_BYTES);
-            let (mut edit_res, did_text_change, capacity) = self.checked_text_edit(
-                false,
-                &mut snap,
-                |s| s.capture_node_snapshot("edit_block", node_id),
-                |project, _, mut capacity| {
-                    let ProjectSource::Literary(work) = &mut project.source else {
-                        unreachable!("editable work checked")
-                    };
-                    let value = if std::mem::take(&mut retry_possible) {
-                        new_text.clone()
-                    } else {
-                        new_text.take()
-                    };
-                    let (report, changed) = edit_block_text_with_detail(
-                        work,
-                        &project.image_overrides,
-                        node_id,
-                        block_index,
-                        value,
-                        format,
-                        align,
-                        &mut capacity,
-                    )?;
-                    Ok(((report, changed, capacity), false))
-                },
-            )?;
+            let (mut edit_res, did_text_change, capacity, block_json_delta) = self
+                .checked_text_edit_with_cache_mode(
+                    false,
+                    true,
+                    &mut snap,
+                    |s| s.capture_node_snapshot("edit_block", node_id),
+                    |project, _, mut capacity| {
+                        let ProjectSource::Literary(work) = &mut project.source else {
+                            unreachable!("editable work checked")
+                        };
+                        let before_block_bytes = work
+                            .find_node(node_id)
+                            .and_then(|n| n.blocks.get(block_index))
+                            .map(json_bytes);
+                        let value = if std::mem::take(&mut retry_possible) {
+                            new_text.clone()
+                        } else {
+                            new_text.take()
+                        };
+                        let (report, changed) = edit_block_text_with_detail(
+                            work,
+                            &project.image_overrides,
+                            node_id,
+                            block_index,
+                            value,
+                            format,
+                            align,
+                            &mut capacity,
+                        )?;
+                        let delta = if report.changed {
+                            let after_block_bytes = work
+                                .find_node(node_id)
+                                .and_then(|n| n.blocks.get(block_index))
+                                .map(json_bytes);
+                            match (before_block_bytes, after_block_bytes) {
+                                (Some(before), Some(after)) => Some(after - before),
+                                _ => None,
+                            }
+                        } else {
+                            Some(0)
+                        };
+                        Ok(((report, changed, capacity, delta), false))
+                    },
+                )?;
             text_changed = did_text_change;
             if edit_res.changed {
+                self.invalidate_node_metrics(node_id, block_json_delta);
                 self.invalidate_compiled_all();
                 // Only previously embedded fallback families can change the required files.
                 if self.archive_fonts.is_empty() {
@@ -2097,6 +2179,30 @@ impl QuireSession {
             }
             diag
         };
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            use rayon::prelude::*;
+            let uncached: Vec<&Asset> = if let Some(ids) = replacements {
+                ids.iter()
+                    .filter_map(|id| work.assets.get(id))
+                    .filter(|asset| !asset.has_cached_intrinsic_dims())
+                    .collect()
+            } else {
+                work.assets
+                    .items
+                    .iter()
+                    .filter(|(id, asset)| {
+                        Some(*id) != unprinted_cover && !asset.has_cached_intrinsic_dims()
+                    })
+                    .map(|(_, asset)| asset)
+                    .collect()
+            };
+            if uncached.len() > 1 {
+                uncached.par_iter().for_each(|asset| {
+                    let _ = asset.cached_intrinsic_dims();
+                });
+            }
+        }
         if let Some(ids) = replacements {
             return ids
                 .iter()

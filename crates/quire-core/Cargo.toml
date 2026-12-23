@@ -33,6 +33,9 @@ flate2 = { version = "1.1", default-features = false, features = ["rust_backend"
 # bundle gains only the chapter-break call sites, not a second regex engine.
 regex = "1.13.2"
 
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+rayon = "1"
+
 [dev-dependencies]
 quire-core = { path = ".", features = ["testkit"] }
 

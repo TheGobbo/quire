@@ -1420,14 +1420,27 @@ impl QuireSession {
         );
         let (fonts, font_bytes) = archive_files(selected.files(), false);
         let (assets, asset_bytes) = archive_files(archive_artwork(project, volumes), false);
-        EditCapacity::project(
+        let cached_work_bytes = self.work_metrics_cache.lock().ok().and_then(|mut cache| {
+            cache.sync_gen(self.work_gen);
+            cache.work_json_bytes
+        });
+        let (cap, computed_work_bytes) = EditCapacity::project_with_work_bytes(
             project,
             volumes,
             &assets,
             &fonts,
             exclusions,
             asset_bytes.saturating_add(font_bytes),
-        )
+            cached_work_bytes,
+        );
+        if let Some(work_bytes) = computed_work_bytes
+            && cached_work_bytes.is_none()
+            && let Ok(mut cache) = self.work_metrics_cache.lock()
+            && cache.work_gen == self.work_gen
+        {
+            cache.work_json_bytes = Some(work_bytes);
+        }
+        cap
     }
 
     /// A text edit can activate a large library font even without growing the text.

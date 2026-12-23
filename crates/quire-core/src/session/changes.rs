@@ -104,7 +104,7 @@ impl QuireSession {
             .ok_or(SessionError::NoProject)?;
         let id = candidate.id;
         *self
-            .project_mut()?
+            .project_mut_preserving_work()?
             .volume_mut(id)
             .ok_or(SessionError::VolumeNotFound(id))? = candidate;
         self.push_snapshot(before);
@@ -121,6 +121,17 @@ impl QuireSession {
         dry_run: bool,
         snapshot: &mut Option<ProjectSnapshot>,
         capture: impl Fn(&Self) -> Option<ProjectSnapshot>,
+        apply: impl FnMut(&mut super::Project, bool, EditCapacity) -> Result<(T, bool), EditError>,
+    ) -> Result<T, SessionError> {
+        self.checked_text_edit_with_cache_mode(dry_run, false, snapshot, capture, apply)
+    }
+
+    pub(super) fn checked_text_edit_with_cache_mode<T>(
+        &mut self,
+        dry_run: bool,
+        preserve_work_cache: bool,
+        snapshot: &mut Option<ProjectSnapshot>,
+        capture: impl Fn(&Self) -> Option<ProjectSnapshot>,
         mut apply: impl FnMut(&mut super::Project, bool, EditCapacity) -> Result<(T, bool), EditError>,
     ) -> Result<T, SessionError> {
         let before = self.edit_archive_capacity()?;
@@ -130,7 +141,14 @@ impl QuireSession {
         }
         let budget = reserve.unwrap_or(before);
         let attempt = match budget.check_change(before) {
-            Ok(()) => apply(self.project_mut()?, dry_run, budget),
+            Ok(()) => {
+                let project = if preserve_work_cache || dry_run {
+                    self.project_mut_preserving_work()?
+                } else {
+                    self.project_mut()?
+                };
+                apply(project, dry_run, budget)
+            }
             Err(limit) => Err(EditError::ArchiveFull(limit)),
         };
         let (output, refresh, verify) = match attempt {
@@ -150,7 +168,12 @@ impl QuireSession {
         if !dry_run || verify {
             let result = (|| {
                 if refresh {
-                    self.project_mut()?.refresh_book_subtitles()?;
+                    let project = if preserve_work_cache && !verify {
+                        self.project_mut_preserving_work()?
+                    } else {
+                        self.project_mut()?
+                    };
+                    project.refresh_book_subtitles()?;
                 }
                 if verify {
                     self.check_archive_change(before)?;
@@ -181,31 +204,48 @@ impl QuireSession {
         })
     }
 
-    pub(super) fn check_archive_change(&self, before: EditCapacity) -> Result<(), SessionError> {
-        self.measure_archive_capacity()?
+    pub(super) fn check_archive_change(
+        &self,
+        before: EditCapacity,
+    ) -> Result<EditCapacity, SessionError> {
+        let after = self.measure_archive_capacity()?;
+        after
             .check_change(before)
-            .map_err(|limit| EditError::ArchiveFull(limit).into())
+            .map_err(|limit| SessionError::from(EditError::ArchiveFull(limit)))?;
+        Ok(after)
     }
 
     /// Validate the complete candidate before invalidating a preview, publishing
-    /// a new version or dropping redo history. Return the history budget outcome.
+    /// a new version or dropping redo history. Return the history budget outcome and post-edit
+    /// capacity so callers can keep `edit_capacity` warm across `invalidate_compiled_all`.
     pub(super) fn finish_edit<T>(
         &mut self,
         edit: PendingEdit,
         result: Result<T, SessionError>,
     ) -> Result<(T, bool), SessionError> {
-        let value = match result.and_then(|value| {
-            self.check_archive_change(edit.capacity)?;
-            Ok(value)
+        let (value, after, kept_history) = self.finish_edit_with_capacity(edit, result)?;
+        self.edit_capacity = after.into();
+        Ok((value, kept_history))
+    }
+
+    pub(super) fn finish_edit_with_capacity<T>(
+        &mut self,
+        edit: PendingEdit,
+        result: Result<T, SessionError>,
+    ) -> Result<(T, EditCapacity, bool), SessionError> {
+        let (value, after) = match result.and_then(|value| {
+            let after = self.check_archive_change(edit.capacity)?;
+            Ok((value, after))
         }) {
-            Ok(value) => value,
+            Ok(pair) => pair,
             Err(error) => {
                 self.roll_back_edit(edit.history, edit.next_node_id)?;
                 return Err(error);
             }
         };
         let HistoryEntry { snap, exclusions } = edit.history;
-        Ok((value, self.push_snapshot_with_meta(snap, exclusions)))
+        let kept_history = self.push_snapshot_with_meta(snap, exclusions);
+        Ok((value, after, kept_history))
     }
 
     pub(super) fn finish_structure_edit<T>(
@@ -216,8 +256,9 @@ impl QuireSession {
         let Some(edit) = edit else {
             return result;
         };
-        let (value, _) = self.finish_edit(edit, result)?;
+        let (value, after, _) = self.finish_edit_with_capacity(edit, result)?;
         self.invalidate_compiled_all();
+        self.edit_capacity = after.into();
         Ok(value)
     }
 
@@ -267,15 +308,19 @@ impl QuireSession {
                 .ok_or(SessionError::NothingToRedo)?,
         };
         let (action, inverse) = self.swap_history_entry(entry)?;
-        if let Err(error) = self.check_archive_change(before) {
-            let original = self.roll_back_edit(inverse, next_node_id)?;
-            match step {
-                HistoryStep::Undo => self.undo_stack.push_back(original),
-                HistoryStep::Redo => self.redo_stack.push_back(original),
+        let after = match self.check_archive_change(before) {
+            Ok(after) => after,
+            Err(error) => {
+                let original = self.roll_back_edit(inverse, next_node_id)?;
+                match step {
+                    HistoryStep::Undo => self.undo_stack.push_back(original),
+                    HistoryStep::Redo => self.redo_stack.push_back(original),
+                }
+                return Err(error);
             }
-            return Err(error);
-        }
+        };
         self.invalidate_compiled_all();
+        self.edit_capacity = after.into();
         Ok((action, inverse))
     }
 }

@@ -506,7 +506,7 @@ impl QuireSession {
         }
         let candidate = self.resolved_fonts();
         let fonts = std::mem::replace(&mut self.fonts, candidate);
-        let result = self.check_archive_change(before);
+        let result = self.check_archive_change(before).map(|_| ());
         self.fonts = fonts;
         for (name, key) in pins {
             changes.insert(name.clone(), self.archive_fonts.remove(key));
