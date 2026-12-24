@@ -319,10 +319,8 @@ jobs:
             json.dump(manifest, f, indent=2)
             f.write("\n")
 
-          # Build the GitHub Release body: the tag's CHANGELOG.md section, then the latest commits.
-          # GitHub refuses a body over 125,000 characters, and a year of commits passes 100,000, so
-          # the commit list is capped and the whole body is cut below the limit as a backstop.
-          MAX_COMMITS = 80
+          # Build the GitHub Release body: concise highlights from the tag (or CHANGELOG.md),
+          # first-run notes, and links to the commit compare view and full detailed CHANGELOG.md.
           MAX_BODY_CHARS = 120_000
 
           def git(*args):
@@ -330,14 +328,20 @@ jobs:
             return r.stdout.strip() if r.returncode == 0 else ""
 
           def changelog_section(version):
-            # `make release` copies this section into the tag; read it here for a tag made without it.
+            # `make release` copies `### Highlights` (or the whole section) into the tag; read
+            # CHANGELOG.md here as a fallback for a tag created without `make release`.
             lines = git("show", f"{version}:CHANGELOG.md").split("\n")
             if f"## {version}" not in lines:
               return ""
             start = lines.index(f"## {version}") + 1
             end = next((i for i in range(start, len(lines)) if lines[i].startswith("## ")), len(lines))
+            section = lines[start:end]
+            hl_start = next((i for i, l in enumerate(section) if l.strip() == "### Highlights"), -1)
+            if hl_start >= 0:
+              hl_end = next((i for i in range(hl_start + 1, len(section)) if section[i].startswith("### ")), len(section))
+              section = section[hl_start:hl_end]
             out = []
-            for line in lines[start:end]:
+            for line in section:
               # Join wrapped lines, as scripts/changelog.mjs does: GitHub shows each newline as a break.
               starts_block = not line.strip() or re.match(r"\s*([-*] |\d+\. |#)", line)
               if starts_block or not out or not out[-1].strip() or out[-1].startswith("#"):
@@ -354,29 +358,26 @@ jobs:
           )
           rev_range = f"{prev_tag}..{tag}" if prev_tag else tag
           raw_log = git("log", "--no-merges", "--format=%h\t%s", rev_range)
-          commits = []
-          for line in raw_log.splitlines():
-            if not line:
-              continue
-            sha, subj = line.split("\t", 1)
-            if subj == f"release: {tag}":
-              continue
-            commits.append(f"- `{sha}` {subj}")
-          shown = commits[:MAX_COMMITS]
-          noun = "commit" if len(commits) == 1 else "commits"
-          summary = (
-            f"Latest {len(shown)} of {len(commits)} commits"
-            if len(shown) < len(commits)
-            else f"{len(commits)} {noun}"
+          commit_count = sum(
+            1 for line in raw_log.splitlines()
+            if line and line.split("\t", 1)[1] != f"release: {tag}"
           )
+          noun = "commit" if commit_count == 1 else "commits"
 
           compare_url = (
             f"https://github.com/{repo}/compare/{prev_tag}...{tag}"
             if prev_tag
             else f"https://github.com/{repo}/commits/{tag}"
           )
+          anchor = re.sub(r"[^a-z0-9-]", "", tag.lower())
+          detailed_url = f"https://github.com/{repo}/blob/{tag}/CHANGELOG.md#{anchor}"
+          changelog_link = (
+            f"[{commit_count:,} {noun}]({compare_url})"
+            if commit_count > 0
+            else f"[commits]({compare_url})"
+          )
           sections = [
-            f"**Quire {tag}**: Local-first craft bookbinding studio for EPUB typesetting and Folio, Quarto, Octavo & Sextodecimo signature imposition.",
+            f"**Quire {tag}**: Local-first craft bookbinding studio for manuscript typesetting and Folio, Quarto, Octavo & Sextodecimo signature imposition.",
             "",
             f"- **Browser app (offline PWA):** {homepage}/download",
             f"- **Open Studio directly:** {homepage}/studio",
@@ -387,23 +388,13 @@ jobs:
             "",
             "> **First-run notes (unsigned community builds):** On macOS, open `Quire.app` once, then allow it under *System Settings -> Privacy & Security -> Open Anyway*. On Windows SmartScreen, click **More info -> Run anyway**. On Linux, extract the tarball and run `./quire` (requires glibc 2.39+ / Ubuntu 24.04 or newer). Verify your download against `SHA256SUMS.txt` (`sha256sum --ignore-missing -c SHA256SUMS.txt` on Linux, `shasum -a 256` on macOS, or `Get-FileHash` on Windows).",
             "",
-            f"**Full changelog:** {compare_url}",
-            "",
-            "<details>",
-            f"<summary>{summary}</summary>",
-            "",
-            *(shown or ["- Initial release."]),
-            "",
-            "</details>",
+            f"**Full changelog:** {changelog_link} · [detailed notes]({detailed_url})",
             "",
           ]
           body = "\n".join(sections)
           if len(body) > MAX_BODY_CHARS:
             tail = f"\n\nThese notes were cut to fit GitHub. Full changelog: {compare_url}\n"
-            body = body[: MAX_BODY_CHARS - len(tail) - len("\n</details>")].rsplit("\n", 1)[0]
-            if body.count("<details>") > body.count("</details>"):
-              body += "\n</details>"
-            body += tail
+            body = body[: MAX_BODY_CHARS - len(tail)].rsplit("\n", 1)[0] + tail
           with open(body_path, "w", encoding="utf-8") as f:
             f.write(body)
           PY

@@ -35,6 +35,36 @@ test('wrapped lines are joined in the notes and kept in the file', () => {
   assert.equal(text, file.replace('## Unreleased', '## 2026.12.20'));
 });
 
+test('highlights feed the release tag while full subsections remain in CHANGELOG.md', () => {
+  const file = [
+    '# Changelog',
+    '',
+    '## Unreleased',
+    '',
+    '### Highlights',
+    '',
+    '- **Fast:** Runs',
+    '  faster.',
+    '',
+    '### Details',
+    '',
+    '- Granular engineering detail.',
+    '',
+    '## 2026.12.20',
+    '',
+    '- Earlier.',
+    '',
+  ].join('\n');
+  const { text, notes } = stampChangelog(file, '2026.12.24');
+  assert.equal(text, file.replace('## Unreleased', '## 2026.12.24'));
+  assert.equal(notes, '### Highlights\n\n- **Fast:** Runs faster.');
+});
+
+test('an empty Highlights subsection is refused', () => {
+  const file = '## Unreleased\n\n### Highlights\n\n### Details\n\n- Something.\n';
+  assert.throws(() => stampChangelog(file, '2026.12.24'), /### Highlights.*empty/);
+});
+
 test('git keeps the headings of the notes in the tag body that release.yml reads', () => {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'quire-changelog-'));
   const git = (...args) =>
