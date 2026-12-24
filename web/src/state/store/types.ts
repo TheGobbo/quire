@@ -1041,8 +1041,12 @@ export interface StudioRuntime {
   toastPaused: boolean;
   problemSeq: number;
   shelf: Shelf | null;
+  /** Monotonic counter bumped whenever structure is marked unknown or a project transitions. */
+  structureReadEpoch: number;
   /** Project generation whose live structure/asset size is unknown after a failed follow-up read. */
   structureUnknownGen: number | null;
+  /** `structureReadEpoch` at which live structure was last marked unknown. */
+  structureUnknownEpoch: number;
   /** True when the latest browser autosave failed with `full`; clears once saved or project changes. */
   draftBlockedByFull: boolean;
   /** True after a peer Browser Storage entry was deleted while full, prompting autosave on dialog close. */

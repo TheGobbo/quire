@@ -6823,6 +6823,125 @@ describe('createStudioStore (boot concurrency & PDF fetch elision)', () => {
           handle.dispose();
         }
       }
+
+      // 9. Out-of-order `loadMoreTreeNodes` / `loadAllTreeNodes` replies that began before a
+      //    mutation whose own `inspectStructure` failed must NOT clear unknown structure state or
+      //    schedule an oversized native recovery draft; a fresh post-failure read DOES clear it.
+      for (const action of ['loadMoreTreeNodes', 'loadAllTreeNodes'] as const) {
+        const { browserDraftStore } = browserStorage(`native-stale-${action}`);
+        const saved = vi.spyOn(browserDraftStore, 'save');
+        const exported = vi.fn(async () => new Uint8Array([36]));
+        const initial = makeEpubReport({
+          title: 'Paginated Book',
+          asset_bytes: 2 * MIB,
+          state_version: 10,
+          undo_depth: 1,
+          tree_truncated: true,
+          total_nodes: 500,
+        });
+        const expandedStale = makeEpubReport({
+          title: 'Paginated Book',
+          asset_bytes: 2 * MIB,
+          state_version: 10,
+          undo_depth: 1,
+          tree_truncated: false,
+          total_nodes: 500,
+        });
+        const freshAfterShrink = makeEpubReport({
+          title: 'Paginated Book',
+          asset_bytes: 3 * MIB,
+          state_version: 11,
+          undo_depth: 2,
+          tree_truncated: true,
+          total_nodes: 500,
+        });
+
+        let releaseStaleRead: ((report: StructureReport) => void) | null = null;
+        let inspectCall = 0;
+        const client = createShelfClient({
+          importManuscript: async () => initial,
+          replaceBookAsset: async () => ({
+            role: 'illustration',
+            asset_id: 'fig.png',
+            mime: 'image/png',
+            size_bytes: 36 * MIB,
+            width_px: 100,
+            height_px: 100,
+            placement: 'inline',
+            grayscale: false,
+            contrast: 1,
+            brightness: 0,
+            width_percent: 85,
+            cap_to_natural_size: true,
+            rotation: 'deg0',
+            alignment: 'center',
+            plate_fit: 'margins',
+            zoom: 1,
+            offset_x: 0,
+            offset_y: 0,
+            effective_dpi: 300,
+            severity: 'ok',
+          }),
+          inspectStructure: async () => {
+            inspectCall += 1;
+            if (inspectCall === 1) {
+              return new Promise<StructureReport>((resolve) => {
+                releaseStaleRead = resolve;
+              });
+            }
+            if (inspectCall === 2) {
+              throw new QuireError('read lost', 'internal');
+            }
+            return freshAfterShrink;
+          },
+          exportProjectArchive: exported,
+        });
+        client.info.capabilities.draftRecovery = true;
+        const handle = createStudioStore({
+          createClient: async () => client,
+          browserDraftStore,
+          localStorage: null,
+          sessionStorage: null,
+          triggerDownload: vi.fn(),
+        });
+        try {
+          const state = () => handle.store.getState();
+          await state().connectClient();
+          await state().importManuscript(makeFile('paged.epub', [1]));
+          await vi.advanceTimersByTimeAsync(2000);
+          saved.mockClear();
+          exported.mockClear();
+
+          // Start tree pagination while at v10 (2 MiB) and hold its reply in flight.
+          const staleReadPromise = state()[action]();
+          await Promise.resolve();
+          expect(releaseStaleRead).not.toBeNull();
+
+          // Replace artwork (now 36 MiB on engine) and fail its v11 structure inspection.
+          await state().replaceBookAsset('fig.png', makeFile('huge.png', [1]));
+          await vi.advanceTimersByTimeAsync(3000);
+          expect(exported).not.toHaveBeenCalled();
+          expect(saved).not.toHaveBeenCalled();
+
+          // Deliver the pre-mutation v10 pagination reply: tree expansion still applies,
+          // but unknown structure state MUST remain set so zero recovery export occurs.
+          releaseStaleRead!(expandedStale);
+          await staleReadPromise;
+          expect(state().structure?.tree_truncated).toBe(false);
+          await vi.advanceTimersByTimeAsync(10000);
+          expect(exported, `${action}: stale pre-mutation reply must not trigger native recovery`).not.toHaveBeenCalled();
+          expect(saved, `${action}: stale pre-mutation reply must not save native recovery`).not.toHaveBeenCalled();
+
+          // A fresh post-failure read (started after markStructureUnknown) DOES clear unknown state
+          // and resumes recovery for a verified sub-32 MiB report.
+          await state().loadMoreTreeNodes();
+          await vi.advanceTimersByTimeAsync(3000);
+          expect(exported, `${action}: fresh post-failure read must resume native recovery`).toHaveBeenCalledTimes(1);
+          expect(saved, `${action}: fresh post-failure read must save native recovery`).toHaveBeenCalledTimes(1);
+        } finally {
+          handle.dispose();
+        }
+      }
     } finally {
       vi.useRealTimers();
     }

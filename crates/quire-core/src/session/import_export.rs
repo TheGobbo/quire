@@ -968,8 +968,10 @@ impl QuireSession {
         let (filtered_custom, custom_bytes) =
             archive_files(archive_artwork(project, &project.volumes), false);
 
-        // O(1) upper-bound fast path before any font fallback scan or JSON serialization:
-        // bound binary size and framing using all library + candidate archive fonts.
+        // Fast upper-bound admission check (linear in entries and manuscript nodes, avoiding
+        // script-fallback font scanning and full manuscript JSON serialization): bound binary
+        // payloads, ZIP framing, and `project.json` manifest size across all library and
+        // candidate archive fonts.
         let book_bytes = project.work().map_or_else(
             || project.source_pdf_bytes().map_or(0, <[u8]>::len),
             |w| w.assets.total_bytes(),
@@ -986,35 +988,43 @@ impl QuireSession {
         let worst_binary = book_bytes
             .saturating_add(custom_bytes)
             .saturating_add(max_font_bytes);
-        let mut worst_fonts = AssetStore::default();
-        if !project.is_pdf() {
-            for name in self.user_fonts.keys() {
-                worst_fonts.items.insert(
-                    AssetId(name.clone()),
-                    Asset::new("application/octet-stream", Vec::new()),
-                );
-            }
-            for entries in Self::book_font_tiers_from(candidate_archive_fonts).into_values() {
-                for (name, _) in entries {
-                    worst_fonts.items.insert(
-                        AssetId(name.to_owned()),
-                        Asset::new("application/octet-stream", Vec::new()),
-                    );
-                }
-            }
-        }
-        let work_ref = project.work();
-        let worst_framing = work_ref.map_or(0, |w| {
-            crate::archive::estimate_zip_framing_bytes(
-                project.source_pdf_bytes().is_some(),
-                w,
-                &filtered_custom,
-                &worst_fonts,
-                max_total > 2 * 1024 * 1024 * 1024,
-            )
-        });
+        let candidate_tiers = if project.is_pdf() {
+            BTreeMap::new()
+        } else {
+            Self::book_font_tiers_from(candidate_archive_fonts)
+        };
+        let candidate_font_meta = || {
+            self.user_fonts
+                .iter()
+                .filter(|_| !project.is_pdf())
+                .map(|(name, entry)| (name.as_str(), entry.mime.as_str()))
+                .chain(
+                    candidate_tiers
+                        .values()
+                        .flatten()
+                        .map(|&(name, entry)| (name, entry.mime.as_str())),
+                )
+        };
+        let worst_framing = crate::archive::estimate_project_zip_framing_upper_bound(
+            project,
+            &filtered_custom,
+            candidate_font_meta().map(|(name, _)| name),
+            48,
+            max_total > 2 * 1024 * 1024 * 1024,
+        );
+        let worst_font_manifest =
+            crate::archive::estimate_candidate_fonts_manifest_upper_bound(candidate_font_meta());
+        let empty_fonts = AssetStore::default();
+        let worst_manifest = crate::archive::estimate_project_manifest_upper_bound(
+            project,
+            &filtered_custom,
+            &empty_fonts,
+            worst_font_manifest,
+            exclusions,
+        );
         if worst_framing <= crate::policy::ARCHIVE_CONTAINER_OVERHEAD_BYTES
-            && worst_binary.saturating_add(MAX_ARCHIVE_ENTRY_BYTES) <= max_total
+            && worst_manifest <= MAX_ARCHIVE_ENTRY_BYTES
+            && worst_binary.saturating_add(worst_manifest) <= max_total
         {
             return Ok(());
         }
@@ -1146,7 +1156,7 @@ impl QuireSession {
         // other across the single-face/collection boundary).
         let mut user_stage = FontShadowState::default();
         let mut seen_digests: HashSet<String> = HashSet::new();
-        for (filename, archive_name, entry) in self.active_library_fonts() {
+        for (filename, archive_name, entry) in self.active_library_fonts_for(archive_fonts) {
             let variants = entry.parsed.face_variants();
             let has_active_ref = variants.iter().any(|(fam, variant, is_var)| {
                 ref_families.contains(fam) && !committed.is_shadowed(fam, *variant, *is_var)

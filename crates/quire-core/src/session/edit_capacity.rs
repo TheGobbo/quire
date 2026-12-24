@@ -229,12 +229,14 @@ fn block_capacity_includes_escaped_text_markup_and_alignment() {
 /// Fill an unchanged field outside the undo snapshot so tests exercise the real
 /// wire limit without holding extra full copies of the manuscript or an archive.
 fn fill_manifest(s: &mut QuireSession) {
-    s.project_mut()
-        .unwrap()
-        .work_mut()
-        .unwrap()
-        .import_warnings
-        .push(String::new());
+    let work = s.project_mut().unwrap().work_mut().unwrap();
+    work.import_warnings.push(String::new());
+    if work.structured_import_warnings.is_empty() {
+        // Keep the fixture in current-format shape so reopening it does not trigger the
+        // legacy warning backfill and double the 64 MiB padding string.
+        work.structured_import_warnings
+            .push(crate::diagnostics::StructuredWarning::general(String::new()));
+    }
     let available = MAX_ARCHIVE_ENTRY_BYTES - manifest_size(s) as usize;
     *s.project_mut()
         .unwrap()
@@ -1283,4 +1285,145 @@ fn typst_exports_exclude_disabled_bytes_without_stripping_active_variants_or_boo
             }
         }
     }
+}
+
+#[test]
+fn candidate_admission_uses_candidate_font_aliases_not_outgoing_book_aliases() {
+    let font_bytes = bundled_font_bytes("Regular");
+    let short_name = "a.ttf";
+    let long_name = "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz.ttf";
+    assert_eq!(long_name.len() - short_name.len(), 54);
+
+    // 1. Build a candidate .quire with NO embedded fonts and measure its exact archive budget
+    //    when paired with the library's long alias.
+    let mut base_project = illustrated_project();
+    base_project.work_mut().unwrap().metadata.title = "Incoming".into();
+    let mut builder = session(&base_project);
+    let candidate_no_fonts_archive = builder.export_project_archive().unwrap();
+
+    let mut measure_long = QuireSession::new();
+    measure_long.add_user_font_bytes(long_name, font_bytes.clone());
+    measure_long
+        .load_project_archive(&candidate_no_fonts_archive)
+        .unwrap();
+    let cap_long = measure_long.edit_archive_capacity().unwrap();
+    let exact_long_total =
+        (crate::policy::runtime_max_archive_total_bytes() as i64 - cap_long.archive_left) as usize;
+
+    // Open an outgoing book whose embedded font carries the shorter alias `a.ttf`, while the
+    // session library carries the identical bytes under `long_name`. Switching to the candidate
+    // (which has no embedded fonts) MUST price the candidate with `long_name`, never `a.ttf`.
+    let mut outgoing = QuireSession::new();
+    let mut outgoing_proj = illustrated_project();
+    outgoing_proj.work_mut().unwrap().metadata.title = "Outgoing".into();
+    outgoing.add_user_font_bytes(short_name, font_bytes.clone());
+    outgoing.replace_project(outgoing_proj, AssetStore::default());
+    let outgoing_archive = outgoing.export_project_archive().unwrap();
+
+    let mut switch_reject = QuireSession::new();
+    switch_reject.add_user_font_bytes(long_name, font_bytes.clone());
+    switch_reject
+        .load_project_archive(&outgoing_archive)
+        .unwrap();
+    switch_reject.archive_total_limit_bytes = exact_long_total - 1;
+    let err = switch_reject
+        .load_project_archive(&candidate_no_fonts_archive)
+        .expect_err("candidate 1 byte over limit under its own long alias must be rejected");
+    assert_eq!(err.reason(), Some(ErrorReason::ArchiveSizeLimit));
+    assert_eq!(
+        switch_reject.inspect_structure(0, 10).unwrap().title,
+        "Outgoing"
+    );
+
+    let mut switch_accept = QuireSession::new();
+    switch_accept.add_user_font_bytes(long_name, font_bytes.clone());
+    switch_accept
+        .load_project_archive(&outgoing_archive)
+        .unwrap();
+    switch_accept.archive_total_limit_bytes = exact_long_total;
+    switch_accept
+        .load_project_archive(&candidate_no_fonts_archive)
+        .expect("exact-fit candidate under its own long alias must be admitted");
+    switch_accept
+        .export_project_archive()
+        .expect("every admitted candidate must export immediately");
+
+    // 2. Reverse direction: a freshly exported .quire with embedded `a.ttf` MUST reopen at its
+    //    exact-fit budget even when the fresh session's library stores the same bytes under the
+    //    54-byte-longer alias `long_name`.
+    let mut measure_short = QuireSession::new();
+    measure_short
+        .load_project_archive(&outgoing_archive)
+        .unwrap();
+    let cap_short = measure_short.edit_archive_capacity().unwrap();
+    let exact_short_total =
+        (crate::policy::runtime_max_archive_total_bytes() as i64 - cap_short.archive_left) as usize;
+    assert_eq!(exact_long_total - exact_short_total, 54);
+
+    let mut reopen_fit = QuireSession::new();
+    reopen_fit.add_user_font_bytes(long_name, font_bytes.clone());
+    reopen_fit.archive_total_limit_bytes = exact_short_total;
+    reopen_fit
+        .load_project_archive(&outgoing_archive)
+        .expect("embedded shorter alias must be preserved during fresh-session admission");
+    reopen_fit
+        .export_project_archive()
+        .expect("reopened exact-fit embedded-alias archive must export immediately");
+
+    let mut reopen_over = QuireSession::new();
+    reopen_over.add_user_font_bytes(long_name, font_bytes);
+    reopen_over.archive_total_limit_bytes = exact_short_total - 1;
+    let err = reopen_over
+        .load_project_archive(&outgoing_archive)
+        .expect_err("1 byte below embedded-alias exact fit must be rejected");
+    assert_eq!(err.reason(), Some(ErrorReason::ArchiveSizeLimit));
+}
+
+#[test]
+fn candidate_admission_enforces_manifest_entry_cap_with_active_library_fonts() {
+    let make_proj = |pad_len: usize| {
+        let mut work = Work::default();
+        work.metadata.title = "Near Cap Manifest".into();
+        work.assets.insert("tiny.png", "image/png", vec![0u8; 4096]);
+        work.tree = vec![LiteraryNode {
+            id: NodeId(1),
+            kind: NodeKind::Chapter,
+            title: "Chapter 1".into(),
+            blocks: vec![Block::paragraph(vec![Inline::Text("a".repeat(pad_len))])],
+            children: vec![],
+        }];
+        Project::from_work(work)
+    };
+
+    let base_proj = make_proj(0);
+    let mut base_session = session(&base_proj);
+    let base_manifest = manifest_size(&mut base_session) as usize;
+    let exact_minus_one_pad = MAX_ARCHIVE_ENTRY_BYTES - 1 - base_manifest;
+
+    let mut near_cap_session = session(&make_proj(exact_minus_one_pad));
+    assert_eq!(
+        manifest_size(&mut near_cap_session) as usize,
+        MAX_ARCHIVE_ENTRY_BYTES - 1
+    );
+    let near_cap_archive = near_cap_session.export_project_archive().unwrap();
+
+    // Without library fonts, the 67,108,863-byte manifest opens and exports cleanly.
+    let mut clean_session = QuireSession::new();
+    clean_session
+        .load_project_archive(&near_cap_archive)
+        .expect("64 MiB - 1 manifest without library fonts must open");
+    clean_session
+        .export_project_archive()
+        .expect("64 MiB - 1 manifest without library fonts must export");
+
+    // With an active library font in the configured family, adding `custom_fonts` metadata
+    // pushes `project.json` past 64 MiB even though total archive bytes stay tiny (~400 KiB).
+    // Admission must reject it up front instead of opening an unexportable project.
+    let mut font_session = QuireSession::new();
+    font_session.add_user_font_bytes("LiberationSerif-Regular.ttf", bundled_font_bytes("Regular"));
+    let err = font_session
+        .load_project_archive(&near_cap_archive)
+        .expect_err("library font pushing manifest past 64 MiB must be rejected at admission");
+    assert_eq!(err.reason(), Some(ErrorReason::ArchiveSizeLimit));
+    assert!(font_session.project().is_err());
 }

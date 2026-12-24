@@ -997,10 +997,14 @@ fn read_bounded<R: Read>(
 
 /// Exact byte length of `encode_asset_key(id)` without allocating a String.
 fn encoded_asset_key_len(id: &AssetId) -> usize {
-    if id.0.is_empty() {
+    encoded_asset_key_str_len(&id.0)
+}
+
+pub(crate) fn encoded_asset_key_str_len(raw: &str) -> usize {
+    if raw.is_empty() {
         return "%empty".len();
     }
-    id.0.bytes()
+    raw.bytes()
         .map(|b| {
             if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_') {
                 1usize
@@ -1027,6 +1031,10 @@ const fn zip_entry_framing_upper_bound(name_len: usize, large_file: bool) -> usi
 /// `EditCapacity::changed` and `export_project_archive_to_writer_with_limit` agree to the byte.
 const MAX_MANIFEST_DEFLATE_SLACK: usize = (MAX_ARCHIVE_ENTRY_BYTES / 1024) + 64;
 
+/// Maximum extra raw/encoded bytes added to a font filename by `escape_rank_zero_font_name`,
+/// `with_supplemental_rank`, and `unique_archive_font_name` (`~sys4294967295-` + `_4294967295`).
+const MAX_FONT_NAME_EXPANSION_BYTES: usize = 48;
+
 /// Conservative upper bound on total ZIP container overhead (all headers, central directory,
 /// EOCD/ZIP64 trailers, and worst-case Deflate expansion on `project.json`) for a `.quire` export.
 pub(crate) fn estimate_zip_framing_bytes(
@@ -1034,6 +1042,44 @@ pub(crate) fn estimate_zip_framing_bytes(
     work: &Work,
     custom_assets: &AssetStore,
     custom_fonts: &AssetStore,
+    use_zip64: bool,
+) -> usize {
+    estimate_zip_framing_bytes_for_font_names(
+        has_source_pdf,
+        work,
+        custom_assets,
+        custom_fonts.items.keys().map(|id| id.0.as_str()),
+        0,
+        use_zip64,
+    )
+}
+
+/// Streaming framing bound that accepts candidate font names directly without building a
+/// temporary `AssetStore`. `per_font_name_margin` reserves worst-case rank/collision suffixes.
+pub(crate) fn estimate_project_zip_framing_upper_bound<'a>(
+    project: &Project,
+    custom_assets: &AssetStore,
+    font_names: impl IntoIterator<Item = &'a str>,
+    per_font_name_margin: usize,
+    use_zip64: bool,
+) -> usize {
+    let work = archive_work(project);
+    estimate_zip_framing_bytes_for_font_names(
+        project.source_pdf_bytes().is_some(),
+        &work,
+        custom_assets,
+        font_names,
+        per_font_name_margin,
+        use_zip64,
+    )
+}
+
+fn estimate_zip_framing_bytes_for_font_names<'a>(
+    has_source_pdf: bool,
+    work: &Work,
+    custom_assets: &AssetStore,
+    font_names: impl IntoIterator<Item = &'a str>,
+    per_font_name_margin: usize,
     use_zip64: bool,
 ) -> usize {
     // EOCD (22) + optional ZIP64 EOCD (56) + locator (20) + margin.
@@ -1055,20 +1101,281 @@ pub(crate) fn estimate_zip_framing_bytes(
             .saturating_add(encoded_asset_key_len(id));
         total = total.saturating_add(zip_entry_framing_upper_bound(name_len, use_zip64));
     }
-    for id in custom_fonts.items.keys() {
+    for name in font_names {
         let name_len = "custom_fonts/"
             .len()
-            .saturating_add(encoded_asset_key_len(id));
+            .saturating_add(encoded_asset_key_str_len(name))
+            .saturating_add(per_font_name_margin);
         total = total.saturating_add(zip_entry_framing_upper_bound(name_len, use_zip64));
     }
     total
 }
 
+/// Guaranteed upper bound on the `serde_json` serialized byte length of any UTF-8 string.
+#[inline]
+fn json_string_bytes_upper_bound(s: &str) -> usize {
+    let extra: usize = s
+        .bytes()
+        .map(|b| {
+            if b < 0x20 {
+                5usize
+            } else if b == b'"' || b == b'\\' {
+                1usize
+            } else {
+                0usize
+            }
+        })
+        .sum();
+    2usize.saturating_add(s.len()).saturating_add(extra)
+}
+
+fn asset_store_json_upper_bound(store: &AssetStore) -> usize {
+    let mut total = 32usize;
+    if let Some(cover) = &store.cover {
+        total = total.saturating_add(json_string_bytes_upper_bound(&cover.0));
+    }
+    for (id, asset) in &store.items {
+        total = total
+            .saturating_add(16)
+            .saturating_add(json_string_bytes_upper_bound(&id.0))
+            .saturating_add(json_string_bytes_upper_bound(&asset.mime));
+    }
+    total
+}
+
+/// Conservative upper bound on the serialized `custom_fonts` JSON contribution for candidate
+/// `(name, mime)` pairs before font selection/deduplication runs.
+pub(crate) fn estimate_candidate_fonts_manifest_upper_bound<'a>(
+    fonts: impl IntoIterator<Item = (&'a str, &'a str)>,
+) -> usize {
+    let mut count = 0usize;
+    let mut total = 0usize;
+    for (name, mime) in fonts {
+        count += 1;
+        total = total
+            .saturating_add(16)
+            .saturating_add(json_string_bytes_upper_bound(name))
+            .saturating_add(MAX_FONT_NAME_EXPANSION_BYTES)
+            .saturating_add(json_string_bytes_upper_bound(mime).max(40));
+    }
+    if count == 0 {
+        0
+    } else {
+        total.saturating_add(64)
+    }
+}
+
+fn inline_json_upper_bound(inline: &crate::model::Inline) -> usize {
+    use crate::model::Inline;
+    match inline {
+        Inline::Text(s) => 32usize.saturating_add(json_string_bytes_upper_bound(s)),
+        Inline::Superscript(s) | Inline::Subscript(s) => {
+            40usize.saturating_add(json_string_bytes_upper_bound(s))
+        }
+        Inline::Ruby { base, annotation } => 64usize
+            .saturating_add(json_string_bytes_upper_bound(base))
+            .saturating_add(json_string_bytes_upper_bound(annotation)),
+        Inline::Emphasis(children) | Inline::Strong(children) | Inline::Footnote(children) => {
+            children.iter().fold(40usize, |acc, c| {
+                acc.saturating_add(inline_json_upper_bound(c))
+            })
+        }
+        Inline::LineBreak => 32,
+    }
+}
+
+fn block_json_upper_bound(block: &crate::model::Block) -> usize {
+    use crate::model::Block;
+    match block {
+        Block::Paragraph { content, align: _ } => content.iter().fold(72usize, |acc, c| {
+            acc.saturating_add(inline_json_upper_bound(c))
+        }),
+        Block::Heading {
+            level: _,
+            content,
+            align: _,
+        } => content.iter().fold(84usize, |acc, c| {
+            acc.saturating_add(inline_json_upper_bound(c))
+        }),
+        Block::SceneBreak => 32,
+        Block::BlockQuote(blocks) => blocks.iter().fold(44usize, |acc, b| {
+            acc.saturating_add(block_json_upper_bound(b))
+        }),
+        Block::List {
+            ordered: _,
+            items,
+            start: _,
+            list_style: _,
+        } => items.iter().fold(128usize, |acc, item| {
+            item.iter().fold(acc.saturating_add(4), |a, c| {
+                a.saturating_add(inline_json_upper_bound(c))
+            })
+        }),
+        Block::Table { headers, rows } => {
+            let hdr = headers.iter().fold(64usize, |acc, cell| {
+                cell.iter().fold(acc.saturating_add(4), |a, c| {
+                    a.saturating_add(inline_json_upper_bound(c))
+                })
+            });
+            rows.iter().fold(hdr, |acc, row| {
+                row.iter().fold(acc.saturating_add(4), |r, cell| {
+                    cell.iter().fold(r.saturating_add(4), |a, c| {
+                        a.saturating_add(inline_json_upper_bound(c))
+                    })
+                })
+            })
+        }
+        Block::Image {
+            asset_id,
+            alt,
+            caption,
+        } => 84usize
+            .saturating_add(json_string_bytes_upper_bound(&asset_id.0))
+            .saturating_add(json_string_bytes_upper_bound(alt))
+            .saturating_add(caption.as_deref().map_or(4, json_string_bytes_upper_bound)),
+        Block::Preformatted { content, language } => content.iter().fold(
+            80usize.saturating_add(language.as_deref().map_or(0, json_string_bytes_upper_bound)),
+            |acc, c| acc.saturating_add(inline_json_upper_bound(c)),
+        ),
+    }
+}
+
+fn node_json_upper_bound(node: &crate::model::LiteraryNode) -> usize {
+    let crate::model::LiteraryNode {
+        id: _,
+        kind: _,
+        title,
+        blocks,
+        children,
+    } = node;
+    let total = 112usize.saturating_add(json_string_bytes_upper_bound(title));
+    let total = blocks.iter().fold(total, |acc, b| {
+        acc.saturating_add(block_json_upper_bound(b))
+    });
+    children
+        .iter()
+        .fold(total, |acc, c| acc.saturating_add(node_json_upper_bound(c)))
+}
+
+fn work_json_upper_bound(work: &Work) -> usize {
+    #[derive(Serialize)]
+    struct WorkNonTreeShell<'a> {
+        metadata: &'a WorkMetadata,
+        tree: &'static [crate::model::LiteraryNode],
+        assets: &'a AssetStore,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        source_format: Option<crate::model::SourceFormat>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        source_page_direction: Option<crate::model::PageDirection>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        source_writing_mode: Option<crate::model::SourceWritingMode>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        detected_language: &'a Option<String>,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        import_warnings: &'a Vec<String>,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        structured_import_warnings: &'a Vec<StructuredWarning>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        next_node_id: Option<u32>,
+        #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+        replaced_asset_ids: &'a BTreeSet<AssetId>,
+        #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+        replaced_asset_source_hashes: &'a BTreeMap<AssetId, String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        structure_decision: &'a Option<Box<crate::importer::StructureDecision>>,
+    }
+
+    let Work {
+        metadata,
+        tree,
+        assets,
+        source_format,
+        source_page_direction,
+        source_writing_mode,
+        detected_language,
+        import_warnings,
+        structured_import_warnings,
+        next_node_id,
+        replaced_asset_ids,
+        replaced_asset_source_hashes,
+        structure_decision,
+    } = work;
+
+    let empty_assets = AssetStore::default();
+    let shell = WorkNonTreeShell {
+        metadata,
+        tree: &[],
+        assets: &empty_assets,
+        source_format: *source_format,
+        source_page_direction: *source_page_direction,
+        source_writing_mode: *source_writing_mode,
+        detected_language,
+        import_warnings,
+        structured_import_warnings,
+        next_node_id: *next_node_id,
+        replaced_asset_ids,
+        replaced_asset_source_hashes,
+        structure_decision,
+    };
+    let shell_bytes = json_bytes(&shell).max(0) as usize;
+    let tree_bytes = tree.iter().fold(0usize, |acc, node| {
+        acc.saturating_add(node_json_upper_bound(node))
+    });
+    let assets_bytes = asset_store_json_upper_bound(assets);
+    shell_bytes
+        .saturating_add(tree_bytes)
+        .saturating_add(assets_bytes)
+}
+
+/// Guaranteed upper bound on the serialized `project.json` byte length for an `ExportManifest`
+/// without serializing `work.tree` or `work.assets`.
+pub(crate) fn estimate_project_manifest_upper_bound(
+    project: &Project,
+    custom_assets: &AssetStore,
+    custom_fonts: &AssetStore,
+    extra_fonts_json_upper: usize,
+    exclusions: &ChapterExclusions,
+) -> usize {
+    let work = archive_work(project);
+    estimate_manifest_bytes_upper_bound(
+        project,
+        &work,
+        custom_assets,
+        custom_fonts,
+        extra_fonts_json_upper,
+        exclusions,
+    )
+}
+
+fn estimate_manifest_bytes_upper_bound(
+    project: &Project,
+    work: &Work,
+    custom_assets: &AssetStore,
+    custom_fonts: &AssetStore,
+    extra_fonts_json_upper: usize,
+    exclusions: &ChapterExclusions,
+) -> usize {
+    let empty_work = Work::default();
+    let shell = ExportManifest::new(
+        project,
+        &empty_work,
+        custom_assets,
+        custom_fonts,
+        exclusions,
+    );
+    let shell_without_work = (json_bytes(&shell) - empty_work_json_bytes()).max(0) as usize;
+    shell_without_work
+        .saturating_add(work_json_upper_bound(work))
+        .saturating_add(extra_fonts_json_upper)
+}
+
 /// Enforces the shared container-admission invariant across import, load, append, replace-source,
-/// incremental edit, and export: whenever ZIP framing exceeds `ARCHIVE_CONTAINER_OVERHEAD_BYTES`
-/// (32 MiB), exact serialized manifest + binary payloads + framing must stay within
-/// `max_total + ARCHIVE_CONTAINER_OVERHEAD_BYTES` so no admitted project can fail initial export.
-/// For ordinary books (framing <= 32 MiB), returns `Ok(())` in O(entries) with zero JSON work.
+/// incremental edit, and export: exact serialized `project.json` must stay within
+/// `MAX_ARCHIVE_ENTRY_BYTES` (64 MiB), and manifest + binary payloads + any ZIP framing above
+/// `ARCHIVE_CONTAINER_OVERHEAD_BYTES` (32 MiB) must stay within `max_total`, so no admitted
+/// project can fail initial export. When ZIP framing is at most 32 MiB and a conservative
+/// O(entries + nodes) upper bound on `project.json` plus binary payloads stays within both
+/// limits, returns `Ok(())` without serializing the manuscript tree.
 pub(crate) fn check_project_container_fit(
     project: &Project,
     custom_assets: &AssetStore,
@@ -1092,7 +1399,18 @@ pub(crate) fn check_project_container_fit(
         .total_bytes()
         .saturating_add(extra_bytes)
         .saturating_add(project.source_pdf_bytes().map_or(0, <[u8]>::len));
-    if framing_excess == 0 && binary_total.saturating_add(MAX_ARCHIVE_ENTRY_BYTES) <= max_total {
+    let manifest_upper = estimate_manifest_bytes_upper_bound(
+        project,
+        &work,
+        custom_assets,
+        custom_fonts,
+        0,
+        exclusions,
+    );
+    if framing_excess == 0
+        && manifest_upper <= MAX_ARCHIVE_ENTRY_BYTES
+        && binary_total.saturating_add(manifest_upper) <= max_total
+    {
         return Ok(());
     }
     let (cap, _) = EditCapacity::project_with_work_bytes_and_limit(
@@ -2194,5 +2512,207 @@ mod tests {
                 .is_err()
             );
         }
+    }
+
+    #[test]
+    fn manifest_upper_bound_covers_all_work_variants_and_escapes() {
+        use crate::model::{
+            ChapterExclusions, ImageSpec, OrderedListStyle, SourceFormat, SourceWritingMode,
+            TextAlign,
+        };
+
+        let tricky = "quote \" slash \\ ctrl \u{0000}\u{0007}\u{001f}\n\t\r CJK 日本語 📚";
+        let mut work = Work::default();
+        work.metadata.title = tricky.to_owned();
+        work.metadata.authors = vec![tricky.to_owned()];
+        work.metadata.language = Some("ja".to_owned());
+        work.metadata.identifier = Some("urn:uuid:test".to_owned());
+        work.source_format = Some(SourceFormat::Epub);
+        work.source_page_direction = Some(PageDirection::Rtl);
+        work.source_writing_mode = Some(SourceWritingMode::VerticalRl);
+        work.detected_language = Some("ja".to_owned());
+        work.import_warnings = vec![tricky.to_owned()];
+        work.next_node_id = Some(99);
+        let img_id = work
+            .assets
+            .insert("img/\"\\a.png", "image/png", vec![1u8; 8]);
+        work.assets.cover = Some(img_id.clone());
+        work.replaced_asset_ids.insert(img_id.clone());
+        work.replaced_asset_source_hashes
+            .insert(img_id.clone(), "0".repeat(64));
+
+        let rich_inlines = vec![
+            Inline::Text(tricky.to_owned()),
+            Inline::Superscript(tricky.to_owned()),
+            Inline::Subscript(tricky.to_owned()),
+            Inline::Ruby {
+                base: tricky.to_owned(),
+                annotation: tricky.to_owned(),
+            },
+            Inline::Emphasis(vec![Inline::Strong(vec![Inline::Footnote(vec![
+                Inline::Text(tricky.to_owned()),
+                Inline::LineBreak,
+            ])])]),
+        ];
+        work.tree = vec![LiteraryNode {
+            id: NodeId(1),
+            kind: NodeKind::FrontMatter,
+            title: tricky.to_owned(),
+            blocks: vec![
+                Block::Paragraph {
+                    content: rich_inlines.clone(),
+                    align: Some(TextAlign::Right),
+                },
+                Block::Heading {
+                    level: 3,
+                    content: rich_inlines.clone(),
+                    align: Some(TextAlign::Center),
+                },
+                Block::SceneBreak,
+                Block::BlockQuote(vec![Block::Paragraph {
+                    content: rich_inlines.clone(),
+                    align: None,
+                }]),
+                Block::List {
+                    ordered: true,
+                    items: vec![rich_inlines.clone(), vec![Inline::Text("item".into())]],
+                    start: Some(12),
+                    list_style: Some(OrderedListStyle::LowerRoman),
+                },
+                Block::Table {
+                    headers: vec![rich_inlines.clone()],
+                    rows: vec![vec![rich_inlines.clone()]],
+                },
+                Block::Image {
+                    asset_id: img_id.clone(),
+                    alt: tricky.to_owned(),
+                    caption: Some(tricky.to_owned()),
+                },
+                Block::Preformatted {
+                    content: rich_inlines,
+                    language: Some("rust".to_owned()),
+                },
+            ],
+            children: vec![LiteraryNode {
+                id: NodeId(2),
+                kind: NodeKind::Chapter,
+                title: "Child".into(),
+                blocks: vec![],
+                children: vec![],
+            }],
+        }];
+
+        let mut proj = Project::from_work(work);
+        proj.image_overrides.insert(
+            img_id,
+            ImageSpec {
+                caption_override: Some(tricky.to_owned()),
+                ..Default::default()
+            },
+        );
+        proj.custom_assets
+            .insert("divider.png", "image/png", vec![2u8; 8]);
+        proj.custom_fonts.insert(
+            "~sys2-tricky\"\\name.ttf",
+            "application/octet-stream",
+            vec![3u8; 8],
+        );
+        let mut exclusions = ChapterExclusions::default();
+        exclusions.ids.insert(NodeId(2));
+        exclusions.anchors.insert(NodeId(2), NodeId(1));
+
+        let exact_manifest = super::json_bytes(&super::ExportManifest::new(
+            &proj,
+            proj.work().unwrap(),
+            &proj.custom_assets,
+            &proj.custom_fonts,
+            &exclusions,
+        )) as usize;
+        let bound_with_fonts = super::estimate_project_manifest_upper_bound(
+            &proj,
+            &proj.custom_assets,
+            &proj.custom_fonts,
+            0,
+            &exclusions,
+        );
+        assert!(
+            bound_with_fonts >= exact_manifest,
+            "manifest upper bound ({bound_with_fonts}) must never underestimate exact JSON ({exact_manifest})"
+        );
+
+        let extra_fonts = super::estimate_candidate_fonts_manifest_upper_bound(
+            proj.custom_fonts
+                .items
+                .iter()
+                .map(|(id, asset)| (id.0.as_str(), asset.mime.as_str())),
+        );
+        let empty_fonts = AssetStore::default();
+        let bound_candidate_fonts = super::estimate_project_manifest_upper_bound(
+            &proj,
+            &proj.custom_assets,
+            &empty_fonts,
+            extra_fonts,
+            &exclusions,
+        );
+        assert!(
+            bound_candidate_fonts >= exact_manifest,
+            "candidate-font manifest upper bound ({bound_candidate_fonts}) must never underestimate exact JSON ({exact_manifest})"
+        );
+    }
+
+    #[test]
+    fn container_admission_enforces_independent_manifest_entry_limit() {
+        use super::{ArchiveError, MAX_ARCHIVE_ENTRY_BYTES, MAX_ARCHIVE_TOTAL_BYTES};
+        use crate::model::ChapterExclusions;
+
+        let make_proj = |pad_len: usize| {
+            let mut work = Work::default();
+            work.metadata.title = "Manifest Cap".into();
+            work.assets.insert("tiny.png", "image/png", vec![0u8; 4096]);
+            work.tree = vec![LiteraryNode {
+                id: NodeId(1),
+                kind: NodeKind::Chapter,
+                title: "One".into(),
+                blocks: vec![Block::paragraph(vec![Inline::Text("a".repeat(pad_len))])],
+                children: vec![],
+            }];
+            Project::from_work(work)
+        };
+        let exclusions = ChapterExclusions::default();
+        let base = make_proj(0);
+        let base_manifest = super::json_bytes(&super::ExportManifest::new(
+            &base,
+            base.work().unwrap(),
+            &base.custom_assets,
+            &base.custom_fonts,
+            &exclusions,
+        )) as usize;
+        let exact_pad = MAX_ARCHIVE_ENTRY_BYTES - base_manifest;
+
+        let exact = make_proj(exact_pad);
+        super::check_project_container_fit(
+            &exact,
+            &exact.custom_assets,
+            &exact.custom_fonts,
+            &exclusions,
+            0,
+            MAX_ARCHIVE_TOTAL_BYTES,
+        )
+        .expect("exact 64 MiB manifest with tiny assets must be admitted");
+
+        let over = make_proj(exact_pad + 1);
+        let err = super::check_project_container_fit(
+            &over,
+            &over.custom_assets,
+            &over.custom_fonts,
+            &exclusions,
+            0,
+            MAX_ARCHIVE_TOTAL_BYTES,
+        )
+        .expect_err("64 MiB + 1 manifest must be refused even when total binary size is tiny");
+        assert!(matches!(
+            err,
+            ArchiveError::SizeLimitExceeded(MAX_ARCHIVE_ENTRY_BYTES)
+        ));
     }
 }

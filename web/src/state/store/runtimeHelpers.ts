@@ -108,14 +108,16 @@ export interface RuntimeHelpers extends ReturnType<typeof createWriteRecovery> {
   flushBrowserSave: () => Promise<boolean>;
   cancelDraftSnapshot: () => void;
   scheduleDraftSnapshot: (title: string, assetBytes?: number) => void;
+  /** Captures the current freshness epoch before starting an `inspectStructure` request. */
+  beginStructureRead: () => number;
   /** Marks live structure/asset_bytes unknown after a failed read and suppresses native recovery. */
   markStructureUnknown: (gen: number) => void;
-  /** Clears unknown structure state and reschedules Local Native recovery when dirty. */
+  /** Clears unknown structure state only if the read began at/after the last invalidation. */
   noteStructureFresh: (
     gen: number,
     report: StructureReport,
-    opts?: { rescheduleIfDirty?: boolean },
-  ) => void;
+    opts: { readEpoch: number; rescheduleIfDirty?: boolean; schedule?: boolean },
+  ) => boolean;
   notifyDraftStorageFull: (maxEntries: number, includeManageAction?: boolean) => void;
   refreshShelfState: (opts?: {
     afterOom?: boolean;
@@ -718,23 +720,36 @@ export function createRuntimeHelpers(
     hasPendingPatches, pendingBookMutations, pendingBookWrites,
   });
 
+  const beginStructureRead = () => rt.structureReadEpoch;
+
   const markStructureUnknown = (gen: number) => {
     if (rt.disposed || get().projectGen !== gen) return;
+    rt.structureReadEpoch += 1;
     rt.structureUnknownGen = gen;
+    rt.structureUnknownEpoch = rt.structureReadEpoch;
     if (!persistence.browserAutosaves()) persistence.cancelDraftSnapshot();
   };
 
   const noteStructureFresh = (
     gen: number,
     report: StructureReport,
-    opts?: { rescheduleIfDirty?: boolean },
-  ) => {
-    if (rt.disposed || get().projectGen !== gen) return;
+    opts: { readEpoch: number; rescheduleIfDirty?: boolean; schedule?: boolean },
+  ): boolean => {
+    if (rt.disposed || get().projectGen !== gen) return false;
     const wasUnknown = rt.structureUnknownGen === gen;
+    if (wasUnknown && opts.readEpoch < rt.structureUnknownEpoch) {
+      return false;
+    }
     rt.structureUnknownGen = null;
-    if (!persistence.browserAutosaves() && (wasUnknown || opts?.rescheduleIfDirty) && get().hasUnsavedChanges) {
+    if (
+      opts.schedule !== false &&
+      !persistence.browserAutosaves() &&
+      (wasUnknown || opts.rescheduleIfDirty) &&
+      get().hasUnsavedChanges
+    ) {
       persistence.scheduleDraftSnapshot(report.title, report.asset_bytes);
     }
+    return true;
   };
 
   const clearTimers = () => {
@@ -782,6 +797,7 @@ export function createRuntimeHelpers(
     clearTextDrafts,
     remapChapterTextDrafts,
     ...persistence,
+    beginStructureRead,
     markStructureUnknown,
     noteStructureFresh,
     notifyDraftStorageFull,

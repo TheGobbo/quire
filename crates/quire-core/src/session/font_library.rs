@@ -62,8 +62,17 @@ impl QuireSession {
     // have the earlier rank-zero name. Keep that name for shaping and saving
     // until another file claims it. Supplemental ranks never promote a file.
     fn portable_library_name(&self, name: &str, font: &UserFontEntry) -> String {
+        self.portable_library_name_for(&self.archive_fonts, name, font)
+    }
+
+    fn portable_library_name_for(
+        &self,
+        archive_fonts: &BTreeMap<BookFontKey, UserFontEntry>,
+        name: &str,
+        font: &UserFontEntry,
+    ) -> String {
         let escaped = import_export::escape_rank_zero_font_name(name);
-        let Some((key, _)) = self.archive_fonts.iter().find(|(key, entry)| {
+        let Some((key, _)) = archive_fonts.iter().find(|(key, entry)| {
             key.tier <= BookFontTier::Embedded(0)
                 && key.name < escaped
                 && entry.digest == font.digest
@@ -85,12 +94,19 @@ impl QuireSession {
         }
     }
 
-    pub(super) fn active_library_fonts(&self) -> Vec<(&str, String, &UserFontEntry)> {
+    pub(super) fn active_library_fonts_for(
+        &self,
+        archive_fonts: &BTreeMap<BookFontKey, UserFontEntry>,
+    ) -> Vec<(&str, String, &UserFontEntry)> {
         let mut seen = HashSet::new();
         let mut files = Vec::new();
         for (name, font) in &self.user_fonts {
             if !self.is_font_quarantined(&font.digest) && seen.insert(&font.digest) {
-                files.push((name.as_str(), self.portable_library_name(name, font), font));
+                files.push((
+                    name.as_str(),
+                    self.portable_library_name_for(archive_fonts, name, font),
+                    font,
+                ));
             }
         }
         files.sort_by(|a, b| (a.2.face_count != 1, &a.1).cmp(&(b.2.face_count != 1, &b.1)));

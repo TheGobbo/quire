@@ -1350,7 +1350,7 @@ impl QuireSession {
         // independently of the tier shadows that choose each family's variants.
         let mut fallback_files = Vec::new();
         let mut user_stage = FontShadowState::default();
-        for (_, name, entry) in self.active_library_fonts() {
+        for (_, name, entry) in self.active_library_fonts_for(archive_fonts) {
             seen.insert(&entry.digest);
             let start = fonts.face_count();
             fonts.extend_from_unshadowed(&entry.parsed, &committed, &mut user_stage);

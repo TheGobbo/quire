@@ -204,15 +204,20 @@ export function createAssetsSlice(
       if (change === 'remove' || (change === 'peer' && !replacing)) set((s) => ({ assetVersion: s.assetVersion + 1 }));
       if (!get().structure) return;
       if (wantsStructure) {
+        let readEpoch = h.beginStructureRead();
         const updated = await retryRead(
-          () => client.inspectStructure(0, get().treeLimit), () => current(gen),
+          () => {
+            readEpoch = h.beginStructureRead();
+            return client.inspectStructure(0, get().treeLimit);
+          },
+          () => current(gen),
         );
         if (!current(gen)) return;
         const report = currentReport(get().structure, updated);
         if (report) {
           const published = deps.browserDraftStore.withShelfTitle(report);
           set(structureSlicePatch(published));
-          h.noteStructureFresh(gen, published, { rescheduleIfDirty: true });
+          h.noteStructureFresh(gen, published, { readEpoch, rescheduleIfDirty: true });
           structureRefreshed = true;
         }
       }

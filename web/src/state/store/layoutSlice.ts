@@ -107,13 +107,14 @@ export function createLayoutSlice(
   // A refused report must not roll back an accepted write or leave a saved book marked clean.
   const inspectAfterWrite = async (client: QuireClient, gen: number) => {
     try {
+      const readEpoch = h.beginStructureRead();
       const report = await client.inspectStructure(0, get().treeLimit);
       if (get().projectGen !== gen) return false;
       const latest = currentReport(get().structure, report);
       if (latest) {
         const published = deps.browserDraftStore.withShelfTitle(latest);
         set(structureSlicePatch(published));
-        h.noteStructureFresh(gen, published, { rescheduleIfDirty: true });
+        h.noteStructureFresh(gen, published, { readEpoch, rescheduleIfDirty: true });
       }
       return true;
     } catch (error) {

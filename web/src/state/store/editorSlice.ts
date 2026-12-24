@@ -277,12 +277,16 @@ export function createEditorSlice(
     void internals.invalidateCompiled(false);
     const pick = selection.snapshot();
     const volId = pick.volumeId;
+    let readEpoch = h.beginStructureRead();
     const [images, report, settings] = await Promise.all([
       readAfterWrite(gen, () => retryRead(
         () => client.inspectImages(volId),
         () => current() && seq === imageReadSeq && selection.isVolumePickCurrent(pick),
       )),
-      readAfterWrite(gen, () => client.inspectStructure(0, get().treeLimit)),
+      readAfterWrite(gen, () => {
+        readEpoch = h.beginStructureRead();
+        return client.inspectStructure(0, get().treeLimit);
+      }),
       change.kind === 'configure'
         ? undefined
         : readAfterWrite(gen, () => client.getVolumeSettings(volId)),
@@ -322,7 +326,7 @@ export function createEditorSlice(
       ...(change.kind === 'batch' ? { dryRunSummary: null } : {}),
     }));
     if (published) {
-      h.noteStructureFresh(gen, published);
+      h.noteStructureFresh(gen, published, { readEpoch, schedule: false });
     }
     h.markUnsaved();
     const { structure } = get();

@@ -251,6 +251,8 @@ export function createProjectLifecycleSlice(
 
   const resetWorkspaceState = (nextCompileState: CompileState) => {
     rt.structureUnknownGen = null;
+    rt.structureReadEpoch += 1;
+    rt.structureUnknownEpoch = rt.structureReadEpoch;
     resetRuntimeForProjectTransition({ bumpImportSeq: true, savedUndoDepth: 0 });
     deps.browserDraftStore.releaseActiveDoc();
     selection.pick({
@@ -309,6 +311,8 @@ export function createProjectLifecycleSlice(
     // Do not bump rt.importSeq here: syncAfterProjectLoad runs inside enqueueImport's own turn.
     resetRuntimeForProjectTransition({ bumpImportSeq: false, savedUndoDepth: report.undo_depth });
     rt.structureUnknownGen = null;
+    rt.structureReadEpoch += 1;
+    rt.structureUnknownEpoch = rt.structureReadEpoch;
     rt.savedShelfEntry = opts?.savedShelfEntry ?? null;
 
     const volId =
@@ -494,10 +498,15 @@ export function createProjectLifecycleSlice(
     const previous = selection.snapshot();
     const startedAt = get().structure?.state_version;
     const current = () => !rt.disposed && get().projectGen === gen;
+    let readEpoch = h.beginStructureRead();
     let report: StructureReport;
     try {
       report = deps.browserDraftStore.withShelfTitle(await retryRead(
-        () => client.inspectStructure(0, limit), current,
+        () => {
+          readEpoch = h.beginStructureRead();
+          return client.inspectStructure(0, limit);
+        },
+        current,
       ));
     } catch (error) {
       if (!current()) return null;
@@ -533,17 +542,20 @@ export function createProjectLifecycleSlice(
       extra: structureSlicePatch(report, !!opts?.fromHistory && !opts.historyEvicted),
     });
     const recoveredUnknown = missingStructureGen === gen || rt.structureUnknownGen === gen;
-    missingStructureGen = null;
     if (!opts?.recovery) {
-      rt.structureUnknownGen = null;
       if (opts?.fromHistory) {
         h.syncHistoryDirty(report.undo_depth, opts.historyEvicted);
       } else {
         h.markUnsaved();
       }
-      h.scheduleDraftSnapshot(report.title, report.asset_bytes);
+      const fresh = h.noteStructureFresh(gen, report, { readEpoch, schedule: false });
+      if (fresh && missingStructureGen === gen) missingStructureGen = null;
+      if (h.browserAutosaves() || fresh) {
+        h.scheduleDraftSnapshot(report.title, report.asset_bytes);
+      }
     } else {
-      h.noteStructureFresh(gen, report, { rescheduleIfDirty: recoveredUnknown });
+      const fresh = h.noteStructureFresh(gen, report, { readEpoch, rescheduleIfDirty: recoveredUnknown });
+      if (fresh && missingStructureGen === gen) missingStructureGen = null;
     }
 
     const { pick, leafId, needsChapter } = refreshed;
@@ -1274,11 +1286,12 @@ export function createProjectLifecycleSlice(
       const nextLimit = get().treeLimit + 300;
       set({ treeLimit: nextLimit });
       await h.runAction(async (client) => {
+        const readEpoch = h.beginStructureRead();
         const report = deps.browserDraftStore.withShelfTitle(await client.inspectStructure(0, nextLimit));
         const latest = currentReport(get().structure, report);
         if (!rt.disposed && get().projectGen === gen && latest) {
           set(structureSlicePatch(latest));
-          h.noteStructureFresh(gen, latest);
+          h.noteStructureFresh(gen, latest, { readEpoch });
         }
       });
     },
@@ -1291,11 +1304,12 @@ export function createProjectLifecycleSlice(
       // total_nodes counts every literary node, so this limit always covers the whole tree.
       const targetLimit = Math.max(get().treeLimit, cur.total_nodes + 1);
       return h.runAction(async (client) => {
+        const readEpoch = h.beginStructureRead();
         const report = deps.browserDraftStore.withShelfTitle(await client.inspectStructure(0, targetLimit));
         const latest = currentReport(get().structure, report);
         if (rt.disposed || get().projectGen !== gen || !latest) return null;
         set({ treeLimit: Math.max(targetLimit, get().treeLimit), ...structureSlicePatch(latest) });
-        h.noteStructureFresh(gen, latest);
+        h.noteStructureFresh(gen, latest, { readEpoch });
         return latest;
       });
     },
