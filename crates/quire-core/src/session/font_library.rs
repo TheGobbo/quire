@@ -108,9 +108,11 @@ impl QuireSession {
             )
     }
 
-    pub(super) fn book_font_tiers(&self) -> BTreeMap<BookFontTier, Vec<(&str, &UserFontEntry)>> {
+    pub(super) fn book_font_tiers_from(
+        archive_fonts: &BTreeMap<BookFontKey, UserFontEntry>,
+    ) -> BTreeMap<BookFontTier, Vec<(&str, &UserFontEntry)>> {
         let mut tiers = BTreeMap::<_, Vec<_>>::new();
-        for (key, font) in &self.archive_fonts {
+        for (key, font) in archive_fonts {
             tiers
                 .entry(key.tier)
                 .or_default()

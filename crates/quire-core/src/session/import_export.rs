@@ -485,7 +485,11 @@ impl QuireSession {
                     let mut work = imp.import_from_reader(reader, file_len, &mut ctx)?;
                     work.attach_import_warnings(warnings);
                     let project = Project::from_work(work);
-                    self.check_project_container_fit(&project, &ChapterExclusions::default())?;
+                    self.check_replacement_project_container_fit(
+                        &project,
+                        &BTreeMap::new(),
+                        &ChapterExclusions::default(),
+                    )?;
                     self.replace_project(project, AssetStore::default());
                     self.inspect_structure(0, 40)
                 })();
@@ -528,7 +532,11 @@ impl QuireSession {
             let mut work = importer.import_with_context(bytes, &mut ctx)?;
             work.attach_import_warnings(warnings);
             let project = Project::from_work(work);
-            self.check_project_container_fit(&project, &ChapterExclusions::default())?;
+            self.check_replacement_project_container_fit(
+                &project,
+                &BTreeMap::new(),
+                &ChapterExclusions::default(),
+            )?;
             self.replace_project(project, AssetStore::default());
             self.inspect_structure(0, 40)
         })();
@@ -554,7 +562,11 @@ impl QuireSession {
         let res = (|| {
             let work = merge_works(registry, files, options)?;
             let project = Project::from_work(work);
-            self.check_project_container_fit(&project, &ChapterExclusions::default())?;
+            self.check_replacement_project_container_fit(
+                &project,
+                &BTreeMap::new(),
+                &ChapterExclusions::default(),
+            )?;
             self.replace_project(project, AssetStore::default());
             self.inspect_structure(0, 40)
         })();
@@ -579,7 +591,11 @@ impl QuireSession {
         let res = (|| {
             let work = merge_works_fallible(registry, files, options)?;
             let project = Project::from_work(work);
-            self.check_project_container_fit(&project, &ChapterExclusions::default())?;
+            self.check_replacement_project_container_fit(
+                &project,
+                &BTreeMap::new(),
+                &ChapterExclusions::default(),
+            )?;
             self.replace_project(project, AssetStore::default());
             self.inspect_structure(0, 40)
         })();
@@ -605,7 +621,11 @@ impl QuireSession {
             let stream = open_combine_bundle_zip(bundle_bytes)?;
             let work = merge_works_fallible(registry, stream, options)?;
             let project = Project::from_work(work);
-            self.check_project_container_fit(&project, &ChapterExclusions::default())?;
+            self.check_replacement_project_container_fit(
+                &project,
+                &BTreeMap::new(),
+                &ChapterExclusions::default(),
+            )?;
             self.replace_project(project, AssetStore::default());
             self.inspect_structure(0, 40)
         })();
@@ -835,7 +855,13 @@ impl QuireSession {
                 .validate()
                 .map_err(|e| SessionError::Archive(ArchiveError::InvalidProject(e)))?;
             let embedded_fonts = std::mem::take(&mut project.custom_fonts);
-            self.replace_project_with_repair(project, embedded_fonts, repaired_pdf);
+            let parsed_embedded = self.parse_embedded_archive_fonts(embedded_fonts);
+            self.check_replacement_project_container_fit(
+                &project,
+                &parsed_embedded,
+                &imported.exclusions,
+            )?;
+            self.replace_project_with_parsed_fonts(project, parsed_embedded, repaired_pdf);
             self.exclusions = imported.exclusions;
             self.prune_structural_metadata();
             let mut report = self.inspect_structure(0, 40)?;
@@ -902,42 +928,137 @@ impl QuireSession {
         bytes
     }
 
-    /// Verifies that `project` stays within the session's archive container ceiling
-    /// (`archive_total_limit_bytes + ARCHIVE_CONTAINER_OVERHEAD_BYTES`), using the exact
-    /// same framing and manifest accounting as `EditCapacity` and `export_project_archive`.
-    pub(super) fn check_project_container_fit(
+    /// Verifies that a candidate project replacing the active project stays within the session's
+    /// archive container ceiling (`archive_total_limit_bytes + ARCHIVE_CONTAINER_OVERHEAD_BYTES`)
+    /// under `self.user_fonts` plus ONLY `candidate_archive_fonts` (never the outgoing book's old
+    /// `self.archive_fonts`), using the exact same `required_archive_families` font selection as
+    /// `EditCapacity` and `export_project_archive`'s fallback-drop retry.
+    pub(super) fn check_replacement_project_container_fit(
         &self,
         project: &Project,
+        candidate_archive_fonts: &BTreeMap<super::BookFontKey, super::UserFontEntry>,
         exclusions: &ChapterExclusions,
     ) -> Result<(), SessionError> {
+        self.check_candidate_project_container_fit(
+            project,
+            candidate_archive_fonts,
+            false,
+            exclusions,
+        )
+    }
+
+    pub(super) fn check_active_project_container_fit(&self) -> Result<(), SessionError> {
+        let project = self.project()?;
+        self.check_candidate_project_container_fit(
+            project,
+            &self.archive_fonts,
+            true,
+            &self.exclusions,
+        )
+    }
+
+    fn check_candidate_project_container_fit(
+        &self,
+        project: &Project,
+        candidate_archive_fonts: &BTreeMap<super::BookFontKey, super::UserFontEntry>,
+        use_live_registry: bool,
+        exclusions: &ChapterExclusions,
+    ) -> Result<(), SessionError> {
+        let max_total = self.archive_total_limit_bytes;
         let (filtered_custom, custom_bytes) =
             archive_files(archive_artwork(project, &project.volumes), false);
-        let (selected_fonts, font_bytes) =
-            if project.is_pdf() || (self.user_fonts.is_empty() && self.archive_fonts.is_empty()) {
-                (AssetStore::default(), 0)
-            } else {
-                let families = self.archive_font_families(project);
-                let selected = self.select_export_fonts(
-                    &families,
-                    &HashSet::new(),
-                    &ExportFontOptions::archive(false, 0, self.archive_total_limit_bytes),
+
+        // O(1) upper-bound fast path before any font fallback scan or JSON serialization:
+        // bound binary size and framing using all library + candidate archive fonts.
+        let book_bytes = project.work().map_or_else(
+            || project.source_pdf_bytes().map_or(0, <[u8]>::len),
+            |w| w.assets.total_bytes(),
+        );
+        let max_font_bytes: usize = if project.is_pdf() {
+            0
+        } else {
+            self.user_fonts
+                .values()
+                .chain(candidate_archive_fonts.values())
+                .map(|e| e.bytes.len())
+                .fold(0usize, usize::saturating_add)
+        };
+        let worst_binary = book_bytes
+            .saturating_add(custom_bytes)
+            .saturating_add(max_font_bytes);
+        let mut worst_fonts = AssetStore::default();
+        if !project.is_pdf() {
+            for name in self.user_fonts.keys() {
+                worst_fonts.items.insert(
+                    AssetId(name.clone()),
+                    Asset::new("application/octet-stream", Vec::new()),
                 );
-                archive_files(selected.files(), false)
-            };
+            }
+            for entries in Self::book_font_tiers_from(candidate_archive_fonts).into_values() {
+                for (name, _) in entries {
+                    worst_fonts.items.insert(
+                        AssetId(name.to_owned()),
+                        Asset::new("application/octet-stream", Vec::new()),
+                    );
+                }
+            }
+        }
+        let work_ref = project.work();
+        let worst_framing = work_ref.map_or(0, |w| {
+            crate::archive::estimate_zip_framing_bytes(
+                project.source_pdf_bytes().is_some(),
+                w,
+                &filtered_custom,
+                &worst_fonts,
+                max_total > 2 * 1024 * 1024 * 1024,
+            )
+        });
+        if worst_framing <= crate::policy::ARCHIVE_CONTAINER_OVERHEAD_BYTES
+            && worst_binary.saturating_add(MAX_ARCHIVE_ENTRY_BYTES) <= max_total
+        {
+            return Ok(());
+        }
+
+        // Exact check matching `edit_capacity_for` and `export_project_archive`'s required-family
+        // retry (automatic fallback user fonts are droppable when space is tight).
+        let (selected_fonts, font_bytes) = if project.is_pdf()
+            || (self.user_fonts.is_empty() && candidate_archive_fonts.is_empty())
+        {
+            (AssetStore::default(), 0)
+        } else {
+            let configured = project.referenced_font_families();
+            let mut families = configured.clone();
+            if !candidate_archive_fonts.is_empty() {
+                families = self.archive_font_families_for_with(
+                    project,
+                    &project.volumes,
+                    SceneArtwork::Project(&project.custom_assets),
+                    candidate_archive_fonts,
+                    use_live_registry,
+                );
+                Self::required_archive_families_from(
+                    candidate_archive_fonts,
+                    &configured,
+                    &mut families,
+                );
+            }
+            let selected = self.select_export_fonts_with_archive(
+                candidate_archive_fonts,
+                &families,
+                &configured,
+                &ExportFontOptions::archive(false, 0, max_total),
+            );
+            archive_files(selected.files(), false)
+        };
         crate::archive::check_project_container_fit(
             project,
             &filtered_custom,
             &selected_fonts,
             exclusions,
             custom_bytes.saturating_add(font_bytes),
-            self.archive_total_limit_bytes,
+            max_total,
         )
         .map_err(SessionError::Archive)
-    }
-
-    pub(super) fn check_active_project_container_fit(&self) -> Result<(), SessionError> {
-        let project = self.project()?;
-        self.check_project_container_fit(project, &self.exclusions)
     }
 
     /// Stable names and digests of the fonts selected for a local save. Replacing
@@ -970,6 +1091,21 @@ impl QuireSession {
         system_families: &HashSet<String>,
         opts: &ExportFontOptions,
     ) -> SelectedExportFonts<'_> {
+        self.select_export_fonts_with_archive(
+            &self.archive_fonts,
+            ref_families,
+            system_families,
+            opts,
+        )
+    }
+
+    fn select_export_fonts_with_archive<'a>(
+        &'a self,
+        archive_fonts: &'a BTreeMap<super::BookFontKey, super::UserFontEntry>,
+        ref_families: &HashSet<String>,
+        system_families: &HashSet<String>,
+        opts: &ExportFontOptions,
+    ) -> SelectedExportFonts<'a> {
         let mut embedded_fonts = BTreeMap::new();
         let mut committed = FontShadowState::default();
         let mut structured_warnings: Vec<StructuredWarning> = Vec::new();
@@ -1090,7 +1226,7 @@ impl QuireSession {
         // same-rank single-face static + collection variable faces stay together, and
         // stacked supplemental tiers (`~sys-`, `~sys2-`, ...) preserve exact sender order.
         let mut next_supp_rank: u32 = 1;
-        for (tier, entries) in self.book_font_tiers() {
+        for (tier, entries) in Self::book_font_tiers_from(archive_fonts) {
             let mut rank_entries: Vec<(&str, &super::UserFontEntry)> = Vec::new();
             let mut rank_digests: HashSet<&str> = HashSet::new();
             let mut rank_stage = FontShadowState::default();
@@ -1458,16 +1594,24 @@ impl QuireSession {
         }
     }
 
+    fn required_archive_families_from(
+        archive_fonts: &BTreeMap<super::BookFontKey, super::UserFontEntry>,
+        configured: &HashSet<String>,
+        families: &mut HashSet<String>,
+    ) {
+        let mut required = configured.clone();
+        for entry in archive_fonts.values() {
+            required.extend(entry.families_lower.iter().cloned());
+        }
+        families.retain(|family| required.contains(family));
+    }
+
     fn required_archive_families(
         &self,
         configured: &HashSet<String>,
         families: &mut HashSet<String>,
     ) {
-        let mut required = configured.clone();
-        for entry in self.archive_fonts.values() {
-            required.extend(entry.families_lower.iter().cloned());
-        }
-        families.retain(|family| required.contains(family));
+        Self::required_archive_families_from(&self.archive_fonts, configured, families);
     }
 
     /// A different script can activate an archived face even when the edit
@@ -2942,5 +3086,101 @@ mod tests {
             regular.len(),
             "shadowed embedded archive font must not be added alongside the shadowing library font"
         );
+    }
+
+    #[test]
+    fn candidate_admission_enforces_active_library_fonts_and_ignores_previous_book_archive_fonts() {
+        use crate::archive::{EditCapacity, export_project_archive_with_metadata_and_limit};
+        use crate::importer::MarkdownImporter;
+        use crate::model::{Block, Inline, LiteraryNode, NodeId, NodeKind, Work};
+
+        let regular = std::fs::read(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../web/public/fonts/LiberationSerif-Regular.ttf"),
+        )
+        .expect("bundled LiberationSerif-Regular.ttf");
+
+        let make_project = |title: &str, family: &str, asset_len: usize| {
+            let mut work = Work {
+                metadata: crate::model::WorkMetadata {
+                    title: title.into(),
+                    ..Default::default()
+                },
+                tree: vec![LiteraryNode {
+                    id: NodeId(1),
+                    kind: NodeKind::Chapter,
+                    title: "Ch 1".into(),
+                    blocks: vec![Block::paragraph(vec![Inline::Text("Hello.".into())])],
+                    children: Vec::new(),
+                }],
+                ..Default::default()
+            };
+            if asset_len > 0 {
+                work.assets
+                    .insert("plate.png", "image/png", vec![0u8; asset_len]);
+            }
+            let mut proj = Project::from_work(work);
+            proj.volumes[0].layout.font_family = family.into();
+            proj
+        };
+
+        // 1. Near-limit `.quire` archive opened while `self.user_fonts` holds a matching library
+        //    font that would make export exceed `archive_total_limit_bytes` must be rejected
+        //    before replacing the active session project.
+        let near_proj = make_project("Near Limit", "Liberation Serif", 1024 * 1024);
+        let exclusions = ChapterExclusions::default();
+        let (cap_without_font, _) = EditCapacity::project_with_work_bytes_and_limit(
+            &near_proj,
+            &near_proj.volumes,
+            &AssetStore::default(),
+            &AssetStore::default(),
+            &exclusions,
+            0,
+            None,
+            MAX_ARCHIVE_TOTAL_BYTES,
+        );
+        let used_without_font =
+            (MAX_ARCHIVE_TOTAL_BYTES as i64 - cap_without_font.archive_left) as usize;
+        // Set limit so the archive itself fits cleanly (100 B slack), but adding `regular`
+        // (~380 KiB) from `self.user_fonts` exceeds the limit.
+        let tight_limit = used_without_font + 100;
+        let archive_bytes = export_project_archive_with_metadata_and_limit(
+            &near_proj,
+            &AssetStore::default(),
+            &AssetStore::default(),
+            &exclusions,
+            tight_limit,
+        )
+        .expect("archive without library font fits tight_limit");
+
+        let mut s = QuireSession::new().with_archive_total_limit(tight_limit);
+        s.add_user_font_bytes("lib-regular.ttf", regular.clone());
+        let err = s.load_project_archive(&archive_bytes).expect_err(
+            "archive pushed over limit by active library font must be rejected on open",
+        );
+        assert_eq!(err.reason(), Some(ErrorReason::ArchiveSizeLimit));
+        assert!(
+            s.project().is_err(),
+            "failed load must not install unsavable project"
+        );
+
+        // 2. Switching from Book A (holding an embedded archive font) to a new Markdown Book B
+        //    with tight headroom must NOT charge Book A's outgoing embedded font against Book B.
+        let mut book_a_fonts = AssetStore::default();
+        book_a_fonts.insert("embedded.ttf", "font/ttf", regular.clone());
+        let book_a = make_project("Book A", "Liberation Serif", 0);
+        let mut s_switch = QuireSession::new().with_archive_total_limit(64 * 1024);
+        s_switch.replace_project(book_a, book_a_fonts);
+        // `regular.len()` is ~380 KiB >> 64 KiB limit, so charging Book A's embedded font would
+        // reject the tiny Markdown import. Because switching drops Book A's embedded fonts, the
+        // import and export must both succeed.
+        s_switch
+            .import_source(&MarkdownImporter, b"# Book B\n\nTiny prose.")
+            .expect(
+                "switching away from a book with embedded fonts must not charge old archive_fonts",
+            );
+        s_switch
+            .export_project_archive()
+            .expect("newly imported Book B must export cleanly");
     }
 }

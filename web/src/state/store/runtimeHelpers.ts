@@ -207,12 +207,21 @@ export function createRuntimeHelpers(
       ? null
       : new Promise<void>((resolve) => rt.bookChangeWaiters.push(resolve));
 
-  /** Resolves once no whole-book or editor mutation is in flight (excludes post-open preview renders). */
+  /** Resolves once no whole-book, editor, typography, or imposition mutation is in flight. */
   const pendingBookMutations = (): Promise<void> | null => {
-    if (rt.disposed || (!rt.editorWrites.size && !rt.bookChanges)) return null;
-    return Promise.allSettled([booksSettled(), ...rt.editorWrites]).then(
-      () => pendingBookMutations() ?? undefined,
-    );
+    if (
+      rt.disposed ||
+      (!rt.editorWrites.size && !rt.bookChanges && !rt.typoInFlight && !rt.impInFlight)
+    ) {
+      return null;
+    }
+    return Promise.allSettled([
+      booksSettled(),
+      ...rt.editorWrites,
+      rt.typoInFlight || rt.impInFlight
+        ? waitForPendingPatches({ releaseStaged: false })
+        : null,
+    ]).then(() => pendingBookMutations() ?? undefined);
   };
 
   const pendingBookWrites = (): Promise<void> | null => {

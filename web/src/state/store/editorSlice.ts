@@ -309,21 +309,21 @@ export function createEditorSlice(
         return image.page == null ? image : { ...image, page: null };
       });
     };
-    if (change.kind !== 'configure') {
-      if (latest && applicable) {
-        rt.structureUnknownGen = null;
-      } else if (!report) {
-        h.markStructureUnknown(gen);
-      }
+    const published = latest && applicable ? deps.browserDraftStore.withShelfTitle(applicable) : null;
+    if (change.kind !== 'configure' && !report) {
+      h.markStructureUnknown(gen);
     }
     set((s) => ({
-      ...(latest && applicable ? structureSlicePatch(deps.browserDraftStore.withShelfTitle(applicable)) : {}),
+      ...(published ? structureSlicePatch(published) : {}),
       ...(sameVol ? { images: images ?? recoverInventory(s.images) } : {}),
       ...(sameVol && settings && settings.state_version >= (s.volumeSettings?.state_version ?? 0)
         ? { volumeSettings: h.withQueuedOptimistic(volId, settings) } : {}),
       ...(change.kind === 'configure' ? {} : { assetVersion: s.assetVersion + 1 }),
       ...(change.kind === 'batch' ? { dryRunSummary: null } : {}),
     }));
+    if (published) {
+      h.noteStructureFresh(gen, published);
+    }
     h.markUnsaved();
     const { structure } = get();
     if (structure && (h.browserAutosaves() || change.kind === 'configure' || report)) {

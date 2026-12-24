@@ -1098,8 +1098,19 @@ impl QuireSession {
         volumes: &[PhysicalBook],
         artwork: crate::typeset::SceneArtwork<'_>,
     ) -> HashSet<String> {
+        self.archive_font_families_for_with(project, volumes, artwork, &self.archive_fonts, true)
+    }
+
+    fn archive_font_families_for_with(
+        &self,
+        project: &Project,
+        volumes: &[PhysicalBook],
+        artwork: crate::typeset::SceneArtwork<'_>,
+        archive_fonts: &BTreeMap<BookFontKey, UserFontEntry>,
+        use_live_registry: bool,
+    ) -> HashSet<String> {
         let mut families = project.referenced_font_families_for(volumes);
-        if self.user_fonts.is_empty() && self.archive_fonts.is_empty() {
+        if self.user_fonts.is_empty() && archive_fonts.is_empty() {
             return families;
         }
         // Only scan the manuscript for script fallbacks when an active custom or archive font
@@ -1107,7 +1118,7 @@ impl QuireSession {
         let has_unconfigured_custom = self
             .user_fonts
             .values()
-            .chain(self.archive_fonts.values())
+            .chain(archive_fonts.values())
             .filter(|entry| entry.face_count > 0 && !self.is_font_quarantined(&entry.digest))
             .any(|entry| {
                 entry
@@ -1121,13 +1132,18 @@ impl QuireSession {
         let Some(work) = project.work() else {
             return families;
         };
+        let registry = if use_live_registry {
+            self.fonts.without_system_fonts()
+        } else {
+            std::borrow::Cow::Owned(self.resolved_fonts_for(archive_fonts, false))
+        };
         extend_archive_fallbacks(
             work,
             volumes,
             &project.image_overrides,
             artwork,
             None,
-            &self.fonts.without_system_fonts(),
+            &registry,
             &mut families,
         );
         families
@@ -1317,6 +1333,14 @@ impl QuireSession {
     /// single-face or inside a `.ttc`) never shadow each other, while higher tiers strictly shadow
     /// lower tiers even against variable fonts with different default weights.
     fn resolved_fonts(&self) -> FontRegistry {
+        self.resolved_fonts_for(&self.archive_fonts, true)
+    }
+
+    fn resolved_fonts_for(
+        &self,
+        archive_fonts: &BTreeMap<BookFontKey, UserFontEntry>,
+        include_system_fonts: bool,
+    ) -> FontRegistry {
         let mut fonts = FontRegistry::new();
         let mut committed = FontShadowState::default();
         let mut seen = HashSet::new();
@@ -1330,14 +1354,14 @@ impl QuireSession {
             seen.insert(&entry.digest);
             let start = fonts.face_count();
             fonts.extend_from_unshadowed(&entry.parsed, &committed, &mut user_stage);
-            if !self.archive_fonts.is_empty() {
+            if !archive_fonts.is_empty() {
                 fallback_files.push((entry.face_count != 1, name, start..fonts.face_count()));
             }
         }
         committed.merge(user_stage);
 
         // A whole tier commits together, including mixed collections.
-        for (tier, entries) in self.book_font_tiers() {
+        for (tier, entries) in Self::book_font_tiers_from(archive_fonts) {
             let mut rank_stage = FontShadowState::default();
             for single_face_pass in [true, false] {
                 for &(name, entry) in &entries {
@@ -1370,15 +1394,25 @@ impl QuireSession {
                 .collect(),
         );
 
-        // Tier 3: system_fonts (bundled + OS system faces, checked against higher tiers and
-        // skipping any quarantined OS system font digest while never skipping bundled faces).
+        // Tier 3: system_fonts (bundled + OS system faces, or bundled-only when resolving
+        // candidate archive fallbacks without OS system faces).
         let mut system_stage = FontShadowState::default();
-        fonts.extend_from_unshadowed_excluding_digests(
-            &self.system_fonts,
-            &committed,
-            &mut system_stage,
-            &self.quarantined_font_digests,
-        );
+        if include_system_fonts {
+            fonts.extend_from_unshadowed_excluding_digests(
+                &self.system_fonts,
+                &committed,
+                &mut system_stage,
+                &self.quarantined_font_digests,
+            );
+        } else {
+            let bundled = self.system_fonts.without_system_fonts();
+            fonts.extend_from_unshadowed_excluding_digests(
+                &bundled,
+                &committed,
+                &mut system_stage,
+                &self.quarantined_font_digests,
+            );
+        }
         fonts
     }
 
@@ -1465,35 +1499,16 @@ impl QuireSession {
         self.replace_project_with_repair(project, embedded_fonts, None);
     }
 
-    fn replace_project_with_repair(
-        &mut self,
-        project: Project,
+    fn parse_embedded_archive_fonts(
+        &self,
         embedded_fonts: AssetStore,
-        repaired_pdf: Option<Vec<u8>>,
-    ) {
-        self.project = Some(project);
-        self.repaired_pdf = repaired_pdf;
-        self.prepared_asset_cache.clear();
-        if let Ok(mut guard) = self.archive_font_bytes_cache.lock() {
-            *guard = None;
-        }
-        self.bump_work_gen();
-        self.staged_asset_batch = None;
-        self.staged_replace = None;
-        self.invalidate_compiled_all();
-        self.exclusions = ChapterExclusions::default();
-        self.undo_stack.clear();
-        self.redo_stack.clear();
-        if self.archive_fonts.is_empty() && embedded_fonts.items.is_empty() {
-            return;
-        }
-        self.archive_fonts.clear();
+    ) -> BTreeMap<BookFontKey, UserFontEntry> {
+        let mut parsed_fonts: BTreeMap<BookFontKey, UserFontEntry> = BTreeMap::new();
         for (id, font_asset) in embedded_fonts.items {
             // Keep archive-embedded fonts even if the user library currently holds identical
             // bytes (shadowed by `rebuild_fonts`), so removing the font from the library later
             // never strips an embedded font from an open self-contained archive.
-            if self
-                .archive_fonts
+            if parsed_fonts
                 .values()
                 .any(|e| e.bytes.as_slice() == font_asset.bytes.as_slice())
             {
@@ -1503,7 +1518,7 @@ impl QuireSession {
             // Skip parsing and probing quarantined archive fonts on open, preserving their raw
             // bytes so `.quire` saves stay lossless and Re-enable can hydrate them later.
             if self.is_font_quarantined(&digest) {
-                self.archive_fonts.insert(
+                parsed_fonts.insert(
                     BookFontKey::embedded(id.0),
                     UserFontEntry {
                         mime: font_asset.mime,
@@ -1519,10 +1534,45 @@ impl QuireSession {
             if let Some(entry) =
                 self.parsed_font_entry(font_asset.mime, font_asset.bytes.to_vec(), digest)
             {
-                self.archive_fonts
-                    .insert(BookFontKey::embedded(id.0), entry);
+                parsed_fonts.insert(BookFontKey::embedded(id.0), entry);
             }
         }
+        parsed_fonts
+    }
+
+    fn replace_project_with_repair(
+        &mut self,
+        project: Project,
+        embedded_fonts: AssetStore,
+        repaired_pdf: Option<Vec<u8>>,
+    ) {
+        let parsed_fonts = self.parse_embedded_archive_fonts(embedded_fonts);
+        self.replace_project_with_parsed_fonts(project, parsed_fonts, repaired_pdf);
+    }
+
+    fn replace_project_with_parsed_fonts(
+        &mut self,
+        project: Project,
+        parsed_fonts: BTreeMap<BookFontKey, UserFontEntry>,
+        repaired_pdf: Option<Vec<u8>>,
+    ) {
+        self.project = Some(project);
+        self.repaired_pdf = repaired_pdf;
+        self.prepared_asset_cache.clear();
+        if let Ok(mut guard) = self.archive_font_bytes_cache.lock() {
+            *guard = None;
+        }
+        self.bump_work_gen();
+        self.staged_asset_batch = None;
+        self.staged_replace = None;
+        self.invalidate_compiled_all();
+        self.exclusions = ChapterExclusions::default();
+        self.undo_stack.clear();
+        self.redo_stack.clear();
+        if self.archive_fonts.is_empty() && parsed_fonts.is_empty() {
+            return;
+        }
+        self.archive_fonts = parsed_fonts;
         self.rebuild_fonts();
     }
 

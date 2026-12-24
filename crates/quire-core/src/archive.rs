@@ -1087,7 +1087,12 @@ pub(crate) fn check_project_container_fit(
     );
     let framing_excess =
         framing_upper.saturating_sub(crate::policy::ARCHIVE_CONTAINER_OVERHEAD_BYTES);
-    if framing_excess == 0 {
+    let binary_total = work
+        .assets
+        .total_bytes()
+        .saturating_add(extra_bytes)
+        .saturating_add(project.source_pdf_bytes().map_or(0, <[u8]>::len));
+    if framing_excess == 0 && binary_total.saturating_add(MAX_ARCHIVE_ENTRY_BYTES) <= max_total {
         return Ok(());
     }
     let (cap, _) = EditCapacity::project_with_work_bytes_and_limit(
@@ -1104,9 +1109,11 @@ pub(crate) fn check_project_container_fit(
         return Err(ArchiveError::SizeLimitExceeded(MAX_ARCHIVE_ENTRY_BYTES));
     }
     if cap.archive_left < 0 {
-        return Err(ArchiveError::SizeLimitExceeded(
-            max_total.saturating_add(crate::policy::ARCHIVE_CONTAINER_OVERHEAD_BYTES),
-        ));
+        return Err(ArchiveError::SizeLimitExceeded(if framing_excess > 0 {
+            max_total.saturating_add(crate::policy::ARCHIVE_CONTAINER_OVERHEAD_BYTES)
+        } else {
+            max_total
+        }));
     }
     Ok(())
 }

@@ -1276,7 +1276,10 @@ export function createProjectLifecycleSlice(
       await h.runAction(async (client) => {
         const report = deps.browserDraftStore.withShelfTitle(await client.inspectStructure(0, nextLimit));
         const latest = currentReport(get().structure, report);
-        if (!rt.disposed && get().projectGen === gen && latest) set(structureSlicePatch(latest));
+        if (!rt.disposed && get().projectGen === gen && latest) {
+          set(structureSlicePatch(latest));
+          h.noteStructureFresh(gen, latest);
+        }
       });
     },
 
@@ -1292,6 +1295,7 @@ export function createProjectLifecycleSlice(
         const latest = currentReport(get().structure, report);
         if (rt.disposed || get().projectGen !== gen || !latest) return null;
         set({ treeLimit: Math.max(targetLimit, get().treeLimit), ...structureSlicePatch(latest) });
+        h.noteStructureFresh(gen, latest);
         return latest;
       });
     },
