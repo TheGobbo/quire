@@ -6942,6 +6942,150 @@ describe('createStudioStore (boot concurrency & PDF fetch elision)', () => {
           handle.dispose();
         }
       }
+
+      // 10. Cross-tab peer asset/font notifications (`handleLibraryChange(true)`) and local
+      //     craft/font overwrites must suppress Local Native recovery immediately until
+      //     `refreshAfterAssetChange` publishes the updated `asset_bytes` (no oversized pre-read
+      //     export, no double export at 32 MiB - 1 B, and in-flight recovery exports aborted).
+      for (const nextBytes of [32 * MIB, 32 * MIB + 100_000, 32 * MIB - 1]) {
+        const { browserDraftStore } = browserStorage(`native-peer-asset-${nextBytes}`);
+        const saved = vi.spyOn(browserDraftStore, 'save');
+        const exported = vi.fn(async () => new Uint8Array([33]));
+        const initial = makeEpubReport({ title: 'Shared Art Book', asset_bytes: 1 * MIB, state_version: 2, undo_depth: 1 });
+        const updated = makeEpubReport({ title: 'Shared Art Book', asset_bytes: nextBytes, state_version: 3, undo_depth: 1 });
+        let onLibraryChangeCb: ((bookChanged: boolean) => void) | null = null;
+        let releasePeerInspect: ((r: StructureReport) => void) | null = null;
+        let inspectCalls = 0;
+
+        const client = createShelfClient({
+          importManuscript: async () => initial,
+          listLocalAssets: async () => ({
+            library_revision: 'rev-2',
+            initials: [],
+            ornaments: ['div.png'],
+            pages: [],
+            fonts: [],
+            loaded_font_families: [],
+            quarantined_fonts: [],
+          }),
+          inspectStructure: async () => {
+            inspectCalls += 1;
+            return new Promise<StructureReport>((resolve) => {
+              releasePeerInspect = resolve;
+            });
+          },
+          exportProjectArchive: exported,
+        });
+        client.info.capabilities.draftRecovery = true;
+        client.onLibraryChange = (cb) => {
+          onLibraryChangeCb = cb;
+          return () => {
+            onLibraryChangeCb = null;
+          };
+        };
+        const handle = createStudioStore({
+          createClient: async () => client,
+          browserDraftStore,
+          localStorage: null,
+          sessionStorage: null,
+          triggerDownload: vi.fn(),
+        });
+        try {
+          const state = () => handle.store.getState();
+          await state().connectClient();
+          await state().importManuscript(makeFile('shared.epub', [1]));
+          await vi.advanceTimersByTimeAsync(2000);
+          saved.mockClear();
+          exported.mockClear();
+          expect(onLibraryChangeCb).not.toBeNull();
+
+          // Peer tab overwrites a referenced craft asset; inspection lags past the 1,400 ms timer.
+          onLibraryChangeCb!(true);
+          await vi.advanceTimersByTimeAsync(5000);
+          expect(inspectCalls).toBe(1);
+          expect(exported, `peer ${nextBytes}: must not export before peer inspectStructure settles`).not.toHaveBeenCalled();
+          expect(saved, `peer ${nextBytes}: must not save before peer inspectStructure settles`).not.toHaveBeenCalled();
+
+          // Complete peer inspection and advance past debounce.
+          releasePeerInspect!(updated);
+          await Promise.resolve();
+          await vi.advanceTimersByTimeAsync(5000);
+          if (nextBytes >= 32 * MIB) {
+            expect(exported, `peer ${nextBytes}: oversized peer change must stay suppressed`).not.toHaveBeenCalled();
+            expect(saved, `peer ${nextBytes}: oversized peer change must stay suppressed`).not.toHaveBeenCalled();
+          } else {
+            expect(exported, `peer ${nextBytes}: sub-threshold peer change must export exactly once`).toHaveBeenCalledTimes(1);
+            expect(saved, `peer ${nextBytes}: sub-threshold peer change must save exactly once`).toHaveBeenCalledTimes(1);
+          }
+        } finally {
+          handle.dispose();
+        }
+      }
+
+      // 11. Local craft asset overwrite (`registerCraftAsset`) with delayed `inspectStructure`
+      //     also suppresses Local Native recovery until the updated 35 MiB footprint arrives.
+      {
+        const { browserDraftStore } = browserStorage('native-craft-upload-delayed-inspect');
+        const saved = vi.spyOn(browserDraftStore, 'save');
+        const exported = vi.fn(async () => new Uint8Array([35]));
+        const initial = makeEpubReport({ title: 'Craft Book', asset_bytes: 1 * MIB, state_version: 2, undo_depth: 1 });
+        const heavy = makeEpubReport({ title: 'Craft Book', asset_bytes: 35 * MIB, state_version: 3, undo_depth: 1 });
+        let releaseInspect: ((r: StructureReport) => void) | null = null;
+        const client = createShelfClient({
+          importManuscript: async () => initial,
+          listLocalAssets: async () => ({
+            library_revision: 'rev-1',
+            initials: [],
+            ornaments: ['div.png'],
+            pages: [],
+            fonts: [],
+            loaded_font_families: [],
+            quarantined_fonts: [],
+          }),
+          registerCraftAsset: async () => ({
+            category: 'ornaments',
+            asset_id: 'div.png',
+            mime: 'image/png',
+            project_changed: true,
+          }),
+          inspectStructure: async () =>
+            new Promise<StructureReport>((resolve) => {
+              releaseInspect = resolve;
+            }),
+          exportProjectArchive: exported,
+        });
+        client.info.capabilities.draftRecovery = true;
+        const handle = createStudioStore({
+          createClient: async () => client,
+          browserDraftStore,
+          localStorage: null,
+          sessionStorage: null,
+          triggerDownload: vi.fn(),
+        });
+        try {
+          const state = () => handle.store.getState();
+          await state().connectClient();
+          await state().importManuscript(makeFile('craft.epub', [1]));
+          await state().refreshAssets();
+          await vi.advanceTimersByTimeAsync(2000);
+          saved.mockClear();
+          exported.mockClear();
+
+          const upload = state().registerCraftAsset('ornaments', 'div.png', makeFile('huge.png', [1]), true);
+          await vi.advanceTimersByTimeAsync(5000);
+          expect(releaseInspect).not.toBeNull();
+          expect(exported, 'craft overwrite must not export before inspectStructure resolves').not.toHaveBeenCalled();
+          expect(saved).not.toHaveBeenCalled();
+
+          releaseInspect!(heavy);
+          await upload;
+          await vi.advanceTimersByTimeAsync(5000);
+          expect(exported, 'oversized craft overwrite must stay suppressed').not.toHaveBeenCalled();
+          expect(saved).not.toHaveBeenCalled();
+        } finally {
+          handle.dispose();
+        }
+      }
     } finally {
       vi.useRealTimers();
     }

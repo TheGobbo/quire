@@ -17,6 +17,11 @@ record of finished work here. New features go in [docs/IDEAS.md](docs/IDEAS.md).
 
 ## After release
 
+- **Library font pushing a saved `.quire` over budget.** Save a book near the archive limit (256 MiB
+  browser, ~2 GiB native), install a large library font in the family it uses, then reopen the `.quire`.
+  Admission refuses it with the generic archive-too-large message; decide whether to name the library font
+  in the error or open over budget with a warning.
+
 - **Manuscript tools for MCP.** Defer `set_nodes_excluded`, `split_paragraph`, `join_paragraph` and
   `move_figure` until both transports have room in the `tools/list` byte budget.
 

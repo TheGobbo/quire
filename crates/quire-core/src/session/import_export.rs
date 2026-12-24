@@ -968,10 +968,11 @@ impl QuireSession {
         let (filtered_custom, custom_bytes) =
             archive_files(archive_artwork(project, &project.volumes), false);
 
-        // Fast upper-bound admission check (linear in entries and manuscript nodes, avoiding
+        // Fast upper-bound admission check (`O(entries + nodes)` quick `6 * len + 2` manifest
+        // bound first, falling back to an `O(text bytes)` escape scan only when needed; avoids
         // script-fallback font scanning and full manuscript JSON serialization): bound binary
         // payloads, ZIP framing, and `project.json` manifest size across all library and
-        // candidate archive fonts.
+        // candidate archive fonts with zero temporary font-tier allocations.
         let book_bytes = project.work().map_or_else(
             || project.source_pdf_bytes().map_or(0, <[u8]>::len),
             |w| w.assets.total_bytes(),
@@ -988,45 +989,48 @@ impl QuireSession {
         let worst_binary = book_bytes
             .saturating_add(custom_bytes)
             .saturating_add(max_font_bytes);
-        let candidate_tiers = if project.is_pdf() {
-            BTreeMap::new()
-        } else {
-            Self::book_font_tiers_from(candidate_archive_fonts)
-        };
         let candidate_font_meta = || {
+            let include = !project.is_pdf();
             self.user_fonts
                 .iter()
-                .filter(|_| !project.is_pdf())
+                .filter(move |_| include)
                 .map(|(name, entry)| (name.as_str(), entry.mime.as_str()))
                 .chain(
-                    candidate_tiers
-                        .values()
-                        .flatten()
-                        .map(|&(name, entry)| (name, entry.mime.as_str())),
+                    Self::candidate_archive_font_meta(candidate_archive_fonts)
+                        .filter(move |_| include),
                 )
         };
         let worst_framing = crate::archive::estimate_project_zip_framing_upper_bound(
             project,
             &filtered_custom,
             candidate_font_meta().map(|(name, _)| name),
-            48,
+            crate::archive::MAX_FONT_NAME_EXPANSION_BYTES,
             max_total > 2 * 1024 * 1024 * 1024,
         );
-        let worst_font_manifest =
-            crate::archive::estimate_candidate_fonts_manifest_upper_bound(candidate_font_meta());
-        let empty_fonts = AssetStore::default();
-        let worst_manifest = crate::archive::estimate_project_manifest_upper_bound(
-            project,
-            &filtered_custom,
-            &empty_fonts,
-            worst_font_manifest,
-            exclusions,
-        );
         if worst_framing <= crate::policy::ARCHIVE_CONTAINER_OVERHEAD_BYTES
-            && worst_manifest <= MAX_ARCHIVE_ENTRY_BYTES
-            && worst_binary.saturating_add(worst_manifest) <= max_total
+            && let Some(remaining_total) = max_total.checked_sub(worst_binary)
         {
-            return Ok(());
+            let empty_fonts = AssetStore::default();
+            let extra_fonts_quick = crate::archive::estimate_candidate_fonts_manifest_upper_bound(
+                candidate_font_meta(),
+                false,
+            );
+            if crate::archive::manifest_fits_fast_bound(
+                project,
+                &filtered_custom,
+                &empty_fonts,
+                extra_fonts_quick,
+                || {
+                    crate::archive::estimate_candidate_fonts_manifest_upper_bound(
+                        candidate_font_meta(),
+                        true,
+                    )
+                },
+                exclusions,
+                remaining_total,
+            ) {
+                return Ok(());
+            }
         }
 
         // Exact check matching `edit_capacity_for` and `export_project_archive`'s required-family

@@ -1033,7 +1033,7 @@ const MAX_MANIFEST_DEFLATE_SLACK: usize = (MAX_ARCHIVE_ENTRY_BYTES / 1024) + 64;
 
 /// Maximum extra raw/encoded bytes added to a font filename by `escape_rank_zero_font_name`,
 /// `with_supplemental_rank`, and `unique_archive_font_name` (`~sys4294967295-` + `_4294967295`).
-const MAX_FONT_NAME_EXPANSION_BYTES: usize = 48;
+pub(crate) const MAX_FONT_NAME_EXPANSION_BYTES: usize = 48;
 
 /// Conservative upper bound on total ZIP container overhead (all headers, central directory,
 /// EOCD/ZIP64 trailers, and worst-case Deflate expansion on `project.json`) for a `.quire` export.
@@ -1112,8 +1112,13 @@ fn estimate_zip_framing_bytes_for_font_names<'a>(
 }
 
 /// Guaranteed upper bound on the `serde_json` serialized byte length of any UTF-8 string.
+/// When `scan_escapes` is `false`, returns `6 * len + 2` in O(1) without scanning string bytes;
+/// when `true`, counts exact JSON-escaped bytes (`0x00..=0x1F`, `"`, `\`) in one pass.
 #[inline]
-fn json_string_bytes_upper_bound(s: &str) -> usize {
+fn json_string_bytes_upper_bound(s: &str, scan_escapes: bool) -> usize {
+    if !scan_escapes {
+        return 2usize.saturating_add(s.len().saturating_mul(6));
+    }
     let extra: usize = s
         .bytes()
         .map(|b| {
@@ -1129,16 +1134,16 @@ fn json_string_bytes_upper_bound(s: &str) -> usize {
     2usize.saturating_add(s.len()).saturating_add(extra)
 }
 
-fn asset_store_json_upper_bound(store: &AssetStore) -> usize {
+fn asset_store_json_upper_bound(store: &AssetStore, scan_escapes: bool) -> usize {
     let mut total = 32usize;
     if let Some(cover) = &store.cover {
-        total = total.saturating_add(json_string_bytes_upper_bound(&cover.0));
+        total = total.saturating_add(json_string_bytes_upper_bound(&cover.0, scan_escapes));
     }
     for (id, asset) in &store.items {
         total = total
             .saturating_add(16)
-            .saturating_add(json_string_bytes_upper_bound(&id.0))
-            .saturating_add(json_string_bytes_upper_bound(&asset.mime));
+            .saturating_add(json_string_bytes_upper_bound(&id.0, scan_escapes))
+            .saturating_add(json_string_bytes_upper_bound(&asset.mime, scan_escapes));
     }
     total
 }
@@ -1147,6 +1152,7 @@ fn asset_store_json_upper_bound(store: &AssetStore) -> usize {
 /// `(name, mime)` pairs before font selection/deduplication runs.
 pub(crate) fn estimate_candidate_fonts_manifest_upper_bound<'a>(
     fonts: impl IntoIterator<Item = (&'a str, &'a str)>,
+    scan_escapes: bool,
 ) -> usize {
     let mut count = 0usize;
     let mut total = 0usize;
@@ -1154,9 +1160,9 @@ pub(crate) fn estimate_candidate_fonts_manifest_upper_bound<'a>(
         count += 1;
         total = total
             .saturating_add(16)
-            .saturating_add(json_string_bytes_upper_bound(name))
+            .saturating_add(json_string_bytes_upper_bound(name, scan_escapes))
             .saturating_add(MAX_FONT_NAME_EXPANSION_BYTES)
-            .saturating_add(json_string_bytes_upper_bound(mime).max(40));
+            .saturating_add(json_string_bytes_upper_bound(mime, scan_escapes).max(40));
     }
     if count == 0 {
         0
@@ -1165,41 +1171,41 @@ pub(crate) fn estimate_candidate_fonts_manifest_upper_bound<'a>(
     }
 }
 
-fn inline_json_upper_bound(inline: &crate::model::Inline) -> usize {
+fn inline_json_upper_bound(inline: &crate::model::Inline, scan_escapes: bool) -> usize {
     use crate::model::Inline;
     match inline {
-        Inline::Text(s) => 32usize.saturating_add(json_string_bytes_upper_bound(s)),
+        Inline::Text(s) => 32usize.saturating_add(json_string_bytes_upper_bound(s, scan_escapes)),
         Inline::Superscript(s) | Inline::Subscript(s) => {
-            40usize.saturating_add(json_string_bytes_upper_bound(s))
+            40usize.saturating_add(json_string_bytes_upper_bound(s, scan_escapes))
         }
         Inline::Ruby { base, annotation } => 64usize
-            .saturating_add(json_string_bytes_upper_bound(base))
-            .saturating_add(json_string_bytes_upper_bound(annotation)),
+            .saturating_add(json_string_bytes_upper_bound(base, scan_escapes))
+            .saturating_add(json_string_bytes_upper_bound(annotation, scan_escapes)),
         Inline::Emphasis(children) | Inline::Strong(children) | Inline::Footnote(children) => {
             children.iter().fold(40usize, |acc, c| {
-                acc.saturating_add(inline_json_upper_bound(c))
+                acc.saturating_add(inline_json_upper_bound(c, scan_escapes))
             })
         }
         Inline::LineBreak => 32,
     }
 }
 
-fn block_json_upper_bound(block: &crate::model::Block) -> usize {
+fn block_json_upper_bound(block: &crate::model::Block, scan_escapes: bool) -> usize {
     use crate::model::Block;
     match block {
         Block::Paragraph { content, align: _ } => content.iter().fold(72usize, |acc, c| {
-            acc.saturating_add(inline_json_upper_bound(c))
+            acc.saturating_add(inline_json_upper_bound(c, scan_escapes))
         }),
         Block::Heading {
             level: _,
             content,
             align: _,
         } => content.iter().fold(84usize, |acc, c| {
-            acc.saturating_add(inline_json_upper_bound(c))
+            acc.saturating_add(inline_json_upper_bound(c, scan_escapes))
         }),
         Block::SceneBreak => 32,
         Block::BlockQuote(blocks) => blocks.iter().fold(44usize, |acc, b| {
-            acc.saturating_add(block_json_upper_bound(b))
+            acc.saturating_add(block_json_upper_bound(b, scan_escapes))
         }),
         Block::List {
             ordered: _,
@@ -1208,19 +1214,19 @@ fn block_json_upper_bound(block: &crate::model::Block) -> usize {
             list_style: _,
         } => items.iter().fold(128usize, |acc, item| {
             item.iter().fold(acc.saturating_add(4), |a, c| {
-                a.saturating_add(inline_json_upper_bound(c))
+                a.saturating_add(inline_json_upper_bound(c, scan_escapes))
             })
         }),
         Block::Table { headers, rows } => {
             let hdr = headers.iter().fold(64usize, |acc, cell| {
                 cell.iter().fold(acc.saturating_add(4), |a, c| {
-                    a.saturating_add(inline_json_upper_bound(c))
+                    a.saturating_add(inline_json_upper_bound(c, scan_escapes))
                 })
             });
             rows.iter().fold(hdr, |acc, row| {
                 row.iter().fold(acc.saturating_add(4), |r, cell| {
                     cell.iter().fold(r.saturating_add(4), |a, c| {
-                        a.saturating_add(inline_json_upper_bound(c))
+                        a.saturating_add(inline_json_upper_bound(c, scan_escapes))
                     })
                 })
             })
@@ -1230,17 +1236,25 @@ fn block_json_upper_bound(block: &crate::model::Block) -> usize {
             alt,
             caption,
         } => 84usize
-            .saturating_add(json_string_bytes_upper_bound(&asset_id.0))
-            .saturating_add(json_string_bytes_upper_bound(alt))
-            .saturating_add(caption.as_deref().map_or(4, json_string_bytes_upper_bound)),
+            .saturating_add(json_string_bytes_upper_bound(&asset_id.0, scan_escapes))
+            .saturating_add(json_string_bytes_upper_bound(alt, scan_escapes))
+            .saturating_add(
+                caption
+                    .as_deref()
+                    .map_or(4, |c| json_string_bytes_upper_bound(c, scan_escapes)),
+            ),
         Block::Preformatted { content, language } => content.iter().fold(
-            80usize.saturating_add(language.as_deref().map_or(0, json_string_bytes_upper_bound)),
-            |acc, c| acc.saturating_add(inline_json_upper_bound(c)),
+            80usize.saturating_add(
+                language
+                    .as_deref()
+                    .map_or(0, |l| json_string_bytes_upper_bound(l, scan_escapes)),
+            ),
+            |acc, c| acc.saturating_add(inline_json_upper_bound(c, scan_escapes)),
         ),
     }
 }
 
-fn node_json_upper_bound(node: &crate::model::LiteraryNode) -> usize {
+fn node_json_upper_bound(node: &crate::model::LiteraryNode, scan_escapes: bool) -> usize {
     let crate::model::LiteraryNode {
         id: _,
         kind: _,
@@ -1248,16 +1262,16 @@ fn node_json_upper_bound(node: &crate::model::LiteraryNode) -> usize {
         blocks,
         children,
     } = node;
-    let total = 112usize.saturating_add(json_string_bytes_upper_bound(title));
+    let total = 112usize.saturating_add(json_string_bytes_upper_bound(title, scan_escapes));
     let total = blocks.iter().fold(total, |acc, b| {
-        acc.saturating_add(block_json_upper_bound(b))
+        acc.saturating_add(block_json_upper_bound(b, scan_escapes))
     });
-    children
-        .iter()
-        .fold(total, |acc, c| acc.saturating_add(node_json_upper_bound(c)))
+    children.iter().fold(total, |acc, c| {
+        acc.saturating_add(node_json_upper_bound(c, scan_escapes))
+    })
 }
 
-fn work_json_upper_bound(work: &Work) -> usize {
+fn work_non_tree_shell_bytes(work: &Work) -> usize {
     #[derive(Serialize)]
     struct WorkNonTreeShell<'a> {
         metadata: &'a WorkMetadata,
@@ -1287,8 +1301,8 @@ fn work_json_upper_bound(work: &Work) -> usize {
 
     let Work {
         metadata,
-        tree,
-        assets,
+        tree: _,
+        assets: _,
         source_format,
         source_page_direction,
         source_writing_mode,
@@ -1317,42 +1331,14 @@ fn work_json_upper_bound(work: &Work) -> usize {
         replaced_asset_source_hashes,
         structure_decision,
     };
-    let shell_bytes = json_bytes(&shell).max(0) as usize;
-    let tree_bytes = tree.iter().fold(0usize, |acc, node| {
-        acc.saturating_add(node_json_upper_bound(node))
-    });
-    let assets_bytes = asset_store_json_upper_bound(assets);
-    shell_bytes
-        .saturating_add(tree_bytes)
-        .saturating_add(assets_bytes)
+    json_bytes(&shell).max(0) as usize
 }
 
-/// Guaranteed upper bound on the serialized `project.json` byte length for an `ExportManifest`
-/// without serializing `work.tree` or `work.assets`.
-pub(crate) fn estimate_project_manifest_upper_bound(
-    project: &Project,
-    custom_assets: &AssetStore,
-    custom_fonts: &AssetStore,
-    extra_fonts_json_upper: usize,
-    exclusions: &ChapterExclusions,
-) -> usize {
-    let work = archive_work(project);
-    estimate_manifest_bytes_upper_bound(
-        project,
-        &work,
-        custom_assets,
-        custom_fonts,
-        extra_fonts_json_upper,
-        exclusions,
-    )
-}
-
-fn estimate_manifest_bytes_upper_bound(
+fn manifest_shell_base_bytes(
     project: &Project,
     work: &Work,
     custom_assets: &AssetStore,
     custom_fonts: &AssetStore,
-    extra_fonts_json_upper: usize,
     exclusions: &ChapterExclusions,
 ) -> usize {
     let empty_work = Work::default();
@@ -1364,18 +1350,92 @@ fn estimate_manifest_bytes_upper_bound(
         exclusions,
     );
     let shell_without_work = (json_bytes(&shell) - empty_work_json_bytes()).max(0) as usize;
-    shell_without_work
-        .saturating_add(work_json_upper_bound(work))
+    shell_without_work.saturating_add(work_non_tree_shell_bytes(work))
+}
+
+fn work_tree_and_assets_upper_bound(work: &Work, scan_escapes: bool) -> usize {
+    let tree_bytes = work.tree.iter().fold(0usize, |acc, node| {
+        acc.saturating_add(node_json_upper_bound(node, scan_escapes))
+    });
+    tree_bytes.saturating_add(asset_store_json_upper_bound(&work.assets, scan_escapes))
+}
+
+/// Guaranteed upper bound on the serialized `project.json` byte length for an `ExportManifest`
+/// without serializing `work.tree` or `work.assets`.
+#[cfg(test)]
+pub(crate) fn estimate_project_manifest_upper_bound(
+    project: &Project,
+    custom_assets: &AssetStore,
+    custom_fonts: &AssetStore,
+    extra_fonts_json_upper: usize,
+    exclusions: &ChapterExclusions,
+    scan_escapes: bool,
+) -> usize {
+    let work = archive_work(project);
+    manifest_shell_base_bytes(project, &work, custom_assets, custom_fonts, exclusions)
+        .saturating_add(work_tree_and_assets_upper_bound(&work, scan_escapes))
         .saturating_add(extra_fonts_json_upper)
+}
+
+/// Returns `true` when a guaranteed upper bound on `project.json` stays within both
+/// `MAX_ARCHIVE_ENTRY_BYTES` (64 MiB) and `remaining_total`. Checks the O(entries + nodes)
+/// `6 * len + 2` bound first with zero text-byte scanning, and only runs the O(text bytes)
+/// JSON-escape scan if the quick bound exceeds either limit.
+pub(crate) fn manifest_fits_fast_bound(
+    project: &Project,
+    custom_assets: &AssetStore,
+    custom_fonts: &AssetStore,
+    extra_fonts_quick: usize,
+    extra_fonts_tight: impl FnOnce() -> usize,
+    exclusions: &ChapterExclusions,
+    remaining_total: usize,
+) -> bool {
+    let work = archive_work(project);
+    manifest_fits_fast_bound_for_work(
+        project,
+        &work,
+        custom_assets,
+        custom_fonts,
+        extra_fonts_quick,
+        extra_fonts_tight,
+        exclusions,
+        remaining_total,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn manifest_fits_fast_bound_for_work(
+    project: &Project,
+    work: &Work,
+    custom_assets: &AssetStore,
+    custom_fonts: &AssetStore,
+    extra_fonts_quick: usize,
+    extra_fonts_tight: impl FnOnce() -> usize,
+    exclusions: &ChapterExclusions,
+    remaining_total: usize,
+) -> bool {
+    let budget = MAX_ARCHIVE_ENTRY_BYTES.min(remaining_total);
+    let base = manifest_shell_base_bytes(project, work, custom_assets, custom_fonts, exclusions);
+    let quick = base
+        .saturating_add(work_tree_and_assets_upper_bound(work, false))
+        .saturating_add(extra_fonts_quick);
+    if quick <= budget {
+        return true;
+    }
+    let tight = base
+        .saturating_add(work_tree_and_assets_upper_bound(work, true))
+        .saturating_add(extra_fonts_tight());
+    tight <= budget
 }
 
 /// Enforces the shared container-admission invariant across import, load, append, replace-source,
 /// incremental edit, and export: exact serialized `project.json` must stay within
 /// `MAX_ARCHIVE_ENTRY_BYTES` (64 MiB), and manifest + binary payloads + any ZIP framing above
 /// `ARCHIVE_CONTAINER_OVERHEAD_BYTES` (32 MiB) must stay within `max_total`, so no admitted
-/// project can fail initial export. When ZIP framing is at most 32 MiB and a conservative
-/// O(entries + nodes) upper bound on `project.json` plus binary payloads stays within both
-/// limits, returns `Ok(())` without serializing the manuscript tree.
+/// project can fail initial export. When ZIP framing is at most 32 MiB and a conservative upper
+/// bound on `project.json` (`O(entries + nodes)` `6 * len + 2` check first, falling back to an
+/// `O(text bytes)` escape scan only when needed) plus binary payloads stays within both limits,
+/// returns `Ok(())` without serializing the manuscript tree.
 pub(crate) fn check_project_container_fit(
     project: &Project,
     custom_assets: &AssetStore,
@@ -1399,17 +1459,18 @@ pub(crate) fn check_project_container_fit(
         .total_bytes()
         .saturating_add(extra_bytes)
         .saturating_add(project.source_pdf_bytes().map_or(0, <[u8]>::len));
-    let manifest_upper = estimate_manifest_bytes_upper_bound(
-        project,
-        &work,
-        custom_assets,
-        custom_fonts,
-        0,
-        exclusions,
-    );
     if framing_excess == 0
-        && manifest_upper <= MAX_ARCHIVE_ENTRY_BYTES
-        && binary_total.saturating_add(manifest_upper) <= max_total
+        && let Some(remaining_total) = max_total.checked_sub(binary_total)
+        && manifest_fits_fast_bound_for_work(
+            project,
+            &work,
+            custom_assets,
+            custom_fonts,
+            0,
+            || 0,
+            exclusions,
+            remaining_total,
+        )
     {
         return Ok(());
     }
@@ -2628,36 +2689,41 @@ mod tests {
             &proj.custom_fonts,
             &exclusions,
         )) as usize;
-        let bound_with_fonts = super::estimate_project_manifest_upper_bound(
-            &proj,
-            &proj.custom_assets,
-            &proj.custom_fonts,
-            0,
-            &exclusions,
-        );
-        assert!(
-            bound_with_fonts >= exact_manifest,
-            "manifest upper bound ({bound_with_fonts}) must never underestimate exact JSON ({exact_manifest})"
-        );
+        for scan_escapes in [false, true] {
+            let bound_with_fonts = super::estimate_project_manifest_upper_bound(
+                &proj,
+                &proj.custom_assets,
+                &proj.custom_fonts,
+                0,
+                &exclusions,
+                scan_escapes,
+            );
+            assert!(
+                bound_with_fonts >= exact_manifest,
+                "manifest upper bound (scan_escapes={scan_escapes}, {bound_with_fonts}) must never underestimate exact JSON ({exact_manifest})"
+            );
 
-        let extra_fonts = super::estimate_candidate_fonts_manifest_upper_bound(
-            proj.custom_fonts
-                .items
-                .iter()
-                .map(|(id, asset)| (id.0.as_str(), asset.mime.as_str())),
-        );
-        let empty_fonts = AssetStore::default();
-        let bound_candidate_fonts = super::estimate_project_manifest_upper_bound(
-            &proj,
-            &proj.custom_assets,
-            &empty_fonts,
-            extra_fonts,
-            &exclusions,
-        );
-        assert!(
-            bound_candidate_fonts >= exact_manifest,
-            "candidate-font manifest upper bound ({bound_candidate_fonts}) must never underestimate exact JSON ({exact_manifest})"
-        );
+            let extra_fonts = super::estimate_candidate_fonts_manifest_upper_bound(
+                proj.custom_fonts
+                    .items
+                    .iter()
+                    .map(|(id, asset)| (id.0.as_str(), asset.mime.as_str())),
+                scan_escapes,
+            );
+            let empty_fonts = AssetStore::default();
+            let bound_candidate_fonts = super::estimate_project_manifest_upper_bound(
+                &proj,
+                &proj.custom_assets,
+                &empty_fonts,
+                extra_fonts,
+                &exclusions,
+                scan_escapes,
+            );
+            assert!(
+                bound_candidate_fonts >= exact_manifest,
+                "candidate-font manifest upper bound (scan_escapes={scan_escapes}, {bound_candidate_fonts}) must never underestimate exact JSON ({exact_manifest})"
+            );
+        }
     }
 
     #[test]

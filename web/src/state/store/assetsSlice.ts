@@ -31,11 +31,17 @@ export type AssetsSliceActions = Pick<
 
 /** Embedded bytes can change without adding an undo step. */
 function markAssetChange(get: StoreGet, rt: StudioRuntime, h: RuntimeHelpers): void {
-  const { structure } = get();
+  const { structure, projectGen } = get();
   if (!structure?.capabilities.can_typeset) return;
   rt.savedUndoDepth = null;
   h.markUnsaved();
-  h.scheduleDraftSnapshot(structure.title, structure.asset_bytes);
+  if (h.browserAutosaves()) {
+    h.scheduleDraftSnapshot(structure.title, structure.asset_bytes);
+  } else {
+    // Live asset_bytes changed on the engine before refreshAfterAssetChange inspects structure.
+    // Suppress Local Native recovery until that inspection publishes the updated footprint.
+    h.markStructureUnknown(projectGen);
+  }
 }
 
 // Reserve space for a long filename and its explanation without retaining arbitrarily large engine traces.

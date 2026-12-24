@@ -124,6 +124,14 @@ impl QuireSession {
             )
     }
 
+    pub(super) fn candidate_archive_font_meta(
+        archive_fonts: &BTreeMap<BookFontKey, UserFontEntry>,
+    ) -> impl Iterator<Item = (&str, &str)> {
+        archive_fonts
+            .iter()
+            .map(|(key, entry)| (key.name.as_str(), entry.mime.as_str()))
+    }
+
     pub(super) fn book_font_tiers_from(
         archive_fonts: &BTreeMap<BookFontKey, UserFontEntry>,
     ) -> BTreeMap<BookFontTier, Vec<(&str, &UserFontEntry)>> {
