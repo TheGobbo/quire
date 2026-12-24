@@ -502,15 +502,12 @@ export function createProjectLifecycleSlice(
     } catch (error) {
       if (!current()) return null;
       missingStructureGen = gen;
-      rt.structureUnknownGen = gen;
+      h.markStructureUnknown(gen);
       if (!opts?.recovery) {
         h.markUnsaved();
         if (h.browserAutosaves()) {
           const book = get().structure;
           if (book) h.scheduleDraftSnapshot(book.title, book.asset_bytes);
-        } else {
-          // On Local Native, live size and title are unknown until structure inspection succeeds.
-          h.cancelDraftSnapshot();
         }
       }
       if (get().structure?.state_version !== startedAt) throw error;
@@ -537,18 +534,16 @@ export function createProjectLifecycleSlice(
     });
     const recoveredUnknown = missingStructureGen === gen || rt.structureUnknownGen === gen;
     missingStructureGen = null;
-    rt.structureUnknownGen = null;
     if (!opts?.recovery) {
+      rt.structureUnknownGen = null;
       if (opts?.fromHistory) {
         h.syncHistoryDirty(report.undo_depth, opts.historyEvicted);
       } else {
         h.markUnsaved();
       }
       h.scheduleDraftSnapshot(report.title, report.asset_bytes);
-    } else if (recoveredUnknown && !h.browserAutosaves() && get().hasUnsavedChanges) {
-      // A prior Local Native recovery snapshot was withheld while live structure/size were unknown.
-      // Now that structure inspection succeeded, resume crash recovery if edits remain unsaved.
-      h.scheduleDraftSnapshot(report.title, report.asset_bytes);
+    } else {
+      h.noteStructureFresh(gen, report, { rescheduleIfDirty: recoveredUnknown });
     }
 
     const { pick, leafId, needsChapter } = refreshed;

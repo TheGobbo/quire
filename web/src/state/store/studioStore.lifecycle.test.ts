@@ -6426,6 +6426,227 @@ describe('createStudioStore (boot concurrency & PDF fetch elision)', () => {
           handle.dispose();
         }
       }
+
+      // 4. Overwriting 37 MiB embedded craft artwork with 3 MiB immediately schedules native
+      //    recovery once the refreshed structure report arrives.
+      {
+        const { browserDraftStore } = browserStorage('native-craft-shrink-recovery');
+        const saved = vi.spyOn(browserDraftStore, 'save');
+        const heavy = makeEpubReport({ title: 'Art Book', asset_bytes: 37 * MIB, state_version: 1 });
+        const shrunk = makeEpubReport({ title: 'Art Book', asset_bytes: 3 * MIB, state_version: 2 });
+        let live = heavy;
+        const client = createShelfClient({
+          importManuscript: async () => heavy,
+          listLocalAssets: async () => ({
+            library_revision: 'rev-1',
+            fonts: [],
+            initials: [],
+            ornaments: [],
+            pages: ['hero.png'],
+            loaded_font_families: ['EB Garamond'],
+            quarantined_fonts: [],
+          }),
+          registerCraftAsset: async () => {
+            live = shrunk;
+            return { asset_id: 'hero.png', project_changed: true };
+          },
+          inspectStructure: async () => live,
+          exportProjectArchive: async () => new Uint8Array([11]),
+        });
+        client.info.capabilities.draftRecovery = true;
+        const handle = createStudioStore({
+          createClient: async () => client,
+          browserDraftStore,
+          localStorage: null,
+          sessionStorage: null,
+          triggerDownload: vi.fn(),
+        });
+        try {
+          const state = () => handle.store.getState();
+          await state().connectClient();
+          await state().importManuscript(makeFile('art.epub', [1]));
+          await vi.advanceTimersByTimeAsync(3000);
+          expect(saved).not.toHaveBeenCalled();
+
+          expect(await state().registerCraftAsset('pages', 'hero.png', makeFile('small.png', [2]), true)).toBe(true);
+          expect(state().structure?.asset_bytes).toBe(3 * MIB);
+          await vi.advanceTimersByTimeAsync(6000);
+          expect(saved, 'embedded craft artwork shrink must resume native recovery').toHaveBeenCalledTimes(1);
+        } finally {
+          handle.dispose();
+        }
+      }
+
+      // 5. Failed post-typography inspection suppresses native recovery (preventing stale-size
+      //    downloads after assigning 40 MiB title art), AND a subsequent successful typography
+      //    inspection clears unknown structure state left by a failed image-replace inspection.
+      {
+        const { browserDraftStore } = browserStorage('native-layout-inspect-fail');
+        const saved = vi.spyOn(browserDraftStore, 'save');
+        const orig = makeEpubReport({ title: 'Small', asset_bytes: 0, state_version: 1, undo_depth: 0 });
+        const baseSettings = makeTestVolumeSettings();
+        const withTitleArt = {
+          ...baseSettings,
+          state_version: 2,
+          layout: { ...baseSettings.layout, title_page_asset: 'giant-40mib.png' },
+        };
+        let failInspect = false;
+        const client = createShelfClient({
+          importManuscript: async () => orig,
+          getVolumeSettings: async () => baseSettings,
+          setTypography: async () => withTitleArt,
+          inspectStructure: async () => {
+            if (failInspect) throw new QuireError('inspect down', 'internal');
+            return orig;
+          },
+          exportProjectArchive: async () => new Uint8Array([12]),
+        });
+        client.info.capabilities.draftRecovery = true;
+        const handle = createStudioStore({
+          createClient: async () => client,
+          browserDraftStore,
+          localStorage: null,
+          sessionStorage: null,
+          triggerDownload: vi.fn(),
+        });
+        try {
+          const state = () => handle.store.getState();
+          await state().connectClient();
+          await state().importManuscript(makeFile('small.epub', [1]));
+          await vi.advanceTimersByTimeAsync(2000);
+          saved.mockClear();
+
+          failInspect = true;
+          await state().updateTypography({ title_page_asset: 'giant-40mib.png' }, false);
+          await vi.advanceTimersByTimeAsync(6000);
+          expect(saved, 'failed inspectAfterWrite must suppress stale-size native recovery').not.toHaveBeenCalled();
+        } finally {
+          handle.dispose();
+        }
+      }
+
+      {
+        const { browserDraftStore } = browserStorage('native-image-fail-typo-recovers');
+        const saved = vi.spyOn(browserDraftStore, 'save');
+        const orig = makeEpubReport({ title: 'Book', asset_bytes: 35 * MIB, state_version: 1, undo_depth: 0 });
+        const afterTypo = makeEpubReport({ title: 'Book', asset_bytes: 3 * MIB, state_version: 3, undo_depth: 2 });
+        const baseSettings = makeTestVolumeSettings();
+        const updatedSettings = {
+          ...baseSettings,
+          state_version: 3,
+          layout: { ...baseSettings.layout, font_size_pt: 12 },
+        };
+        let failInspect = true;
+        const client = createShelfClient({
+          importManuscript: async () => orig,
+          getVolumeSettings: async () => baseSettings,
+          replaceBookAsset: async () => ({
+            role: 'illustration',
+            asset_id: 'fig.png',
+            mime: 'image/png',
+            size_bytes: 3 * MIB,
+            width_px: 100,
+            height_px: 100,
+            placement: 'inline',
+            grayscale: false,
+            contrast: 1,
+            brightness: 0,
+            width_percent: 85,
+            cap_to_natural_size: true,
+            rotation: 'deg0',
+            alignment: 'center',
+            plate_fit: 'margins',
+            zoom: 1,
+            offset_x: 0,
+            offset_y: 0,
+            effective_dpi: 300,
+            severity: 'ok',
+          }),
+          setTypography: async () => updatedSettings,
+          inspectStructure: async () => {
+            if (failInspect) throw new QuireError('down', 'internal');
+            return afterTypo;
+          },
+          exportProjectArchive: async () => new Uint8Array([13]),
+        });
+        client.info.capabilities.draftRecovery = true;
+        const handle = createStudioStore({
+          createClient: async () => client,
+          browserDraftStore,
+          localStorage: null,
+          sessionStorage: null,
+          triggerDownload: vi.fn(),
+        });
+        try {
+          const state = () => handle.store.getState();
+          await state().connectClient();
+          await state().importManuscript(makeFile('book.epub', [1]));
+          await vi.advanceTimersByTimeAsync(2000);
+          expect(saved).not.toHaveBeenCalled();
+
+          // Image replacement fails inspectStructure -> unknown structure suppresses recovery.
+          await state().replaceBookAsset('fig.png', makeFile('small.png', [1]));
+          await vi.advanceTimersByTimeAsync(3000);
+          expect(saved).not.toHaveBeenCalled();
+
+          // Subsequent typography inspection succeeds reading 3 MiB -> clears unknown state & saves.
+          failInspect = false;
+          await state().updateTypography({ font_size_pt: 12 }, false);
+          await vi.advanceTimersByTimeAsync(6000);
+          expect(saved, 'successful typography inspection must clear unknown structure and resume recovery').toHaveBeenCalled();
+        } finally {
+          handle.dispose();
+        }
+      }
+
+      // 6. Clearing 40 MiB title art in Spread view (deferred spreadRefreshes) resumes recovery
+      //    once the deferred inspection publishes the smaller report.
+      {
+        const { browserDraftStore } = browserStorage('native-spread-shrink-recovery');
+        const saved = vi.spyOn(browserDraftStore, 'save');
+        const heavy = makeEpubReport({ title: 'Spread Book', asset_bytes: 40 * MIB, state_version: 1, undo_depth: 0 });
+        const shrunk = makeEpubReport({ title: 'Spread Book', asset_bytes: 1 * MIB, state_version: 2, undo_depth: 1 });
+        const baseSettings = makeTestVolumeSettings();
+        const cleared = {
+          ...baseSettings,
+          state_version: 2,
+          layout: { ...baseSettings.layout, title_page_asset: null },
+        };
+        let live = heavy;
+        const client = createShelfClient({
+          importManuscript: async () => heavy,
+          getVolumeSettings: async () => baseSettings,
+          setTypography: async () => {
+            live = shrunk;
+            return cleared;
+          },
+          inspectStructure: async () => live,
+          exportProjectArchive: async () => new Uint8Array([14]),
+        });
+        client.info.capabilities.draftRecovery = true;
+        const handle = createStudioStore({
+          createClient: async () => client,
+          browserDraftStore,
+          localStorage: null,
+          sessionStorage: null,
+          triggerDownload: vi.fn(),
+        });
+        try {
+          const state = () => handle.store.getState();
+          await state().connectClient();
+          await state().importManuscript(makeFile('spread.epub', [1]));
+          await vi.advanceTimersByTimeAsync(2000);
+          expect(saved).not.toHaveBeenCalled();
+          expect(state().canvasView).toBe('spread');
+
+          await state().updateTypography({ title_page_asset: null }, false);
+          await vi.advanceTimersByTimeAsync(6000);
+          expect(state().structure?.asset_bytes).toBe(1 * MIB);
+          expect(saved, 'deferred spread inspection shrinking below 32 MiB must resume native recovery').toHaveBeenCalled();
+        } finally {
+          handle.dispose();
+        }
+      }
     } finally {
       vi.useRealTimers();
     }

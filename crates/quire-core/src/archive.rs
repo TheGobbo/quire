@@ -568,12 +568,15 @@ pub(crate) fn export_project_archive_to_writer_with_limit<W: Write + Seek>(
     }
 
     let use_zip64 = total_uncompressed > 2 * 1024 * 1024 * 1024;
+    // Match `EditCapacity` and `check_project_container_fit` exactly on ZIP64 framing slack so
+    // admission, incremental edits, and export enforce the exact same byte boundary.
+    let use_zip64_framing = max_total > 2 * 1024 * 1024 * 1024;
     let framing_upper = estimate_zip_framing_bytes(
         source_pdf_bytes.is_some(),
         &work_ref,
         custom_assets,
         custom_fonts,
-        use_zip64,
+        use_zip64_framing,
     );
     let projected_container = total_uncompressed
         .checked_add(framing_upper)
@@ -863,6 +866,17 @@ pub(crate) fn import_project_archive_from_reader<R: Read + Seek>(
     } else {
         ChapterExclusions::default()
     };
+    check_project_container_fit(
+        &project,
+        &project.custom_assets,
+        &project.custom_fonts,
+        &exclusions,
+        project
+            .custom_assets
+            .total_bytes()
+            .saturating_add(project.custom_fonts.total_bytes()),
+        crate::policy::runtime_max_archive_total_bytes(),
+    )?;
     Ok(ImportedArchive {
         project,
         exclusions,
@@ -1048,6 +1062,53 @@ pub(crate) fn estimate_zip_framing_bytes(
         total = total.saturating_add(zip_entry_framing_upper_bound(name_len, use_zip64));
     }
     total
+}
+
+/// Enforces the shared container-admission invariant across import, load, append, replace-source,
+/// incremental edit, and export: whenever ZIP framing exceeds `ARCHIVE_CONTAINER_OVERHEAD_BYTES`
+/// (32 MiB), exact serialized manifest + binary payloads + framing must stay within
+/// `max_total + ARCHIVE_CONTAINER_OVERHEAD_BYTES` so no admitted project can fail initial export.
+/// For ordinary books (framing <= 32 MiB), returns `Ok(())` in O(entries) with zero JSON work.
+pub(crate) fn check_project_container_fit(
+    project: &Project,
+    custom_assets: &AssetStore,
+    custom_fonts: &AssetStore,
+    exclusions: &ChapterExclusions,
+    extra_bytes: usize,
+    max_total: usize,
+) -> Result<(), ArchiveError> {
+    let work = archive_work(project);
+    let framing_upper = estimate_zip_framing_bytes(
+        project.source_pdf_bytes().is_some(),
+        &work,
+        custom_assets,
+        custom_fonts,
+        max_total > 2 * 1024 * 1024 * 1024,
+    );
+    let framing_excess =
+        framing_upper.saturating_sub(crate::policy::ARCHIVE_CONTAINER_OVERHEAD_BYTES);
+    if framing_excess == 0 {
+        return Ok(());
+    }
+    let (cap, _) = EditCapacity::project_with_work_bytes_and_limit(
+        project,
+        &project.volumes,
+        custom_assets,
+        custom_fonts,
+        exclusions,
+        extra_bytes,
+        None,
+        max_total,
+    );
+    if cap.manifest_left < 0 {
+        return Err(ArchiveError::SizeLimitExceeded(MAX_ARCHIVE_ENTRY_BYTES));
+    }
+    if cap.archive_left < 0 {
+        return Err(ArchiveError::SizeLimitExceeded(
+            max_total.saturating_add(crate::policy::ARCHIVE_CONTAINER_OVERHEAD_BYTES),
+        ));
+    }
+    Ok(())
 }
 
 /// Reversible, collision-free ZIP entry key for arbitrary `AssetId` strings.
@@ -2088,9 +2149,31 @@ mod tests {
                     <= exact_limit + crate::policy::ARCHIVE_CONTAINER_OVERHEAD_BYTES
             );
 
-            // One extra byte above EditCapacity's remaining budget is refused by BOTH.
+            // One extra byte above EditCapacity's remaining budget is refused by BOTH
+            // export AND container admission (`check_project_container_fit`).
             assert!(cap_before.after(growth as i64 + 1).is_err());
             let over_proj = make_project(growth + 1);
+            assert!(
+                super::check_project_container_fit(
+                    &over_proj,
+                    &over_proj.custom_assets,
+                    &over_proj.custom_fonts,
+                    &exclusions,
+                    0,
+                    exact_limit,
+                )
+                .is_err(),
+                "admission must reject any project whose export would fail the container bound"
+            );
+            super::check_project_container_fit(
+                &grown_proj,
+                &grown_proj.custom_assets,
+                &grown_proj.custom_fonts,
+                &exclusions,
+                0,
+                exact_limit,
+            )
+            .expect("exact-fit project must pass container admission");
             let mut over_out = Cursor::new(Vec::new());
             assert!(
                 export_project_archive_to_writer_with_limit(

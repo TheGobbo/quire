@@ -194,6 +194,8 @@ export function createAssetsSlice(
 
     // Even a failed read of the library or settings must leave the spread due for refresh.
     let preview = change !== 'remove';
+    const wantsStructure = fonts || refreshStructure;
+    let structureRefreshed = false;
     try {
       // Retire removed rows before refreshing thumbnails. Otherwise a mounted
       // row requests its deleted file while the listing is still in flight.
@@ -201,13 +203,18 @@ export function createAssetsSlice(
       if (!current(gen)) return;
       if (change === 'remove' || (change === 'peer' && !replacing)) set((s) => ({ assetVersion: s.assetVersion + 1 }));
       if (!get().structure) return;
-      if (fonts || refreshStructure) {
+      if (wantsStructure) {
         const updated = await retryRead(
           () => client.inspectStructure(0, get().treeLimit), () => current(gen),
         );
         if (!current(gen)) return;
         const report = currentReport(get().structure, updated);
-        if (report) set(structureSlicePatch(deps.browserDraftStore.withShelfTitle(report)));
+        if (report) {
+          const published = deps.browserDraftStore.withShelfTitle(report);
+          set(structureSlicePatch(published));
+          h.noteStructureFresh(gen, published, { rescheduleIfDirty: true });
+          structureRefreshed = true;
+        }
       }
       if (get().isPdfProject) return;
       const volumeId = get().activeVolumeId;
@@ -222,6 +229,7 @@ export function createAssetsSlice(
       }
       set({ volumeSettings: h.withQueuedOptimistic(volumeId, updated) });
     } catch (error) {
+      if (wantsStructure && !structureRefreshed) h.markStructureUnknown(gen);
       if (pageIds?.length && current(gen)) internals.requireLayoutRead();
       throw error;
     } finally {

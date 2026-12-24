@@ -377,6 +377,9 @@ pub struct QuireSession {
     /// `(state_version, font_rev, volume_id, chapter)` so repeated previews and exports of the same
     /// text skip the scan.
     font_refs_cache: std::sync::Mutex<Option<CachedFontRefs>>,
+    /// Cached `referenced_custom_font_bytes` (exact non-shadowed local archive font footprint),
+    /// keyed by `(state_version, font_rev)` so repeated `inspect_structure` calls stay O(1).
+    archive_font_bytes_cache: std::sync::Mutex<Option<(u64, u64, usize)>>,
     compiled_cache: BTreeMap<u32, CompiledBook>,
     /// `compile_limits_rev` active when each `compiled_cache` entry passed pre-compile guardrails.
     compiled_limits_rev: BTreeMap<u32, u64>,
@@ -455,6 +458,7 @@ impl QuireSession {
             quarantined_font_digests: HashSet::new(),
             font_rev: 0,
             font_refs_cache: std::sync::Mutex::new(None),
+            archive_font_bytes_cache: std::sync::Mutex::new(None),
             compiled_cache: BTreeMap::new(),
             compiled_limits_rev: BTreeMap::new(),
             compile_limits_rev: 0,
@@ -824,6 +828,9 @@ impl QuireSession {
         let had_project = self.project.take().is_some();
         self.repaired_pdf = None;
         self.prepared_asset_cache.clear();
+        if let Ok(mut guard) = self.archive_font_bytes_cache.lock() {
+            *guard = None;
+        }
         self.bump_work_gen();
         self.staged_asset_batch = None;
         self.staged_replace = None;
@@ -1095,6 +1102,22 @@ impl QuireSession {
         if self.user_fonts.is_empty() && self.archive_fonts.is_empty() {
             return families;
         }
+        // Only scan the manuscript for script fallbacks when an active custom or archive font
+        // belongs to a family not already referenced by volume typography.
+        let has_unconfigured_custom = self
+            .user_fonts
+            .values()
+            .chain(self.archive_fonts.values())
+            .filter(|entry| entry.face_count > 0 && !self.is_font_quarantined(&entry.digest))
+            .any(|entry| {
+                entry
+                    .families_lower
+                    .iter()
+                    .any(|family| !families.contains(family))
+            });
+        if !has_unconfigured_custom {
+            return families;
+        }
         let Some(work) = project.work() else {
             return families;
         };
@@ -1108,27 +1131,6 @@ impl QuireSession {
             &mut families,
         );
         families
-    }
-
-    pub(super) fn referenced_custom_font_bytes(&self, project: &Project) -> usize {
-        if self.user_fonts.is_empty() && self.archive_fonts.is_empty() {
-            return 0;
-        }
-        let families = self.archive_font_families(project);
-        let mut seen = HashSet::new();
-        self.user_fonts
-            .values()
-            .chain(self.archive_fonts.values())
-            .filter(|entry| {
-                (entry.face_count == 0 && self.is_font_quarantined(&entry.digest))
-                    || entry
-                        .families_lower
-                        .iter()
-                        .any(|family| families.contains(family))
-            })
-            .filter(|entry| seen.insert(&entry.digest))
-            .map(|entry| entry.bytes.len())
-            .sum()
     }
 
     /// Lists active (non-quarantined) non-bundled fonts (`user_fonts`, `archive_fonts`, and OS
@@ -1386,6 +1388,9 @@ impl QuireSession {
         if let Ok(mut guard) = self.font_refs_cache.lock() {
             *guard = None;
         }
+        if let Ok(mut guard) = self.archive_font_bytes_cache.lock() {
+            *guard = None;
+        }
     }
 
     /// Each volume's containers continued from an earlier volume, keyed by volume id.
@@ -1469,6 +1474,9 @@ impl QuireSession {
         self.project = Some(project);
         self.repaired_pdf = repaired_pdf;
         self.prepared_asset_cache.clear();
+        if let Ok(mut guard) = self.archive_font_bytes_cache.lock() {
+            *guard = None;
+        }
         self.bump_work_gen();
         self.staged_asset_batch = None;
         self.staged_replace = None;

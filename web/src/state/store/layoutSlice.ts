@@ -110,10 +110,17 @@ export function createLayoutSlice(
       const report = await client.inspectStructure(0, get().treeLimit);
       if (get().projectGen !== gen) return false;
       const latest = currentReport(get().structure, report);
-      if (latest) set(structureSlicePatch(deps.browserDraftStore.withShelfTitle(latest)));
+      if (latest) {
+        const published = deps.browserDraftStore.withShelfTitle(latest);
+        set(structureSlicePatch(published));
+        h.noteStructureFresh(gen, published, { rescheduleIfDirty: true });
+      }
       return true;
     } catch (error) {
-      if (get().projectGen === gen) h.reportProblem(error, null);
+      if (get().projectGen === gen) {
+        h.markStructureUnknown(gen);
+        h.reportProblem(error, null);
+      }
       return false;
     }
   };
@@ -615,6 +622,8 @@ export function createLayoutSlice(
               ) {
                 spreadRefreshes.add(volId);
               }
+              const deferredInspect = needsInspect && spreadRefreshes.has(volId);
+              if (deferredInspect) h.markStructureUnknown(entryGen);
               const inspected =
                 needsInspect && !spreadRefreshes.has(volId) && await inspectAfterWrite(client, entryGen);
               if (get().projectGen !== entryGen) return false;

@@ -313,7 +313,7 @@ export function createEditorSlice(
       if (latest && applicable) {
         rt.structureUnknownGen = null;
       } else if (!report) {
-        rt.structureUnknownGen = gen;
+        h.markStructureUnknown(gen);
       }
     }
     set((s) => ({
@@ -326,9 +326,7 @@ export function createEditorSlice(
     }));
     h.markUnsaved();
     const { structure } = get();
-    if (change.kind !== 'configure' && !report && !h.browserAutosaves()) {
-      h.cancelDraftSnapshot();
-    } else if (structure) {
+    if (structure && (h.browserAutosaves() || change.kind === 'configure' || report)) {
       h.scheduleDraftSnapshot(structure.title, structure.asset_bytes);
     }
 

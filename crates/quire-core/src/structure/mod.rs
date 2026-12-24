@@ -2800,6 +2800,7 @@ pub(crate) fn preview_explicit_splits_from_table_with_exclusions(
 
     let mut unassigned_node_ids = Vec::new();
     let mut unassigned_non_boilerplate: Vec<u32> = Vec::new();
+    let has_non_boilerplate = table.rows.iter().any(|row| !row.boilerplate);
     let leaves: Vec<LeafSplitEstimate> = table
         .rows
         .iter()
@@ -2807,7 +2808,7 @@ pub(crate) fn preview_explicit_splits_from_table_with_exclusions(
             let pages = leaf_page_map.get(&row.node_id).copied().unwrap_or(0);
             if !built.seen_across_books.contains(&row.node_id) {
                 unassigned_node_ids.push(row.node_id);
-                if !row.boilerplate && !excluded.contains(&row.node_id) {
+                if (!row.boilerplate || !has_non_boilerplate) && !excluded.contains(&row.node_id) {
                     unassigned_non_boilerplate.push(row.node_id.0);
                 }
             }

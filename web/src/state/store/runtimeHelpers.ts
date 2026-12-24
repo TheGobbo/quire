@@ -1,6 +1,6 @@
 import { createTutorialSession } from './tutorialSession';
 import { humanizeError } from '@/client/humanizeError';
-import { type ChapterView, type QuireClient, QuireError, type VolumeSettingsView } from '@/client/types';
+import { type ChapterView, type QuireClient, QuireError, type StructureReport, type VolumeSettingsView } from '@/client/types';
 import type { ToastNotice } from '@/ui';
 import { noticeReadMs, readingLetters } from '@/ui/readingTime';
 import { createDraftPersistence } from './draftPersistence';
@@ -108,6 +108,14 @@ export interface RuntimeHelpers extends ReturnType<typeof createWriteRecovery> {
   flushBrowserSave: () => Promise<boolean>;
   cancelDraftSnapshot: () => void;
   scheduleDraftSnapshot: (title: string, assetBytes?: number) => void;
+  /** Marks live structure/asset_bytes unknown after a failed read and suppresses native recovery. */
+  markStructureUnknown: (gen: number) => void;
+  /** Clears unknown structure state and reschedules Local Native recovery when dirty. */
+  noteStructureFresh: (
+    gen: number,
+    report: StructureReport,
+    opts?: { rescheduleIfDirty?: boolean },
+  ) => void;
   notifyDraftStorageFull: (maxEntries: number, includeManageAction?: boolean) => void;
   refreshShelfState: (opts?: {
     afterOom?: boolean;
@@ -701,6 +709,25 @@ export function createRuntimeHelpers(
     hasPendingPatches, pendingBookMutations, pendingBookWrites,
   });
 
+  const markStructureUnknown = (gen: number) => {
+    if (rt.disposed || get().projectGen !== gen) return;
+    rt.structureUnknownGen = gen;
+    if (!persistence.browserAutosaves()) persistence.cancelDraftSnapshot();
+  };
+
+  const noteStructureFresh = (
+    gen: number,
+    report: StructureReport,
+    opts?: { rescheduleIfDirty?: boolean },
+  ) => {
+    if (rt.disposed || get().projectGen !== gen) return;
+    const wasUnknown = rt.structureUnknownGen === gen;
+    rt.structureUnknownGen = null;
+    if (!persistence.browserAutosaves() && (wasUnknown || opts?.rescheduleIfDirty) && get().hasUnsavedChanges) {
+      persistence.scheduleDraftSnapshot(report.title, report.asset_bytes);
+    }
+  };
+
   const clearTimers = () => {
     persistence.cancelDraftSnapshot();
     if (rt.imposeTimer !== null) {
@@ -746,6 +773,8 @@ export function createRuntimeHelpers(
     clearTextDrafts,
     remapChapterTextDrafts,
     ...persistence,
+    markStructureUnknown,
+    noteStructureFresh,
     notifyDraftStorageFull,
     refreshShelfState,
     refreshNativeRecoveryDraft,

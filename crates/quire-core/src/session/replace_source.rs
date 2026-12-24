@@ -285,7 +285,11 @@ impl QuireSession {
             }
 
             self.prune_structural_metadata();
-            let result = self.project()?.validate().map_err(SessionError::from);
+            let result = self
+                .project()?
+                .validate()
+                .map_err(SessionError::from)
+                .and_then(|()| self.check_active_project_container_fit());
             let (_, history_dropped) = self.finish_edit(pending, result)?;
             self.invalidate_compiled_all();
             let project = self
